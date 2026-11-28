@@ -74,6 +74,7 @@ impl WorldHost {
         container: u32,
         kind: i64,
     ) -> Result<(), OpenRefusal> {
+        let prefab = self.usable_prefab(session, item);
         let member = self.members.get_mut(&session);
         let member = member.ok_or(InventoryError::NotInWorld)?;
         let (account, patron) = (member.account, member.patron.is_some());
@@ -100,6 +101,10 @@ impl WorldHost {
         if refused {
             return Err(OpenRefusal::NotOpened);
         }
+        // An open moves the `itemconsumed` objectives of the box (`golden_thread`).
+        if let Some(prefab) = prefab {
+            self.consumed_objectives(session, &prefab);
+        }
         Ok(())
     }
 
@@ -119,6 +124,7 @@ impl WorldHost {
             return;
         };
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
+        let prefab = self.usable_prefab(session, item);
         let used = if self.registry.gearcraft_of(session, item).is_some() {
             self.registry.use_gearcraft_item(session, item, seed, now)
         } else if let Some(effect) = self.registry.boost_of(session, item) {
@@ -137,6 +143,9 @@ impl WorldHost {
         match used {
             Ok(events) => {
                 self.route(events, None);
+                if let Some(prefab) = prefab {
+                    self.consumed_objectives(session, &prefab);
+                }
             }
             Err(error) => {
                 debug!(session = %session, %error, "a consumable's use refused");

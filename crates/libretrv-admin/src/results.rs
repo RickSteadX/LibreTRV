@@ -75,6 +75,9 @@ pub struct AccountSummary {
     pub import_state: ImportState,
     /// When the last import was applied.
     pub imported_at: Option<Timestamp>,
+    /// Its login name on trvd's own login (admins only); absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 impl AccountSummary {
@@ -102,6 +105,144 @@ pub struct PendingLogin {
     pub last_seen: Timestamp,
     /// Number of refused attempts.
     pub attempts: u32,
+    /// A sign-up waiting for approval: its account (its token is `signup-<id>`); absent for a
+    /// refused Glyph login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
+}
+
+/// Result of `auth.ticket`: the ticket's text, `Signature:` line and XML, as a `-T` file holds it.
+/// It logs in as the account until it expires or is revoked: keep it like a password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuedTicket {
+    /// The account.
+    pub account: AccountId,
+    /// The ticket text.
+    pub ticket: String,
+    /// When it stops logging in.
+    pub expires_at: Timestamp,
+}
+
+impl std::fmt::Debug for IssuedTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedTicket")
+            .field("account", &self.account)
+            .field("ticket", &"<secret>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Result of `invite.create` and `account.setup_code`: the code, shown this once (trvd keeps only
+/// its digest).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeIssued {
+    /// Its id, for `invite.revoke`.
+    pub id: i64,
+    /// The code to hand out.
+    pub code: String,
+    /// `invite` or `setup`.
+    pub kind: String,
+    /// The account a setup code sets up.
+    #[serde(default)]
+    pub account: Option<AccountId>,
+    /// Sign-ups it takes.
+    pub uses: u32,
+    /// When it stops working; never when absent.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+}
+
+impl std::fmt::Debug for CodeIssued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeIssued")
+            .field("id", &self.id)
+            .field("code", &"<secret>")
+            .field("kind", &self.kind)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One row of `invite.list`, the result of `invite.revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeInfo {
+    /// Its id.
+    pub id: i64,
+    /// `invite` or `setup`.
+    pub kind: String,
+    /// The account a setup code sets up.
+    #[serde(default)]
+    pub account: Option<AccountId>,
+    /// Sign-ups it still takes.
+    pub uses_left: u32,
+    /// Sign-ups it took.
+    pub uses: u32,
+    /// When it stops working; never when absent.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+    /// When it was made.
+    pub created_at: Timestamp,
+    /// When it was revoked.
+    #[serde(default)]
+    pub revoked_at: Option<Timestamp>,
+    /// Whether it takes a sign-up now.
+    pub live: bool,
+    /// The admin's note.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// One row of `auth.sessions`: a live ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketInfo {
+    /// The first 8 hex digits of its token's digest.
+    pub id: String,
+    /// The account.
+    pub account: AccountId,
+    /// The address it was asked from; unbound when absent.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// When it was issued.
+    pub issued_at: Timestamp,
+    /// When it stops logging in.
+    pub expires_at: Timestamp,
+    /// Its first AS login.
+    #[serde(default)]
+    pub first_used_at: Option<Timestamp>,
+}
+
+/// Result of `auth.status` and `auth.signup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthStatus {
+    /// `glyph` or `libre`.
+    pub mode: String,
+    /// `invite` or `open`, as in force.
+    pub signup: String,
+    /// Whether a new sign-up waits for approval, as in force.
+    pub approval: bool,
+    /// The settings an admin switched over trvd.yaml's (`signup`, `approval`).
+    #[serde(default)]
+    pub switched: Vec<String>,
+    /// `off`, `allow` or `require`.
+    pub key_exchange: String,
+    /// Accounts with a login.
+    pub logins: u32,
+    /// Sign-ups waiting for approval.
+    pub awaiting: u32,
+    /// Live tickets.
+    pub live_tickets: u32,
+}
+
+/// Result of `auth.revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokedTickets {
+    /// The account.
+    pub account: AccountId,
+    /// Live tickets revoked.
+    pub tickets: u32,
+    /// Sessions ended.
+    pub sessions: u32,
 }
 
 /// Result of `account.reset_profile`: the snapshot taken and the rows removed, per table.
@@ -767,6 +908,26 @@ pub struct AdventureHeld {
     pub ends: Option<i64>,
     /// Whether it was completed.
     pub done: bool,
+}
+
+/// Result of `goldenthread.show`, `goldenthread.set` and `goldenthread.reset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoldenThreadReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player is in a world, where its thread is shown live; else the store's.
+    pub live: bool,
+    /// Whether it was given the thread's state yet (at its first join, or by an admin).
+    pub given: bool,
+    /// The step it holds; none once the thread is done (or before it was given).
+    pub held: Option<String>,
+    /// The thread's steps it completed.
+    pub done: usize,
+    /// The thread's steps.
+    pub steps: usize,
+    /// Whether its tutorial is pending: it has not arrived in the hub through the thread (a new
+    /// account before its first hub entry).
+    pub tutorial_pending: bool,
 }
 
 /// Result of `badges.list`.

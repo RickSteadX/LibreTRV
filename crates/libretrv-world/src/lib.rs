@@ -105,6 +105,7 @@ pub mod gear;
 pub mod gearcraft;
 pub mod gems;
 mod geom;
+pub mod golden_thread;
 mod grants;
 pub mod ground_pool;
 mod grow;

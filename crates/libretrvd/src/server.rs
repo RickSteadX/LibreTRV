@@ -51,7 +51,9 @@ use crate::world::columns::{
 use crate::world::content::{
     CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
 };
-use crate::world::host::{AdventureGrounds, Contests, HostRecipe, MapStream, Relaying};
+use crate::world::host::{
+    AdventureGrounds, Contests, GeodeGround, HostRecipe, MapStream, Relaying,
+};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -281,6 +283,18 @@ enum StoreSource {
     Path(PathBuf),
 }
 
+/// The geode hub trvd serves from the atlas and its portals (`world.geode_hub`,
+/// [`ServerBuilder::geode_hub`]): its captured entry, with the hub entry's players built in
+/// ([`HubEntry::sibling`]), and the captured map columns past the entry's.
+#[derive(Debug, Clone)]
+pub struct GeodeHub {
+    /// What a player entering it gets.
+    pub entry: Arc<HubEntry>,
+    /// Its captured columns past the entry's (`world.geode_hub.map_columns`); they need
+    /// [`ServerBuilder::map_stream`], as the hub's do.
+    pub map_columns: Option<Arc<CapturedColumns>>,
+}
+
 /// The admin socket settings.
 #[derive(Debug, Clone)]
 struct AdminSocket {
@@ -296,6 +310,8 @@ pub struct ServerBuilder {
     build_profile: Option<String>,
     store: Option<StoreSource>,
     as_addrs: Vec<SocketAddr>,
+    /// The login endpoint's listeners (`listen.auth`).
+    auth_addrs: Vec<SocketAddr>,
     world_ips: Vec<IpAddr>,
     world_port_base: u16,
     public_world_address: String,
@@ -313,6 +329,7 @@ pub struct ServerBuilder {
     map_stream: Option<MapStreamSettings>,
     map_columns: Option<Arc<CapturedColumns>>,
     map_beyond: MapBeyond,
+    geode_hub: Option<GeodeHub>,
     product_books: Option<Arc<ProductBooks>>,
     store_data: Option<Arc<StoreData>>,
     blueprints: Option<Arc<Blueprints>>,
@@ -344,6 +361,8 @@ pub struct ServerBuilder {
     budget: Option<Budget>,
     /// Where the accounting keeps its day totals (beside `store.db_path`); `None` keeps none.
     traffic_file: Option<PathBuf>,
+    /// Who may log in and how (`auth`).
+    auth: crate::identity::AuthSettings,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -369,6 +388,7 @@ impl std::fmt::Debug for ServerBuilder {
             .field("product_books", &self.product_books)
             .field("blueprints", &self.blueprints)
             .field("telemetry", &self.telemetry)
+            .field("auth", &self.auth)
             .finish_non_exhaustive()
     }
 }
@@ -383,6 +403,7 @@ impl ServerBuilder {
             build_profile: None,
             store: None,
             as_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+            auth_addrs: Vec::new(),
             world_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             world_port_base: 0,
             public_world_address: Ipv4Addr::LOCALHOST.to_string(),
@@ -403,6 +424,7 @@ impl ServerBuilder {
             map_stream: None,
             map_columns: None,
             map_beyond: MapBeyond::default(),
+            geode_hub: None,
             product_books: None,
             store_data: None,
             blueprints: None,
@@ -429,6 +451,7 @@ impl ServerBuilder {
             budget: None,
             traffic_file: None,
             minigame_archive: None,
+            auth: crate::identity::AuthSettings::default(),
         }
     }
 
@@ -455,6 +478,7 @@ impl ServerBuilder {
         let mut builder = Self::new(keys, version_check)
             .store_path(&config.store.db_path)
             .as_listen(config.listen.as_addrs.clone())
+            .auth_listen(config.listen.auth.clone())
             .world_listen(config.listen.world.clone())
             .world_ports(config.world.port_base)
             .public_world_address(config.world.public_world_address.clone())
@@ -506,6 +530,20 @@ impl ServerBuilder {
                 .clone_from(&config.world.dungeon_archive);
         }
         Ok(builder)
+    }
+
+    /// Who may log in and how (`auth`): Glyph tickets by default.
+    #[must_use]
+    pub fn auth(mut self, auth: crate::identity::AuthSettings) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// The login endpoint's listeners (`listen.auth`, `crate::web`); none by default.
+    #[must_use]
+    pub fn auth_listen(mut self, addrs: Vec<SocketAddr>) -> Self {
+        self.auth_addrs = addrs;
+        self
     }
 
     /// How trvd frames and relays what it sends, and the budget its byte accounting warns about
@@ -727,6 +765,14 @@ impl ServerBuilder {
         self
     }
 
+    /// The geode hub (`world.geode_hub`; `crate::travel`): served on its first visit from the
+    /// atlas's geode item or a geode hub portal. Without it, the default, those are refused.
+    #[must_use]
+    pub fn geode_hub(mut self, geode: GeodeHub) -> Self {
+        self.geode_hub = Some(geode);
+        self
+    }
+
     /// What lies past the hub's plaza (`world.map_beyond`, `world.map_seed`;
     /// [`crate::world::columns`]): by default generated ground, [`MapBeyond::Captured`] the
     /// captured.
@@ -838,7 +884,11 @@ impl ServerBuilder {
         if self.limits.max_login_frame < 16 {
             return invalid("max_login_frame is below 16 bytes: no login could be read");
         }
-        if self.map_columns.is_some() && self.map_stream.is_none() {
+        let geode_columns = self
+            .geode_hub
+            .as_ref()
+            .and_then(|geode| geode.map_columns.as_ref());
+        if (self.map_columns.is_some() || geode_columns.is_some()) && self.map_stream.is_none() {
             return invalid("captured map columns need map streaming (world.map_stream)");
         }
         if let Some(stream) = &self.map_stream
@@ -886,6 +936,12 @@ impl ServerBuilder {
             .call(prepare_store)
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        // The sign-up rules: trvd.yaml's, under what an admin switched (`auth.signup`).
+        let switched = store
+            .call(|store| store.auth().settings())
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        let sign_up = crate::identity::rules_with(self.auth.rules, &switched);
         notifier.status("starting: loading the worlds");
         let content = self
             .world_content
@@ -967,6 +1023,16 @@ impl ServerBuilder {
             }
             _ => entry,
         };
+        // The golden thread's hub NPCs the entry lacks (data/golden_thread.yaml `hub_npcs`).
+        let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
+        let (with, added) = entry.with_npcs(npcs);
+        if added > 0 {
+            info!(
+                added,
+                "the golden thread's hub NPCs the entry lacks spawn in the hub"
+            );
+        }
+        let entry = Arc::new(with);
         let plots = entry.plots().to_vec();
         let mut hub_protection = None;
         let map = if messages.is_empty() && self.map_stream.is_none() {
@@ -1068,12 +1134,20 @@ impl ServerBuilder {
                 }
             }
         };
+        let geode = match self.geode_hub.clone() {
+            Some(geode) => Some(geode_ground(geode, Arc::clone(&content), self.map_stream).await?),
+            None => None,
+        };
         let world_content = Arc::clone(&content);
         // libretrv-world's one counter of every entity id trvd hands out: the players' and their
         // embedded entities' at the world login, from this clone; the placed objects', the mobs'
         // and a class switch's new entities' through the world host's registry, on the store
-        // thread.
-        let entity_ids = EntityIds::new(entry.highest_entity_id().saturating_add(1));
+        // thread. Above every id the hub's and the geode hub's entries name.
+        let geode_ids = geode
+            .as_ref()
+            .map_or(0, |geode| geode.entry.highest_entity_id());
+        let highest = entry.highest_entity_id().max(geode_ids);
+        let entity_ids = EntityIds::new(highest.saturating_add(1));
         let host_ids = entity_ids.clone();
         let admins: Vec<AccountId> = self.chat_accounts.clone();
         // The mobs' births are built with the catalog `!spawn` checks (crate::world::host).
@@ -1132,6 +1206,7 @@ impl ServerBuilder {
             ore_scale: self.ore_scale,
             column_level: self.column_level,
             pool: Some(ground_pool()?),
+            geode: geode.clone(),
         };
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
@@ -1285,6 +1360,16 @@ impl ServerBuilder {
             let bound = listener.local_addr().map_err(bind_error)?;
             as_listeners.push((listener, bound));
         }
+        let mut auth_listeners = Vec::with_capacity(self.auth_addrs.len());
+        for addr in &self.auth_addrs {
+            let bind_error = |source| StartError::Bind {
+                addr: *addr,
+                source,
+            };
+            let listener = TcpListener::bind(addr).await.map_err(bind_error)?;
+            let bound = listener.local_addr().map_err(bind_error)?;
+            auth_listeners.push((listener, bound));
+        }
         let world_net = WorldNet {
             ips: self.world_ips.clone(),
             port_base: self.world_port_base,
@@ -1349,6 +1434,12 @@ impl ServerBuilder {
             threads,
             registry: Registry::new(Arc::clone(&notifier)),
             pending: PendingLogins::new(self.limits.pending_logins),
+            sign_up: Mutex::new(sign_up),
+            kx_recent: crate::net::PerAddress::new(
+                Duration::from_secs(60),
+                crate::kx::EXCHANGES_PER_MINUTE,
+            ),
+            auth: self.auth,
             worlds: manager,
             acl: Acl::new(self.allowed_cidrs.clone()),
             limiter: ConnLimiter::new(self.limits.connections_per_ip),
@@ -1364,6 +1455,7 @@ impl ServerBuilder {
             counted: Counted::default(),
             telemetry,
             hub_entry: entry,
+            geode_entry: geode.map(|geode| geode.entry),
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
             shutdown,
@@ -1392,6 +1484,11 @@ impl ServerBuilder {
             as_addrs.push(addr);
             let stop = shared.shutdown.clone();
             spawn_accept(&shared, listener, "as", stop, crate::auth::serve);
+        }
+        let mut auth_addrs = Vec::with_capacity(auth_listeners.len());
+        for (listener, addr) in auth_listeners {
+            auth_addrs.push(addr);
+            crate::web::serve(&shared, listener);
         }
         for (hosted, spawn, slot, bound, thread) in bound_worlds {
             shared
@@ -1434,6 +1531,7 @@ impl ServerBuilder {
         );
         info!(
             as_addrs = %join(&as_addrs),
+            auth_addrs = %join(&auth_addrs),
             worlds = worlds.len(),
             admin = %admin_path.as_deref().map_or_else(|| "-".to_owned(), |p| p.display().to_string()),
             "trvd ready"
@@ -1443,11 +1541,63 @@ impl ServerBuilder {
         Ok(RunningServer {
             shared,
             as_addrs,
+            auth_addrs,
             admin_path,
             admin_task,
             store_actor: Some(actor),
         })
     }
+}
+
+/// The geode hub's ground (`world.geode_hub`): its entry's columns and the captured ones past
+/// them, flat ground beyond, as the hub's with `world.map_beyond: captured`, the spawn where its
+/// respawn rule puts a player ([`HubModel::terrain_at`]), each column encoded once ahead, and
+/// streamed as the hub's when `stream` is on. Logged by counts only.
+async fn geode_ground(
+    geode: GeodeHub,
+    content: Arc<WorldContent>,
+    stream: Option<MapStreamSettings>,
+) -> Result<GeodeGround, StartError> {
+    let GeodeHub { entry, map_columns } = geode;
+    let messages = entry.map_columns();
+    let spawn = entry.respawn_point();
+    let made = tokio::task::spawn_blocking(move || {
+        let mut model = HubModel::from_entry(&messages)?;
+        if let Some(captured) = &map_columns {
+            model.add_captured(captured);
+        }
+        let (summary, block_entities) = (model.summary(), model.block_entities());
+        let terrain = model
+            .terrain_at(&content.blocks, spawn)
+            .map_err(|error| ColumnsError::Terrain(error.to_string()))?;
+        let encoded = columns::warm(&terrain, stream.map(|settings| settings.radius))?;
+        Ok::<_, ColumnsError>((terrain, block_entities, summary, encoded))
+    });
+    let (terrain, block_entities, summary, encoded) = made
+        .await
+        .map_err(|error| StartError::StoreThread(error.to_string()))??;
+    let bounds = columns::extent(&terrain).ok_or_else(|| {
+        StartError::Invalid("the geode hub's entry sends no map column".to_owned())
+    })?;
+    if spawn.is_none() {
+        warn!(
+            "the geode hub's entry holds no respawn point: its players appear on the top block \
+             at the middle of its entry's columns"
+        );
+    }
+    info!(
+        %summary,
+        encoded,
+        streamed = stream.is_some(),
+        "the geode hub is served from world.geode_hub: its entry's columns and the captured ones, \
+         flat ground beyond, every block protected"
+    );
+    let map = MapStream {
+        terrain,
+        block_entities,
+        settings: stream,
+    };
+    Ok(GeodeGround { entry, map, bounds })
 }
 
 fn join(addrs: &[SocketAddr]) -> String {
@@ -1570,6 +1720,12 @@ pub(crate) struct Shared {
     pub(crate) threads: WorldThreads,
     pub(crate) registry: Registry,
     pub(crate) pending: PendingLogins,
+    /// Who may log in and how (`auth`, [`crate::identity`]).
+    pub(crate) auth: crate::identity::AuthSettings,
+    /// The sign-up rules in force ([`Shared::sign_up_rules`]).
+    sign_up: Mutex<crate::identity::SignUpRules>,
+    /// The key exchanges each address ran in the last minute (`crate::kx`).
+    pub(crate) kx_recent: crate::net::PerAddress,
     pub(crate) worlds: WorldManager,
     pub(crate) acl: Acl,
     pub(crate) limiter: ConnLimiter,
@@ -1597,6 +1753,9 @@ pub(crate) struct Shared {
     /// What a player entering a world gets, and the players trvd builds into it
     /// (`crate::world::game`, `crate::world::mapdata`).
     pub(crate) hub_entry: Arc<HubEntry>,
+    /// What a player entering the geode hub gets, when trvd serves it (`world.geode_hub`,
+    /// `crate::travel`).
+    pub(crate) geode_entry: Option<Arc<HubEntry>>,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) tracker: TaskTracker,
     pub(crate) shutdown: CancellationToken,
@@ -1666,6 +1825,22 @@ impl Counted {
 }
 
 impl Shared {
+    /// The sign-up rules in force (`crate::web`): trvd.yaml's `auth.signup` and `auth.approval`,
+    /// or what an admin switched them to (`auth.signup`, kept in the store).
+    pub(crate) fn sign_up_rules(&self) -> crate::identity::SignUpRules {
+        *lock(&self.sign_up)
+    }
+
+    /// Changes the sign-up rules in force with `change`; returns them.
+    pub(crate) fn switch_sign_up(
+        &self,
+        change: impl FnOnce(&mut crate::identity::SignUpRules),
+    ) -> crate::identity::SignUpRules {
+        let mut rules = lock(&self.sign_up);
+        change(&mut rules);
+        *rules
+    }
+
     /// Where a job about `account`'s player goes: its world's thread while it is in one, else the
     /// store thread's host, which holds no served world (`crate::world_threads`).
     pub(crate) fn host_of(&self, account: AccountId) -> crate::store_actor::WorldHandle {
@@ -1697,6 +1872,12 @@ impl Shared {
     /// libretrv-world's one counter, which the world host's registry draws from too.
     pub(crate) fn next_entity_id(&self) -> u64 {
         self.entity_ids.next().0
+    }
+
+    /// Whether trvd serves the tutorial world (`world.tutorial`, with the new-account start it
+    /// rides on: [`crate::world::content::HubEntry::new_start`]).
+    pub(crate) fn serves_tutorial(&self) -> bool {
+        (self.hub_entry.new_start()).is_some_and(|start| start.tutorial)
     }
 
     /// Sends `account`'s next logins to `world`, or back to the hub with `None` (`world.assign`,
@@ -1825,6 +2006,7 @@ pub enum RunError {
 pub struct RunningServer {
     pub(crate) shared: Arc<Shared>,
     as_addrs: Vec<SocketAddr>,
+    auth_addrs: Vec<SocketAddr>,
     admin_path: Option<PathBuf>,
     admin_task: Option<JoinHandle<io::Result<()>>>,
     store_actor: Option<StoreActor>,
@@ -1844,6 +2026,12 @@ impl RunningServer {
     #[must_use]
     pub fn as_addrs(&self) -> &[SocketAddr] {
         &self.as_addrs
+    }
+
+    /// The bound login endpoint addresses (`listen.auth`).
+    #[must_use]
+    pub fn auth_addrs(&self) -> &[SocketAddr] {
+        &self.auth_addrs
     }
 
     /// Every running world instance, in slot order.

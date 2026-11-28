@@ -417,6 +417,62 @@ impl Decoder for OwnedFrameDecoder {
     }
 }
 
+/// Addresses a [`PerAddress`] remembers at most; past that the oldest are forgotten.
+const ADDRESSES_KEPT: usize = 4096;
+
+/// Counts of recent events per address, over a sliding window.
+pub(crate) struct PerAddress {
+    window: Duration,
+    max: usize,
+    seen: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl PerAddress {
+    pub(crate) fn new(window: Duration, max: usize) -> Self {
+        Self {
+            window,
+            max,
+            seen: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether `ip` reached its limit at `now`.
+    pub(crate) fn full(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut seen = lock(&self.seen);
+        let Some(times) = seen.get_mut(&ip) else {
+            return false;
+        };
+        while times
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= self.window)
+        {
+            times.pop_front();
+        }
+        times.len() >= self.max
+    }
+
+    /// Notes an event of `ip` at `now`.
+    pub(crate) fn note(&self, ip: IpAddr, now: Instant) {
+        let mut seen = lock(&self.seen);
+        if seen.len() >= ADDRESSES_KEPT && !seen.contains_key(&ip) {
+            let window = self.window;
+            seen.retain(|_, times| {
+                times
+                    .back()
+                    .is_some_and(|at| now.duration_since(*at) < window)
+            });
+            if seen.len() >= ADDRESSES_KEPT {
+                seen.clear();
+            }
+        }
+        let times = seen.entry(ip).or_default();
+        times.push_back(now);
+        while times.len() > self.max {
+            times.pop_front();
+        }
+    }
+}
+
 /// A socket half that counts the bytes it moves into its connection's [`Link`].
 struct Metered<T> {
     inner: T,
@@ -515,6 +571,8 @@ pub(crate) struct Conn {
     /// What the telemetry counts of this connection's calls (`crate::telemetry`); `None` when
     /// it is off.
     tally: Option<ConnTally>,
+    /// The receiving direction's settings, for [`Conn::rekey`].
+    recv_config: FrameConfig,
 }
 
 impl Conn {
@@ -575,7 +633,22 @@ impl Conn {
             shutdown: settings.shutdown.clone(),
             send_flag: Flag::Plain,
             tally,
+            recv_config,
         }
+    }
+
+    /// Re-keys both directions with `keys`, the client's key exchange (`crate::kx`): the next
+    /// frame each way goes under them, each direction's register starting at their IV, as the
+    /// client re-creates both its cipher contexts (FACT `FUN_1404e4b50`). Only right after the
+    /// exchange's message, before any deflated frame: each direction's zlib stream starts anew.
+    pub(crate) fn rekey(&mut self, keys: &FramingKeys) {
+        let recv = RecvDirection::new(keys, Direction::ClientToServer, &self.recv_config);
+        let limit = self.reader.decoder().max_body_len;
+        let mut decoder = OwnedFrameDecoder::new(recv);
+        decoder.set_max_body_len(limit);
+        *self.reader.decoder_mut() = decoder;
+        let send = SendDirection::new(keys, Direction::ServerToClient, &FrameConfig::default());
+        *self.writer.encoder_mut() = FrameEncoder::new(send);
     }
 
     /// The telemetry's tally of this connection, when telemetry is on.

@@ -87,7 +87,7 @@ impl AdventureGround {
             .zones
             .iter()
             .map(|zone| match zone.role {
-                ZoneRole::Start if self.recipe.realm == Realm::Adventure => data.starting_lots(),
+                ZoneRole::Start if self.recipe.realm != Realm::Sky => data.starting_lots(),
                 _ => data.lots(zone.biome),
             })
             .collect();

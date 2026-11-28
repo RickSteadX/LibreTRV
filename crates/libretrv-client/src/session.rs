@@ -126,6 +126,8 @@ pub struct Session {
     mapdata: Option<Connection>,
     failed: bool,
     traffic: Traffic,
+    /// The server's key exchange key ([`ClientConfig::key_exchange`]).
+    key_exchange: Option<crate::KeyExchange>,
 }
 
 impl std::fmt::Debug for Session {
@@ -168,6 +170,7 @@ impl Session {
             world: None,
             mapdata: None,
             failed: false,
+            key_exchange: config.key_exchange.clone(),
             traffic: Traffic::default(),
         })
     }
@@ -419,8 +422,14 @@ impl Session {
                     source,
                 })?;
             tracing::debug!(%conn, peer = %checked, rule = checked.rule(), "connected");
-            let connection =
+            let mut connection =
                 Connection::new(conn, stream, checked.addr(), &self.keys, &self.frame_config);
+            if let Some(exchange) = &self.key_exchange {
+                connection
+                    .key_exchange(&exchange.0, &self.frame_config, self.timeouts.connect)
+                    .await
+                    .map_err(|detail| ClientError::LoginRefused { conn, detail })?;
+            }
             *self.slot(conn) = Some(connection);
             self.machine.connected(conn, Instant::now());
         }
@@ -689,6 +698,16 @@ impl Session {
     /// As [`Session::send_net_event`].
     pub async fn join_hub(&mut self) -> Result<(), ClientError> {
         self.send_session_data(choices::hub_join()).await
+    }
+
+    /// Joins the atlas's geode hub item: `SD_JOIN_WORLD {0: 2, 5: 1}` on the AS
+    /// ([`choices::geode_hub_join`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn join_geode_hub(&mut self) -> Result<(), ClientError> {
+        self.send_session_data(choices::geode_hub_join()).await
     }
 
     /// Enters the club's world `world` (its id on the wire), as the club window's ENTER CLUB does:

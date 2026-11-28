@@ -120,6 +120,8 @@ pub struct AdventureWorlds {
     templates: Vec<OfficialZone>,
     /// Each zone level's list, by level.
     lists: Vec<Vec<Listed>>,
+    /// The tutorial world's list ([`AdventureWorlds::tutorial_zones`]).
+    tutorial: Vec<Listed>,
     /// The live events, by name.
     pub events: BTreeMap<String, Event>,
 }
@@ -132,6 +134,7 @@ struct File {
     templates: BTreeMap<String, Template>,
     events: BTreeMap<String, Event>,
     tiers: BTreeMap<u8, Tier>,
+    tutorial: Vec<(String, Mode, i32, i32)>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +257,17 @@ impl AdventureWorlds {
                 two_levels: template.two_levels,
             });
         }
+        let listed = |at: &str, rows: &[(String, Mode, i32, i32)]| {
+            let listed = rows.iter().map(|(name, mode, a, b)| {
+                let template = *index
+                    .get(name)
+                    .ok_or_else(|| refuse(format!("{at}: {name} is no template")))?;
+                let rule = ZoneRule::new(mode.placement(), *a, *b);
+                Ok(Listed { template, rule })
+            });
+            listed.collect::<Result<Vec<_>, DataError>>()
+        };
+        let tutorial = listed("tutorial", &file.tutorial)?;
         let mut lists = Vec::new();
         for level in ZoneLevel::all() {
             let mut at = level.get();
@@ -267,14 +281,7 @@ impl AdventureWorlds {
             let Some(Tier::List(rows)) = file.tiers.get(&at) else {
                 return Err(refuse(format!("tiers.{}: no zone list", level.get())));
             };
-            let listed = rows.iter().map(|(name, mode, a, b)| {
-                let template = *index
-                    .get(name)
-                    .ok_or_else(|| refuse(format!("tiers.{at}: {name} is no template")))?;
-                let rule = ZoneRule::new(mode.placement(), *a, *b);
-                Ok(Listed { template, rule })
-            });
-            lists.push(listed.collect::<Result<Vec<_>, DataError>>()?);
+            lists.push(listed(&format!("tiers.{at}"), rows)?);
         }
         let mut events = file.events;
         for (name, event) in &mut events {
@@ -297,6 +304,7 @@ impl AdventureWorlds {
             grid: file.grid,
             templates,
             lists,
+            tutorial,
             events,
         })
     }
@@ -306,6 +314,11 @@ impl AdventureWorlds {
         let list = &self.lists[usize::from(level.get())];
         list.iter()
             .map(|listed| (&self.templates[listed.template], listed.rule))
+    }
+
+    /// The tutorial world's zones in the client's order: each one's template and placement.
+    pub fn tutorial_zones(&self) -> impl Iterator<Item = (&OfficialZone, ZoneRule)> {
+        (self.tutorial.iter()).map(|listed| (&self.templates[listed.template], listed.rule))
     }
 
     /// The outpost word of `level`'s first starting zone (`highlands` at Novice, `tundra` at

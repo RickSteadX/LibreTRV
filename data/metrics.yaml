@@ -28,6 +28,7 @@ metrics:
   ItemsFished:     {feed: fished, src: "FACT: boots count (Catch Fish (or Boots!))"}
   # Only what loot and the Loot Collector put in the bag; purchases, claims and grants do not count.
   InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: trvd's Infinium"}
+  ShapestoneMined: {feed: item_gained, item: item/crafting/ore_common, src: "FACT: Shapestone Ore (the language); the golden thread's step 16 counts 10"}
   GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: trvd's Glim"}
   FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "OBSERVED: moved with Deconstruct"}
   GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}

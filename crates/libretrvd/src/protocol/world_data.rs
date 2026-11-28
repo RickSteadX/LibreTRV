@@ -59,6 +59,15 @@
 //! `respawn_releasable` in f6, mode 12, level 4, and each zone's f8, f9, f18, f22 and f26
 //! ([`libretrv_world::worlds::SKY_ZONES`]).
 //!
+//! A tutorial world gets its definition from its recipe as well ([`WorldDefinition::adventure`]),
+//! in the official `$Tutorial` world's forms (OBSERVED, the new-account capture's whole
+//! `WORLD_DATA`): `$Tutorial` in f7, `adventureportal_tutorial` its scenario's name and portal
+//! key, `Adventure World` the scenario's f0, the four global loot tables but the holiday's in f1,
+//! the respawn service `respawn_releasable` in f6, the display key `$AdventureWorld`, mode 0 (the
+//! world type Tutorial, FACT the exe's table), level 0, and each zone's template's fields. The
+//! zones' f28 (`playereffects`, the tutorial's block hints) is left out (ours: no class of it is
+//! built).
+//!
 //! A coin game's world ([`WorldDefinition::minigame`]) is the official one's (OBSERVED, the
 //! captured game's whole `WORLD_DATA`): `$Minigame` in f7 and the display key, the portal key
 //! `minigame_pickup` its scenario name, `Minigame` the scenario's f0, the global loot tables, its
@@ -147,6 +156,20 @@ const GLOBAL_LOOT_TABLES: [&str; 5] = [
 /// The Sky Realm's scenario f6: its respawn controller, `respawn_releasable` (OBSERVED; the hub's
 /// is `respawn_hub`).
 pub const SKY_RESPAWN: (&str, &str) = ("respawn_controller", "respawn_releasable");
+
+/// The tutorial world's name key, world definition f7 (OBSERVED).
+pub const TUTORIAL_DISPLAY: &str = "$Tutorial";
+
+/// The tutorial world's scenario name, world definition f10, and its world change's portal key
+/// (OBSERVED).
+pub const TUTORIAL_SCENARIO: &str = "adventureportal_tutorial";
+
+/// The tutorial world's scenario f0 (OBSERVED).
+const TUTORIAL_SCENARIO_NAME: &str = "Adventure World";
+
+/// Scenario f10 of the tutorial world: the world type Tutorial (FACT, the exe's world types;
+/// OBSERVED 0).
+pub const TUTORIAL_MODE: i32 = 0;
 
 /// A coin game's name and display key, world definition f7 and scenario f19 (OBSERVED).
 pub const MINIGAME_DISPLAY: &str = "$Minigame";
@@ -392,8 +415,31 @@ impl WorldDefinition {
                 ADVENTURE_DISPLAY,
             ),
             Realm::Sky => (SKY_DISPLAY.to_owned(), SKY_SCENARIO.to_owned(), SKY_DISPLAY),
+            Realm::Tutorial => (
+                TUTORIAL_DISPLAY.to_owned(),
+                TUTORIAL_SCENARIO.to_owned(),
+                ADVENTURE_DISPLAY,
+            ),
         };
-        let sky = recipe.realm == Realm::Sky;
+        // The Sky Realm's scenario names itself, lists the global loot tables and its respawn
+        // service; the tutorial world's alike, without the holiday's table (OBSERVED both).
+        let (own_name, tables, services) = match recipe.realm {
+            Realm::Adventure => ("", &[][..], None),
+            Realm::Sky => (
+                SKY_SCENARIO_NAME,
+                &GLOBAL_LOOT_TABLES[..],
+                Some(SKY_RESPAWN),
+            ),
+            Realm::Tutorial => (
+                TUTORIAL_SCENARIO_NAME,
+                &GLOBAL_LOOT_TABLES[..4],
+                Some(SKY_RESPAWN),
+            ),
+        };
+        let mode = match recipe.realm {
+            Realm::Tutorial => TUTORIAL_MODE,
+            Realm::Adventure | Realm::Sky => ADVENTURE_MODE,
+        };
         Self {
             id,
             name,
@@ -406,16 +452,13 @@ impl WorldDefinition {
             club: 0,
             map: String::new(),
             scenario: Scenario {
-                name: if sky { SKY_SCENARIO_NAME } else { "" }.to_owned(),
-                loot_tables: (GLOBAL_LOOT_TABLES.iter())
-                    .filter(|_| sky)
-                    .map(|&table| table.to_owned())
-                    .collect(),
-                services: (sky.then_some(SKY_RESPAWN).into_iter())
+                name: own_name.to_owned(),
+                loot_tables: tables.iter().map(|&table| table.to_owned()).collect(),
+                services: (services.into_iter())
                     .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
                     .collect(),
                 display: display.to_owned(),
-                mode: ADVENTURE_MODE,
+                mode,
                 hex_size: recipe.hex_size,
                 jitter_factor: recipe.jitter_factor,
                 noise_scale: recipe.noise_scale,

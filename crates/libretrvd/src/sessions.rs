@@ -56,6 +56,9 @@ pub(crate) enum Phase {
 pub(crate) struct AccountInfo {
     pub(crate) id: AccountId,
     pub(crate) label: Option<String>,
+    /// In libre mode, the SHA-256 of the login ticket's token: every world login of the session
+    /// must carry the same ticket ([`Registry::world_login`]).
+    pub(crate) ticket: Option<[u8; 32]>,
 }
 
 /// The world a session was assigned to.
@@ -625,9 +628,9 @@ impl Registry {
             .and_then(|slot| slot.session.clone())
     }
 
-    /// Checks `WORLD_LOGIN`: the session of `glyph` must be assigned to `world` and `presented`
-    /// must be its `AUTH_RESP1` token; on success the session is in world and the map-data token
-    /// issued.
+    /// Checks `WORLD_LOGIN`: the session of `glyph` must be assigned to `world`, `presented`
+    /// must be its `AUTH_RESP1` token and, in libre mode, `ticket` the digest of its login
+    /// ticket's token; on success the session is in world and the map-data token issued.
     pub(crate) fn world_login(
         &self,
         glyph: u64,
@@ -635,10 +638,14 @@ impl Registry {
         presented: i64,
         nonce: i64,
         entity: u64,
+        ticket: Option<[u8; 32]>,
     ) -> Result<WorldGrant, WorldRefusal> {
         let session = self.current(glyph).ok_or(WorldRefusal::NoSession)?;
         if session.assignment().world != world {
             return Err(WorldRefusal::WrongWorld);
+        }
+        if ticket.is_some() && ticket != session.account.ticket {
+            return Err(WorldRefusal::Mismatch);
         }
         let login_finished = Token::positive_i31()?;
         let departure = Arc::new(Departure::default());
@@ -891,6 +898,15 @@ impl Registry {
         live.map(|session| session.assignment().world).collect()
     }
 
+    /// How many live sessions are assigned to `world`, those on their way among them.
+    pub(crate) fn assigned_count(&self, world: WorldId) -> usize {
+        let slots = lock(&self.inner.slots);
+        let sessions = slots.values().filter_map(|slot| slot.session.as_ref());
+        let live = sessions.filter(|session| session.phase() != Phase::Ended);
+        live.filter(|session| session.assignment().world == world)
+            .count()
+    }
+
     /// Every session whose world login succeeded, oldest first.
     pub(crate) fn in_world_sessions(&self) -> Vec<Arc<Session>> {
         let mut sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
@@ -965,6 +981,7 @@ mod tests {
         AccountInfo {
             id: AccountId(3),
             label: Some("Tester".to_owned()),
+            ticket: None,
         }
     }
 
@@ -1001,10 +1018,10 @@ mod tests {
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (_session, _as_guard, resp1) =
             registry.complete_login(claim, account(), hub()).unwrap();
-        let refused = registry.world_login(GLYPH, WorldId(2), *resp1, 7, 100);
+        let refused = registry.world_login(GLYPH, WorldId(2), *resp1, 7, 100, None);
         assert_eq!(refused.err(), Some(WorldRefusal::WrongWorld));
         let grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
+            .world_login(GLYPH, WorldId(1), *resp1, 7, 100, None)
             .unwrap();
         let token = *grant.login_finished;
         let refused = registry.mapdata_login(GLYPH, WorldId(2), 7, token);
@@ -1020,7 +1037,9 @@ mod tests {
         assert_eq!(session.phase(), Phase::Ended);
         assert!(session.cancel.is_cancelled());
         assert_eq!(
-            registry.world_login(GLYPH, WorldId(1), *resp1, 1, 1).err(),
+            registry
+                .world_login(GLYPH, WorldId(1), *resp1, 1, 1, None)
+                .err(),
             Some(WorldRefusal::NoSession)
         );
         assert!(registry.begin_login(GLYPH, 2).is_ok());
@@ -1032,7 +1051,7 @@ mod tests {
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
         let grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1, None)
             .unwrap();
         drop(as_guard);
         assert_eq!(session.phase(), Phase::InWorld);
@@ -1053,7 +1072,7 @@ mod tests {
             "not in a world yet"
         );
         let _grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1, None)
             .unwrap();
         let found = registry.in_world(account_id).unwrap();
         assert!(Arc::ptr_eq(&found, &session));
@@ -1077,7 +1096,7 @@ mod tests {
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (old, _old_as, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
         let grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1, None)
             .unwrap();
         let claim = registry.begin_login(GLYPH, 2).unwrap();
         assert_eq!(
@@ -1141,7 +1160,7 @@ mod tests {
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
         let _grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1, None)
             .unwrap();
         let to = |id: i64| Assignment {
             world: WorldId(id),

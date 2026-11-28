@@ -634,6 +634,7 @@ async fn the_map_data_token_dies_with_its_world_connection() {
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     conn.expect(wire::WorldData::TYPE_ID).await;
+    conn.expect(wire::World004dba16::TYPE_ID).await;
     conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     harness.wait_for_players(1).await;
     drop(conn);
@@ -951,8 +952,9 @@ async fn entry_content_is_pluggable() {
         map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
         b"map"
     );
-    // The own entity trvd built goes into the entry's own line, and the line after it is keyed
-    // by the player's social id, its local account id.
+    // The world's clock, then the own entity trvd built in the entry's own line, and the line
+    // after it keyed by the player's social id, its local account id.
+    conn.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     assert_eq!(libretrv_entity::rules::check_own_player(own), []);

@@ -10,10 +10,10 @@
 //! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
 //!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
 //!
-//! The values are the official ones where data/gear_values.yaml has a row (from Radiant up, as the
-//! goldens show them; [`GearValues`]), else trvd's (below Radiant and for a stat without a row,
-//! data/tuning.yaml's `gear`), a roll landing in the top tenth; within a group the stats are drawn
-//! alike (INFERRED). What the admin gives is checked against these rules ([`PieceRefusal`]); a
+//! The values are the official ones where data/gear_values.yaml has a row (Common to Legendary as
+//! the new-account capture's drops show them, from Radiant up as the goldens do; [`GearValues`]),
+//! else trvd's (Relic to Shadow 5 and a stat without a row, data/tuning.yaml's `gear`), a roll
+//! landing in the top tenth; within a group the stats are drawn alike (INFERRED). What the admin gives is checked against these rules ([`PieceRefusal`]); a
 //! roll's amount follows the client's formula ([`GearData::restat`]).
 
 use std::fmt;
@@ -443,14 +443,21 @@ struct Making {
 
 impl Making {
     /// A row of data/gear_values.yaml's own values ([`GearValues`]); else `tuning`'s range a
-    /// tier, the official star gain where forge.yaml's `star_gain` has one, else tuning's
-    /// `level_gain` a level (ours).
+    /// tier. The star gain is the row's 5-star value over its 0-star one, else the official one
+    /// where forge.yaml's `star_gain` has it, else tuning's `level_gain` a level (ours).
     fn of(kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> Self {
+        let levels = LEVEL_MAX as f64;
+        let star_gain = || {
+            ForgeData::builtin()
+                .star_gain
+                .of(kind, rarity)
+                .unwrap_or(1.0 + levels * tuning.level_gain)
+        };
         if let Some(row) = GearValues::builtin().row(kind, item_type, rarity) {
             return Self {
                 top: row.low,
                 floor: 1.0,
-                star_gain: row.high / row.low,
+                star_gain: row.high.map_or_else(star_gain, |high| high / row.low),
             };
         }
         let unit = tuning
@@ -459,11 +466,7 @@ impl Making {
             .find(|(known, _)| *known == kind)
             .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
         let tier = (rarity.max(0) + 1) as f64;
-        let levels = LEVEL_MAX as f64;
-        let star_gain = ForgeData::builtin()
-            .star_gain
-            .of(kind, rarity)
-            .unwrap_or(1.0 + levels * tuning.level_gain);
+        let star_gain = star_gain();
         Self {
             top: f64::from(unit) * tier,
             floor: tuning.roll_floor,

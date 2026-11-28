@@ -23,7 +23,8 @@
 //!
 //! # Sensitive data
 //!
-//! No password, Glyph ticket, signature or session token is ever stored. Glyph account ids are
+//! No password, Glyph ticket, signature or session token is ever stored: trvd's own logins keep an
+//! argon2id hash of the password, its tickets and codes a SHA-256 digest ([`auth`]). Glyph account ids are
 //! stored (the login path looks accounts up by them) but are never part of `Display`/`Debug`
 //! output, errors, audit rows or logs at info level and above; see [`Account`].
 //! The database file is created with mode 0600.
@@ -138,6 +139,7 @@ macro_rules! text_enum {
 
 pub mod accounts;
 pub mod audit;
+pub mod auth;
 pub mod chunks;
 pub mod claims;
 pub mod clubs;
@@ -159,6 +161,10 @@ pub mod worlds;
 
 pub use accounts::{Account, Accounts, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
+pub use auth::{
+    Auth, AuthRefusal, Awaiting, CodeKind, CodeRow, LIBRE_ID_BASE, Login, NewCode, Setting, SignUp,
+    SignedUp, TicketRow,
+};
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use claims::{ClaimRow, ClaimWrite, Claims};
 pub use clubs::{
@@ -316,6 +322,11 @@ impl Store {
     /// Accounts and the allow-list.
     pub fn accounts(&mut self) -> Accounts<'_> {
         Accounts { store: self }
+    }
+
+    /// trvd's own logins, issued tickets, invite and setup codes ([`auth`]).
+    pub fn auth(&mut self) -> Auth<'_> {
+        Auth { store: self }
     }
 
     /// Profile reads and gameplay writes (`upsert_*_local`).
@@ -517,7 +528,7 @@ mod tests {
         let err = "nope".parse::<WorldKind>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby, club, vault_club, sky_realm, minigame"#
+            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby, club, vault_club, sky_realm, minigame, geode_hub, tutorial"#
         );
     }
 }

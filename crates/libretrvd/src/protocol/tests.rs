@@ -720,9 +720,10 @@ fn world_ids_are_negative_on_the_wire() {
 
 #[test]
 fn every_entered_kind_has_a_wire_number() {
-    // A world players enter must name its type in NM_WORLD_INFO f4.
+    // A world players enter must name its type in NM_WORLD_INFO f4, but a tutorial world, whose
+    // kind 0 is the field left out (OBSERVED).
     for &kind in WorldKind::ALL {
-        let entered = kind != WorldKind::Cornerstone;
+        let entered = ![WorldKind::Cornerstone, WorldKind::Tutorial].contains(&kind);
         assert_eq!(world_kind_number(kind).is_some(), entered, "{kind}");
     }
     assert_eq!(world_kind_number(WorldKind::Club), Some(11));
@@ -2175,6 +2176,97 @@ fn the_sky_realm_lays_out_the_official_worlds_zones() {
     // Its assignment names its kind and level as the official one did (OBSERVED: 12 and 4).
     let info = world_info(&info("10.0.1.12", WorldKind::SkyRealm));
     assert_eq!((info.world_kind, info.unknown_6), (Some(12), Some(4)));
+}
+
+#[test]
+fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
+    use libretrv_world::worlds::{TUTORIAL_SPAWN, TierWorld};
+    use libretrv_world::zones::{Hex, Placement, ZoneLayout};
+
+    let world = TierWorld::tutorial(1_007_535_458);
+    let recipe = world.recipe().unwrap();
+    recipe.validate().unwrap();
+    let spawn = TUTORIAL_SPAWN.map(|v| v.floor() as i32);
+    let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, spawn);
+    let message = round_trip(&world_data(&definition));
+    let read = crate::reading::parse_world_data(&message).unwrap();
+    assert_eq!(read, definition);
+    // The official world's names, mode, level and spawn column (OBSERVED, the new-account
+    // capture's $Tutorial WORLD_DATA).
+    let names = (read.name.as_str(), read.scenario_name.as_str());
+    assert_eq!(names, ("$Tutorial", "adventureportal_tutorial"));
+    assert_eq!((read.level, read.requirement_level), (0, 0));
+    assert_eq!(read.spawn, [64, -1, -64]);
+    let scenario = &read.scenario;
+    let shown = (scenario.name.as_str(), scenario.display.as_str());
+    assert_eq!(shown, ("Adventure World", "$AdventureWorld"));
+    assert_eq!((scenario.mode, scenario.ring_random), (0, true));
+    let grid = (
+        scenario.hex_size,
+        scenario.noise_scale,
+        scenario.jitter_factor,
+    );
+    assert_eq!(grid, ([115.0; 2], [300.0; 2], 0.85));
+    assert_eq!(
+        scenario.loot_tables,
+        [
+            "LootTable_GlobalDrops",
+            "LootTable_Cubits",
+            "LootTable_NPCType",
+            "LootTable_GlobalHarvesting"
+        ]
+    );
+    let respawn = ("respawn_controller", "respawn_releasable");
+    let services: Vec<_> = (scenario.services.iter())
+        .map(|(name, kind)| (name.as_str(), kind.as_str()))
+        .collect();
+    assert_eq!(services, [respawn]);
+    // The seven zones in the client's order with their placements and keys.
+    let (ring, fixed, weighted) = (Placement::Ring, Placement::Fixed, Placement::Weighted);
+    let zones: Vec<_> = (scenario.zones.iter())
+        .map(|zone| {
+            let key = zone.key.trim_start_matches("adventure/");
+            (key, zone.rule.placement, zone.rule.a, zone.rule.b)
+        })
+        .collect();
+    assert_eq!(
+        zones,
+        [
+            ("seaofregret", ring, 6, 100),
+            ("startingzone_tutorial", fixed, 0, 0),
+            ("highlands_fireflyparty_tutorial", weighted, 10, 6),
+            ("highlands_deepforest_tutorial", weighted, 10, 6),
+            ("peaceful_tutorial", weighted, 1, 0),
+            ("highlands_deepforest_tutorial", weighted, 4, 2),
+            ("highlands_fireflyparty_tutorial", weighted, 4, 2),
+        ]
+    );
+    let start = &scenario.zones[1];
+    assert_eq!(
+        (
+            start.dungeon_list.as_str(),
+            start.unknown,
+            start.layers.len()
+        ),
+        (
+            "biome/gen/target_adventure_start_tutorial",
+            Some((1, 1.0)),
+            5
+        )
+    );
+    assert!(scenario.zones.iter().all(|zone| zone.level == 0));
+    // The client's layout: the start village's hex at the origin, the sea from ring 6.
+    let layout = ZoneLayout::new(&read.layout(), read.seed);
+    assert_eq!(layout.zone_of(Hex::ORIGIN), Some(1));
+    assert!(
+        Hex::ORIGIN
+            .ring(7)
+            .iter()
+            .all(|hex| layout.zone_of(*hex) == Some(0))
+    );
+    // Its assignment leaves the kind and field 6 out, kind 0, as the official one did.
+    let info = world_info(&info("10.0.1.12", WorldKind::Tutorial));
+    assert_eq!((info.world_kind, info.unknown_6), (None, None));
 }
 
 // The world change

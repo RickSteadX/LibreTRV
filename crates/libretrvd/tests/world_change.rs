@@ -6,7 +6,9 @@
 //! player stays; an admin's `world.tp` moves a player to another world and to a point in it. A join
 //! of a tier above the player's power rank is refused with the requirements' code. The atlas's sky
 //! item takes a player of its power rank to the Sky Realm, made on that visit, and the next visit to
-//! the same one. The accounts and the world are made up; the ground is trvd's own.
+//! the same one. The atlas's geode item is refused without `world.geode_hub`, and with it takes the
+//! player to the geode hub, whose captured hub portal brings it back. The accounts, the worlds and
+//! the geode hub's entry are made up; the ground is trvd's own.
 
 mod support;
 
@@ -17,9 +19,12 @@ use std::time::Duration;
 use libretrv_admin::results::WorldTravel;
 use libretrv_admin::{AccountRef, MasterySetParams, Request, WorldRef, WorldTpParams};
 use libretrv_client::{Event, Movement, Session, Vec3};
+use libretrv_codec::Message;
+use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_content::tables::{MasteryReward, MasteryTable, PowerRankTable, reward_kind};
 use libretrv_world::worlds::ZoneLevel;
 
+use support::columns::{ground_blob, write_shared_entry_spawns};
 use support::e2e::{drain_until, login};
 use support::*;
 
@@ -38,6 +43,7 @@ async fn follow_change(player: &mut Session, from: u32, to: u32, key: &str) {
         Event::WorldTransfer {
             from_kind: Some(from),
             to_kind: Some(to),
+            hub: None,
             portal_key: key.to_owned(),
         }
     );
@@ -519,6 +525,7 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
     let expected = Event::WorldTransfer {
         from_kind: Some(10),
         to_kind: Some(12),
+        hub: None,
         portal_key: "skyrealm".to_owned(),
     };
     assert_eq!(transfer.await.unwrap(), expected);
@@ -550,5 +557,124 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
     follow_change(&mut player, 10, 12, libretrvd::protocol::SKY_SCENARIO).await;
     assert_eq!(player.world_id(), world);
     assert_eq!(skies(&harness).len(), 1, "one Sky Realm");
+    player.close().await;
+}
+
+/// The made-up geode hub's ground layer, below the hub's floor (y 84), so that a player on it
+/// stands where only the geode hub's terrain puts it.
+const GEODE_GROUND: usize = 40;
+
+/// The entity id of the made-up geode hub's hub portal.
+const GEODE_PORTAL: u64 = 6_000_001;
+
+/// A made-up geode hub, as `world.geode_hub` loads one: an entry of ground columns at
+/// [`GEODE_GROUND`] around the origin, with its hub portal, a whole (form-B) spawn whose placed
+/// object data names the hub (type 4, hub -1), built with `hub`'s players.
+fn made_up_geode_hub(dir: &std::path::Path, hub: &libretrvd::HubEntry) -> libretrvd::GeodeHub {
+    use libretrv_content::tables::{HUB_PORTAL, PLACED_OBJECT_COMPONENT};
+    use libretrv_entity::{Body, EntityBuilder, Val};
+
+    let blob = ground_blob(GEODE_GROUND);
+    let columns: Vec<_> = [-32, -16, 0, 16]
+        .into_iter()
+        .flat_map(|x| [-32, -16, 0, 16].map(|z| (x, z)))
+        .map(|(x, z)| libretrvd::protocol::map_column(x, z, blob.clone(), None, true))
+        .collect();
+    let mut placed = Body::new(PLACED_OBJECT_COMPONENT).unwrap();
+    placed.set_in(1, 0, Val::Int(HUB_PORTAL)).unwrap();
+    placed.set_in(1, 28, Val::Int(-1)).unwrap();
+    let mut portal = EntityBuilder::new(0x4E, i64::try_from(GEODE_PORTAL).unwrap());
+    portal.push(&placed);
+    let spawn = wire::WorldSpawnEntity {
+        entity_id: Some(GEODE_PORTAL),
+        entity: portal.assemble().into(),
+        ..Default::default()
+    };
+    let path = dir.join("geode.world-shared.jsonl");
+    write_shared_entry_spawns(&path, &columns, &[spawn.to_raw()]);
+    let captured = libretrvd::world::content::CapturedEntryContent::load(&path).unwrap();
+    libretrvd::GeodeHub {
+        entry: Arc::new(hub.sibling(&captured).unwrap()),
+        map_columns: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_atlas_geode_item_takes_a_player_to_the_geode_hub_trvd_serves_and_its_portal_back() {
+    let glyph = 900_000_000_000_806;
+    let refused_or_transfer = |event: &Event| {
+        matches!(
+            event,
+            Event::WorldChangeRefused { .. } | Event::WorldTransfer { .. }
+        )
+    };
+    // Without world.geode_hub the atlas's geode join is refused, as before trvd served it.
+    let harness = Harness::start().await;
+    harness.allow_and_skip(glyph, "Geodian").await;
+    let mut player = login(&harness, glyph).await;
+    player.join_geode_hub().await.unwrap();
+    let refused = player.wait_for_event(CHANGE, refused_or_transfer).await;
+    let code = libretrvd::protocol::WORLD_NOT_FOUND;
+    assert_eq!(refused.unwrap(), Event::WorldChangeRefused { code });
+    assert_eq!(player.world_kind(), Some(10));
+    player.close().await;
+    drop(harness);
+
+    // With it, the join goes as the official one did: WORLD_TRANSFER {0: 3, 2: 1, 3: 10, 4: 10,
+    // 6: "geode_hub"}, then a kind-10 assignment of field 6 -1.
+    let dir = tempfile::tempdir().unwrap();
+    let hub = synthetic_entry();
+    let geode = made_up_geode_hub(dir.path(), &hub);
+    let harness = Harness::start_with(Options {
+        content: Some(hub),
+        geode_hub: Some(geode),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(glyph, "Geodian").await;
+    let mut player = login(&harness, glyph).await;
+    let hub = player.world_id();
+    player.join_geode_hub().await.unwrap();
+    let transfer = player.wait_for_event(CHANGE, refused_or_transfer).await;
+    let expected = Event::WorldTransfer {
+        from_kind: Some(10),
+        to_kind: Some(10),
+        hub: Some(libretrvd::protocol::TRANSFER_GEODE_HUB),
+        portal_key: libretrvd::protocol::GEODE_PORTAL_KEY.to_owned(),
+    };
+    assert_eq!(transfer.unwrap(), expected);
+    let changed =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldChanged { .. }));
+    let Event::WorldChanged {
+        world_kind,
+        zone_level,
+        ..
+    } = changed.await.unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!((world_kind, zone_level), (Some(10), Some(-1)));
+
+    // The next world login enters the geode hub, made on that visit, on its own ground.
+    player.login().await.unwrap();
+    let geodes: Vec<_> = (harness.server().worlds().into_iter())
+        .filter(|world| world.kind == libretrv_store::WorldKind::GeodeHub)
+        .collect();
+    assert_eq!(geodes.len(), 1, "the geode hub, made on the first visit");
+    let geode = Some(libretrvd::protocol::wire_world_id(geodes[0].id));
+    assert_eq!(player.world_id(), geode);
+    let at = player.own_position().unwrap();
+    let ground = f32::from(u8::try_from(GEODE_GROUND + 1).unwrap());
+    assert!(
+        (at.y - ground).abs() < 0.01 && at.x.abs() < 32.0 && at.z.abs() < 32.0,
+        "{at:?}"
+    );
+    loaded(&mut player).await;
+
+    // Its captured hub portal takes the player back to the hub.
+    let portal = i64::try_from(GEODE_PORTAL).unwrap();
+    player.begin_interaction(portal, 1, "").await.unwrap();
+    follow_change(&mut player, 10, 10, "").await;
+    assert_eq!(player.world_id(), hub);
     player.close().await;
 }

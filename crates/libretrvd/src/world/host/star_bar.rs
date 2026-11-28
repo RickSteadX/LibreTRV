@@ -1,10 +1,10 @@
 //! A player's Star Bar: the stars its quest chests give it each game
 //! day, from 11:00 UTC by the registry's wall clock, kept in its profile's `extra`
 //! ([`STAR_BAR_KEY`]) and cached on its member from the join. A chest gives everyone it credits
-//! ([`libretrv_world::Registry::chest_credited`]) data/rewards.yaml's stars for its role, under its
-//! group's daily cap, none once the day's fills are done; each 50 stars fill it, paying its
-//! tier. The same cap holds the charge the chest gives the tome on the bar (the `tomes`
-//! module). A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
+//! ([`libretrv_world::Registry::chest_credited`]) data/rewards.yaml's stars for its role, up to its
+//! group's daily cap and past it the cap's `after` (OBSERVED: +6 to 42, then +2), none once the
+//! day's fills are done; each 50 stars fill it, paying its tier. The same cap holds the charge
+//! the chest gives the tome on the bar (the `tomes` module), with nothing past it. A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
 //! one own update of 0x148 and 0x66, nothing else (OBSERVED: an update at every gain, none
 //! without). A day that ends while its player is in a world starts anew at the tick, told and
 //! not written (ours). On the day the shop's older daily claim paid, the bar has done one fill,
@@ -99,7 +99,10 @@ impl StarBar {
             let used = self.used.get(group).copied().unwrap_or_default();
             let stars_left = cap.map_or(0, |cap| cap.stars.saturating_sub(used.stars));
             let charge_left = cap.map_or(0, |cap| cap.charge.saturating_sub(used.charge));
-            gain.stars = gain.stars.min(stars_left);
+            let past_cap = cap.map_or(0, |cap| cap.after);
+            gain.stars = gain
+                .stars
+                .min(if stars_left > 0 { stars_left } else { past_cap });
             gain.charge = gain.charge.min(charge_left);
             if gain != Used::default() {
                 let used = Used {

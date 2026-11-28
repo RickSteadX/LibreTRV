@@ -1,8 +1,9 @@
 # The official values of new gear rolls (libretrv_world::gear, module `values`).
 # A row gives one roll of a stat on one class of piece at one rarity: the roll's 0x100 field 8's f8 (its 0-star value)
 # is `low` and its f9 (its 5-star value) is `high`, exactly, with no spread; its amount follows its level and boosts as
-# every roll's does. A roll without a row takes tuning.yaml's ours ranges (`gear.ranges`). Only new and restatted
-# rolls follow a row: a stored piece keeps its own.
+# every roll's does. A row without `high` takes forge.yaml's star gain for the stat and rarity (else tuning's
+# level_gain). A roll without a row takes tuning.yaml's ours ranges (`gear.ranges`). Only new and restatted rolls
+# follow a row: a stored piece keeps its own.
 #
 # rarity: KItemRarity (12 Radiant 1, 13 Stellar 1, 14 Radiant 2 and so on to 21 Stellar 5, 22 Crystal 1 to 26 Crystal
 # 5, 27 Mystic 1). slots: weapon (KItemType 4, 5, 6, 8, 9, 14), hat_face (12, 13) or ring (15 to 18). stat and op: the
@@ -33,6 +34,60 @@ rows:
   - {rarity: 26, slots: ring, stat: 39, op: 1, low: 325, high: 400, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
   - {rarity: 27, slots: ring, stat: 39, op: 1, low: 400, high: 450, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
 
+  # Common to Legendary (OBSERVED (na): the f8 and f9 of 31 pieces dropped in the new-account capture, client 103-473:
+  # 4 tutorial and 5 zone-0 pieces, 13 zone 1, 9 zone 2; f9 of 0x62 the rarity). In zones 0 to 2 one rarity, class and
+  # stat carried one range whatever the zone (a zone-0 Rare equal to the zone-1 ones, a zone-1 Epic to the zone-2
+  # ones), and the goldens' Legendary weapons of zones 3 and 12 held the same 155..214. Primaries double a rarity. The
+  # goldens also show higher Legendary ranges (up to 506..612) from sources UNKNOWN; this ladder is what drops give.
+  # rarity 0
+  - {rarity: 0, slots: weapon, stat: 0, op: 1, low: 10, source: "INFERRED: half the Uncommon row, as each rarity up to Legendary doubles"}
+  - {rarity: 0, slots: weapon, stat: 1, op: 1, low: 10, source: "INFERRED: half the Uncommon row, as each rarity up to Legendary doubles"}
+  - {rarity: 0, slots: hat_face, stat: 2, op: 1, low: 23, source: "INFERRED: half the Uncommon row, as each rarity up to Legendary doubles"}
+  # rarity 1
+  - {rarity: 1, slots: weapon, stat: 0, op: 1, low: 20, high: 35, source: "OBSERVED (na), 6 pieces"}
+  - {rarity: 1, slots: weapon, stat: 1, op: 1, low: 20, high: 35, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 1, slots: weapon, stat: 5, op: 1, low: 1, high: 4, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 1, slots: weapon, stat: 8, op: 1, low: 1, high: 1, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 1, slots: weapon, stat: 15, op: 1, low: 2, high: 2, source: "OBSERVED (na), 3 pieces"}
+  - {rarity: 1, slots: weapon, stat: 22, op: 1, low: 5, high: 5, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 1, slots: hat_face, stat: 2, op: 1, low: 46, high: 69, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 1, slots: hat_face, stat: 4, op: 1, low: 8, high: 14, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 1, slots: hat_face, stat: 8, op: 1, low: 1, high: 1, source: "OBSERVED (na), 1 piece"}
+  # rarity 2
+  - {rarity: 2, slots: weapon, stat: 0, op: 1, low: 39, high: 69, source: "OBSERVED (na), 5 pieces"}
+  - {rarity: 2, slots: weapon, stat: 1, op: 1, low: 39, high: 69, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 2, slots: weapon, stat: 2, op: 1, low: 60.06, high: 90.42, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 2, slots: weapon, stat: 5, op: 1, low: 5, high: 10, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 2, slots: weapon, stat: 8, op: 1, low: 1, high: 1, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 2, slots: weapon, stat: 22, op: 1, low: 6, high: 6, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 2, slots: hat_face, stat: 2, op: 1, low: 91, high: 137, source: "OBSERVED (na), 9 pieces"}
+  - {rarity: 2, slots: hat_face, stat: 4, op: 1, low: 15, high: 24, source: "OBSERVED (na), 4 pieces"}
+  - {rarity: 2, slots: hat_face, stat: 8, op: 1, low: 1, high: 1, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 2, slots: hat_face, stat: 22, op: 1, low: 6, high: 6, source: "OBSERVED (na), 3 pieces"}
+  # rarity 3
+  - {rarity: 3, slots: weapon, stat: 0, op: 1, low: 78, high: 137, source: "OBSERVED (na), 4 pieces"}
+  - {rarity: 3, slots: weapon, stat: 1, op: 1, low: 78, high: 137, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 3, slots: weapon, stat: 4, op: 1, low: 25, high: 43, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: weapon, stat: 5, op: 1, low: 11, high: 16, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: weapon, stat: 6, op: 1, low: 46, high: 60, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 3, slots: weapon, stat: 8, op: 1, low: 2, high: 2, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 3, slots: weapon, stat: 9, op: 1, low: 4, high: 4, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: weapon, stat: 22, op: 1, low: 7, high: 7, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: hat_face, stat: 0, op: 1, low: 25.74, high: 45.21, source: "INFERRED: the magic damage row's, as wherever both are seen on its class"}
+  - {rarity: 3, slots: hat_face, stat: 1, op: 1, low: 25.74, high: 45.21, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: hat_face, stat: 2, op: 0, low: 0.06, high: 0.09, source: "OBSERVED (na), 2 pieces"}
+  - {rarity: 3, slots: hat_face, stat: 2, op: 1, low: 181, high: 271, source: "OBSERVED (na), 4 pieces"}
+  - {rarity: 3, slots: hat_face, stat: 8, op: 1, low: 2, high: 2, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: hat_face, stat: 9, op: 1, low: 4, high: 4, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: hat_face, stat: 15, op: 1, low: 4, high: 4, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 3, slots: hat_face, stat: 22, op: 1, low: 7, high: 7, source: "OBSERVED (na), 2 pieces"}
+  # rarity 4
+  - {rarity: 4, slots: weapon, stat: 0, op: 1, low: 155, high: 214, source: "OBSERVED (na), 1 piece; the goldens' zones 3 and 12 alike"}
+  - {rarity: 4, slots: weapon, stat: 1, op: 1, low: 155, high: 214, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 4, slots: weapon, stat: 7, op: 1, low: 9, high: 9, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 4, slots: weapon, stat: 15, op: 1, low: 5, high: 5, source: "OBSERVED (na), 1 piece"}
+  - {rarity: 4, slots: hat_face, stat: 2, op: 1, low: 362, source: "INFERRED: the doubling of the rarities below (46, 91, 181)"}
+
   # Every other stat at Radiant and up: the primary (a weapon's physical or magic
   # damage, a hat's and a face's maximum health, a ring's damage or lasermancy) and the secondaries, wherever the
   # goldens show one range for a rarity, class and stat (OBSERVED, 775 pieces of s1, c1 and hub-world; the count is
@@ -41,8 +96,8 @@ rows:
   # taken as Mystic 1's (INFERRED: each upper range's high over its low is forge.yaml's star_gain 27). INFERRED rows
   # fill a ladder whose neighbours are seen; Radiant hats, faces and rings, which no golden shows, take the Stellar
   # row of the same step times that step's Radiant-over-Stellar weapon ratio. A stat with no row here (most
-  # secondaries of Radiant 1, 4 and 5 and Stellar 2 and 5, a health ring, Mystic 2 to 5) and every rarity below
-  # Radiant, where one rarity carries several ranges and what picks one is UNKNOWN, keep tuning's ours ranges.
+  # secondaries of Radiant 1, 4 and 5 and Stellar 2 and 5, a health ring, Mystic 2 to 5) and Relic to Shadow 5, where
+  # the goldens show several ranges a rarity and what picks one is UNKNOWN, keep tuning's ours ranges.
   # rarity 12
   - {rarity: 12, slots: weapon, stat: 0, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
   - {rarity: 12, slots: weapon, stat: 1, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}

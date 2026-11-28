@@ -493,6 +493,40 @@ templates:
       mana_dragon_inactive, dragon_goodkarma_spawns, harvesting_uber12_dragon_levelbanded,
       ore_uber12_dragon_levelbanded, spawns_uber12_dragon_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive]
+  startingzone_tutorial:                       # OBSERVED (na: the new-account capture's $Tutorial world, conn 2)
+    path: biome/peacefulhills_falltrees
+    look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
+    dungeons: target_adventure_start_tutorial
+    loot: [LootTable_Biome_Undead]
+    f22: 1
+    f26: 1.0
+    layers: [cornerstones02, peaceful_harvesting_tutorial, peacefulhills_falltrees, caves01_harvesting_tutorial,
+      spawns_startingzone_tutorial]
+  highlands_fireflyparty_tutorial:             # OBSERVED (na)
+    path: biome/highlands02
+    look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
+    dungeons: lair_highlands_outpost_plugsocket
+    loot: [LootTable_Biome_Highlands]
+    tags: [highlands]
+    layers: [ore_commononly, cornerstones01, lair_highlands_tutorial, highlands01_harvesting, highlands_firefly_spawns,
+      highlands01, caves01_harvesting, scavenger_hunt_highlands, highlands_generic_event_empty]
+  highlands_deepforest_tutorial:               # OBSERVED (na)
+    path: biome/highlands02
+    look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
+    dungeons: lair_highlands_outpost_plugsocket
+    loot: [LootTable_Biome_Highlands]
+    tags: [highlands]
+    layers: [ore_commononly, lair_highlands_tutorial, cornerstones02, highlands01_harvesting,
+      highlands_shroomspider_spawns, highlands_jungle, caves01_harvesting, scavenger_hunt_highlands,
+      highlands_generic_event_empty]
+  peaceful_tutorial:                           # OBSERVED (na)
+    path: biome/peacefulhills_falltrees_caves_tutorial
+    look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
+    dungeons: target_peaceful_tutorial_sebastian
+    tags: [peaceful_tutorial]
+    f22: 1
+    layers: [peaceful_tutorial_pois, lair_peaceful, cornerstones02, peaceful_harvesting_tutorial,
+      peacefulhills_falltrees_tutorial, caves01_harvesting_tutorial, spawns_peacefulhills]
 # What a live event changes (config world.live_events names it): `swap` replaces a layer by another (null: drops
 # it) in every zone that holds it, or in `zones` alone; `key` is appended to those zones' keys. The wild_mana_* and
 # scavenger_hunt_* events are the rotations of Wild Mana and the scavenger hunt (OBSERVED: October frontier, fae
@@ -1216,3 +1250,15 @@ tiers:
   13: {same_as: 10}                       # Uber-10. OBSERVED (aw): 10's list, zone for zone
   14: {same_as: 13}                       # Uber-11. INFERRED: not captured, zone level 13's list
   15: {same_as: 13}                       # Long Shade. INFERRED: not captured, zone level 13's list
+# The tutorial world's zones in the client's order (OBSERVED, na: the $Tutorial WORLD_DATA, conn 2, one world): the sea
+# from ring 6, the start village's hex fixed at the origin, the highlands weighted 10 from ring 6 and 4 from ring 2, the
+# peaceful tutorial zone weighted 1 everywhere. Its grid is the adventure worlds' (OBSERVED: scenario f3, f5, f7, f12 the
+# same); its players arrive at the origin's hex (OBSERVED: WORLD_DATA f15 (64, -1, -64)).
+tutorial:
+  - [seaofregret, ring, 6, 100]
+  - [startingzone_tutorial, fixed, 0, 0]
+  - [highlands_fireflyparty_tutorial, weighted, 10, 6]
+  - [highlands_deepforest_tutorial, weighted, 10, 6]
+  - [peaceful_tutorial, weighted, 1, 0]
+  - [highlands_deepforest_tutorial, weighted, 4, 2]
+  - [highlands_fireflyparty_tutorial, weighted, 4, 2]

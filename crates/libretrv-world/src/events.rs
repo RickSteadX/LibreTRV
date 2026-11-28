@@ -368,6 +368,14 @@ pub enum WorldEvent {
         /// How.
         change: crate::dark_hearts::HeartChange,
     },
+    /// A quest the recipient took part in ended for it: a dungeon's clear for each player standing
+    /// in it, a Dark Heart's end for each player it credits ([`crate::dungeon_runs`]), before the
+    /// experience it pays. The client is told it in its chat (OBSERVED: `$Quest_Complete` in the
+    /// frame of each of 10 lair clears; a Dark Heart's INFERRED alike).
+    QuestCompleted {
+        /// The recipient's player entity.
+        player: EntityId,
+    },
     /// A hit landed on a dungeon's chest: it lost one hit, and at 0 it broke
     /// ([`crate::dungeon_runs`]); it goes tuning.yaml's `dungeons.break_removal_ms` later.
     PropHit {

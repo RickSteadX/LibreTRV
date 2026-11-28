@@ -17,7 +17,7 @@
 //!
 //! An admin can start a run now, stop the one on, and show them: the hold is one [`Override`] cell
 //! every host shares, which [`WorldHost::run_in`] reads first, so each world's next
-//! [`WorldHost::follow_challenges`] tells the change as it tells the clock's.
+//! [`WorldHost::follow_challenges`] tells the change.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -257,8 +257,6 @@ impl Challenger {
 pub(super) struct Told {
     /// The run, `None` between runs.
     run: Option<Run>,
-    /// Its clock's anchor count then ([`crate::world::actions::WorldClock::anchors`]).
-    anchors: u64,
 }
 
 impl WorldHost {
@@ -290,11 +288,6 @@ impl WorldHost {
             _ => return None,
         };
         self.schedule.run_with(&self.held(), wall, tier)
-    }
-
-    /// The anchor count of `world`'s clock, 0 before a client joined it.
-    fn anchors(&self, world: WorldId) -> u64 {
-        self.clocks.get(&world).map_or(0, |clock| clock.anchors())
     }
 
     /// `run` as `world`'s 0x24E shows it at `now`: its start on the world's clock (negative when
@@ -379,7 +372,6 @@ impl WorldHost {
         if !self.challenge_runs.contains_key(&world) {
             let told = Told {
                 run: self.run_in(world, wall),
-                anchors: self.anchors(world),
             };
             self.challenge_runs.insert(world, told);
         }
@@ -417,40 +409,29 @@ impl WorldHost {
 
     /// Each world's run against what its players were told (module docs): at a change, the old
     /// run's end and the new one's start for each of them, in memory, one frame each, its own
-    /// delta first, then the service update; the service again when the world's clock was set
-    /// anew under a run; then each player whose game day ended gets its new daily bonus, told and
-    /// not written. Nothing is stored.
+    /// delta first, then the service update; then each player whose game day ended gets its new
+    /// daily bonus, told and not written. Nothing is stored.
     pub(super) fn follow_challenges(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let worlds: Vec<WorldId> = self.challenge_runs.keys().copied().collect();
         let mut rolled = Vec::new();
         for world in worlds {
-            let (run, anchors) = (self.run_in(world, wall), self.anchors(world));
+            let run = self.run_in(world, wall);
             let Some(told) = self.challenge_runs.get(&world) else {
                 continue;
             };
-            let moved = told.run != run;
-            if !moved && (told.anchors == anchors || run.is_none()) {
+            if told.run == run {
                 continue;
             }
             let before = told.run.clone();
-            self.challenge_runs.insert(
-                world,
-                Told {
-                    run: run.clone(),
-                    anchors,
-                },
-            );
+            self.challenge_runs.insert(world, Told { run: run.clone() });
             let service = self.service_update(world, run.as_ref(), now);
             let sessions: Vec<SessionId> = (self.members.keys().copied())
                 .filter(|session| self.registry.world_of(*session) == Some(world))
                 .collect();
             for session in sessions {
-                let mut frame = Vec::new();
-                if moved {
-                    frame.extend(self.turn_run(session, before.as_ref(), run.as_ref(), wall));
-                    rolled.push(session);
-                }
+                let mut frame = self.turn_run(session, before.as_ref(), run.as_ref(), wall);
+                rolled.push(session);
                 frame.extend(service.clone());
                 if !frame.is_empty() {
                     self.deliver_frame(session, frame, Delivery::Reliable);

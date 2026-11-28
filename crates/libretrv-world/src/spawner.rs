@@ -129,10 +129,11 @@ pub trait Ground {
 }
 
 /// Whether the zone `zone` of `recipe` takes its mobs from its spawn layers: an official
-/// adventure zone; a zone of trvd's own recipes and the Sky Realm's take their biome's.
+/// adventure or tutorial zone; a zone of trvd's own recipes and the Sky Realm's take their
+/// biome's.
 #[must_use]
 pub fn layered(recipe: &Recipe, zone: &ZoneRecipe) -> bool {
-    recipe.realm == Realm::Adventure && zone.official.is_some()
+    recipe.realm != Realm::Sky && zone.official.is_some()
 }
 
 /// The open ground's spawn layers and what goes with them (data/spawn_layers.yaml).

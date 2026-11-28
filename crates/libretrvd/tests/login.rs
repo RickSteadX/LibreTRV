@@ -599,3 +599,105 @@ async fn after_login_messages_are_parsed_within_the_in_game_limits() {
     player.mapdata.stays_open(Duration::from_millis(10)).await;
     harness.wait_for_players(1).await;
 }
+
+/// The key the libre tests sign tickets with.
+const TICKET_KEY: [u8; libretrv_codec::SIGNING_KEY_LEN] = [7; libretrv_codec::SIGNING_KEY_LEN];
+
+/// A harness in libre mode whose store holds one signed-up account, #1 "Newbie".
+async fn libre_harness() -> Harness {
+    use libretrv_store::auth::SignUp;
+    let prepare: Prepare = Box::new(|store| {
+        let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        let sign_up = SignUp {
+            login_name: "Newbie",
+            password_hash: hash,
+            code: None,
+            open: true,
+            approval: false,
+        };
+        store
+            .auth()
+            .sign_up(libretrv_store::Actor::server(), &sign_up)
+            .unwrap();
+    });
+    Harness::start_with(Options {
+        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),
+        prepare: Some(prepare),
+        ..Options::default()
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_ticket_is_refused_and_an_issued_one_logs_in() {
+    use libretrv_admin::results::{IssuedTicket, RevokedTickets};
+    use libretrv_client::TestIdentity;
+    use support::e2e::{config_for, is_as_refusal, login_error_with, login_with};
+
+    let mut harness = libre_harness().await;
+    let newbie = AccountRef::Id(libretrv_admin::AccountId(1));
+    let wire_id = libretrv_store::LIBRE_ID_BASE + 1;
+
+    // A ticket minted for the account, as a Glyph-style client sends one, is told it is refused.
+    let forged = config_for(TestIdentity::new(wire_id).unwrap());
+    let (error, _) = login_error_with(harness.as_addr(), forged).await;
+    assert!(is_as_refusal(&error), "{error}");
+
+    // A ticket trvd issued logs in to the world.
+    let mut admin = harness.admin().await;
+    let issued: IssuedTicket = admin
+        .call_as(&Request::AuthTicket(AccountParams {
+            account: newbie.clone(),
+        }))
+        .await
+        .unwrap();
+    let identity = TestIdentity::issued(&issued.ticket).unwrap();
+    assert_eq!(identity.account_id(), wire_id);
+    let session = login_with(harness.as_addr(), config_for(identity.clone())).await;
+
+    // Revoked, it ends the session and logs in no more.
+    let revoked: RevokedTickets = admin
+        .call_as(&Request::AuthRevoke(AccountParams { account: newbie }))
+        .await
+        .unwrap();
+    assert_eq!((revoked.tickets, revoked.sessions), (1, 1));
+    drop(session);
+    let (error, _) = login_error_with(harness.as_addr(), config_for(identity)).await;
+    assert!(is_as_refusal(&error), "{error}");
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_exchange_rekeys_every_connection() {
+    use libretrv_client::KeyExchange;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+    use support::e2e::{client_config, login_error_with, login_with};
+
+    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+    let private = key.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let public = key
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    let auth = libretrvd::AuthSettings::default()
+        .with_key_exchange(libretrvd::KeyExchangeMode::Require, &private)
+        .unwrap();
+    let harness = Harness::start_with(Options {
+        auth: Some(auth),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_401;
+    harness.allow_and_skip(glyph, "Sealed").await;
+
+    // With the key every connection runs the exchange; `require` lets none in without it, so
+    // reaching the game shows the AS, the world and the map-data connection all re-keyed.
+    let mut sealed = client_config(glyph);
+    sealed.key_exchange = Some(KeyExchange::from_pem(&public).unwrap());
+    let session = login_with(harness.as_addr(), sealed).await;
+    drop(session);
+
+    // Without it the AS takes no handshake.
+    let (_, stage) = login_error_with(harness.as_addr(), client_config(glyph)).await;
+    assert_eq!(stage, libretrv_client::Stage::AsHandshake, "{stage}");
+}

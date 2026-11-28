@@ -22,6 +22,12 @@ listen:
   world:
     - 127.0.0.1
     - 10.0.1.12
+  # The login endpoint and sign-up page of auth.mode libre: plain HTTP, so a loopback, private or
+  # tailnet address only, with Caddy or tailscale serve in front for HTTPS (auth.public_url).
+  # Empty, the default, serves none.
+  auth: []
+  # auth:
+  #   - 127.0.0.1:8791
 
 world:
   # First world port. Each world takes the lowest free port from here up, with no limit on
@@ -74,6 +80,10 @@ world:
   # and fishing pole every other player owns until play gives them. Leave it off until trvd serves
   # the tutorial world, or new players have no mount.
   # tutorial: false
+  # A cornerstone file a new account's slot 0 holds from its start, so that its first claim
+  # raises it: the new-account capture's starter hut is `trvcap cornerstone --claim 2 --conn 2`
+  # of its session. Absent, slot 0 starts empty. Keep the cut in a content folder outside the repo.
+  # starter_cornerstone: /home/you/.local/share/troveps/content/starter-hut.cornerstone.jsonl
   # The base stats every player gets (its stats component's base array), the trv-base-stats/1
   # file `trvcap base-stats` cut from a redacted capture: the one array the official server gave
   # every player. Without it trvd uses its own, which differs from the official one in 18 stats
@@ -167,6 +177,15 @@ world:
   # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
   # and the world's stored edits behind the plaza then sit on other ground.
   # map_seed: 0
+  # The geode hub, served from the atlas's geode item and the geode hub portals: one shared world
+  # made on its first visit and kept, its entry and its ground as captured on a visit, flat ground
+  # beyond, every block protected, no mobs. entry_content is the visit's `trvcap world-entry
+  # --without-own-entity` file, map_columns (optional, needs map_stream: true) its `trvcap
+  # map-columns` file. Both come from a private capture: keep them 0600. Left out, the default,
+  # the geode hub's joins are refused.
+  # geode_hub:
+  #   entry_content: /var/lib/trvd/geode.world-shared.jsonl
+  #   map_columns: /var/lib/trvd/geode.map-columns.jsonl
   # What a hit that takes a player to 0 does. `experimental`, the default: the player dies, its
   # death screen shows, and a few seconds later its key brings it back at the spawn (untried on
   # the real client). `off`: a knockout instead, whole again at the spawn.
@@ -353,3 +372,36 @@ network:
   # budget:
   #   mb: 5120
   #   period: day      # or month (UTC)
+
+auth:
+  # glyph (the default): a Glyph ticket's account id against the allow-list, its signature never
+  # checked; for a LAN or a tailnet of friends, the bench and trv-hc. libre: trvd is the identity
+  # provider. Players sign up on trvd's page (listen.auth) and log in in the game's own login
+  # window, started from the launch kit; only tickets trvd signed log in, and Glyph tickets are
+  # refused for everyone. `trvd auth init` writes the signing key first.
+  mode: glyph
+  # invite: a sign-up needs a code an admin made (`trvctl invite create --uses N --days D`). open:
+  # anyone may sign up. `trvctl auth signup open|invite` (or the admin page) switches it while trvd
+  # runs, and that switch is kept over this key until it is switched back.
+  signup: invite
+  # true: each new sign-up waits for an admin's approval (`trvctl account pending`, then
+  # `trvctl account allow-pending signup-<id>`). A setup code never waits.
+  approval: false
+  # How long a ticket logs in after the login window got it, in hours (1 to 168). The client keeps
+  # its ticket for the session, and a world change re-uses it.
+  ticket_lifetime_h: 12
+  # A ticket's AS login must come from the address that asked for it.
+  bind_ticket_address: true
+  # The ticket signing key (ticket.key) and the key exchange's RSA key live here, written by
+  # `trvd auth init`, readable by trvd only.
+  secrets_dir: /etc/trvd/auth
+  # The address players' clients post their name and password to, scheme and host only:
+  # https://<host> behind Caddy or tailscale serve (the certificate must name the host; the client
+  # checks the name, not the chain). It goes into the launch kit's [Auth] ServerAddress.
+  # public_url: https://trv.example.org
+  # Proxies in front of listen.auth whose X-Forwarded-For names the player's address.
+  trusted_proxies: []
+  # off, allow or require: the client's RSA key exchange ([KeyExchange] PublicKeyFile, the launch
+  # kit's server.pem) at the start of every connection, after which a passive listener cannot
+  # read the session. Require it on a public server.
+  key_exchange: off

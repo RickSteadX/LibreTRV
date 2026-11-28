@@ -303,35 +303,107 @@ pub fn stepped(own: u64, id: &str, kind: &str, progress: i64, held_count: usize)
     update(own, out)
 }
 
-/// The 0x23A delta of a completion at `ms` (OBSERVED, the hub-world golden): f6 op 2 the base's f2
-/// (and an `interacted`'s own f4) to 1, of `held_count`; f8 op 1 `{0: ms}`, of `done_count`; f11
-/// the category's count, of the adventurer's `today`.
+/// A completion as its 0x23A delta tells it ([`completed_delta`]).
+pub struct Completed<'a> {
+    /// The objective.
+    pub id: &'a str,
+    /// Its type's name.
+    pub kind: &'a str,
+    /// When, Unix ms.
+    pub ms: i64,
+    /// The states held after it, the next step's among them.
+    pub held_count: usize,
+    /// The completions after it.
+    pub done_count: usize,
+    /// Today's counts and its category, when the category's count took it.
+    pub counted: Option<(&'a [i64], i64)>,
+    /// The next step of its thread held with it, and that step's definition.
+    pub next: Option<(&'a Held, Definition<'a>)>,
+    /// The tracked one after it, when it changed.
+    pub tracked: Option<&'a str>,
+}
+
+/// The 0x23A delta of a completion (OBSERVED, the hub-world golden's adventure and the new-account
+/// capture's golden-thread steps, 14 of 14): f6 op 2 the base's f2 (and an `interacted`'s own f4)
+/// to 1, then op 1 the next step's state when one is held with it, of `held_count`; f8 op 1 `{0:
+/// ms}`, of `done_count`; f9 the tracked one when it changed; f11 the category's count when it
+/// took the completion.
 #[must_use]
-pub fn completed_delta(
-    (id, kind): (&str, &str),
-    (held_count, done_count): (usize, usize),
-    ms: i64,
-    (today, category): (&[i64], i64),
-) -> Vec<u8> {
+pub fn completed_delta(completed: &Completed<'_>) -> Vec<u8> {
     let mut base = Vec::new();
     int_field(2, 1, &mut base);
     let mut own = Vec::new();
-    if kind.eq_ignore_ascii_case("interacted") {
+    if completed.kind.eq_ignore_ascii_case("interacted") {
         int_field(4, 1, &mut own);
     }
     let mut out = Vec::new();
-    map_delta(
-        6,
-        held_count,
-        &[(OP_PATCH, id, patch(&base, &own))],
-        &mut out,
-    );
-    map_delta(8, done_count, &[(OP_INSERT, id, completion(ms))], &mut out);
-    if let Ok(at) = usize::try_from(category) {
+    let mut states = vec![(OP_PATCH, completed.id, patch(&base, &own))];
+    if let Some((held, (kind, own))) = completed.next {
+        states.push((OP_INSERT, &held.id, state(held, kind, own)));
+    }
+    map_delta(6, completed.held_count, &states, &mut out);
+    let done = [(OP_INSERT, completed.id, completion(completed.ms))];
+    map_delta(8, completed.done_count, &done, &mut out);
+    if let Some(tracked) = completed.tracked {
+        string_field(9, tracked, &mut out);
+    }
+    if let Some((today, category)) = completed.counted
+        && let Ok(at) = usize::try_from(category)
+    {
         counts_delta(today, &[at], &mut out);
     }
     out.push(END);
     out
+}
+
+/// What an admin's change of a thread changed of 0x23A ([`changed`]): each map's states or
+/// completions taken out and put in, with its count after.
+pub struct Changed<'a> {
+    /// The states held after it.
+    pub held_count: usize,
+    /// The states taken out.
+    pub held_out: Vec<&'a str>,
+    /// The states put in, each with its definition.
+    pub held_in: Vec<(&'a Held, Definition<'a>)>,
+    /// The completions after it.
+    pub done_count: usize,
+    /// The completions taken out.
+    pub done_out: Vec<&'a str>,
+    /// The completions put in, each its id and Unix ms.
+    pub done_in: Vec<(&'a str, i64)>,
+    /// The tracked one after it, when it changed.
+    pub tracked: Option<&'a str>,
+}
+
+/// The own update of an admin's change of a thread (ours, in the accept's and removal's forms):
+/// f6 op 3 each state taken out and op 1 each put in, f8 op 3 and op 1 likewise, f9 when it
+/// changed; a map nothing changed in is left out.
+#[must_use]
+pub fn changed(own: u64, change: &Changed<'_>) -> RawMessage {
+    let mut out = Vec::new();
+    let mut states: Vec<(u8, &str, Vec<u8>)> = (change.held_out.iter())
+        .map(|id| (OP_REMOVE, *id, Vec::new()))
+        .collect();
+    for (held, (kind, own)) in &change.held_in {
+        states.push((OP_INSERT, &held.id, state(held, kind, own)));
+    }
+    if !states.is_empty() {
+        map_delta(6, change.held_count, &states, &mut out);
+    }
+    let mut done: Vec<(u8, &str, Vec<u8>)> = (change.done_out.iter())
+        .map(|id| (OP_REMOVE, *id, Vec::new()))
+        .collect();
+    for (id, ms) in &change.done_in {
+        done.push((OP_INSERT, id, completion(*ms)));
+    }
+    if !done.is_empty() {
+        map_delta(8, change.done_count, &done, &mut out);
+    }
+    if let Some(tracked) = change.tracked {
+        string_field(9, tracked, &mut out);
+    }
+    out.push(END);
+    update(own, out)
 }
 
 /// The own update of a removal, a give-up or an end (INFERRED form: f6 op 3), of `held_count`
@@ -457,7 +529,16 @@ mod tests {
     #[test]
     fn a_completion_and_an_entry_read_back_as_written() {
         let today = [0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0];
-        let delta = completed_delta(("pebble", "npckilled"), (1, 3), 7, (&today, 6));
+        let delta = completed_delta(&Completed {
+            id: "pebble",
+            kind: "npckilled",
+            ms: 7,
+            held_count: 1,
+            done_count: 3,
+            counted: Some((&today, 6)),
+            next: None,
+            tracked: None,
+        });
         let doc = binfab::parse_sections_delta(&delta);
         assert!(doc.is_complete(), "{doc}");
         let root = doc.root().unwrap();

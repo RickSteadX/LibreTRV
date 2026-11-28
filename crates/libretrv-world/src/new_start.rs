@@ -4,9 +4,12 @@
 //! An account is put on the start at its fresh seed: the first time the registry loads its items
 //! while it holds no item, no owned class and no imported profile row ([`is_fresh`]). The registry
 //! then writes [`START_KEY`], the start's version (`"103-473"`), into its `profile_meta` extra
-//! ([`crate::Registry::on_new_start`], once [`crate::Registry::set_new_start`] gave it one), and from then on every
-//! default that depends on the start reads the marker: bags of [`NewStart::bag`] slots, more with
-//! each expansion ([`BAG_SLOTS_KEY`]), a build bag of [`NewStart::build`], the start's items.
+//! ([`crate::Registry::on_new_start`], once [`crate::Registry::set_new_start`] gave it one), and
+//! from then on every default that depends on the start reads the marker: bags of
+//! [`NewStart::bag`] slots, more with each expansion ([`BAG_SLOTS_KEY`]), a build bag of
+//! [`NewStart::build`], the start's items. A start with a starter build
+//! ([`NewStart::cornerstone`]) writes it into the account's slot [`STARTER_SLOT`] in the marker's
+//! transaction, unless the slot has a revision already.
 //!
 //! An account without the marker keeps the older start: 150-slot bags, a 55-slot build bag, every
 //! chest open and the host's starter items. Accounts that existed before the start are never
@@ -25,6 +28,7 @@ use libretrv_store::{AccountId, CLASS_COLLECTION, Store, StoreError};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::cornerstone_file::LotBuild;
 use crate::data::DataError;
 use crate::inventory::{Container, ContainerKind, Inventory};
 use crate::loot::ItemStack;
@@ -100,7 +104,15 @@ pub struct NewStart {
     /// for the others until it runs (trvd's `world.tutorial`: the starter mount, magrider and
     /// fishing pole). False in data/new_account.yaml's.
     pub tutorial: bool,
+    /// The build slot [`STARTER_SLOT`] of an account on the start holds from its fresh seed, as
+    /// its first revision (trvd's `world.starter_cornerstone`, OBSERVED a starter hut): its
+    /// first claim raises it. None in data/new_account.yaml's.
+    pub cornerstone: Option<LotBuild>,
 }
+
+/// The cornerstone slot a fresh account's starter build goes in ([`NewStart::cornerstone`]): the
+/// slot selected at the start (OBSERVED, 0x96 f2 0 at all 10 entries).
+pub const STARTER_SLOT: u8 = 0;
 
 const NEW_ACCOUNT_YAML: &str = include_str!("../../../data/new_account.yaml");
 
@@ -209,6 +221,7 @@ impl NewStart {
                 })
                 .collect(),
             tutorial: false,
+            cornerstone: None,
         };
         let laid = start.lay_out(Inventory::new(), start.bag);
         let outside = start.starter.iter().any(|(kind, at, stack)| {

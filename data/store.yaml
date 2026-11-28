@@ -87,6 +87,7 @@ products:
 # day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
 # name; prices from the id unless given; images ours, by name. A row of an item trvd serves no use of drops out.
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: OBSERVED item and price 0}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_MOUNT_BALL_BUNDT, deal: once, grants: {3: collections/mount/ball_bundt}, credits: 0, image: ui/store/ui_store_mount_bundt.dds, src: "OBSERVED id (its djb2 key), mount, price 0 and a new account's buy (the new-account capture of 2026-11-28); FACT image"}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_ONETIME, deal: once, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_ONETIME, deal: once, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_RECURRING, deal: recurring, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}

@@ -23,6 +23,8 @@
 //!    `world.store` names, over data/store.yaml's rows ([`load_store`]).
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
+//! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
+//!    hub entry's players ([`load_geode_hub`]).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
 //! and the spawn templates, which come from private captures, are described by counts only.
@@ -46,8 +48,10 @@ use libretrv_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_ch
 use libretrv_world::WorldContent;
 use libretrv_world::adventure::Decorations;
 use libretrv_world::adventure::shrines::ShrinePads;
+use libretrv_world::cornerstone_file::{CornerstoneFile, LotBuild};
 use libretrv_world::data::{Data, KitData};
 use libretrv_world::dungeons::{FilePieces, KitDraw, Kits, own_lairs};
+use libretrv_world::new_start::NewStart;
 use libretrv_world::tower::{Tower, TowerData};
 use tracing::{debug, info, warn};
 
@@ -125,6 +129,11 @@ pub struct Prepared {
     pub store: Option<Arc<StoreData>>,
     /// The captured map columns past the entry's, when `world.map_columns` names a file.
     pub map_columns: Option<Arc<CapturedColumns>>,
+    /// The geode hub, when `world.geode_hub` names its capture ([`load_geode_hub`]); `None` on
+    /// the placeholder content, which builds no player.
+    pub geode_hub: Option<crate::GeodeHub>,
+    /// Who may log in and how, with the keys of libre mode (`auth`).
+    pub auth: crate::identity::AuthSettings,
 }
 
 impl Prepared {
@@ -154,6 +163,7 @@ impl std::fmt::Debug for Prepared {
             .field("spawn_templates", &self.spawn_templates)
             .field("product_books", &self.product_books)
             .field("map_columns", &self.map_columns)
+            .field("geode_hub", &self.geode_hub)
             .finish()
     }
 }
@@ -241,6 +251,11 @@ pub enum StartupError {
     /// The base stats file could not be used.
     #[error("world.base_stats: {0}; write it again with trvcap base-stats, or remove the key")]
     BaseStats(#[source] BaseStatsError),
+    /// The starter cornerstone file could not be used.
+    #[error(
+        "world.starter_cornerstone: {0}; write it again with trvcap cornerstone, or remove the key"
+    )]
+    StarterCornerstone(String),
     /// The install's environment blueprints could not be read for the adventure worlds.
     #[error("the adventure worlds' decorations: {0}")]
     Decorations(String),
@@ -270,6 +285,12 @@ pub enum StartupError {
     /// The captured map-column file could not be used.
     #[error("world.map_columns: {0}; write it again with trvcap map-columns, or remove the key")]
     MapColumns(#[source] CapturedColumnsError),
+    /// The geode hub's entry or map-column file could not be used.
+    #[error("world.geode_hub: {0}")]
+    GeodeHub(String),
+    /// The keys of `auth.mode: libre` could not be read.
+    #[error("auth: {0}")]
+    Auth(String),
     /// Neither the install nor the secrets directory gave key material matching the profile.
     #[error(
         "no framing key and IV match profile {build}: from the install: {install}; from \
@@ -617,11 +638,51 @@ pub fn load_hub_entry(
     let entry = HubEntry::new(shared, Arc::new(players), Some(starter));
     let entry = entry.map_err(StartupError::HubEntry)?;
     let entry = if config.world.new_account_start {
-        entry.with_new_start(&content.items, config.world.tutorial)
+        let mut start = NewStart::builtin().clone();
+        start.tutorial = config.world.tutorial;
+        start.cornerstone = (config.world.starter_cornerstone.as_deref())
+            .map(|path| starter_cornerstone(path, content))
+            .transpose()?;
+        entry.with_new_start(start, &content.items)
     } else {
         entry
     };
     Ok(Arc::new(entry))
+}
+
+/// The largest cornerstone file [`starter_cornerstone`] reads: the starter hut's is about 30 KB.
+const MAX_CORNERSTONE_FILE: u64 = 4 << 20;
+
+/// The build of the cornerstone file at `path` (`world.starter_cornerstone`), in `content`'s
+/// terms, as `trvctl cornerstone import` makes it.
+///
+/// # Errors
+///
+/// [`StartupError::StarterCornerstone`] when the file cannot be read, is larger than 4 MiB, is no
+/// cornerstone file or its build does not fit the install.
+fn starter_cornerstone(path: &Path, content: &WorldContent) -> Result<LotBuild, StartupError> {
+    let failed =
+        |why: String| StartupError::StarterCornerstone(format!("{}: {why}", path.display()));
+    let size = std::fs::metadata(path)
+        .map_err(|error| failed(error.to_string()))?
+        .len();
+    if size > MAX_CORNERSTONE_FILE {
+        return Err(failed(format!(
+            "{size} bytes, above the 4 MiB a cornerstone file holds"
+        )));
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| failed(error.to_string()))?;
+    let file = CornerstoneFile::read(&text).map_err(|error| failed(error.to_string()))?;
+    let build = file
+        .build(content)
+        .map_err(|error| failed(error.to_string()))?;
+    info!(
+        cells = build.voxels.len(),
+        fixtures = build.fixtures.len(),
+        stand_ins = build.stand_ins,
+        "a new account's starter cornerstone (world.starter_cornerstone)"
+    );
+    Ok(build)
 }
 
 /// Step 6: the mobs an admin's `!spawn` brings into being, born from the prefabs of `content`
@@ -1079,6 +1140,73 @@ pub(crate) fn load_map_columns(
         .transpose()
 }
 
+/// Step 9: the geode hub `world.geode_hub` names, if any: its entry file, with its column manifest
+/// filled from its map-column file as the hub's is, and the hub entry's players built into it
+/// ([`HubEntry::sibling`]); `None` without the key, or without `hub` (the placeholder content).
+/// Logged by counts only.
+///
+/// # Errors
+///
+/// [`StartupError::GeodeHub`] for a file that cannot be read or an entry trvd cannot build into.
+pub fn load_geode_hub(
+    config: &Config,
+    hub: Option<&HubEntry>,
+) -> Result<Option<crate::GeodeHub>, StartupError> {
+    let Some(geode) = &config.world.geode_hub else {
+        return Ok(None);
+    };
+    let failed = |what: &str, error: &dyn std::fmt::Display| {
+        StartupError::GeodeHub(format!("{what}: {error}"))
+    };
+    let map_columns = match &geode.map_columns {
+        Some(path) => {
+            let columns = CapturedColumns::load(path).map_err(|e| failed("map_columns", &e))?;
+            info!(
+                file = %path.display(),
+                summary = %columns.summary(),
+                "the geode hub's captured map columns loaded"
+            );
+            for warning in content_mode_warnings("world.geode_hub.map_columns", path, PRIVATE) {
+                warn!("{warning}");
+            }
+            Some(Arc::new(columns))
+        }
+        None => None,
+    };
+    let path = &geode.entry_content;
+    let mut captured = CapturedEntryContent::load(path).map_err(|e| failed("entry_content", &e))?;
+    let fill = captured.fill_manifest(map_columns.as_deref(), false);
+    if fill.missing > 0 {
+        warn!(
+            missing = fill.missing,
+            "the geode hub's column manifest lists columns neither its entry nor its map_columns \
+             has: the client waits for them at \"Entering World\""
+        );
+    }
+    info!(
+        file = %path.display(),
+        summary = %captured.summary(),
+        "the geode hub's captured entry loaded"
+    );
+    for warning in content_mode_warnings("world.geode_hub.entry_content", path, PRIVATE) {
+        warn!("{warning}");
+    }
+    let Some(hub) = hub else {
+        return Ok(None);
+    };
+    let entry = hub
+        .sibling(&captured)
+        .map_err(|e| failed("entry_content", &e))?;
+    info!(model = %entry.summary(), "the geode hub's entry as trvd serves it");
+    Ok(Some(crate::GeodeHub {
+        entry: Arc::new(entry),
+        map_columns,
+    }))
+}
+
+/// What a private content file's mode warning says it holds.
+const PRIVATE: &str = "it comes from a private capture";
+
 /// What startup and `check-config` note about the modes of the captured map-column file and its
 /// directory.
 fn map_columns_mode_warnings(path: &Path) -> Vec<String> {
@@ -1168,6 +1296,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         "protocol profile selected"
     );
     let (keys, key_source) = load_keys(config, &profile)?;
+    let auth = crate::identity::AuthSettings::load(&config.auth).map_err(StartupError::Auth)?;
+    info!(mode = ?config.auth.mode, key_exchange = ?config.auth.key_exchange, "auth");
     // Read by steps 4 to 6, dropped when this returns.
     let install = SharedInstall::new(config);
     let content = load_world_content(config, &install)?;
@@ -1307,6 +1437,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             warn!("{warning}");
         }
     }
+    let geode_hub = load_geode_hub(config, hub_entry.as_deref())?;
     Ok(Prepared {
         fingerprint,
         profile,
@@ -1326,6 +1457,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         product_books,
         store,
         map_columns,
+        geode_hub,
+        auth,
     })
 }
 
@@ -1410,6 +1543,19 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     };
     for warning in config.warnings() {
         let _ = writeln!(report, "warning: {warning}");
+    }
+    match crate::identity::AuthSettings::load(&config.auth) {
+        Ok(_) => {
+            let _ = writeln!(
+                report,
+                "auth {:?}: sign-up {:?}, approval {}, key exchange {:?}",
+                config.auth.mode,
+                config.auth.signup,
+                config.auth.approval,
+                config.auth.key_exchange
+            );
+        }
+        Err(error) => problem(&mut report, format!("auth: {error}")),
     }
     let telemetry = &config.telemetry;
     if telemetry.enabled {

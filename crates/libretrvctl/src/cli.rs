@@ -43,9 +43,9 @@ primary first, light second from Crystal on, then the secondary stats, as many a
 drops with (0 Common, 1 Uncommon and Rare, 2 Epic to Crystal, 3 Mystic; 1 a ring) or up to 3 when
 more are given, each from its type's groups. A gem: its element, size, ability and tier, its
 level, and its tier's number of stats, drawn by weight from those its prefab names. STAT is NAME
-or NAME=AMOUNT, the amount within the stat's range at that rarity and level (for gear from
-Radiant up, where the captures show the official value, only that value at that level; else
-trvd's ranges; the install's for gems): physical_damage, magic_damage, maximum_health,
+or NAME=AMOUNT, the amount within the stat's range at that rarity and level (for gear where the
+captures show the official value, Common to Legendary and Radiant up, only that value at that
+level; else trvd's ranges; the install's for gems): physical_damage, magic_damage, maximum_health,
 maximum_health_percent (0.2 is 20 %), health_regen, energy_regen, stability, critical_hit,
 movement_speed, jump, magic_find, lasermancy, attack_speed, critical_damage, light; also
 physical, magic, health, health_percent, crit, crit_damage."
@@ -119,6 +119,13 @@ pub enum Command {
     /// Manage the account allow-list.
     #[command(subcommand)]
     Account(AccountCommand),
+    /// trvd's own accounts (auth.mode libre): the sign-up switch, live tickets, issuing and
+    /// revoking them.
+    #[command(subcommand)]
+    Auth(AuthCommand),
+    /// Invite codes for sign-up (auth.mode libre): make, list, revoke.
+    #[command(subcommand)]
+    Invite(InviteCommand),
     /// Inspect and re-run the one-time profile import (admin only).
     #[command(subcommand)]
     Import(ImportCommand),
@@ -185,6 +192,9 @@ pub enum Command {
     /// Show a player's adventures, give one, or complete one it holds.
     #[command(subcommand)]
     Adventures(AdventuresCommand),
+    /// Show a player's golden thread (the Qubesly quests), set it past a step, or give it back.
+    #[command(subcommand, name = "goldenthread")]
+    GoldenThread(GoldenThreadCommand),
     /// Show a leaderboard, or clear its scores of this period.
     #[command(subcommand)]
     Boards(BoardsCommand),
@@ -565,6 +575,32 @@ pub enum AdventuresCommand {
     },
 }
 
+/// `goldenthread` verbs.
+#[derive(Debug, Subcommand)]
+pub enum GoldenThreadCommand {
+    /// A player's golden thread: the step it holds and how many are done.
+    Show {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Mark a player's golden thread done up to a step and hold the next (the whole thread at
+    /// its last step).
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The last step done: its id, or its number as the ids spell it (09).
+        step: String,
+    },
+    /// Give a player's golden thread back from its start, as a new account begins it.
+    Reset {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+}
+
 /// `boards` verbs.
 #[derive(Debug, Subcommand)]
 pub enum BoardsCommand {
@@ -918,6 +954,70 @@ pub enum GemCommand {
     },
 }
 
+/// `invite` verbs.
+#[derive(Debug, Subcommand)]
+pub enum InviteCommand {
+    /// Make an invite code; it is shown this once.
+    Create {
+        /// Sign-ups it takes.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        uses: u32,
+        /// Days it lives; 0 for no end.
+        #[arg(long, default_value_t = 7, value_name = "D")]
+        days: u32,
+        /// Who it is for.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// List the invite and setup codes (without the codes).
+    List,
+    /// Make a code stop working.
+    Revoke {
+        /// The code's id (`invite list`).
+        id: i64,
+    },
+}
+
+/// `auth` verbs.
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Show the auth mode, the sign-up rules in force, the key exchange and the counts.
+    Status,
+    /// Switch sign-up to open or by invite, and approval of each sign-up on or off; the switch is
+    /// kept over trvd.yaml's auth.signup and auth.approval.
+    Signup {
+        /// open: anyone may sign up; invite: a code is needed.
+        #[arg(value_enum)]
+        mode: SignupArg,
+        /// Each new sign-up waits for `account allow-pending signup-<id>`.
+        #[arg(long, value_enum, value_name = "on|off")]
+        approval: Option<OnOff>,
+    },
+    /// List the live tickets, of one account or all.
+    Sessions {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: Option<AccountRef>,
+    },
+    /// Issue a ticket for an account as the login endpoint signs one, bound to no address, and
+    /// write it to a file (mode 0600) for a test client's -T; it logs in as the account until it
+    /// expires or is revoked.
+    Ticket {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The file the ticket goes to.
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Revoke every live ticket of an account and end its session.
+    Revoke {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+}
+
 /// `account` verbs.
 #[derive(Debug, Subcommand)]
 pub enum AccountCommand {
@@ -948,6 +1048,17 @@ pub enum AccountCommand {
         /// Display name for tables and logs (never an email).
         #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
         name: Option<DisplayName>,
+    },
+    /// Make a one-use code that sets an existing account's login name and password on trvd's
+    /// sign-up page (a Glyph-era account's first, or a forgotten password's new one); it keeps
+    /// its profile. Shown this once.
+    SetupCode {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Days it lives; 0 for no end.
+        #[arg(long, default_value_t = 7, value_name = "D")]
+        days: u32,
     },
     /// Make an account's player staff (privilege 400, which the client needs to open a community
     /// chest) or a player again (100); audited, and seen at once by a player in a world.
@@ -1279,6 +1390,15 @@ pub enum OnOff {
     On,
     /// Off.
     Off,
+}
+
+/// How players sign up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SignupArg {
+    /// Anyone may sign up.
+    Open,
+    /// A sign-up needs an invite code.
+    Invite,
 }
 
 /// World kinds.

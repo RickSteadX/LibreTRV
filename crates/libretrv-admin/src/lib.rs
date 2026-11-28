@@ -23,6 +23,7 @@
 pub mod access;
 pub mod client;
 pub mod grants;
+pub mod http;
 pub mod request;
 pub mod results;
 pub mod server;
@@ -56,7 +57,11 @@ pub use request::{
     AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams,
     CurrencyName, MetricsSetParams, StoreGrantParams, WALLET_GRANT_MAX, WalletGrantParams,
 };
-pub use request::{CHALLENGE_MINUTES_MAX, ChallengeStartParams};
+pub use request::{
+    AuthSessionsParams, AuthSignupParams, CODE_DAYS_MAX, INVITE_NOTE_MAX, INVITE_USES_MAX,
+    InviteCreateParams, InviteRevokeParams, SetupCodeParams, SignupMode,
+};
+pub use request::{CHALLENGE_MINUTES_MAX, ChallengeStartParams, GoldenThreadParams};
 pub use request::{ClubParams, CraftingSkillParams, GARDEN_AGE_MAX, GardenAgeParams};
 pub use request::{
     DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, TOME_CHARGE_MAX, TomeSetParams,

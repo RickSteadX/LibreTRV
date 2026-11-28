@@ -1020,6 +1020,9 @@ impl WorldHost {
                 .dungeon_marks(to)
                 .map(|message| one(message, world))
                 .unwrap_or_default(),
+            WorldEvent::QuestCompleted { player } if own(*player) => {
+                one(protocol::world_line(protocol::QUEST_COMPLETE_LINE), world)
+            }
             WorldEvent::PropRemoved { entity, position } => {
                 one(protocol::object_despawn(entity.0, *position), world)
             }

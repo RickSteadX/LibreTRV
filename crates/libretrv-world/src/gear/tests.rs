@@ -179,6 +179,47 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
 }
 
 #[test]
+fn a_dropped_piece_below_radiant_rolls_the_official_values() {
+    use stat_kind::{MAXIMUM_HEALTH, PHYSICAL_DAMAGE};
+    // A zone-1 lair chest's Rare hat (OBSERVED, the new-account capture's 9 Rare hats and faces):
+    // maximum health 91 at 0 stars and 137 at 5, no spread, and one secondary of its first group.
+    let mut sword = sword();
+    sword.gear.as_mut().unwrap().rolls[0].stat = PHYSICAL_DAMAGE.stat;
+    for seed in 0..20 {
+        let rare = roll(&hat(0), item_rarity::RARE, 0, seed, gear()).unwrap();
+        assert_eq!(kinds(&rare)[0], MAXIMUM_HEALTH);
+        assert_eq!((rare.rolls[0].value, rare.rolls[0].top), (91.0, 137.0));
+        assert_eq!(rare.stats[0].amount, 91.0);
+        assert_eq!((rare.rolls.len(), rare.secondaries), (2, 1));
+        // An Uncommon weapon's physical damage 20 to 35 (6 pieces), an Epic one's 78 to 137 with
+        // two secondaries.
+        let uncommon = roll(&sword, item_rarity::UNCOMMON, 0, seed, gear()).unwrap();
+        assert_eq!(
+            (uncommon.rolls[0].value, uncommon.rolls[0].top),
+            (20.0, 35.0)
+        );
+        let epic = roll(&sword, item_rarity::EPIC, 2, seed, gear()).unwrap();
+        assert_eq!((epic.rolls[0].value, epic.rolls[0].top), (78.0, 137.0));
+        assert_eq!(epic.secondaries, 2);
+    }
+    // The Legendary hat's 362 (INFERRED) has no 5-star value: forge.yaml's star gain gives it.
+    let gains = &crate::forge::ForgeData::builtin().star_gain;
+    let gain = gains.of(MAXIMUM_HEALTH, item_rarity::LEGENDARY).unwrap();
+    let legendary = roll(&hat(0), item_rarity::LEGENDARY, 0, 1, gear()).unwrap();
+    assert_eq!(legendary.rolls[0].value, 362.0);
+    assert!((f64::from(legendary.rolls[0].top) - 362.0 * gain).abs() < 0.01);
+    // A Relic weapon, trvd's own range, stays above the Legendary one.
+    let relic = range(
+        PHYSICAL_DAMAGE,
+        sword.item_type,
+        item_rarity::RELIC,
+        0,
+        gear(),
+    );
+    assert!(relic.0 > 214.0, "{relic:?}");
+}
+
+#[test]
 fn a_new_roll_takes_its_stats_official_star_gain() {
     // A Shadow3 hat's maximum health, which data/gear_values.yaml has no row for: its 5-star value
     // over its 0-star one is the goldens' for that stat at Shadow3 (forge.yaml); at Shadow4, where
@@ -356,15 +397,15 @@ fn what_the_admin_gives_is_taken_and_checked() {
         amount,
         PieceRefusal::Amount {
             stat: MAXIMUM_HEALTH,
-            low: 90.0,
-            high: 100.0,
+            low: 23.0,
+            high: 23.0,
             rarity: "Common".into(),
             level: 0
         }
     );
     assert_eq!(
         amount.to_string(),
-        "maximum_health must be from 90 to 100 at Common and level 0"
+        "maximum_health must be from 23 to 23 at Common and level 0"
     );
     assert_eq!(
         refused(
@@ -522,8 +563,8 @@ fn a_new_crystal_piece_rolls_the_official_light_and_a_mystic2_one_trvds() {
     for row in GearValues::builtin().rows.iter() {
         let gain = gains.of(row.kind(), row.rarity);
         assert!(gain.is_some() || row.stat != LIGHT.stat, "{row:?}");
-        if let Some(gain) = gain {
-            assert!((row.high / row.low - gain).abs() < 1e-4, "{row:?}");
+        if let (Some(gain), Some(high)) = (gain, row.high) {
+            assert!((high / row.low - gain).abs() < 1e-4, "{row:?}");
         }
     }
     // A Crystal1 weapon's Light is 100 at 0 stars and 400 at 5, a Crystal3 ring's 175 and 250,

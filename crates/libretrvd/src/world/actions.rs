@@ -37,8 +37,8 @@
 //! rest, counting the relays, as it does movement ([`super::host::TICKS_IN_FLIGHT`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -64,7 +64,6 @@ use super::content::Catalog;
 use super::host::{Delivery, Strike};
 use super::inbox::Inbox;
 use super::net_event::{self, Param};
-use crate::net::lock;
 use crate::protocol;
 use crate::server::Shared;
 use crate::store_actor::WorldHandle;
@@ -137,10 +136,6 @@ pub(crate) const MAX_HIDE_REASON: i64 = 1 << 30;
 
 /// The equipment's slot types, the length of 0x84 field 2 (FACT, the table at `0x141351520`).
 const EQUIPMENT_SLOTS: u64 = 53;
-
-/// Largest world clock trvd takes from a client, in seconds (about 31 years); ours. The official
-/// worlds' clocks were minutes to an hour (s7-net-events section 5.2).
-pub(crate) const MAX_WORLD_CLOCK: f64 = 1e9;
 
 /// A held class basic attack swings this long after its begin, then every [`SWING_PERIOD`]
 /// (OBSERVED: the first hit 0.19 to 0.36 s after the begin, then a median of 0.407 s;
@@ -475,42 +470,23 @@ fn shot_input(
 
 // the world clock
 
-/// One world's clock in seconds, shared by the game connections of its instance: `MovementUpdate`'s
-/// f64, which `Confirm` repeats and the server resends every 60 s (the official entry's starting
-/// value is in a message still UNKNOWN, s7-net-events section 5.2). It runs from trvd's start; a
-/// player entering an empty world sets it from its first `MovementUpdate` (s7-net-events section
-/// 15 item 2), so the first player is never contradicted and later ones share it, one clock per
-/// world as on the official server.
+/// One world's clock in seconds, shared by the game connections of its instance: the world's age
+/// since it began (OBSERVED, the new-account capture: every entry told the world's own age, a new
+/// adventure world a few seconds, a hub its minutes; `crate::protocol::WorldTime`). Each entry
+/// tells it in `WORLD_DATA` f9 and `WORLD_004DBA16`, and the client's `MovementUpdate`, `Confirm`
+/// and `Ping` carry it on from there, so a late joiner shares the first one's sky and no client
+/// sets it. `ReceiveWorldTimeSynchronization` goes on whole world minutes (OBSERVED, 24 of 24 at
+/// k·60 s + 0 to 40 ms; [`WorldClock::next_sync`]).
 #[derive(Debug)]
 pub(crate) struct WorldClock {
-    state: Mutex<ClockState>,
-}
-
-#[derive(Debug)]
-struct ClockState {
-    /// When the clock read `base`.
-    origin: std::time::Instant,
-    base: f64,
-    /// A client's clock set it since the world was last empty.
-    anchored: bool,
-    /// How many times a client's clock set it ([`WorldClock::anchors`]).
-    anchors: u64,
-    /// Players in the world, counted by their game connections.
-    present: usize,
+    /// When the world began.
+    born: std::time::Instant,
 }
 
 impl WorldClock {
-    /// A clock that read 0 at `start`, trvd's start.
-    pub(crate) fn new(start: std::time::Instant) -> Self {
-        Self {
-            state: Mutex::new(ClockState {
-                origin: start,
-                base: 0.0,
-                anchored: false,
-                anchors: 0,
-                present: 0,
-            }),
-        }
+    /// The clock of a world that began at `born`.
+    pub(crate) fn new(born: std::time::Instant) -> Self {
+        Self { born }
     }
 
     /// The world's seconds now.
@@ -520,49 +496,24 @@ impl WorldClock {
 
     /// The world's seconds at `at`, as an effect's start or a bullet's spawn carries them.
     pub(crate) fn at(&self, at: std::time::Instant) -> f64 {
-        let state = lock(&self.state);
-        state.base + at.saturating_duration_since(state.origin).as_secs_f64()
+        at.saturating_duration_since(self.born).as_secs_f64()
     }
 
-    /// A player entered the world.
-    pub(crate) fn entered(&self) {
-        let mut state = lock(&self.state);
-        state.present = state.present.saturating_add(1);
+    /// The world's time at `at`, as an entry tells it ([`crate::protocol::world_clock`]).
+    pub(crate) fn time_at(&self, at: std::time::Instant) -> crate::protocol::WorldTime {
+        crate::protocol::WorldTime { age: self.at(at) }
     }
 
-    /// A player left the world; once it is empty, the next client's clock sets the world's again.
-    pub(crate) fn left(&self) {
-        let mut state = lock(&self.state);
-        state.present = state.present.saturating_sub(1);
-        if state.present == 0 {
-            state.anchored = false;
+    /// The first time from `at` on that the clock reads a whole multiple of `period`, when the
+    /// world's time synchronization falls due (module docs).
+    pub(crate) fn next_sync(&self, at: std::time::Instant, period: Duration) -> std::time::Instant {
+        let period = period.as_secs_f64();
+        if period <= 0.0 {
+            return at;
         }
-    }
-
-    /// A client's `MovementUpdate` clock: it sets the world clock when none did since the world was
-    /// last empty, and it is a plausible value (0 to [`MAX_WORLD_CLOCK`]).
-    pub(crate) fn observe(&self, client: f64) {
-        if self.observe_at(client, std::time::Instant::now()) {
-            debug!("the world clock continues from the first player's");
-        }
-    }
-
-    fn observe_at(&self, client: f64, at: std::time::Instant) -> bool {
-        let mut state = lock(&self.state);
-        if state.anchored || state.present == 0 || !(0.0..=MAX_WORLD_CLOCK).contains(&client) {
-            return false;
-        }
-        state.origin = at;
-        state.base = client;
-        state.anchored = true;
-        state.anchors += 1;
-        true
-    }
-
-    /// How many times a client's clock set the world's: a connection thread sets it, so the
-    /// world's tick tells a run's start on the new clock when the count moved.
-    pub(crate) fn anchors(&self) -> u64 {
-        lock(&self.state).anchors
+        let age = self.at(at);
+        let due = (age / period).ceil() * period;
+        at + Duration::from_secs_f64((due - age).max(0.0))
     }
 }
 
@@ -1174,9 +1125,10 @@ enum Held {
 }
 
 impl Actions {
-    /// The player entered its world at `now`: time synchronizations follow every `period`.
-    pub(super) fn entered(&mut self, now: Instant, period: Duration) {
-        self.sync = Some((now + period, period));
+    /// The player entered its world: time synchronizations follow at `first`, then every
+    /// `period` ([`WorldClock::next_sync`]).
+    pub(super) fn entered(&mut self, first: Instant, period: Duration) {
+        self.sync = Some((first, period));
     }
 
     /// Keeps the player's rides to what the world host marks in its `inbox`.
@@ -2473,8 +2425,11 @@ impl Actions {
             && at <= now
         {
             frames.push(vec![protocol::world_time_sync(context.clock.now())]);
-            let next = at + period;
-            self.sync = Some((if next > now { next } else { now + period }, period));
+            let mut next = at + period;
+            while next <= now && !period.is_zero() {
+                next += period;
+            }
+            self.sync = Some((next, period));
         }
         frames
     }
@@ -3326,7 +3281,9 @@ mod tests {
         let mut f = Fixture::new();
         assert_eq!(f.actions.next_due(), None, "not before the entry");
         let start = f.now;
-        f.actions.entered(start, Duration::from_secs(60));
+        // The world clock's next whole minute is 60 s off (WorldClock::next_sync).
+        f.actions
+            .entered(start + Duration::from_secs(60), Duration::from_secs(60));
         assert_eq!(f.actions.next_due(), Some(start + Duration::from_secs(60)));
         f.later(59_000);
         assert!(f.due().is_empty());
@@ -3339,10 +3296,10 @@ mod tests {
             (12, "ReceiveWorldTimeSynchronization", Some(359))
         );
         assert_eq!(f.actions.next_due(), Some(start + Duration::from_secs(120)));
-        // A connection that fell far behind sends one, not a burst.
+        // A connection that fell far behind sends one, not a burst, and keeps to whole minutes.
         f.later(300_000);
         assert_eq!(f.due().len(), 1);
-        assert_eq!(f.actions.next_due(), Some(f.now + Duration::from_secs(60)));
+        assert_eq!(f.actions.next_due(), Some(start + Duration::from_secs(420)));
     }
 
     #[test]
@@ -4190,36 +4147,14 @@ rings:
     }
 
     #[test]
-    fn the_world_clock_continues_the_first_players_clock() {
-        let start = std::time::Instant::now();
-        let clock = WorldClock::new(start);
-        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
-        // From trvd's start.
-        assert!((clock.at(at(10.0)) - 10.0).abs() < 1e-9);
-        // Nobody in the world: a client's clock is not taken.
-        assert!(!clock.observe_at(2640.0, at(10.0)));
-        // The first player's first MovementUpdate sets it, if plausible; later ones do not.
-        clock.entered();
-        assert!(!clock.observe_at(f64::NAN, at(11.0)));
-        assert!(!clock.observe_at(-1.0, at(11.0)));
-        assert!(!clock.observe_at(MAX_WORLD_CLOCK * 2.0, at(11.0)));
-        assert!(clock.observe_at(2640.0, at(12.0)));
-        assert!((clock.at(at(13.5)) - 2641.5).abs() < 1e-9);
-        clock.entered();
-        assert!(!clock.observe_at(5.0, at(14.0)), "a second player");
-        assert!((clock.at(at(14.0)) - 2642.0).abs() < 1e-9);
-        // Once the world is empty, the next player's clock sets it again.
-        clock.left();
-        assert!(!clock.observe_at(5.0, at(15.0)), "a player is still there");
-        clock.left();
-        assert!(
-            (clock.at(at(20.0)) - 2648.0).abs() < 1e-9,
-            "it keeps running"
-        );
-        clock.entered();
-        assert!(clock.observe_at(240.0, at(21.0)));
-        assert!((clock.at(at(22.0)) - 241.0).abs() < 1e-9);
-        assert!(clock.now() > 0.0);
+    fn the_world_clock_reads_the_worlds_age_and_syncs_on_whole_minutes() {
+        let born = std::time::Instant::now();
+        let clock = WorldClock::new(born);
+        let at = |seconds: f64| born + Duration::from_secs_f64(seconds);
+        assert!((clock.at(at(130.5)) - 130.5).abs() < 1e-9);
+        let minute = Duration::from_secs(60);
+        assert!((clock.at(clock.next_sync(at(130.5), minute)) - 180.0).abs() < 1e-6);
+        assert!((clock.at(clock.next_sync(at(180.0), minute)) - 180.0).abs() < 1e-6);
     }
 
     #[test]

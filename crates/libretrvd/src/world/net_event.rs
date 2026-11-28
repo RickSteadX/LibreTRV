@@ -854,15 +854,21 @@ pub(crate) const SET_HIDDEN: &str = "SetHidden";
 /// An objective done, `(string id)` on the own 0x23A (FACT, the client's reader `FUN_140724f90`;
 /// OBSERVED first in its frame).
 pub(crate) const ON_COMPLETED_OBJECTIVE: &str = "OnCompletedObjective";
+/// A window opened, `(string name)` on the own 0x23A (FACT, the set's signature; OBSERVED: sent
+/// for `ClaimsUI`, `StoreUI`, `ActivityTrackerUI` and `WelcomeUI` while a step of that window was
+/// held, and at no other window's opening): the `activeUI` objectives' hook.
+pub(crate) const SEND_EVENT_ACTIVE_UI: &str = "SendEventActiveUI";
 /// Field 4 of the objectives' events: 285, the own 0x23A.
 pub(crate) const OBJECTIVES_COMPONENT_ID: u32 = component(REQUEST_ADVENTURE);
+const _: () = assert!(component(SEND_EVENT_ACTIVE_UI) == OBJECTIVES_COMPONENT_ID);
 /// The objectives' requests trvd serves (`crate::world::game`), each with
 /// [`OBJECTIVES_COMPONENT_ID`].
-pub(crate) const OBJECTIVE_EVENTS: [&str; 4] = [
+pub(crate) const OBJECTIVE_EVENTS: [&str; 5] = [
     REQUEST_ADVENTURE,
     TRACK_OBJECTIVE,
     REMOVE_OBJECTIVE,
     SET_HIDDEN,
+    SEND_EVENT_ACTIVE_UI,
 ];
 
 /// The id and giver of a [`REQUEST_ADVENTURE`]; `None` in another layout.
@@ -877,7 +883,8 @@ pub(crate) fn adventure_request(params: &[Param]) -> Option<(String, i64)> {
     }
 }
 
-/// The id a [`TRACK_OBJECTIVE`] or [`REMOVE_OBJECTIVE`] names first; `None` in another layout.
+/// The id a [`TRACK_OBJECTIVE`] or [`REMOVE_OBJECTIVE`] names first, or the window a
+/// [`SEND_EVENT_ACTIVE_UI`] names; `None` in another layout.
 #[must_use]
 pub(crate) fn objective_named(params: &[Param]) -> Option<String> {
     String::from_utf8(params.first()?.as_text()?.to_vec()).ok()

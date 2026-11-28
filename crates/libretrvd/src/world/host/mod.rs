@@ -71,8 +71,8 @@ use std::time::Instant;
 use libretrv_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
-    BlockConverter, EffectMappings, ItemDef, Picker, Polymorph, UseKind, collection_type,
-    prefab_key,
+    BlockConverter, EffectMappings, HUB_PORTAL, ItemDef, Picker, PlacedPortal, Polymorph,
+    PortalBook, UseKind, collection_type, prefab_key,
 };
 use libretrv_store::{
     Aabb, AccountId, Actor, Store, StoreError, Wallet, World, WorldId, WorldKind,
@@ -128,6 +128,7 @@ mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 mod contests;
 pub(crate) use contests::Contests;
+pub(crate) use golden_thread::GoldenThreadChange;
 pub(crate) use progression::ProgressionRefused;
 pub(crate) use star_bar::DailySet;
 pub(crate) use subclass::SubclassRefused;
@@ -142,6 +143,7 @@ mod encode;
 mod flask;
 mod forge;
 mod garden;
+mod golden_thread;
 mod lootbox;
 mod mapdata;
 mod market;
@@ -381,6 +383,22 @@ pub(crate) struct AdventureGrounds {
     pub(crate) pool: Option<Arc<GroundPool>>,
     /// The deflate level of the columns its terrains encode (`world.column_deflate_level`).
     pub(crate) column_level: u32,
+    /// The geode hub (`world.geode_hub`), which the factory makes beside these; without it a
+    /// geode hub world is no instance and its visits are refused (`crate::travel`).
+    pub(crate) geode: Option<GeodeGround>,
+}
+
+/// The geode hub trvd serves when `world.geode_hub` names its capture (`crate::travel`): its
+/// entry with the players built in, and its ground, the entry's and the captured columns with
+/// flat ground beyond, as the hub's (no generated ground), every block protected and no mob.
+#[derive(Clone)]
+pub(crate) struct GeodeGround {
+    /// What a player entering it gets: its captured entry ([`HubEntry::sibling`]).
+    pub(crate) entry: Arc<HubEntry>,
+    /// Its terrain and its columns' block-entity updates, streamed as the hub's are.
+    pub(crate) map: MapStream,
+    /// The blocks its columns cover ([`columns::extent`]): its bounds and its one protected area.
+    pub(crate) bounds: Aabb,
 }
 
 impl AdventureGrounds {
@@ -400,6 +418,7 @@ impl AdventureGrounds {
             ore_scale: None,
             pool: None,
             column_level: libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL,
+            geode: None,
         }
     }
 
@@ -461,6 +480,28 @@ impl AdventureGrounds {
         let spawn = ground.spawn_column();
         let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
         Ok(self.pooled(ColumnTerrain::from_set(set, &content.blocks, spawn)?))
+    }
+}
+
+/// The setup of the geode hub, `geode`: the hub's `config` within its columns' extent, its
+/// captured terrain, streamed as the hub's are when streaming is on, every block protected (ours:
+/// the official one refused building, INFERRED as in the hub), nothing placed and no residents.
+fn geode_setup(
+    geode: &GeodeGround,
+    config: &libretrv_world::InstanceConfig,
+    adventure: &AdventureGrounds,
+) -> InstanceSetup {
+    let mut config = config.clone();
+    config.bounds = geode.bounds;
+    config.stream = geode.map.settings;
+    InstanceSetup {
+        config,
+        generator: Box::new(adventure.pooled(geode.map.terrain.clone())),
+        initial_protection: vec![InitialArea {
+            bounds: geode.bounds,
+            label: format!("the {}", WorldKind::GeodeHub),
+        }],
+        initial_objects: Vec::new(),
     }
 }
 
@@ -1074,6 +1115,9 @@ pub(crate) struct WorldHost {
     block_entities: BlockEntities,
     /// No block-entity updates, those of every other world's columns.
     no_block_entities: BlockEntities,
+    /// The geode hub (`world.geode_hub`): its entry, whose spawns its players see, and its
+    /// columns' block-entity updates.
+    geode: Option<GeodeGround>,
     /// The block tool of every player, as libretrv-world decides its hits with it
     /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
     /// ([`build::hit_damage`]), the same for all, since every player trvd builds has trvd's
@@ -1254,6 +1298,21 @@ const PERSONAL_CHEST: &str = "placeable/chest_personal_basic_interactive";
 fn away(cell: BlockPos, at: Position) -> f32 {
     let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
     ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
+}
+
+/// The portal data of the captured spawn `spawn`: its prefab's in `book` when it names one (`!`
+/// before its path, as captured), else its own entity's 0x134.
+fn spawn_portal(
+    spawn: &protocol::messages::WorldSpawnEntity,
+    book: &PortalBook,
+) -> Option<PlacedPortal> {
+    match spawn.asset_path.as_deref() {
+        Some(path) => book.get(path.trim_start_matches('!')).copied(),
+        None => {
+            let entity = libretrv_content::binfab::parse_entity(&spawn.entity).ok()?;
+            PlacedPortal::of(&entity)
+        }
+    }
 }
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
@@ -1451,7 +1510,15 @@ impl WorldHost {
         // objects, each streamed as an adventure world, every block protected; a club's world is
         // its template's flat ground, streamed alike ([`club_setup`]).
         let content = Arc::clone(&world_content);
+        let geode = adventure.geode.clone();
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+            if let Some(geode) = adventure
+                .geode
+                .as_ref()
+                .filter(|_| spec.kind == WorldKind::GeodeHub)
+            {
+                return Ok(geode_setup(geode, &tiered.hub.config, &adventure));
+            }
             let tower = adventure.tower.as_ref();
             let lobby = tower.filter(|_| spec.kind == WorldKind::TowerLobby);
             if let Some(pads) = spec.pads.or(lobby.map(|tower| tower.lobby())) {
@@ -1486,7 +1553,10 @@ impl WorldHost {
                     version,
                 );
             }
-            let generated = matches!(spec.kind, WorldKind::Adventure | WorldKind::SkyRealm);
+            let generated = matches!(
+                spec.kind,
+                WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::Tutorial
+            );
             let Some(world) = spec.tier.filter(|_| generated) else {
                 return factory.setup(spec);
             };
@@ -1502,7 +1572,7 @@ impl WorldHost {
                 .unwrap_or_default();
             let mut config = tiered.adventure.config.clone();
             let (min, max) = match world.realm {
-                Realm::Adventure => columns::ADVENTURE_STREAM_BOUNDS,
+                Realm::Adventure | Realm::Tutorial => columns::ADVENTURE_STREAM_BOUNDS,
                 Realm::Sky => columns::SKY_STREAM_BOUNDS,
             };
             config.bounds = Aabb::from_corners(min, max);
@@ -1561,6 +1631,7 @@ impl WorldHost {
             player_health: f64::from(entry.players().stats().max_health()),
             hub_columns: map.is_some(),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
+            geode,
             no_block_entities: BlockEntities::default(),
             tool: BlockTool {
                 power: build::BLOCK_TOOL_POWER,
@@ -1632,12 +1703,16 @@ impl WorldHost {
                 continue;
             }
             // A club's world is served on demand, on its first entry, so that
-            // every club ever made does not cost a thread and a port at boot.
-            if world.kind.is_club() {
+            // every club ever made does not cost a thread and a port at boot; the geode hub on
+            // its first visit, when trvd serves it (`crate::travel`).
+            if world.kind.is_club() || world.kind == WorldKind::GeodeHub {
                 continue;
             }
             if world.tier.is_some()
-                || matches!(world.kind, WorldKind::TowerLobby | WorldKind::SkyRealm)
+                || matches!(
+                    world.kind,
+                    WorldKind::TowerLobby | WorldKind::SkyRealm | WorldKind::Tutorial
+                )
             {
                 tier_worlds.push(world.id);
             }
@@ -1718,13 +1793,47 @@ impl WorldHost {
     }
 
     /// The block-entity updates the columns of `world` carry: the hub's captured ones in the hub
-    /// with map columns, none elsewhere.
+    /// with map columns, the geode hub's in it, none elsewhere.
     pub(crate) fn block_entities_of(&self, world: WorldId) -> &BlockEntities {
         if self.column_hub(world) {
-            &self.block_entities
-        } else {
-            &self.no_block_entities
+            return &self.block_entities;
         }
+        match self.geode.as_ref().filter(|_| self.is_geode(world)) {
+            Some(geode) => &geode.map.block_entities,
+            None => &self.no_block_entities,
+        }
+    }
+
+    /// Whether `world` is the geode hub.
+    fn is_geode(&self, world: WorldId) -> bool {
+        (self.registry.instance(world))
+            .is_some_and(|instance| instance.kind() == WorldKind::GeodeHub)
+    }
+
+    /// Whether trvd serves the geode hub (`world.geode_hub`).
+    pub(crate) fn serves_geode(&self) -> bool {
+        self.geode.is_some()
+    }
+
+    /// The spawn of the captured entity `id` that `session`'s player's world shows: the geode
+    /// hub's entry's in the geode hub, the hub entry's in every other world whose entry holds
+    /// it, all but a tier's and the Sky Realm's ground; `None` for any other id.
+    fn entry_spawn(
+        &self,
+        session: SessionId,
+        id: u64,
+    ) -> Option<&protocol::messages::WorldSpawnEntity> {
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        if instance.adventure_ground().is_some() {
+            return None;
+        }
+        let entry = match &self.geode {
+            Some(geode) if instance.kind() == WorldKind::GeodeHub => &geode.entry,
+            _ => &self.entry,
+        };
+        entry
+            .spawn_burst()
+            .find(|spawn| spawn.entity_id == Some(id))
     }
 
     /// Gives players `max` health from their entry on, the maximum the hub entry's players have
@@ -2246,6 +2355,13 @@ impl WorldHost {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
+        // The objectives that name the entity's prefab move first, whatever answers the begin
+        // (`golden_thread`).
+        let prefab = self.subject_prefab(session, subject);
+        if let Some(prefab) = &prefab {
+            let event = libretrv_world::adventures::Event::Interacted { prefab };
+            self.adventure_event(session, &event);
+        }
         let named = u64::try_from(subject).ok().map(EntityId);
         let now = Instant::now();
         if named.is_some_and(|key| self.registry.use_key(session, key, counter, now)) {
@@ -2347,6 +2463,11 @@ impl WorldHost {
             return;
         }
         if self.claim_on_wire(store, session, subject) {
+            return;
+        }
+        // A Qubesly's, the Rally Blade's or a hub board's begin stands (`golden_thread`).
+        if prefab.is_some_and(|prefab| self.leaves_unanswered(&prefab)) {
+            trace!(session = %session, "a begin left unanswered, as the official server left it");
             return;
         }
         if let Some(events) = named.and_then(|_| self.registry.use_skulls(session, named, now)) {
@@ -2639,8 +2760,11 @@ impl WorldHost {
         self.trips = Some(trips);
     }
 
-    /// Where the placed object shown as `subject` in `session`'s player's world leads, when it is
-    /// a portal of the install's whose world trvd serves ([`crate::travel::portal_destination`]).
+    /// Where the object shown as `subject` in `session`'s player's world leads, when it is a
+    /// portal of the install's whose world trvd serves ([`crate::travel::portal_destination`]): a
+    /// placed one, or a hub portal among its world's entry's spawns ([`WorldHost::entry_spawn`]:
+    /// the geode hub's to the hub, the hub's to the geode hub). A captured spawn of another type
+    /// stays unserved: a type-14 one may be another world's than the Radiant Ruins' (ours).
     fn placed_portal(
         &self,
         session: SessionId,
@@ -2648,11 +2772,18 @@ impl WorldHost {
     ) -> Option<crate::travel::Destination> {
         let subject = EntityId(u64::try_from(subject).ok()?);
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let book = &self.registry.content().portals;
         let object = instance
             .objects()
-            .find(|object| object.entity == Some(subject))?;
-        let portal = self.registry.content().portals.get(&object.path)?;
-        crate::travel::portal_destination(portal)
+            .find(|object| object.entity == Some(subject));
+        let portal = match object {
+            Some(object) => *book.get(&object.path)?,
+            None => {
+                let spawn = self.entry_spawn(session, subject.0)?;
+                spawn_portal(spawn, book).filter(|portal| portal.kind == HUB_PORTAL)?
+            }
+        };
+        crate::travel::portal_destination(&portal, self.serves_geode())
     }
 
     /// Asks for `session`'s player's world change to `to` ([`crate::travel::serve_trips`]);
@@ -2830,6 +2961,9 @@ impl WorldHost {
             EquipRequest::Unequip => self.registry.unequip(session, slot)?,
             EquipRequest::Remove => self.registry.unequip_and_remove(session, slot)?,
         };
+        if request == EquipRequest::Equip {
+            self.equipped_objectives(session, &events);
+        }
         let Some(kept) = self.repick(session) else {
             self.route(events, None);
             self.follow_weapon(store, session, weapon);
@@ -3498,7 +3632,8 @@ impl WorldHost {
 
     /// The client of `session` has loaded its world (its first `MovementUpdate`,
     /// `crate::sessions::Session::set_loaded`): mobs may fight its player from now on
-    /// (`libretrv_world::Registry::client_loaded`).
+    /// (`libretrv_world::Registry::client_loaded`), and its objectives of the world's kind move
+    /// (`golden_thread`).
     pub(crate) fn client_loaded(&mut self, session: SessionId) {
         match self.registry.client_loaded(session) {
             Ok(true) => {
@@ -3508,6 +3643,7 @@ impl WorldHost {
             Ok(false) => {}
             Err(error) => trace!(session = %session, %error, "loaded, but in no world"),
         }
+        self.world_entered(session);
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]), each new one at once: kept by
@@ -5220,7 +5356,10 @@ impl WorldHost {
         if member.selected.get(&kind).map(String::as_str) == Some(key) {
             return Ok(());
         }
-        self.choose(store, session, kind, key)
+        self.choose(store, session, kind, key)?;
+        // The `equipped` objectives of the collection type (`golden_thread`).
+        self.adventure_event(session, &libretrv_world::adventures::Event::Chose { kind });
+        Ok(())
     }
 
     /// `session`'s player took the collectable `key` of kind `kind` off in its collections window
@@ -5449,8 +5588,13 @@ impl WorldHost {
         riding: actions::Riding,
     ) -> Option<[RawMessage; 2]> {
         let member = self.members.get_mut(&session)?;
+        let mounted = member.riding.is_none() && riding.slot.is_some();
         member.riding = riding.slot;
         let entity = member.entity;
+        // A mount summoned moves the `mounttype` objectives (`golden_thread`).
+        if mounted && riding.kind == 0 {
+            self.adventure_event(session, &libretrv_world::adventures::Event::Mounted);
+        }
         let (ride, now) = (AbilityInput::Rode(riding.ride()), Instant::now());
         let events = self.registry.ability_input(session, ride, now);
         self.route_engine(store, events, now);
@@ -5668,6 +5812,11 @@ impl WorldHost {
         self.store_extra(store, account, STYLES_KEY, &styles)?;
         if let Some(member) = self.members.get_mut(&session) {
             member.styles = styles;
+        }
+        if on {
+            // A style chosen moves the `equipped` objectives of its kind (`golden_thread`).
+            let kind = style_kind;
+            self.adventure_event(session, &libretrv_world::adventures::Event::Chose { kind });
         }
         let after = self
             .player_profile(store, session)

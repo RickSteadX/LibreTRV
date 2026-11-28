@@ -196,11 +196,12 @@ async fn captured_content_reaches_the_client_with_trvds_ids() {
     let column = mapdata.expect(wire::WorldMapData::TYPE_ID).await;
     assert_eq!(column.field(0).unwrap().value.as_int(), Some(16));
 
-    // After WORLD_READY: the service, the permission state keyed by the own entity's social id
-    // (the local account id, which the client XORs its access levels with), and the own entity
-    // trvd built, under its id, which lies above every captured id.
+    // After WORLD_READY: the world's clock before the service, the permission state keyed by
+    // the own entity's social id (the local account id, which the client XORs its access levels
+    // with), and the own entity trvd built, under its id, which lies above every captured id.
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
+    conn.expect(wire::World004dba16::TYPE_ID).await;
     let service = conn.expect(wire::WorldServiceState::TYPE_ID).await;
     let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
     assert_eq!(

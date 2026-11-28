@@ -71,7 +71,93 @@ pub struct Config {
     /// How trvd frames and relays what it sends, and the byte budget it warns about.
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Who may log in and how: Glyph tickets or trvd's own accounts.
+    #[serde(default)]
+    pub auth: AuthConfig,
 }
+
+/// `auth`: Glyph tickets as today, or trvd as its own identity provider (`libre`), with its
+/// sign-up rules, its tickets and the key exchange (docs/flows.md section 1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthConfig {
+    /// `glyph` or `libre`.
+    pub mode: AuthMode,
+    /// `invite` (a code from an admin) or `open` (anyone); `trvctl auth signup` switches it.
+    pub signup: SignupMode,
+    /// Whether each new sign-up waits for an admin's approval.
+    pub approval: bool,
+    /// How long a ticket trvd issues logs in, in hours.
+    pub ticket_lifetime_h: u32,
+    /// Whether a ticket's AS login must come from the address it was asked from.
+    pub bind_ticket_address: bool,
+    /// Where `trvd auth init` writes the ticket signing key and the key exchange's RSA key.
+    pub secrets_dir: PathBuf,
+    /// The address players' clients reach the login endpoint at, `https://host` (the launch
+    /// kit's `[Auth] ServerAddress`); `None` without a kit.
+    pub public_url: Option<String>,
+    /// Proxies (Caddy, `tailscale serve`) whose `X-Forwarded-For` names the player's address.
+    pub trusted_proxies: Vec<IpNet>,
+    /// `off`, `allow` or `require`: the client's RSA key exchange at each connection's start.
+    pub key_exchange: KeyExchangeMode,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            mode: AuthMode::Glyph,
+            signup: SignupMode::Invite,
+            approval: false,
+            ticket_lifetime_h: DEFAULT_TICKET_LIFETIME_H,
+            bind_ticket_address: true,
+            secrets_dir: PathBuf::from("/etc/trvd/auth"),
+            public_url: None,
+            trusted_proxies: Vec::new(),
+            key_exchange: KeyExchangeMode::Off,
+        }
+    }
+}
+
+/// `auth.mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    /// A Glyph ticket's account id against the allow-list, unchecked (LAN, tests, the bench).
+    #[default]
+    Glyph,
+    /// trvd's own accounts: only tickets trvd signed log in.
+    Libre,
+}
+
+/// `auth.signup`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignupMode {
+    /// A sign-up needs an invite code.
+    #[default]
+    Invite,
+    /// Anyone may sign up.
+    Open,
+}
+
+/// `auth.key_exchange`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyExchangeMode {
+    /// A connection that starts with the exchange is refused.
+    #[default]
+    Off,
+    /// A connection may start with the exchange.
+    Allow,
+    /// Every connection must start with it.
+    Require,
+}
+
+/// `auth.ticket_lifetime_h`'s default: 12 hours.
+pub const DEFAULT_TICKET_LIFETIME_H: u32 = 12;
+
+/// `auth.ticket_lifetime_h`'s largest: a week.
+pub const MAX_TICKET_LIFETIME_H: u32 = 168;
 
 /// `network`: how the world connection's frames and relays go out, and the optional budget the
 /// byte accounting warns about (`trvctl net`).
@@ -232,6 +318,10 @@ pub struct ListenConfig {
     pub as_addrs: Vec<SocketAddr>,
     /// Addresses every world instance binds, each on its own port.
     pub world: Vec<IpAddr>,
+    /// The login endpoint and sign-up page (`auth.mode: libre`), `ip:port`, plain HTTP on a
+    /// loopback, private or tailnet address only; empty, the default, serves none.
+    #[serde(default)]
+    pub auth: Vec<SocketAddr>,
 }
 
 /// `world`.
@@ -293,6 +383,14 @@ pub struct WorldConfig {
     /// until trvd serves the tutorial world, or new players have no mount.
     #[serde(default)]
     pub tutorial: bool,
+    /// A cornerstone file (`trv-cornerstone/1`; the new-account capture's starter hut is its
+    /// conn 2's claim 2, `trvcap cornerstone --claim 2`) that slot 0 of each new account holds
+    /// from its start, so that its first claim raises it; an account whose slot 0 has a build
+    /// keeps it. Read at startup: a file that does not read, or whose build does not fit the
+    /// install, stops trvd. Absent (the default), slot 0 starts empty. Only with
+    /// `new_account_start`; `trvctl cornerstone import` gives an older account the same build.
+    #[serde(default)]
+    pub starter_cornerstone: Option<PathBuf>,
     /// The base stats every player gets (0x0E field 0): a `trv-base-stats/1` file that
     /// `trvcap base-stats` cut from a redacted capture; without it, trvd's own
     /// ([`crate::world::content::BaseStats::of`]).
@@ -375,6 +473,10 @@ pub struct WorldConfig {
     /// world's stored edits behind the plaza then sit on other ground.
     #[serde(default)]
     pub map_seed: u64,
+    /// The geode hub trvd serves from the atlas and its portals (`crate::travel`). Absent, the
+    /// default, their joins are refused.
+    #[serde(default)]
+    pub geode_hub: Option<GeodeHubConfig>,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]
@@ -387,6 +489,20 @@ pub struct WorldConfig {
     /// account's own ownership decides that now. The key can go ([`Config::warnings`]).
     #[serde(default)]
     pub badges: Option<String>,
+}
+
+/// `world.geode_hub`: the geode hub's capture, cut as the hub's is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeodeHubConfig {
+    /// Its entry: the `trv-world-entry/2` file `trvcap world-entry --without-own-entity` cut
+    /// from a visit's redacted capture, as `world.entry_content`. Required.
+    pub entry_content: PathBuf,
+    /// Its map columns past the entry's, a file `trvcap map-columns` cut from the same capture,
+    /// as `world.map_columns`; needs `world.map_stream: true`. Absent, flat ground past the
+    /// entry's columns.
+    #[serde(default)]
+    pub map_columns: Option<PathBuf>,
 }
 
 /// `world.player_death`.
@@ -948,7 +1064,45 @@ impl Config {
         self.check_timeouts(&mut issues);
         self.check_telemetry(&mut issues);
         self.check_network(&mut issues);
+        self.check_auth(&mut issues);
         issues.0
+    }
+
+    fn check_auth(&self, issues: &mut Issues) {
+        let auth = &self.auth;
+        if !(1..=MAX_TICKET_LIFETIME_H).contains(&auth.ticket_lifetime_h) {
+            issues.push(
+                "auth.ticket_lifetime_h",
+                format!("must be 1 to {MAX_TICKET_LIFETIME_H} hours"),
+            );
+        }
+        if auth.secrets_dir.as_os_str().is_empty() {
+            issues.push("auth.secrets_dir", "must name a directory");
+        }
+        if let Some(url) = &auth.public_url
+            && let Err(why) = check_public_url(url)
+        {
+            issues.push("auth.public_url", why);
+        }
+        for (index, addr) in self.listen.auth.iter().enumerate() {
+            let key = format!("listen.auth[{index}]");
+            if addr.port() == 0 {
+                issues.push(
+                    key,
+                    "port 0 is not allowed: the clients' launch kit names the port",
+                );
+            } else if !is_private_address(addr.ip()) {
+                issues.push(
+                    key,
+                    format!(
+                        "{} is not a loopback, private or tailnet address: the login endpoint \
+                         speaks plain HTTP, so put Caddy or tailscale serve in front for HTTPS \
+                         and bind it on loopback",
+                        addr.ip()
+                    ),
+                );
+            }
+        }
     }
 
     fn check_network(&self, issues: &mut Issues) {
@@ -1051,6 +1205,20 @@ impl Config {
                     "{address} is a host name: the client resolves it itself, so it must resolve \
                      to this server on every player's machine (a hosts entry, dns/)"
                 ),
+            );
+        }
+        if !self.listen.auth.is_empty() && self.auth.mode == AuthMode::Glyph {
+            warnings.push(
+                "listen.auth",
+                "with auth.mode: glyph the login endpoint signs nobody up and issues no ticket; \
+                 it serves once auth.mode is libre",
+            );
+        }
+        if self.listen.auth.is_empty() && self.auth.mode == AuthMode::Libre {
+            warnings.push(
+                "listen.auth",
+                "is empty: with auth.mode: libre nobody can sign up or log in through the game's \
+                 window; only `trvctl auth ticket` tickets log in",
             );
         }
         if self.world.map_seed != 0 && self.world.map_beyond == MapBeyondKind::Captured {
@@ -1182,6 +1350,11 @@ impl Config {
                 "a file written by trvcap base-stats",
             ),
             (
+                "world.starter_cornerstone",
+                &world.starter_cornerstone,
+                "a file written by trvcap cornerstone",
+            ),
+            (
                 "world.spawn_templates",
                 &world.spawn_templates,
                 "a file written by trvcap spawn-templates",
@@ -1259,6 +1432,27 @@ impl Config {
                 "world.map_columns",
                 "needs world.map_stream: true: the captured columns are streamed past the entry's",
             );
+        }
+        if let Some(geode) = &world.geode_hub {
+            if geode.entry_content.as_os_str().is_empty() {
+                issues.push(
+                    "world.geode_hub.entry_content",
+                    "must name the trv-world-entry/2 file trvcap world-entry \
+                     --without-own-entity wrote",
+                );
+            }
+            match &geode.map_columns {
+                Some(path) if path.as_os_str().is_empty() => issues.push(
+                    "world.geode_hub.map_columns",
+                    "must name a file written by trvcap map-columns, or be left out",
+                ),
+                Some(_) if !world.map_stream => issues.push(
+                    "world.geode_hub.map_columns",
+                    "needs world.map_stream: true: the captured columns are streamed past the \
+                     entry's",
+                ),
+                _ => {}
+            }
         }
         if !(1..=9).contains(&world.column_deflate_level) {
             issues.push(
@@ -1470,6 +1664,33 @@ impl Config {
 }
 
 /// An IP literal (not unspecified or multicast) or a DNS host name.
+/// Whether the login endpoint may listen on `ip` in plain HTTP: loopback, private (RFC 1918,
+/// IPv6 unique local) or the tailnet's shared range (100.64.0.0/10).
+fn is_private_address(ip: IpAddr) -> bool {
+    match crate::net::canonical_ip(ip) {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+/// `auth.public_url` must be `http://host[:port]` or `https://host[:port]`, nothing after: the
+/// client posts to `{ServerAddress}/auth/v1_2`.
+fn check_public_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or("must start with https:// (or http:// on a private network)")?;
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ']) {
+        return Err(
+            "must be the scheme and host[:port] only, without a path or a trailing /".into(),
+        );
+    }
+    Ok(())
+}
+
 fn check_public_address(address: &str) -> Result<(), String> {
     if address.is_empty() {
         return Err("must be the IP address or host name clients connect to".to_owned());
@@ -1627,6 +1848,7 @@ world:
             PathBuf::from("/var/lib/trvd/telemetry")
         );
         assert_eq!(config.network, NetworkConfig::default());
+        assert_eq!(config.auth, AuthConfig::default(), "glyph mode");
     }
 
     #[test]

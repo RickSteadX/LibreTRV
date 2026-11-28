@@ -103,6 +103,7 @@ impl AdminBackend for Fake {
                 first_seen: at(1_000_000_000),
                 last_seen: at(1_000_000_060),
                 attempts: 3,
+                account: None,
             }]),
             Request::AccountAllowPending(params) => to_result(&AccountSummary {
                 id: AccountId(2),
@@ -111,6 +112,7 @@ impl AdminBackend for Fake {
                 allowed: true,
                 import_state: ImportState::Never,
                 imported_at: None,
+                login: None,
             }),
             Request::ImportApply(params) if self.apply_fault.lock().unwrap().is_some() => {
                 let fault = self.apply_fault.lock().unwrap().unwrap();
@@ -144,6 +146,7 @@ impl AdminBackend for Fake {
                     allowed: true,
                     import_state: ImportState::Never,
                     imported_at: None,
+                    login: None,
                 };
                 accounts.push(summary.clone());
                 to_result(&summary)
@@ -602,12 +605,12 @@ async fn allow_then_list_masks_the_glyph_id() {
     assert_eq!(
         lines[0].split_whitespace().collect::<Vec<_>>(),
         [
-            "ID", "LABEL", "GLYPH", "ID", "ALLOWED", "IMPORT", "IMPORTED", "AT"
+            "ID", "LABEL", "LOGIN", "GLYPH", "ID", "ALLOWED", "IMPORT", "IMPORTED", "AT"
         ]
     );
     assert_eq!(
         lines[1].split_whitespace().collect::<Vec<_>>(),
-        ["#1", "Rick", "***678", "yes", "never", "-"]
+        ["#1", "Rick", "-", "***678", "yes", "never", "-"]
     );
     assert!(!listed.out.contains("12345678"));
 

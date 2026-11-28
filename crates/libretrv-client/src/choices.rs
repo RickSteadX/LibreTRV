@@ -432,6 +432,13 @@ pub fn hub_join() -> RawMessage {
     join_world(&[RawField::uint(0, 2)])
 }
 
+/// `AUTH_SESSION_DATA` carrying `SD_JOIN_WORLD {0: 2, 5: 1}`, the atlas's join of its geode hub
+/// item (OBSERVED, the 2026-11 sweep; FACT, w1 section 3.2, field 5 the item's f28).
+#[must_use]
+pub fn geode_hub_join() -> RawMessage {
+    join_world(&[RawField::uint(0, 2), RawField::uint(5, 1)])
+}
+
 /// `AUTH_SESSION_DATA` carrying `SD_JOIN_WORLD {0: 4, 2: world}`, the club window's ENTER CLUB
 /// into the club's world `world`, its id on the wire (FACT `FUN_14030c970`).
 #[must_use]

@@ -22,21 +22,33 @@
 //!   AUTH_LOGOUT {0: reason}                 ->   the session ends cleanly
 //! ```
 //!
-//! Refusing a login closes the connection without a reply (PROVISIONAL: S1 shows no refusal).
-//! The connection stays open for the life of its session (s2b-s7a section 3.4). The ticket and the
-//! signature are read once, for the account id, and never stored, compared or logged.
+//! In glyph mode (`auth.mode`, the default) the ticket is read for its account id only and a
+//! refusal closes the connection without a reply (PROVISIONAL: S1 shows no refusal). In libre mode
+//! only a ticket trvd signed logs in: its signature, its row in the store (live, issued to that
+//! account and, with `auth.bind_ticket_address`, asked from this address) and the account are
+//! checked (`crate::identity::tickets`), and a refusal after the login message is told to the
+//! player: throwaway `AUTH_RESP1` and `AUTH_RESP2`, then, after the follow-up,
+//! `NM_REQUEST_NAME {0: 2}`, which the client shows as "$LoginGenericError", "The server
+//! encountered a problem while logging you in." (FACT the handler `FUN_1400fbbb0`; OBSERVED on the
+//! rig, 103-473). The connection stays open for the
+//! life of its session (s2b-s7a section 3.4). The ticket and the signature are never stored or
+//! logged; of a libre ticket the session keeps the digest of its token for the world logins.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use libretrv_codec::generated::exe_103_457 as wire;
-use libretrv_codec::{GlyphTicket, Message, ParseLimits, RawMessage, TicketError};
+use libretrv_codec::{
+    GlyphTicket, Message, ParseLimits, RawMessage, SignedTicketError, TicketError, TicketIdentity,
+};
 use libretrv_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, mask_glyph_id};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument, debug, info, info_span, trace, warn};
 
+use crate::identity::tickets::{self, TicketRefusal};
 use crate::net::{Conn, ConnError, ConnPermit, peer_ip};
 use crate::server::Shared;
 use crate::sessions::{AccountInfo, AsGuard, Assignment, CompleteError, Phase, Session};
@@ -54,11 +66,20 @@ pub(crate) async fn serve(
 ) {
     let conn_id = shared.next_conn_id();
     let span = info_span!("as", conn = conn_id, peer = %peer_ip(&peer));
-    run(&shared, stream, conn_id).instrument(span).await;
+    run(&shared, stream, peer_ip(&peer), conn_id)
+        .instrument(span)
+        .await;
     drop(permit);
 }
 
-async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
+/// How long a refused libre login waits for the client's follow-up before it is told.
+const REFUSAL_FOLLOWUP: Duration = Duration::from_secs(5);
+
+/// How long a told refusal keeps the connection open, so the client shows the refusal rather
+/// than a lost connection; the client's own close ends it sooner.
+const REFUSAL_LINGER: Duration = Duration::from_secs(30);
+
+async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64) {
     let tally = shared.telemetry.conn_tally(Role::As);
     let mut conn = Conn::new(stream, &shared.conn, crate::traffic::Role::As, tally);
     debug!("connected");
@@ -68,7 +89,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
             conn.end_reason("shutdown");
             return;
         }
-        login = tokio::time::timeout_at(deadline, login(shared, &mut conn, conn_id)) => login,
+        login = tokio::time::timeout_at(deadline, login(shared, &mut conn, peer, conn_id)) => login,
     };
     let (session, guard) = match login {
         Err(_) => {
@@ -83,6 +104,9 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
             conn.end_reason("login_refused");
             refusal.log();
             refusal.count(shared, &mut conn);
+            if shared.auth.libre_key().is_some() && refusal.names_the_account() {
+                tell_refused(shared, &mut conn, conn_id).await;
+            }
             return;
         }
         Ok(Ok(accepted)) => accepted,
@@ -114,6 +138,12 @@ enum Refusal {
     Malformed(libretrv_codec::TypedError),
     Version(String),
     Ticket(TicketError),
+    /// Libre mode: the signature is not this server's (a Glyph ticket, a minted or altered one).
+    Signed(SignedTicketError),
+    /// Libre mode: a ticket trvd signed that does not log in now.
+    Issued(TicketRefusal),
+    /// The key exchange (`crate::kx`) refused the connection's start.
+    KeyExchange(crate::kx::KxRefusal),
     AccountMismatch,
     Busy(String),
     Unknown {
@@ -146,6 +176,19 @@ impl Refusal {
         }
     }
 
+    /// Whether the refusal came after the login message, about its ticket or account: the ones a
+    /// libre login tells the player ([`tell_refused`]).
+    fn names_the_account(&self) -> bool {
+        !matches!(
+            self,
+            Self::Conn(_)
+                | Self::Unexpected(_)
+                | Self::Malformed(_)
+                | Self::Version(_)
+                | Self::KeyExchange(_)
+        )
+    }
+
     fn log(&self) {
         match self {
             Self::Conn(error) => log_end(error),
@@ -159,6 +202,13 @@ impl Refusal {
                  (a client patch needs a new protocol profile, protocol/README.md)"
             ),
             Self::Ticket(error) => info!(%error, "login refused: the ticket does not parse"),
+            Self::Signed(error) => info!(
+                %error,
+                "login refused: auth.mode is libre and the ticket is not one this server signed \
+                 (a Glyph or minted ticket); the player logs in through the game's window"
+            ),
+            Self::Issued(refusal) => info!("login refused: {}", refusal.describe()),
+            Self::KeyExchange(refusal) => info!("login refused: {}", refusal.describe()),
             Self::AccountMismatch => {
                 info!("login refused: AUTH_LOGIN names another account than its ticket")
             }
@@ -196,9 +246,13 @@ impl Refusal {
 async fn login(
     shared: &Arc<Shared>,
     conn: &mut Conn,
+    peer: IpAddr,
     conn_id: u64,
 ) -> Result<(Arc<Session>, AsGuard), Refusal> {
     let first = conn.recv().await?;
+    let first = crate::kx::exchange(shared, conn, peer, first)
+        .await
+        .map_err(Refusal::KeyExchange)?;
     if first.type_id != wire::AuthHandshake::TYPE_ID {
         return Err(Refusal::Unexpected(type_name(first.type_id)));
     }
@@ -219,21 +273,26 @@ async fn login(
     if message.type_id != wire::AuthLogin::TYPE_ID {
         return Err(Refusal::Unexpected(type_name(message.type_id)));
     }
-    let glyph = read_login(message, conn.parse_limits())?;
+    let libre = shared.auth.libre_key().is_some();
+    let identity = read_login(message, conn.parse_limits(), shared.auth.libre_key())?;
     conn.scrub_last_segment();
+    let glyph = identity.account_id;
     let masked = mask_glyph_id(&glyph.to_string());
     let claim = shared
         .registry
         .begin_login(glyph, conn_id)
         .map_err(|_| Refusal::Busy(masked.clone()))?;
 
-    let decision = shared
+    let bind = shared.auth.bind_address;
+    let checked = shared
         .store
-        .call(move |store| check_account(store, glyph))
+        .call(move |store| check_login(store, &identity, libre.then_some((peer, bind))))
         .await
         .map_err(|gone| Refusal::Store(gone.to_string()))?
         .map_err(|error| Refusal::Store(error.to_string()))?;
+    let (decision, ticket) = checked.map_err(Refusal::Issued)?;
     let account = match decision {
+        AccountDecision::Unknown if libre => return Err(Refusal::Issued(TicketRefusal::Account)),
         AccountDecision::Unknown => {
             let token = shared.pending.record(glyph).ok();
             return Err(Refusal::Unknown {
@@ -243,7 +302,7 @@ async fn login(
         }
         AccountDecision::Denied(id) => return Err(Refusal::Denied(id)),
         AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
-        AccountDecision::Local(account) => account,
+        AccountDecision::Local(account) => AccountInfo { ticket, ..account },
     };
     // The hub, or the world an admin sent the account to (`world.assign`); no idle stop lands
     // before the session is assigned there (`crate::travel::end_idle_worlds`).
@@ -326,17 +385,92 @@ async fn await_followup(conn: &mut Conn) -> Result<(), Refusal> {
     }
 }
 
-/// The Glyph account id of an `AUTH_LOGIN`: the ticket's `accountId`, which must equal the
-/// message's own field 2. The ticket and signature are dropped (and wiped) on return; the client
-/// constant is never decoded ([`protocol::without_client_constant`]).
-fn read_login(message: RawMessage, limits: ParseLimits) -> Result<u64, Refusal> {
+/// The ticket of an `AUTH_LOGIN`, whose `accountId` must equal the message's own field 2; in
+/// libre mode (`key`) its signature must be this server's. The ticket and signature are dropped
+/// (and wiped) on return; the client constant is never decoded
+/// ([`protocol::without_client_constant`]).
+fn read_login(
+    message: RawMessage,
+    limits: ParseLimits,
+    key: Option<&[u8]>,
+) -> Result<TicketIdentity, Refusal> {
     let login = wire::AuthLogin::from_raw_owned(protocol::without_client_constant(message), limits)
         .map_err(Refusal::Malformed)?;
-    let identity = GlyphTicket::parse(login.ticket_xml.expose()).map_err(Refusal::Ticket)?;
+    let (xml, signature) = (login.ticket_xml.expose(), login.signature.expose());
+    let identity = match key {
+        Some(key) => {
+            libretrv_codec::verify_signed_ticket(xml, signature, key).map_err(Refusal::Signed)?
+        }
+        None => GlyphTicket::parse(xml).map_err(Refusal::Ticket)?,
+    };
     if identity.account_id != login.account_id {
         return Err(Refusal::AccountMismatch);
     }
-    Ok(identity.account_id)
+    Ok(identity)
+}
+
+/// A login's account decision and, in libre mode, the digest of its ticket's token; or why its
+/// ticket was refused.
+type Checked = Result<(AccountDecision, Option<[u8; 32]>), TicketRefusal>;
+
+/// The store's view of a login: in libre mode (`libre`, the peer's address and whether tickets
+/// are bound to it) the ticket's row first ([`tickets::check_login`]), then the account by the
+/// ticket's id ([`check_account`]), which must be the row's. Returns the decision and, in libre
+/// mode, the digest of the ticket's token.
+fn check_login(
+    store: &mut Store,
+    identity: &TicketIdentity,
+    libre: Option<(IpAddr, bool)>,
+) -> Result<Checked, StoreError> {
+    let ticket = match libre {
+        Some((peer, bind)) => {
+            let now = time::OffsetDateTime::now_utc();
+            match tickets::check_login(store, identity, peer, bind, now)? {
+                Ok(issued) => Some(issued),
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        }
+        None => None,
+    };
+    let decision = check_account(store, identity.account_id)?;
+    if let (Some((issued_to, _)), AccountDecision::Local(account)) = (ticket, &decision)
+        && account.id != issued_to
+    {
+        return Ok(Err(TicketRefusal::Account));
+    }
+    Ok(Ok((decision, ticket.map(|(_, digest)| digest))))
+}
+
+/// Tells a refused libre login it was refused, as far as the client can show it (module docs):
+/// throwaway `AUTH_RESP1` and `AUTH_RESP2`, the follow-up awaited, then `NM_REQUEST_NAME {0: 2}`,
+/// and the connection kept until the client closes it or [`REFUSAL_LINGER`] passes.
+async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64) {
+    let (Ok(resp1), Ok(followup)) = (
+        Token::positive_i63(),
+        Token::in_range(protocol::RESP2_TOKEN_MIN),
+    ) else {
+        return;
+    };
+    let answer = [
+        protocol::auth_resp1(resp1.as_i64()),
+        protocol::auth_resp2(followup.as_u64(), shared.resp2_constant.as_u64()),
+    ];
+    if conn.send_all(&answer).await.is_err() {
+        return;
+    }
+    let followed = tokio::time::timeout(REFUSAL_FOLLOWUP, await_followup(conn)).await;
+    if !matches!(followed, Ok(Ok(()))) {
+        return;
+    }
+    if conn.send(&protocol::login_refused(conn_id)).await.is_err() {
+        return;
+    }
+    debug!("the refusal was told; waiting for the client to close");
+    let closed = async { while conn.recv().await.is_ok() {} };
+    tokio::select! {
+        () = shared.shutdown.cancelled() => {}
+        _ = tokio::time::timeout(REFUSAL_LINGER, closed) => {}
+    }
 }
 
 /// The store's view of a login's account. A first import left staged by an interrupted relay
@@ -367,6 +501,7 @@ fn check_account(store: &mut Store, glyph: u64) -> Result<AccountDecision, Store
     Ok(AccountDecision::Local(AccountInfo {
         id: account.id,
         label: account.display_name,
+        ticket: None,
     }))
 }
 
@@ -590,7 +725,9 @@ async fn session_data(
             let to = if inner == wire::SdAtlasJoin::TYPE_ID {
                 travel::atlas_destination(&fields)
             } else {
-                travel::join_destination(&fields, |world| travel::club_of_wire_world(shared, world))
+                travel::join_destination(&fields, travel::Served::of(shared), |world| {
+                    travel::club_of_wire_world(shared, world)
+                })
             };
             info!(session = session.id, to = ?to, "world change requested from the atlas");
             match to {

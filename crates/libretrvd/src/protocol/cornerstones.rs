@@ -249,10 +249,15 @@ pub struct HeldCornerstones {
     pub settings: CornerstoneSettings,
 }
 
+/// The name key of a slot its player has not named (OBSERVED, every slot of the new-account
+/// capture's 10 entries).
+pub const DEFAULT_SLOT_NAME: &str = "$Default_Cornerstone_Name";
+
 /// The player's 0x96 whole, as its entity carries it at entry: f0 the `CornerstoneInfo` of each
 /// cornerstone in `held` standing in its world; then, owner-only (FACT, the schema's flag), its
-/// [`SLOTS`] slots, the selected one, all enabled, and its damage setting (the slots' form FACT,
-/// their values ours).
+/// [`SLOTS`] slots, each `{0: slot, 5: its name or [`DEFAULT_SLOT_NAME`]}` (OBSERVED, the
+/// new-account capture), the selected one, all enabled (ours: officially a new account has slot 0
+/// alone, and trvd sells no slot unlock), and its damage setting (the slots' form FACT).
 ///
 /// # Errors
 ///
@@ -267,10 +272,7 @@ pub fn cornerstones_body(
         (plot, Val::Obj(info))
     });
     let slots = (0..SLOTS as u8).map(|slot| {
-        let storage = held
-            .names
-            .get(&slot)
-            .map_or_else(Obj::new, |name| Obj::new().with(5, Val::Str(name.clone())));
+        let storage = slot_storage(slot, held.names.get(&slot).map(String::as_str));
         (u64::from(slot), Val::Obj(storage))
     });
     let mut body = Body::new(CORNERSTONES_COMPONENT)?;
@@ -281,6 +283,14 @@ pub fn cornerstones_body(
         .set(4, Val::Bool(true))?
         .set(5, Val::Bool(held.settings.damageable))?;
     Ok(body)
+}
+
+/// A slot's entry of 0x96 f1: `{0: slot, 5: its name, else [`DEFAULT_SLOT_NAME`]}` (OBSERVED, the
+/// new-account capture).
+fn slot_storage(slot: u8, name: Option<&str>) -> Obj {
+    Obj::new()
+        .with(0, Val::I64(i64::from(slot)))
+        .with(5, Val::Str(name.unwrap_or(DEFAULT_SLOT_NAME).to_owned()))
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `owner` whose cornerstone went from the plot `gone` to
@@ -339,7 +349,9 @@ pub fn slot_answer(owner: u64, answer: SlotAnswer<'_>) -> RawMessage {
             slot.into(),
             Val::Obj(Obj::new().with(5, Val::Str(name.to_owned()))),
         ),
-        SlotAnswer::Named(slot, None) => held.insert_entry(1, slot.into(), Val::Obj(Obj::new())),
+        SlotAnswer::Named(slot, None) => {
+            held.insert_entry(1, slot.into(), Val::Obj(slot_storage(slot, None)))
+        }
         SlotAnswer::Selected(slot) => held
             .set(2, Val::Int(slot.into()))
             .and_then(|held| held.set(4, Val::Bool(true))),

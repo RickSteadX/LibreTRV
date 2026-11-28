@@ -1,0 +1,732 @@
+//! The threads, the golden thread first: chains of personal objectives (the install's
+//! `prefabs/meta/activity` f4, [`Activities::threads`]) of which a player holds one step at a time,
+//! the next held as each one completes, as a pure model over [`Adventurer`]. trvd's world host
+//! feeds it what the player does (the [`Event`](crate::adventures::Event)s of `adventures`) and
+//! tells its client (libretrvd's `golden_thread`).
+//!
+//! The golden thread is the new player's guide: its first 19 steps the tutorial's, then the hub's
+//! arrival and the Qubesly quests to `golden_thread_23_interact`. A step is held as an adventure
+//! is (the 0x23A state of category 1, no giver, no end, OBSERVED), moved by the same events and
+//! completed by the same rules; at its completion the next step of its thread is held, tracked
+//! when its thread is the tracked one (OBSERVED: each new golden-thread step became f9, in the
+//! completion's own delta, 14 of 14). A metric step counts from the counter at its hold (OBSERVED:
+//! its own f2 the dungeons done so far), a profession rank from the rank at its hold.
+//!
+//! An account is given each thread's state once ([`Adventurer::give_thread`]): a new player holds
+//! the start step with the steps before it done; an older account has the whole thread done, so
+//! that no guide starts for it (ours); an admin may give either back. data/golden_thread.yaml
+//! holds what no file says: the threads run, the start, the steps' experience and the steps that
+//! complete as soon as held.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use libretrv_content::tables::{Activities, Objective};
+use serde::Deserialize;
+
+use crate::adventures::{Adventurer, Held};
+
+const GOLDEN_THREAD_YAML: &str = include_str!("../../../data/golden_thread.yaml");
+
+/// What data/golden_thread.yaml holds (its comments say what each is).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadData {
+    /// The thread the tracker follows.
+    pub tracked: String,
+    /// The threads trvd runs.
+    pub threads: Vec<String>,
+    /// The step a new-start account begins holding.
+    pub start: String,
+    /// The step whose completion ends the tutorial.
+    pub tutorial_done: String,
+    /// When a thread given whole counts its steps done, Unix ms.
+    pub done_ms: i64,
+    /// Class experience per step before `xp.slowdown`.
+    pub experience: BTreeMap<String, Experience>,
+    /// Steps completed as soon as held.
+    pub auto_complete: Vec<AutoStep>,
+    /// The hub's quest NPCs.
+    pub hub_npcs: Vec<HubNpc>,
+    /// The prefabs whose interaction stands unanswered.
+    pub unanswered: Vec<String>,
+}
+
+/// A row of `experience`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Experience {
+    /// The official amount.
+    pub xp: u32,
+    /// Its source mark.
+    pub src: String,
+}
+
+/// A row of `auto_complete`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoStep {
+    /// The step.
+    pub step: String,
+    /// Its source mark.
+    pub src: String,
+}
+
+/// A row of `hub_npcs`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubNpc {
+    /// Its prefab, `prefabs/` and `.binfab` left out.
+    pub prefab: String,
+    /// Where it stands, its feet.
+    pub at: [f32; 3],
+    /// Its yaw, radians.
+    pub yaw: f32,
+    /// Its source mark.
+    pub src: String,
+}
+
+impl ThreadData {
+    /// The built-in file.
+    ///
+    /// # Panics
+    ///
+    /// When data/golden_thread.yaml does not read, which its test catches.
+    #[must_use]
+    pub fn builtin() -> &'static Self {
+        static DATA: LazyLock<ThreadData> = LazyLock::new(|| {
+            serde_norway::from_str(GOLDEN_THREAD_YAML).expect("data/golden_thread.yaml")
+        });
+        &DATA
+    }
+
+    /// The official class experience of `step`'s completion; 0 for none.
+    #[must_use]
+    pub fn experience_of(&self, step: &str) -> u32 {
+        let row = self.experience.iter();
+        let mut row = row.filter(|(of, _)| of.eq_ignore_ascii_case(step));
+        row.next().map_or(0, |(_, row)| row.xp)
+    }
+
+    /// Whether `step` completes as soon as it is held.
+    #[must_use]
+    pub fn completes_at_once(&self, step: &str) -> bool {
+        let rows = self.auto_complete.iter();
+        rows.into_iter()
+            .any(|row| row.step.eq_ignore_ascii_case(step))
+    }
+
+    /// Whether trvd runs `thread`.
+    #[must_use]
+    pub fn runs(&self, thread: &str) -> bool {
+        self.threads
+            .iter()
+            .any(|of| of.eq_ignore_ascii_case(thread))
+    }
+}
+
+/// Where [`Adventurer::give_thread`] puts a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadStart<'a> {
+    /// Every step done at this Unix ms, none held.
+    Done(i64),
+    /// This step held, the steps before it done.
+    At(&'a str),
+}
+
+/// What a player stands at now toward an objective it is about to hold: a `metric`'s counter, a
+/// `professionRank`'s rank, 0 for the others (module docs).
+pub type Standing<'s> = &'s dyn Fn(&Objective) -> i64;
+
+impl Adventurer {
+    /// Whether it was given a state of `thread`.
+    #[must_use]
+    pub fn has_thread(&self, thread: &str) -> bool {
+        self.threads.contains(thread)
+    }
+
+    /// Whether it completed the objective `id`.
+    #[must_use]
+    pub fn reached(&self, id: &str) -> bool {
+        self.completed
+            .keys()
+            .any(|done| done.eq_ignore_ascii_case(id))
+    }
+
+    /// Holds the step `id` at `now` from no giver, with no end (module docs); `None` when the book
+    /// lacks it.
+    fn hold_step(
+        &mut self,
+        book: &Activities,
+        id: &str,
+        now: i64,
+        standing: Standing<'_>,
+    ) -> Option<Held> {
+        let activity = book.get(id)?;
+        let objective = &activity.objective;
+        let stands = standing(objective);
+        let (baseline, progress) = match objective.kind_folded().as_str() {
+            "metric" => (stands, 0),
+            "professionrank" => (0, stands.min(objective.count)),
+            _ => (0, 0),
+        };
+        let held = Held {
+            id: activity.id.clone(),
+            category: activity.category,
+            started: now,
+            baseline,
+            progress,
+            ..Held::default()
+        };
+        self.held.retain(|old| !old.id.eq_ignore_ascii_case(id));
+        self.held.push(held.clone());
+        Some(held)
+    }
+
+    /// Gives it `thread`'s state `start` at `now` (module docs): its steps held or done before are
+    /// forgotten, then those before the start done and the start held, tracked when `tracked`
+    /// names the thread. The step held, if any; `None` too for a thread or start step the book
+    /// lacks, which changes nothing.
+    pub fn give_thread(
+        &mut self,
+        book: &Activities,
+        (thread, tracked): (&str, &str),
+        start: ThreadStart<'_>,
+        now: i64,
+        standing: Standing<'_>,
+    ) -> Option<Held> {
+        let steps = book.threads.get(thread)?;
+        let first_held = match start {
+            ThreadStart::Done(_) => steps.len(),
+            ThreadStart::At(step) => steps.iter().position(|of| of.eq_ignore_ascii_case(step))?,
+        };
+        let done_at = match start {
+            ThreadStart::Done(ms) => ms,
+            ThreadStart::At(_) => now,
+        };
+        let of_thread = |id: &str| steps.iter().any(|step| step.eq_ignore_ascii_case(id));
+        self.held.retain(|held| !of_thread(&held.id));
+        self.completed.retain(|id, _| !of_thread(id));
+        if of_thread(&self.tracked) {
+            self.tracked.clear();
+        }
+        for step in &steps[..first_held] {
+            self.completed.insert(step.clone(), done_at);
+        }
+        self.threads.insert(thread.to_owned());
+        let step = steps.get(first_held)?.clone();
+        let held = self.hold_step(book, &step, now, standing)?;
+        if thread.eq_ignore_ascii_case(tracked) {
+            self.tracked.clone_from(&held.id);
+        }
+        Some(held)
+    }
+
+    /// After its completion of `done` at `now`: the next step of `done`'s thread held when it runs
+    /// that thread (`data`), tracked when the thread is the tracked one (module docs). The step
+    /// held; `None` for an objective of no thread it runs, the thread's last step, or a next step
+    /// it already holds or completed.
+    pub fn advance(
+        &mut self,
+        book: &Activities,
+        data: &ThreadData,
+        done: &str,
+        now: i64,
+        standing: Standing<'_>,
+    ) -> Option<Held> {
+        let (thread, at) = book.thread_of(done)?;
+        if !data.runs(thread) || !self.has_thread(thread) {
+            return None;
+        }
+        let next = book.threads.get(thread)?.get(at + 1)?.clone();
+        if self.get(&next).is_some() || self.reached(&next) {
+            return None;
+        }
+        let tracked = thread.eq_ignore_ascii_case(&data.tracked);
+        let held = self.hold_step(book, &next, now, standing)?;
+        if tracked {
+            self.tracked.clone_from(&held.id);
+        }
+        Some(held)
+    }
+
+    /// The held steps `data` completes as soon as held, not yet completed.
+    #[must_use]
+    pub fn due_at_once(&self, data: &ThreadData) -> Vec<String> {
+        let held = self.held.iter().filter(|held| !held.done);
+        let due = held.filter(|held| data.completes_at_once(&held.id));
+        due.map(|held| held.id.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adventures::Event;
+    use libretrv_content::tables::Activity;
+
+    const NOON: i64 = 1_792_000_800_000;
+    const HUB: &str = "golden_thread_adventureworld_hub";
+    const QUBESLY: &str = "golden_thread_00_interact";
+    const HIGHLANDS: &str = "golden_thread_01_requestworld";
+    const DUNGEON: &str = "golden_thread_02_metric";
+    const AGAIN: &str = "golden_thread_03_metric";
+    const TALK: &str = "golden_thread_04_interact";
+    const QUESTS: i64 = 7;
+
+    fn step(id: &str, kind: &str, claim: &str, objective: Objective) -> Activity {
+        Activity {
+            id: id.into(),
+            category: 1,
+            claim: claim.into(),
+            objective: Objective {
+                kind: kind.into(),
+                count: objective.count.max(1),
+                ..objective
+            },
+            ..Activity::default()
+        }
+    }
+
+    /// The golden thread's hub part as the install writes it: the tutorial's last step, the hub,
+    /// Qubesly 01, the Highlands world, two dungeons, Qubesly 02.
+    fn book() -> Activities {
+        let world = |name: &str, zone| Objective {
+            world: Some(name.into()),
+            zone: Some(zone),
+            ..Objective::default()
+        };
+        let talk = |prefab: &str| Objective {
+            targets: vec![prefab.into()],
+            ..Objective::default()
+        };
+        let dungeons = |count| Objective {
+            metric: Some(QUESTS),
+            count,
+            ..Objective::default()
+        };
+        let style = "golden_thread_adventureworld_apply_style";
+        let mut book = Activities::default();
+        for activity in [
+            step(style, "equipped", style, Objective::default()),
+            step(HUB, "requestWorld", HUB, world("Hub", -1)),
+            step(
+                QUBESLY,
+                "interacted",
+                "",
+                talk("npc/hub/qubesly_scriptable_01"),
+            ),
+            step(HIGHLANDS, "requestWorld", "flux", world("Adventure", 0)),
+            step(DUNGEON, "metric", "bombs", dungeons(1)),
+            step(AGAIN, "metric", "chaos", dungeons(1)),
+            step(
+                TALK,
+                "interacted",
+                "flux",
+                talk("npc/hub/qubesly_scriptable_02"),
+            ),
+        ] {
+            book.by_id
+                .insert(activity.id.to_ascii_lowercase(), activity);
+        }
+        let order = [style, HUB, QUBESLY, HIGHLANDS, DUNGEON, AGAIN, TALK];
+        let order = order.iter().map(|id| (*id).to_owned()).collect();
+        book.threads.insert("golden_thread".into(), order);
+        book
+    }
+
+    /// Completes whatever is met with `quests` dungeons done, holding each next step; the ids
+    /// completed in order.
+    fn settle(me: &mut Adventurer, book: &Activities, quests: i64, now: i64) -> Vec<String> {
+        let data = ThreadData::builtin();
+        let standing = |objective: &Objective| match objective.metric {
+            Some(QUESTS) => quests,
+            _ => 0,
+        };
+        let mut done = Vec::new();
+        loop {
+            let due = me.due(book, |_| quests);
+            let Some(id) = due.first() else {
+                return done;
+            };
+            let completion = me.complete(book, id, now).unwrap();
+            me.advance(book, data, &completion.id, now, &standing);
+            done.push(completion.id);
+        }
+    }
+
+    /// A new player from the hub step to Qubesly 02: entering the hub completes the hub step and
+    /// holds Qubesly 01 tracked; its interaction holds the Highlands world; entering a Novice world
+    /// holds the dungeon step with the dungeons done so far as its baseline, and two dungeons later
+    /// Qubesly 02 is held and tracked. Today's Quests count rises once per step with a claim.
+    #[test]
+    fn a_new_player_walks_the_golden_thread_from_the_hub_to_the_second_qubesly() {
+        let (book, data) = (book(), ThreadData::builtin());
+        let mut me = Adventurer::new(NOON);
+        let none = |_: &Objective| 0;
+        let at = (data.tracked.as_str(), data.tracked.as_str());
+        let held = me.give_thread(&book, at, ThreadStart::At(HUB), NOON, &none);
+        assert_eq!(held.map(|held| held.id), Some(HUB.to_owned()));
+        assert_eq!(me.tracked, HUB);
+        assert!(me.reached("golden_thread_adventureworld_apply_style"));
+        assert!(me.has_thread("golden_thread"));
+
+        // The hub: its step done, Qubesly 01 held and tracked.
+        let hub = Event::Entered {
+            kind: "Hub",
+            zone: 0,
+        };
+        assert_eq!(me.progress(&book, &hub, &[]), [(HUB.to_owned(), 1)]);
+        assert_eq!(settle(&mut me, &book, 3, NOON + 1), [HUB]);
+        assert_eq!((me.tracked.as_str(), me.count(1)), (QUBESLY, 1));
+
+        // Another Qubesly moves nothing; Qubesly 01 holds the Highlands world, its step no claim.
+        let other = Event::Interacted {
+            prefab: "npc/hub/qubesly_scriptable_02",
+        };
+        assert!(me.progress(&book, &other, &[]).is_empty());
+        let qubesly = Event::Interacted {
+            prefab: "npc/hub/qubesly_scriptable_01",
+        };
+        me.progress(&book, &qubesly, &[]);
+        assert_eq!(settle(&mut me, &book, 3, NOON + 2), [QUBESLY]);
+        assert_eq!((me.tracked.as_str(), me.count(1)), (HIGHLANDS, 1));
+
+        // A Novice world: the dungeon step held from the 3 dungeons done so far.
+        let novice = Event::Entered {
+            kind: "Adventure",
+            zone: 0,
+        };
+        me.progress(&book, &novice, &["highlands"]);
+        assert_eq!(settle(&mut me, &book, 3, NOON + 3), [HIGHLANDS]);
+        assert_eq!(me.get(DUNGEON).map(|held| held.baseline), Some(3));
+        assert!(settle(&mut me, &book, 3, NOON + 4).is_empty());
+        assert_eq!(settle(&mut me, &book, 4, NOON + 5), [DUNGEON]);
+        assert_eq!(settle(&mut me, &book, 5, NOON + 6), [AGAIN]);
+        assert_eq!((me.tracked.as_str(), me.count(1)), (TALK, 4));
+        assert_eq!(me.held.iter().filter(|held| !held.done).count(), 1);
+    }
+
+    /// An older account is given the whole thread done, holding nothing; an admin's start gives it
+    /// back at a step with every one before done and those after it forgotten.
+    #[test]
+    fn a_thread_given_whole_holds_nothing_and_a_start_gives_it_back() {
+        let (book, data) = (book(), ThreadData::builtin());
+        let mut me = Adventurer::new(NOON);
+        let none = |_: &Objective| 0;
+        let at = ("golden_thread", data.tracked.as_str());
+        let done = ThreadStart::Done(data.done_ms);
+        assert!(me.give_thread(&book, at, done, NOON, &none).is_none());
+        assert_eq!(me.completed.len(), 7);
+        assert!(me.held.is_empty() && me.tracked.is_empty());
+        assert!(me.advance(&book, data, TALK, NOON, &none).is_none());
+
+        let held = me.give_thread(&book, at, ThreadStart::At(DUNGEON), NOON, &none);
+        assert_eq!(held.map(|held| held.id), Some(DUNGEON.to_owned()));
+        assert!(me.reached(HIGHLANDS) && !me.reached(DUNGEON) && !me.reached(TALK));
+        assert_eq!(me.tracked, DUNGEON);
+        assert!(data.completes_at_once("golden_thread_21_interact"));
+        assert_eq!(data.experience_of(QUBESLY), 204);
+        assert!(!data.hub_npcs.is_empty());
+    }
+
+    /// The tutorial's part of the thread as the install writes it, by type: the starter class,
+    /// two interactions, a harvest, a craft, a mount, a claim, an equip and a style, then the hub.
+    fn tutorial() -> (Activities, Vec<&'static str>) {
+        let tutorial = |step: &str| format!("golden_thread_adventureworld_{step}");
+        let named = |list: &[&str]| list.iter().map(|of| (*of).to_owned()).collect();
+        let steps: [(&str, &str, Objective); 10] = [
+            ("select_starter_class", "starterclass", Objective::default()),
+            (
+                "interact_qubesly",
+                "interacted",
+                Objective {
+                    targets: named(&["npc/tutorial/startingzone_qubesly_scriptable_01"]),
+                    ..Objective::default()
+                },
+            ),
+            (
+                "interact_feedtrough",
+                "interacted",
+                Objective {
+                    targets: named(&[
+                        "placeable/crafting/tutorial_startingzone_feedtrough_interactive",
+                    ]),
+                    ..Objective::default()
+                },
+            ),
+            (
+                "harvest_feed",
+                "itemacquired",
+                Objective {
+                    targets: named(&["item/crafting/bulb_sun"]),
+                    count: 3,
+                    ..Objective::default()
+                },
+            ),
+            (
+                "craft_feed",
+                "craftingComplete",
+                Objective {
+                    recipes: named(&["recipe_item_consumable_tutorial_startingzone_refill_trough"]),
+                    ..Objective::default()
+                },
+            ),
+            ("mount", "mounttype", Objective::default()),
+            ("cornerstone", "cornerstoneClaimed", Objective::default()),
+            (
+                "equip_gear",
+                "equipped",
+                Objective {
+                    slots: vec![0, 4, 5, 6],
+                    ..Objective::default()
+                },
+            ),
+            (
+                "apply_style",
+                "equipped",
+                Objective {
+                    collections: vec![0],
+                    ..Objective::default()
+                },
+            ),
+            (
+                "hub",
+                "requestWorld",
+                Objective {
+                    world: Some("Hub".into()),
+                    zone: Some(-1),
+                    ..Objective::default()
+                },
+            ),
+        ];
+        let mut book = Activities::default();
+        let mut order = Vec::new();
+        for (name, kind, objective) in steps {
+            let id = tutorial(name);
+            let claim = if name == "interact_qubesly" {
+                id.clone()
+            } else {
+                String::new()
+            };
+            book.by_id
+                .insert(id.clone(), step(&id, kind, &claim, objective));
+            order.push(id);
+        }
+        book.threads.insert("golden_thread".into(), order);
+        let ids = [
+            "select_starter_class",
+            "interact_qubesly",
+            "interact_feedtrough",
+            "harvest_feed",
+            "craft_feed",
+            "mount",
+            "cornerstone",
+            "equip_gear",
+            "apply_style",
+            "hub",
+        ];
+        (book, ids.to_vec())
+    }
+
+    /// The tutorial's steps on the same engine: a player at the starter class who picks one,
+    /// talks to the village Qubesly (owed that step's claim, the install's five Origin Portal
+    /// Potions), works the trough, harvests three bulbs, crafts the feed, mounts, claims a plot,
+    /// equips a piece of gear and chooses a style holds the hub step, tracked; a wrong recipe or a
+    /// second bulb short of three moves nothing on.
+    #[test]
+    fn the_tutorials_steps_run_on_the_thread_from_the_starter_class_to_the_hub() {
+        let (book, ids) = tutorial();
+        let id = |at: usize| format!("golden_thread_adventureworld_{}", ids[at]);
+        let data = ThreadData::builtin();
+        let mut me = Adventurer::new(NOON);
+        let none = |_: &Objective| 0;
+        let at = ("golden_thread", data.tracked.as_str());
+        let first = id(0);
+        me.give_thread(&book, at, ThreadStart::At(&first), NOON, &none);
+        let act = |me: &mut Adventurer, event: Event<'_>| {
+            me.progress(&book, &event, &["peacefulhills"]);
+            settle(me, &book, 0, NOON)
+        };
+        assert_eq!(act(&mut me, Event::StarterClassChosen), [id(0)]);
+
+        let qubesly = Event::Interacted {
+            prefab: "npc/tutorial/startingzone_qubesly_scriptable_01",
+        };
+        me.progress(&book, &qubesly, &[]);
+        let done = me.complete(&book, &id(1), NOON).unwrap();
+        assert_eq!(done.claim, id(1));
+        me.advance(&book, data, &done.id, NOON, &none);
+        assert_eq!(me.tracked, id(2));
+
+        let trough = Event::Interacted {
+            prefab: "placeable/crafting/tutorial_startingzone_feedtrough_interactive",
+        };
+        assert_eq!(act(&mut me, trough), [id(2)]);
+        let bulbs = |count| Event::Gained {
+            prefab: "item/crafting/bulb_sun",
+            count,
+            tags: &[],
+        };
+        assert!(act(&mut me, bulbs(2)).is_empty());
+        assert_eq!(act(&mut me, bulbs(1)), [id(3)]);
+        let craft = |recipe| Event::Crafted {
+            recipe,
+            station: "",
+            count: 1,
+        };
+        assert!(act(&mut me, craft("recipe_barbershop")).is_empty());
+        let feed = "recipe_item_consumable_tutorial_startingzone_refill_trough";
+        assert_eq!(act(&mut me, craft(feed)), [id(4)]);
+        assert_eq!(act(&mut me, Event::Mounted), [id(5)]);
+        assert_eq!(act(&mut me, Event::CornerstoneClaimed), [id(6)]);
+        assert_eq!(act(&mut me, Event::Equipped { slot: 4 }), [id(7)]);
+        assert_eq!(act(&mut me, Event::Chose { kind: 0 }), [id(8)]);
+        assert_eq!(me.tracked, id(9));
+    }
+
+    /// Steps 18 to 23 as the install writes them, from the ring's rank to the hub's last
+    /// Qubesly-chosen NPC, the Delve's two among them.
+    fn crafters_corner() -> Activities {
+        let named = |list: &[&str]| list.iter().map(|of| (*of).to_owned()).collect::<Vec<_>>();
+        let talk = |prefab: &str| Objective {
+            targets: named(&[prefab]),
+            ..Objective::default()
+        };
+        let steps = [
+            (
+                "golden_thread_18_professionRank",
+                "professionRank",
+                Objective {
+                    targets: named(&["Ringcrafting"]),
+                    ..Objective::default()
+                },
+            ),
+            (
+                "golden_thread_19_equipped",
+                "equipped",
+                Objective {
+                    slots: vec![6],
+                    ..Objective::default()
+                },
+            ),
+            (
+                "golden_thread_19_gearcraft_interact_bench",
+                "interacted",
+                talk("placeable/crafting/workbench_gearcrafting_interactive"),
+            ),
+            (
+                "golden_thread_19_gearcraft_interact_npc",
+                "interacted",
+                talk("npc/hub/merchant_gearcrafting"),
+            ),
+            (
+                "golden_thread_19_gearcraft_craft",
+                "craftingComplete",
+                Objective {
+                    recipes: named(&["recipe_gearcrafting_hat_00", "recipe_gearcrafting_face_00"]),
+                    ..Objective::default()
+                },
+            ),
+            (
+                "golden_thread_19_gearcraft_openlootbox",
+                "itemconsumed",
+                talk("item/lootbox/gearcrafting"),
+            ),
+            (
+                "golden_thread_20_interact",
+                "interacted",
+                talk("npc/hub/qubesly_scriptable_05"),
+            ),
+            (
+                "golden_thread_21_interact",
+                "interacted",
+                talk("placeable/matchmaker_delve_public_interactive"),
+            ),
+            (
+                "golden_thread_22_quest",
+                "quest",
+                Objective {
+                    zones: named(&["Delve Objective"]),
+                    ..Objective::default()
+                },
+            ),
+            (
+                "golden_thread_23_interact",
+                "interacted",
+                talk("npc/hub/pizza_scriptable_01"),
+            ),
+        ];
+        let mut book = Activities::default();
+        let mut order = Vec::new();
+        for (id, kind, objective) in steps {
+            book.by_id
+                .insert(id.to_ascii_lowercase(), step(id, kind, "flux", objective));
+            order.push(id.to_owned());
+        }
+        book.threads.insert("golden_thread".into(), order);
+        book
+    }
+
+    /// Steps 18 to 23 from play: a ring rank already held completes the rank step at its hold,
+    /// a ring equipped the equip step (a hat moves nothing), the forge, Guillermo, a Novice
+    /// gearcrafting recipe and the vault box opened the four after it, Qubesly 05 step 20, and
+    /// with no Delve served steps 21 and 22 complete as soon as held, leaving 23 held.
+    #[test]
+    fn steps_18_to_23_complete_from_play_and_the_delve_steps_at_once() {
+        let (book, data) = (crafters_corner(), ThreadData::builtin());
+        let mut me = Adventurer::new(NOON);
+        let ranked = |objective: &Objective| i64::from(objective.kind_folded() == "professionrank");
+        let at = ("golden_thread", data.tracked.as_str());
+        let start = ThreadStart::At("golden_thread_18_professionRank");
+        let held = me.give_thread(&book, at, start, NOON, &ranked).unwrap();
+        assert_eq!(held.progress, 1);
+        let act = |me: &mut Adventurer, event: Event<'_>| {
+            me.progress(&book, &event, &["hub"]);
+            settle(me, &book, 0, NOON)
+        };
+        assert_eq!(
+            settle(&mut me, &book, 0, NOON),
+            ["golden_thread_18_professionRank"]
+        );
+        assert!(act(&mut me, Event::Equipped { slot: 4 }).is_empty());
+        assert_eq!(
+            act(&mut me, Event::Equipped { slot: 6 }),
+            ["golden_thread_19_equipped"]
+        );
+        assert_eq!(me.tracked, "golden_thread_19_gearcraft_interact_bench");
+        let interacted = |prefab| Event::Interacted { prefab };
+        let bench = interacted("placeable/crafting/workbench_gearcrafting_interactive");
+        act(&mut me, bench);
+        act(&mut me, interacted("npc/hub/merchant_gearcrafting"));
+        let craft = Event::Crafted {
+            recipe: "recipe_gearcrafting_hat_00",
+            station: "placeable/crafting/workbench_gearcrafting_interactive",
+            count: 1,
+        };
+        act(&mut me, craft);
+        let opened = Event::Consumed {
+            prefab: "item/lootbox/gearcrafting",
+            tags: &[],
+        };
+        assert_eq!(
+            act(&mut me, opened),
+            ["golden_thread_19_gearcraft_openlootbox"]
+        );
+        act(&mut me, interacted("npc/hub/qubesly_scriptable_05"));
+        assert_eq!(me.tracked, "golden_thread_21_interact");
+
+        // No Delve: each held Delve step is due at once.
+        let mut done = Vec::new();
+        while let Some(id) = me.due_at_once(data).first().cloned() {
+            let completion = me.complete(&book, &id, NOON).unwrap();
+            me.advance(&book, data, &completion.id, NOON, &ranked);
+            done.push(completion.id);
+        }
+        assert_eq!(
+            done,
+            ["golden_thread_21_interact", "golden_thread_22_quest"]
+        );
+        assert_eq!(me.tracked, "golden_thread_23_interact");
+    }
+}

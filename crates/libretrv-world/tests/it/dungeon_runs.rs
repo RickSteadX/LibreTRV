@@ -2076,14 +2076,18 @@ fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_an
 
 /// A large dungeon's boss at zone level 8 leaves the large chest, which gives each player near it
 /// three pieces and data/loot_tags.yaml's `dungeonchest` rows, Gearcrafter's Vaults and the zone's
-/// gem box, and no Glim; a lair's chest at zone 3 gives neither a vault nor a gem box.
+/// gem box, and no Glim; a lair's chest at zone 1 gives neither a vault, a gem box nor a Chaos
+/// Chest, but three Glim and 2 to 4 Delve Key Fragments 9 times in 10 (OBSERVED, the new-account
+/// capture's 10 chests at zones 0 to 2).
 #[test]
-fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lairs_none() {
+fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lairs_glim() {
     use libretrv_content::tables::{Equip, Gear, ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
     use libretrv_content::tables::{item_type, prefab_key, slot_type};
     use libretrv_world::loot_tags::LootTags;
     const VAULT: &str = "item/lootbox/gearcrafting";
     const GLIM: &str = "item/crafting/warpseed";
+    const FRAGMENT: &str = "item/crafting/delvekey_01_fragment";
+    const CHAOS: &str = "item/lootbox/chaoschest_notrade";
     let data = libretrv_world::data::Data::builtin();
     let gem_box = format!("item/lootbox/gems/{}", data.loot().gem_boxes[&8]);
     // The install's two chests: their 0xD4 tags and 0x4E f7 (FACT).
@@ -2128,6 +2132,7 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
         ..ItemDef::new(path)
     };
     let items = vec![hat, stack(VAULT), stack(&gem_box), stack(GLIM)];
+    let items = [items, vec![stack(FRAGMENT), stack(CHAOS)]].concat();
     let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs(chests));
     let content = Arc::new(content.with_items(ItemCatalog::from_items(items)));
     // What each player of `entities` got of the chest Alice breaks: its pieces, then each
@@ -2200,7 +2205,7 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
         );
         assert!(!stacks.contains_key(GLIM), "{stacks:?}");
     }
-    for (pieces, stacks) in open(3, kits) {
+    for (pieces, stacks) in open(1, kits) {
         assert_eq!(pieces, 2);
         let gem_boxes = stacks
             .keys()
@@ -2209,6 +2214,10 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
             !stacks.contains_key(VAULT) && gem_boxes.count() == 0,
             "{stacks:?}"
         );
+        assert!(!stacks.contains_key(CHAOS), "{stacks:?}");
+        assert_eq!(stacks.get(GLIM), Some(&3), "{stacks:?}");
+        let fragments = stacks.get(FRAGMENT).copied().unwrap_or(0);
+        assert!(fragments == 0 || (2..=4).contains(&fragments), "{stacks:?}");
     }
 }
 

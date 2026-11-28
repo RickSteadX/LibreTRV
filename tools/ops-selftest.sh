@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# ops-selftest.sh: hermetic tests for tools/redirect.sh and tools/crash-sink.py, and consistency
-# checks of dns/ and deploy/.
+# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/crash-sink.py and
+# tools/libre-launch.sh, and consistency checks of dns/ and deploy/.
 #
 #   tools/ops-selftest.sh
 #
@@ -671,12 +671,45 @@ test_crash_sink() {
 	kill "$pid" 2>/dev/null || true
 }
 
+# tools/libre-launch.sh with a made-up install, Proton and kit: the exact command line it would run,
+# the game's arguments with and without server.pem, and a kit without its libre-server.cfg refused.
+test_libre_launch() {
+	local kit=$T/kit game=$T/game/Games/Trove/Live proton=$T/proton/proton want
+	printf '\n## libre-launch.sh\n'
+	mkdir -p "$kit" "$game" "$T/proton" "$T/compat" "$T/launchhome"
+	cp "$REPO/tools/libre-launch.sh" "$kit/"
+	: >"$game/Trove_x64.exe"
+	printf '#!/bin/sh\nexit 0\n' >"$proton"
+	chmod +x "$proton"
+	launch() {
+		env -i PATH="$PATH" HOME="$T/launchhome" TROVE_DIR="$game" PROTON="$proton" \
+			STEAM_COMPAT_DATA_PATH="$T/compat" STEAM_COMPAT_CLIENT_INSTALL_PATH="$T/steam" \
+			"$kit/libre-launch.sh" "$@"
+	}
+	expect_rc 1 "libre-launch.sh refuses a kit without libre-server.cfg" launch --dry-run
+	printf 'AUTH_URL=https://trv.example.org\nAS_ADDRESS=trv.example.org:6560\n' >"$kit/libre-server.cfg"
+	run launch --dry-run
+	want=$(printf 'cd %q\nSTEAM_COMPAT_DATA_PATH=%q STEAM_COMPAT_CLIENT_INSTALL_PATH=%q %q run %q -C %q -C %q -C %q' \
+		"$game" "$T/compat" "$T/steam" "$proton" "$game/Trove_x64.exe" \
+		'[Auth] ServerAddress = https://trv.example.org' '[Auth] ChannelId = 131' \
+		'[AuthServer] Address = trv.example.org:6560')
+	check "libre-launch.sh --dry-run prints the exact command line (no -T, no hosts edit)" test "$OUT" == "$want"
+	: >"$kit/server.pem"
+	run launch --print-args
+	want=$(printf '%s\n' -C '[Auth] ServerAddress = https://trv.example.org' -C '[Auth] ChannelId = 131' \
+		-C '[AuthServer] Address = trv.example.org:6560' \
+		-C "[KeyExchange] PublicKeyFile = Z:$(tr / '\\' <<<"$kit/server.pem")")
+	check "with server.pem the client runs the key exchange with it" test "$OUT" == "$want"
+	check "libre-launch.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/libre-launch.bat'"
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
 	test_static
 	test_redirect
 	test_crash_sink
+	test_libre_launch
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else

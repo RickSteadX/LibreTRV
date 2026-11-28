@@ -201,6 +201,42 @@ impl Cornerstones<'_> {
         Ok(revision)
     }
 
+    /// Sets each of `extras` in the account's profile `extra` and, when the account has never
+    /// saved `slot`, adds `voxel_blob` and `fixtures` as its first revision, audited as
+    /// `cornerstone.import` by the server with `note`, all in one transaction: a new account's
+    /// start, its marker and its starter build (libretrv-world's `new_start`). Returns the
+    /// revision written, `None` when the slot had one.
+    pub fn seed(
+        &mut self,
+        account: AccountId,
+        slot: u8,
+        (voxel_blob, fixtures): (&[u8], Option<&Value>),
+        extras: &[(&str, &Value)],
+        note: &str,
+    ) -> Result<Option<u32>> {
+        let tx = self.store.conn.transaction()?;
+        for &(key, value) in extras {
+            crate::profile::set_extra(&tx, account, key, value.clone())?;
+        }
+        let saved = latest(&tx, account, Some(slot))?.is_some();
+        let revision = if saved {
+            None
+        } else {
+            let revision = insert_revision(&tx, account, slot, voxel_blob, fixtures, None)?;
+            let note = format!("slot {slot}, revision {revision}; {note}");
+            let record = AuditRecord {
+                action: "cornerstone.import",
+                target: Some(&account.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            };
+            audit::append(&tx, Actor::server(), &record)?;
+            Some(revision)
+        };
+        tx.commit()?;
+        Ok(revision)
+    }
+
     /// The newest revision of `slot`, if the account has saved a cornerstone there.
     pub fn latest(&self, account: AccountId, slot: u8) -> Result<Option<Cornerstone>> {
         latest(&self.store.conn, account, Some(slot))

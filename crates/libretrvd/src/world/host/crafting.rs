@@ -84,14 +84,8 @@ impl WorldHost {
             let [x, y, z] = protocol::placed_object_position(object.cell.to_array());
             return Some((Position::new(x, y, z), stations.get(&object.path)?.clone()));
         }
-        // The hub entry's spawns are in every world whose entry is the hub's: all but a tier's.
-        if instance.adventure_ground().is_some() {
-            return None;
-        }
-        let spawn = self
-            .entry
-            .spawn_burst()
-            .find(|spawn| spawn.entity_id == Some(subject.0))?;
+        // A spawn of the world's entry (the hub's or the geode hub's, `WorldHost::entry_spawn`).
+        let spawn = self.entry_spawn(session, subject.0)?;
         entry_station(spawn, stations)
     }
 
@@ -179,9 +173,19 @@ impl WorldHost {
     ) -> Vec<(SessionId, Vec<MasteryGrant>)> {
         let mut tiers = Vec::new();
         for outgoing in events {
-            let WorldEvent::Crafted { progress, .. } = &outgoing.event else {
+            let WorldEvent::Crafted {
+                player, progress, ..
+            } = &outgoing.event
+            else {
                 continue;
             };
+            if self
+                .members
+                .get(&outgoing.to)
+                .is_some_and(|member| member.entity == *player)
+            {
+                self.crafted_objectives(outgoing.to, progress);
+            }
             if (progress.end.is_some() || !progress.tiers.is_empty())
                 && let Some(member) = self.members.get(&outgoing.to)
             {

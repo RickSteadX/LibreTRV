@@ -1,10 +1,12 @@
 //! The test client's identity: a test account id, a placeholder email and a locally minted
 //! ticket.
 //!
-//! The only way to get a ticket here is [`libretrv_codec::mint_local_ticket`]
-//! (docs/research/glyph-ticket-and-handoff.md section 8.1: our own AS reads the account id and the
-//! email and ignores the signature). There is deliberately no way to load a ticket from a file,
-//! an argument or the environment, so a real Glyph ticket can never travel through this crate.
+//! A ticket here is minted with [`libretrv_codec::mint_local_ticket`]
+//! (docs/research/glyph-ticket-and-handoff.md section 8.1: trvd in glyph mode reads the account id
+//! and the email and ignores the signature), or handed over in process as trvd issued and signed
+//! it for its libre mode ([`TestIdentity::issued`]). There is deliberately no way to load a ticket
+//! from a file, an argument or the environment, so a real Glyph ticket can never travel through
+//! this crate.
 //! Emails must be placeholders under a reserved domain (RFC 2606/6761: `.invalid`, `example.com`,
 //! `example.net`, `example.org`).
 //!
@@ -13,8 +15,8 @@
 
 use std::fmt;
 
-use libretrv_codec::Secret;
 use libretrv_codec::ticket::{LocalTicket, TICKET_LIFETIME, mint_local_ticket};
+use libretrv_codec::{GlyphTicket, Secret};
 use time::OffsetDateTime;
 
 /// Longest email accepted.
@@ -35,6 +37,9 @@ pub enum IdentityError {
         "the email must be a placeholder under .invalid, example.com, example.net or example.org"
     )]
     NotPlaceholderEmail,
+    /// The text is not a signed ticket (a `Signature:` line and the ticket XML).
+    #[error("not a ticket trvd issued")]
+    NotATicket,
 }
 
 /// The placeholder email used for `account_id` when none is given.
@@ -110,6 +115,26 @@ impl TestIdentity {
         })
     }
 
+    /// The identity of a ticket trvd issued (`trvctl auth ticket`, or trvd's own code in a test),
+    /// its text as trvd handed it over: its account id and its `email`, which is a login name.
+    ///
+    /// # Errors
+    ///
+    /// [`IdentityError::NotATicket`] for text that is not a signed ticket.
+    pub fn issued(text: &str) -> Result<Self, IdentityError> {
+        let ticket = LocalTicket::from_text(text).ok_or(IdentityError::NotATicket)?;
+        let parsed =
+            GlyphTicket::parse(ticket.xml().expose()).map_err(|_| IdentityError::NotATicket)?;
+        if parsed.account_id == 0 {
+            return Err(IdentityError::ZeroAccountId);
+        }
+        Ok(Self {
+            account_id: parsed.account_id,
+            email: parsed.email,
+            ticket,
+        })
+    }
+
     /// The account id (a Glyph-style account id; treat it as an identifier, not a secret, but do
     /// not log it).
     #[must_use]
@@ -145,8 +170,6 @@ impl fmt::Debug for TestIdentity {
 
 #[cfg(test)]
 mod tests {
-    use libretrv_codec::GlyphTicket;
-
     use super::*;
 
     #[test]

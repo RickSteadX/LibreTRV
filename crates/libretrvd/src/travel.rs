@@ -5,8 +5,10 @@
 //! What asks for one:
 //!
 //! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier, the Shadow
-//!   Tower's lobby or the Sky Realm (its item's id, which names it in trvd's atlas, in field 0) and
-//!   `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`], [`join_destination`]);
+//!   Tower's lobby or the Sky Realm (its item's id, which names it in trvd's atlas, in field 0),
+//!   `SD_JOIN_WORLD {0: 2}` for the hub and `SD_JOIN_WORLD {0: 2, 5: 1}` for the geode hub
+//!   (OBSERVED, the 2026-11 sweep), which trvd serves with `world.geode_hub` only
+//!   ([`atlas_destination`], [`join_destination`]);
 //! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
 //! - an admin's `trvctl world tp`;
@@ -28,6 +30,12 @@
 //! then moves the session's next
 //! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
 //! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
+//!
+//! The geode hub is one shared world, made on its first visit from `world.geode_hub`'s captured
+//! entry and columns and kept, as the lobby is ([`serve_geode`]): it never expires nor stops
+//! idle (ours; the official one was 31 minutes old at the sweep's visit, OBSERVED), and it has
+//! no level gate (OBSERVED: a player of about level 8 joined). Its entry's hub portal leads to the
+//! hub ([`portal_destination`]).
 //!
 //! With `world.lifetime`, a hub, an adventure world or the Sky Realm expires
 //! that long after its making ([`libretrv_world::world_expired`]). No newcomer goes there: the next
@@ -88,8 +96,12 @@ pub(crate) enum Destination {
     Club(ClubId),
     /// The Sky Realm, the Radiant Ruins, made on its first visit ([`serve_sky`]).
     SkyRealm,
+    /// The geode hub, made on its first visit and kept ([`serve_geode`]).
+    GeodeHub,
     /// The coin game of the hub's run ([`serve_minigame`]).
     Minigame,
+    /// A tutorial world with room, made when there is none ([`serve_tutorial`]).
+    Tutorial,
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -103,6 +115,9 @@ const JOIN_KIND: u32 = 0;
 /// `SD_JOIN_WORLD` field 0 of a hub item (FACT).
 const JOIN_HUB: i128 = 2;
 
+/// `SD_JOIN_WORLD` field 0 of the atlas's tutorial item (FACT, w1 section 3.2).
+const JOIN_TUTORIAL: i128 = 5;
+
 /// `SD_JOIN_WORLD` field 0 of the club window's ENTER CLUB (FACT `FUN_14030c970`).
 const JOIN_CLUB: i128 = 4;
 
@@ -110,8 +125,11 @@ const JOIN_CLUB: i128 = 4;
 const JOIN_WORLD: u32 = 2;
 
 /// `SD_JOIN_WORLD` field 5: the item's portal data f28, 0 for the hub and 1 for the geode hub
-/// (OBSERVED, a captured atlas).
+/// (OBSERVED, a captured atlas; the geode hub's join, the 2026-11 sweep).
 const JOIN_PORTAL: u32 = 5;
+
+/// `SD_JOIN_WORLD` field 5 of the geode hub's item (OBSERVED, as [`JOIN_PORTAL`]).
+const JOIN_GEODE_HUB: i128 = GEODE_HUB as i128;
 
 /// The integer of field `num` among `fields`, if it is there and one.
 fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
@@ -134,17 +152,23 @@ pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
 }
 
 /// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
-/// a club's world for a club join naming a world `club_of` gives the club of (its id on the
-/// wire), `None` for the geode hub, the tutorial and anything else.
+/// the geode hub for its item when trvd serves it (`served.geode`), a tutorial world for the
+/// tutorial's item when trvd serves the tutorial (`served.tutorial`, `world.tutorial`), a club's
+/// world for a club join naming a world `club_of` gives the club of (its id on the wire), `None`
+/// for anything else.
 pub(crate) fn join_destination(
     fields: &[RawField],
+    served: Served,
     club_of: impl Fn(i64) -> Option<ClubId>,
 ) -> Option<Destination> {
+    let geode_hub = served.geode;
     match int_field(fields, JOIN_KIND) {
-        Some(JOIN_HUB) => {
-            let hub = int_field(fields, JOIN_PORTAL).unwrap_or(0) == 0;
-            hub.then_some(Destination::Hub)
-        }
+        Some(JOIN_TUTORIAL) if served.tutorial => Some(Destination::Tutorial),
+        Some(JOIN_HUB) => match int_field(fields, JOIN_PORTAL).unwrap_or(0) {
+            0 => Some(Destination::Hub),
+            JOIN_GEODE_HUB if geode_hub => Some(Destination::GeodeHub),
+            _ => None,
+        },
         Some(JOIN_CLUB) => {
             let world = i64::try_from(int_field(fields, JOIN_WORLD)?).ok()?;
             club_of(world).map(Destination::Club)
@@ -153,14 +177,34 @@ pub(crate) fn join_destination(
     }
 }
 
-/// Where a placed portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub
-/// portal to the hub, but the geode hub's, which trvd does not serve (as the atlas's join of it,
-/// [`join_destination`]); an adventure portal to trvd's world of its zone level, the Radiant Ruins'
-/// to the Sky Realm. `None` for the others (return, featured, club and specific-world portals),
-/// whose worlds trvd keeps no record of.
-pub(crate) fn portal_destination(portal: &PlacedPortal) -> Option<Destination> {
+/// Which of the worlds trvd may not serve an atlas join can go to ([`join_destination`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Served {
+    /// The geode hub (`world.geode_hub`).
+    pub(crate) geode: bool,
+    /// The tutorial worlds (`world.tutorial`).
+    pub(crate) tutorial: bool,
+}
+
+impl Served {
+    /// What `shared` serves.
+    pub(crate) fn of(shared: &Shared) -> Self {
+        Self {
+            geode: shared.geode_entry.is_some(),
+            tutorial: shared.serves_tutorial(),
+        }
+    }
+}
+
+/// Where a portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub portal to
+/// the hub, the geode hub's to the geode hub when trvd serves it (`geode_hub`; as the atlas's join
+/// of it, [`join_destination`]); an adventure portal to trvd's world of its zone level, the
+/// Radiant Ruins' to the Sky Realm. `None` for the others (return, featured, club and
+/// specific-world portals), whose worlds trvd keeps no record of.
+pub(crate) fn portal_destination(portal: &PlacedPortal, geode_hub: bool) -> Option<Destination> {
     match portal.kind {
-        HUB_PORTAL => (portal.hub != GEODE_HUB).then_some(Destination::Hub),
+        HUB_PORTAL if portal.hub == GEODE_HUB => geode_hub.then_some(Destination::GeodeHub),
+        HUB_PORTAL => Some(Destination::Hub),
         ADVENTURE_PORTAL => {
             let level = u8::try_from(portal.level).ok()?;
             ZoneLevel::new(level).map(Destination::Tier)
@@ -366,6 +410,73 @@ fn fresh_seed() -> u32 {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.subsec_nanos()),
     }
+}
+
+/// The served geode hub.
+fn served_geode(shared: &Shared) -> Option<Arc<Instance>> {
+    let mut all = shared.worlds.all().into_iter();
+    all.find(|instance| instance.world.kind == WorldKind::GeodeHub)
+}
+
+/// The geode hub, served: the one trvd serves, else the store's, made now when there is none
+/// ([`WorldHost::serve_geode_hub`]), on the next free world port. `Err` holds the refusal's code:
+/// `$WorldNotFound` without `world.geode_hub`, as before trvd served it.
+async fn serve_geode(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    if shared.geode_entry.is_none() {
+        return Err(protocol::WORLD_NOT_FOUND);
+    }
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // Another request may have made it while this one waited.
+    if let Some(instance) = served_geode(shared) {
+        return Ok(instance);
+    }
+    let instance = serve_made(shared, "the geode hub", |store, host| {
+        host.serve_geode_hub(store)
+    })
+    .await?;
+    info!(world = %instance.world.id, port = instance.port, "the geode hub is served from a visit");
+    Ok(instance)
+}
+
+/// The most players one tutorial world takes, those on their way in among them (the owner's
+/// answer: one shared tutorial world per 32 players; OBSERVED `NM_WORLD_INFO` f7 32 and 12 others
+/// passing through the captured one).
+pub(crate) const TUTORIAL_CAPACITY: usize = 32;
+
+/// The newest served tutorial world, unless it has expired.
+fn served_tutorial(shared: &Shared) -> Option<Arc<Instance>> {
+    (shared.worlds.all().into_iter())
+        .filter(|instance| instance.world.kind == WorldKind::Tutorial)
+        .max_by_key(|instance| instance.world.id)
+        .filter(|instance| {
+            !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
+        })
+}
+
+/// A tutorial world with room, served: the newest live one while fewer than
+/// [`TUTORIAL_CAPACITY`] sessions are in it or on their way, else the store's newest, else one
+/// made now with a fresh seed, a full one left to its players
+/// ([`WorldHost::serve_tutorial_world`]). `Err` holds the refusal's code: `$WorldNotFound` while
+/// trvd serves no tutorial (`world.tutorial` off).
+pub(crate) async fn serve_tutorial(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    if !shared.serves_tutorial() {
+        return Err(protocol::WORLD_NOT_FOUND);
+    }
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let served = served_tutorial(shared);
+    let room = |instance: &Arc<Instance>| {
+        shared.registry.assigned_count(instance.world.id) < TUTORIAL_CAPACITY
+    };
+    if let Some(instance) = served.as_ref().filter(|instance| room(instance)) {
+        return Ok(Arc::clone(instance));
+    }
+    let (now, seed, fresh) = (unix_now(), fresh_seed(), served.is_some());
+    let instance = serve_made(shared, "a tutorial world", move |store, host| {
+        host.serve_tutorial_world(store, now, seed, fresh)
+    })
+    .await?;
+    info!(world = %instance.world.id, port = instance.port, full = fresh, "a tutorial world is served");
+    Ok(instance)
 }
 
 /// The served lobby.
@@ -849,10 +960,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             admit(shared, session, libretrv_world::worlds::SKY_LEVEL).await?;
             Some(serve_sky(shared).await?)
         }
+        // No level gate (OBSERVED: a player of about level 8 joined).
+        Destination::GeodeHub => Some(serve_geode(shared).await?),
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
         Destination::Minigame => Some(serve_minigame(shared, session.account.id).await?),
+        Destination::Tutorial => Some(serve_tutorial(shared).await?),
         Destination::Club(club) => {
             if !crate::clubs::admits(shared, session, club) {
                 return Err(protocol::WORLD_NOT_FOUND);
@@ -956,11 +1070,17 @@ mod tests {
     #[test]
     fn placed_portals_lead_where_their_data_says() {
         let portal = |kind, level, hub| PlacedPortal { kind, level, hub };
-        let to = |kind, level, hub| portal_destination(&portal(kind, level, hub));
-        // The install's Hub Portal (hub −1) and Trove Hub Portal (0) to the hub; the geode's not.
+        let to = |kind, level, hub| portal_destination(&portal(kind, level, hub), false);
+        // The install's Hub Portal (hub −1) and Trove Hub Portal (0) to the hub; the geode's not
+        // while trvd serves no geode hub, else to it.
         assert_eq!(to(HUB_PORTAL, 0, -1), Some(Destination::Hub));
         assert_eq!(to(HUB_PORTAL, 0, 0), Some(Destination::Hub));
         assert_eq!(to(HUB_PORTAL, 0, GEODE_HUB), None);
+        let geode = portal(HUB_PORTAL, 0, GEODE_HUB);
+        assert_eq!(
+            portal_destination(&geode, true),
+            Some(Destination::GeodeHub)
+        );
         let novice = ZoneLevel::new(0).unwrap();
         assert_eq!(to(ADVENTURE_PORTAL, 0, -1), Some(Destination::Tier(novice)));
         assert_eq!(to(SKY_PORTAL, 4, -1), Some(Destination::SkyRealm));
@@ -1238,6 +1358,7 @@ mod tests {
         let info = AccountInfo {
             id: account,
             label: None,
+            ticket: None,
         };
         let assignment = Assignment {
             world,
@@ -1430,6 +1551,7 @@ mod tests {
         let account = AccountInfo {
             id: traveller,
             label: None,
+            ticket: None,
         };
         let assignment = Assignment {
             world: hub.world.id,
@@ -1438,7 +1560,7 @@ mod tests {
         let completed = shared.registry.complete_login(claim, account, assignment);
         let (session, _as_guard, resp1) = completed.unwrap();
         let _grant = (shared.registry)
-            .world_login(glyph, hub.world.id, *resp1, 1, 1)
+            .world_login(glyph, hub.world.id, *resp1, 1, 1, None)
             .unwrap();
         session.set_loaded(true);
         let tp = Request::WorldTp(WorldTpParams {
@@ -1534,18 +1656,42 @@ mod tests {
     #[test]
     fn the_hub_join_names_the_hub_alone() {
         let none = |_| None;
-        assert_eq!(join_destination(&[int(0, 2)], none), Some(Destination::Hub));
         assert_eq!(
-            join_destination(&[int(0, 2), int(5, 0)], none),
+            join_destination(&[int(0, 2)], Served::default(), none),
             Some(Destination::Hub)
         );
-        // The geode hub and the tutorial.
-        assert_eq!(join_destination(&[int(0, 2), int(5, 1)], none), None);
-        assert_eq!(join_destination(&[int(0, 5), int(5, -1)], none), None);
-        assert_eq!(join_destination(&[], none), None);
+        assert_eq!(
+            join_destination(&[int(0, 2), int(5, 0)], Served::default(), none),
+            Some(Destination::Hub)
+        );
+        // The geode hub, served only with world.geode_hub, and the tutorial only with
+        // world.tutorial.
+        let geode_served = Served {
+            geode: true,
+            tutorial: false,
+        };
+        let geode = [int(0, 2), int(5, 1)];
+        assert_eq!(join_destination(&geode, Served::default(), none), None);
+        assert_eq!(
+            join_destination(&geode, geode_served, none),
+            Some(Destination::GeodeHub)
+        );
+        assert_eq!(
+            join_destination(&[int(0, 5), int(5, -1)], geode_served, none),
+            None
+        );
+        assert_eq!(join_destination(&[], geode_served, none), None);
+        let tutorial = Served {
+            geode: false,
+            tutorial: true,
+        };
+        assert_eq!(
+            join_destination(&[int(0, 5)], tutorial, none),
+            Some(Destination::Tutorial)
+        );
         // A club join names a club's world, or nothing trvd serves.
         let club = |world| (world == -7).then_some(ClubId(3));
-        let join = |world| join_destination(&[int(0, 4), int(2, world)], club);
+        let join = |world| join_destination(&[int(0, 4), int(2, world)], Served::default(), club);
         assert_eq!(join(-7), Some(Destination::Club(ClubId(3))));
         assert_eq!(join(-8), None);
     }

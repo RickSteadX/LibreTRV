@@ -28,6 +28,10 @@ use crate::event::Event;
 use crate::identity::TestIdentity;
 use crate::trace::{Conn, FrameKind, MessageRecord, Stage, Trace};
 
+/// `NM_REQUEST_NAME` field 0 the real client shows as "$LoginGenericError" (FACT, its handler
+/// `FUN_1400fbbb0`).
+const LOGIN_GENERIC_ERROR: u32 = 2;
+
 /// A message to seal on a connection.
 pub(crate) struct OutMsg {
     pub conn: Conn,
@@ -711,6 +715,16 @@ impl Machine {
                     .retain(|channel| *channel != left.channel_name);
             }
             msgs::NetNmInner::NmWorldInfo(info) => self.on_world_info(&info)?,
+            // Login status 2 is the real client's "$LoginGenericError" dialog (FACT, its handler
+            // `FUN_1400fbbb0`): trvd's libre mode tells a refused login so.
+            msgs::NetNmInner::NmRequestName(status)
+                if status.unknown_0 == Some(LOGIN_GENERIC_ERROR) && self.assignment.is_none() =>
+            {
+                return Err(ClientError::LoginRefused {
+                    conn: Conn::As,
+                    detail: "the server answered with login status 2 ($LoginGenericError)",
+                });
+            }
             _ => {}
         }
         Ok(())
@@ -868,6 +882,7 @@ impl Machine {
             self.push_event(Event::WorldTransfer {
                 from_kind: transfer.from_world_kind,
                 to_kind: transfer.to_world_kind,
+                hub: transfer.unknown_2,
                 portal_key: transfer.portal_key,
             });
         } else {

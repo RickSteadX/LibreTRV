@@ -39,6 +39,28 @@ pub enum Command {
         #[arg(long, value_name = "DIR")]
         out: PathBuf,
     },
+    /// trvd's own accounts (auth.mode libre).
+    #[command(subcommand)]
+    Auth(AuthCommand),
+}
+
+/// `trvd auth` commands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AuthCommand {
+    /// Write the ticket signing key into auth.secrets_dir (mode 0600); an existing key is kept.
+    Init {
+        /// Write a new key over an existing one: every ticket issued under the old one stops
+        /// logging in.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Write the players' launch kit (the launch scripts, libre-server.cfg and the key
+    /// exchange's server.pem) into a folder.
+    Kit {
+        /// The folder, made when missing.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
 }
 
 #[cfg(test)]
@@ -66,5 +88,8 @@ mod tests {
         let cli = Cli::try_parse_from(["trvd", "content-pack", "--out", "/p"]).unwrap();
         let out = PathBuf::from("/p");
         assert_eq!(cli.command, Some(Command::ContentPack { out }));
+        let cli = Cli::try_parse_from(["trvd", "auth", "init", "--force"]).unwrap();
+        let init = AuthCommand::Init { force: true };
+        assert_eq!(cli.command, Some(Command::Auth(init)));
     }
 }

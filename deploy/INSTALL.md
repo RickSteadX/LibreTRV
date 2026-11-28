@@ -35,7 +35,7 @@ sudo install -m 0640 -o root -g trvd deploy/trvd.example.yaml /etc/trvd/trvd.yam
 sudoedit /etc/trvd/trvd.yaml
 ```
 
-Set at least `install.path`, the `listen` addresses, `world.public_world_address` and `world.entry_content`, the hub entry: the `trv-world-entry/2` file that `trvcap world-entry --without-own-entity` cuts from a redacted capture. Set `world.base_stats` too: the players' base stats, the `trv-base-stats/1` file that `trvcap base-stats` cuts from the same capture. Without it, trvd's own base stats differ from the official ones at 18 stats. Every key is commented in `deploy/trvd.example.yaml`. trvd also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
+Set at least `install.path`, the `listen` addresses, `world.public_world_address` and `world.entry_content`, the hub entry: the `trv-world-entry/2` file that `trvcap world-entry --without-own-entity` cuts from a redacted capture. The hub shows its capture's season (an October capture's Halloween, a November one's Turkeytopia); to serve another hub, cut its entry and its `world.map_columns` file (`trvcap map-columns`) from the same world connection (`--conn`) and point both keys at them. A contributor's capture, whose kit leaves every word of an entity it cannot tell from a name as `x`, also needs `--services-from` naming an earlier hub entry: the client crashes on such a blanked class name, so the cut takes the blanked services from that entry and puts the blanked spawns over their prefabs. Set `world.base_stats` too: the players' base stats, the `trv-base-stats/1` file that `trvcap base-stats` cuts from the same capture. Without it, trvd's own base stats differ from the official ones at 18 stats. Every key is commented in `deploy/trvd.example.yaml`. trvd also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
 
 The service can't see anything under `/home` except the game install, so the protocol files and the key material are installed outside it:
 
@@ -127,6 +127,23 @@ trvd builds every player from the install's class files and its own records, int
 trvd keeps its telemetry (client calls it left unanswered, potential issues, what players use; nothing that names a player, an account or an address) in `/var/lib/trvd/telemetry`, one file a day, kept 30 days (`telemetry` in trvd.yaml). `trvctl telemetry summary` reads it, and `trvctl telemetry export -o telemetry.json` writes the last week as one file to hand on.
 
 No timeout needs changing for the real client. trvd never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s).
+
+### trvd's own accounts (auth.mode libre)
+
+With `auth.mode: libre` players leave Glyph and the hosts redirect behind: they sign up on trvd's page and log in in the game's own login window, started from a launch kit (docs/runbooks/players.md). Glyph tickets are refused for everyone.
+
+```sh
+sudo -u trvd trvd --config /etc/trvd/trvd.yaml auth init     # the ticket signing key
+# trvd.yaml: auth.mode: libre, listen.auth: [127.0.0.1:8791], auth.public_url: https://<host>
+trvd --config /etc/trvd/trvd.yaml auth kit --out ./libretrv-kit
+trvctl invite create --uses 1 --days 7 --note friend      # or: trvctl auth signup open
+trvctl account setup-code <account>                       # an account from the Glyph days keeps its profile
+trvctl account pending                                    # with auth.approval: sign-ups as signup-<id>
+trvctl account allow-pending signup-<id>
+trvctl auth status; trvctl auth sessions; trvctl auth revoke <account>
+```
+
+Put HTTPS in front of `listen.auth` (Caddy or `tailscale serve`) and list the proxy in `auth.trusted_proxies`. The game checks that the certificate names the host, not the chain. `trvctl auth ticket <account> -o FILE` writes a ticket for a test client's `-T`.
 
 ## 8. The friend
 

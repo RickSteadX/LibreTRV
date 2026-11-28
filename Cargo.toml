@@ -46,6 +46,13 @@ roxmltree = "0.21"
 sha2 = "0.11"
 hex = "0.4"
 
+# trvd's own accounts (auth.mode libre): password hashes, signed tickets, the key exchange
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+hmac = "0.13"
+base64ct = { version = "1.8", features = ["alloc"] }
+# PKCS#1 v1.5 decryption with implicit rejection, on constant-time big integers.
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+
 # the ground threads' priority (libretrv-world::ground_pool), a safe wrapper of the system calls
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "thread"] }
 

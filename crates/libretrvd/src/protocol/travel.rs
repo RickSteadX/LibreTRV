@@ -50,14 +50,25 @@ pub const WORLD_ACCESS_DENIED: i32 = 2;
 /// the player's power rank.
 pub const WORLD_REQUIREMENTS_NOT_MET: i32 = 9;
 
+/// `WORLD_TRANSFER` field 2 of a change into the geode hub: 1 (OBSERVED, the 2026-11 sweep's
+/// join from an adventure world; INFERRED the atlas item's f28, which its `SD_JOIN_WORLD` f5
+/// carries too).
+pub const TRANSFER_GEODE_HUB: i32 = 1;
+
+/// The geode hub's portal key, which its `WORLD_TRANSFER` names (OBSERVED, as
+/// [`TRANSFER_GEODE_HUB`]).
+pub const GEODE_PORTAL_KEY: &str = "geode_hub";
+
 /// `WORLD_TRANSFER {0: 3, 3: old kind, 4: new kind, 6: portal key}` on the old world connection:
 /// the world kinds as `NM_WORLD_INFO` field 4 names them, 10 the hub and 12 an adventure world, and
 /// the new world's portal key, its `WORLD_DATA` f10 (OBSERVED, S1's portal trip; fields 1, 2 and 5
-/// left out, as there).
+/// left out, as there); into the geode hub field 2 is [`TRANSFER_GEODE_HUB`] (OBSERVED); out of a
+/// tutorial world, kind 0, field 3 is left out (OBSERVED, `world_kind_number`).
 #[must_use]
 pub fn world_transfer(from: WorldKind, to: WorldKind, portal_key: &str) -> RawMessage {
     wire::WorldTransfer {
         unknown_0: Some(TRANSFER_KIND),
+        unknown_2: (to == WorldKind::GeodeHub).then_some(TRANSFER_GEODE_HUB),
         from_world_kind: world_kind_number(from),
         to_world_kind: world_kind_number(to),
         portal_key: portal_key.to_owned(),

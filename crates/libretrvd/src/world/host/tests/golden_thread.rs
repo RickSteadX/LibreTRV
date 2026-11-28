@@ -1,0 +1,290 @@
+//! The golden thread through the world host: a new player's hub arrival, Qubesly 01's begin and
+//! the completion frames that hold each next step.
+
+use super::*;
+use libretrv_content::binfab::{self, DeltaEntry, Value};
+use libretrv_content::tables::{Activities, Activity, NpcBrains, Objective};
+use libretrv_entity::{Body, EntityBuilder, Val};
+
+pub(super) const HUB_STEP: &str = "golden_thread_adventureworld_hub";
+pub(super) const QUBESLY_STEP: &str = "golden_thread_00_interact";
+pub(super) const HIGHLANDS_STEP: &str = "golden_thread_01_requestworld";
+pub(super) const QUBESLY: &str = "npc/hub/qubesly_scriptable_01";
+pub(super) const QUBESLY_ID: u64 = 900_045;
+
+/// A form-B hub spawn of Qubesly 01.
+pub(super) fn qubesly_spawn() -> wire::WorldSpawnEntity {
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str(QUBESLY.into())).unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(QUBESLY_ID).unwrap());
+    entity.push(&own);
+    wire::WorldSpawnEntity {
+        entity_id: Some(QUBESLY_ID),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    }
+}
+
+/// The golden thread's hub part, its tutorial's last step first, as the install writes it, with
+/// Qubesly 01 a `scriptable` NPC.
+pub(super) fn content() -> libretrv_world::WorldContent {
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let step = |id: &str, kind: &str, claim: &str, objective: Objective| Activity {
+        id: id.into(),
+        category: 1,
+        claim: claim.into(),
+        objective: Objective {
+            kind: kind.into(),
+            count: 1,
+            ..objective
+        },
+        ..Activity::default()
+    };
+    let world = |name: &str, zone| Objective {
+        world: Some(name.into()),
+        zone: Some(zone),
+        own: vec![(0, [&[0x08, 3][..], b"Hub"].concat())],
+        ..Objective::default()
+    };
+    let talk = Objective {
+        targets: vec![QUBESLY.into()],
+        own: vec![(3, vec![0x30, 0x02])],
+        ..Objective::default()
+    };
+    let style = "golden_thread_adventureworld_apply_style";
+    let mut book = Activities::default();
+    for activity in [
+        step(style, "equipped", style, Objective::default()),
+        step(HUB_STEP, "requestWorld", HUB_STEP, world("Hub", -1)),
+        step(QUBESLY_STEP, "interacted", "", talk),
+        step(
+            HIGHLANDS_STEP,
+            "requestWorld",
+            "flux",
+            world("Adventure", 0),
+        ),
+    ] {
+        book.by_id
+            .insert(activity.id.to_ascii_lowercase(), activity);
+    }
+    let order = [style, HUB_STEP, QUBESLY_STEP, HIGHLANDS_STEP];
+    let order = order.iter().map(|id| (*id).to_owned()).collect();
+    book.threads.insert("golden_thread".into(), order);
+    content.activities = Arc::new(book);
+    content.npc_brains = Arc::new(NpcBrains::from_brains([(QUBESLY, "scriptable")]));
+    content
+}
+
+/// A host over [`content`] whose hub entry holds Qubesly 01, and a new-start account.
+pub(super) fn new_player() -> (Fixture, AccountId) {
+    let entry = HubEntry::synthetic(None)
+        .unwrap()
+        .with_spawn(qubesly_spawn());
+    let content = Arc::new(content());
+    let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
+    let alice = f.account("Alice");
+    let marker = serde_json::json!("103-473");
+    let extras = [(libretrv_world::new_start::START_KEY, &marker)];
+    f.store.profile().set_extras(alice, &extras).unwrap();
+    (f, alice)
+}
+
+/// The op-1 (inserted) and op-2 (patched) keys of a 0x23A delta's f6, and its f9.
+pub(super) fn thread_delta(body: &[u8]) -> (Vec<String>, Vec<String>, Option<String>) {
+    let doc = binfab::parse_sections_delta(body);
+    assert!(doc.is_complete(), "{doc}");
+    let root = doc.root().unwrap();
+    let (mut inserted, mut patched) = (Vec::new(), Vec::new());
+    if let Some(Value::StringMapDelta { entries, .. }) = root.get(6) {
+        for (key, entry) in entries {
+            let key = String::from_utf8_lossy(key).into_owned();
+            match entry {
+                DeltaEntry::Update(_) => patched.push(key),
+                _ => inserted.push(key),
+            }
+        }
+    }
+    (inserted, patched, root.str(9).map(str::to_owned))
+}
+
+/// A new player arrives in the hub holding the hub step: its first move there completes it and
+/// holds Qubesly 01's step, tracked, in the completion's own delta. Its begin on Qubesly 01 stands
+/// (no `CancelInteractionRPC`), and the next tick tells the step's experience, then
+/// `OnCompletedObjective` with one 0x23A delta that completes the step and holds and tracks the
+/// Highlands world's.
+#[test]
+fn a_new_player_completes_the_hub_step_and_qubesly_01s() {
+    let (mut f, alice) = new_player();
+    let session = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let objectives =
+        |frame: &[RawMessage]| deltas(frame, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+
+    // The join's first move (`Fixture::join`) met the hub step; the tick completes it.
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    let [hub] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    assert_eq!(names(hub)[0], "OnCompletedObjective");
+    let (inserted, patched, tracked) = thread_delta(&objectives(hub)[0]);
+    assert_eq!(
+        (inserted, patched),
+        (vec![QUBESLY_STEP.to_owned()], vec![HUB_STEP.to_owned()])
+    );
+    assert_eq!(tracked.as_deref(), Some(QUBESLY_STEP));
+
+    // Qubesly 01's begin stands; the tick pays the step.
+    let subject = i64::try_from(QUBESLY_ID).unwrap();
+    f.host.world_interaction(&mut f.store, session, subject, 7);
+    assert!(drain(&mut to_alice).is_empty());
+    f.host.follow_adventures(&mut f.store);
+    let sent: Vec<RawMessage> = drain(&mut to_alice);
+    let named = names(&sent);
+    let at = |name: &str| named.iter().position(|of| of == name);
+    assert!(
+        at("GrantExperience") < at("OnCompletedObjective"),
+        "{named:?}"
+    );
+    assert!(at("GrantExperience").is_some() && at("CancelInteractionRPC").is_none());
+    let (inserted, patched, tracked) = thread_delta(objectives(&sent).last().unwrap());
+    assert_eq!(
+        (inserted, patched),
+        (
+            vec![HIGHLANDS_STEP.to_owned()],
+            vec![QUBESLY_STEP.to_owned()]
+        )
+    );
+    assert_eq!(tracked.as_deref(), Some(HIGHLANDS_STEP));
+    let member = f.host.members.get(&session).unwrap();
+    let adventurer = member.adventurer.as_ref().unwrap();
+    assert_eq!(adventurer.tracked, HIGHLANDS_STEP);
+    assert!(adventurer.reached(QUBESLY_STEP));
+}
+
+/// The keys of the f6 and f8 maps of a whole 0x23A, and its f9.
+fn entry_objectives(body: &[u8]) -> (Vec<String>, Vec<String>, Option<String>) {
+    let doc = binfab::parse_sections(body);
+    assert!(doc.is_complete(), "{doc}");
+    let root = doc.root().unwrap();
+    let keys = |at| match root.get(at) {
+        Some(Value::StringMap { entries, .. }) => entries
+            .iter()
+            .map(|(key, _)| String::from_utf8_lossy(key).into_owned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    (keys(6), keys(8), root.str(9).map(str::to_owned))
+}
+
+/// A new-start account enters holding the hub step tracked, the tutorial's steps done; an older
+/// account enters with the whole thread done and nothing held. An admin's `set 00` gives the older
+/// one Qubesly 01's step done and the Highlands world's held and tracked, told in one update and
+/// kept; a `reset` gives the new one back the hub step, which its hub completes at the next tick.
+#[test]
+fn a_new_account_starts_at_the_hub_step_and_an_admin_moves_a_thread() {
+    use crate::world::host::GoldenThreadChange;
+    let (mut f, alice) = new_player();
+    let bob = f.account("Bob");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    // Before the join's first move: the entry shows the state given.
+    let (mut to_alice, _) = f.join_seat(1, alice, 41, Seat::Puppet { visible: true });
+    let (mut to_bob, _) = f.join_seat(2, bob, 42, Seat::Puppet { visible: true });
+    let shown = |f: &Fixture, session| f.host.objectives_shown(SessionId(session)).unwrap();
+    let (held, done, tracked) = entry_objectives(&shown(&f, 1));
+    assert_eq!(
+        (held, tracked.as_deref()),
+        (vec![HUB_STEP.to_owned()], Some(HUB_STEP))
+    );
+    assert_eq!(done, ["golden_thread_adventureworld_apply_style"]);
+    let (held, done, tracked) = entry_objectives(&shown(&f, 2));
+    assert!(held.is_empty() && tracked.is_none());
+    assert_eq!(done.len(), 4);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+
+    let set = GoldenThreadChange::Past("00");
+    f.host
+        .change_golden_thread(&mut f.store, admin, bob, set)
+        .unwrap();
+    let sent = drain(&mut to_bob);
+    let objectives = deltas(&sent, 42, protocol::objectives::OBJECTIVES_COMPONENT);
+    let [delta] = &objectives[..] else {
+        panic!("{} deltas", objectives.len());
+    };
+    let (inserted, _, tracked) = thread_delta(delta);
+    assert_eq!(inserted, [HIGHLANDS_STEP]);
+    assert_eq!(tracked.as_deref(), Some(HIGHLANDS_STEP));
+    let report = |f: &mut Fixture, account| {
+        let label = libretrv_admin::results::AccountLabel {
+            id: crate::admin::admin_account(account),
+            label: None,
+        };
+        f.host.golden_thread_report(&mut f.store, account, label)
+    };
+    let shown = report(&mut f, bob);
+    assert_eq!(
+        (shown.held.as_deref(), shown.done),
+        (Some(HIGHLANDS_STEP), 3)
+    );
+    let stored: libretrv_world::adventures::Adventurer = f
+        .host
+        .read_extra(&mut f.store, bob, super::super::adventures::ADVENTURES_KEY)
+        .unwrap();
+    assert_eq!(stored.tracked, HIGHLANDS_STEP);
+    assert!(
+        f.host
+            .change_golden_thread(&mut f.store, admin, bob, GoldenThreadChange::Past("99"))
+            .is_err()
+    );
+
+    // Alice's reset in the hub: the hub step held again and met by the hub she stands in.
+    let reset = GoldenThreadChange::Reset;
+    f.host
+        .change_golden_thread(&mut f.store, admin, alice, reset)
+        .unwrap();
+    f.host.follow_adventures(&mut f.store);
+    let named = names(&drain(&mut to_alice));
+    assert!(
+        named.contains(&"OnCompletedObjective".to_owned()),
+        "{named:?}"
+    );
+    assert_eq!(report(&mut f, alice).held.as_deref(), Some(QUBESLY_STEP));
+}
+
+/// Leaving the tutorial: a new account's tutorial is pending while it holds the hub step; a
+/// Novice world's entry does not complete that step, the hub's does, holding Qubesly 01's step,
+/// after which its tutorial is done. An older account's is never pending.
+#[test]
+fn the_hub_arrival_ends_a_new_accounts_tutorial() {
+    use crate::world::host::golden_thread::tutorial_pending;
+    use libretrv_world::worlds::ZoneLevel;
+    let (mut f, alice) = new_player();
+    let bob = f.account("Bob");
+    assert!(tutorial_pending(&mut f.store, alice));
+    assert!(!tutorial_pending(&mut f.store, bob));
+
+    let hub = f.hub;
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let novice = f
+        .host
+        .create_tier_world(&mut f.store, admin, ZoneLevel::NOVICE, Some(42))
+        .unwrap();
+    f.hub = novice.world.id;
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.host.follow_adventures(&mut f.store);
+    assert!(!names(&drain(&mut to_alice)).contains(&"OnCompletedObjective".to_owned()));
+    assert!(tutorial_pending(&mut f.store, alice));
+    f.host.leave(&mut f.store, SessionId(1));
+
+    f.hub = hub;
+    let (mut to_alice, _) = f.join(2, alice, 43);
+    drain(&mut to_alice);
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    assert_eq!(names(&frames[0])[0], "OnCompletedObjective");
+    assert!(!tutorial_pending(&mut f.store, alice));
+    let member = f.host.members.get(&SessionId(2)).unwrap();
+    assert_eq!(member.adventurer.as_ref().unwrap().tracked, QUBESLY_STEP);
+}

@@ -22,6 +22,9 @@ serde_norway.workspace = true
 sha2.workspace = true
 hex.workspace = true
 time.workspace = true
+# trvd's own tickets (auth.mode libre): an HMAC-SHA384 signature line, base64.
+hmac.workspace = true
+base64ct.workspace = true
 
 [build-dependencies]
 libretrv-proto-gen.workspace = true

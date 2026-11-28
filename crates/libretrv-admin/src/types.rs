@@ -1421,6 +1421,10 @@ pub enum WorldKind {
     Club,
     /// The Sky Realm, the Radiant Ruins, which trvd makes on a join.
     SkyRealm,
+    /// The geode hub, which trvd makes on its first visit.
+    GeodeHub,
+    /// A tutorial world, which trvd makes for new accounts.
+    Tutorial,
 }
 
 impl WorldKind {
@@ -1433,6 +1437,8 @@ impl WorldKind {
             Self::TowerLobby => "tower_lobby",
             Self::Club => "club",
             Self::SkyRealm => "sky_realm",
+            Self::GeodeHub => "geode_hub",
+            Self::Tutorial => "tutorial",
         }
     }
 }

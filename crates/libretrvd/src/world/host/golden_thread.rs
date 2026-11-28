@@ -1,0 +1,559 @@
+//! The threads in the worlds, the golden thread first (`libretrv_world::golden_thread`): each
+//! player's steps are held in its adventures' record (`adventures`), given at its join, moved by
+//! what it does and told in the same 0x23A deltas as its adventures.
+//!
+//! What moves a step, each fed as an [`Event`] to every objective the player holds:
+//!
+//! | Step type | Hook |
+//! |---|---|
+//! | `interacted` | a `BeginOrQueueInteraction` on a world entity, by its prefab ([`WorldHost::subject_prefab`]), before whatever else answers it |
+//! | `activeUI` | `SendEventActiveUI (window)` on the own 0x23A ([`WorldHost::active_ui`]) |
+//! | `requestWorld` | the first `MovementUpdate` of a world entry, its kind and zone level ([`WorldHost::world_entered`]) |
+//! | `craftingComplete`, `professionRank` | each step of a craft that made items, by its recipe, and the profession ranks it reached ([`WorldHost::crafted_objectives`]) |
+//! | `equipped` | an equip of gear, by the slot types it bound ([`WorldHost::equipped_objectives`]); a collectable chosen in the collections window, a style among them, by its `KCollectionType` |
+//! | `itemconsumed` | a lockbox opened or a box used, by its prefab ([`WorldHost::consumed_objectives`]) |
+//! | `mounttype` | a mount summoned (`WorldHost::ride`) |
+//! | `cornerstoneClaimed` | a plot claimed (`plots`) |
+//! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`) |
+//! | `starterclass` | none yet: the tutorial's `UnlockStarterClass` feeds [`Event::StarterClassChosen`] |
+//!
+//! The begin on a `scriptable` NPC (a Qubesly), the Rally Blade or a hub board stands unanswered,
+//! as the official server left it (OBSERVED, 3 of 3 Qubesly begins, the Rally Blade's and the
+//! boards'; data/golden_thread.yaml `unanswered`): the step's completion is the answer.
+//!
+//! A step's completion is an adventure's (`adventures`), with its class experience told first
+//! (OBSERVED: `GrantExperience` led the completion's frame; data/golden_thread.yaml
+//! `experience`, divided by `xp.slowdown`) and the next step held and tracked in its own delta.
+//!
+//! At its join an account without a thread's state is given it: an account made under the
+//! official new-account start ([`new_start`]) holds the start step with every step before it done;
+//! any other has the whole thread done (ours: an account older than the guide gets no guide;
+//! `trvctl goldenthread reset` gives it back). Its tutorial is pending until it completes the
+//! hub's arrival ([`tutorial_pending`]), which a tutorial world's assignment reads.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use libretrv_codec::RawMessage;
+use serde::Deserialize;
+
+use libretrv_content::tables::{Objective, profession};
+use libretrv_store::{AccountId, Actor, Store, WorldKind};
+use libretrv_world::adventures::{Adventurer, Event};
+use libretrv_world::golden_thread::{ThreadData, ThreadStart};
+use libretrv_world::{EntityId, SessionId};
+use tracing::{debug, info, warn};
+
+use super::adventures::ADVENTURES_KEY;
+use super::{Delivery, WorldHost};
+use crate::protocol::objectives;
+use crate::world::content::{RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, spawn_prefab};
+
+/// Whether `account` was made under the official new-account start
+/// ([`libretrv_world::new_start::is_new_start`]); an account whose profile does not read is no
+/// new one.
+pub(crate) fn new_start(store: &mut Store, account: AccountId) -> bool {
+    libretrv_world::new_start::is_new_start(store, account).unwrap_or(false)
+}
+
+/// Whether `account`'s tutorial is pending: it has not completed data/golden_thread.yaml's
+/// `tutorial_done` step (the hub's arrival), and, before its first join gave it the thread, it is
+/// a new-start account ([`new_start`]); an account older than the thread never is (module docs).
+pub(crate) fn tutorial_pending(store: &mut Store, account: AccountId) -> bool {
+    let data = ThreadData::builtin();
+    let profile = store.profile().load(account);
+    let extra = profile.ok().and_then(|profile| profile.meta?.value.extra);
+    let record = extra.as_ref().and_then(|extra| extra.get(ADVENTURES_KEY));
+    let record = record.and_then(|value| Adventurer::deserialize(value).ok());
+    match record.filter(|record| record.has_thread(&data.tracked)) {
+        Some(record) => !record.reached(&data.tutorial_done),
+        None => new_start(store, account),
+    }
+}
+
+/// What a player stands at toward an objective it is about to hold
+/// (`libretrv_world::golden_thread::Standing`): its counters and its crafting skills now.
+pub(super) struct Standing {
+    metrics: Vec<i64>,
+    skills: Option<[u32; libretrv_world::crafting::PROFESSIONS]>,
+    content: Arc<libretrv_world::WorldContent>,
+}
+
+impl Standing {
+    /// A `metric`'s counter, a `professionRank`'s rank in the first profession it names, 0 for
+    /// any other objective.
+    pub(super) fn of(&self, objective: &Objective) -> i64 {
+        match objective.kind_folded().as_str() {
+            "metric" => {
+                let at = objective.metric.and_then(|at| usize::try_from(at).ok());
+                at.and_then(|at| self.metrics.get(at).copied()).unwrap_or(0)
+            }
+            "professionrank" => {
+                let named = objective.targets.first().and_then(|name| {
+                    let found = profession::ALL
+                        .iter()
+                        .find(|(_, of)| of.eq_ignore_ascii_case(name));
+                    found.map(|(value, _)| *value)
+                });
+                let skill = named.and_then(|value| {
+                    let at = usize::try_from(value).ok()?;
+                    Some((value, self.skills?.get(at).copied()?))
+                });
+                skill.map_or(0, |(value, skill)| {
+                    let level = self.content.professions.level(value, skill);
+                    i64::try_from(level).unwrap_or(i64::MAX)
+                })
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// The completions trvd shows in f8 beside the record's: the recall's objective, which a record
+/// given no thread holds done for the recall (`crate::world::content::RECALL_OBJECTIVE`); a record
+/// with a thread tells its own.
+pub(super) fn fixed_done(adventurer: &Adventurer) -> Vec<(&'static str, i64)> {
+    let legacy = adventurer.threads.is_empty() && !adventurer.reached(RECALL_OBJECTIVE);
+    legacy
+        .then_some((RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS))
+        .into_iter()
+        .collect()
+}
+
+/// How many completions f8 holds for `adventurer`: its own and [`fixed_done`].
+pub(super) fn done_count(adventurer: &Adventurer) -> usize {
+    adventurer.completed.len() + fixed_done(adventurer).len()
+}
+
+/// An admin's change of an account's golden thread (`trvctl goldenthread set|reset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoldenThreadChange<'a> {
+    /// Done up to this step ([`step_named`]), the next held; the whole thread at its last.
+    Past(&'a str),
+    /// Back to the start step (data/golden_thread.yaml `start`), as a new account begins it.
+    Reset,
+}
+
+/// Why an admin's change of a golden thread changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum GoldenThreadRefusal {
+    /// The install holds no golden thread.
+    #[error("the install has no golden thread")]
+    NoThread,
+    /// No step of that name.
+    #[error("no step of the golden thread is named {0}")]
+    NoStep(String),
+    /// The record did not read.
+    #[error("the player's adventures did not read")]
+    NoRecord,
+    /// The record was not stored.
+    #[error("the record was not stored")]
+    Store,
+}
+
+/// The step of `steps` that `name` names: its id, ASCII case ignored, or else the first whose id
+/// is `golden_thread_<name>` or begins with `golden_thread_<name>_` (`09` names
+/// `golden_thread_09_metric`, `19` the first of the five 19s).
+fn step_named(steps: &[String], name: &str) -> Option<usize> {
+    let exact = steps
+        .iter()
+        .position(|step| step.eq_ignore_ascii_case(name));
+    let short = format!("golden_thread_{}", name.to_ascii_lowercase());
+    let numbered = |step: &String| {
+        let step = step.to_ascii_lowercase();
+        step == short || step.starts_with(&format!("{short}_"))
+    };
+    exact.or_else(|| steps.iter().position(numbered))
+}
+
+/// The `requestWorld` name of a world of `kind`; `None` for a kind no thread step names.
+fn world_name(kind: WorldKind) -> Option<&'static str> {
+    match kind {
+        WorldKind::Hub => Some("Hub"),
+        WorldKind::Adventure => Some("Adventure"),
+        _ => None,
+    }
+}
+
+impl WorldHost {
+    /// What `account`'s player stands at, live when it is in a world, else as the store keeps its
+    /// counters and crafting ([`Standing`]).
+    fn standing_of(&self, store: &mut Store, account: AccountId) -> Standing {
+        if let Some(session) = self.session_of_account(account) {
+            return self.standing(session);
+        }
+        let at = (Instant::now(), self.registry.wall_ms(Instant::now()));
+        let tally = super::tally::Tally::stored(store, account, at, &self.boards);
+        Standing {
+            metrics: tally
+                .map(|tally| tally.values().to_vec())
+                .unwrap_or_default(),
+            skills: Some(self.stored_crafting(store, account).skills()),
+            content: Arc::clone(self.registry.content()),
+        }
+    }
+
+    /// What `session`'s player stands at now ([`Standing`]).
+    pub(super) fn standing(&self, session: SessionId) -> Standing {
+        let member = self.members.get(&session);
+        let tally = member.and_then(|member| member.tally.as_ref());
+        Standing {
+            metrics: tally
+                .map(|tally| tally.values().to_vec())
+                .unwrap_or_default(),
+            skills: self
+                .registry
+                .crafting(session)
+                .map(|crafting| crafting.skills()),
+            content: Arc::clone(self.registry.content()),
+        }
+    }
+
+    /// Gives `account`'s record `adventurer` at its join the state of each thread trvd runs that it
+    /// lacks (module docs); whether it gave any.
+    pub(super) fn threads_at_join(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        adventurer: &mut Adventurer,
+    ) -> bool {
+        let data = ThreadData::builtin();
+        let book = Arc::clone(&self.registry.content().activities);
+        let missing: Vec<&String> = (data.threads.iter())
+            .filter(|thread| !adventurer.has_thread(thread) && book.threads.contains_key(*thread))
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        let fresh = new_start(store, account);
+        let now = self.registry.wall_ms(Instant::now());
+        // Nothing is counted at a join: a metric step held now counts from 0 until its first
+        // check, which the start step (the hub's arrival) never is.
+        let none = |_: &Objective| 0;
+        for thread in missing {
+            let first = book.threads.get(thread).and_then(|steps| steps.first());
+            let start = match (fresh, first) {
+                (true, _)
+                    if book
+                        .thread_of(&data.start)
+                        .is_some_and(|(of, _)| of == thread) =>
+                {
+                    ThreadStart::At(&data.start)
+                }
+                (true, Some(first)) => ThreadStart::At(first),
+                _ => ThreadStart::Done(data.done_ms),
+            };
+            let tracked = (thread.as_str(), data.tracked.as_str());
+            let held = adventurer.give_thread(&book, tracked, start, now, &none);
+            debug!(
+                account = %account,
+                thread,
+                fresh,
+                held = held.as_ref().map(|held| held.id.as_str()),
+                "a thread's state given at the join"
+            );
+        }
+        true
+    }
+
+    /// The prefab of the world entity `subject` names in `session`'s player's world: a placed
+    /// object's, else a spawn's of its world's entry ([`WorldHost::entry_spawn`], [`spawn_prefab`]).
+    pub(super) fn subject_prefab(&self, session: SessionId, subject: i64) -> Option<String> {
+        let id = u64::try_from(subject).ok()?;
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let entity = EntityId(id);
+        if let Some(object) = instance
+            .objects()
+            .find(|object| object.entity == Some(entity))
+        {
+            return Some(object.path.clone());
+        }
+        spawn_prefab(self.entry_spawn(session, id)?)
+    }
+
+    /// Whether a begin on an entity of `prefab` stands unanswered (module docs): a `scriptable`
+    /// NPC, or one data/golden_thread.yaml lists.
+    pub(super) fn leaves_unanswered(&self, prefab: &str) -> bool {
+        let content = self.registry.content();
+        let scriptable = content.npc_brains.brain(prefab) == Some("scriptable");
+        let listed = (ThreadData::builtin().unanswered.iter())
+            .any(|of| of.eq_ignore_ascii_case(prefab.trim_start_matches("prefabs/")));
+        scriptable || listed
+    }
+
+    /// `session`'s player's `SendEventActiveUI (window)`: the window's `activeUI` objectives move.
+    pub(crate) fn active_ui(&mut self, session: SessionId, window: &str) {
+        self.adventure_event(session, &Event::ActiveUi { name: window });
+    }
+
+    /// `session`'s player entered its world (its client's first move there): the `requestWorld`
+    /// objectives of the world's kind and zone level move (module docs).
+    pub(super) fn world_entered(&mut self, session: SessionId) {
+        let world = self.registry.world_of(session);
+        let world = world.and_then(|world| self.registry.instance(world));
+        let Some(world) = world.map(libretrv_world::Instance::world) else {
+            return;
+        };
+        let Some(kind) = world_name(world.kind) else {
+            return;
+        };
+        let zone = world.tier.map_or(0, i64::from);
+        self.adventure_event(session, &Event::Entered { kind, zone });
+    }
+
+    /// Grants `session`'s player the class experience of the completion of `step`
+    /// (data/golden_thread.yaml `experience`), told before the completion (module docs).
+    pub(super) fn step_experience(&mut self, store: &mut Store, session: SessionId, step: &str) {
+        let official = ThreadData::builtin().experience_of(step);
+        if official == 0 {
+            return;
+        }
+        let events = self.registry.grant_experience(session, f64::from(official));
+        if events.is_empty() {
+            warn!(step, "a step's experience went to no player");
+        }
+        self.route_gains(store, events);
+    }
+
+    /// An admin's look at `account`'s golden thread, labelled `label`: its player's live record when
+    /// it is in a world, else the store's.
+    pub(crate) fn golden_thread_report(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        label: libretrv_admin::results::AccountLabel,
+    ) -> libretrv_admin::results::GoldenThreadReport {
+        let thread = ThreadData::builtin().tracked.as_str();
+        let book = Arc::clone(&self.registry.content().activities);
+        let steps = book.threads.get(thread).cloned().unwrap_or_default();
+        let live = self.session_of_account(account);
+        let live = live.and_then(|session| self.members.get(&session)?.adventurer.clone());
+        let adventurer = match &live {
+            Some(adventurer) => adventurer.clone(),
+            None => {
+                (self.read_extra::<Adventurer>(store, account, ADVENTURES_KEY)).unwrap_or_default()
+            }
+        };
+        let of_thread = |id: &str| steps.iter().any(|step| step.eq_ignore_ascii_case(id));
+        let held = (adventurer.held.iter()).find(|held| !held.done && of_thread(&held.id));
+        libretrv_admin::results::GoldenThreadReport {
+            account: label,
+            live: live.is_some(),
+            given: adventurer.has_thread(thread),
+            held: held.map(|held| held.id.clone()),
+            done: steps.iter().filter(|step| adventurer.reached(step)).count(),
+            steps: steps.len(),
+            tutorial_pending: match &live {
+                Some(adventurer) if adventurer.has_thread(thread) => {
+                    !adventurer.reached(&ThreadData::builtin().tutorial_done)
+                }
+                _ => tutorial_pending(store, account),
+            },
+        }
+    }
+
+    /// An admin's `change` of `account`'s golden thread (audited): its player's live record, told
+    /// in one own update ([`objectives::changed`]) after which a world step the player's world
+    /// meets completes, else the stored record, which its next entry shows.
+    ///
+    /// # Errors
+    ///
+    /// [`GoldenThreadRefusal`]; nothing changed then.
+    pub(crate) fn change_golden_thread(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        change: GoldenThreadChange<'_>,
+    ) -> Result<(), GoldenThreadRefusal> {
+        let data = ThreadData::builtin();
+        let thread = data.tracked.as_str();
+        let book = Arc::clone(&self.registry.content().activities);
+        let steps = book
+            .threads
+            .get(thread)
+            .ok_or(GoldenThreadRefusal::NoThread)?;
+        let now = self.registry.wall_ms(Instant::now());
+        let (start, action, note) = match change {
+            GoldenThreadChange::Reset => {
+                let start = step_named(steps, &data.start).ok_or(GoldenThreadRefusal::NoThread)?;
+                (start, "goldenthread.reset", data.start.clone())
+            }
+            GoldenThreadChange::Past(name) => {
+                let at = step_named(steps, name)
+                    .ok_or_else(|| GoldenThreadRefusal::NoStep(name.to_owned()))?;
+                (at + 1, "goldenthread.set", steps[at].clone())
+            }
+        };
+        let start = match steps.get(start) {
+            Some(step) => ThreadStart::At(step),
+            None => ThreadStart::Done(now),
+        };
+        let standing = self.standing_of(store, account);
+        let session = self.session_of_account(account);
+        let live = session.and_then(|session| self.members.get(&session)?.adventurer.clone());
+        let before = match &live {
+            Some(adventurer) => adventurer.clone(),
+            None => self
+                .read_extra::<Adventurer>(store, account, ADVENTURES_KEY)
+                .ok_or(GoldenThreadRefusal::NoRecord)?,
+        };
+        let mut after = before.clone();
+        let tracked = (thread, data.tracked.as_str());
+        after.give_thread(&book, tracked, start, now, &|o| standing.of(o));
+        if self
+            .store_extra(store, account, ADVENTURES_KEY, &after)
+            .is_err()
+        {
+            return Err(GoldenThreadRefusal::Store);
+        }
+        info!(account = %account, action, step = note, "an admin changed a golden thread");
+        super::progress::audit_progress(store, actor, action, account, &note);
+        let Some(session) = session.filter(|_| live.is_some()) else {
+            return Ok(());
+        };
+        let update = self.thread_changed(session, &before, &after);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.adventurer = Some(after);
+            member.adventures_moved = false;
+        }
+        if let Some(update) = update {
+            self.deliver_frame(session, vec![update], Delivery::Reliable);
+        }
+        self.world_entered(session);
+        Ok(())
+    }
+
+    /// The own update that tells `session`'s client its record went from `before` to `after`
+    /// ([`objectives::changed`]); `None` for no player or no change.
+    fn thread_changed(
+        &self,
+        session: SessionId,
+        before: &Adventurer,
+        after: &Adventurer,
+    ) -> Option<RawMessage> {
+        let own = self.members.get(&session)?.entity.0;
+        let book = &self.registry.content().activities;
+        let holds = |record: &Adventurer, id: &str| record.get(id).is_some();
+        let held_out: Vec<&str> = (before.held.iter())
+            .filter(|held| !holds(after, &held.id))
+            .map(|held| held.id.as_str())
+            .collect();
+        let held_in: Vec<_> = (after.held.iter())
+            .filter(|held| !holds(before, &held.id))
+            .filter_map(|held| {
+                let activity = book.get(&held.id)?;
+                let objective = &activity.objective;
+                Some((held, (objective.kind.as_str(), &objective.own[..])))
+            })
+            .collect();
+        let done_out: Vec<&str> = (before.completed.keys())
+            .filter(|id| !after.completed.contains_key(*id))
+            .map(String::as_str)
+            .collect();
+        let done_in: Vec<(&str, i64)> = (after.completed.iter())
+            .filter(|(id, _)| !before.completed.contains_key(*id))
+            .map(|(id, ms)| (id.as_str(), *ms))
+            .collect();
+        let tracked = (after.tracked != before.tracked).then_some(after.tracked.as_str());
+        let change = objectives::Changed {
+            held_count: after.held.len(),
+            held_out,
+            held_in,
+            done_count: done_count(after),
+            done_out,
+            done_in,
+            tracked,
+        };
+        let unchanged = change.held_out.is_empty()
+            && change.held_in.is_empty()
+            && change.done_out.is_empty()
+            && change.done_in.is_empty()
+            && change.tracked.is_none();
+        (!unchanged).then(|| objectives::changed(own, &change))
+    }
+
+    /// The objectives `progress`, a step of `session`'s player's craft, moves: its recipe's
+    /// `craftingComplete` by the items made, and each profession whose ranks it passed, at its
+    /// rank now (module docs).
+    pub(super) fn crafted_objectives(
+        &mut self,
+        session: SessionId,
+        progress: &libretrv_world::crafting::CraftProgress,
+    ) {
+        if progress.made > 0 {
+            let event = Event::Crafted {
+                recipe: &progress.recipe,
+                station: "",
+                count: i64::from(progress.made),
+            };
+            self.adventure_event(session, &event);
+        }
+        let Some(skills) = progress.skills else {
+            return;
+        };
+        let content = Arc::clone(self.registry.content());
+        let mut passed = progress.tiers.clone();
+        passed.dedup();
+        for of in passed {
+            let skill = usize::try_from(of)
+                .ok()
+                .and_then(|at| skills.get(at).copied());
+            let (Some(skill), Some(name)) = (skill, profession::name(of)) else {
+                continue;
+            };
+            let rank = i64::try_from(content.professions.level(of, skill)).unwrap_or(i64::MAX);
+            let event = Event::ProfessionRank {
+                profession: name,
+                rank,
+            };
+            self.adventure_event(session, &event);
+        }
+    }
+
+    /// The `equipped` objectives an equip of `session`'s player moves, by the slot types `events`
+    /// bound to an item (module docs).
+    pub(super) fn equipped_objectives(
+        &mut self,
+        session: SessionId,
+        events: &[libretrv_world::Outgoing],
+    ) {
+        let Some(own) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let bound: Vec<i64> = (events.iter())
+            .filter_map(|out| match &out.event {
+                libretrv_world::WorldEvent::EquipmentChanged {
+                    player, bindings, ..
+                } if *player == own && out.to == session => Some(bindings),
+                _ => None,
+            })
+            .flatten()
+            .filter(|(_, slot)| *slot >= 0)
+            .map(|(slot_type, _)| *slot_type)
+            .collect();
+        for slot in bound {
+            self.adventure_event(session, &Event::Equipped { slot });
+        }
+    }
+
+    /// The prefab of `session`'s player's item `item` where a use may take it, before the use.
+    pub(super) fn usable_prefab(&self, session: SessionId, item: i64) -> Option<String> {
+        let id = EntityId(u64::try_from(item).ok()?);
+        let inventory = self.registry.inventory(session)?;
+        Some(inventory.usable(id)?.2.item.prefab.clone())
+    }
+
+    /// The `itemconsumed` objectives `session`'s player's use of an item of `prefab` moves.
+    pub(super) fn consumed_objectives(&mut self, session: SessionId, prefab: &str) {
+        let content = Arc::clone(self.registry.content());
+        let tags = (content.items.get(prefab)).map_or_else(Vec::new, |item| item.tags.clone());
+        self.adventure_event(
+            session,
+            &Event::Consumed {
+                prefab,
+                tags: &tags,
+            },
+        );
+    }
+}

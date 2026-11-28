@@ -2535,7 +2535,7 @@ mod tests {
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, &typo).unwrap_err();
         assert!(refused.0.contains("repeats_ms"), "{refused}");
         // loot.yaml: a rarity that is none, a zone level with no row, weights that sum to 0.
-        let typo = LOOT_YAML.replacen("Rare: 80", "Rar: 80", 1);
+        let typo = LOOT_YAML.replacen("Rare: 92", "Rar: 92", 1);
         let refused = read::<LootRules>("loot.yaml", &typo).unwrap_err();
         assert!(refused.0.contains("Rar is not a rarity"), "{refused}");
         let mut gap = data.loot().clone();

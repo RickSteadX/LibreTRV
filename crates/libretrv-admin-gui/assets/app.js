@@ -409,7 +409,7 @@ const TABS = {
   Accounts: () => [
     card({ title: 'Accounts', method: 'account.list', after: (reply, holder) => {
       if (!reply.ok) return;
-      show(holder, table(reply.result, [['Id', (r) => r.id], ['Name', (r) => r.label], ['Glyph (masked)', (r) => r.masked_glyph_id], ['Allowed', (r) => r.allowed], ['Import', (r) => r.import_state]],
+      show(holder, table(reply.result, [['Id', (r) => r.id], ['Name', (r) => r.label], ['Login', (r) => r.login || ''], ['Client id (masked)', (r) => r.masked_glyph_id], ['Allowed', (r) => r.allowed], ['Import', (r) => r.import_state]],
         (r) => setContext('account', String(r.id))));
     }, wide: true, note: 'Click a row to make it the current account.' }),
     card({ title: 'Show account', method: 'import.status', fields: [account()] }),
@@ -432,6 +432,33 @@ const TABS = {
       { name: 'include_cornerstone', label: 'cornerstones', type: 'bool' },
       { name: 'dry_run', label: 'dry run', type: 'bool', value: true }] }),
     card({ title: 'Import: skip', method: 'import.skip', fields: [account()], confirm: 'Mark this account imported with an empty profile?' }),
+  ],
+
+  'Sign-up': () => [
+    card({ title: 'Auth', method: 'auth.status', note: 'The auth mode (trvd.yaml auth.mode), the sign-up rules in force, the key exchange, and how many logins, waiting sign-ups and live tickets there are.' }),
+    card({ title: 'Sign-up switch', method: 'auth.signup', fields: [
+      { name: 'mode', type: 'select', options: ['invite', 'open'] },
+      { name: 'approval', label: 'approve each sign-up', type: 'bool' }],
+      note: 'open: anyone may sign up on the login page; invite: a code is needed. The switch is kept over trvd.yaml\'s auth.signup and auth.approval. Waiting sign-ups show under Accounts, Pending logins, as signup-<id>; Allow pending approves one.' }),
+    card({ title: 'Make an invite', method: 'invite.create', fields: [
+      { name: 'uses', type: 'int', value: 1 },
+      { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' },
+      { name: 'note', optional: true, placeholder: 'who it is for' }],
+      note: 'The code is shown this once; trvd keeps only its digest.' }),
+    card({ title: 'Invites and setup codes', method: 'invite.list', wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      show(holder, table(reply.result, [['Id', (r) => r.id], ['Kind', (r) => r.kind], ['Account', (r) => r.account || ''], ['Left', (r) => r.uses_left], ['Used', (r) => r.uses], ['Ends', (r) => r.expires_at || 'never'], ['Live', (r) => r.live], ['Note', (r) => r.note || '']]));
+    } }),
+    card({ title: 'Revoke a code', method: 'invite.revoke', fields: [{ name: 'id', type: 'int' }], confirm: 'Make this code stop working?' }),
+    card({ title: 'Setup code', method: 'account.setup_code', fields: [account(), { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' }],
+      note: 'A one-use code that sets an existing account\'s login name and password on the login page: a Glyph-era account\'s first, or a forgotten password\'s new one. It keeps its profile. Shown this once.' }),
+    card({ title: 'Live tickets', method: 'auth.sessions', fields: [account({ optional: true })], wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      show(holder, table(reply.result, [['Id', (r) => r.id], ['Account', (r) => r.account], ['Address', (r) => r.address || '-'], ['Issued', (r) => r.issued_at], ['Expires', (r) => r.expires_at], ['First used', (r) => r.first_used_at || '-']]));
+    } }),
+    card({ title: 'Issue a ticket', method: 'auth.ticket', fields: [account()],
+      note: 'auth.mode libre: a ticket trvd signs for the account, bound to no address, for a test client\'s -T file. It logs in as the account until it expires: keep it like a password.' }),
+    card({ title: 'Revoke tickets', method: 'auth.revoke', fields: [account()], confirm: 'Revoke every ticket of this account and end its session? It logs in again with its password.' }),
   ],
 
   Players: () => [
@@ -462,6 +489,11 @@ const TABS = {
       note: 'As its giver would, under the client\'s limits. The player must be in a world.' }),
     card({ title: 'Complete an adventure', method: 'adventures.complete', fields: [account(), { name: 'id', placeholder: 'adv_geode_gabbro_interact_critter' }],
       note: 'One the player holds, paid as play would (nothing past the day\'s cap).' }),
+    card({ title: 'Golden thread', method: 'goldenthread.show', fields: [account()], note: 'The Qubesly quests: the step held, how many are done, and whether the tutorial is pending.' }),
+    card({ title: 'Set the golden thread', method: 'goldenthread.set', fields: [account(), { name: 'step', placeholder: '09' }],
+      note: 'Marks every step up to this one done and holds the next (the whole thread at the last). A step id or its number.', confirm: 'Move this player\'s golden thread?' }),
+    card({ title: 'Reset the golden thread', method: 'goldenthread.reset', fields: [account()],
+      note: 'Gives the thread back from the hub step, as a new account begins it.', confirm: 'Give this player\'s golden thread back from its start?' }),
     card({ title: 'Leaderboard', method: 'boards.show', fields: [{ name: 'board', type: 'int', placeholder: '3' }, { name: 'last', label: 'last period', type: 'bool' }],
       note: 'Each player\'s rank, name and score in this period, or the one that ended last. Shadow Tower boards are -1 to -18, in seconds.' }),
     card({ title: 'Clear a leaderboard', method: 'boards.clear', fields: [{ name: 'board', type: 'int' }, account({ optional: true })],

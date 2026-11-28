@@ -943,6 +943,27 @@ protocol tests, and `warped_borders_stay_near_the_straight_ones_and_leave_no_gap
 in `libretrv_world::zones`. The private measure takes the install (`TRV_INSTALL`) and the archive's `poi` folder
 (`TRV_DUNGEON_ARCHIVE`) for the table above.
 
+## 11b. The tutorial world
+
+A new account's first world while `world.tutorial` is on (docs/flows.md section 1): the official `$Tutorial`
+world, store kind `tutorial`, world kind 0 on the wire. Its recipe is `Recipe::tutorial`
+(libretrv_world::worlds, `Realm::Tutorial`), from data/adventure_worlds.yaml's `tutorial` list, OBSERVED in the
+new-account capture's `WORLD_DATA` (conn 2, one world):
+
+- the adventure worlds' grid (hexes of 115, noise 300, jitter 0.85, rings drawn), zone level 0;
+- seven zones in the client's order: the Sea of Regret as a ring from 6 to 100, the start village's hex fixed at
+  the origin (`startingzone_tutorial`), the two highlands templates weighted 10 from ring 6 and 4 from ring 2,
+  and `peaceful_tutorial` weighted 1 everywhere, each with its template's layers, dungeon list, loot and f22/f26;
+- players arrive on the spawn column (64, -64) (OBSERVED f15); the definition names it `$Tutorial`, scenario
+  `adventureportal_tutorial` (`Adventure World`, the four global loot tables, `respawn_releasable`), mode 0.
+
+The ground is generated as an adventure world's from those zones (ours, the owner's answer): the zones' biome rows,
+the official spawn layers of its zones (the start zone's `spawns_startingzone_tutorial` has no row: no open-ground
+mobs in the village), starting lots in the start zone and lairs in the highlands and peaceful zones. The zones'
+f28 (`playereffects`, the tutorial's block hints) is not sent (ours). One tutorial world takes 32 players
+(`travel::TUTORIAL_CAPACITY`, the owner's answer); the next login past that gets a new one with a fresh seed.
+Tutorial worlds expire with `world.lifetime` and stop idle as adventure worlds do.
+
 ## 12. Coin game maps
 
 A coin game's world (docs/flows.md, the hourly challenge) is no generated ground: the challenge's POI map of the

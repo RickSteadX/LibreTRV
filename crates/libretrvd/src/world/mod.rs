@@ -102,16 +102,18 @@ pub(crate) struct Instance {
     /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use, which
     /// the world host reads for the spawns that carry the world's time (a mob's bullet).
     pub(crate) clock: Arc<actions::WorldClock>,
-    /// What a player entering the world gets: the hub entry, or for an adventure world of a tier
-    /// the entry made from it ([`content::HubEntry::adventure`], [`adventure_entry`]); an admin's
-    /// `world.regen` makes it anew ([`Instance::remake`]).
+    /// What a player entering the world gets: the hub entry, the geode hub's in the geode hub,
+    /// or for an adventure world of a tier the entry made from the hub's
+    /// ([`content::HubEntry::adventure`], [`adventure_entry`]); an admin's `world.regen` makes it
+    /// anew ([`Instance::remake`]).
     entry: Mutex<Arc<content::HubEntry>>,
     /// Whether the world's terrain is map columns the world host encodes: the hub with the entry's
-    /// map columns, an adventure world of a tier. Its map-data connections ask the host for the
-    /// entry's map data (`crate::world::host::WorldHost::entry_map_data`).
+    /// map columns, the geode hub, an adventure world of a tier. Its map-data connections ask the
+    /// host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`).
     pub(crate) columns: bool,
     /// The world's portal key, its `WORLD_DATA` f10, which a world change's `WORLD_TRANSFER`
-    /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2); empty without one.
+    /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2), the geode hub's
+    /// [`crate::protocol::GEODE_PORTAL_KEY`] (OBSERVED its transfer's); empty without one.
     pub(crate) portal_key: String,
     /// For a club's world, its club (`crate::clubs`).
     pub(crate) club: Option<libretrv_world::clubs::ClubId>,
@@ -418,9 +420,15 @@ impl WorldManager {
             ..
         } = hosted;
         let club = crate::clubs::world_shown(shared, &world);
-        let entry = match &map {
-            Some(map) => minigame_entry(&shared.hub_entry, &world, spawn, map),
-            None => adventure_entry(
+        let geode = shared
+            .geode_entry
+            .as_ref()
+            .filter(|_| world.kind == WorldKind::GeodeHub);
+        let entry = match (&map, geode) {
+            (Some(map), _) => minigame_entry(&shared.hub_entry, &world, spawn, map),
+            // The geode hub's entry as captured, as the hub's is.
+            (None, Some(geode)) => Arc::clone(geode),
+            (None, None) => adventure_entry(
                 shared,
                 &world,
                 spawn,
@@ -435,20 +443,28 @@ impl WorldManager {
             || world.kind.is_club()
             || matches!(
                 world.kind,
-                WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm | WorldKind::Minigame
+                WorldKind::Run
+                    | WorldKind::TowerLobby
+                    | WorldKind::SkyRealm
+                    | WorldKind::Minigame
+                    | WorldKind::GeodeHub
+                    | WorldKind::Tutorial
             );
-        let portal_key = entry
-            .descriptor()
-            .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
-            .map(|definition| definition.scenario_name)
-            .unwrap_or_default();
+        let portal_key = match world.kind {
+            WorldKind::GeodeHub => crate::protocol::GEODE_PORTAL_KEY.to_owned(),
+            _ => entry
+                .descriptor()
+                .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
+                .map(|definition| definition.scenario_name)
+                .unwrap_or_default(),
+        };
         let instance = Arc::new(Instance {
             world,
             slot,
             port: bound.port,
             addrs: bound.addrs,
             spawn: Mutex::new(spawn),
-            clock: Arc::new(actions::WorldClock::new(shared.started)),
+            clock: Arc::new(actions::WorldClock::new(std::time::Instant::now())),
             entry: Mutex::new(entry),
             columns,
             portal_key,
@@ -564,7 +580,7 @@ pub(crate) fn adventure_entry(
     };
     let entry =
         hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), dungeon_map);
-    if world.kind == WorldKind::SkyRealm {
+    if matches!(world.kind, WorldKind::SkyRealm | WorldKind::Tutorial) {
         let (_, kind) = crate::protocol::SKY_RESPAWN;
         return Arc::new(entry.with_respawn(kind, SKY_RESPAWN_RULE));
     }
@@ -634,6 +650,21 @@ async fn serve_connection(
         let first = tokio::select! {
             () = shared.shutdown.cancelled() => return,
             first = tokio::time::timeout_at(deadline, conn.recv()) => first,
+        };
+        // The key exchange first, when the client runs it (crate::kx).
+        let first = match first {
+            Ok(Ok(message)) => {
+                let exchange = crate::kx::exchange(&shared, &mut conn, peer_ip(&peer), message);
+                match tokio::time::timeout_at(deadline, exchange).await {
+                    Ok(Ok(message)) => Ok(Ok(message)),
+                    Ok(Err(refusal)) => {
+                        info!("connection refused: {}", refusal.describe());
+                        return;
+                    }
+                    Err(elapsed) => Err(elapsed),
+                }
+            }
+            other => other,
         };
         match first {
             Err(_) => info!("no message within timeouts.login; closing"),

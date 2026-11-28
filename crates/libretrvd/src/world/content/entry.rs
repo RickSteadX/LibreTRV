@@ -536,6 +536,32 @@ pub struct CapturedPlot {
     pub claimed: bool,
 }
 
+/// The components of `spawn`: over its prefab, an update's (the entry's form A), else its own
+/// entity's (form B); none when they do not read.
+pub(crate) fn spawn_components(spawn: &wire::WorldSpawnEntity) -> Vec<ComponentView<'_>> {
+    match spawn.asset_path.as_deref() {
+        Some(_) => UpdateView::parse_lenient(&spawn.entity)
+            .map(|view| view.components().to_vec())
+            .unwrap_or_default(),
+        None => EntityView::parse_lenient(&spawn.entity)
+            .map(|view| view.components().to_vec())
+            .unwrap_or_default(),
+    }
+}
+
+/// The prefab `spawn` brings: its asset path in form A, its own 0x0 f0 in form B.
+pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
+    if let Some(path) = &spawn.asset_path {
+        return Some(path.clone());
+    }
+    let components = spawn_components(spawn);
+    let own = components.iter().find(|view| view.wire() == 0)?;
+    match own.get(0, 0) {
+        Some(Val::Str(prefab)) => Some(prefab),
+        _ => None,
+    }
+}
+
 /// The plot `spawn` brings: `None` for a spawn of anything else, an error for a plot whose 0x92
 /// does not read or whose transform does not stand where its 0x92 puts it ([`PlotSpec::stand`]).
 pub(crate) fn captured_plot(
@@ -888,6 +914,16 @@ impl HubEntry {
         })
     }
 
+    /// The entry of another hub's shared entry file `file` (the geode hub's), with this entry's
+    /// players and starter class: the same players enter it.
+    ///
+    /// # Errors
+    ///
+    /// As [`HubEntry::new`].
+    pub fn sibling(&self, file: &CapturedEntryContent) -> Result<Self, HubEntryError> {
+        Self::new(file, Arc::clone(&self.players), self.starter)
+    }
+
     /// The entry trvd's tests serve: a synthetic shared entry whose players the synthetic
     /// builder builds ([`PlayerBuilder::synthetic`]), with nothing of an install or a capture in
     /// it.
@@ -1030,6 +1066,64 @@ impl HubEntry {
             spawn.asset_path.as_deref().is_some_and(&upkeep) || holds(spawn)
         };
         self.without_spawns_where(|spawn| lots.contains(&spawn_column(spawn)) && tends(spawn))
+    }
+
+    /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab and a
+    /// transform over it) of each of `npcs` whose prefab its spawn burst lacks, each under a fresh
+    /// entity id above every id the file names and sent after the burst's last spawn; how many it
+    /// added. The golden thread's hub NPCs (`libretrv_world::golden_thread::HubNpc`), which the
+    /// client shows while their requirements pass: a hub capture holds those in view at its entry
+    /// (OBSERVED, the October hub lacks Qubesly 04). An entry that holds none of them is no
+    /// official hub's (a synthetic one, a custom one) and is left as it is.
+    #[must_use]
+    pub fn with_npcs(&self, npcs: &[libretrv_world::golden_thread::HubNpc]) -> (Self, usize) {
+        let held: HashSet<String> = (self.spawn_burst.iter())
+            .filter_map(|part| spawn_prefab(&part.part))
+            .map(|prefab| prefab.to_ascii_lowercase())
+            .collect();
+        let lacks = |npc: &libretrv_world::golden_thread::HubNpc| {
+            !held.contains(&npc.prefab.to_ascii_lowercase())
+        };
+        if npcs.iter().all(lacks) {
+            return (self.clone(), 0);
+        }
+        let mut entry = self.clone();
+        let phase = (0..entry.script.len())
+            .rev()
+            .find(|&phase| {
+                entry.script[phase]
+                    .iter()
+                    .any(|slot| matches!(slot, Slot::Spawn(_)))
+            })
+            .unwrap_or(WORLD_DATA);
+        let last = entry.script[phase]
+            .iter()
+            .rposition(|slot| matches!(slot, Slot::Spawn(_)));
+        let mut at = last.map_or(entry.script[phase].len(), |last| last + 1);
+        let mut added = 0;
+        for npc in npcs.iter().filter(|npc| lacks(npc)) {
+            let id = entry.highest_entity_id + 1;
+            let overrides = crate::protocol::transform_component(npc.at, None, Some(npc.yaw));
+            let message = crate::protocol::object_spawn(id, &npc.prefab, overrides, npc.at);
+            let Ok(spawn) = wire::WorldSpawnEntity::from_raw(&message) else {
+                error!(
+                    prefab = npc.prefab,
+                    "a hub NPC's spawn does not read back; left out"
+                );
+                continue;
+            };
+            entry.highest_entity_id = id;
+            entry.entities.insert(id);
+            entry.spawn_burst.push(Part {
+                part: spawn,
+                subst: Vec::new(),
+            });
+            entry.script[phase].insert(at, Slot::Spawn(entry.spawn_burst.len() - 1));
+            at += 1;
+            added += 1;
+        }
+        entry.summary.spawns = entry.spawn_burst.len();
+        (entry, added)
     }
 
     /// The entry without the entities of its spawn burst `drop` takes, and how many it left out.
@@ -1272,6 +1366,21 @@ impl HubEntry {
             })
     }
 
+    /// Where the entry's respawn rule puts a player: f3 of its respawn service's rule (0x18E),
+    /// when it holds a finite one (OBSERVED: the hub's holds the hub's spawn; INFERRED
+    /// the same of another hub's).
+    #[must_use]
+    pub fn respawn_point(&self) -> Option<[f32; 3]> {
+        let service = (self.services()).find(|s| s.name.as_deref() == Some(RESPAWN_SERVICE))?;
+        let view = libretrv_entity::EntityView::parse(&service.entity).ok()?;
+        match view.component(RESPAWN_RULE)?.field(3)? {
+            Val::Floats(at) if at.len() == 3 && at.iter().all(|v| v.is_finite()) => {
+                Some([at[0], at[1], at[2]])
+            }
+            _ => None,
+        }
+    }
+
     /// The world's descriptor, the entry's `WORLD_DATA` as the capture holds it, when it reads
     /// as its struct.
     #[must_use]
@@ -1474,15 +1583,16 @@ impl HubEntry {
 
     /// Sent on the world connection once the client joined the channel (`WORLD_CHANNEL_JOIN`),
     /// or at `WORLD_READY` if no join came first: `WORLD_DATA` (P1 needs it before
-    /// `WORLD_LOCAL_PLAYER_LOADED`) and what the entry sends with it, the spawn burst among them.
-    /// One message per frame.
+    /// `WORLD_LOCAL_PLAYER_LOADED`), its clock f9 the context's [`EntryContext::world_time`], and
+    /// what the entry sends with it, the spawn burst among them. One message per frame.
     #[must_use]
     pub fn world_data_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
         self.render(WORLD_DATA, entry, None)
     }
 
     /// Sent on the world connection after `WORLD_READY`, before the other players are spawned:
-    /// the notices, the permission state, the services and the own `WORLD_LOCAL_PLAYER_LOADED`,
+    /// the notices, the permission state, the world's clock ([`crate::protocol::world_clock`],
+    /// with [`EntryContext::world_time`]), the services and the own `WORLD_LOCAL_PLAYER_LOADED`,
     /// with the player's own entity built from its profile in field 2 ([`PlayerBuilder::own`]; for
     /// an entry trvd did not fill in, a player without a name in the starter class on the spawn
     /// block), and the context's day ([`EntryContext::weekday`]). One message per frame.
@@ -1505,6 +1615,16 @@ impl HubEntry {
                 Vec::new()
             });
         let mut messages = self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)));
+        if let Some(time) = entry.world_time {
+            // After the notices, the permission state and the own privilege event, before the
+            // services (OBSERVED, 10 of 10 entries).
+            let first = messages.iter().position(|message| {
+                message.type_id == wire::WorldServiceState::TYPE_ID
+                    || message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID
+            });
+            let clock = crate::protocol::world_clock(entry.wire_world_id, time);
+            messages.insert(first.unwrap_or(messages.len()), clock);
+        }
         let loaded = messages
             .iter()
             .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
@@ -1673,18 +1793,16 @@ impl HubEntry {
     }
 
     /// This entry putting each account trvd first loads holding nothing on the new-account start
-    /// (`libretrv_world::new_start`, `world.new_account_start`): data/new_account.yaml's, with
-    /// the weapons of [`HubEntry::starter_items`] (new accounts start owning the starter class),
-    /// and only the stacks of items `items` has (every stack for content that read no items);
-    /// with `tutorial` its accounts begin in the tutorial (`world.tutorial`,
-    /// [`NewStart::tutorial`]). Without it, as [`HubEntry::new`] makes it, every account keeps
-    /// the older start.
+    /// `start` (`libretrv_world::new_start`, `world.new_account_start`; trvd's: data/new_account.yaml's
+    /// with `world.tutorial` and `world.starter_cornerstone`), with the weapons of
+    /// [`HubEntry::starter_items`] (new accounts start owning the starter class), and only the
+    /// stacks of items `items` has (every stack for content that read no items). Without it, as
+    /// [`HubEntry::new`] makes it, every account keeps the older start.
     #[must_use]
-    pub fn with_new_start(mut self, items: &ItemCatalog, tutorial: bool) -> Self {
+    pub fn with_new_start(mut self, start: NewStart, items: &ItemCatalog) -> Self {
         let weapons = self.starter_items().into_iter();
         let weapons = weapons.filter(|(kind, ..)| *kind == ContainerKind::Class);
-        let mut start = NewStart::builtin().clone().with_starter(weapons);
-        start.tutorial = tutorial;
+        let start = start.with_starter(weapons);
         let start = start.keeping(|stack| {
             let kept = items.is_empty() || items.get(&stack.prefab).is_some();
             if !kept {
@@ -1741,7 +1859,17 @@ impl HubEntry {
         entry: &EntryContext,
     ) -> Option<RawMessage> {
         Some(match slot {
-            Slot::Descriptor => self.descriptor.as_ref()?.filled(ids).encode(),
+            Slot::Descriptor => {
+                let mut descriptor = self.descriptor.as_ref()?.filled(ids);
+                let clocked = (entry.world_time)
+                    .and_then(|time| crate::protocol::with_world_time(&descriptor.world, time));
+                if let Some(world) = clocked {
+                    descriptor.world = world.into();
+                } else if entry.world_time.is_some() {
+                    warn!("the world definition did not read; its clock went as built");
+                }
+                descriptor.encode()
+            }
             Slot::Service(at) => {
                 let bonus = self.daily_bonus.as_ref().filter(|(bonus, _)| *bonus == at);
                 let today = bonus.zip(entry.weekday.and_then(|day| usize::try_from(day).ok()));
@@ -2493,6 +2621,70 @@ mod tests {
         assert_eq!(hub.world_data_messages(&at).len(), 6);
     }
 
+    /// Two players enter a world 100 s apart, 5 s and 105 s after it began: each entry tells the
+    /// world's own age, in `WORLD_DATA`'s f9 and in `WORLD_004DBA16` between the own privilege
+    /// event and the first service, with the day and hour of the official formula.
+    #[test]
+    fn every_entry_tells_the_worlds_age_in_its_world_data_and_before_the_services() {
+        use crate::protocol::{WORLD_DEFINITION_CLASS, WorldTime};
+        use crate::world::actions::WorldClock;
+        use libretrv_entity::{ObjectBuilder, ObjectView};
+        let hub = hub(&rich_lines(&[]));
+        let world = protocol::wire_world_id(3);
+        let mut definition = ObjectBuilder::new(WORLD_DEFINITION_CLASS).unwrap();
+        definition.set(0, Val::I64(world)).unwrap();
+        let descriptor = wire::WorldData {
+            world_id: Some(world),
+            world: definition.encode().into(),
+            ..Default::default()
+        };
+        let adventure = hub.adventure(descriptor, &[[0, 0]]);
+        let born = std::time::Instant::now();
+        let clock = WorldClock::new(born);
+        for (player, seconds) in [(OWN + 1, 5.0), (OWN + 2, 105.0)] {
+            let mut at = entry(player);
+            let time = clock.time_at(born + std::time::Duration::from_secs_f64(seconds));
+            at.world_time = Some(time);
+            assert!((time.age - seconds).abs() < 1e-6);
+            let wanted = WorldTime { age: seconds };
+            let data = adventure.world_data_messages(&at);
+            let descriptor = wire::WorldData::from_raw(&data[0]).unwrap();
+            let view = ObjectView::parse(WORLD_DEFINITION_CLASS, &descriptor.world).unwrap();
+            assert_eq!(view.get(0, 0), Some(Val::I64(world)));
+            let Some(Val::Obj(f9)) = view.get(0, 9) else {
+                panic!("no clock in the world data");
+            };
+            assert_eq!(f9.get(0, 0), Some(&Val::F64(time.age)));
+            assert_eq!(f9.get(0, 1), Some(&Val::F64(480.0)));
+            assert_eq!(f9.get(0, 2), Some(&Val::Int(i64::from(wanted.day()))));
+            let hour = match f9.get(0, 3) {
+                Some(Val::F64(hour)) => *hour,
+                other => panic!("{other:?}"),
+            };
+            assert!((hour - wanted.hour()).abs() < 1e-6, "{hour}");
+            let loaded = adventure.player_loaded_messages(&at);
+            let kinds = types(&loaded);
+            let told = (kinds.iter())
+                .position(|kind| *kind == wire::World004dba16::TYPE_ID)
+                .expect("the world's clock");
+            assert_eq!(kinds[told - 1], wire::WorldNetEvent::TYPE_ID);
+            let privilege = wire::WorldNetEvent::from_raw(&loaded[told - 1]).unwrap();
+            assert_eq!(privilege.event_name, "SetEffectivePrivilegeLevel");
+            assert_eq!(kinds[told + 1], wire::WorldServiceState::TYPE_ID);
+            let message = wire::World004dba16::from_raw(&loaded[told]).unwrap();
+            assert_eq!(message.unknown_0, Some(world));
+            let inner = message.unknown_1.unwrap();
+            assert_eq!(inner.unknown_0.map(|age| age.to_f64()), Some(time.age));
+            assert_eq!(inner.unknown_1.map(|day| day.to_f32()), Some(480.0));
+            assert_eq!(inner.unknown_2.unwrap_or(0), wanted.day());
+            let hour = inner.unknown_3.map(|hour| hour.to_f64()).unwrap();
+            assert!((hour - wanted.hour()).abs() < 1e-6, "{hour}");
+        }
+        // Rendered outside a world host, the entry has no clock to tell.
+        let bare = adventure.player_loaded_messages(&entry(OWN + 3));
+        assert!(!types(&bare).contains(&wire::World004dba16::TYPE_ID));
+    }
+
     #[test]
     fn a_message_that_does_not_read_typed_goes_out_as_captured() {
         // A spawn whose id is on wire 2 (a struct writes it on wire 3), a service without an id,
@@ -2759,5 +2951,44 @@ mod tests {
             assert!(!text.contains(hidden), "{text}");
         }
         assert!(text.contains("services: 3"), "{text}");
+    }
+
+    /// The golden thread's hub NPCs: an entry holding Qubesly 01 gets a form-A spawn of each other
+    /// listed prefab, Qubesly 04 among them, under ids above the file's, sent with the world data;
+    /// its own Qubesly 01 is left alone, so the burst holds each listed place once. An entry with
+    /// none of them gets none.
+    #[test]
+    fn the_hub_spawns_each_golden_thread_npc_it_lacks_once() {
+        let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
+        assert_eq!(HubEntry::synthetic(None).unwrap().with_npcs(npcs).1, 0);
+        let first = "npc/hub/qubesly_scriptable_01";
+        let mut own = libretrv_entity::Body::new(0x00).unwrap();
+        own.set_in(0, 0, Val::Str(first.into())).unwrap();
+        let mut held = libretrv_entity::EntityBuilder::new(0x58, 45);
+        held.push(&own);
+        let spawn = wire::WorldSpawnEntity {
+            entity_id: Some(45),
+            entity: held.assemble().into(),
+            ..wire::WorldSpawnEntity::default()
+        };
+        let hub = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+        let highest = hub.highest_entity_id();
+        let (with, added) = hub.with_npcs(npcs);
+        assert_eq!(added, npcs.len() - 1);
+        let prefabs: Vec<String> = with.spawn_burst().filter_map(spawn_prefab).collect();
+        for npc in npcs {
+            let listed = npcs.iter().filter(|of| of.prefab == npc.prefab).count();
+            let spawned = prefabs.iter().filter(|of| **of == npc.prefab).count();
+            assert_eq!(spawned, listed, "{}", npc.prefab);
+        }
+        assert_eq!(with.highest_entity_id(), highest + added as u64);
+        let fourth = "npc/hub/qubesly_scriptable_04";
+        let sent = with.world_data_messages(&entry(77));
+        let spawned = sent.iter().find_map(|message| {
+            let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
+            (spawn.asset_path.as_deref() == Some(fourth)).then_some(spawn)
+        });
+        let spawned = spawned.expect("Qubesly 04 sent with the world data");
+        assert!(spawned.entity_id.is_some_and(|id| id > highest));
     }
 }

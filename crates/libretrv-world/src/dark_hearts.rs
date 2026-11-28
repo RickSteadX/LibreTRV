@@ -307,6 +307,12 @@ impl Instance {
             .collect();
         let mut events = Vec::new();
         for session in credited {
+            if let Some(player) = self.sim.players.get(&session).map(|player| player.entity) {
+                events.push(Outgoing::new(
+                    session,
+                    WorldEvent::QuestCompleted { player },
+                ));
+            }
             events.extend(self.sim.quest_experience(session, tuning.experience));
         }
         let [x, y, z] = at.map(|v| v as f32);

@@ -932,17 +932,19 @@ impl Drop for Registry {
 }
 
 /// Whether a world of `kind` stops once it has been empty for `world.idle_stop` and comes back as
-/// it was ([`Registry::stop_idle`]): an adventure world, the Sky Realm, the Shadow Tower's lobby.
+/// it was ([`Registry::stop_idle`]): an adventure world, the Sky Realm, the Shadow Tower's lobby,
+/// a tutorial world.
 #[must_use]
 pub fn stops_idle(kind: WorldKind) -> bool {
     matches!(
         kind,
-        WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::TowerLobby
+        WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::TowerLobby | WorldKind::Tutorial
     )
 }
 
 /// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub, an
-/// adventure world or the Sky Realm expires; the Shadow Tower's lobby and runs do not.
+/// adventure world, the Sky Realm or a tutorial world expires; the Shadow Tower's lobby and runs
+/// do not.
 /// `None` keeps every world.
 pub fn world_expired(world: &World, lifetime: Option<std::time::Duration>, now: i64) -> bool {
     let Some(lifetime) = lifetime else {
@@ -951,12 +953,18 @@ pub fn world_expired(world: &World, lifetime: Option<std::time::Duration>, now: 
     let lifetime = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
     matches!(
         world.kind,
-        WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
+        WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::Tutorial
     ) && world.created_at.unix_timestamp().saturating_add(lifetime) <= now
 }
 
 /// The Sky Realm's world name (ours, its scenario's name).
 pub const SKY_WORLD_NAME: &str = "skyrealm";
+
+/// A tutorial world's name (ours, its world kind).
+pub const TUTORIAL_WORLD_NAME: &str = "tutorial";
+
+/// The geode hub's world name (ours, its portal key).
+pub const GEODE_HUB_NAME: &str = "geode_hub";
 
 /// `base`, or `base-<n>` with the lowest `n` from 2 whose name no world holds: a world that takes
 /// over from an expired one while that one keeps its players and its name.
@@ -1685,6 +1693,34 @@ impl Registry {
         Ok(world)
     }
 
+    /// A tutorial world, loaded: the newest the store holds unless it expired at the Unix second
+    /// `now` ([`Registry::expired`]) or `fresh` asks for another (trvd's: the newest is full),
+    /// else one made now from the newest tutorial recipe and `seed` ([`TierWorld::tutorial`]),
+    /// named `tutorial` (with a number while another world holds the name). An expired one goes
+    /// as an expired adventure world does; a full one stays for its players.
+    pub fn tutorial_world(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        seed: u32,
+        fresh: bool,
+    ) -> Result<WorldId, WorldError> {
+        let newest = store.worlds().newest_of_kind(WorldKind::Tutorial)?;
+        let world = match newest {
+            Some(world) if !fresh && !self.expired(&world, now) => world.id,
+            previous => {
+                let name = free_name(store, TUTORIAL_WORLD_NAME)?;
+                let spec = WorldSpec::tier(&name, TierWorld::tutorial(seed));
+                let expired = previous.filter(|world| self.expired(world, now));
+                let world = self.renew(store, &spec, expired.as_ref())?.id;
+                self.drop_stopped(store, expired.as_ref());
+                world
+            }
+        };
+        self.load(store, world)?;
+        Ok(world)
+    }
+
     /// The expired `previous` a fresh world took over from goes with its rows, as an expired world
     /// does once empty ([`Registry::end_expired_worlds`]), when no registry serves it: one stopped
     /// idle ([`Registry::stop_idle`]).
@@ -1973,11 +2009,32 @@ impl Registry {
     ///
     /// As [`Registry::tier_world`].
     pub fn lobby_world(&mut self, store: &mut Store) -> Result<WorldId, WorldError> {
+        self.kept_world(store, WorldKind::TowerLobby, crate::tower::LOBBY_NAME)
+    }
+
+    /// The geode hub ([`WorldKind::GeodeHub`], `GEODE_HUB_NAME`), made on its first need,
+    /// audited with [`RegistryOptions::server`], and kept as the lobby is; loaded. Its ground is
+    /// the factory's, trvd's captured columns.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::tier_world`].
+    pub fn geode_world(&mut self, store: &mut Store) -> Result<WorldId, WorldError> {
+        self.kept_world(store, WorldKind::GeodeHub, GEODE_HUB_NAME)
+    }
+
+    /// The one world of `kind`, named `name` when it is made now; loaded.
+    fn kept_world(
+        &mut self,
+        store: &mut Store,
+        kind: WorldKind,
+        name: &str,
+    ) -> Result<WorldId, WorldError> {
         let mut worlds = store.worlds().list()?.into_iter();
-        let world = match worlds.find(|world| world.kind == WorldKind::TowerLobby) {
+        let world = match worlds.find(|world| world.kind == kind) {
             Some(world) => world.id,
             None => {
-                let spec = WorldSpec::new(crate::tower::LOBBY_NAME, WorldKind::TowerLobby, None);
+                let spec = WorldSpec::new(name, kind, None);
                 let actor = self.options.server;
                 self.create(store, actor, &spec)?.id
             }
@@ -2385,9 +2442,9 @@ impl Registry {
         store: &mut Store,
         account: AccountId,
     ) -> Result<bool, WorldError> {
-        let Some(version) = self.new_start.as_ref().map(|start| start.version.clone()) else {
+        if self.new_start.is_none() {
             return Ok(false);
-        };
+        }
         if new_start::is_new_start(store, account)? {
             return Ok(true);
         }
@@ -2399,10 +2456,25 @@ impl Registry {
         if !new_start::is_fresh(store, account)? {
             return Ok(false);
         }
-        let marker = serde_json::Value::String(version);
-        store
-            .profile()
-            .set_extras(account, &[(new_start::START_KEY, &marker)])?;
+        let Some(start) = &self.new_start else {
+            return Ok(false);
+        };
+        let marker = serde_json::Value::String(start.version.clone());
+        let marks = [(new_start::START_KEY, &marker)];
+        match &start.cornerstone {
+            // The starter build in the marker's transaction (libretrv_store::Cornerstones::seed).
+            Some(build) => {
+                let blob = voxels::encode(LOT_DIMS, &build.voxels, &self.content.blocks)
+                    .map_err(WorldError::Encode)?;
+                let fixtures =
+                    (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
+                let seeded = (blob.as_slice(), fixtures.as_ref());
+                let note = "the new-account start's starter build";
+                let mut cornerstones = store.cornerstones();
+                cornerstones.seed(account, new_start::STARTER_SLOT, seeded, &marks, note)?;
+            }
+            None => store.profile().set_extras(account, &marks)?,
+        }
         info!(account = %account, start = %marker, "a fresh account is put on the new-account start");
         Ok(true)
     }
@@ -4088,6 +4160,19 @@ impl Registry {
         instance
             .player_state(session)
             .map(|player| player.progress.clone())
+    }
+
+    /// `official` class experience for `session`'s player's active class, an objective's (the
+    /// golden thread's steps): boosted and slowed as a quest's end is (`Sim::fixed_experience`),
+    /// with a level up's new stats; nothing for a player in no world.
+    pub fn grant_experience(&mut self, session: SessionId, official: f64) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let mut events = instance.sim.fixed_experience(session, official, 0);
+        let restat = self.restat_level_ups(&events);
+        events.extend(restat);
+        events
     }
 
     /// Sets `session`'s player's progress in `class` (an admin's change, trvd's `xp.grant` and

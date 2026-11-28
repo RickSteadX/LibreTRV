@@ -152,7 +152,9 @@ loot:
 xp:
   slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
   kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0 to 3 (aw) and 5
-  lair: [24, 108, 192, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # ours, OBSERVED at 0, 3, 5
+  lair: [24, 68, 73, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # OBSERVED at 0 to 3 and 5, ours between
+  # (zones 0 to 2 the new-account capture's 10 clears, its Daily Bonus +50 taken off: the tutorial's 24, zone 0 34
+  # twice, zone 1 102 four times and 51 twice in Treasure Isles, zone 2 109)
   dungeon_factor: 3.5   # a dungeon clear is this many lair clears; ours, OBSERVED ratios 2 and 4.5
   boss: {lair: 1, dungeon: 1.5}   # a boss's kill experience, in kills; OBSERVED
   level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED)
@@ -166,12 +168,12 @@ mastery:
   slowdown: 1     # ours: divides every mastery grant of play, like xp.slowdown; 1 is the files' points
 
 # A rolled stat's value at its rarity's tier 1, by trvd's stat name, and where a roll lands, where data/gear_values.yaml
-# has no official row for it: every piece below Radiant, and from Radiant up a stat the goldens did not show at that
+# has no official row for it (fallback only): Relic to Shadow 5, Mystic 2 to 5, and a stat no capture showed at that
 # rarity.
 gear:
   ranges:
-    physical_damage: 20.0           # ours
-    magic_damage: 20.0              # ours
+    physical_damage: 40.0           # ours: a Relic weapon's 216..240 stays above the official Legendary's 155..214
+    magic_damage: 40.0              # ours: as physical_damage
     maximum_health: 100.0           # ours
     maximum_health_percent: 0.01    # ours
     health_regen: 5.0               # ours

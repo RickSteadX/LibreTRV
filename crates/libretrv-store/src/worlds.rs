@@ -41,6 +41,13 @@ text_enum! {
         /// One game of the hourly coin collection challenge, made per game and gone with its rows
         /// when the game ends, as a run's world ([`Worlds::delete`]).
         Minigame => "minigame",
+        /// The geode hub: a captured entry and its captured columns, made on its first visit and
+        /// kept, as the Shadow Tower's lobby is.
+        GeodeHub => "geode_hub",
+        /// The tutorial world a new account begins in (`$Tutorial`): generated from its seed and
+        /// recipe version as the Sky Realm is, with no tier, shared by up to 32 players and gone
+        /// once it expired and its players left, as an adventure world.
+        Tutorial => "tutorial",
     }
 }
 
@@ -341,8 +348,10 @@ impl Worlds<'_> {
         check_world_name(&world.name)?;
         match (world.tier, world.recipe) {
             (None, None) => {}
-            // The Sky Realm has a recipe and no tier.
-            (None, Some(recipe)) if world.kind == WorldKind::SkyRealm && recipe >= 1 => {}
+            // The Sky Realm and the tutorial world have a recipe and no tier.
+            (None, Some(recipe))
+                if matches!(world.kind, WorldKind::SkyRealm | WorldKind::Tutorial)
+                    && recipe >= 1 => {}
             (Some(tier), Some(recipe)) => {
                 if world.kind != WorldKind::Adventure || tier > MAX_TIER || recipe == 0 {
                     return Err(StoreError::InvalidInput(format!(
@@ -563,10 +572,11 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's or a minigame's world, or a hub, an adventure world or the Sky Realm that has
-    /// expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
+    /// Deletes `world`, a run's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
+    /// world that has expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
-    /// Shadow Tower's lobby, a cornerstone world and a club's world are refused: they never go.
+    /// Shadow Tower's lobby, the geode hub, a cornerstone world and a club's world are refused:
+    /// they never go.
     pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         let row = load_world(&tx, world)?;
@@ -577,6 +587,7 @@ impl Worlds<'_> {
                 | WorldKind::Hub
                 | WorldKind::Adventure
                 | WorldKind::SkyRealm
+                | WorldKind::Tutorial
         ) {
             return Err(StoreError::InvalidInput(format!(
                 "world {world} is a {} world, which is never deleted",

@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 88] = [
+pub const METHODS: [&str; 100] = [
     "status",
     "server.metrics",
     "server.net",
@@ -162,6 +162,9 @@ pub const METHODS: [&str; 88] = [
     "adventures.show",
     "adventures.grant",
     "adventures.complete",
+    "goldenthread.show",
+    "goldenthread.set",
+    "goldenthread.reset",
     "boards.show",
     "boards.clear",
     "daily.set",
@@ -189,11 +192,22 @@ pub const METHODS: [&str; 88] = [
     "club.list",
     "club.show",
     "club.disband",
+    "auth.ticket",
+    "auth.revoke",
+    "auth.status",
+    "auth.signup",
+    "auth.sessions",
+    "invite.create",
+    "invite.list",
+    "invite.revoke",
+    "account.setup_code",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 12] = [
+const PARAMLESS: [&str; 14] = [
     "status",
+    "auth.status",
+    "invite.list",
     "club.list",
     "server.metrics",
     "server.net",
@@ -501,6 +515,18 @@ pub enum Request {
     /// would; [`AdventuresReport`](crate::results::AdventuresReport).
     #[serde(rename = "adventures.complete")]
     AdventuresComplete(AdventureParams),
+    /// `goldenthread.show`: an account's golden thread, the step it holds and those done;
+    /// [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    #[serde(rename = "goldenthread.show")]
+    GoldenThreadShow(AccountParams),
+    /// `goldenthread.set`: an account's golden thread done up to a step and the next held, or done
+    /// whole at its last; [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    #[serde(rename = "goldenthread.set")]
+    GoldenThreadSet(GoldenThreadParams),
+    /// `goldenthread.reset`: an account's golden thread given back from its start step, as a new
+    /// account begins it; [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    #[serde(rename = "goldenthread.reset")]
+    GoldenThreadReset(AccountParams),
     /// `boards.show`: a leaderboard's rows in its current period, or the one before;
     /// [`BoardReport`](crate::results::BoardReport).
     #[serde(rename = "boards.show")]
@@ -627,6 +653,46 @@ pub enum Request {
     /// kept in the store; returns the [`ClubSummary`](crate::results::ClubSummary) it had.
     #[serde(rename = "club.disband")]
     ClubDisband(ClubParams),
+    /// `auth.ticket`: a ticket trvd signs for an account, as its login endpoint issues one but
+    /// bound to no address, for tests and a rig's `-T` file; libre mode only; returns
+    /// [`IssuedTicket`](crate::results::IssuedTicket).
+    #[serde(rename = "auth.ticket")]
+    AuthTicket(AccountParams),
+    /// `auth.revoke`: every live ticket of an account revoked and its session ended, so it logs
+    /// in again with its password; returns [`RevokedTickets`](crate::results::RevokedTickets).
+    #[serde(rename = "auth.revoke")]
+    AuthRevoke(AccountParams),
+    /// `auth.status`: the auth mode, the sign-up rules in force and where they come from, the key
+    /// exchange and counts of logins, waiting sign-ups and live tickets; returns
+    /// [`AuthStatus`](crate::results::AuthStatus).
+    #[serde(rename = "auth.status")]
+    AuthStatus,
+    /// `auth.signup`: switch sign-up to open or by invite and approval on or off, kept over
+    /// trvd.yaml's `auth.signup` and `auth.approval`; returns
+    /// [`AuthStatus`](crate::results::AuthStatus).
+    #[serde(rename = "auth.signup")]
+    AuthSignup(AuthSignupParams),
+    /// `auth.sessions`: the live tickets, of one account or all, newest first; returns a list of
+    /// [`TicketInfo`](crate::results::TicketInfo).
+    #[serde(rename = "auth.sessions")]
+    AuthSessions(AuthSessionsParams),
+    /// `invite.create`: an invite code for `uses` sign-ups, ending after `days` (none: never);
+    /// the code is shown this once; returns [`CodeIssued`](crate::results::CodeIssued).
+    #[serde(rename = "invite.create")]
+    InviteCreate(InviteCreateParams),
+    /// `invite.list`: every invite and setup code, newest first, without the codes; returns a
+    /// list of [`CodeInfo`](crate::results::CodeInfo).
+    #[serde(rename = "invite.list")]
+    InviteList,
+    /// `invite.revoke`: an invite or setup code stops working; returns
+    /// [`CodeInfo`](crate::results::CodeInfo).
+    #[serde(rename = "invite.revoke")]
+    InviteRevoke(InviteRevokeParams),
+    /// `account.setup_code`: a one-use code that sets an existing account's login name and
+    /// password on the sign-up page (a Glyph-era account's first, or a forgotten password's new
+    /// one), ending after `days`; returns [`CodeIssued`](crate::results::CodeIssued).
+    #[serde(rename = "account.setup_code")]
+    AccountSetupCode(SetupCodeParams),
 }
 
 /// Parameters of `club.show` and `club.disband`.
@@ -635,6 +701,79 @@ pub enum Request {
 pub struct ClubParams {
     /// The club, by id or by name (case aside).
     pub club: String,
+}
+
+/// Most sign-ups one invite takes; ours.
+pub const INVITE_USES_MAX: u32 = 1_000;
+
+/// Most days an invite or a setup code lives; ours.
+pub const CODE_DAYS_MAX: u32 = 365;
+
+/// Longest note on an invite; libretrv-store's `CODE_NOTE_MAX`.
+pub const INVITE_NOTE_MAX: usize = 200;
+
+/// How players sign up (`auth.signup`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignupMode {
+    /// A sign-up needs an invite code.
+    Invite,
+    /// Anyone may sign up.
+    Open,
+}
+
+/// Parameters of `auth.signup`: what changes; at least one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthSignupParams {
+    /// Open or by invite; unchanged when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SignupMode>,
+    /// Each new sign-up waits for an admin's approval; unchanged when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<bool>,
+}
+
+/// Parameters of `auth.sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthSessionsParams {
+    /// One account's tickets; all when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountRef>,
+}
+
+/// Parameters of `invite.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteCreateParams {
+    /// Sign-ups it takes, 1 to [`INVITE_USES_MAX`].
+    pub uses: u32,
+    /// Days it lives, 1 to [`CODE_DAYS_MAX`]; never ends when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// Who it is for, at most [`INVITE_NOTE_MAX`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Parameters of `invite.revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteRevokeParams {
+    /// The code's id (`invite.list`).
+    pub id: i64,
+}
+
+/// Parameters of `account.setup_code`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupCodeParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Days it lives, 1 to [`CODE_DAYS_MAX`]; never ends when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
 }
 
 /// A listing's state as `market.list` shows it: the stored state, an open listing past its end
@@ -1330,6 +1469,17 @@ pub struct AdventureParams {
     pub account: AccountRef,
     /// The adventure's id: `adv_geode_gabbro_interact_critter`.
     pub id: String,
+}
+
+/// Parameters of `goldenthread.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenThreadParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The last step done: its id (`golden_thread_09_metric`), or its number as the ids spell it
+    /// (`09`, the thread's first step of that number).
+    pub step: String,
 }
 
 /// Parameters of `badges.grant`.
@@ -2058,6 +2208,9 @@ impl Request {
             Self::AdventuresShow(_) => "adventures.show",
             Self::AdventuresGrant(_) => "adventures.grant",
             Self::AdventuresComplete(_) => "adventures.complete",
+            Self::GoldenThreadShow(_) => "goldenthread.show",
+            Self::GoldenThreadSet(_) => "goldenthread.set",
+            Self::GoldenThreadReset(_) => "goldenthread.reset",
             Self::BoardsShow(_) => "boards.show",
             Self::BoardsClear(_) => "boards.clear",
             Self::DailySet(_) => "daily.set",
@@ -2085,6 +2238,15 @@ impl Request {
             Self::ClubList => "club.list",
             Self::ClubShow(_) => "club.show",
             Self::ClubDisband(_) => "club.disband",
+            Self::AuthTicket(_) => "auth.ticket",
+            Self::AuthRevoke(_) => "auth.revoke",
+            Self::AuthStatus => "auth.status",
+            Self::AuthSignup(_) => "auth.signup",
+            Self::AuthSessions(_) => "auth.sessions",
+            Self::InviteCreate(_) => "invite.create",
+            Self::InviteList => "invite.list",
+            Self::InviteRevoke(_) => "invite.revoke",
+            Self::AccountSetupCode(_) => "account.setup_code",
         }
     }
 
@@ -2119,12 +2281,16 @@ impl Request {
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
             | Self::AdventuresShow(_)
+            | Self::GoldenThreadShow(_)
             | Self::BoardsShow(_)
             | Self::ChallengeShow
             | Self::TradeList
             | Self::MarketList(_)
             | Self::ClubList
-            | Self::ClubShow(_) => false,
+            | Self::ClubShow(_)
+            | Self::AuthStatus
+            | Self::AuthSessions(_)
+            | Self::InviteList => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -2166,6 +2332,8 @@ impl Request {
             | Self::BadgesGrant(_)
             | Self::AdventuresGrant(_)
             | Self::AdventuresComplete(_)
+            | Self::GoldenThreadSet(_)
+            | Self::GoldenThreadReset(_)
             | Self::BoardsClear(_)
             | Self::DailySet(_)
             | Self::TomeSet(_)
@@ -2180,7 +2348,13 @@ impl Request {
             | Self::GardenAge(_)
             | Self::CraftingSkill(_)
             | Self::MarketCancel(_)
-            | Self::ClubDisband(_) => true,
+            | Self::ClubDisband(_)
+            | Self::AuthTicket(_)
+            | Self::AuthRevoke(_)
+            | Self::AuthSignup(_)
+            | Self::InviteCreate(_)
+            | Self::InviteRevoke(_)
+            | Self::AccountSetupCode(_) => true,
         }
     }
 
@@ -2222,6 +2396,29 @@ impl Request {
                      between names"
                 )))
             }
+            Self::InviteCreate(params) if !(1..=INVITE_USES_MAX).contains(&params.uses) => Err(
+                InvalidValue::new(format!("uses must be 1 to {INVITE_USES_MAX}")),
+            ),
+            Self::InviteCreate(InviteCreateParams {
+                days: Some(days), ..
+            })
+            | Self::AccountSetupCode(SetupCodeParams {
+                days: Some(days), ..
+            }) if !(1..=CODE_DAYS_MAX).contains(days) => Err(InvalidValue::new(format!(
+                "days must be 1 to {CODE_DAYS_MAX}"
+            ))),
+            Self::InviteCreate(InviteCreateParams {
+                note: Some(note), ..
+            }) if note.chars().count() > INVITE_NOTE_MAX => Err(InvalidValue::new(format!(
+                "a note is at most {INVITE_NOTE_MAX} characters"
+            ))),
+            Self::InviteCreate(InviteCreateParams {
+                note: Some(note), ..
+            }) => check_free_text("note", note),
+            Self::AuthSignup(AuthSignupParams {
+                mode: None,
+                approval: None,
+            }) => Err(InvalidValue::new("auth.signup needs a mode or approval")),
             Self::ImportSkip(params) if !params.confirm => {
                 Err(InvalidValue::new("import.skip requires \"confirm\": true"))
             }
@@ -2231,11 +2428,16 @@ impl Request {
             Self::WorldCreate(params)
                 if matches!(
                     params.kind,
-                    WorldKind::Run | WorldKind::TowerLobby | WorldKind::Club | WorldKind::SkyRealm
+                    WorldKind::Run
+                        | WorldKind::TowerLobby
+                        | WorldKind::Club
+                        | WorldKind::SkyRealm
+                        | WorldKind::GeodeHub
+                        | WorldKind::Tutorial
                 ) =>
             {
                 Err(InvalidValue::new(
-                    "run, tower_lobby, club and sky_realm worlds are trvd's own",
+                    "run, tower_lobby, club, sky_realm, geode_hub and tutorial worlds are trvd's own",
                 ))
             }
             Self::WorldCreate(params) => match (&params.name, params.tier) {
@@ -2290,6 +2492,7 @@ impl Request {
             Self::AdventuresGrant(params) | Self::AdventuresComplete(params) => {
                 check_free_text("id", &params.id)
             }
+            Self::GoldenThreadSet(params) => check_free_text("step", &params.step),
             Self::ProgressionSet(params) => check_free_text("system", &params.system)
                 .and_then(|()| check_free_text("node", &params.node)),
             Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
@@ -3046,6 +3249,21 @@ mod tests {
                     {"account": 3, "id": "adv_geode_gabbro_interact_critter"}}),
             ),
             (
+                Request::GoldenThreadShow(account(3)),
+                json!({"method": "goldenthread.show", "params": {"account": 3}}),
+            ),
+            (
+                Request::GoldenThreadSet(GoldenThreadParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    step: "09".into(),
+                }),
+                json!({"method": "goldenthread.set", "params": {"account": 3, "step": "09"}}),
+            ),
+            (
+                Request::GoldenThreadReset(account(3)),
+                json!({"method": "goldenthread.reset", "params": {"account": 3}}),
+            ),
+            (
                 Request::BoardsShow(BoardsShowParams {
                     board: -1,
                     last: true,
@@ -3148,6 +3366,50 @@ mod tests {
                     club: "Zq Crew".into(),
                 }),
                 json!({"method": "club.disband", "params": {"club": "Zq Crew"}}),
+            ),
+            (
+                Request::AuthTicket(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "auth.ticket", "params": {"account": 3}}),
+            ),
+            (
+                Request::AuthRevoke(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "auth.revoke", "params": {"account": 3}}),
+            ),
+            (Request::AuthStatus, json!({"method": "auth.status"})),
+            (
+                Request::AuthSignup(AuthSignupParams {
+                    mode: Some(SignupMode::Open),
+                    approval: Some(true),
+                }),
+                json!({"method": "auth.signup", "params": {"mode": "open", "approval": true}}),
+            ),
+            (
+                Request::AuthSessions(AuthSessionsParams { account: None }),
+                json!({"method": "auth.sessions", "params": {}}),
+            ),
+            (
+                Request::InviteCreate(InviteCreateParams {
+                    uses: 5,
+                    days: Some(7),
+                    note: None,
+                }),
+                json!({"method": "invite.create", "params": {"uses": 5, "days": 7}}),
+            ),
+            (Request::InviteList, json!({"method": "invite.list"})),
+            (
+                Request::InviteRevoke(InviteRevokeParams { id: 2 }),
+                json!({"method": "invite.revoke", "params": {"id": 2}}),
+            ),
+            (
+                Request::AccountSetupCode(SetupCodeParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    days: None,
+                }),
+                json!({"method": "account.setup_code", "params": {"account": 3}}),
             ),
         ]
     }
@@ -3339,6 +3601,8 @@ mod tests {
             "badges.grant",
             "adventures.grant",
             "adventures.complete",
+            "goldenthread.set",
+            "goldenthread.reset",
             "boards.clear",
             "daily.set",
             "tome.set",
@@ -3352,6 +3616,12 @@ mod tests {
             "crafting.skill",
             "market.cancel",
             "club.disband",
+            "auth.ticket",
+            "auth.revoke",
+            "auth.signup",
+            "invite.create",
+            "invite.revoke",
+            "account.setup_code",
         ]
         .into_iter()
         .collect();

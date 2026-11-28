@@ -41,13 +41,22 @@ serde_json.workspace = true
 flate2.workspace = true
 time.workspace = true
 ipnet.workspace = true
-getrandom.workspace = true
+getrandom = { workspace = true, features = ["sys_rng"] }
 regex.workspace = true
 # TCP_USER_TIMEOUT and SO_KEEPALIVE on accepted sockets (dead-peer detection), through socket2's safe
 # API; the version and the `all` feature are the ones tokio already pulls in (Cargo.lock).
 socket2 = { version = "0.6.5", features = ["all"] }
 # The soft open-file limit raised to the hard one at start (startup::raise_open_files), safely.
 rustix.workspace = true
+# trvd's own accounts (auth.mode libre, crate::identity): argon2id password hashes, HMAC-signed
+# tickets.
+argon2.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+base64ct.workspace = true
+hex.workspace = true
+# The client's key exchange ([KeyExchange] PublicKeyFile, crate::kx): an RSA key and its decryption.
+rsa.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

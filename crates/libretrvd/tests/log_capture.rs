@@ -516,6 +516,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     world
         .send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
+    world.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = libretrvd::reading::parse_local_player_loaded(&loaded).unwrap();
     world.expect(wire::WorldNetEvent::TYPE_ID).await;

@@ -1279,6 +1279,54 @@ impl HubModel {
     pub(crate) fn terrain(self, blocks: &BlockCatalog) -> Result<ColumnTerrain, WorldError> {
         ColumnTerrain::from_set(self.set, blocks, provisional::HUB_SPAWN_COLUMN)
     }
+
+    /// Another hub's terrain (the geode hub's): the model, the spawn at `spawn`, where its entry's
+    /// respawn rule puts a player (`HubEntry::respawn_point`), else on the top block at the
+    /// middle of its entry's columns (INFERRED: an entry's columns lie around its spawn, as an
+    /// adventure world's do, [`adventure_entry`]).
+    pub(crate) fn terrain_at(
+        self,
+        blocks: &BlockCatalog,
+        spawn: Option<[f32; 3]>,
+    ) -> Result<ColumnTerrain, WorldError> {
+        if let Some([x, y, z]) = spawn {
+            let at = libretrv_world::Position::new(x, y, z);
+            return ColumnTerrain::from_set_at(self.set, blocks, at);
+        }
+        let origins = self.set.entry_origins();
+        let middle = |axis: usize| {
+            let (low, high) = origins
+                .iter()
+                .map(|origin| origin[axis])
+                .fold((i32::MAX, i32::MIN), |(low, high), v| {
+                    (low.min(v), high.max(v))
+                });
+            if low > high {
+                0
+            } else {
+                low.saturating_add(high.saturating_add(COLUMN_EDGE)) / 2
+            }
+        };
+        let column = [middle(0), middle(1)];
+        ColumnTerrain::from_set(self.set, blocks, column)
+    }
+}
+
+/// The blocks the columns of `terrain`'s model cover, over the whole height: a captured hub's
+/// extent, where its players walk and nobody builds; `None` without columns.
+pub(crate) fn extent(terrain: &ColumnTerrain) -> Option<libretrv_store::Aabb> {
+    let set = terrain.set()?;
+    let origins: Vec<[i32; 2]> = set.columns().map(|column| column.origin()).collect();
+    let low = |axis: usize| origins.iter().map(|origin| origin[axis]).min();
+    let high = |axis: usize| {
+        let top = origins.iter().map(|origin| origin[axis]).max()?;
+        Some(top.saturating_add(COLUMN_EDGE - 1))
+    };
+    let top = i32::try_from(kiwi::COLUMN_HEIGHT).map_or(i32::MAX, |height| height - 1);
+    Some(libretrv_store::Aabb::from_corners(
+        [low(0)?, 0, low(1)?],
+        [high(0)?, top, high(1)?],
+    ))
 }
 
 /// Encodes every column of `terrain` in both variants, the flat column included, without edits,

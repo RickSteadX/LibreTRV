@@ -179,6 +179,7 @@ async fn login_reaches_in_game() {
             ("WORLD_PRE_CHALLENGE", Deflated),
             ("WORLD_LOGIN_FINISHED", Deflated),
             ("WORLD_DATA", Deflated),
+            ("WORLD_004DBA16", Deflated),
             ("WORLD_LOCAL_PLAYER_LOADED", Deflated),
         ])
     );
@@ -313,7 +314,14 @@ async fn the_wire_framing_matches_docs_flows() {
             (Deflated, &["WORLD_PRE_CHALLENGE"]),
             (Deflated, &["WORLD_LOGIN_FINISHED"]),
             (Deflated, &["WORLD_DATA"]),
-            (Deflated, &["WORLD_LOCAL_PLAYER_LOADED", "WORLD_NET_EVENT"]),
+            (
+                Deflated,
+                &[
+                    "WORLD_004DBA16",
+                    "WORLD_LOCAL_PLAYER_LOADED",
+                    "WORLD_NET_EVENT"
+                ],
+            ),
         ])
     );
     assert_eq!(

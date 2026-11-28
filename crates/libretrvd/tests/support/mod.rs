@@ -164,6 +164,10 @@ pub struct Options {
     /// The telemetry writes its files into [`Harness::telemetry_dir`] rather than keeping its
     /// records in memory.
     pub telemetry_files: bool,
+    /// The geode hub (`world.geode_hub`); none by default, and its joins are refused.
+    pub geode_hub: Option<libretrvd::GeodeHub>,
+    /// Who may log in and how; Glyph tickets when `None`.
+    pub auth: Option<libretrvd::AuthSettings>,
 }
 
 impl Default for Options {
@@ -190,6 +194,8 @@ impl Default for Options {
             tower: None,
             telemetry: None,
             telemetry_files: false,
+            geode_hub: None,
+            auth: None,
         }
     }
 }
@@ -215,6 +221,8 @@ struct Settings {
     world_content: Option<Arc<libretrv_world::WorldContent>>,
     tower: Option<Arc<libretrv_world::tower::Tower>>,
     telemetry: Option<libretrvd::telemetry::TelemetrySettings>,
+    geode_hub: Option<libretrvd::GeodeHub>,
+    auth: Option<libretrvd::AuthSettings>,
 }
 
 /// The hub entry trvd's tests serve unless they bring their own: the synthetic one, whose
@@ -290,6 +298,8 @@ impl Harness {
                 world_content: options.world_content,
                 tower: options.tower,
                 telemetry,
+                geode_hub: options.geode_hub,
+                auth: options.auth,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -357,6 +367,13 @@ impl Harness {
         if let Some(telemetry) = &settings.telemetry {
             builder = builder.telemetry(telemetry.clone());
         }
+        if let Some(geode) = &settings.geode_hub {
+            builder = builder.geode_hub(geode.clone());
+        }
+        if let Some(auth) = &settings.auth {
+            let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));
+            builder = builder.auth(auth.clone()).auth_listen(vec![endpoint]);
+        }
         builder
     }
 
@@ -384,6 +401,11 @@ impl Harness {
 
     pub fn as_addr(&self) -> SocketAddr {
         self.server().as_addrs()[0]
+    }
+
+    /// The login endpoint's address ([`Options::auth`]).
+    pub fn auth_addr(&self) -> SocketAddr {
+        self.server().auth_addrs()[0]
     }
 
     pub fn hub_port(&self) -> u16 {
@@ -1424,6 +1446,8 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     mapdata.expect(wire::WorldMapData::TYPE_ID).await;
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
+    // The world's clock comes before the services and the own line.
+    conn.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);

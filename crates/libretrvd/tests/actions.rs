@@ -111,10 +111,9 @@ async fn the_world_ping_is_answered_and_the_world_clock_resent() {
     let glyph = 900_000_000_000_301;
     harness.allow_and_skip(glyph, "Pinger").await;
     let mut a = enter(&harness, glyph, EMAIL_A, 41).await;
-    let entered = Instant::now();
 
-    // The first MovementUpdate in the empty hub shows the clock the entry gave the client; the
-    // world clock continues from it.
+    // A client clock unlike the one its entry told it: the world keeps its own, the hub's age
+    // since trvd began serving it.
     let start = 2640.0;
     a.world
         .send(&movement_update(a.entity, [63.5, 85.0, 64.5], start))
@@ -153,26 +152,27 @@ async fn the_world_ping_is_answered_and_the_world_clock_resent() {
                 assert_eq!(client, 77.25, "the client's time, echoed");
                 pinged = Some(world);
             }
-            // {0: 12, 1: (world seconds), 4: 359}, every period after the entry.
+            // {0: 12, 1: (world seconds), 4: 359}, on the world clock's whole periods.
             "ReceiveWorldTimeSynchronization" => {
                 assert_eq!((actor, component), (12, Some(359)));
                 let [Param::F64(world)] = params[..] else {
                     panic!("sync params {params:?}");
                 };
-                syncs.push((world, entered.elapsed()));
+                syncs.push(world);
             }
             other => panic!("unexpected {other}"),
         }
     }
     let world = pinged.unwrap();
-    assert!((start..start + 5.0).contains(&world), "{world}");
-    let (first, at) = syncs[0];
+    assert!((0.0..60.0).contains(&world), "the hub's own age: {world}");
+    let first = syncs[0];
+    assert!((0.0..60.0).contains(&first), "{first}");
+    let off = first % period.as_secs_f64();
     assert!(
-        at >= period / 2,
-        "a period after the entry, not at once: {at:?}"
+        off < 0.1 || period.as_secs_f64() - off < 0.1,
+        "on a whole period: {first}"
     );
-    assert!((start..start + 5.0).contains(&first), "{first}");
-    let step = syncs[1].0 - first;
+    let step = syncs[1] - first;
     assert!((0.2..1.5).contains(&step), "one period apart: {step}");
 }
 

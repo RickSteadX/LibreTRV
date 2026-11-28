@@ -8,9 +8,9 @@ gear:
   # A dropped piece's rarity: a draw by weight from the row of the world's zone level (a Shadow Tower room's floor's).
   # The rows hold every zone level from 0 to 15 once, in order. Shadow draws gear.shadow.
   rarity:
-    - {zones: [0, 0], src: OBSERVED, Uncommon: 100}                                         # 17 of 17 pieces
-    - {zones: [1, 1], src: ours, Rare: 80, Epic: 20}                                        # order: WIKI-x Weapons, Adept
-    - {zones: [2, 2], src: ours, Epic: 80, Legendary: 15, Relic: 5}                         # order: WIKI-x Weapons, Elite
+    - {zones: [0, 0], src: OBSERVED, Uncommon: 95, Rare: 5}                                 # 21 of 22 pieces (aw 17, na 5)
+    - {zones: [1, 1], src: OBSERVED, Rare: 92, Epic: 8}                                     # na: 12 Rare, 1 Epic
+    - {zones: [2, 2], src: OBSERVED, Epic: 89, Legendary: 11}                               # na: 8 Epic, 1 Legendary
     - {zones: [3, 3], src: ours, Legendary: 80, Relic: 15, Resplendent: 5}                  # OBSERVED 2 of 2 Legendary
     - {zones: [4, 5], src: OBSERVED, Legendary: 76, Relic: 11, Resplendent: 11, Shadow: 2}  # zone 5: 7 / 1 / 1 of 9;
                                                                                             # Shadow ours, FACT "from Uber"

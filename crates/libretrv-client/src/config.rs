@@ -123,6 +123,36 @@ pub struct ClientConfig {
     /// Delay between the first `WORLD_DATA` and `WORLD_READY` when no `WORLD_MAP_DATA` comes
     /// sooner (P1: 1.5 s).
     pub ready_delay: Duration,
+    /// The server's key exchange key, as the real client's `[KeyExchange] PublicKeyFile`: every
+    /// connection starts with the exchange ([`KeyExchange`]); none by default.
+    pub key_exchange: Option<KeyExchange>,
+}
+
+/// The public key of trvd's key exchange (`auth.key_exchange`, the launch kit's `server.pem`):
+/// each connection seals a fresh AES key and IV to it with PKCS#1 v1.5, sends them as
+/// `KEY_EXCHANGE_DATA` under the static key, re-keys both directions and waits for the server's
+/// `KEY_EXCHANGE` (FACT, the real client's `FUN_1404e41a0` and `FUN_1404e4b50`).
+#[derive(Clone)]
+pub struct KeyExchange(pub(crate) rsa::PublicKey);
+
+impl KeyExchange {
+    /// The key of a SubjectPublicKeyInfo PEM (`-----BEGIN PUBLIC KEY-----`).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Config`] when `pem` is not an RSA public key.
+    pub fn from_pem(pem: &str) -> Result<Self, ClientError> {
+        use rsa::pkcs8::DecodePublicKey;
+        rsa::PublicKey::from_public_key_pem(pem)
+            .map(Self)
+            .map_err(|_| ClientError::Config("the key exchange key is not an RSA public key PEM"))
+    }
+}
+
+impl std::fmt::Debug for KeyExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyExchange(<public key>)")
+    }
 }
 
 impl ClientConfig {
@@ -135,6 +165,7 @@ impl ClientConfig {
             limits: Limits::default(),
             keepalive: KeepalivePolicy::default(),
             ready_delay: READY_DELAY,
+            key_exchange: None,
         }
     }
 

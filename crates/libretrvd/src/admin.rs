@@ -54,12 +54,13 @@ use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
 use crate::world::host::{
-    AdHoc, ChallengeRefusal, DRAGONS, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade,
-    ProgressRefusal, SOULS_ROW, TomeSet, WorldHost, row_name,
+    AdHoc, ChallengeRefusal, DRAGONS, DailySet, Gift, GiftRefusal, GoldenThreadChange, MasteryMade,
+    ProgressMade, ProgressRefusal, SOULS_ROW, TomeSet, WorldHost, row_name,
 };
 use crate::world::puppets::{PuppetError, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
 
+mod auth;
 mod grants;
 
 /// How many matches `item.search` returns when it is not told (`libretrv_admin::ITEM_SEARCH_MAX`
@@ -877,6 +878,7 @@ fn summary(account: &Account) -> AccountSummary {
         allowed: account.allowed,
         import_state: import_state(account.import_state),
         imported_at: account.imported_at.map(timestamp),
+        login: None,
     }
 }
 
@@ -911,6 +913,8 @@ pub(crate) fn admin_kind(kind: WorldKind) -> Option<libretrv_admin::WorldKind> {
         WorldKind::TowerLobby => Some(libretrv_admin::WorldKind::TowerLobby),
         WorldKind::Club | WorldKind::VaultClub => Some(libretrv_admin::WorldKind::Club),
         WorldKind::SkyRealm => Some(libretrv_admin::WorldKind::SkyRealm),
+        WorldKind::GeodeHub => Some(libretrv_admin::WorldKind::GeodeHub),
+        WorldKind::Tutorial => Some(libretrv_admin::WorldKind::Tutorial),
         // libretrv-admin has no cornerstone kind yet, and trvd never creates such worlds.
         WorldKind::Cornerstone => None,
     }
@@ -925,6 +929,8 @@ fn store_kind(kind: libretrv_admin::WorldKind) -> WorldKind {
         libretrv_admin::WorldKind::TowerLobby => WorldKind::TowerLobby,
         libretrv_admin::WorldKind::Club => WorldKind::Club,
         libretrv_admin::WorldKind::SkyRealm => WorldKind::SkyRealm,
+        libretrv_admin::WorldKind::GeodeHub => WorldKind::GeodeHub,
+        libretrv_admin::WorldKind::Tutorial => WorldKind::Tutorial,
     }
 }
 
@@ -1352,8 +1358,17 @@ impl Backend {
                 to_result(&self.shared.telemetry.export(params).await?)
             }
             Request::AccountList => {
-                let accounts = self.store(|store| Ok(store.accounts().list()?)).await?;
-                to_result(&accounts.iter().map(summary).collect::<Vec<_>>())
+                let (accounts, logins) = self
+                    .store(|store| Ok((store.accounts().list()?, store.auth().logins()?)))
+                    .await?;
+                let listed = accounts.iter().map(|account| {
+                    let login = logins.iter().find(|login| login.account == account.id);
+                    AccountSummary {
+                        login: login.map(|login| login.login_name.clone()),
+                        ..summary(account)
+                    }
+                });
+                to_result(&listed.collect::<Vec<_>>())
             }
             Request::AccountAllow(params) => {
                 let glyph = params.glyph_account_id.expose().to_owned();
@@ -1377,7 +1392,21 @@ impl Backend {
                 }
                 to_result(&summary(&account))
             }
-            Request::AccountPending => to_result(&self.shared.pending.list()),
+            Request::AuthTicket(params) => self.auth_ticket(params).await,
+            Request::AuthRevoke(params) => self.auth_revoke(actor, params).await,
+            Request::AuthStatus => self.auth_status().await,
+            Request::AuthSignup(params) => self.auth_signup(actor, params).await,
+            Request::AuthSessions(params) => self.auth_sessions(params).await,
+            Request::InviteCreate(params) => self.invite_create(actor, params).await,
+            Request::InviteList => self.invite_list().await,
+            Request::InviteRevoke(params) => self.invite_revoke(actor, params).await,
+            Request::AccountSetupCode(params) => self.setup_code(actor, params).await,
+            Request::AccountPending => self.pending().await,
+            Request::AccountAllowPending(params)
+                if auth::sign_up_token(&params.token).is_some() =>
+            {
+                self.approve(actor, &params.token).await
+            }
             Request::AccountAllowPending(params) => {
                 let glyph = self.shared.pending.lookup(&params.token).ok_or_else(|| {
                     AdminError::not_found(format!(
@@ -2008,6 +2037,30 @@ impl Backend {
                     host.finish_adventure(store, actor, id, &params.id)
                         .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
                     Ok(host.adventures_report(store, id, account))
+                })
+            }
+            Request::GoldenThreadShow(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    Ok(host.golden_thread_report(store, id, account))
+                })
+            }
+            Request::GoldenThreadSet(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    let change = GoldenThreadChange::Past(&params.step);
+                    host.change_golden_thread(store, actor, id, change)
+                        .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                    Ok(host.golden_thread_report(store, id, account))
+                })
+            }
+            Request::GoldenThreadReset(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    let change = GoldenThreadChange::Reset;
+                    host.change_golden_thread(store, actor, id, change)
+                        .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                    Ok(host.golden_thread_report(store, id, account))
                 })
             }
             Request::MetricsSet(params) => {

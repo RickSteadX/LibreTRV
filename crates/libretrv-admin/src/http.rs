@@ -1,8 +1,8 @@
-//! The little HTTP/1.1 this server speaks: one request per connection, a head of at most
-//! [`MAX_HEAD_BYTES`], a body only by `Content-Length` and of at most [`MAX_BODY_BYTES`], and an
-//! answer that closes the connection. Chunked bodies, duplicate `Host`, `Content-Length`,
-//! `Cookie` or token headers and anything that is not `GET` or `POST` are refused. Nothing here
-//! logs a header or a body.
+//! The little HTTP/1.1 that trv-admin-gui and trvd's login endpoint speak: one request per
+//! connection, a head of at most [`MAX_HEAD_BYTES`], a body only by `Content-Length` and of at
+//! most [`MAX_BODY_BYTES`], and an answer that closes the connection. Chunked bodies, duplicate
+//! `Host`, `Content-Length`, `Cookie`, token or `X-Forwarded-For` headers and anything that is not
+//! `GET` or `POST` are refused. Nothing here logs a header or a body.
 
 use std::time::Duration;
 
@@ -20,14 +20,16 @@ const MAX_HEADERS: usize = 64;
 /// How long a client may take to send its whole request.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Headers that must not appear twice: the ones the access checks and the body read rely on.
-const SINGLE_HEADERS: [&str; 6] = [
+/// Headers that must not appear twice: the ones the access checks and the body read rely on
+/// (trv-admin-gui's token header among them).
+const SINGLE_HEADERS: [&str; 7] = [
     "host",
     "content-length",
     "cookie",
     "origin",
     "content-type",
-    crate::auth::TOKEN_HEADER,
+    "x-trv-token",
+    "x-forwarded-for",
 ];
 
 /// The request methods this server answers.
@@ -246,6 +248,8 @@ pub struct Response {
     pub headers: Vec<(&'static str, String)>,
     /// The body.
     pub body: Vec<u8>,
+    /// Its `Content-Security-Policy` ([`CONTENT_SECURITY_POLICY`] unless set).
+    pub policy: &'static str,
 }
 
 /// The policy every page of this server runs under: nothing from elsewhere, no frames, no forms
@@ -262,7 +266,15 @@ impl Response {
             content_type,
             headers: Vec::new(),
             body: body.into(),
+            policy: CONTENT_SECURITY_POLICY,
         }
+    }
+
+    /// The answer under another content security policy.
+    #[must_use]
+    pub fn with_policy(mut self, policy: &'static str) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// A JSON answer.
@@ -289,11 +301,12 @@ impl Response {
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
              Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
              Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
-             Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\nConnection: close\r\n",
+             Content-Security-Policy: {}\r\nConnection: close\r\n",
             self.status,
             reason(self.status),
             self.content_type,
             self.body.len(),
+            self.policy,
         );
         for (name, value) in &self.headers {
             head.push_str(name);
@@ -320,6 +333,7 @@ fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "Error",

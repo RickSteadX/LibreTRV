@@ -81,9 +81,16 @@ impl WorldHost {
             debug!(session = %session, plot = %plot.id, "a claim from beyond reach, not answered");
             return true;
         }
-        if let Err(error) = self.claim_plot(store, session, plot.id) {
-            debug!(session = %session, plot = %plot.id, %error, "a claim refused, not answered");
-            self.count_refused(&error);
+        match self.claim_plot(store, session, plot.id) {
+            // A claim moves the `cornerstoneClaimed` objectives (`golden_thread`).
+            Ok(_) => {
+                let event = libretrv_world::adventures::Event::CornerstoneClaimed;
+                self.adventure_event(session, &event);
+            }
+            Err(error) => {
+                debug!(session = %session, plot = %plot.id, %error, "a claim refused, not answered");
+                self.count_refused(&error);
+            }
         }
         true
     }

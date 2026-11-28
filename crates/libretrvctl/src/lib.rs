@@ -21,7 +21,7 @@ use libretrv_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ClubSummary, ItemMatch, ItemMatches, PendingLogin,
     ProtectedArea, PuppetStatus, WorldSummary,
 };
-use libretrv_admin::results::{ListingReport, TradePostReport};
+use libretrv_admin::results::{CodeInfo, ListingReport, TicketInfo, TradePostReport};
 use libretrv_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, CollectionListParams, CollectionParams,
@@ -37,7 +37,7 @@ use libretrv_admin::{
 use libretrv_admin::{
     AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
     ClaimsGrantParams, ClubParams, CraftingSkillParams, DailySetParams, GardenAgeParams,
-    MetricsSetParams, TomeSetParams,
+    GoldenThreadParams, MetricsSetParams, TomeSetParams,
 };
 use libretrv_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 use libretrv_admin::{ListingStateName, MarketCancelParams, MarketListParams};
@@ -48,12 +48,13 @@ use serde_json::Value;
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AdventuresCommand, AuditCommand, BadgesCommand, BoardsCommand,
+    AccountCommand, AdventuresCommand, AuditCommand, AuthCommand, BadgesCommand, BoardsCommand,
     ChallengeCommand, ClaimsCommand, ClubCommand, CollectionCommand, Command, CornerstoneCommand,
     CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
-    ImportCommand, IncludeArg, ItemCommand, LevelCommand, ListingStateArg, MarketCommand,
-    MasteryCommand, MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand,
-    TelemetryCommand, TomeCommand, TradeCommand, WalletCommand, WorldCommand, XpCommand,
+    GoldenThreadCommand, ImportCommand, IncludeArg, InviteCommand, ItemCommand, LevelCommand,
+    ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, OnOff, PuppetCommand,
+    ServerCommand, SignupArg, StoreCommand, TelemetryCommand, TomeCommand, TradeCommand,
+    WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -147,6 +148,8 @@ enum Plan {
         request: Request,
         output: Option<PathBuf>,
     },
+    /// `auth ticket`: the request, and the file the ticket's text goes to.
+    Ticket { request: Request, output: PathBuf },
 }
 
 /// What a resolved item goes into.
@@ -309,7 +312,34 @@ where
             }
             Ok(())
         }
+        Plan::Ticket { request, output } => {
+            let value = call(&mut client, &request).await?;
+            let issued: libretrv_admin::results::IssuedTicket =
+                serde_json::from_value(value).map_err(|error| Failure::Output(error.into()))?;
+            write_private_text(&output, &issued.ticket)
+                .map_err(|error| Failure::File(output.clone(), error))?;
+            let shown = render::clean(&output.display().to_string());
+            writeln!(
+                io.out,
+                "ticket for account {} written to {shown}; it logs in until {}",
+                issued.account, issued.expires_at
+            )?;
+            Ok(())
+        }
     }
+}
+
+/// Writes `text` into `path`, readable by its owner only (mode 0600, also when the file was
+/// already there).
+fn write_private_text(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())
 }
 
 /// Writes `value` as JSON into `path`, readable by its owner only (mode 0600, also when the file
@@ -354,6 +384,43 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 window: window.window,
                 all,
                 unanswered,
+            })
+        }
+        Command::Auth(AuthCommand::Ticket { account, output }) => {
+            let request = Request::AuthTicket(AccountParams { account });
+            return Ok(Plan::Ticket { request, output });
+        }
+        Command::Auth(AuthCommand::Revoke { account }) => {
+            Request::AuthRevoke(AccountParams { account })
+        }
+        Command::Auth(AuthCommand::Status) => Request::AuthStatus,
+        Command::Auth(AuthCommand::Signup { mode, approval }) => {
+            Request::AuthSignup(libretrv_admin::AuthSignupParams {
+                mode: Some(match mode {
+                    SignupArg::Open => libretrv_admin::SignupMode::Open,
+                    SignupArg::Invite => libretrv_admin::SignupMode::Invite,
+                }),
+                approval: approval.map(|state| state == OnOff::On),
+            })
+        }
+        Command::Auth(AuthCommand::Sessions { account }) => {
+            Request::AuthSessions(libretrv_admin::AuthSessionsParams { account })
+        }
+        Command::Invite(InviteCommand::Create { uses, days, note }) => {
+            Request::InviteCreate(libretrv_admin::InviteCreateParams {
+                uses,
+                days: (days > 0).then_some(days),
+                note,
+            })
+        }
+        Command::Invite(InviteCommand::List) => Request::InviteList,
+        Command::Invite(InviteCommand::Revoke { id }) => {
+            Request::InviteRevoke(libretrv_admin::InviteRevokeParams { id })
+        }
+        Command::Account(AccountCommand::SetupCode { account, days }) => {
+            Request::AccountSetupCode(libretrv_admin::SetupCodeParams {
+                account,
+                days: (days > 0).then_some(days),
             })
         }
         Command::Account(AccountCommand::List) => Request::AccountList,
@@ -764,6 +831,15 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         }
         Command::Adventures(AdventuresCommand::Complete { account, id }) => {
             Request::AdventuresComplete(AdventureParams { account, id })
+        }
+        Command::GoldenThread(GoldenThreadCommand::Show { account }) => {
+            Request::GoldenThreadShow(AccountParams { account })
+        }
+        Command::GoldenThread(GoldenThreadCommand::Set { account, step }) => {
+            Request::GoldenThreadSet(GoldenThreadParams { account, step })
+        }
+        Command::GoldenThread(GoldenThreadCommand::Reset { account }) => {
+            Request::GoldenThreadReset(AccountParams { account })
         }
         Command::Boards(BoardsCommand::Show { board, last }) => {
             Request::BoardsShow(BoardsShowParams { board, last })
@@ -1325,6 +1401,9 @@ fn print_result(
         | Request::AdventuresShow(_)
         | Request::AdventuresGrant(_)
         | Request::AdventuresComplete(_)
+        | Request::GoldenThreadShow(_)
+        | Request::GoldenThreadSet(_)
+        | Request::GoldenThreadReset(_)
         | Request::BoardsShow(_)
         | Request::BoardsClear(_)
         | Request::DailySet(_)
@@ -1341,6 +1420,22 @@ fn print_result(
         }),
         Request::ClubShow(_) => show(out, err, value, render::club),
         Request::ClubDisband(_) => show(out, err, value, render::club_disbanded),
+        Request::AuthRevoke(_) => show(out, err, value, render::tickets_revoked),
+        Request::AuthStatus | Request::AuthSignup(_) => show(out, err, value, render::auth_status),
+        Request::AuthSessions(_) => show(out, err, value, |out, list: &Vec<TicketInfo>| {
+            render::tickets(out, list)
+        }),
+        Request::InviteCreate(_) | Request::AccountSetupCode(_) => {
+            show(out, err, value, render::code_issued)
+        }
+        Request::InviteList => show(out, err, value, |out, list: &Vec<CodeInfo>| {
+            render::codes(out, list)
+        }),
+        Request::InviteRevoke(_) => show(out, err, value, |out, code: &CodeInfo| {
+            render::codes(out, std::slice::from_ref(code))
+        }),
+        // `auth ticket` writes its file (Plan::Ticket); with --json, the JSON.
+        Request::AuthTicket(_) => print_json(out, value),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {
             render::worlds(out, list)
         }),

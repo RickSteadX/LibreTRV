@@ -152,6 +152,10 @@ pub enum StoreError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// A sign-up or a code was refused ([`crate::auth`]).
+    #[error(transparent)]
+    Auth(#[from] crate::auth::AuthRefusal),
+
     /// A stored value could not be decoded (only possible after manual edits of the file).
     #[error("stored data could not be decoded: {0}")]
     Corrupt(String),
@@ -197,6 +201,7 @@ impl StoreError {
             | Self::InsufficientFunds { .. }
             | Self::BalanceOutOfRange { .. }
             | Self::InvalidStaging(_)
+            | Self::Auth(_)
             | Self::Market(MarketError::Taken | MarketError::WrongState) => ErrorClass::Refused,
             Self::AdminRequired { .. } => ErrorClass::AdminOnly,
             Self::Sqlite(_)

@@ -61,7 +61,7 @@ pub use choices::msgs::type_name;
 pub use choices::{
     KeepalivePolicy, Logout, Movement, NetEvent, NetParam, Transform, Vec3, WorldAddress,
 };
-pub use config::{ClientConfig, Limits, MAX_VERSION_LEN, Timeouts};
+pub use config::{ClientConfig, KeyExchange, Limits, MAX_VERSION_LEN, Timeouts};
 pub use error::ClientError;
 pub use event::{CellChange, ColumnBlob, Event};
 pub use guard::{CheckedAddr, CheckedTarget, GuardError, Host};

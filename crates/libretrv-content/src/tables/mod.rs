@@ -69,7 +69,8 @@ pub use abilities::{FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use activities::{
     ACTIVITIES_DIR, ACTIVITY_META_PATH, ADVENTURE_SOURCE_COMPONENT, Activities, Activity,
-    AdventureSource, NPC_PREFABS, Objective, category as activity_category, source_of,
+    AdventureSource, GOLDEN_THREAD_PATH, NPC_PREFABS, Objective, category as activity_category,
+    source_of,
 };
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;

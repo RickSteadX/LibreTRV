@@ -164,7 +164,11 @@ impl Instance {
         };
         let (entity, feet) = (player.entity, player.position.to_array());
         let kind = self.kind();
-        let touches = player.in_play() && matches!(kind, WorldKind::Adventure | WorldKind::Run);
+        let touches = player.in_play()
+            && matches!(
+                kind,
+                WorldKind::Adventure | WorldKind::Run | WorldKind::Tutorial
+            );
         let Met {
             hurt,
             vanish,

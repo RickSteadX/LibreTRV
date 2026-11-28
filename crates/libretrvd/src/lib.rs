@@ -22,8 +22,10 @@
 //!
 //! # Secrets
 //!
-//! Passwords are never handled. Glyph tickets, signatures and session tokens are never logged,
-//! stored or written anywhere: the ticket is read once for its account id and wiped
+//! With `auth.mode: libre` trvd keeps its own accounts (`identity`): a password is held only
+//! while it is hashed (argon2id) or checked, and only its hash is stored. Glyph tickets,
+//! signatures and session tokens are never logged, stored or written anywhere (of the tickets
+//! trvd issues, the store keeps a digest of the token): the ticket is read once for its account id and wiped
 //! ([`libretrv_codec::Secret`]); tokens live in the in-memory session registry, are compared in
 //! constant time and wiped on drop. Emails are never kept. Glyph account ids appear in logs only
 //! masked ([`libretrv_store::mask_glyph_id`]) or as local ids, and `Debug` of everything holding
@@ -46,6 +48,8 @@ pub mod cli;
 pub(crate) mod clubs;
 pub mod config;
 pub mod content_pack;
+pub(crate) mod identity;
+pub(crate) mod kx;
 pub mod logging;
 pub(crate) mod net;
 pub mod notify;
@@ -62,19 +66,24 @@ pub(crate) mod token;
 pub(crate) mod tower;
 pub(crate) mod traffic;
 pub(crate) mod travel;
+pub(crate) mod web;
 pub mod world;
 pub(crate) mod world_threads;
 
 use tokio::time::Instant;
 
-pub use config::{Config, ConfigError, ConfigIssue, ContentSource, LogFormat, MapBeyondKind};
+pub use config::{
+    Config, ConfigError, ConfigIssue, ContentSource, KeyExchangeMode, LogFormat, MapBeyondKind,
+};
+pub use identity::kit::write_kit as write_launch_kit;
+pub use identity::{AuthSettings, TICKET_KEY_FILE, init_secrets as identity_init};
 /// The world logic trvd hosts; its types appear in [`WorldOps`].
 pub use libretrv_world;
 pub use net::canonical_ip;
 pub use notify::{NoopNotifier, Notification, Notifier, RecordingNotifier, SystemdNotifier};
 pub use server::{
-    Budget, BudgetPeriod, ChatLimits, Limits, RunError, RunningServer, ServerBuilder, StartError,
-    Timeouts, WorldEndpoint,
+    Budget, BudgetPeriod, ChatLimits, GeodeHub, Limits, RunError, RunningServer, ServerBuilder,
+    StartError, Timeouts, WorldEndpoint,
 };
 pub use world::classes::{ClassNumbering, ClassNumberingError};
 pub use world::columns::{

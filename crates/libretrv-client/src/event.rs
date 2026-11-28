@@ -149,6 +149,9 @@ pub enum Event {
         from_kind: Option<u32>,
         /// Field 4, the new world's kind.
         to_kind: Option<u32>,
+        /// Field 2: 1 into the geode hub (OBSERVED), else left out; INFERRED the atlas item's
+        /// f28.
+        hub: Option<i32>,
         /// Field 6, the new world's portal key.
         portal_key: String,
     },

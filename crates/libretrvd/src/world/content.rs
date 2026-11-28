@@ -64,10 +64,10 @@ pub use self::dungeon_map::{
     DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, DUNGEON_OUTPOST, DUNGEON_RECIPE, MapRecord, cell_key,
     dungeon_map_body, dungeon_map_body_with, map_records, map_type,
 };
-pub(crate) use self::entry::captured_plot;
 pub use self::entry::{
     CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity,
 };
+pub(crate) use self::entry::{captured_plot, spawn_components, spawn_prefab};
 pub use self::lines::FileError;
 #[cfg(test)]
 pub(crate) use self::lines::write_lines;
@@ -141,6 +141,10 @@ pub struct EntryContext {
     /// The `worldpermissions` service's 0xE4, a club's world's zone records built at the entry;
     /// `None`, the captured one, in any other world.
     pub world_permissions: Option<Vec<u8>>,
+    /// The world's clock when the part rendered goes out ([`protocol::WorldTime`]): `WORLD_DATA`'s
+    /// f9 and the `WORLD_004DBA16` after the own privilege event; `None`, the descriptor as built
+    /// and no clock message, for an entry rendered outside a world host.
+    pub world_time: Option<protocol::WorldTime>,
 }
 
 impl EntryContext {
@@ -170,6 +174,7 @@ impl EntryContext {
             contests: None,
             challenge: None,
             world_permissions: None,
+            world_time: None,
         }
     }
 
@@ -211,6 +216,7 @@ impl fmt::Debug for EntryContext {
             .field("weekday", &self.weekday)
             .field("contests", &self.contests.as_ref().map(Vec::len))
             .field("challenge", &self.challenge.as_ref().map(Vec::len))
+            .field("world_time", &self.world_time)
             .finish()
     }
 }

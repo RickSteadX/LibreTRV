@@ -1,0 +1,93 @@
+# The golden thread trvd runs (libretrv_world::golden_thread; trvd's world host, `golden_thread`): the
+# tutorial's steps and the Qubesly quests after it, one objective held at a time. The steps, their order,
+# types and claims are the install's (prefabs/meta/goldenthread, prefabs/meta/activity f4, prefabs/claim/
+# goldenthread); this file holds what no file says. src per row: FACT | OBSERVED | INFERRED | ours.
+# OBSERVED = the new-account capture of 2026-11-28 (target/agents/notes/na/qubesly.md).
+
+# The thread the quest tracker follows: each new step of it is tracked (0x23A f9), the steps of
+# other threads are not (OBSERVED: the tiny-quest and Agency inserts left f9 alone).
+tracked: golden_thread
+
+# The threads trvd runs, each one step held at a time (ours: the golden thread alone for now; the
+# official server holds every thread's current step, expertise, geodian, depths, tiny quests and
+# welcome back among them, OBSERVED 35 to 38 objectives at each entry).
+threads: [golden_thread]
+
+# The step an account made under the official new-account start begins holding; its thread's steps
+# before it count done (ours, until the tutorial world is served: the tutorial then starts at its
+# first step and hands over this same state at the hub).
+start: golden_thread_adventureworld_hub
+
+# The step whose completion ends an account's tutorial: the hub's arrival, after which its logins go
+# where every other account's go (OBSERVED: the second login went to the world left, not the
+# tutorial). A tutorial world's assignment asks for an account whose thread lacks it.
+tutorial_done: golden_thread_adventureworld_hub
+
+# When an account given a thread whole (an account older than the thread, or an admin's `done`)
+# counts its steps done, Unix ms (ours: 2026-10-26, the recall objective's mark, so that its entity
+# is the same at every build).
+done_ms: 1792972800000
+
+# Class experience a step's completion grants before tuning.yaml's xp.slowdown, told with the
+# completion (GrantExperience on 0x14). The objectives have no field for it (FACT: steps 04, 05, 10
+# and 12 differ only in id, texts, type, claim and icon); a step not listed grants none.
+experience:
+  golden_thread_00_interact: {xp: 204, src: OBSERVED}
+  golden_thread_01_requestworld: {xp: 48, src: OBSERVED}
+  golden_thread_02_metric: {xp: 68, src: OBSERVED}
+  golden_thread_03_metric: {xp: 68, src: OBSERVED}
+  golden_thread_04_interact: {xp: 204, src: OBSERVED}
+  golden_thread_07_requestworld: {xp: 204, src: OBSERVED}
+  golden_thread_08_interact: {xp: 204, src: OBSERVED}
+  golden_thread_09_metric: {xp: 204, src: OBSERVED}
+  golden_thread_10_interact: {xp: 782, src: OBSERVED}
+  golden_thread_11_activeUI: {xp: 782, src: OBSERVED}
+  golden_thread_12_activeUI: {xp: 1306, src: OBSERVED}
+  golden_thread_15_metric: {xp: 1306, src: "ours: step 12's, the last seen"}
+  golden_thread_16_metric: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_17_interact: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_18_professionRank: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_19_equipped: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_19_gearcraft_interact_bench: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_19_gearcraft_interact_npc: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_19_gearcraft_craft: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_19_gearcraft_openlootbox: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_20_interact: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_21_interact: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_22_quest: {xp: 1306, src: "ours: step 12's"}
+  golden_thread_23_interact: {xp: 1306, src: "ours: step 12's"}
+
+# Steps completed, and paid, as soon as they are held (ours: trvd serves no Delve, and without
+# these the thread would stop at 21 and never reach step 23's Patron day). Take a row out once a
+# Delve is served.
+auto_complete:
+  - {step: golden_thread_21_interact, src: "ours: Queue Up For a Delve"}
+  - {step: golden_thread_22_quest, src: "ours: Complete a Delve Floor"}
+
+# The world entities whose interaction the official server left unanswered, beside every `scriptable`
+# NPC (the Qubesly, the hub's pizza): a step that names one completes from the begin, and trvd cancels
+# the begin of any entity it does not serve (OBSERVED: no answer to the begins of 3 Qubesly, the Rally
+# Blade, which the client then ends itself, and the Adventure Board, whose window is the client's).
+unanswered:
+  - placeable/friendstone_interactive
+  - placeable/hub/claims_interactive
+  - placeable/hub/store_interactive
+  - placeable/hub/adventures_interactive
+  - placeable/hub/welcome_interactive
+  - placeable/hub/leaderboard_interactive
+
+# The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a spawn of
+# its prefab, and the client shows it while its requirements pass (FACT 0x1DE on each prefab: Qubesly
+# 01 until 03 done, 02 from 03 to 09, 03 from 09 to 16, 04 from 16 to 19_equipped, 05 from
+# 19_equipped; the arrows from 00 to 01). Places OBSERVED in the October hub trvd serves, which holds
+# all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the November hub (conn 8), its height
+# the October hub's floor at its column plus the 0.001 every hub NPC stands above it (ours).
+hub_npcs:
+  - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_03, at: [60.5, 86.001, 72.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_04, at: [15.5, 85.001, 11.5], yaw: 0.0815, src: "OBSERVED x, z, yaw; ours y"}
+  - {prefab: npc/hub/qubesly_scriptable_05, at: [65.5, 100.001, 17.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/arrow_horizontal, at: [53.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}

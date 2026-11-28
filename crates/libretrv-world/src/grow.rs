@@ -129,7 +129,7 @@ impl Instance {
         let most = tuning.to_dirt.max(tuning.to_grass);
         let ticks = matches!(
             self.kind(),
-            WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
+            WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::Tutorial
         );
         if most <= 0.0 || !ticks {
             return Vec::new();

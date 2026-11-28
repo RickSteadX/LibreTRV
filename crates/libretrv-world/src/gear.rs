@@ -3,8 +3,9 @@
 //!
 //! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
 //! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
-//! official pieces showed; its values are the goldens' where data/gear_values.yaml holds a row
-//! (module `values`, from Radiant up), else trvd's own (tuning.yaml's `gear.ranges`).
+//! official pieces showed; its values are the captures' where data/gear_values.yaml holds a row
+//! (module `values`: Common to Legendary, Radiant and up), else trvd's own (tuning.yaml's
+//! `gear.ranges`).
 //!
 //! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`), each by global
 //! slot (FACT the functions named):

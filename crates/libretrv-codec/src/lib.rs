@@ -68,7 +68,9 @@ pub use raw::{
 pub use redact::{Pseudonyms, RedactionReport, Redactor, Scope};
 pub use secret::Secret;
 pub use ticket::{
-    GlyphTicket, LocalTicket, TicketError, TicketIdentity, TicketParts, mint_local_ticket,
+    ACTIVE, GlyphTicket, LocalTicket, SIGNING_KEY_LEN, SignedTicketError, TicketError,
+    TicketFields, TicketIdentity, TicketParts, mint_local_ticket, mint_signed_ticket,
+    verify_signed_ticket,
 };
 pub use typed::{
     Blob, EnvelopePayload, FieldSet, FieldSource, Message, NetEventSignature, TypedError,

@@ -15,6 +15,9 @@
 //!
 //! The Sky Realm, the Radiant Ruins ([`Realm::Sky`]), is made the same way from its own recipe,
 //! the official world's layout and zones ([`Recipe::sky`], OBSERVED), at zone level [`SKY_LEVEL`].
+//! So is the tutorial world a new account begins in ([`Realm::Tutorial`], [`Recipe::tutorial`]):
+//! the official `$Tutorial` world's seven zones (data/adventure_worlds.yaml `tutorial`, OBSERVED),
+//! at zone level 0.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1070,12 +1073,14 @@ impl Recipe {
     }
 
     /// Where players arrive in the world of `seed`, x and z in blocks: the centre of the spawn's
-    /// hex ([`Recipe::spawn_hex`]); in the Sky Realm, its arrival's column ([`SKY_SPAWN`]).
+    /// hex ([`Recipe::spawn_hex`]); in the Sky Realm, its arrival's column ([`SKY_SPAWN`]); in the
+    /// tutorial world, its spawn column ([`TUTORIAL_SPAWN`]).
     #[must_use]
     pub fn spawn(&self, seed: u32) -> [f32; 2] {
         match self.realm {
             Realm::Adventure => self.spawn_hex(seed).centre(self.hex_size),
             Realm::Sky => SKY_SPAWN,
+            Realm::Tutorial => TUTORIAL_SPAWN,
         }
     }
 
@@ -1090,8 +1095,10 @@ impl Recipe {
     ///
     /// The first [`RecipeError`] found.
     pub fn validate(&self) -> Result<(), RecipeError> {
-        if self.realm == Realm::Sky {
-            return self.validate_sky();
+        match self.realm {
+            Realm::Sky => return self.validate_sky(),
+            Realm::Tutorial => return self.validate_tutorial(),
+            Realm::Adventure => {}
         }
         let positive = |v: f32| v.is_finite() && v > 0.0;
         if !self
@@ -1206,7 +1213,17 @@ pub enum Realm {
     /// The Sky Realm, the Radiant Ruins: islands over the void, the official world's layout
     /// ([`Recipe::sky`]).
     Sky,
+    /// The tutorial world: land and sea around the start village, the official world's layout
+    /// ([`Recipe::tutorial`]).
+    Tutorial,
 }
+
+/// The newest version of the tutorial world's recipe.
+pub const TUTORIAL_RECIPE_VERSION: u32 = 1;
+
+/// Where players arrive in the tutorial world, x and z in blocks: the middle of its spawn column
+/// `[64, -1, -64]` (OBSERVED, the `$Tutorial` `WORLD_DATA` f15), in the start village.
+pub const TUTORIAL_SPAWN: [f32; 2] = [64.5, -63.5];
 
 /// The Sky Realm's zone level, Uber 1: its `WORLD_DATA` f14 and f25 and every zone's f2
 /// (OBSERVED), and the atlas item's (FACT, `ZoneRankPowerRank {4}`), which admits by its power
@@ -1418,6 +1435,111 @@ impl Recipe {
     }
 }
 
+impl Recipe {
+    /// The tutorial world's recipe of `version` (OBSERVED, the new-account capture's `$Tutorial`
+    /// world): the adventure worlds' grid and the seven zones of data/adventure_worlds.yaml's
+    /// `tutorial` list at zone level 0, the fixed hex at the origin its start, the sea ring its
+    /// edge.
+    ///
+    /// # Errors
+    ///
+    /// [`RecipeError::UnknownVersion`] for a version no built-in tutorial recipe has.
+    pub fn tutorial(version: u32) -> Result<Self, RecipeError> {
+        let level = ZoneLevel::NOVICE;
+        if version != TUTORIAL_RECIPE_VERSION {
+            return Err(RecipeError::UnknownVersion {
+                tier: level,
+                version,
+            });
+        }
+        let data = official::AdventureWorlds::builtin();
+        let zones = data.tutorial_zones().map(|(template, rule)| {
+            let role = match rule.placement {
+                Placement::Fixed => ZoneRole::Start,
+                Placement::Ring => ZoneRole::Edge,
+                _ => ZoneRole::Biome,
+            };
+            let tags: Vec<&'static str> = template.tags.iter().map(String::as_str).collect();
+            let name = template.look.objective.as_str();
+            ZoneRecipe::new(
+                (role, rule, template.biome),
+                name,
+                &tags,
+                level,
+                Some(template),
+            )
+        });
+        let grid = &data.grid;
+        Ok(Self {
+            realm: Realm::Tutorial,
+            version,
+            tier: level,
+            hex_size: grid.hex_size,
+            jitter_factor: grid.jitter_factor,
+            noise_scale: grid.noise_scale,
+            ring_random: grid.ring_random,
+            zones: zones.collect(),
+            arrival_ring: None,
+        })
+    }
+
+    /// [`Recipe::validate`] of a tutorial world: a positive grid; one fixed zone, the start, at
+    /// the origin; one ring zone, the sea at the edge, past the origin; weighted zones of positive
+    /// weights; names, lightings and weathers of their kinds, at the recipe's level.
+    fn validate_tutorial(&self) -> Result<(), RecipeError> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let grid = self.hex_size.into_iter().chain(self.noise_scale);
+        if !grid.into_iter().all(positive) || !positive(self.jitter_factor) {
+            return Err(RecipeError::Grid);
+        }
+        let (mut start, mut edge) = (false, false);
+        for (index, zone) in self.zones.iter().enumerate() {
+            let rule = zone.rule;
+            match rule.placement {
+                Placement::Fixed => {
+                    let origin = Hex::new(rule.a, rule.b) == Hex::ORIGIN;
+                    if !origin || zone.role != ZoneRole::Start || start {
+                        return Err(RecipeError::Start);
+                    }
+                    start = true;
+                }
+                Placement::Ring => {
+                    let sea = zone.role == ZoneRole::Edge && zone.biome == Biome::Sea;
+                    if !sea || edge || rule.a < 1 || rule.a > rule.b {
+                        return Err(RecipeError::Edge);
+                    }
+                    edge = true;
+                }
+                Placement::Weighted => {
+                    if rule.a <= 0 || zone.role != ZoneRole::Biome {
+                        return Err(RecipeError::Weight { zone: index });
+                    }
+                }
+                Placement::Scattered | Placement::Other(_) => {
+                    return Err(RecipeError::Placement { zone: index });
+                }
+            }
+            let look = zone.look();
+            let weather_ok =
+                (look.weather.as_ref()).is_none_or(|p| p.starts_with("prefabs/zonefx/"));
+            if !zone.name.starts_with("$Objective_")
+                || !look.lighting.starts_with("prefabs/zonelighting/")
+                || !weather_ok
+                || zone.level != self.tier
+            {
+                return Err(RecipeError::Asset { zone: index });
+            }
+        }
+        if !start {
+            return Err(RecipeError::Start);
+        }
+        if !edge {
+            return Err(RecipeError::Edge);
+        }
+        Ok(())
+    }
+}
+
 /// An adventure world of a tier or the Sky Realm, as the store keeps it: its tier (the Sky Realm's
 /// zone level, [`SKY_LEVEL`]), its seed and the version of the recipe it was made with. The same
 /// four give the same world.
@@ -1456,6 +1578,18 @@ impl TierWorld {
         }
     }
 
+    /// A tutorial world from `seed` and the newest tutorial recipe
+    /// ([`TUTORIAL_RECIPE_VERSION`]), at zone level 0.
+    #[must_use]
+    pub fn tutorial(seed: u32) -> Self {
+        Self {
+            tier: ZoneLevel::NOVICE,
+            seed,
+            recipe: TUTORIAL_RECIPE_VERSION,
+            realm: Realm::Tutorial,
+        }
+    }
+
     /// The seed a new world of `tier` gets from a base seed (ours: splitmix64 of the two, its low
     /// 32 bits), so that one base gives each tier its own world and the same worlds on every run.
     #[must_use]
@@ -1481,6 +1615,10 @@ impl TierWorld {
                 recipe: world.recipe?,
                 ..Self::sky(seed)
             }),
+            libretrv_store::WorldKind::Tutorial => Some(Self {
+                recipe: world.recipe?,
+                ..Self::tutorial(seed)
+            }),
             _ => None,
         }
     }
@@ -1495,6 +1633,7 @@ impl TierWorld {
         match self.realm {
             Realm::Adventure => Recipe::of(self.tier, self.recipe),
             Realm::Sky => Recipe::sky(self.recipe),
+            Realm::Tutorial => Recipe::tutorial(self.recipe),
         }
     }
 
@@ -1504,6 +1643,7 @@ impl TierWorld {
         match self.realm {
             Realm::Adventure => libretrv_store::WorldKind::Adventure,
             Realm::Sky => libretrv_store::WorldKind::SkyRealm,
+            Realm::Tutorial => libretrv_store::WorldKind::Tutorial,
         }
     }
 

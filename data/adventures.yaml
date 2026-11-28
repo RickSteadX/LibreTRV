@@ -24,20 +24,26 @@ zone_aliases:
   neon city: neoncity
   luminopolis: neoncity
 
-# The objective types whose progress trvd sees, each with the hook that moves it (ours). A type not listed is
-# accepted and tracked but never progresses in play: adventurecompleted counts other adventures' completions;
-# itemconsumed, objectivesetall, equipped and the rest are used by no Adventurine adventure.
+# The objective types whose progress trvd sees, adventures' and the golden thread's steps alike, each with the hook
+# that moves it (ours). A type not listed is accepted and tracked but never progresses in play.
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   npckilled: {hook: "a mob's kill, its killer alone", src: ours}
   quest: {hook: "a quest chest that credits the player (dungeons and lairs)", src: "OBSERVED: progress at a dungeon's end"}
   itemfished: {hook: "a catch", src: ours}
-  interacted: {hook: "none yet: a world interaction with its prefab", src: ours}
-  craftingComplete: {hook: "none yet: a donation station's craft", src: ours}
+  interacted: {hook: "a world interaction, by the entity's prefab (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step"}
+  activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}
+  craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: ours}
+  equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "FACT: the step's f0 slot types, f1 collection types"}
+  mounttype: {hook: "a mount summoned (Event::Mounted)", src: ours}
+  itemconsumed: {hook: "a lockbox opened or a box used, by its prefab (Event::Consumed)", src: ours}
+  professionRank: {hook: "a craft's step that passed a profession's rank, at the rank now; the rank held at the hold (Event::ProfessionRank)", src: ours}
+  cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: ours}
+  starterclass: {hook: "none yet: the tutorial's UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
-  requestWorld: {hook: "none: trvd has no Delve", src: ours}
-  adventurecompleted: {hook: "another adventure's completion", src: ours}
+  requestWorld: {hook: "the first move of a world entry, its kind and zone level (Event::Entered); trvd has no Delve", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2"}
+  adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
 
 # The auto-use item each adventure claim pays beside its Adventurine (item/consumable/donation/auto_adventure_complete_*,

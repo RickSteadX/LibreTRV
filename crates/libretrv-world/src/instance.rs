@@ -3927,16 +3927,21 @@ impl Instance {
         if self.dungeon_clears.len() < CLEARS_KEPT {
             self.dungeon_clears.push((kit, class));
         }
-        // Its clear's experience for each player standing in it, which its player-event listeners
-        // hear (crate::effects' `listener`); a run's room pays its kills' alone.
+        // Its quest's end and its clear's experience for each player standing in it, which its
+        // player-event listeners hear (crate::effects' `listener`); a run's room pays its kills'
+        // alone.
         if room.is_none() {
             let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
             for session in self.players_in_dungeons(&[origin]) {
-                events.extend(self.sim.clear_experience(session, zone, class));
                 let Some(player) = self.sim.players.get(&session).map(|player| player.entity)
                 else {
                     continue;
                 };
+                events.push(Outgoing::new(
+                    session,
+                    WorldEvent::QuestCompleted { player },
+                ));
+                events.extend(self.sim.clear_experience(session, zone, class));
                 let heard = self.sim.hear_dungeon_done(player, now);
                 events.extend(heard.events);
                 events.extend(self.run_spawns(heard.spawns, now));

@@ -199,7 +199,7 @@ async fn login(
 
     let message = conn.recv().await?;
     expect(&message, wire::WorldLogin::TYPE_ID, "WORLD_LOGIN")?;
-    let (account_id, mut token, mut nonce) = {
+    let (account_id, mut token, mut nonce, ticket) = {
         // The client constant is never decoded (protocol::without_client_constant).
         let login =
             wire::WorldLogin::from_raw_owned(protocol::without_client_constant(message), limits)
@@ -207,7 +207,18 @@ async fn login(
                     message: "WORLD_LOGIN",
                     error,
                 })?;
-        (login.account_id, login.resp1_token, login.session_nonce)
+        // In libre mode the login carries the session's ticket again: its token's digest, once
+        // its signature verified; a ticket trvd did not sign is a token nobody holds.
+        let ticket = shared.auth.libre_key().map(|key| {
+            let (xml, signature) = (login.ticket_xml.expose(), login.signature.expose());
+            crate::identity::tickets::world_ticket(xml, signature, key).unwrap_or([0; 32])
+        });
+        (
+            login.account_id,
+            login.resp1_token,
+            login.session_nonce,
+            ticket,
+        )
     };
     conn.scrub_last_segment();
     if account_id != glyph {
@@ -217,9 +228,10 @@ async fn login(
         return Err(Refusal::AccountMismatch);
     }
     let entity = shared.next_entity_id();
-    let result = shared
-        .registry
-        .world_login(glyph, instance.world.id, token, nonce, entity);
+    let result =
+        shared
+            .registry
+            .world_login(glyph, instance.world.id, token, nonce, entity, ticket);
     token.zeroize();
     nonce.zeroize();
     match result {
@@ -414,7 +426,6 @@ async fn in_game(
             player.account,
             entry.seat.take(),
         );
-        instance.clock.left();
         info!(account = %session.account.id, entity, "left the world");
     }
     if entry.throttled_moves > 0 {
@@ -706,11 +717,13 @@ async fn enter(
     })
     .await
     .map_err(|_| ConnError::Ended("the players present could not be built"))?;
-    player.instance.clock.entered();
-    entry
-        .actions
-        .entered(Instant::now(), shared.timeouts.world_time_sync);
+    // Time synchronizations on the world clock's whole minutes (actions::WorldClock).
+    let (clock, period) = (&player.instance.clock, shared.timeouts.world_time_sync);
+    let now = std::time::Instant::now();
+    let first = clock.next_sync(now, period).saturating_duration_since(now);
+    entry.actions.entered(Instant::now() + first, period);
     let mut context = player.context.clone();
+    context.world_time = Some(clock.time_at(now));
     entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
@@ -1293,8 +1306,7 @@ async fn movement(
         note_event(entry, name, "MovementUpdate in another layout; ignored");
         return Ok(());
     };
-    // The client's clock is the world clock its entry gave it (super::actions, module docs).
-    player.instance.clock.observe(update.time);
+    // The client's clock is the world clock its entry gave it (super::actions::WorldClock).
     if !player.login.is_loaded() {
         player.login.set_loaded(true);
         debug!(account = %player.account, "the client loaded its world");
@@ -1694,7 +1706,8 @@ fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNet
 
 /// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
 /// world host without holding this connection (`host`'s `adventures` module): an accept, a track
-/// and a give-up are answered there; `SetHidden` keeps nothing.
+/// and a give-up are answered there, a window's opening moves the objectives of that window
+/// (`host`'s `golden_thread`); `SetHidden` keeps nothing.
 fn objective_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1717,6 +1730,17 @@ fn objective_event(
             _ = host.post_world(move |store, world| {
                 world.request_adventure(store, session, &id, giver);
             });
+        }
+        net_event::SEND_EVENT_ACTIVE_UI => {
+            let Some(window) = net_event::objective_named(&params) else {
+                note_event(
+                    entry,
+                    name,
+                    "a SendEventActiveUI in another layout; ignored",
+                );
+                return;
+            };
+            _ = host.post_world(move |_, world| world.active_ui(session, &window));
         }
         net_event::TRACK_OBJECTIVE | net_event::REMOVE_OBJECTIVE => {
             let Some(id) = net_event::objective_named(&params) else {
@@ -2921,11 +2945,13 @@ async fn send_world_data(
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
+        let mut context = player.context.clone();
+        context.world_time = Some(player.instance.clock.time_at(std::time::Instant::now()));
         conn.send_packed(
             &player
                 .instance
                 .current_entry()
-                .world_data_messages(&player.context),
+                .world_data_messages(&context),
         )
         .await?;
         entry.world_data_sent = true;

@@ -682,6 +682,21 @@ impl WorldHost {
         self.serve_made(store, id)
     }
 
+    /// A login's or a join's visit to a tutorial world when trvd serves none with room: the
+    /// newest the store holds unless it has expired at `now` or `fresh` asks for another (the
+    /// served one is full), else one made from the tutorial recipe and `seed`
+    /// ([`libretrv_world::Registry::tutorial_world`]).
+    pub(crate) fn serve_tutorial_world(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        seed: u32,
+        fresh: bool,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.tutorial_world(store, now, seed, fresh)?;
+        self.serve_made(store, id)
+    }
+
     /// A command that names `world`, stopped idle ([`WorldHost::stop_idle`]), by its id (an
     /// admin's): the world loaded again from its rows and its keepsake, as its next visit loads
     /// it, unless it has expired at `now` ([`libretrv_world::Registry::load_stopped`]).
@@ -798,6 +813,18 @@ impl WorldHost {
     /// columns encoded.
     pub(crate) fn serve_lobby(&mut self, store: &mut Store) -> Result<HostedWorld, WorldError> {
         let id = self.registry.lobby_world(store)?;
+        self.hosted(store, id)
+    }
+
+    /// The geode hub ([`libretrv_world::Registry::geode_world`]), loaded; its columns were
+    /// encoded at the start (`crate::server`).
+    pub(crate) fn serve_geode_hub(&mut self, store: &mut Store) -> Result<HostedWorld, WorldError> {
+        if !self.serves_geode() {
+            return Err(WorldError::InvalidConfig(
+                "trvd serves no geode hub (world.geode_hub)".into(),
+            ));
+        }
+        let id = self.registry.geode_world(store)?;
         self.hosted(store, id)
     }
 

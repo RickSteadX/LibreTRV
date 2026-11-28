@@ -423,6 +423,7 @@ async fn into_club_world(player: &mut Session, from: u32, to: u32) -> WorldDefin
     let expected = Event::WorldTransfer {
         from_kind,
         to_kind,
+        hub: None,
         portal_key,
     };
     assert_eq!(transfer, expected);

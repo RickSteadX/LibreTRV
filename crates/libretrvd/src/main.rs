@@ -1,6 +1,6 @@
 //! The `trvd` binary: `trvd [--config PATH]` runs the server, `trvd check-config` checks
-//! a configuration, `trvd content-pack --out DIR` writes a content pack of its install. The work
-//! is in the `trvd` library.
+//! a configuration, `trvd content-pack --out DIR` writes a content pack of its install, `trvd
+//! auth init` writes the keys of trvd's own accounts. The work is in the `trvd` library.
 //!
 //! Exit status: 0 after SIGTERM or SIGINT, 1 when startup failed or trvd stopped on its own
 //! (its admin endpoint failed; systemd's `Restart=on-failure` then restarts it), 2 for a
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use libretrvd::cli::{Cli, Command};
+use libretrvd::cli::{AuthCommand, Cli, Command};
 use libretrvd::notify::StartGrace;
 use libretrvd::{Config, Notifier, ServerBuilder, SystemdNotifier, logging, startup};
 use tracing::{error, info, warn};
@@ -27,6 +27,21 @@ fn main() -> ExitCode {
         Some(Command::CheckConfig) => startup::check_config(&cli.config, &mut stdout),
         Some(Command::ContentPack { out }) => {
             libretrvd::content_pack::write_content_pack(&cli.config, out, &mut stdout)
+        }
+        Some(Command::Auth(command)) => {
+            let config = match Config::load(&cli.config) {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("trvd: {error}");
+                    return ExitCode::from(EXIT_CONFIG);
+                }
+            };
+            match command {
+                AuthCommand::Init { force } => {
+                    libretrvd::identity_init(&config.auth.secrets_dir, *force, &mut stdout)
+                }
+                AuthCommand::Kit { out } => libretrvd::write_launch_kit(&config, out, &mut stdout),
+            }
         }
         None => return run(&cli),
     };
@@ -99,6 +114,7 @@ fn run(cli: &Cli) -> ExitCode {
     let outcome = runtime.block_on(async move {
         let mut builder =
             ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
+                .auth(prepared.auth)
                 .world_content(prepared.content)
                 .hub_entry(entry)
                 .notifier(Arc::clone(&notifier));
@@ -134,6 +150,9 @@ fn run(cli: &Cli) -> ExitCode {
         }
         if let Some(columns) = prepared.map_columns {
             builder = builder.map_columns(columns);
+        }
+        if let Some(geode) = prepared.geode_hub {
+            builder = builder.geode_hub(geode);
         }
         let server = builder.start().await?;
         drop(grace);

@@ -17,7 +17,12 @@
 //! 64,800 s), then ends unpaid (INFERRED). The day's counters (0x23A f11, one per category,
 //! OBSERVED 12) start anew at 11:00 UTC (ours: the game day of trvd's other dailies; OBSERVED a
 //! whole f11 of zeros at a login), and an adventure completed since the day's start counts as done
-//! for the day (INFERRED, the client's "done today" test reads f8, `FUN_140722d60`).
+//! for the day (INFERRED, the client's "done today" test reads f8, `FUN_140722d60`). A completion
+//! counts there only when its objective pays a claim (OBSERVED 16 of 16 golden-thread completions
+//! with a claim added one, and a step and a gate without one none, the new-account capture).
+//!
+//! The threads' steps (the golden thread's Qubesly quests and tutorial) are held here too, one
+//! step per thread, by [`crate::golden_thread`].
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -156,6 +161,9 @@ pub struct Adventurer {
     pub today: Vec<i64>,
     /// When today's counts end, Unix ms.
     pub day_ends: i64,
+    /// The threads it was given a state of ([`crate::golden_thread`]): their steps before the one
+    /// held, or all of them, count done.
+    pub threads: std::collections::BTreeSet<String>,
 }
 
 /// Why an accept was refused; [`Refusal::code`] the client's.
@@ -197,8 +205,9 @@ impl Refusal {
     }
 }
 
-/// Something a player did that may move an adventure. `zones` in [`Adventurer::progress`] gives
-/// where it stood.
+/// Something a player did that may move an adventure or a thread's step. `zones` in
+/// [`Adventurer::progress`] gives where it stood. Each moves the objective types its variant names
+/// (FACT, the types' fields; how each moves INFERRED unless the variant says).
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
     /// It killed a mob of this prefab and these tags.
@@ -224,11 +233,75 @@ pub enum Event<'a> {
         /// The catch.
         prefab: &'a str,
     },
-    /// Another adventure of this category was completed.
+    /// Another objective was completed: `adventurecompleted`, by its objective ids where it names
+    /// some (FACT, the tiny-quest gate names `golden_thread_09_metric`), else by its categories.
     Completed {
+        /// The objective.
+        id: &'a str,
         /// Its category.
         category: i64,
     },
+    /// It interacted with a world entity of this prefab: `interacted` (OBSERVED, the Qubesly's
+    /// begin completed its step).
+    Interacted {
+        /// The entity's prefab.
+        prefab: &'a str,
+    },
+    /// Its client said it opened this window, `SendEventActiveUI`: `activeUI` (OBSERVED).
+    ActiveUi {
+        /// The window's name (`ClaimsUI`, `StoreUI`, ...).
+        name: &'a str,
+    },
+    /// It entered a world of this kind (the `requestWorld` names: `Hub`, `Adventure`, ...) and zone
+    /// level: `requestWorld`, at the kind and the step's least zone level or above (OBSERVED 3 of 3
+    /// at zone levels 0, 1, 2).
+    Entered {
+        /// The world kind's name.
+        kind: &'a str,
+        /// Its zone level; 0 for a world of none.
+        zone: i64,
+    },
+    /// A craft made `count` items of `recipe` at a station of `station`'s prefab:
+    /// `craftingComplete`, by its recipes and stations where it names some.
+    Crafted {
+        /// The recipe.
+        recipe: &'a str,
+        /// The station's prefab; empty for none.
+        station: &'a str,
+        /// How many it made.
+        count: i64,
+    },
+    /// It used up one item of this prefab and these tags (a lootbox opened): `itemconsumed`.
+    Consumed {
+        /// The item.
+        prefab: &'a str,
+        /// Its tags.
+        tags: &'a [String],
+    },
+    /// It equipped an item in a slot of this type: `equipped`'s slot types.
+    Equipped {
+        /// The slot type.
+        slot: i64,
+    },
+    /// It chose a collectable of this `KCollectionType` in its collections window (0 a style
+    /// over its gear): `equipped`'s collection types.
+    Chose {
+        /// The collection type.
+        kind: i64,
+    },
+    /// It reached this rank of a profession: `professionRank`, at its rank or above.
+    ProfessionRank {
+        /// The profession's name (`Ringcrafting`).
+        profession: &'a str,
+        /// The rank now.
+        rank: i64,
+    },
+    /// It summoned a mount: `mounttype`.
+    Mounted,
+    /// It claimed a cornerstone plot: `cornerstoneClaimed`.
+    CornerstoneClaimed,
+    /// It chose its starter class: `starterclass`.
+    StarterClassChosen,
 }
 
 /// What [`Adventurer::complete`] did.
@@ -242,6 +315,8 @@ pub struct Completion {
     pub category: i64,
     /// Whether it pays: within its category's daily cap.
     pub paid: bool,
+    /// Whether today's count of its category took it: it has a claim (module docs).
+    pub counted: bool,
     /// The category's count today after it.
     pub count: i64,
 }
@@ -260,16 +335,24 @@ fn takes(objective: &Objective, prefab: &str, own: &[String]) -> bool {
         || own.iter().any(|tag| listed(tags, tag))
 }
 
-/// What `event` adds to `objective` where the player stands in `zones` (the biome names).
-fn gain(objective: &Objective, event: &Event<'_>, zones: &[&str]) -> i64 {
+/// The progress `event` gives an objective of `progress` where the player stands in `zones` (the
+/// biome names); `None` when it does not move it. A `professionRank` reaches the rank told; every
+/// other type adds.
+fn advanced(
+    objective: &Objective,
+    event: &Event<'_>,
+    zones: &[&str],
+    progress: i64,
+) -> Option<i64> {
     let data = AdventuresData::builtin();
     let zoned = objective.zones.is_empty()
         || (objective.zones.iter())
             .any(|tag| zones.iter().any(|biome| data.zone_names(tag, biome)));
     if !zoned {
-        return 0;
+        return None;
     }
-    match (objective.kind_folded().as_str(), event) {
+    let either = |list: &[String], name: &str| list.is_empty() || listed(list, name);
+    let added = match (objective.kind_folded().as_str(), event) {
         ("npckilled", Event::Killed { prefab, tags }) => i64::from(takes(objective, prefab, tags)),
         // The quest names are the kinds left out (INFERRED: the assaults, swarms and Delve bosses
         // of the Cursed Vale's list); a dungeon's or a lair's chest names none.
@@ -283,12 +366,46 @@ fn gain(objective: &Objective, event: &Event<'_>, zones: &[&str]) -> i64 {
             },
         ) if takes(objective, prefab, tags) => *count,
         ("itemfished", Event::Fished { prefab }) => i64::from(takes(objective, prefab, &[])),
-        ("adventurecompleted", Event::Completed { category }) => {
-            let any = objective.categories.is_empty();
-            i64::from(any || objective.categories.contains(category))
+        ("adventurecompleted", Event::Completed { id, category }) => {
+            if objective.targets.is_empty() {
+                let any = objective.categories.is_empty();
+                i64::from(any || objective.categories.contains(category))
+            } else {
+                i64::from(listed(&objective.targets, id))
+            }
         }
+        ("interacted", Event::Interacted { prefab }) => i64::from(takes(objective, prefab, &[])),
+        ("activeui", Event::ActiveUi { name }) => {
+            let ui = objective.ui.as_deref().unwrap_or_default();
+            i64::from(ui.eq_ignore_ascii_case(name))
+        }
+        ("requestworld", Event::Entered { kind, zone }) => {
+            let world = objective.world.as_deref().unwrap_or_default();
+            let least = objective.zone.unwrap_or(-1);
+            i64::from(world.eq_ignore_ascii_case(kind) && (least < 0 || *zone >= least))
+        }
+        (
+            "craftingcomplete",
+            Event::Crafted {
+                recipe,
+                station,
+                count,
+            },
+        ) if either(&objective.recipes, recipe) && either(&objective.targets, station) => *count,
+        ("itemconsumed", Event::Consumed { prefab, tags }) => {
+            i64::from(takes(objective, prefab, tags))
+        }
+        ("equipped", Event::Equipped { slot }) => i64::from(objective.slots.contains(slot)),
+        ("equipped", Event::Chose { kind }) => i64::from(objective.collections.contains(kind)),
+        ("professionrank", Event::ProfessionRank { profession, rank }) => {
+            return (either(&objective.targets, profession) && *rank > progress).then_some(*rank);
+        }
+        ("mounttype", Event::Mounted)
+        | ("cornerstoneclaimed", Event::CornerstoneClaimed)
+        | ("starterclass", Event::StarterClassChosen) => 1,
         _ => 0,
-    }
+    };
+    (added > 0).then(|| progress.saturating_add(added))
 }
 
 impl Adventurer {
@@ -487,9 +604,9 @@ impl Adventurer {
             if objective.kind_folded() == "objectivesetany" {
                 let mut any = false;
                 for (name, part) in &objective.any {
-                    let n = gain(part, event, zones);
-                    if n > 0 {
-                        *held.parts.entry(name.clone()).or_default() += n;
+                    let got = held.parts.entry(name.clone()).or_default();
+                    if let Some(now) = advanced(part, event, zones, *got) {
+                        *got = now;
                         any = true;
                     }
                 }
@@ -505,9 +622,8 @@ impl Adventurer {
                 }
                 continue;
             }
-            let n = gain(objective, event, zones);
-            if n > 0 {
-                held.progress = held.progress.saturating_add(n).min(objective.count);
+            if let Some(now) = advanced(objective, event, zones, held.progress) {
+                held.progress = now.min(objective.count);
                 moved.push((held.id.clone(), held.progress));
             }
         }
@@ -536,7 +652,8 @@ impl Adventurer {
     }
 
     /// Completes the active adventure `id` at `now`: done, its completion kept, today's count of
-    /// its category one more, untracked; whether it pays, within its category's cap (module docs).
+    /// its category one more when it has a claim, untracked; whether it pays, within its category's
+    /// cap (module docs).
     pub fn complete(&mut self, book: &Activities, id: &str, now: i64) -> Option<Completion> {
         self.roll_day(now);
         let activity = book.get(id)?;
@@ -551,9 +668,11 @@ impl Adventurer {
         };
         let cap = book.daily_caps.get(&limit_of).copied();
         let before = self.count(category);
+        let counted = !activity.claim.is_empty();
         if let Some(count) = usize::try_from(category)
             .ok()
             .and_then(|at| self.today.get_mut(at))
+            .filter(|_| counted)
         {
             *count += 1;
         }
@@ -566,6 +685,7 @@ impl Adventurer {
             claim: activity.claim.clone(),
             category,
             paid: cap.is_none_or(|cap| before < cap),
+            counted,
             count: self.count(category),
         })
     }

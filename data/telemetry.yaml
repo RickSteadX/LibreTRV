@@ -258,6 +258,10 @@ refusals:
   auth::Refusal::Malformed: misuse
   auth::Refusal::Ticket: misuse
   auth::Refusal::AccountMismatch: misuse
+  auth::Refusal::Signed: admission
+  tickets::TicketRefusal: admission
+  kx::KxRefusal: admission
+  kx::KxRefusal::Malformed: misuse
   game::Refusal: admission
   game::Refusal::Unexpected: misuse
   game::Refusal::Malformed: misuse
@@ -350,6 +354,11 @@ refusals:
   adventures::AdventureAdminRefusal: misuse
   adventures::AdventureAdminRefusal::NotInWorld: admission
   adventures::AdventureAdminRefusal::Store: admission
+  # An admin's goldenthread.set or goldenthread.reset: no thread in the install, a step of nothing, a record unread.
+  golden_thread::GoldenThreadRefusal: misuse
+  golden_thread::GoldenThreadRefusal::NoThread: data_miss
+  golden_thread::GoldenThreadRefusal::NoRecord: data_miss
+  golden_thread::GoldenThreadRefusal::Store: admission
   # An admin's challenge start: a key not in the rotation or minutes out of range.
   challenges::ChallengeRefusal: misuse
   # A trade at a post: a request out of turn, a gate, an item that may not go.

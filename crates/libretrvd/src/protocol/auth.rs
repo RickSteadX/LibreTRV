@@ -68,14 +68,19 @@ pub fn auth_resp2(followup: u64, constant: u64) -> RawMessage {
 /// key on it.
 const CLUSTER_NAME: &str = "trove-pc-live-us";
 
-/// `NM_REQUEST_NAME` field 0, 3 in both S1 logins (OBSERVED); meaning UNKNOWN.
+/// `NM_REQUEST_NAME` field 0, 3 in both S1 logins (OBSERVED): the login status the client
+/// shows as "$LoadingStatus_LS_LoginQueue" (FACT the handler `FUN_1400fbbb0`).
 const REQUEST_NAME_VALUE: u32 = 3;
+
+/// `NM_REQUEST_NAME` field 0 that the client shows as "$LoginGenericError" in a dialog (FACT the
+/// handler `FUN_1400fbbb0`).
+const LOGIN_GENERIC_ERROR: u32 = 2;
 
 /// `NM_WORLD_INFO` field 3, `"*"` in all three S1 assignments (OBSERVED); meaning UNKNOWN.
 const WORLD_INFO_FIELD_3: &str = "*";
 
-/// `NM_WORLD_INFO` field 6, -1 in the hub and absent in the adventure world (OBSERVED); meaning
-/// UNKNOWN.
+/// `NM_WORLD_INFO` field 6, -1 in the hub and the geode hub and absent in the adventure world
+/// (OBSERVED); meaning UNKNOWN.
 const WORLD_INFO_HUB_FIELD_6: i32 = -1;
 
 /// `NM_WORLD_INFO` field 6 of the Sky Realm: 4, its zone level (OBSERVED, the Radiant Ruins
@@ -124,19 +129,22 @@ pub struct WorldInfo {
 /// Shadow Tower's worlds (ours: the client knows type 12 works) and the Sky Realm (OBSERVED, the
 /// Radiant Ruins capture's 12), 11 Home for a club's world and
 /// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
-/// one), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`); `None`,
-/// and the field left out, for the cornerstone kind, which no player enters.
+/// one), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`), 10 for
+/// the geode hub (OBSERVED, its `WORLD_TRANSFER` f4); `None`, and the field left out, for the
+/// cornerstone kind, which no player enters, and for the tutorial world, kind 0, which the client
+/// reads from the field's absence (OBSERVED: the `$Tutorial` assignment had no f4 and the transfer
+/// out of it no f3; FACT 0 Tutorial in the exe's world types).
 #[must_use]
 pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
     match kind {
-        WorldKind::Hub => Some(10),
+        WorldKind::Hub | WorldKind::GeodeHub => Some(10),
         WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm => {
             Some(12)
         }
         WorldKind::Club => Some(11),
         WorldKind::Minigame => Some(14),
         WorldKind::VaultClub => Some(15),
-        WorldKind::Cornerstone => None,
+        WorldKind::Cornerstone | WorldKind::Tutorial => None,
     }
 }
 
@@ -152,9 +160,9 @@ pub fn world_address(host: &str, port: u16) -> String {
     }
 }
 
-/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (hub) or 4
+/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (the hubs) or 4
 /// (the Sky Realm), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
-/// section 3.1) and the Radiant Ruins capture's.
+/// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep).
 #[must_use]
 pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
     wire::NmWorldInfo {
@@ -163,7 +171,7 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         unknown_3: WORLD_INFO_FIELD_3.to_owned(),
         world_kind: world_kind_number(info.kind),
         unknown_6: match info.kind {
-            WorldKind::Hub => Some(WORLD_INFO_HUB_FIELD_6),
+            WorldKind::Hub | WorldKind::GeodeHub => Some(WORLD_INFO_HUB_FIELD_6),
             WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
             _ => None,
         },
@@ -283,6 +291,20 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
             net_nm(connection, world_info(world)),
         ],
     ]
+}
+
+/// A refused login, told to the player: `NET_NM` `NM_REQUEST_NAME {0: 2}`, which the client shows
+/// as "$LoginGenericError" (FACT; OBSERVED on the rig, 103-473). `connection` names
+/// the connection as a session id would.
+#[must_use]
+pub fn login_refused(connection: u64) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmRequestName {
+            unknown_0: Some(LOGIN_GENERIC_ERROR),
+            unknown_fields: Vec::new(),
+        },
+    )
 }
 
 /// The server's confirmation of the client's request to join a global chat channel:

@@ -59,8 +59,8 @@ const TRADES: u64 = 1;
 
 impl WorldHost {
     /// The post `subject` names for `session`'s player: a placed object of [`TRADING_POST`] in
-    /// its world, or, outside an adventure world, a hub entry spawn of it (the `merchants`
-    /// pattern); `None` for anything else.
+    /// its world, or a spawn of it in its world's entry ([`WorldHost::entry_spawn`], the
+    /// `merchants` pattern); `None` for anything else.
     pub(super) fn trading_post_at(&self, session: SessionId, subject: i64) -> Option<EntityId> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         let subject = EntityId(u64::try_from(subject).ok()?);
@@ -71,10 +71,7 @@ impl WorldHost {
         if let Some(object) = (instance.objects()).find(|object| object.entity == Some(subject)) {
             return is_post(&object.path).then_some(subject);
         }
-        if instance.adventure_ground().is_some() {
-            return None;
-        }
-        let spawn = (self.entry.spawn_burst()).find(|spawn| spawn.entity_id == Some(subject.0))?;
+        let spawn = self.entry_spawn(session, subject.0)?;
         spawn.asset_path.as_deref().filter(|path| is_post(path))?;
         Some(subject)
     }

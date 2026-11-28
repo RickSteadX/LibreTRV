@@ -31,16 +31,18 @@ use std::time::Instant;
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{Activities, AdventureSource};
-use libretrv_entity::{ComponentView, EntityView, UpdateBuilder, UpdateView, Val};
+use libretrv_entity::{UpdateBuilder, Val};
 use libretrv_store::{AccountId, Store};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
+use libretrv_world::golden_thread::ThreadData;
 use libretrv_world::{EntityId, SessionId};
 use tracing::{debug, info, warn};
 
+use super::golden_thread::{done_count, fixed_done};
 use super::{Delivery, WorldHost};
 use crate::protocol::entity_update;
 use crate::protocol::objectives::{self, SOURCE_COMPONENT};
-use crate::world::content::{Claiming, RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, splitmix64};
+use crate::world::content::{Claiming, spawn_components, spawn_prefab, splitmix64};
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's adventures.
 pub(crate) const ADVENTURES_KEY: &str = "adventures";
@@ -96,7 +98,8 @@ fn definition<'a>(book: &'a Activities, held: &Held) -> Option<objectives::Defin
 
 impl WorldHost {
     /// `account`'s adventures at its join at `now`: its day rolled, the ended ones and those done
-    /// before gone from those held; `None` when the stored record does not read.
+    /// before gone from those held, and the threads it lacks given (`golden_thread`), the record
+    /// written then; `None` when the stored record does not read.
     pub(super) fn adventurer_at_join(
         &mut self,
         store: &mut Store,
@@ -111,6 +114,9 @@ impl WorldHost {
         adventurer.roll_day(now);
         adventurer.expire(now);
         adventurer.forget_done();
+        if self.threads_at_join(store, account, &mut adventurer) {
+            self.keep_adventures(store, account, &adventurer);
+        }
         Some(adventurer)
     }
 
@@ -121,39 +127,20 @@ impl WorldHost {
         let held: Vec<_> = (adventurer.held.iter())
             .filter_map(|held| Some((held, definition(&book, held)?)))
             .collect();
-        let fixed = [(RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS)];
-        Some(objectives::body(adventurer, &held, &fixed))
+        Some(objectives::body(adventurer, &held, &fixed_done(adventurer)))
     }
 
-    /// The giver `subject` names in `session`'s player's world, by its entity id: a hub entry's
-    /// spawn of a giver's prefab (its own s1.0 the offer), else a placed object of one (module
-    /// docs); `None` for anything else.
+    /// The giver `subject` names in `session`'s player's world, by its entity id: a spawn of a
+    /// giver's prefab in its world's entry ([`WorldHost::entry_spawn`]; its own s1.0 the offer),
+    /// else a placed object of one (module docs); `None` for anything else.
     pub(super) fn giver_at(&self, session: SessionId, subject: i64) -> Option<AdventureSource> {
         let book = &self.registry.content().activities;
         let id = u64::try_from(subject).ok()?;
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
-        if instance.adventure_ground().is_none()
-            && let Some(spawn) =
-                (self.entry.spawn_burst()).find(|spawn| spawn.entity_id == Some(id))
-        {
-            // A spawn over a prefab (the entry's form A) names it and carries its overrides as an
-            // update's components; a whole one (form B) its own entity.
-            let components: Vec<ComponentView<'_>> = match spawn.asset_path.as_deref() {
-                Some(_) => UpdateView::parse_lenient(&spawn.entity)
-                    .map(|view| view.components().to_vec())
-                    .unwrap_or_default(),
-                None => EntityView::parse_lenient(&spawn.entity)
-                    .map(|view| view.components().to_vec())
-                    .unwrap_or_default(),
-            };
+        if let Some(spawn) = self.entry_spawn(session, id) {
+            let components = spawn_components(spawn);
             let find = |wire| components.iter().find(|view| view.wire() == wire);
-            let prefab = spawn
-                .asset_path
-                .clone()
-                .or_else(|| match find(0)?.get(0, 0) {
-                    Some(Val::Str(prefab)) => Some(prefab),
-                    _ => None,
-                });
+            let prefab = spawn_prefab(spawn);
             let offered = find(SOURCE_COMPONENT).and_then(|own| match own.get(1, 0) {
                 Some(Val::Str(offered)) if !offered.is_empty() => Some(offered),
                 _ => None,
@@ -257,7 +244,7 @@ impl WorldHost {
         }
         info!(account = %account, adventure = held.id, "an adventure taken");
         let objective = &activity.objective;
-        let done = was_done.then(|| adventurer.completed.len() + 1);
+        let done = was_done.then(|| done_count(&adventurer));
         let update = objectives::accepted(
             own,
             (&held, (objective.kind.as_str(), &objective.own[..])),
@@ -348,11 +335,17 @@ impl WorldHost {
         member.adventures_moved = true;
         let count = adventurer.held.len();
         let kind = |id: &str| book.get(id).map_or("", |a| a.objective.kind.as_str());
+        // A one-shot met (an interaction, a window, a world) is told by its completion alone, at
+        // the next tick (OBSERVED: no step before a golden-thread step's completion).
+        let one_shot = |id: &str| book.get(id).is_some_and(|a| a.objective.count <= 1);
         let frame: Vec<RawMessage> = moved
             .iter()
+            .filter(|(id, progress)| !(one_shot(id) && *progress >= 1))
             .map(|(id, progress)| objectives::stepped(own, id, kind(id), *progress, count))
             .collect();
-        self.deliver_frame(session, frame, Delivery::Reliable);
+        if !frame.is_empty() {
+            self.deliver_frame(session, frame, Delivery::Reliable);
+        }
     }
 
     /// The items `session`'s player gained, as adventures see them: `prefab` with its tags.
@@ -414,7 +407,12 @@ impl WorldHost {
                 let at = usize::try_from(at).ok();
                 at.and_then(|at| metrics.get(at).copied()).unwrap_or(0)
             };
-            let due = adventurer.due(&book, metric);
+            let mut due = adventurer.due(&book, metric);
+            for id in adventurer.due_at_once(ThreadData::builtin()) {
+                if !due.contains(&id) {
+                    due.push(id);
+                }
+            }
             let record = (!ended.is_empty()).then(|| adventurer.clone());
             if !frame.is_empty() {
                 self.deliver_frame(session, frame, Delivery::Reliable);
@@ -445,6 +443,7 @@ impl WorldHost {
                 .position(|name| *name == "AdventurineGainBoost");
             at.map_or(0.0, |at| sheet.value(at))
         });
+        let standing = self.standing(session);
         let Some(member) = self.members.get(&session) else {
             return false;
         };
@@ -455,6 +454,8 @@ impl WorldHost {
         let Some(done) = adventurer.complete(book, id, now) else {
             return false;
         };
+        let threads = ThreadData::builtin();
+        let next = adventurer.advance(book, threads, &done.id, now, &|o| standing.of(o));
         let kind = book.get(&done.id).map_or("", |a| a.objective.kind.as_str());
         let record = serde_json::to_value(&adventurer).unwrap_or_default();
         let marks = [(ADVENTURES_KEY, &record)];
@@ -506,12 +507,26 @@ impl WorldHost {
             None
         };
         info!(account = %account, adventure = done.id, paid = done.paid, "an adventure completed");
-        let delta = objectives::completed_delta(
-            (&done.id, kind),
-            (adventurer.held.len(), adventurer.completed.len() + 1),
-            now,
-            (&adventurer.today, done.category),
-        );
+        self.step_experience(store, session, &done.id);
+        // The next step tracked with it is told in the same delta (OBSERVED, module docs).
+        let tracked = (next.as_ref())
+            .filter(|held| held.id == adventurer.tracked)
+            .map(|held| held.id.as_str());
+        let next = next
+            .as_ref()
+            .and_then(|held| Some((held, definition(book, held)?)));
+        let delta = objectives::completed_delta(&objectives::Completed {
+            id: &done.id,
+            kind,
+            ms: now,
+            held_count: adventurer.held.len(),
+            done_count: done_count(&adventurer),
+            counted: done
+                .counted
+                .then_some((&adventurer.today[..], done.category)),
+            next,
+            tracked,
+        });
         let mut frame = vec![objectives::completed_event(own, &done.id)];
         let mut run = UpdateBuilder::new();
         run.push_raw(objectives::OBJECTIVES_COMPONENT, delta);
@@ -531,6 +546,7 @@ impl WorldHost {
         self.deliver_doubled(session, frame, doubled);
         self.count_act(session, "adventure_completed", 1);
         let event = Event::Completed {
+            id: &done.id,
             category: done.category,
         };
         self.adventure_event(session, &event);

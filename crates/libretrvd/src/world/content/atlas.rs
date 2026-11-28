@@ -17,7 +17,8 @@
 //! it found an item (FACT, w1 section 7, `FUN_140169bc0`). Those items are the official atlas's,
 //! ids included (OBSERVED, the same 52 in every golden), with trvd's requirements; their joins
 //! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`), but the Sky
-//! Realm's ([`SKY_ITEM_ID`]), which trvd serves.
+//! Realm's ([`SKY_ITEM_ID`]), which trvd serves, and the geode hub's, which it serves with
+//! `world.geode_hub` (listed either way, for the window's sake).
 //!
 //! | Part | trvd's item | Basis |
 //! |---|---|---|

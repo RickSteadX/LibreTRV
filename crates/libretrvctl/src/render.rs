@@ -601,6 +601,7 @@ pub(crate) fn accounts(out: &mut dyn Write, accounts: &[AccountSummary]) -> io::
     let mut table = Table::new([
         "ID",
         "LABEL",
+        "LOGIN",
         "GLYPH ID",
         "ALLOWED",
         "IMPORT",
@@ -610,6 +611,7 @@ pub(crate) fn accounts(out: &mut dyn Write, accounts: &[AccountSummary]) -> io::
         table.row([
             account.id.to_string(),
             or_dash(account.label.as_deref()),
+            or_dash(account.login.as_deref()),
             account.masked_glyph_id.clone(),
             yes_no(account.allowed).to_owned(),
             account.import_state.to_string(),
@@ -634,7 +636,7 @@ pub(crate) fn account_change(out: &mut dyn Write, account: &AccountSummary) -> i
 /// `account pending`.
 pub(crate) fn pending(out: &mut dyn Write, logins: &[PendingLogin]) -> io::Result<()> {
     if logins.is_empty() {
-        return writeln!(out, "no refused logins");
+        return writeln!(out, "no refused logins and no sign-ups waiting");
     }
     let mut table = Table::new([
         "TOKEN",
@@ -837,6 +839,126 @@ pub(crate) fn club(out: &mut dyn Write, report: &ClubReport) -> io::Result<()> {
         ]);
     }
     ranks.write(out)
+}
+
+/// `auth status`, `auth signup`.
+pub(crate) fn auth_status(
+    out: &mut dyn Write,
+    status: &libretrv_admin::results::AuthStatus,
+) -> io::Result<()> {
+    let switched = if status.switched.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} switched by an admin)", status.switched.join(", "))
+    };
+    writeln!(
+        out,
+        "auth {}: sign-up {}, approval {}{switched}; key exchange {}\n{} login(s), {} waiting \
+         for approval, {} live ticket(s)",
+        status.mode,
+        status.signup,
+        if status.approval { "on" } else { "off" },
+        status.key_exchange,
+        status.logins,
+        status.awaiting,
+        status.live_tickets
+    )
+}
+
+/// `invite create`, `account setup-code`.
+pub(crate) fn code_issued(
+    out: &mut dyn Write,
+    code: &libretrv_admin::results::CodeIssued,
+) -> io::Result<()> {
+    let end = code
+        .expires_at
+        .map_or_else(|| "no end".to_owned(), |end| format!("until {end}"));
+    let what = match code.account {
+        Some(account) => format!("setup code {} for account {account}", code.id),
+        None => format!("invite {}, {} use(s)", code.id, code.uses),
+    };
+    writeln!(
+        out,
+        "{what}, {end}:\n  {}\n(shown this once)",
+        clean(&code.code)
+    )
+}
+
+/// `invite list`, `invite revoke`.
+pub(crate) fn codes(
+    out: &mut dyn Write,
+    codes: &[libretrv_admin::results::CodeInfo],
+) -> io::Result<()> {
+    if codes.is_empty() {
+        return writeln!(out, "no codes");
+    }
+    let mut table = Table::new([
+        "ID", "KIND", "ACCOUNT", "LEFT", "USED", "ENDS", "STATE", "NOTE",
+    ])
+    .right_aligned(&[0, 3, 4]);
+    for code in codes {
+        let state = match (code.live, code.revoked_at) {
+            (true, _) => "live",
+            (false, Some(_)) => "revoked",
+            (false, None) => "spent or ended",
+        };
+        table.row([
+            code.id.to_string(),
+            code.kind.clone(),
+            code.account
+                .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+            code.uses_left.to_string(),
+            code.uses.to_string(),
+            code.expires_at
+                .map_or_else(|| "never".to_owned(), |end| end.to_string()),
+            state.to_owned(),
+            or_dash(code.note.as_deref()),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `auth sessions`.
+pub(crate) fn tickets(
+    out: &mut dyn Write,
+    tickets: &[libretrv_admin::results::TicketInfo],
+) -> io::Result<()> {
+    if tickets.is_empty() {
+        return writeln!(out, "no live tickets");
+    }
+    let mut table = Table::new([
+        "ID",
+        "ACCOUNT",
+        "ADDRESS",
+        "ISSUED",
+        "EXPIRES",
+        "FIRST USED",
+    ]);
+    for ticket in tickets {
+        table.row([
+            ticket.id.clone(),
+            ticket.account.to_string(),
+            or_dash(ticket.address.as_deref()),
+            ticket.issued_at.to_string(),
+            ticket.expires_at.to_string(),
+            ticket
+                .first_used_at
+                .map_or_else(|| "-".to_owned(), |at| at.to_string()),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `auth revoke`.
+pub(crate) fn tickets_revoked(
+    out: &mut dyn Write,
+    revoked: &libretrv_admin::results::RevokedTickets,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "account {}: {} ticket(s) revoked, {} session(s) ended; it logs in again with its password",
+        revoked.account, revoked.tickets, revoked.sessions
+    )
 }
 
 /// `club disband`.

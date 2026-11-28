@@ -106,9 +106,16 @@ impl Fixture {
 
     /// [`Fixture::on_new_start`], new accounts beginning in the tutorial with `tutorial`
     /// (`world.tutorial`).
-    fn on_start(mut self, tutorial: bool) -> Self {
+    fn on_start(self, tutorial: bool) -> Self {
+        let mut start = libretrv_world::new_start::NewStart::builtin().clone();
+        start.tutorial = tutorial;
+        self.on(start)
+    }
+
+    /// [`Fixture::on_new_start`] with `start`.
+    fn on(mut self, start: libretrv_world::new_start::NewStart) -> Self {
         let entry = (*self.host.entry).clone();
-        let entry = entry.with_new_start(&self.host.registry.content().items, tutorial);
+        let entry = entry.with_new_start(start, &self.host.registry.content().items);
         self.host.registry.set_new_start(entry.new_start().cloned());
         self.host.entry = Arc::new(entry);
         self
@@ -9002,6 +9009,67 @@ fn an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_ches
             .any(|m| asset(m).as_deref() == Some("gameplay/chest_quest_recipe"))
     });
     assert!(chest, "the recipe chest");
+}
+
+/// A lair's clear tells each player standing in it `$Quest_Complete` in its chat, before the
+/// clear's experience (OBSERVED, the new-account capture's 10 lair clears); a player elsewhere in
+/// the world, whom the clear credits nothing, hears nothing.
+#[test]
+fn a_lair_clear_tells_those_in_it_the_quest_is_complete_before_its_experience() {
+    use libretrv_world::dungeon_runs::stand;
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = tables::placeholder();
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let here = stand(dungeon.spots()[0].1);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.moved(1, [here[0] + 1.5, here[1], here[2]]);
+    f.moved(2, [here[0] + 60.0, here[1], here[2]]);
+    let line = protocol::world_line(protocol::QUEST_COMPLETE_LINE);
+    let granted = |m: &RawMessage| {
+        wire::WorldNetEvent::from_raw(m).is_ok_and(|event| event.event_name == "GrantExperience")
+    };
+    let mut now = Instant::now();
+    f.host.think(&mut f.store, now);
+    let (mut alice_told, mut bob_told) = (Vec::new(), Vec::new());
+    for _ in 0..5_000 {
+        now += Duration::from_millis(10);
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+        f.host.think(&mut f.store, now);
+        alice_told.extend(drain(&mut to_alice));
+        bob_told.extend(drain(&mut to_bob));
+        if alice_told.contains(&line) {
+            break;
+        }
+    }
+    let at = alice_told.iter().position(|m| *m == line);
+    let at = at.expect("the quest's notice");
+    assert_eq!(alice_told.iter().filter(|m| **m == line).count(), 1);
+    assert!(
+        alice_told[at + 1..].iter().any(granted),
+        "the clear's experience after it"
+    );
+    for _ in 0..20 {
+        now += Duration::from_millis(50);
+        f.host.think(&mut f.store, now);
+        bob_told.extend(drain(&mut to_bob));
+    }
+    assert!(!bob_told.contains(&line));
 }
 
 #[test]
@@ -19112,24 +19180,41 @@ fn a_rewards_claim_that_does_not_fit_waits_in_the_window() {
     assert!(held.iter().all(|row| row.prefab != PINATA));
 }
 
-/// Quest chests fill the Star Bars of everyone in the dungeon to the daily cap (OBSERVED: the 4th
-/// small chest of a day gave 2).
+/// Quest chests fill the Star Bars of everyone in the dungeon: a small chest +6 up to the day's
+/// cap of 42, then +2 (OBSERVED, the new-account capture's 10 chests ending at 48), the 11th
+/// filling the bar and paying its tier.
 #[test]
-fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_to_the_daily_cap() {
-    use libretrv_content::tables::StarBarTiers;
-    use libretrv_entity::{ComponentView, Val};
+fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_past_the_daily_cap() {
+    use libretrv_content::tables::{Claim, Claims, StarBarTiers};
+    use libretrv_entity::{ComponentView, ObjectBuilder, Val};
     use libretrv_world::dungeon_runs::{ChestRole, stand};
     let tiers = (1..=5).map(|n| (format!("zq_bar_{n}"), format!("zq_bar_patron_{n}")));
     let mut content = Arc::unwrap_or_clone(tables::placeholder());
     content.star_bar = StarBarTiers {
         tiers: tiers.collect(),
     };
+    // The first tier's claim, paid at once: 500 cubits.
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let tier = Claim {
+        kind: "ClaimPrefab".into(),
+        points: 500,
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([("zq_bar_1".to_owned(), tier)]);
     let grounds = AdventureGrounds {
         dungeons: one_room_kits(),
         ..AdventureGrounds::blank()
     };
     let content = Arc::new(content);
     let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let players = crate::world::content::PlayerBuilder::synthetic();
+    let content = f.host.registry().content();
+    let store_data = crate::world::content::StoreData::builtin();
+    let catalog = crate::world::content::Catalog::load(class_page(), store_data, content, &players);
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
     // Wednesday 2026-11-04 12:00 UTC; the day ends on Thursday at 11:00.
     const THURSDAY: i64 = 1_793_876_400_000;
     let start = Instant::now();
@@ -19181,20 +19266,22 @@ fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_to_the_daily_cap()
         let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
         f.host.route_with_progress(&mut f.store, vec![broken]);
     };
-    let roles = [
-        ChestRole::Lair,
-        ChestRole::Lair,
-        ChestRole::Lair,
-        ChestRole::Large,
-    ];
     let stars = |n: i64| vec![(0, Val::Int(n))];
-    for role in roles.into_iter().chain([ChestRole::Lair; 2]) {
-        chest(&mut f, role);
+    for _ in 0..10 {
+        chest(&mut f, ChestRole::Lair);
     }
+    let gains = [6, 12, 18, 24, 30, 36, 42, 44, 46, 48];
     for reader in &mut readers[..2] {
-        assert_eq!(bars(reader), [6, 12, 18, 28, 30].map(stars));
+        assert_eq!(bars(reader), gains.map(stars));
     }
     assert_eq!(bars(&mut readers[2]), Vec::<Vec<_>>::new());
+    // The 11th reaches 50: the bar fills and shows the second tier next.
+    chest(&mut f, ChestRole::Lair);
+    let next = Val::Str("zq_bar_2".into());
+    let filled = vec![(0, Val::Int(0)), (5, next.clone()), (6, Val::Int(1))];
+    for reader in &mut readers[..2] {
+        assert_eq!(bars(reader), std::slice::from_ref(&filled));
+    }
 
     f.host.leave(&mut f.store, SessionId(1));
     let (mut to_alice, _) = f.join(4, alice, 44);
@@ -19208,7 +19295,7 @@ fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_to_the_daily_cap()
     let bar = entity.component(protocol::STAR_BAR_COMPONENT).unwrap();
     let entered = [0, 2, 5, 6].map(|num| bar.get(0, num));
     let key = Val::Str("zq_bar_1".into());
-    let wanted = [Val::Int(30), Val::Int(50), key.clone(), Val::Int(0)];
+    let wanted = [Val::Int(0), Val::Int(50), next, Val::Int(1)];
     assert_eq!(entered, wanted.map(Some));
 
     drain(&mut to_alice);
@@ -23423,5 +23510,6 @@ fn a_leave_takes_out_a_player_whose_join_stopped_half_way() {
 mod adventures;
 mod clubs;
 mod fishing;
+mod golden_thread;
 mod new_start;
 mod unsaved;

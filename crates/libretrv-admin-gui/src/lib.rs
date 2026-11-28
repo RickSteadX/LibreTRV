@@ -17,7 +17,6 @@
 
 mod api;
 pub mod auth;
-mod http;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -32,7 +31,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use crate::auth::Token;
-use crate::http::{Method, Response};
+use libretrv_admin::http::{self, Method, Response};
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");

@@ -50,6 +50,9 @@ const MIGRATIONS: &[Migration] = &[
     migration!(22, "0022_trading_market.sql"),
     migration!(23, "0023_sky_realm.sql"),
     migration!(24, "0024_minigame.sql"),
+    migration!(25, "0025_geode_hub.sql"),
+    migration!(26, "0026_auth.sql"),
+    migration!(27, "0027_tutorial.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -145,8 +148,12 @@ mod tests {
             tables,
             [
                 "account_entitlements",
+                "account_logins",
                 "accounts",
                 "audit_log",
+                "auth_codes",
+                "auth_settings",
+                "auth_tickets",
                 "board_scores",
                 "characters",
                 "chest_items",

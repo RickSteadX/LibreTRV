@@ -7,8 +7,8 @@ chests:  # the stars and tome charge a quest chest gives, by the props row that 
   recipe:       {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
   shadow_chest: {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
   vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
-caps:    # what a group's chests give each player, in a game day from 11:00 UTC
-  small: {stars: 20, charge: 4094, src: "INFERRED, one day: the 4th small chest gave 2 and 410"}
+caps:    # what a group's chests give each player, in a game day from 11:00 UTC; past `stars` each chest gives `after`
+  small: {stars: 42, after: 2, charge: 4094, src: "OBSERVED (na): 10 small chests gave +6 seven times, then +2 three times, ending at 48 of 50; 4 of 4 post-cap chests across goldens gave +2. The charge INFERRED, one day: the 4th small chest gave 410"}
 claims:
   claim_all: 50              # a press claims at most this many; the rest fail with code 2
   claim_all_every_ms: 1000   # at most one press a second per session, server side

@@ -113,6 +113,10 @@ pub struct CraftRequest<'a> {
 /// Where a craft stands ([`WorldEvent::Crafted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CraftProgress {
+    /// Its recipe's id, as the collection spells it.
+    pub recipe: String,
+    /// The items this step made.
+    pub made: u32,
     /// The items it makes.
     pub count: u32,
     /// The items made so far.
@@ -600,6 +604,7 @@ impl Registry {
             return events;
         }
         let (count, done, profession) = (batch.count, batch.done, batch.profession);
+        let recipe_id = batch.recipe.clone();
         let grants = if made > 0 {
             batch.grants.clone()
         } else {
@@ -621,6 +626,8 @@ impl Registry {
             histories.insert(recipe.reset, history.clone());
         }
         let progress = CraftProgress {
+            recipe: recipe_id,
+            made,
             count,
             done,
             skills: profession.map(|_| crafting.skills),

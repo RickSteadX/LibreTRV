@@ -41,6 +41,9 @@ pub struct ChestRow {
 pub struct CapRow {
     /// The stars.
     pub stars: u32,
+    /// The stars each chest gives once the day's `stars` are given.
+    #[serde(default)]
+    pub after: u32,
     /// The tome charge.
     pub charge: u32,
     /// Its source.

@@ -1,6 +1,7 @@
 //! data/gear_values.yaml: the official values of new gear rolls, by rarity, class of piece and
-//! stat, each row naming its source. A row fixes a new roll's 0-star and 5-star values
-//! ([`super::range`]); a roll without one takes tuning.yaml's ours ranges.
+//! stat, each row naming its source. A row fixes a new roll's 0-star value and, when it gives one,
+//! its 5-star value ([`super::range`]); a row without a 5-star value takes its star gain from
+//! forge.yaml as an unlisted roll does. A roll without a row takes tuning.yaml's ours ranges.
 
 use std::sync::LazyLock;
 
@@ -34,7 +35,7 @@ impl Slots {
 }
 
 /// One row: a new roll of `stat` and `op` on a piece of `slots` at `rarity` holds `low` as its
-/// 0-star value and `high` as its 5-star value.
+/// 0-star value and `high`, when given, as its 5-star value.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
@@ -48,8 +49,10 @@ pub struct Row {
     pub op: i64,
     /// The 0-star value, 0x100 field 8's f8.
     pub low: f64,
-    /// The 5-star value, its f9.
-    pub high: f64,
+    /// The 5-star value, its f9; `None` where the official one is not known, the star gain then
+    /// forge.yaml's or tuning's.
+    #[serde(default)]
+    pub high: Option<f64>,
     /// Where the values come from (FACT, OBSERVED, INFERRED or ours).
     pub source: String,
 }
@@ -88,8 +91,8 @@ impl GearValues {
     }
 
     /// The data of the file's text: a rarity outside the game's, a source left empty, a 0-star
-    /// value of 0 or less, a 5-star value below it, or a second row of one rarity, class and
-    /// stat is refused.
+    /// value of 0 or less, a 5-star value given below it, or a second row of one rarity, class
+    /// and stat is refused.
     ///
     /// # Errors
     ///
@@ -106,8 +109,8 @@ impl GearValues {
             if row.source.trim().is_empty() {
                 return Err(fault(format!("{name}: no source")));
             }
-            if row.low <= 0.0 || row.high < row.low {
-                return Err(fault(format!("{name}: {} to {}", row.low, row.high)));
+            if row.low <= 0.0 || row.high.is_some_and(|high| high < row.low) {
+                return Err(fault(format!("{name}: {} to {:?}", row.low, row.high)));
             }
             let twice = values.rows[..at].iter().any(|other| {
                 (other.rarity, other.slots, other.kind()) == (row.rarity, row.slots, row.kind())

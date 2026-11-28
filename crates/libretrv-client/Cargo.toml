@@ -23,7 +23,9 @@ zeroize.workspace = true
 ipnet.workspace = true
 serde.workspace = true
 time.workspace = true
-getrandom.workspace = true
+getrandom = { workspace = true, features = ["sys_rng"] }
+# trvd's key exchange ([KeyExchange] PublicKeyFile): the session key sealed to the server's RSA key.
+rsa.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

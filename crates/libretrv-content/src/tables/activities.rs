@@ -35,12 +35,26 @@
 //! | `interacted` | 0 | 3 | — | 2 |
 //! | `craftingComplete` | 0 (stations) | 3 | — | — |
 //! | `metric` | — (f0 the `KPlayerMetric`) | 1 | — | — |
-//! | `requestWorld` | — (f0 the world kind's name) | 1 | — | — |
-//! | `adventurecompleted` | — (f3 the categories) | 1 | — | — |
+//! | `requestWorld` | — (f0 the world kind's name, f1 zigzag the least zone level, −1 any) | — | — | — |
+//! | `adventurecompleted` | 0 (objective ids; f3 the categories) | 1 | — | — |
 //! | `objectivesetany` | — (f0 a string map of objectives) | — | — | — |
+//! | `activeUI` | — (f0 the window's name) | — | — | — |
+//! | `craftingComplete` | 0 (stations; f1 the recipes) | 3 | — | — |
+//! | `itemconsumed` | 0 | 1 | 3 | — |
+//! | `professionRank` | 1 (professions; f0 the rank, its count) | 0 | — | — |
+//! | `equipped` | — (f0 the slot types, f1 the `KCollectionType`s chosen, zigzag) | — | — | — |
+//! | `starterclass`, `cornerstoneClaimed`, `mounttype` | — | — | — | — |
 //!
-//! `prefabs/meta/activity.binfab` (FACT): f3 the active limits `[{0: max, 1: category}]`, f4 the
-//! threads by name `{1: [objective ids]}`, f5 the daily reward caps `[{0: cap, 1: category}]`.
+//! `prefabs/meta/activity.binfab` (FACT): f1 the golden thread's hub step, f3 the active limits
+//! `[{0: max, 1: category}]`, f4 the threads by name `{1: [objective ids]}`, f5 the daily reward
+//! caps `[{0: cap, 1: category}]`.
+//!
+//! `prefabs/meta/goldenthread/goldenthread.binfab` (FACT, [`GOLDEN_THREAD_PATH`]) holds the
+//! personal objectives the threads name, the golden thread's 47 among them, in the activity files'
+//! layout under root f0 and with no category: the official 0x23A states give them category 1,
+//! Quests (OBSERVED, the new-account capture's entries). Field 11 is 1 on the golden thread's
+//! steps from `golden_thread_00_interact` on and 0 on the tutorial's (FACT), and only those paid
+//! experience (OBSERVED).
 
 use std::collections::BTreeMap;
 
@@ -55,6 +69,9 @@ pub const ACTIVITIES_DIR: &str = "prefabs/meta/activities";
 
 /// The limits and threads.
 pub const ACTIVITY_META_PATH: &str = "prefabs/meta/activity.binfab";
+
+/// The personal objectives the threads name (module docs).
+pub const GOLDEN_THREAD_PATH: &str = "prefabs/meta/goldenthread/goldenthread.binfab";
 
 /// The NPC prefabs scanned for adventure givers.
 pub const NPC_PREFABS: &str = "prefabs/npc/**";
@@ -108,6 +125,16 @@ pub struct Objective {
     pub metric: Option<i64>,
     /// A `requestWorld`'s world name.
     pub world: Option<String>,
+    /// A `requestWorld`'s least zone level; −1 for any.
+    pub zone: Option<i64>,
+    /// An `activeUI`'s window.
+    pub ui: Option<String>,
+    /// A `craftingComplete`'s recipes.
+    pub recipes: Vec<String>,
+    /// An `equipped`'s slot types ([`super::slot_type`]).
+    pub slots: Vec<i64>,
+    /// An `equipped`'s collection types chosen (`KCollectionType`: 0 a style).
+    pub collections: Vec<i64>,
     /// An `adventurecompleted`'s categories.
     pub categories: Vec<i64>,
     /// An `objectivesetany`'s objectives, by name.
@@ -150,7 +177,10 @@ impl Objective {
             "quest" => (Some(0), Some(2), None, Some(1)),
             "interacted" => (Some(0), Some(3), None, Some(2)),
             "craftingcomplete" => (Some(0), Some(3), None, None),
-            "metric" | "requestworld" | "adventurecompleted" => (None, Some(1), None, None),
+            "itemconsumed" => (Some(0), Some(1), Some(3), None),
+            "adventurecompleted" => (Some(0), Some(1), None, None),
+            "professionrank" => (Some(1), Some(0), None, None),
+            "metric" => (None, Some(1), None, None),
             _ => (None, None, None, None),
         };
         if let Some(at) = targets {
@@ -164,9 +194,22 @@ impl Objective {
         }
         let zones = zones.and_then(|at| section.get(at)).and_then(zone_tags);
         objective.zones = zones.unwrap_or_default();
+        let ints = |at| {
+            let items = section.items(at).unwrap_or_default();
+            items
+                .iter()
+                .filter_map(Value::as_zigzag)
+                .collect::<Vec<_>>()
+        };
         match objective.kind_folded().as_str() {
             "metric" => objective.metric = int(&section, 0),
-            "requestworld" => objective.world = section.str(0).map(str::to_owned),
+            "requestworld" => {
+                objective.world = section.str(0).map(str::to_owned);
+                objective.zone = int(&section, 1);
+            }
+            "activeui" => objective.ui = section.str(0).map(str::to_owned),
+            "craftingcomplete" => objective.recipes = strings(&section, 1),
+            "equipped" => (objective.slots, objective.collections) = (ints(0), ints(1)),
             "adventurecompleted" => {
                 let items = section.items(3).unwrap_or_default();
                 objective.categories = items.iter().filter_map(Value::as_zigzag).collect();
@@ -335,14 +378,15 @@ impl Activity {
         };
         let first = sections.first()?;
         let at = first.fields.iter().position(|field| field.number == 3)?;
-        // The fields after the objective's: the last section's, when the reader made several.
-        let tail = if sections.len() > 1 {
-            sections.last().copied()
-        } else {
-            None
-        };
+        // The fields after the objective's: the last section's, when the reader made several. One
+        // section holds an objective whose own section closed in place (its fields inside it, as
+        // a `starterclass`'s none), so every field after it is the activity's.
+        let single = sections.len() == 1;
+        let tail = *sections.last()?;
         let mut objective: Vec<&Field<'_>> = poly_fields(&first.fields[at].value);
-        objective.extend(&first.fields[at + 1..]);
+        if !single {
+            objective.extend(&first.fields[at + 1..]);
+        }
         if sections.len() > 2 {
             objective.extend(
                 sections[1..sections.len() - 1]
@@ -350,8 +394,6 @@ impl Activity {
                     .flat_map(|s| &s.fields),
             );
         }
-        let empty = Object::default();
-        let tail = tail.unwrap_or(&empty);
         Some(Self {
             id: text(first, 0),
             name: text(first, 1),
@@ -461,6 +503,9 @@ impl Activities {
         if install.entry(ACTIVITY_META_PATH).is_some() {
             activities.add_meta(&install.read(ACTIVITY_META_PATH)?);
         }
+        if install.entry(GOLDEN_THREAD_PATH).is_some() {
+            activities.add_personal(&install.read(GOLDEN_THREAD_PATH)?);
+        }
         for entry in install.entries(NPC_PREFABS)? {
             let data = install.read_entry(entry)?;
             if let Some(source) = source_of(&data) {
@@ -485,6 +530,34 @@ impl Activities {
                     .insert(activity.id.to_ascii_lowercase(), activity);
             }
         }
+    }
+
+    /// Adds the personal objectives of [`GOLDEN_THREAD_PATH`] (module docs), as category 1; an id
+    /// an activity file holds keeps that file's.
+    pub fn add_personal(&mut self, data: &[u8]) {
+        let doc = binfab::parse_table(data);
+        let Some(root) = doc.root() else {
+            return;
+        };
+        let stem = "goldenthread";
+        for value in root.items(0).unwrap_or_default() {
+            if let Some(activity) = Activity::read(value, category::QUESTS, stem) {
+                let id = activity.id.to_ascii_lowercase();
+                self.by_id.entry(id).or_insert(activity);
+            }
+        }
+    }
+
+    /// The thread `id` is a step of, and its place there; the first thread that lists it, ASCII
+    /// case ignored.
+    #[must_use]
+    pub fn thread_of(&self, id: &str) -> Option<(&str, usize)> {
+        self.threads.iter().find_map(|(name, steps)| {
+            let at = steps
+                .iter()
+                .position(|step| step.eq_ignore_ascii_case(id))?;
+            Some((name.as_str(), at))
+        })
     }
 
     /// Adds the limits and threads of [`ACTIVITY_META_PATH`] (module docs).

@@ -53,6 +53,72 @@ impl Connection {
         }
     }
 
+    /// Runs the key exchange before anything else on this connection ([`crate::KeyExchange`]):
+    /// a fresh key and IV sealed to `public` and sent as `KEY_EXCHANGE_DATA` under the static
+    /// key, both directions re-keyed, then the server's `KEY_EXCHANGE {}` awaited within `wait`
+    /// under the new key. `Err` names what failed.
+    pub async fn key_exchange(
+        &mut self,
+        public: &rsa::PublicKey,
+        config: &FrameConfig,
+        wait: std::time::Duration,
+    ) -> Result<(), &'static str> {
+        use libretrv_codec::generated::exe_103_457 as wire;
+        use libretrv_codec::{Message, RawField, RawMessage, RawValue};
+        let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(secret.as_mut()).map_err(|_| "the system random source failed")?;
+        let (key, iv) = secret.split_at(16);
+        let seal = |plain: &[u8]| {
+            public
+                .encrypt(&mut getrandom::SysRng, rsa::Pkcs1v15Encrypt, plain)
+                .map_err(|_| "the key exchange key cannot seal 16 bytes")
+        };
+        let message = RawMessage {
+            type_id: wire::KeyExchangeData::TYPE_ID,
+            fields: vec![
+                RawField::new(0, RawValue::Bytes(seal(key)?.into())),
+                RawField::new(1, RawValue::Bytes(seal(iv)?.into())),
+            ],
+        };
+        let payload = message
+            .encode()
+            .map_err(|_| "KEY_EXCHANGE_DATA does not encode")?;
+        self.seal(SendFraming::Plain, &payload)
+            .map_err(|_| "KEY_EXCHANGE_DATA does not seal")?;
+        self.flush()
+            .await
+            .map_err(|_| "KEY_EXCHANGE_DATA was not sent")?;
+        let keys = FramingKeys::new(
+            key.try_into().unwrap_or_default(),
+            iv.try_into().unwrap_or_default(),
+        );
+        let (send, recv) = ConnectionCrypto::with_config(&keys, Role::Client, config).into_split();
+        self.send = send;
+        if let Some(reader) = self.reader.as_mut() {
+            *reader.decoder_mut() = FrameDecoder::new(recv);
+        }
+        let answer = tokio::time::timeout(wait, async {
+            loop {
+                match self.next_segment().await {
+                    Some(Ok(segment)) if segment.payload.is_empty() => {}
+                    Some(Ok(segment)) => return Some(segment),
+                    _ => return None,
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or("the server did not answer the key exchange")?;
+        let first = libretrv_codec::split_messages(answer.payload)
+            .next()
+            .and_then(|split| split.message.ok());
+        match first {
+            Some(message) if message.type_id == wire::KeyExchange::TYPE_ID => Ok(()),
+            _ => Err("the server's answer to the key exchange is not KEY_EXCHANGE"),
+        }
+    }
+
     /// Seals one outgoing message, with its empty lead frame if its framing has one, into the
     /// output buffer; returns the bytes sealed.
     pub fn seal(&mut self, framing: SendFraming, payload: &[u8]) -> Result<usize, FrameError> {

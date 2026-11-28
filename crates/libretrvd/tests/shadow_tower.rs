@@ -229,6 +229,7 @@ async fn follow_change(player: &mut Session, from: u32, key: &str) -> Option<i64
     let expected = Event::WorldTransfer {
         from_kind: Some(from),
         to_kind: Some(12),
+        hub: None,
         portal_key: key.to_owned(),
     };
     assert_eq!(transfer.await.unwrap(), expected);

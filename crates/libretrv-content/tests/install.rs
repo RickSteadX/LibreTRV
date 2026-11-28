@@ -1242,3 +1242,79 @@ fn activities_read_the_adventures_limits_and_givers() {
         assert_eq!(adventurine(key), Some(amount), "{key}");
     }
 }
+
+/// The golden thread: 47 steps from the tutorial's starter class to the last Qubesly, each a
+/// personal objective of category 1 read from the goldenthread file, its type's fields read (an
+/// interaction's prefab, a world's least zone level, a metric's counter, the starter class with no
+/// own fields at all) and its claim the file's.
+#[test]
+fn the_golden_thread_runs_from_the_starter_class_to_the_last_qubesly() {
+    let install = require_install!();
+    let activities = tables::Activities::load(install).unwrap();
+    let thread = &activities.threads["golden_thread"];
+    assert_eq!(thread.len(), 47);
+    assert_eq!(
+        (thread[0].as_str(), thread[46].as_str()),
+        (
+            "golden_thread_adventureworld_select_starter_class",
+            "golden_thread_23_interact"
+        )
+    );
+    for id in thread {
+        let step = activities.get(id).unwrap();
+        assert_eq!(
+            (step.category, step.file.as_str()),
+            (1, "goldenthread"),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        activities.thread_of("golden_thread_00_interact"),
+        Some(("golden_thread", 19))
+    );
+
+    let start = activities
+        .get("golden_thread_adventureworld_select_starter_class")
+        .unwrap();
+    assert_eq!(start.objective.kind, "starterclass");
+    assert!(start.objective.own.is_empty());
+    let hub = activities.get("golden_thread_adventureworld_hub").unwrap();
+    let objective = &hub.objective;
+    assert_eq!(
+        (
+            objective.world.as_deref(),
+            objective.zone,
+            hub.claim.as_str()
+        ),
+        (Some("Hub"), Some(-1), "golden_thread_adventureworld_hub")
+    );
+    let first = activities.get("golden_thread_00_interact").unwrap();
+    let objective = &first.objective;
+    assert_eq!(objective.kind, "interacted");
+    assert_eq!(objective.targets, ["npc/hub/qubesly_scriptable_01"]);
+    assert_eq!((objective.count, first.claim.as_str()), (1, ""));
+    assert!((first.experience - 1.0).abs() < f32::EPSILON);
+    let permafrost = activities.get("golden_thread_07_requestworld").unwrap();
+    let objective = &permafrost.objective;
+    assert_eq!(
+        (objective.world.as_deref(), objective.zone),
+        (Some("Adventure"), Some(1))
+    );
+    let shapestone = activities.get("golden_thread_16_metric").unwrap();
+    let objective = &shapestone.objective;
+    assert_eq!((objective.metric, objective.count), (Some(37), 10));
+    let claims = activities.get("golden_thread_05_activeUI").unwrap();
+    assert_eq!(claims.objective.ui.as_deref(), Some("ClaimsUI"));
+    let ring = activities.get("golden_thread_19_equipped").unwrap();
+    assert_eq!(ring.objective.slots, [6]);
+
+    let templates = tables::Claims::load(install).unwrap();
+    let flux = templates.get(&permafrost.claim).unwrap();
+    assert_eq!(flux.items, [("item/crafting/flux".to_owned(), 25)]);
+    // The tutorial's Qubesly pays the five Origin Portal Potions.
+    let village = activities
+        .get("golden_thread_adventureworld_interact_qubesly")
+        .unwrap();
+    let portals = templates.get(&village.claim).unwrap();
+    assert_eq!(portals.items, [("townportal_tutorial".to_owned(), 5)]);
+}

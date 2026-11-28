@@ -2213,6 +2213,7 @@ impl ColumnTerrain {
             },
             blocks,
             spawn_column,
+            None,
         )
     }
 
@@ -2227,13 +2228,30 @@ impl ColumnTerrain {
         blocks: &BlockCatalog,
         spawn_column: [i32; 2],
     ) -> Result<Self, WorldError> {
-        Self::finish(Source::Cells(set), blocks, spawn_column)
+        Self::finish(Source::Cells(set), blocks, spawn_column, None)
+    }
+
+    /// [`ColumnTerrain::from_set`] with the spawn at `spawn` itself rather than on its column's
+    /// top block: a captured hub under a roof, whose top block is no floor, where its capture
+    /// names the point its players stand on.
+    ///
+    /// # Errors
+    ///
+    /// As [`ColumnTerrain::from_set`].
+    pub fn from_set_at(
+        set: ColumnSet,
+        blocks: &BlockCatalog,
+        spawn: Position,
+    ) -> Result<Self, WorldError> {
+        let column = spawn.block().map_or([0, 0], |block| [block.x, block.z]);
+        Self::finish(Source::Cells(set), blocks, column, Some(spawn))
     }
 
     fn finish(
         source: Source,
         blocks: &BlockCatalog,
         spawn_column: [i32; 2],
+        at: Option<Position>,
     ) -> Result<Self, WorldError> {
         let ground = blocks
             .pick(provisional::GROUND_BLOCK_PREFIXES)
@@ -2308,7 +2326,7 @@ impl ColumnTerrain {
         // void's rescue go to the same spawn, the recall to the hub.
         let [sx, sz] = spawn_column;
         let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
-        inner.spawn = Position::standing_on(BlockPos::new(sx, floor, sz));
+        inner.spawn = at.unwrap_or_else(|| Position::standing_on(BlockPos::new(sx, floor, sz)));
         // A room's start may lie under its roof.
         if let Source::Cells(ColumnSet {
             beyond: Beyond::Pads(pads),

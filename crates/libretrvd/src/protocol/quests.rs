@@ -159,6 +159,13 @@ pub fn quest_spawn(
     }
 }
 
+/// The chat notice of a quest's end, sent top level on the world connection to each player it
+/// credits (`world_line`): OBSERVED, the new-account capture's 10 lair clears, each in the
+/// clear's frame after the chest's spawn and before its experience and `QuestRewardsGranted`. The
+/// client shows it among its on-screen notices, not in the chat log (FACT: a world connection's
+/// `#INFO` line goes to UI 0x36e's `ADD_MESSAGE`, `FUN_1404ec580`; seen so on the rig).
+pub const QUEST_COMPLETE_LINE: &str = "$Quest_Complete";
+
 /// The frame of the change of the quest `quest` of the totem `totem` to `stage`:
 /// the wave in the quest's 0xEE s1 f1, the totem's rigid body ([`libretrv_world::skulls::armed_mask`])
 /// and its sign, at the end `QuestRewardsGranted` (OBSERVED) and 0xC0 f12 first (OBSERVED, boom; a

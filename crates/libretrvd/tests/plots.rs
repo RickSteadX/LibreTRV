@@ -682,8 +682,8 @@ async fn the_own_entity_shows_the_slots_and_a_newcomer_the_cornerstone_on_its_ow
     let harness = hub_with(Some(Box::new(builder_with_slots))).await;
     let mut builder = enter(&harness, BUILDER, "builder@example.invalid", 67).await;
 
-    // Its own 0x96: no cornerstone standing yet, its 4 slots with the one name, slot 2 selected,
-    // all 4 enabled, switching allowed, damageable.
+    // Its own 0x96: no cornerstone standing yet, its 4 slots by number with the one name and the
+    // default's key, slot 2 selected, all 4 enabled, switching allowed, damageable.
     let blob = builder.loaded.field(2).unwrap().value.as_bytes().unwrap();
     let own = EntityView::parse(blob).unwrap();
     let held = own.component(protocol::CORNERSTONES_COMPONENT).unwrap();
@@ -691,15 +691,25 @@ async fn the_own_entity_shows_the_slots_and_a_newcomer_the_cornerstone_on_its_ow
     let Some(Val::Map(slots)) = held.get(0, 1) else {
         panic!("no slots");
     };
-    let names: Vec<(u64, Option<&Val>)> = slots
+    let names: Vec<(u64, Option<&Val>, Option<&Val>)> = slots
         .iter()
         .map(|(slot, storage)| match storage {
-            Val::Obj(storage) => (*slot, storage.get(0, 5)),
+            Val::Obj(storage) => (*slot, storage.get(0, 0), storage.get(0, 5)),
             _ => panic!("slot {slot} is no object"),
         })
         .collect();
     let named = Val::Str("Zq Hut".to_owned());
-    assert_eq!(names, [(0, None), (1, None), (2, Some(&named)), (3, None)]);
+    let default = Val::Str(protocol::DEFAULT_SLOT_NAME.to_owned());
+    let slot = [0, 1, 2, 3].map(Val::I64);
+    assert_eq!(
+        names,
+        [
+            (0, Some(&slot[0]), Some(&default)),
+            (1, Some(&slot[1]), Some(&default)),
+            (2, Some(&slot[2]), Some(&named)),
+            (3, Some(&slot[3]), Some(&default))
+        ]
+    );
     assert_eq!(held.get(0, 2), Some(Val::Int(2)));
     assert_eq!(held.get(0, 3), Some(Val::List(vec![Val::Int(1); 4])));
     assert_eq!(held.get(0, 4), Some(Val::Bool(true)));
@@ -876,7 +886,7 @@ async fn the_slot_events_are_answered_a_switch_replaces_the_lot_and_the_next_ent
     };
     assert_eq!((at, kind != 0), ([x + 3, floor + 1, z + 7], true));
 
-    // Slot 0 cleared: its entry back at the client's defaults.
+    // Slot 0 cleared: its entry back to the default's name.
     builder
         .world
         .send(&event("ClearCornerstone", &[Param::Int(0)]))
@@ -886,7 +896,8 @@ async fn the_slot_events_are_answered_a_switch_replaces_the_lot_and_the_next_ent
     let [(0, Change::Replace(Val::Obj(storage)))] = &cleared.entries[..] else {
         panic!("not slot 0 reset");
     };
-    assert_eq!(storage.get(0, 5), None);
+    let default = Val::Str(protocol::DEFAULT_SLOT_NAME.to_owned());
+    assert_eq!(storage.get(0, 5), Some(&default));
 
     // The next entry: slot 1 named and selected, and damageable.
     drop(builder);
@@ -906,7 +917,11 @@ async fn the_slot_events_are_answered_a_switch_replaces_the_lot_and_the_next_ent
         })
         .collect();
     let den = Val::Str("Zq Den".to_owned());
-    assert_eq!(names, [None, Some(&den), None, None]);
+    let default = Val::Str(protocol::DEFAULT_SLOT_NAME.to_owned());
+    assert_eq!(
+        names,
+        [Some(&default), Some(&den), Some(&default), Some(&default)]
+    );
     assert_eq!(
         (held.get(0, 2), held.get(0, 5)),
         (Some(Val::Int(1)), Some(Val::Bool(true)))

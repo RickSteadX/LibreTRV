@@ -407,8 +407,8 @@ enum Refusal {
 
 impl WorldHost {
     /// The catalogs of the store `merchant` in `session`'s player's world at `now` (Unix ms): a
-    /// placed store's from data/merchants.yaml, else, outside an adventure world, a served hub
-    /// merchant's own; `None` for anything else.
+    /// placed store's from data/merchants.yaml, else a served merchant's own among its world's
+    /// entry's spawns ([`WorldHost::entry_spawn`]); `None` for anything else.
     fn store_catalogs(&self, session: SessionId, merchant: u64, now: i64) -> Option<Vec<Catalog>> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         let entity = Some(EntityId(merchant));
@@ -416,13 +416,7 @@ impl WorldHost {
             let catalogs = placed_catalogs(placed(&object.path)?, now);
             return Some(catalogs.iter().map(catalog_of).collect());
         }
-        if instance.adventure_ground().is_some() {
-            return None;
-        }
-        let spawn = self
-            .entry
-            .spawn_burst()
-            .find(|spawn| spawn.entity_id == Some(merchant))?;
+        let spawn = self.entry_spawn(session, merchant)?;
         let (prefab, catalogs) = catalogs_of(spawn)?;
         let served = merchants().iter().find(|served| served.prefab == prefab)?;
         trace!(

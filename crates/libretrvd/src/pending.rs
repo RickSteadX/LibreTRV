@@ -102,6 +102,7 @@ impl PendingLogins {
                 first_seen: timestamp(entry.first_seen),
                 last_seen: timestamp(entry.last_seen),
                 attempts: entry.attempts,
+                account: None,
             })
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_seen));

@@ -139,3 +139,104 @@ fn an_account_that_begins_in_the_tutorial_goes_without_the_stand_ins() {
     f.join(3, alice, 43);
     assert!(owns_mount(&mut f, 3));
 }
+
+/// With a starter build (`world.starter_cornerstone`), a new account's slot 0 holds it from its
+/// start, and its first claim raises its cells and its fixtures in the lot; an account of the
+/// older start has none.
+#[test]
+fn a_new_accounts_first_claim_raises_its_starter_build() {
+    use libretrv_world::cornerstone_file::{CornerstoneFile, Fixture as LotFixture, LotCell};
+
+    let mut f = garden_fixture(seeds(&[]), &Default::default(), [96, 64]);
+    // A colour block on the lot's floor and the station beside it, in the lot's frame: the floor
+    // at y 50 is the plot's 41.
+    let file = CornerstoneFile {
+        cells: vec![LotCell {
+            cell: [4, 50, 4],
+            kind: 24,
+            data: 0x80_8080,
+        }],
+        fixtures: vec![LotFixture {
+            path: STATION.to_owned(),
+            cell: [8, 50, 8],
+            turn: 0,
+            item: None,
+        }],
+        ..CornerstoneFile::default()
+    };
+    let build = file.build(f.host.registry().content()).unwrap();
+    let mut start = new_start::NewStart::builtin().clone();
+    start.cornerstone = Some(build);
+    f = f.on(start);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.store.profile().grant_class_local(bob, "knight").unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    assert!(f.store.cornerstones().latest(bob, 0).unwrap().is_none());
+
+    let plot = f.host.registry().instance(f.hub).unwrap().plots().next();
+    let plot = plot.unwrap().id;
+    drain(&mut to_alice);
+    changes(&mut f, 1);
+    f.host.claim_plot(&mut f.store, SessionId(1), plot).unwrap();
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_secs(30));
+    let raised = changes(&mut f, 1);
+    assert!(raised.contains(&([100, 41, 68], (24, None))), "{raised:?}");
+    let (spawns, _) = objects_in(&drain(&mut to_alice));
+    let shown: Vec<_> = spawns
+        .iter()
+        .map(|spawn| spawn.asset_path.as_deref())
+        .collect();
+    assert_eq!(shown, [Some(STATION)]);
+}
+
+/// The Deals tab's free Ball Bundt: bought at 0, its mount is the account's; bought once, it
+/// leaves the account's list for good.
+#[test]
+fn the_free_ball_bundt_deal_gives_its_mount_once() {
+    use crate::world::content::{
+        COLLECTION_KINDS, Catalog, Equippable, PlayerBuilder, PurchaseRefusal, StoreData,
+    };
+    use crate::world::shop::Bought;
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+
+    const MOUNT: i64 = 2;
+    const BUNDT: &str = "collections/mount/ball_bundt";
+    // A builder whose one collectable is the mount, and an item, so that the catalogue sells
+    // data/store.yaml's rows.
+    let collections = (COLLECTION_KINDS.iter())
+        .map(|kind| {
+            let path = BUNDT.to_owned();
+            let mount = Equippable {
+                path,
+                slot_type: Some(kind.slot_type),
+            };
+            (kind.kind == MOUNT).then_some(mount).into_iter().collect()
+        })
+        .collect();
+    let players = PlayerBuilder::synthetic().with_collections(collections);
+    let players = players.with_unlocks(&libretrv_content::tables::Unlocks::default());
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let content = content.with_items(ItemCatalog::from_items(vec![ItemDef::new("item/zq_ore")]));
+    let f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let mut f = f.on_new_start();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+
+    let deal = (&b"DEAL_MOUNT_BALL_BUNDT"[..], &b"TWC"[..]);
+    let (tab, bought) = f
+        .host
+        .buy(&mut f.store, SessionId(1), deal, Instant::now())
+        .unwrap();
+    assert_eq!(tab, "DAILY_DEALS");
+    assert!(matches!(bought, Bought::Paid { paid: 0, .. }));
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert!(players.owns(&profile, MOUNT, BUNDT));
+    let again = f.host.buy(&mut f.store, SessionId(1), deal, Instant::now());
+    assert_eq!(again.err(), Some(PurchaseRefusal::ProductNotFound));
+}

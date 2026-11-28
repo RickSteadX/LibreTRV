@@ -132,6 +132,8 @@ DEALINGS IN THE SOFTWARE.
 
 - NepoOwen/rose-launcher (P2, MIT), commit `569c98d6db08f8aa3d247ae2759e885766f68796`: launcher hand-off.
 - Zheneq/EvoS (P5, AGPL-3.0), commit `72ba65d972efc59ecf6ba3aa651b1d62f5ffe518`: Glyph ticket XML structure.
+- The PS4 private-server stub in `captures/source_py` (MIT-0, docs/research/ps4-stub.md): the key exchange's order,
+  `KEY_EXCHANGE_DATA`, both directions re-keyed, `KEY_EXCHANGE` (`crates/libretrvd/src/kx.rs`).
 - eiz/libbg3 (MIT), commit `23c701a943a189a789163af40b0398e290d2681a`: `docs/bitknit2.txt` (the BitKnit 2 sketch) and
   the Granny reader in `libbg3.h` (section headers, compressed fixup tables).
 - Norbyte/lslib (MIT), commit `6f5f6987d10d8485876b8368431c948e4dea4f83`: the Granny curve formats
