@@ -18,21 +18,24 @@ reads the content it needs from your own game install, read-only.
 The other crates under `crates/` are libraries: the frame and message layers, the protocol schema and its code
 generator, content loaders, the world simulation and SQLite storage.
 
-## Build and install
+## Install
 
-A stable Rust toolchain with edition 2024 support is required.
+You need git and a recent Rust ([rustup.rs](https://rustup.rs)); there are no prebuilt binaries.
 
 ```sh
-cargo build --release -p libretrvd -p libretrvctl -p libretrv-tools
-sudo install -m 0755 target/release/trvd target/release/trvctl /usr/local/bin/
+git clone https://github.com/RickSteadX/LibreTRV.git LibreTRV && cd LibreTRV
+./libretrv import <game install> <dungeon archive> <dungeons folder> <content folder>
+./libretrv run
 ```
 
-There are no prebuilt binaries. [deploy/INSTALL.md](deploy/INSTALL.md) sets trvd up as a hardened systemd
-service, and [dns/README.md](dns/README.md) covers redirecting the client.
+[deploy/INSTALL.md](deploy/INSTALL.md) explains the three steps, a separate proxy server for the public address
+(`./libretrv proxy`) and troubleshooting. [deploy/system-service.md](deploy/system-service.md) sets trvd up by
+hand as a hardened systemd service instead, and [dns/README.md](dns/README.md) covers redirecting a Glyph client.
 
 ## Configuration
 
-trvd reads `/etc/trvd/trvd.yaml`; pass `--config <path>` to use another file. Every key is commented in
+`./libretrv run` writes and uses `server/trvd.yaml`. trvd itself reads `/etc/trvd/trvd.yaml`; pass
+`--config <path>` to use another file. Every key is commented in
 [deploy/trvd.example.yaml](deploy/trvd.example.yaml). At least set:
 
 - `install.path`: the game's `Games/Trove/Live` directory

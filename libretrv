@@ -1,0 +1,1088 @@
+#!/usr/bin/env bash
+# libretrv: install and run a LibreTRV server from this checkout (deploy/INSTALL.md).
+#
+#   ./libretrv import PATH...   bring in the game files and the content trvd reads (folders or zips)
+#   ./libretrv run              build trvd, configure it on the first run, start it in the foreground
+#   ./libretrv ctl ARGS...      trvctl on this server's admin socket
+#   ./libretrv proxy ADDRESS    the files for a separate proxy server holding the public address
+#   ./libretrv service          run the server as a systemd user unit instead
+#
+# Everything lands in ./server (--data DIR or LIBRETRV_DATA puts it elsewhere). git ignores that
+# folder: the game files and captured content never go into the repository.
+set -euo pipefail
+umask 077
+
+REPO=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+DATA=${LIBRETRV_DATA:-$REPO/server}
+TARGET=$(readlink -m -- "${CARGO_TARGET_DIR:-$REPO/target}")
+TRVD=$TARGET/release/trvd
+TRVCTL=$TARGET/release/trvctl
+# The tunnel to the proxy server (./libretrv proxy): this machine's end and the proxy's.
+TUN_HOME=10.66.0.2
+TUN_PROXY=10.66.0.1
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'libretrv: %s\n' "$*" >&2; }
+die() {
+	printf 'libretrv: %s\n' "$*" >&2
+	exit 1
+}
+
+usage() {
+	cat <<'EOF'
+usage: ./libretrv [--data DIR] COMMAND ...
+
+  import PATH...    bring in the game install (or a `trvd content-pack`), the dungeon archive,
+                    the dungeons folder, lairs, props, the starter hut and captured content
+                    files; folders and zips, detected by what they hold. Safe to run again.
+                      --copy   copy the game install instead of linking it
+                      --link   link every folder instead of copying it
+  run               build trvd and trvctl (release), write server/trvd.yaml on the first run,
+                    check it, write the players' kit and start trvd in the foreground
+                      --public ADDR   the address players use (a proxy's, a domain or an IP):
+                                      HTTPS login there, any source let in; `off` drops it
+                      --listen ADDR   this machine's address to serve on, instead of the one
+                                      its default route uses; `auto` goes back to that
+                      --no-build      use the binaries already built
+  ctl ARGS...       trvctl on this server's admin socket (./libretrv ctl --help)
+  proxy ADDRESS     write everything for a separate proxy server holding the players' public
+                    address (an IPv4 address or a domain), into server/proxy, and switch
+                    trvd.yaml to it; the keys are kept when run again
+                      --new-keys      make new WireGuard keys for both ends
+                      --off           serve without the proxy again
+  service           run the server as a systemd user unit (`service --remove` undoes it)
+  build             only build trvd and trvctl
+
+The server folder is ./server unless --data DIR or LIBRETRV_DATA names another.
+EOF
+}
+
+# The server folder, absolute; made 0700 on first use.
+set_data() {
+	[[ -n $1 ]] || die "--data needs a folder"
+	DATA=$(readlink -m -- "$1")
+}
+data_dir() {
+	if [[ ! -d $DATA ]]; then
+		mkdir -p -- "$DATA"
+		chmod 0700 -- "$DATA"
+	fi
+	if [[ $DATA == "$REPO"/* ]] && command -v git >/dev/null && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 &&
+		! git -C "$REPO" check-ignore -q -- "$DATA/libretrv.state"; then
+		warn "$DATA is inside the repository but not ignored by git: keep game files and captures out of commits"
+	fi
+}
+
+# Shown paths: relative to the current folder when below it.
+show() {
+	local p=$1
+	if [[ $p == "$PWD"/* ]]; then printf '%s' "${p#"$PWD"/}"; else printf '%s' "$p"; fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# The record of what was imported and chosen: server/libretrv.state, one key=value a line. Paths
+# below the server folder are kept relative to it, so the folder can move.
+
+state_file() { printf '%s/libretrv.state' "$DATA"; }
+state_get() {
+	local f
+	f=$(state_file)
+	[[ -f $f ]] || return 0
+	sed -n "s/^$1=//p" "$f" | tail -n 1
+}
+state_set() {
+	local key=$1 value=${2-} f tmp
+	[[ $value != *$'\n'* ]] || die "a path with a line break cannot be recorded: $value"
+	f=$(state_file)
+	tmp=$(mktemp "$f.XXXXXX")
+	{
+		if [[ -f $f ]]; then grep -v "^$key=" -- "$f" || true; fi
+		if [[ -n $value ]]; then printf '%s=%s\n' "$key" "$value"; fi
+	} | LC_ALL=C sort >"$tmp"
+	mv -f -- "$tmp" "$f"
+}
+# A recorded path, absolute.
+state_path() {
+	local v
+	v=$(state_get "$1")
+	[[ -n $v ]] || return 0
+	if [[ $v == /* ]]; then printf '%s' "$v"; else printf '%s/%s' "$DATA" "$v"; fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# Reading content files: the first line of every file trvcap cuts is a JSON meta record naming its
+# format (trv-... or, before the rename, troveps-...) and the capture it came from.
+
+meta_line() {
+	local line=''
+	IFS= read -r line <"$1" || true
+	printf '%s' "$line"
+}
+json_str() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<<"$2"; }
+json_num() { sed -n "s/.*[{,]\"$1\":\([0-9][0-9]*\).*/\1/p" <<<"$2"; }
+meta_format() {
+	local fmt
+	fmt=$(json_str format "$(meta_line "$1")")
+	fmt=${fmt#troveps-}
+	printf '%s' "${fmt#trv-}"
+}
+# The world connection a world entry or a map-column file was cut from: session|connection. An
+# entry and its map columns must come from the same one.
+pair_key() {
+	local line conn
+	line=$(meta_line "$1")
+	conn=$(json_num world_conn "$line")
+	[[ -n $conn ]] || conn=$(json_num conn "$line")
+	printf '%s|%s' "$(json_str session "$line")" "$conn"
+}
+# Whether a world entry is the geode hub's: its first world-data message (0x019F2382) names the
+# world, "Hub" or "Geode_Hub".
+is_geode_entry() {
+	local line b64='' n=0
+	[[ ${1,,} == *geode* ]] && return 0
+	while IFS= read -r line && ((n++ < 8)); do
+		if [[ $line == *'"type_id":"0x019F2382"'* ]]; then
+			b64=$(json_str bytes "$line")
+			break
+		fi
+	done <"$1"
+	[[ -n $b64 ]] && base64 -d <<<"$b64" 2>/dev/null | LC_ALL=C grep -ai geode >/dev/null
+}
+newest_mtime() {
+	local t
+	t=$(find "$1" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1)
+	printf '%s' "${t%.*}"
+}
+count_files() { find "$1" "${@:2}" -type f -printf '.' 2>/dev/null | wc -c; }
+
+# ---------------------------------------------------------------------------------------------
+# import
+
+# What a folder holds, checked before looking inside it.
+is_install() { [[ -f $1/manifest.txt && -f $1/Trove_x64.exe ]]; }
+is_archive() { [[ -d $1/lair && -d $1/shrine ]]; }
+is_props() { [[ -f $1/props.jsonl ]]; }
+is_dungeons() { [[ -n $(find "$1" -mindepth 2 -maxdepth 2 -type f -name '*.dungeon' -print -quit 2>/dev/null) ]]; }
+lair_names=(-maxdepth 1 -regextype posix-extended -regex '.*/[a-z]+_[0-9]+_[A-Z]+\.blueprint')
+is_lairs() { [[ -n $(find "$1" "${lair_names[@]}" -type f -print -quit 2>/dev/null) ]]; }
+
+declare -A CANDS=() ZIPS=()
+SKIPPED=()
+XTMP=''
+
+# Where a path came from: a zip's paths are shown as ZIP:INSIDE.
+origin() {
+	local p=$1 top
+	if [[ -n $XTMP && $p == "$XTMP"/* ]]; then
+		top=${p#"$XTMP"/}
+		top=${top%%/*}
+		printf '%s:%s' "$(show "${ZIPS[$top]}")" "${p#"$XTMP/$top"/}"
+	else
+		show "$p"
+	fi
+}
+
+# cand SLOT SORT-KEY PATH: a candidate for a slot; the highest key (version order) wins.
+cand() { CANDS[$1]+="$2"$'\t'"$3"$'\n'; }
+pick() {
+	[[ -n ${CANDS[$1]-} ]] || return 0
+	printf '%s' "${CANDS[$1]}" | LC_ALL=C sort -t $'\t' -k1,1Vr | sed -n '1s/^[^\t]*\t//p'
+}
+others() {
+	[[ -n ${CANDS[$1]-} ]] || return 0
+	printf '%s' "${CANDS[$1]}" | LC_ALL=C sort -t $'\t' -k1,1Vr | sed -n '2,$s/^[^\t]*\t//p'
+}
+
+scan_file() {
+	local f=$1 fmt created key
+	fmt=$(meta_format "$f")
+	created=$(json_str created_utc "$(meta_line "$f")")
+	case $fmt in
+	world-entry/2)
+		if is_geode_entry "$f"; then cand geode_entry "$created" "$f"; else cand entry "$created" "$f"; fi
+		;;
+	map-columns/1) cand map_columns "$created" "$f" ;;
+	base-stats/1) cand base_stats "$created" "$f" ;;
+	cornerstone/1)
+		key=0
+		[[ ${f##*/} == *starter* ]] && key=1
+		cand starter_cornerstone "$key $created" "$f"
+		;;
+	product-books/1) cand product_books "$created" "$f" ;;
+	spawn-templates/1) cand spawn_templates "$created" "$f" ;;
+	world-entry/1) SKIPPED+=("$f: an older cut; trvd reads the world-entry/2 file (trvcap world-entry --without-own-entity)") ;;
+	profile-template/1 | component-stubs/1 | class-templates/1) SKIPPED+=("$f: trvd no longer reads ${fmt%/*} files") ;;
+	'') SKIPPED+=("$f: not a content file (no trvcap header)") ;;
+	*) SKIPPED+=("$f: unknown content ($fmt)") ;;
+	esac
+}
+
+scan_dir() {
+	local d=$1 depth=$2 key e
+	if is_install "$d"; then
+		cand install "$(sed -n '/^version /{s///p;q}' "$d/manifest.txt")" "$d"
+		return
+	fi
+	if [[ -d $d/Games/Trove/Live ]] && is_install "$d/Games/Trove/Live"; then
+		scan_dir "$d/Games/Trove/Live" "$depth"
+		return
+	fi
+	if is_archive "$d"; then
+		key=0
+		[[ $d =~ /v([0-9][0-9.]*)/blueprints/poi$ ]] && key=${BASH_REMATCH[1]}
+		cand dungeon_archive "$key" "$d"
+		return
+	fi
+	if is_props "$d"; then
+		cand props "$(newest_mtime "$d")" "$d"
+		return
+	fi
+	if is_dungeons "$d"; then
+		cand dungeons "$(newest_mtime "$d")" "$d"
+		return
+	fi
+	if is_lairs "$d"; then
+		cand lairs "$(newest_mtime "$d")" "$d"
+		return
+	fi
+	((depth < 5)) || return 0
+	while IFS= read -r -d '' e; do
+		if [[ -d $e ]]; then
+			scan_dir "$e" $((depth + 1))
+		elif [[ $e == *.jsonl ]]; then
+			scan_file "$e"
+		fi
+	done < <(find "$d" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) -print0 2>/dev/null | sort -z)
+}
+
+unpack() {
+	local zip=$1 dir=$2
+	mkdir -p -- "$dir"
+	if command -v unzip >/dev/null; then
+		unzip -q -o -- "$zip" -d "$dir"
+	elif command -v bsdtar >/dev/null; then
+		bsdtar -xf "$zip" -C "$dir"
+	elif command -v python3 >/dev/null; then
+		python3 -I -m zipfile -e "$zip" "$dir"
+	else
+		die "cannot open $zip: install unzip (apt install unzip, pacman -S unzip)"
+	fi
+}
+
+# What a slot holds, in a few words.
+describe() {
+	local slot=$1 p=$2 line
+	case $slot in
+	install) printf 'build %s' "$(sed -n '/^version /{s///p;q}' "$p/manifest.txt")" ;;
+	dungeon_archive) printf '%s lair and %s shrine blueprints' "$(count_files "$p/lair" -name '*.blueprint')" "$(count_files "$p/shrine" -name '*.blueprint')" ;;
+	dungeons) printf '%s dungeon kits' "$(find "$p" -mindepth 2 -maxdepth 2 -type f -name '*.dungeon' -printf '.' | wc -c)" ;;
+	lairs) printf '%s lairs' "$(find "$p" "${lair_names[@]}" -type f -printf '.' | wc -c)" ;;
+	props) printf '%s props' "$(count_files "$p" -maxdepth 1 -name '*.blueprint')" ;;
+	*)
+		line=$(meta_line "$p")
+		printf 'cut %s' "$(json_str created_utc "$line" | cut -c1-10)"
+		case $slot in
+		entry | geode_entry) [[ $line == *'"complete":false'* ]] && printf ', marked incomplete by trvcap' ;;
+		*map_columns) printf ', %s columns' "$(json_num columns "$line")" ;;
+		esac
+		;;
+	esac
+	return 0
+}
+
+# place SLOT SOURCE: copy, link or (out of an unpacked zip) move it into server/content/SLOT.
+COPY_INSTALL=0 LINK_ALL=0
+place() {
+	local slot=$1 src=$2 how dest new old content=$DATA/content
+	if [[ -n $XTMP && $src == "$XTMP"/* ]]; then
+		how=move
+	elif [[ -d $src ]] && { ((LINK_ALL)) || { [[ $slot == install ]] && ((!COPY_INSTALL)); }; }; then
+		how=link
+	else
+		how=copy
+	fi
+	mkdir -p -- "$content"
+	new=$content/.new-$slot old=$content/.old-$slot
+	rm -rf -- "$new" "$old"
+	if [[ -d $src ]]; then
+		dest=content/$slot
+		case $how in
+		link) ln -s -- "$(readlink -f -- "$src")" "$new" ;;
+		move) mv -- "$src" "$new" ;;
+		copy) cp -R --preserve=timestamps -- "$src" "$new" ;;
+		esac
+	else
+		dest=content/$slot/${src##*/}
+		mkdir -p -- "$new"
+		case $how in
+		move) mv -- "$src" "$new/" ;;
+		*) cp --preserve=timestamps -- "$src" "$new/" ;;
+		esac
+	fi
+	[[ $how == link ]] || chmod -R go-rwx -- "$new"
+	if [[ -e $content/$slot || -L $content/$slot ]]; then mv -- "$content/$slot" "$old"; fi
+	mv -- "$new" "$content/$slot"
+	rm -rf -- "$old"
+	state_set "$slot" "$dest"
+	printf '  %-20s %s (%s, %s)\n' "$slot" "$(origin "$src")" "$(describe "$slot" "$DATA/$dest")" "${how/move/unpacked}"
+}
+
+cmd_import() {
+	local arg n=0 many=0 slot best other key entry_key geode_key mc
+	local -a paths=()
+	while (($#)); do
+		case $1 in
+		--copy) COPY_INSTALL=1 ;;
+		--link) LINK_ALL=1 ;;
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		-h | --help)
+			usage
+			return 0
+			;;
+		-*) die "import: unknown option $1" ;;
+		*) paths+=("$1") ;;
+		esac
+		shift
+	done
+	((${#paths[@]})) || die "import: name the folders or zips to bring in (./libretrv import --help)"
+	data_dir
+	XTMP=$(mktemp -d "$DATA/.import.XXXXXX")
+	trap 'rm -rf -- "$XTMP"' EXIT
+	for arg in "${paths[@]}"; do
+		if [[ -d $arg ]]; then
+			scan_dir "$(readlink -f -- "$arg")" 0
+		elif [[ -f $arg && $(head -c 4 -- "$arg" | od -An -tx1 | tr -d ' \n') == 504b0304 ]]; then
+			n=$((n + 1))
+			say "unpacking $arg"
+			ZIPS[$n]=$(readlink -f -- "$arg")
+			unpack "$arg" "$XTMP/$n"
+			scan_dir "$XTMP/$n" 0
+		elif [[ -f $arg && $arg == *.jsonl ]]; then
+			scan_file "$(readlink -f -- "$arg")"
+		elif [[ -e $arg ]]; then
+			SKIPPED+=("$arg: neither a folder, a zip nor a content file")
+		else
+			die "import: $arg: no such file or folder"
+		fi
+	done
+
+	say "importing into $(show "$DATA"):"
+	for slot in install dungeon_archive dungeons lairs props entry geode_entry base_stats starter_cornerstone product_books spawn_templates; do
+		best=$(pick "$slot")
+		[[ -n $best ]] || continue
+		place "$slot" "$best"
+		while IFS= read -r other; do
+			[[ -n $other ]] || continue
+			printf '  %-20s also found, not used: %s\n' '' "$(origin "$other")"
+			many=1
+		done < <(others "$slot")
+	done
+	# Map columns go with the entry cut from the same world connection: the hub's or the geode's.
+	entry_key='' geode_key=''
+	[[ -z $(state_get entry) ]] || entry_key=$(pair_key "$(state_path entry)")
+	[[ -z $(state_get geode_entry) ]] || geode_key=$(pair_key "$(state_path geode_entry)")
+	if [[ -n ${CANDS[map_columns]-} ]]; then
+		while IFS=$'\t' read -r key mc; do
+			[[ -n $mc ]] || continue
+			case $(pair_key "$mc") in
+			"$entry_key") cand hub_map_columns "$key" "$mc" ;;
+			"$geode_key") cand geode_map_columns "$key" "$mc" ;;
+			*) SKIPPED+=("$mc: map columns of a capture whose hub entry is not imported (both must come from the same world connection)") ;;
+			esac
+		done <<<"${CANDS[map_columns]}"
+	fi
+	best=$(pick hub_map_columns)
+	[[ -z $best ]] || place map_columns "$best"
+	best=$(pick geode_map_columns)
+	[[ -z $best ]] || place geode_map_columns "$best"
+	for other in "${SKIPPED[@]}"; do say "  skipped $(origin "$other")"; done
+	((!many)) || say "  (the newest of a kind is used: import one file or folder alone to choose another)"
+
+	if [[ -n $(state_get install) && -n $(state_get entry) ]]; then
+		say "ready: ./libretrv run"
+	else
+		[[ -n $(state_get install) ]] || say "still needed: the game install (its Games/Trove/Live folder) or a trvd content-pack"
+		[[ -n $(state_get entry) ]] || say "still needed: the hub entry, a trv-world-entry/2 file (trvcap world-entry --without-own-entity)"
+	fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# build
+
+build() {
+	local v major minor commit
+	if ! command -v cargo >/dev/null; then
+		if [[ -x $TRVD && -x $TRVCTL ]]; then
+			warn "cargo is not installed: using the trvd and trvctl built before"
+			return
+		fi
+		die "cargo, Rust's build tool, is not installed. Install Rust from https://rustup.rs (distribution packages are often too old), open a new terminal and run this again."
+	fi
+	v=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p') || v=''
+	if [[ -n $v ]]; then
+		read -r major minor <<<"$v"
+		if ((major == 1 && minor < 88)); then
+			die "Rust 1.$minor is too old for LibreTRV, which needs 1.88 or newer: rustup update (or install Rust from https://rustup.rs)"
+		fi
+	fi
+	if [[ -x $TRVD && -x $TRVCTL ]]; then
+		say "building trvd and trvctl (release; only what changed)"
+	else
+		say "building trvd and trvctl (release; the first build takes several minutes)"
+	fi
+	commit=$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null) || commit=''
+	# nice -n 39 lands at 19, the lowest priority, whatever niceness this shell was given.
+	(cd "$REPO" && env ${commit:+TRVD_COMMIT=$commit} nice -n 39 cargo build --release --locked --quiet -p libretrvd -p libretrvctl) ||
+		die "the build failed (above). A Rust older than the code needs is the usual cause: rustup update"
+}
+
+# ---------------------------------------------------------------------------------------------
+# run: server/trvd.yaml from the record, then trvd
+
+CONFIG='' GEN='' FIRST_RUN=0
+GEN_NOTES=()
+set_config_paths() {
+	CONFIG=$DATA/trvd.yaml
+	GEN=$DATA/.trvd.yaml.generated
+}
+
+# This script as the user types it, with --data when that is not the default.
+self_cmd() {
+	local s
+	if [[ $REPO == "$PWD" ]]; then s=./libretrv; else s=$(show "$REPO/libretrv"); fi
+	[[ $s == */* ]] || s=./$s
+	[[ $DATA == "$REPO/server" ]] || s+=" --data $(show "$DATA")"
+	printf '%s' "$s"
+}
+
+is_ipv4() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
+# Loopback, private (RFC 1918) or the tailnet's shared range: where plain HTTP may listen.
+is_private4() {
+	local a b
+	is_ipv4 "$1" || return 1
+	IFS=. read -r a b _ <<<"$1"
+	((a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127)))
+}
+check_host() {
+	[[ $2 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] ||
+		die "$1: '$2' is neither an IPv4 address nor a host name (no scheme, port or path)"
+}
+# The address the default route leaves from: this machine's on its LAN, or a VPS's own. Nothing
+# is sent.
+primary_addr() {
+	command -v ip >/dev/null || return 0
+	ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true
+}
+has_addr() { ip -4 -o addr show 2>/dev/null | grep -F " $1/" >/dev/null; }
+yq() {
+	local v=${1//\\/\\\\}
+	printf '"%s"' "${v//\"/\\\"}"
+}
+# A value of the configuration as it is now, the owner's edits included: KEY at two spaces' indent.
+cfg_value() {
+	local v
+	v=$(sed -n "s/^  $1: *//p" "$CONFIG" 2>/dev/null | sed -n 1p) || v=''
+	v=${v%\"}
+	printf '%s' "${v#\"}"
+}
+
+# gen_config: the configuration the record asks for, on stdout. What it leaves out goes to
+# GEN_NOTES, so it runs in this shell, not in a $(...).
+gen_config() {
+	local lan public proxy url pub entry mc slot path sock
+	local -a as=(127.0.0.1:6560) world=(127.0.0.1) auth=(127.0.0.1:8791) cidrs=() proxies=()
+	GEN_NOTES=()
+	lan=$(state_get listen)
+	[[ -n $lan ]] || lan=$(primary_addr)
+	[[ $lan != 127.* ]] || lan=''
+	public=$(state_get public)
+	proxy=$(state_get proxy)
+	if [[ -n $lan && $lan != "$TUN_HOME" ]]; then
+		as+=("$lan:6560")
+		world+=("$lan")
+		if is_private4 "$lan"; then
+			auth+=("$lan:8791")
+		else
+			GEN_NOTES+=("$lan is a public address: the login endpoint speaks plain HTTP, so it stays on loopback (use --public with a proxy or Caddy in front)")
+		fi
+	fi
+	if [[ $proxy == on ]]; then
+		as+=("$TUN_HOME:6560")
+		world+=("$TUN_HOME")
+		auth+=("$TUN_HOME:8791")
+	fi
+	if [[ -n $public ]]; then
+		pub=$public url=https://$public
+		cidrs=(0.0.0.0/0 '"::/0"')
+		if [[ $proxy == on ]]; then proxies=("$TUN_PROXY/32"); else proxies=(127.0.0.1/32 '"::1/128"'); fi
+	else
+		pub=${lan:-127.0.0.1}
+		if [[ -n $lan ]] && is_private4 "$lan"; then url=http://$lan:8791; else url=http://127.0.0.1:8791; fi
+		cidrs=(127.0.0.0/8 '"::1/128"' 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 '"fc00::/7"')
+		[[ -n $lan ]] || GEN_NOTES+=("no network address found: only a client on this machine can play (--listen ADDR names one)")
+	fi
+	for slot in install entry; do
+		[[ -e $(state_path "$slot") ]] || die "the imported $slot is gone ($(state_path "$slot")): import it again"
+	done
+	entry=$(state_path entry)
+	mc=$(state_path map_columns)
+	if [[ -n $mc && $(pair_key "$mc") != "$(pair_key "$entry")" ]]; then
+		GEN_NOTES+=("map columns left out: they are not from the hub entry's capture")
+		mc=''
+	fi
+	sock=$DATA/admin.sock
+	((${#sock} < 100)) || die "the admin socket path $sock is too long for a Unix socket: put the server folder (--data) somewhere shorter"
+	opt() { # KEY SLOT [INDENT]
+		local p
+		p=$(state_path "$2")
+		[[ -n $p ]] || return 0
+		if [[ -e $p ]]; then
+			printf '%s%s: %s\n' "${3-  }" "$1" "$(yq "$p")"
+		else
+			GEN_NOTES+=("$2 left out: $p is gone")
+		fi
+	}
+	items() { # ITEM...: a YAML list at four spaces, or [] for none
+		if (($#)); then
+			printf '\n'
+			printf '    - %s\n' "$@"
+		else
+			printf ' []\n'
+		fi
+	}
+
+	cat <<EOF
+# trvd.yaml of this LibreTRV server, written by ./libretrv from server/libretrv.state: the imports
+# and the --listen, --public and proxy choices. While it stays as written, ./libretrv rewrites it
+# when those change. Once you edit it, it is yours: ./libretrv leaves it alone and writes what it
+# would have written to trvd.yaml.new instead. deploy/trvd.example.yaml explains every key.
+
+install:
+  path: $(yq "$(state_path install)")
+
+listen:
+  # The AuthServer (port 6560, fixed by the game) and the worlds (one port each, 37001 up).
+EOF
+	printf '  as:'
+	items "${as[@]}"
+	printf '  world:'
+	items "${world[@]}"
+	cat <<EOF
+  # The login endpoint the game's login window posts to: plain HTTP, so on loopback, private and
+  # tunnel addresses only, with HTTPS in front of it for players elsewhere (auth.public_url).
+EOF
+	printf '  auth:'
+	items "${auth[@]}"
+	cat <<EOF
+
+world:
+  # The address clients are sent to: every player must reach it.
+  public_world_address: $pub
+  entry_content: $(yq "$entry")
+  map_stream: true
+EOF
+	[[ -z $mc ]] || printf '  map_columns: %s\n' "$(yq "$mc")"
+	opt base_stats base_stats
+	cat <<EOF
+  # New accounts begin in the tutorial and pick their starter class there.
+  tutorial: true
+EOF
+	opt starter_cornerstone starter_cornerstone
+	opt dungeon_archive dungeon_archive
+	opt dungeons dungeons
+	opt lairs lairs
+	opt props props
+	if [[ -n $(state_get geode_entry) && -e $(state_path geode_entry) ]]; then
+		printf '  geode_hub:\n'
+		opt entry_content geode_entry '    '
+		path=$(state_path geode_map_columns)
+		if [[ -n $path && $(pair_key "$path") == "$(pair_key "$(state_path geode_entry)")" ]]; then
+			opt map_columns geode_map_columns '    '
+		fi
+	fi
+	if [[ -n $(state_get product_books)$(state_get spawn_templates) ]]; then
+		printf '  # Read and checked at start, no longer used (deploy/trvd.example.yaml).\n'
+		opt product_books product_books
+		opt spawn_templates spawn_templates
+	fi
+	cat <<EOF
+
+store:
+  db_path: $(yq "$DATA/trvd.db")
+
+admin:
+  socket: $(yq "$sock")
+  group: null
+  # The first account to sign up is account 1: its "!" chat lines are admin commands (!help).
+  chat_accounts: [1]
+
+access:
+  # Who may open game connections; an account still needs a sign-up.
+EOF
+	printf '  allowed_cidrs:'
+	items "${cidrs[@]}"
+	cat <<EOF
+
+protocol:
+  profiles_dir: $(yq "$REPO/protocol/profiles")
+  schemas_dir: $(yq "$REPO/protocol/schemas")
+  secrets_dir: $(yq "$DATA/secrets")
+
+logging:
+  level: info
+  format: text
+
+auth:
+  # trvd's own accounts: players start TRV from the kit (server/kit) and sign up in the game's
+  # login window with an invite code (./libretrv ctl invite create).
+  mode: libre
+  signup: invite
+  secrets_dir: $(yq "$DATA/auth")
+  public_url: $url
+EOF
+	printf '  trusted_proxies:'
+	items "${proxies[@]}"
+	cat <<EOF
+  # Every connection re-keyed with the kit's server.pem.
+  key_exchange: require
+EOF
+}
+
+# The changed lines between two configurations, indented.
+config_diff() { diff -U0 -- "$1" "$2" | sed -n 's/^\([-+]\)\([^-+]\)/  \1\2/p' || true; }
+
+# Writes server/trvd.yaml on the first run. Later it rewrites it only while it is still as written
+# (server/.trvd.yaml.generated); an edited one stays, and the new one goes beside it as .new.
+write_config() {
+	local tmp note
+	tmp=$(mktemp "$DATA/.trvd.yaml.XXXXXX")
+	gen_config >"$tmp"
+	for note in "${GEN_NOTES[@]}"; do warn "$note"; done
+	if [[ ! -f $CONFIG ]]; then
+		cp -- "$tmp" "$GEN"
+		mv -f -- "$tmp" "$CONFIG"
+		FIRST_RUN=1
+		say "wrote $(show "$CONFIG")"
+	elif [[ -f $GEN ]] && cmp -s -- "$tmp" "$GEN"; then
+		rm -f -- "$tmp"
+	elif [[ -f $GEN ]] && cmp -s -- "$CONFIG" "$GEN"; then
+		say "updating $(show "$CONFIG"), unchanged since written:"
+		config_diff "$GEN" "$tmp"
+		cp -- "$tmp" "$GEN"
+		mv -f -- "$tmp" "$CONFIG"
+	else
+		warn "$(show "$CONFIG") has your edits, so it stays as it is. What ./libretrv would write now is in $(show "$CONFIG").new; carry these changes over by hand:"
+		[[ ! -f $GEN ]] || config_diff "$GEN" "$tmp" >&2
+		cp -- "$tmp" "$GEN"
+		mv -f -- "$tmp" "$CONFIG.new"
+	fi
+}
+
+# A configuration that listens on the tunnel's address needs the tunnel up before trvd binds it.
+tunnel_check() {
+	grep -E "(^|[^0-9.])${TUN_HOME//./\\.}([^0-9]|$)" -- "$CONFIG" >/dev/null || return 0
+	command -v ip >/dev/null || return 0
+	! has_addr "$TUN_HOME" || return 0
+	die "$(show "$CONFIG") listens on the tunnel's address $TUN_HOME, which is not up. Bring the tunnel up first:
+  sudo systemctl enable --now wg-quick@trv0
+($(self_cmd) proxy --off serves without the proxy again.)"
+}
+
+make_zip() {
+	local stage=$DATA/.kit-zip new=$DATA/.libretrv-kit.new.zip
+	rm -rf -- "$stage" "$new"
+	mkdir -p -- "$stage"
+	cp -R -- "$DATA/kit" "$stage/libretrv-kit"
+	if command -v zip >/dev/null; then
+		(cd "$stage" && zip -qr "$new" libretrv-kit)
+	elif command -v python3 >/dev/null; then
+		(cd "$stage" && python3 -I -m zipfile -c "$new" libretrv-kit)
+	elif command -v bsdtar >/dev/null; then
+		bsdtar -a -cf "$new" -C "$stage" libretrv-kit
+	else
+		warn "no zip, python3 or bsdtar here: the kit is the folder $(show "$DATA/kit") only"
+		rm -rf -- "$stage"
+		return 0
+	fi
+	mv -f -- "$new" "$DATA/libretrv-kit.zip"
+	rm -rf -- "$stage"
+}
+
+cmd_run() {
+	local nobuild=0 public='' listen='' setp=0 setl=0 out rc=0 self
+	while (($#)); do
+		case $1 in
+		--public | --listen)
+			(($# >= 2)) || die "run: $1 needs an address"
+			if [[ $1 == --public ]]; then public=$2 setp=1; else listen=$2 setl=1; fi
+			shift
+			;;
+		--public=*) public=${1#*=} setp=1 ;;
+		--listen=*) listen=${1#*=} setl=1 ;;
+		--no-build) nobuild=1 ;;
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		-h | --help)
+			usage
+			return 0
+			;;
+		*) die "run: unknown argument $1 (./libretrv run --help)" ;;
+		esac
+		shift
+	done
+	data_dir
+	set_config_paths
+	self=$(self_cmd)
+	[[ -n $(state_get install) ]] || die "no game install imported yet: $self import <your Games/Trove/Live folder, or a trvd content-pack>"
+	[[ -n $(state_get entry) ]] || die "no hub entry imported yet: $self import <the trv-world-entry/2 file, or the folder holding it>"
+	if ((setp)); then
+		if [[ $public == off ]]; then
+			state_set public ''
+			state_set proxy ''
+		else
+			check_host --public "$public"
+			state_set public "$public"
+		fi
+	fi
+	if ((setl)); then
+		if [[ $listen == auto ]]; then
+			state_set listen ''
+		else
+			is_ipv4 "$listen" || die "--listen: '$listen' is not an IPv4 address of this machine"
+			state_set listen "$listen"
+		fi
+	fi
+	((nobuild)) || build
+	[[ -x $TRVD && -x $TRVCTL ]] || die "trvd and trvctl are not built: $self build"
+	write_config
+	tunnel_check
+	mkdir -p -- "$DATA/auth" "$DATA/secrets"
+	if [[ ! -f $DATA/auth/ticket.key ]]; then
+		out=$("$TRVD" --config "$CONFIG" auth init 2>&1) || die "trvd auth init failed: $out"
+		say "wrote the login's signing key and the key exchange's keys into $(show "$DATA/auth")"
+	fi
+	out=$("$TRVD" --config "$CONFIG" check-config 2>&1) || rc=$?
+	if ((rc || FIRST_RUN)); then
+		printf '%s\n' "$out"
+	else
+		grep -E '^(warning|error):' <<<"$out" || true
+	fi
+	((rc == 0)) || die "trvd check-config found problems (above): fix them in $(show "$CONFIG"), or import again"
+	rm -rf -- "$DATA/kit.new"
+	out=$("$TRVD" --config "$CONFIG" auth kit --out "$DATA/kit.new" 2>&1) || die "trvd auth kit failed: $out"
+	rm -rf -- "$DATA/kit"
+	mv -- "$DATA/kit.new" "$DATA/kit"
+	make_zip
+
+	cat <<EOF
+
+LibreTRV starts now; Ctrl-C stops it.
+  players connect to  $(cfg_value public_world_address) (port 6560, worlds 37001 up), log in at $(cfg_value public_url)
+  players' kit        $(show "$DATA/kit")/ and $(show "$DATA/libretrv-kit.zip")
+  first invite        $self ctl invite create --uses 1 --days 7 --note me
+                      (in another terminal). The first account to sign up becomes account 1,
+                      the in-game admin (admin.chat_accounts: [1]); $self ctl account list
+                      shows it.
+  configuration       $(show "$CONFIG")
+
+EOF
+	exec "$TRVD" --config "$CONFIG"
+}
+
+admin_socket() {
+	local s=''
+	[[ ! -f $CONFIG ]] || s=$(cfg_value socket)
+	printf '%s' "${s:-$DATA/admin.sock}"
+}
+
+cmd_ctl() {
+	set_config_paths
+	[[ -x $TRVCTL ]] || die "trvctl is not built: $(self_cmd) build"
+	exec "$TRVCTL" --socket "$(admin_socket)" "$@"
+}
+
+# ---------------------------------------------------------------------------------------------
+# service: a systemd user unit running `./libretrv run --no-build`. trvd replaces the script, so it
+# is the unit's main process and tells systemd when it is ready.
+
+unit_quote() {
+	local v=${1//%/%%}
+	printf '"%s"' "${v//\"/\\\"}"
+}
+cmd_service() {
+	local remove=0 unitdir unit linger
+	while (($#)); do
+		case $1 in
+		--remove) remove=1 ;;
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		*) die "service: unknown argument $1" ;;
+		esac
+		shift
+	done
+	command -v systemctl >/dev/null || die "systemctl not found: the service needs systemd (or keep using $(self_cmd) run)"
+	unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+	unit=$unitdir/libretrv.service
+	if ((remove)); then
+		systemctl --user disable --now libretrv.service 2>/dev/null || true
+		rm -f -- "$unit"
+		systemctl --user daemon-reload
+		say "removed $unit"
+		return 0
+	fi
+	set_config_paths
+	[[ -f $CONFIG ]] || die "run $(self_cmd) run once first: it writes the configuration and the kit"
+	if [[ -x $TRVCTL ]] && "$TRVCTL" --socket "$(admin_socket)" status >/dev/null 2>&1; then
+		die "trvd is running already: stop it (Ctrl-C) first, then $(self_cmd) service"
+	fi
+	mkdir -p -- "$unitdir"
+	cat >"$unit" <<EOF
+# The LibreTRV server of $REPO, written by ./libretrv service.
+# After a git pull: ./libretrv build, then systemctl --user restart libretrv.
+[Unit]
+Description=LibreTRV server (trvd)
+Documentation=file://$REPO/deploy/INSTALL.md
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=$(unit_quote "$REPO/libretrv") --data $(unit_quote "$DATA") run --no-build
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
+EOF
+	chmod 0644 -- "$unit"
+	systemctl --user daemon-reload
+	systemctl --user enable --now libretrv.service
+	say "installed and started $unit"
+	say "  logs: journalctl --user -u libretrv -f    stop: systemctl --user stop libretrv"
+	linger=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null) || linger=''
+	if [[ $linger == no ]]; then
+		if loginctl enable-linger "$USER" 2>/dev/null; then
+			say "  it now runs while you are logged out too, and starts at boot (loginctl enable-linger)"
+		else
+			say "  to keep it running while you are logged out, and start it at boot: sudo loginctl enable-linger $USER"
+		fi
+	fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# proxy: everything for a separate server that holds the players' public address, as the potato
+# runbook's VPS does (docs/runbooks/potato.md): a WireGuard tunnel, TCP 6560 and 37001-37999
+# forwarded through it by destination NAT without masquerade, so trvd sees each player's own
+# address, this machine routing its replies back through the tunnel by policy, and Caddy for the
+# login endpoint's HTTPS.
+
+# WireGuard keys: wg when it is installed, else openssl's X25519 (raw 32 bytes, base64).
+wg_genkey() {
+	if command -v wg >/dev/null; then
+		wg genkey
+	else
+		openssl genpkey -algorithm X25519 -outform DER | tail -c 32 | base64
+	fi
+}
+wg_pubkey() { # the private key on stdin
+	if command -v wg >/dev/null; then
+		wg pubkey
+	else
+		# The private key as PKCS#8 DER: the fixed X25519 prefix, then its 32 bytes.
+		{
+			printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'
+			base64 -d
+		} | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+	fi
+}
+wg_genpsk() {
+	if command -v wg >/dev/null; then wg genpsk; else openssl rand -base64 32; fi
+}
+
+caddyfile() {
+	local addr=$1 up=$TUN_HOME:8791
+	cat <<EOF
+# Caddyfile of the LibreTRV proxy, written by ./libretrv proxy: HTTPS for the game's login window,
+# passed through the tunnel to trvd's login endpoint (listen.auth). Caddy sets X-Forwarded-For to
+# the player's address, which trvd takes from $TUN_PROXY (auth.trusted_proxies).
+EOF
+	if is_ipv4 "$addr"; then
+		cat <<EOF
+{
+	# A client sends no server name to an IP address: answer it with this site's certificate.
+	default_sni $addr
+}
+
+https://$addr {
+	# No public certificate for a bare IP address: Caddy's own CA signs one. The game checks only
+	# that the certificate names the host, not who signed it.
+	tls internal
+	reverse_proxy $up
+}
+EOF
+	else
+		cat <<EOF
+
+$addr {
+	# The certificate comes from Let's Encrypt: $addr must point at this server, and TCP 80 and
+	# 443 must be open.
+	reverse_proxy $up
+}
+EOF
+	fi
+}
+
+cmd_proxy() {
+	local addr='' off=0 newkeys=0 p b home_key home_pub proxy_key proxy_pub psk k self wg_line
+	while (($#)); do
+		case $1 in
+		--off) off=1 ;;
+		--new-keys) newkeys=1 ;;
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		-h | --help)
+			usage
+			return 0
+			;;
+		-*) die "proxy: unknown option $1" ;;
+		*)
+			[[ -z $addr ]] || die "proxy: one address only"
+			addr=$1
+			;;
+		esac
+		shift
+	done
+	data_dir
+	set_config_paths
+	self=$(self_cmd)
+	if ((off)); then
+		state_set proxy ''
+		state_set public ''
+		say "proxy mode off: the server serves this machine's own addresses again ($(show "$DATA/proxy") stays until you delete it)"
+		if [[ -n $(state_get install) && -n $(state_get entry) ]]; then write_config; fi
+		return 0
+	fi
+	[[ -n $addr ]] || die "proxy: name the proxy server's public address, an IPv4 address or a domain that points at it"
+	check_host proxy "$addr"
+	is_ipv4 "$addr" && is_private4 "$addr" && warn "$addr is a private address: players on the internet cannot reach it"
+	command -v wg >/dev/null || command -v openssl >/dev/null ||
+		die "proxy: neither wg nor openssl is installed to make the WireGuard keys (apt install openssl, pacman -S openssl)"
+	p=$DATA/proxy
+	b=$p/for-proxy
+	mkdir -p -- "$p/keys" "$b"
+	chmod 0700 -- "$p" "$p/keys" "$b"
+	if ((newkeys)) || [[ ! -s $p/keys/home.key || ! -s $p/keys/proxy.key || ! -s $p/keys/psk ]]; then
+		wg_genkey >"$p/keys/home.key"
+		wg_genkey >"$p/keys/proxy.key"
+		wg_genpsk >"$p/keys/psk"
+		say "made new WireGuard keys for both ends of the tunnel"
+	fi
+	wg_pubkey <"$p/keys/home.key" >"$p/keys/home.pub"
+	wg_pubkey <"$p/keys/proxy.key" >"$p/keys/proxy.pub"
+	chmod 0600 -- "$p"/keys/*
+	home_key=$(<"$p/keys/home.key") home_pub=$(<"$p/keys/home.pub")
+	proxy_key=$(<"$p/keys/proxy.key") proxy_pub=$(<"$p/keys/proxy.pub") psk=$(<"$p/keys/psk")
+	for k in "$home_key" "$home_pub" "$proxy_key" "$proxy_pub" "$psk"; do
+		[[ $k =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "proxy: a WireGuard key in $(show "$p/keys") is not 32 bytes of base64; $self proxy --new-keys $addr makes new ones"
+	done
+
+	# The proxy's end and this machine's, from the potato's files: their own header in place of
+	# the templates', and a preshared key added to the peer.
+	{
+		printf '# /etc/wireguard/trv0.conf of the LibreTRV proxy, its end of the tunnel to trvd, written by\n'
+		printf '# ./libretrv proxy from deploy/potato/vps/wg0.conf; setup.sh places it. It holds a private\n'
+		printf '# key: keep it 0600.\n'
+		sed -e '1,/^\[Interface\]/{/^#/d}' -e "s|@VPS_PRIVATE_KEY@|$proxy_key|" -e "s|@POTATO_PUBLIC_KEY@|$home_pub|" \
+			-e "/^PublicKey = /a PresharedKey = $psk" "$REPO/deploy/potato/vps/wg0.conf"
+	} >"$b/trv0.conf"
+	{
+		printf "# /etc/wireguard/trv0.conf: this machine's end of the tunnel to the LibreTRV proxy at %s,\n" "$addr"
+		printf '# written by ./libretrv proxy from deploy/potato/wg0.conf. Bring it up before trvd:\n'
+		printf '#   sudo install -m 0600 trv0.conf /etc/wireguard/ && sudo systemctl enable --now wg-quick@trv0\n'
+		printf '# It holds a private key: keep it 0600 and out of git.\n'
+		sed -e '1,/^\[Interface\]/{/^#/d}' -e "s|@POTATO_PRIVATE_KEY@|$home_key|" -e "s|@VPS_PUBLIC_KEY@|$proxy_pub|" \
+			-e "s|@VPS_ADDR@|$addr|" -e "/^PublicKey = /a PresharedKey = $psk" "$REPO/deploy/potato/wg0.conf"
+	} >"$p/trv0.conf"
+	{
+		printf '#!/usr/sbin/nft -f\n'
+		printf "# The LibreTRV proxy's forward to trvd, written by ./libretrv proxy from\n"
+		printf '# deploy/potato/vps/forward.nft (its comments explain it); setup.sh puts in the public\n'
+		printf '# interface and loads it with trvd-forward.service.\n'
+		sed -e '1,/^table /{/^#/d}' -e 's|@WG_IF@|trv0|g' -e "s|@POTATO_ADDR@|$TUN_HOME|g" "$REPO/deploy/potato/vps/forward.nft"
+	} >"$b/forward.nft"
+	cp -- "$REPO/deploy/potato/vps/sysctl.conf" "$b/sysctl.conf"
+	cp -- "$REPO/deploy/proxy/trvd-forward.service" "$REPO/deploy/proxy/setup.sh" "$b/"
+	caddyfile "$addr" >"$b/Caddyfile"
+	chmod 0600 -- "$b/trv0.conf" "$p/trv0.conf"
+	chmod 0644 -- "$b/forward.nft" "$b/sysctl.conf" "$b/trvd-forward.service" "$b/Caddyfile"
+	chmod 0755 -- "$b/setup.sh"
+	if grep -n -E '@(VPS|POTATO|WG)_[A-Z_]+@' -- "$b/trv0.conf" "$p/trv0.conf" "$b/forward.nft"; then
+		die "proxy: a template placeholder is left (above)"
+	fi
+
+	state_set public "$addr"
+	state_set proxy on
+	if [[ -n $(state_get install) && -n $(state_get entry) ]]; then
+		write_config
+	else
+		say "the next $self run writes trvd.yaml for the proxy"
+	fi
+	wg_line="sudo install -m 0600 $(show "$p/trv0.conf") /etc/wireguard/trv0.conf && sudo systemctl enable --now wg-quick@trv0"
+	command -v wg-quick >/dev/null || wg_line="(install wireguard-tools first: sudo apt install wireguard-tools, or sudo pacman -S wireguard-tools)
+     $wg_line"
+	cat <<EOF
+
+The proxy server's files are in $(show "$b")/, this machine's end of the tunnel in $(show "$p")/trv0.conf.
+1. Set up the proxy server (Debian or Ubuntu; <user> is your login there):
+     scp -r $(show "$b") <user>@$addr: && ssh -t <user>@$addr 'cd for-proxy && sudo ./setup.sh'
+2. Bring up this machine's end of the tunnel:
+     $wg_line
+3. Restart the server (Ctrl-C, then $self run). trvd then also listens on $TUN_HOME, sends
+   players to $addr and logs them in at https://$addr; hand out the new kit, $(show "$DATA/libretrv-kit.zip").
+Open UDP 51820 and TCP 80, 443, 6560 and 37001-37999 in the proxy provider's firewall as well.
+EOF
+}
+
+main() {
+	local cmd=''
+	while (($#)); do
+		case $1 in
+		--data) set_data "${2-}" && shift ;;
+		--data=*) set_data "${1#*=}" ;;
+		-h | --help | help)
+			usage
+			return 0
+			;;
+		*)
+			cmd=$1
+			shift
+			break
+			;;
+		esac
+		shift
+	done
+	case $cmd in
+	import) cmd_import "$@" ;;
+	run) cmd_run "$@" ;;
+	ctl) cmd_ctl "$@" ;;
+	service) cmd_service "$@" ;;
+	proxy) cmd_proxy "$@" ;;
+	build)
+		(($# == 0)) || die "build takes no arguments"
+		build
+		;;
+	'')
+		usage >&2
+		exit 2
+		;;
+	*)
+		warn "unknown command: $cmd"
+		usage >&2
+		exit 2
+		;;
+	esac
+}
+
+main "$@"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/crash-sink.py and
-# tools/libre-launch.sh, and consistency checks of dns/ and deploy/.
+# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/crash-sink.py,
+# tools/libre-launch.sh, ./libretrv and deploy/proxy/setup.sh, and consistency checks of dns/ and
+# deploy/.
 #
 #   tools/ops-selftest.sh
 #
@@ -206,7 +207,7 @@ names_sorted() { printf '%s\n' "${HOSTNAMES[@]}" | LC_ALL=C sort; }
 test_static() {
 	local f rendered want
 	printf '\n## static checks\n'
-	for f in "$REPO"/tools/*.sh "$REPO"/deploy/potato/*.sh; do
+	for f in "$REPO"/tools/*.sh "$REPO"/deploy/potato/*.sh "$REPO"/deploy/proxy/*.sh "$REPO"/libretrv; do
 		expect_rc 0 "bash -n ${f#"$REPO"/}" bash -n "$f"
 	done
 	test_build_aarch64
@@ -703,6 +704,302 @@ test_libre_launch() {
 	check "libre-launch.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/libre-launch.bat'"
 }
 
+# ---------------------------------------------------------------------------------------------
+# ./libretrv
+
+# A made-up content file: its trvcap meta line, then a world-data message naming WORLD.
+fake_content() { # FILE FORMAT CREATED SESSION CONN-KEY CONN [WORLD]
+	printf '{"type":"meta","format":"%s","created_utc":"%s","source":{"session":"%s","%s":%s}}\n' "$2" "$3" "$4" "$5" "$6" >"$1"
+	if [[ -n ${7-} ]]; then
+		printf '{"type":"message","seq":0,"type_id":"0x019F2382","bytes":"%s"}\n' "$(printf '\001$%s\002' "$7" | base64 -w0)" >>"$1"
+	fi
+}
+
+# ./libretrv import on made-up sources: each kind is told by what it holds, the newest capture of a
+# kind wins and the map columns of its world connection follow it, the game install is linked and
+# the rest copied private, a zip is unpacked without leftovers, and a second run changes nothing.
+test_libretrv_import() {
+	local src=$T/lsrc srv=$T/lsrv game c state1
+	printf '\n## libretrv import\n'
+	game=$src/steam/Trove/Games/Trove/Live
+	c=$src/content
+	mkdir -p "$game" "$c/hub-nov" "$c/geode" "$src/dungeons/kit1" "$src/lairs" "$src/props" \
+		"$src/zipme/arch-main/v2.06/blueprints/poi/lair/candy" "$src/zipme/arch-main/v2.06/blueprints/poi/shrine" \
+		"$src/zipme/arch-main/v1.00/blueprints/poi/lair" "$src/zipme/arch-main/v1.00/blueprints/poi/shrine"
+	printf 'version STABLE-103-473-A-340151\nTrove.cfg:00:1\n' >"$game/manifest.txt"
+	: >"$game/Trove_x64.exe"
+	: >"$src/dungeons/kit1/kit1.dungeon"
+	: >"$src/lairs/candy_1_A.blueprint"
+	: >"$src/props/peaceful_sunflower_1.blueprint"
+	printf '{"name":"peaceful_sunflower_1","family":"peaceful_sunflower"}\n' >"$src/props/props.jsonl"
+	: >"$src/zipme/arch-main/v2.06/blueprints/poi/lair/candy/cookie.blueprint"
+	: >"$src/zipme/arch-main/v1.00/blueprints/poi/lair/old.blueprint"
+	fake_content "$c/old-hub.world-shared.jsonl" troveps-world-entry/2 2026-10-22T00:00:00Z S1 world_conn 18 Hub
+	fake_content "$c/old-hub.map-columns.jsonl" troveps-map-columns/1 2026-11-01T00:00:00Z S1 conn 18
+	fake_content "$c/hub-nov/new.world-shared.jsonl" trv-world-entry/2 2026-11-28T00:00:00Z S2 world_conn 8 Hub
+	fake_content "$c/hub-nov/new.map-columns.jsonl" trv-map-columns/1 2026-11-28T00:00:01Z S2 conn 8
+	fake_content "$c/geode/g.world-shared.jsonl" trv-world-entry/2 2026-11-28T00:00:02Z S2 world_conn 19 Geode_Hub
+	fake_content "$c/geode/g.map-columns.jsonl" trv-map-columns/1 2026-11-28T00:00:03Z S2 conn 19
+	fake_content "$c/stray.map-columns.jsonl" trv-map-columns/1 2026-11-29T00:00:00Z S9 conn 1
+	fake_content "$c/hub.base-stats.jsonl" troveps-base-stats/1 2026-10-26T00:00:00Z S3 conn 1
+	fake_content "$c/own-hut.cornerstone.jsonl" trv-cornerstone/1 2026-11-29T00:00:00Z S1 conn 18
+	fake_content "$c/starter-hut.cornerstone.jsonl" trv-cornerstone/1 2026-11-28T00:00:00Z S2 conn 2
+	fake_content "$c/s1.profile-template.jsonl" troveps-profile-template/1 2026-10-21T00:00:00Z S1 conn 1
+	printf 'not a capture\n' >"$c/notes.jsonl"
+	if have python3; then
+		(cd "$src/zipme" && python3 -I -m zipfile -c "$src/archive.zip" arch-main)
+	elif have bsdtar; then
+		bsdtar -a -cf "$src/archive.zip" -C "$src/zipme" arch-main
+	else
+		skip "libretrv import (neither python3 nor bsdtar to make a zip)"
+		return
+	fi
+	lstate() { sed -n "s/^$1=//p" "$srv/libretrv.state"; }
+	expect_rc 0 "libretrv import takes the made-up sources" \
+		"$REPO/libretrv" --data "$srv" import "$src/steam/Trove" "$c" "$src/dungeons" "$src/lairs" "$src/props" "$src/archive.zip"
+	check "the game install is found below the Trove folder and linked" test "$(readlink -f "$srv/content/install")" == "$(readlink -f "$game")"
+	check "the newest hub entry wins" test "$(lstate entry)" == content/entry/new.world-shared.jsonl
+	check "the hub's map columns are those of its world connection" test "$(lstate map_columns)" == content/map_columns/new.map-columns.jsonl
+	check "the geode hub's entry and columns are told from the hub's" \
+		test "$(lstate geode_entry):$(lstate geode_map_columns)" == content/geode_entry/g.world-shared.jsonl:content/geode_map_columns/g.map-columns.jsonl
+	check "a file named starter is the starter hut" test "$(lstate starter_cornerstone)" == content/starter_cornerstone/starter-hut.cornerstone.jsonl
+	check "the archive's newest version comes out of the zip" test -f "$srv/content/dungeon_archive/lair/candy/cookie.blueprint"
+	check "dungeons, lairs, props and base stats are recorded" \
+		test "$(lstate dungeons) $(lstate lairs) $(lstate props) $(lstate base_stats)" == "content/dungeons content/lairs content/props content/base_stats/hub.base-stats.jsonl"
+	expect_out 'skipped .*s1.profile-template.jsonl: trvd no longer reads' "a removed format is skipped with its reason"
+	expect_out 'skipped .*stray.map-columns.jsonl: map columns of a capture whose hub entry is not imported' "map columns without their entry are left out"
+	expect_out 'also found, not used: .*old-hub.world-shared.jsonl' "the entry not chosen is named"
+	check "copied content is private (0600 files, 0700 folders)" \
+		test "$(stat -c %a "$srv/content/entry" "$srv/content/entry/new.world-shared.jsonl" "$srv")" == $'700\n600\n700'
+	check "nothing of the unpacked zip is left behind" test -z "$(find "$srv" -maxdepth 1 -name '.import.*')"
+	state1=$(cat "$srv/libretrv.state")
+	expect_rc 0 "libretrv import runs again" \
+		"$REPO/libretrv" --data "$srv" import "$src/steam/Trove" "$c" "$src/dungeons" "$src/lairs" "$src/props" "$src/archive.zip"
+	check "a second import records the same" test "$(cat "$srv/libretrv.state")" == "$state1"
+	expect_rc 1 "libretrv import refuses a missing path" "$REPO/libretrv" --data "$srv" import "$src/nothing-here"
+	if have git && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+		check "git ignores the default server folder" git -C "$REPO" check-ignore -q server/trvd.yaml
+	else
+		skip "git ignores the default server folder (not a git checkout)"
+	fi
+}
+
+# ./libretrv on the import test's server folder, with the stand-ins of write_libretrv_fakes.
+lrun() { run env PATH="$T/lbin:$PATH" CARGO_TARGET_DIR="$T/ltarget" "$REPO/libretrv" --data "$T/lsrv" "$@"; }
+
+# Stand-ins for cargo, rustc, trvd, trvctl, systemctl and loginctl: each writes its arguments to
+# $FAKE_LOG. trvd answers check-config, auth init and auth kit as the real one does, in files.
+write_libretrv_fakes() {
+	local fb=$1 rel=$2
+	mkdir -p "$fb" "$rel"
+	printf '#!/bin/sh\nprintf "cargo %%s\\n" "$*" >>"$FAKE_LOG"\n' >"$fb/cargo"
+	printf '#!/bin/sh\necho "rustc 1.99.0 (fake)"\n' >"$fb/rustc"
+	printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>"$FAKE_LOG"\n' >"$fb/systemctl"
+	printf '#!/bin/sh\nprintf "loginctl %%s\\n" "$*" >>"$FAKE_LOG"\n[ "$1" = show-user ] && echo yes\nexit 0\n' >"$fb/loginctl"
+	printf '#!/bin/sh\nprintf "trvctl %%s\\n" "$*" >>"$FAKE_LOG"\nexit 3\n' >"$rel/trvctl"
+	cat >"$rel/trvd" <<'EOF'
+#!/bin/bash
+printf 'trvd %s\n' "$*" >>"${FAKE_LOG:?}"
+[[ $1 == --config ]] || exit 2
+cfg=$2
+shift 2
+case ${1-} in
+check-config) printf 'config %s: ok\nwarning: a fake warning\nresult: ok\n' "$cfg" ;;
+auth)
+	case $2 in
+	init) mkdir -p "${cfg%/*}/auth" && : >"${cfg%/*}/auth/ticket.key" ;;
+	kit) mkdir -p "$4" && sed -n 's/^  public_url: /AUTH_URL=/p' "$cfg" >"$4/libre-server.cfg" && : >"$4/libre-launch.sh" ;;
+	esac
+	;;
+'') echo "fake trvd serving $cfg" ;;
+esac
+EOF
+	chmod 0755 "$fb"/* "$rel"/*
+}
+
+# ./libretrv run with stand-in binaries, on the import test's server folder: no cargo is a clear
+# message; the first run builds, writes trvd.yaml with the public-server defaults, makes the keys
+# once, checks, writes the kit and its zip, names the first invite and ends in trvd; --public
+# rewrites an unedited trvd.yaml, while an edited one stays and gets trvd.yaml.new; ctl and service
+# reach trvctl and systemd.
+test_libretrv_run() {
+	local srv=$T/lsrv fb=$T/lbin rel=$T/ltarget/release nocargo=$T/nocargo dir before i
+	local -a dirs=()
+	printf '\n## libretrv run\n'
+	if [[ ! -f $srv/libretrv.state ]]; then
+		skip "libretrv run (the import test made no server folder)"
+		return
+	fi
+	write_libretrv_fakes "$fb" "$rel"
+	# This PATH without cargo, rustc and rustup, for the missing-cargo case.
+	mkdir -p "$nocargo"
+	IFS=: read -ra dirs <<<"$PATH"
+	for ((i = ${#dirs[@]} - 1; i >= 0; i--)); do
+		dir=${dirs[i]}
+		[[ -d $dir && $dir != */.cargo/bin ]] || continue
+		find "$dir" -maxdepth 1 \( -type f -o -type l \) ! -name cargo ! -name rustc ! -name rustup -print0 |
+			xargs -0 -r ln -sf -t "$nocargo"
+	done
+	run env PATH="$nocargo" CARGO_TARGET_DIR="$T/nothing-built" "$REPO/libretrv" --data "$srv" run
+	if ((RC == 1)) && grep -q "cargo, Rust's build tool, is not installed. Install Rust from https://rustup.rs" <<<"$OUT"; then
+		ok "without cargo or a build, run says how to get Rust"
+	else
+		bad "without cargo or a build, run says how to get Rust (exit $RC)" "$OUT"
+	fi
+
+	lrun run --listen 10.0.1.12
+	check "the first run ends in trvd on the written configuration (exit $RC)" test "$(tail -n 1 <<<"$OUT")" == "fake trvd serving $srv/trvd.yaml"
+	check "the first run builds trvd and trvctl in release" grep -qxF 'cargo build --release --locked --quiet -p libretrvd -p libretrvctl' "$FAKE_LOG"
+	expect_out "ctl invite create --uses 1 --days 7" "the first run names the first invite"
+	expect_out "The first account to sign up becomes account 1" "the first run says the first sign-up is account 1"
+	check "the kit is written with the login address" grep -qxF 'AUTH_URL=http://10.0.1.12:8791' "$srv/kit/libre-server.cfg"
+	if have zip || have python3 || have bsdtar; then
+		check "the kit is zipped" test -s "$srv/libretrv-kit.zip"
+	fi
+	if have python3 && python3 -I -c 'import yaml' 2>/dev/null; then
+		expect_rc 0 "trvd.yaml has the public-server defaults and the imports" python3 -I -c '
+import sys, yaml
+srv = sys.argv[1]
+d = yaml.safe_load(open(srv + "/trvd.yaml"))
+w, a, adm = d["world"], d["auth"], d["admin"]
+assert w["tutorial"] is True and w["map_stream"] is True
+assert w["public_world_address"] == "10.0.1.12"
+assert w["entry_content"] == srv + "/content/entry/new.world-shared.jsonl"
+assert w["map_columns"].endswith("/new.map-columns.jsonl")
+assert w["starter_cornerstone"].endswith("/starter-hut.cornerstone.jsonl")
+assert w["geode_hub"]["map_columns"].endswith("/g.map-columns.jsonl")
+assert w["dungeon_archive"] == srv + "/content/dungeon_archive"
+assert (a["mode"], a["signup"], a["key_exchange"]) == ("libre", "invite", "require")
+assert a["public_url"] == "http://10.0.1.12:8791" and a["trusted_proxies"] == []
+assert adm["socket"] == srv + "/admin.sock" and adm["group"] is None and adm["chat_accounts"] == [1]
+assert d["listen"]["auth"] == ["127.0.0.1:8791", "10.0.1.12:8791"]
+assert d["store"]["db_path"] == srv + "/trvd.db"
+assert "0.0.0.0/0" not in d["access"]["allowed_cidrs"]
+' "$srv"
+	else
+		skip "trvd.yaml contents (PyYAML not available)"
+	fi
+	before=$(cat "$srv/trvd.yaml")
+	lrun run --no-build
+	check "a second run keeps trvd.yaml and the keys (exit $RC)" \
+		test "$(cat "$srv/trvd.yaml"):$(grep -c 'auth init' "$FAKE_LOG")" == "$before:1"
+	lrun run --no-build --public trv.example.org
+	check "--public rewrites an unedited trvd.yaml for HTTPS and every source" \
+		bash -c "grep -qx '  public_url: https://trv.example.org' '$srv/trvd.yaml' && grep -qx '    - 0.0.0.0/0' '$srv/trvd.yaml' && grep -qx '  public_world_address: trv.example.org' '$srv/trvd.yaml'"
+	sed -i 's/^  level: info$/  level: debug/' "$srv/trvd.yaml"
+	lrun run --no-build --public off
+	check "an edited trvd.yaml stays as the owner left it" \
+		bash -c "grep -qx '  level: debug' '$srv/trvd.yaml' && grep -qx '  public_url: https://trv.example.org' '$srv/trvd.yaml'"
+	check "and what would be written goes to trvd.yaml.new" grep -qx '  public_url: http://10.0.1.12:8791' "$srv/trvd.yaml.new"
+	expect_out "has your edits, so it stays as it is" "run says why it left trvd.yaml alone"
+	lrun ctl account list
+	check "ctl runs trvctl on the server's admin socket" grep -qxF "trvctl --socket $srv/admin.sock account list" "$FAKE_LOG"
+	run env PATH="$fb:$PATH" CARGO_TARGET_DIR="$T/ltarget" XDG_CONFIG_HOME="$T/xdg" "$REPO/libretrv" --data "$srv" service
+	check "service writes a user unit that runs the server without building (exit $RC)" \
+		grep -qxF "ExecStart=\"$REPO/libretrv\" --data \"$srv\" run --no-build" "$T/xdg/systemd/user/libretrv.service"
+	check "service enables and starts it" grep -qxF 'systemctl --user enable --now libretrv.service' "$FAKE_LOG"
+}
+
+# ./libretrv proxy on the run test's server folder: X25519 key pairs that a separate RFC 7748
+# implementation agrees with, both ends naming each other's public key and one preshared key, the
+# secrets 0600, the potato's forward with the tunnel address in, Caddy terminating HTTPS for an IP
+# (its own CA) or a domain (ACME), the trvd change for proxy mode (into trvd.yaml.new, since the
+# run test edited trvd.yaml), keys kept on a second run, setup.sh placing the files under a test
+# root with nft accepting its table, run refusing while the tunnel is down, and --off.
+test_libretrv_proxy() {
+	local srv=$T/lsrv p=$T/lsrv/proxy key1
+	printf '\n## libretrv proxy\n'
+	if [[ ! -f $srv/trvd.yaml ]]; then
+		skip "libretrv proxy (the run test made no configuration)"
+		return
+	fi
+	if ! have openssl && ! have wg; then
+		skip "libretrv proxy (neither openssl nor wg)"
+		return
+	fi
+	lrun proxy 203.0.113.10
+	check "proxy writes the bundle (exit $RC)" test "$RC" -eq 0 -a -f "$p/for-proxy/setup.sh" -a -f "$p/trv0.conf"
+	expect_out "scp -r .*for-proxy <user>@203.0.113.10: && ssh -t <user>@203.0.113.10 'cd for-proxy && sudo ./setup.sh'" "proxy prints the proxy server's command"
+	expect_out "sudo install -m 0600 .*trv0.conf /etc/wireguard/trv0.conf && sudo systemctl enable --now wg-quick@trv0" "proxy prints this machine's command"
+	check "the secrets are 0600 in 0700 folders" test "$(stat -c %a "$p" "$p/keys" "$p/for-proxy" "$p/trv0.conf" "$p/for-proxy/trv0.conf" "$p"/keys/* | sort -u | tr '\n' ' ')" == "600 700 "
+	if have python3; then
+		expect_rc 0 "the WireGuard keys are X25519 pairs, both ends name each other, one preshared key" python3 -I - "$p" <<'EOF'
+import base64, re, sys
+P = 2**255 - 19
+def x25519(k, u):  # RFC 7748, section 5
+    k = bytearray(k); k[0] &= 248; k[31] = (k[31] & 127) | 64
+    k = int.from_bytes(k, "little"); x1 = u; x2, z2, x3, z3, swap = 1, 0, u, 1, 0
+    for t in reversed(range(255)):
+        b = (k >> t) & 1; swap ^= b
+        if swap: x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = b
+        a, aa = x2 + z2, (x2 + z2) ** 2 % P; bb_, bb = x2 - z2, (x2 - z2) ** 2 % P
+        e, c, d = aa - bb, x3 + z3, x3 - z3
+        da, cb = d * a % P, c * bb_ % P
+        x3, z3 = (da + cb) ** 2 % P, x1 * (da - cb) ** 2 % P
+        x2, z2 = aa * bb % P, e * (aa + 121665 * e) % P
+    if swap: x2, x3, z2, z3 = x3, x2, z3, z2
+    return (x2 * pow(z2, P - 2, P) % P).to_bytes(32, "little")
+p = sys.argv[1]
+def conf(path):
+    return dict(re.findall(r"^(\w+) = (.+)$", open(path).read(), re.M))
+proxy, home = conf(p + "/for-proxy/trv0.conf"), conf(p + "/trv0.conf")
+pub = lambda priv: base64.b64encode(x25519(base64.b64decode(priv), 9)).decode()
+assert proxy["PublicKey"] == pub(home["PrivateKey"]), "the proxy names the wrong home key"
+assert home["PublicKey"] == pub(proxy["PrivateKey"]), "home names the wrong proxy key"
+assert proxy["PresharedKey"] == home["PresharedKey"] and len(base64.b64decode(home["PresharedKey"])) == 32
+assert proxy["Address"] == "10.66.0.1/24" and proxy["AllowedIPs"] == "10.66.0.2/32" and proxy["ListenPort"] == "51820"
+assert home["Address"] == "10.66.0.2/32" and home["Endpoint"] == "203.0.113.10:51820" and home["AllowedIPs"] == "0.0.0.0/0"
+assert home["Table"] == "off" and "ip rule add from 10.66.0.2 lookup 200" in home["PostUp"]
+EOF
+	else
+		skip "WireGuard key pairs (no python3)"
+	fi
+	check "the forward goes to the tunnel address, the public interface left to setup.sh" \
+		bash -c "grep -qF 'iifname \"@PUBLIC_IF@\" tcp dport @trvd_ports dnat ip to 10.66.0.2' '$p/for-proxy/forward.nft' && grep -qF 'oifname \"trv0\" jump through_tunnel' '$p/for-proxy/forward.nft'"
+	check "for an IP, Caddy signs its own certificate and answers clients without a server name" \
+		bash -c "grep -qxF '	tls internal' '$p/for-proxy/Caddyfile' && grep -qxF '	default_sni 203.0.113.10' '$p/for-proxy/Caddyfile' && grep -qxF '	reverse_proxy 10.66.0.2:8791' '$p/for-proxy/Caddyfile'"
+	check "the trvd change for proxy mode goes to trvd.yaml.new" \
+		bash -c "grep -qx '    - 10.66.0.2:6560' '$srv/trvd.yaml.new' && grep -qx '    - 10.66.0.2:8791' '$srv/trvd.yaml.new' && grep -qx '  public_url: https://203.0.113.10' '$srv/trvd.yaml.new' && grep -qx '    - 10.66.0.1/32' '$srv/trvd.yaml.new' && grep -qx '    - 0.0.0.0/0' '$srv/trvd.yaml.new'"
+	key1=$(cat "$p/keys/home.key")
+	lrun proxy trv.example.org
+	check "a second proxy run keeps the keys" test "$(cat "$p/keys/home.key")" == "$key1"
+	check "for a domain, Caddy takes an ACME certificate" \
+		bash -c "grep -qxF 'trv.example.org {' '$p/for-proxy/Caddyfile' && ! grep -q 'tls internal' '$p/for-proxy/Caddyfile'"
+	if have nft && have unshare && unshare -rn true 2>/dev/null; then
+		run unshare -rn env LIBRETRV_SETUP_ROOT="$T/proxyroot" PUBLIC_IF=eth0 bash "$p/for-proxy/setup.sh"
+		check "setup.sh places the proxy's files, nft accepting the forward (exit $RC)" \
+			test "$RC:$(stat -c %a "$T/proxyroot/etc/wireguard/trv0.conf" 2>/dev/null)" == 0:600
+		check "setup.sh puts the public interface into the forward" \
+			grep -qF 'iifname "eth0" tcp dport @trvd_ports dnat ip to 10.66.0.2' "$T/proxyroot/etc/nftables.d/trvd-forward.nft"
+		check "setup.sh would start the tunnel, the forward and Caddy" \
+			bash -c "grep -qxF 'would run: systemctl enable wg-quick@trv0 trvd-forward.service caddy' <<<\"\$1\" && test -f '$T/proxyroot/etc/systemd/system/trvd-forward.service' && test -f '$T/proxyroot/etc/caddy/Caddyfile'" _ "$OUT"
+		expect_rc 0 "the placed forward table loads (throwaway user+net namespace)" unshare -rn nft -f "$T/proxyroot/etc/nftables.d/trvd-forward.nft"
+	else
+		skip "setup.sh (nft or unprivileged namespaces unavailable)"
+	fi
+	if have systemd-analyze; then
+		run systemd-analyze verify "$p/for-proxy/trvd-forward.service"
+		if ((RC == 0)) && [[ -z $OUT || $OUT != *trvd-forward* ]]; then ok "systemd-analyze verify trvd-forward.service"; else bad "systemd-analyze verify trvd-forward.service" "$OUT"; fi
+	fi
+	if have caddy; then
+		expect_rc 0 "caddy validates the Caddyfile" caddy validate --adapter caddyfile --config "$p/for-proxy/Caddyfile"
+	else
+		skip "caddy validate (caddy not installed)"
+	fi
+	if ip -4 -o addr show 2>/dev/null | grep -qF ' 10.66.0.2/'; then
+		skip "run refuses while the tunnel is down (this host has 10.66.0.2)"
+	else
+		cp "$srv/trvd.yaml.new" "$srv/trvd.yaml"
+		lrun run --no-build
+		check "run refuses to start while the tunnel's address is down (exit $RC)" \
+			bash -c "test '$RC' -eq 1 && grep -qF 'which is not up. Bring the tunnel up first:' <<<\"\$1\"" _ "$OUT"
+	fi
+	lrun proxy --off
+	check "proxy --off goes back to this machine's addresses" \
+		bash -c "! grep -q '10.66.0.2' '$srv/trvd.yaml' && ! grep -qE '^(public|proxy)=' '$srv/libretrv.state'"
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
@@ -710,6 +1007,9 @@ main() {
 	test_redirect
 	test_crash_sink
 	test_libre_launch
+	test_libretrv_import
+	test_libretrv_run
+	test_libretrv_proxy
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else

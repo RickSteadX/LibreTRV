@@ -1,0 +1,17 @@
+# trvd-forward.service on the LibreTRV proxy (./libretrv proxy, setup.sh): loads the forward of
+# trvd's ports through the WireGuard tunnel, /etc/nftables.d/trvd-forward.nft, at boot. The table
+# is its own, so the distribution's nftables.conf and its `flush ruleset` stay out of it.
+[Unit]
+Description=LibreTRV: forward TCP 6560 and 37001-37999 through the tunnel to trvd
+After=network-pre.target nftables.service ufw.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/trvd-forward.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables.d/trvd-forward.nft
+ExecStop=/usr/sbin/nft delete table inet trvd_forward
+
+[Install]
+WantedBy=multi-user.target

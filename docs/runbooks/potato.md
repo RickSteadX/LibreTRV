@@ -63,8 +63,8 @@ The dungeon archive (`world.dungeon_archive`) is a folder of its own, about 50 M
 
 ## 3. The potato
 
-Start from Raspberry Pi OS Lite 64-bit or another small distribution, then follow `deploy/INSTALL.md` sections 2, 3
-and 5 with these changes.
+Start from Raspberry Pi OS Lite 64-bit or another small distribution, then follow `deploy/system-service.md` sections
+2, 3 and 5 with these changes.
 
 - **Configuration:** `deploy/potato/trvd.yaml`, with your tunnel and VPS addresses. It listens on the tunnel's
   address only, hands out the VPS's address, lets in every source (accounts stay allow-listed), keeps a player whose

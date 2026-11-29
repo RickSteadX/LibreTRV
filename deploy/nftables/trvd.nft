@@ -4,7 +4,7 @@
 # other connection attempt to those ports is dropped. Nothing else is touched (policy accept): this
 # table only adds drops, so an existing firewall must still open these ports for the LAN/friend.
 #
-# Render, check and load (deploy/INSTALL.md):
+# Render, check and load (deploy/system-service.md):
 #   sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|10.66.0.2|' deploy/nftables/trvd.nft \
 #       | sudo tee /etc/nftables.d/trvd.nft >/dev/null
 #   sudo nft -c -f /etc/nftables.d/trvd.nft && sudo nft -f /etc/nftables.d/trvd.nft

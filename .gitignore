@@ -21,6 +21,10 @@ GlyphClient.cfg
 Trove.cfg
 GlyphClient.*.log
 
+# ./libretrv's server folder: configuration, database, keys, the kit, imported game files and
+# captured content. Never commit.
+/server/
+
 # Local runtime state
 *.db
 *.db-wal

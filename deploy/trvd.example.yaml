@@ -266,8 +266,8 @@ relay:
 
 protocol:
   # Protocol profiles and schemas: the repo's protocol/ directory, installed outside /home
-  # (deploy/INSTALL.md). A client build is matched to a profile by manifest version, whose exe
-  # sha256 must match; a build without a profile gets the newest one, with a warning.
+  # (deploy/system-service.md). A client build is matched to a profile by manifest version,
+  # whose exe sha256 must match; a build without a profile gets the newest one, with a warning.
   profiles_dir: /usr/local/share/trv/protocol/profiles
   schemas_dir: /usr/local/share/trv/protocol/schemas
   # Fallback key material (the repo's secrets/, never committed). trvd reads the framing key
