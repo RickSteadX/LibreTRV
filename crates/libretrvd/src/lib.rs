@@ -58,6 +58,7 @@ pub mod protocol;
 pub mod reading;
 pub mod server;
 pub(crate) mod sessions;
+pub(crate) mod signup;
 pub mod startup;
 pub(crate) mod store_actor;
 pub(crate) mod tcp_state;

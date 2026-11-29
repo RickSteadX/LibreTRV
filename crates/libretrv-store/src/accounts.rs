@@ -201,6 +201,61 @@ fn validate_display_name(display_name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The shortest and longest name a player chooses in game ([`Accounts::choose_name`]; ours: the
+/// official rule is UNKNOWN, the captured name was 10 characters).
+pub const CHOSEN_NAME_LEN: std::ops::RangeInclusive<usize> = 3..=16;
+
+/// [`Accounts::choose_name`] within `conn`'s transaction, which the caller commits on `Ok(Ok)`.
+pub(crate) fn choose_name_in(
+    conn: &Connection,
+    actor: Actor,
+    id: AccountId,
+    name: &str,
+) -> Result<std::result::Result<(), NameRefusal>> {
+    let form = CHOSEN_NAME_LEN.contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !form {
+        return Ok(Err(NameRefusal::Form));
+    }
+    if load(conn, id)?.display_name.is_some() {
+        return Ok(Err(NameRefusal::Named));
+    }
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE lower(display_name) = lower(?1))",
+        [name],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Ok(Err(NameRefusal::Taken));
+    }
+    conn.execute(
+        "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    audit::note(
+        conn,
+        actor,
+        "account.name",
+        &id.audit_target(),
+        "named in game",
+    )?;
+    Ok(Ok(()))
+}
+
+/// Why a name a player chose in game was refused ([`Accounts::choose_name`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NameRefusal {
+    /// Not 3 to 16 ASCII letters, digits or underscores.
+    #[error("a name is 3 to 16 letters, digits or underscores")]
+    Form,
+    /// Another account holds it, letter case aside.
+    #[error("the name is taken")]
+    Taken,
+    /// The account has a name already.
+    #[error("the account has a name")]
+    Named,
+}
+
 /// Account and allow-list operations; obtained from [`Store::accounts`].
 pub struct Accounts<'s> {
     pub(crate) store: &'s mut Store,
@@ -253,6 +308,25 @@ impl Accounts<'_> {
         info!(account = %id, %actor, outcome, "account allowed");
         debug!(account = %id, glyph = %account.masked_glyph_id(), "allow-list entry");
         Ok(account)
+    }
+
+    /// Gives `id`, an account without a display name, the name its player chose in game at its
+    /// first login: [`CHOSEN_NAME_LEN`] ASCII letters, digits or underscores, held by no other
+    /// account whatever its letter case. Audited as `account.name`. The inner `Err` is the
+    /// refusal, nothing written then.
+    pub fn choose_name(
+        &mut self,
+        actor: Actor,
+        id: AccountId,
+        name: &str,
+    ) -> Result<std::result::Result<(), NameRefusal>> {
+        let tx = self.store.conn.transaction()?;
+        let chosen = choose_name_in(&tx, actor, id, name)?;
+        if chosen.is_ok() {
+            tx.commit()?;
+            info!(account = %id, %actor, "the account's player chose its name");
+        }
+        Ok(chosen)
     }
 
     /// Removes an account from the allow-list without touching its data. Audited as

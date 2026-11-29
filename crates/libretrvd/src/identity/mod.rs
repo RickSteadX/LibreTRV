@@ -1,12 +1,14 @@
-//! trvd as its own identity provider (`auth.mode: libre`): sign-up with an invite or a setup
-//! code, the password check, and the tickets trvd signs for the game's
-//! own login window.
+//! trvd as its own identity provider (`auth.mode: libre`): sign-up, the password check, and the
+//! tickets trvd signs for the game's own login window.
 //!
-//! A sign-up hashes the password ([`password`]) off the store thread, then [`finish_sign_up`]
-//! writes the login on it. A login check looks the name up ([`look_up`]), verifies the password
-//! off the store thread (the same work for an unknown name) and [`conclude`]s: a wrong password
-//! counts toward a lock of [`LOCK_FOR`] after [`MAX_FAILURES`], a right one clears the count.
-//! Login names are private: they never reach a log, an audit row or another player.
+//! A player signs up by its first login (docs/flows.md section 1c): a login name and password the
+//! login window posts that trvd does not know begin a provisional login ([`may_begin_sign_up`],
+//! `libretrv_store::Auth::begin_sign_up`), and the AS then asks for its code in the game's name
+//! box (`crate::signup`). trvd's web page can still sign up ([`finish_sign_up`],
+//! `auth.web_signup`). A login check looks the name up ([`look_up`]), verifies the password off
+//! the store thread (the same work for an unknown name) and [`conclude`]s: a wrong password counts
+//! toward a lock of [`LOCK_FOR`] after [`MAX_FAILURES`], a right one clears the count. Login names
+//! are private: they never reach a log, an audit row or another player.
 
 pub(crate) mod codes;
 pub mod kit;
@@ -17,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ipnet::IpNet;
-use libretrv_store::auth::{AuthRefusal, Login, SignUp, SignedUp};
+use libretrv_store::auth::{Admission, AuthRefusal, Login, SignUp, SignedUp};
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
@@ -35,6 +37,10 @@ pub struct AuthSettings {
     pub(crate) ticket_key: Option<Arc<Zeroizing<Vec<u8>>>>,
     /// trvd.yaml's sign-up rules, before an admin's switch.
     pub(crate) rules: SignUpRules,
+    /// How long a sign-up by first login has to be completed (`auth.signup_window`).
+    pub(crate) signup_window: time::Duration,
+    /// Whether the web page signs up (`auth.web_signup`).
+    pub(crate) web_signup: bool,
     pub(crate) ticket_lifetime: time::Duration,
     pub(crate) bind_address: bool,
     pub(crate) trusted_proxies: Vec<IpNet>,
@@ -67,9 +73,11 @@ impl AuthSettings {
             mode: config.mode,
             ticket_key: ticket_key.map(|key| Arc::new(Zeroizing::new(key))),
             rules: SignUpRules {
-                open: config.signup == SignupMode::Open,
+                mode: config.signup,
                 approval: config.approval,
             },
+            signup_window: time::Duration::minutes(i64::from(config.signup_window)),
+            web_signup: config.web_signup,
             ticket_lifetime: time::Duration::hours(i64::from(config.ticket_lifetime_h)),
             bind_address: config.bind_ticket_address,
             trusted_proxies: config.trusted_proxies.clone(),
@@ -101,6 +109,13 @@ impl AuthSettings {
             ..AuthConfig::default()
         };
         Self::from_parts(&config, Some(ticket_key.to_vec()))
+    }
+
+    /// These settings with the web page's sign-up form on, for tests.
+    #[must_use]
+    pub fn with_web_signup(mut self) -> Self {
+        self.web_signup = true;
+        self
     }
 
     /// `config` with the ticket key read from its `secrets_dir` in libre mode.
@@ -245,10 +260,35 @@ pub(crate) const LOCK_FOR: time::Duration = time::Duration::minutes(15);
 /// switched them to (`trvctl auth signup`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SignUpRules {
-    /// Anyone may sign up without an invite.
-    pub(crate) open: bool,
+    /// Off, by invite or open.
+    pub(crate) mode: SignupMode,
     /// A new account waits for an admin's approval.
     pub(crate) approval: bool,
+}
+
+impl SignUpRules {
+    /// Whether anyone may sign up without a code.
+    pub(crate) fn open(self) -> bool {
+        self.mode == SignupMode::Open
+    }
+
+    /// The rules as the store applies them.
+    pub(crate) fn admission(self) -> Admission {
+        Admission {
+            open: self.open(),
+            invites: self.mode != SignupMode::Off,
+            approval: self.approval,
+        }
+    }
+
+    /// The word trvd.yaml and the admin use for the mode.
+    pub(crate) fn mode_word(self) -> &'static str {
+        match self.mode {
+            SignupMode::Off => "off",
+            SignupMode::Invite => "invite",
+            SignupMode::Open => "open",
+        }
+    }
 }
 
 /// `rules` (trvd.yaml's) with the settings an admin switched over them (`auth.signup`).
@@ -258,7 +298,13 @@ pub(crate) fn rules_with(
 ) -> SignUpRules {
     for setting in switched {
         match (setting.name.as_str(), setting.value.as_str()) {
-            ("signup", value) => rules.open = value == "open",
+            ("signup", value) => {
+                rules.mode = match value {
+                    "open" => SignupMode::Open,
+                    "off" => SignupMode::Off,
+                    _ => SignupMode::Invite,
+                };
+            }
             ("approval", value) => rules.approval = value == "true",
             _ => {}
         }
@@ -350,8 +396,7 @@ pub(crate) fn finish_sign_up(
             login_name,
             password_hash: hash,
             code,
-            open: rules.open,
-            approval: rules.approval,
+            admission: rules.admission(),
         },
     )?;
     // A signed-up account holds nothing, so its first join puts it on the new-account start
@@ -359,29 +404,39 @@ pub(crate) fn finish_sign_up(
     Ok(done)
 }
 
+/// Whether a login name trvd does not know begins a sign-up under `rules` at `now`: sign-up is
+/// open or by invite, or, while it is off, a setup code waits to be typed.
+pub(crate) fn may_begin_sign_up(
+    store: &mut Store,
+    rules: SignUpRules,
+    now: OffsetDateTime,
+) -> Result<bool, StoreError> {
+    Ok(rules.mode != SignupMode::Off || store.auth().has_setup_code(None, now)?)
+}
+
 /// What the store holds for a login check.
 pub(crate) enum Lookup {
-    /// The login is locked: refused without hashing.
-    Locked,
+    /// The login is locked: refused without hashing (a password reset aside).
+    Locked(Login),
     /// Verify the password against this login's hash (none: an unknown name).
     Check(Option<Login>),
 }
 
-/// The first step of a login check: `login_name`'s login, unless it is locked at `now`.
+/// The first step of a login check: `login_name`'s login, unless it is locked at `now`; a
+/// sign-up past its window is dropped first, so its name is unknown again.
 pub(crate) fn look_up(
     store: &mut Store,
     login_name: &str,
     now: OffsetDateTime,
 ) -> Result<Lookup, StoreError> {
+    store.auth().purge_provisional(now)?;
     let login = store.auth().login(login_name)?;
-    if login
-        .as_ref()
-        .and_then(|login| login.locked_until)
-        .is_some_and(|until| now < until)
-    {
-        return Ok(Lookup::Locked);
+    match login {
+        Some(login) if login.locked_until.is_some_and(|until| now < until) => {
+            Ok(Lookup::Locked(login))
+        }
+        login => Ok(Lookup::Check(login)),
     }
-    Ok(Lookup::Check(login))
 }
 
 /// How a login check ended.
@@ -391,12 +446,13 @@ pub(crate) enum Verdict {
     Refused,
     /// A locked login.
     Locked,
-    /// The right password of an account that may not play now: denied, or waiting for approval.
+    /// The right password of an account an admin denied.
     NotAuthorized {
         account: AccountId,
         reason: &'static str,
     },
-    /// The right password of an account that may play.
+    /// The right password of an account that may log in: its AS login holds it at a gate while
+    /// it is provisional or waits for approval (`crate::signup`).
     Accepted(Login),
 }
 
@@ -422,18 +478,13 @@ pub(crate) fn conclude(
         });
     }
     store.auth().record_success(login.account)?;
-    Ok(if !login.allowed {
+    Ok(if login.allowed {
+        Verdict::Accepted(login)
+    } else {
         Verdict::NotAuthorized {
             account: login.account,
             reason: "denied",
         }
-    } else if !login.approved {
-        Verdict::NotAuthorized {
-            account: login.account,
-            reason: "waits for approval",
-        }
-    } else {
-        Verdict::Accepted(login)
     })
 }
 
@@ -446,7 +497,7 @@ pub(crate) fn check_password(
     now: OffsetDateTime,
 ) -> Result<Verdict, StoreError> {
     match look_up(store, login_name, now)? {
-        Lookup::Locked => Ok(Verdict::Locked),
+        Lookup::Locked(_) => Ok(Verdict::Locked),
         Lookup::Check(login) => {
             let hash = login.as_ref().map(|login| login.password_hash.as_str());
             let matched = password::verify(typed, hash);
@@ -476,7 +527,7 @@ mod tests {
         };
         store.auth().create_code(admin, &invite).unwrap();
         let rules = SignUpRules {
-            open: false,
+            mode: SignupMode::Invite,
             approval: false,
         };
         let typed = code.to_lowercase().replace('-', " ");

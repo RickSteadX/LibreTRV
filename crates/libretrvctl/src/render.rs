@@ -865,7 +865,7 @@ pub(crate) fn auth_status(
     )
 }
 
-/// `invite create`, `account setup-code`.
+/// `invite create`, `account setup-code`, `account password-reset`.
 pub(crate) fn code_issued(
     out: &mut dyn Write,
     code: &libretrv_admin::results::CodeIssued,
@@ -873,13 +873,21 @@ pub(crate) fn code_issued(
     let end = code
         .expires_at
         .map_or_else(|| "no end".to_owned(), |end| format!("until {end}"));
-    let what = match code.account {
-        Some(account) => format!("setup code {} for account {account}", code.id),
-        None => format!("invite {}, {} use(s)", code.id, code.uses),
+    let (what, how) = match code.account {
+        Some(account) => (
+            format!("setup code {} for account {account}", code.id),
+            "The player types a login name (its own, or a new one) and a new password in the \
+             game's login window, then this code in the box that opens.",
+        ),
+        None => (
+            format!("invite {}, {} use(s)", code.id, code.uses),
+            "A new player types a new login name and password in the game's login window, then \
+             this code in the box that opens.",
+        ),
     };
     writeln!(
         out,
-        "{what}, {end}:\n  {}\n(shown this once)",
+        "{what}, {end}:\n  {}\n(shown this once)\n{how}",
         clean(&code.code)
     )
 }

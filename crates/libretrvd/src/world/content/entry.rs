@@ -1628,7 +1628,10 @@ impl HubEntry {
         let loaded = messages
             .iter()
             .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
-        if let (Some(_), Some(at)) = (entry.weekday, loaded) {
+        // None in a tutorial world, so that the Welcome screen first opens in the hub (OBSERVED:
+        // 0 of 1 tutorial entries, 7 of the 9 others).
+        let welcome = entry.world_kind != libretrv_store::WorldKind::Tutorial;
+        if let (Some(_), Some(at), true) = (entry.weekday, loaded, welcome) {
             let bonus = crate::protocol::login_bonus(entry.entity_id);
             messages.insert(at + 1, bonus);
         }
@@ -1795,13 +1798,16 @@ impl HubEntry {
     /// This entry putting each account trvd first loads holding nothing on the new-account start
     /// `start` (`libretrv_world::new_start`, `world.new_account_start`; trvd's: data/new_account.yaml's
     /// with `world.tutorial` and `world.starter_cornerstone`), with the weapons of
-    /// [`HubEntry::starter_items`] (new accounts start owning the starter class), and only the
-    /// stacks of items `items` has (every stack for content that read no items). Without it, as
-    /// [`HubEntry::new`] makes it, every account keeps the older start.
+    /// [`HubEntry::starter_items`] (new accounts start owning the starter class; not when they
+    /// begin in the tutorial, whose class pick gives the class and its weapon, OBSERVED an empty
+    /// class inventory at its entry), and only the stacks of items `items` has (every stack for
+    /// content that read no items). Without it, as [`HubEntry::new`] makes it, every account keeps
+    /// the older start.
     #[must_use]
     pub fn with_new_start(mut self, start: NewStart, items: &ItemCatalog) -> Self {
+        let tutorial = start.tutorial;
         let weapons = self.starter_items().into_iter();
-        let weapons = weapons.filter(|(kind, ..)| *kind == ContainerKind::Class);
+        let weapons = weapons.filter(|(kind, ..)| *kind == ContainerKind::Class && !tutorial);
         let start = start.with_starter(weapons);
         let start = start.keeping(|stack| {
             let kept = items.is_empty() || items.get(&stack.prefab).is_some();
@@ -2391,6 +2397,25 @@ mod tests {
         let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
         assert_eq!(own.entity_id, 1);
         assert_eq!(loaded[7].field(0).unwrap().value, RawValue::Varint(1));
+    }
+
+    /// An entry with a weekday opens the Welcome screen with `OnLoginBonus` after the own line,
+    /// but not in a tutorial world (OBSERVED: none at the tutorial's entry).
+    #[test]
+    fn a_tutorial_entry_opens_no_welcome_screen() {
+        let hub = HubEntry::synthetic(None).unwrap();
+        let welcomes = |kind| {
+            let mut at = EntryContext::new(1, "w", kind, 1, GLYPH, OWN, [0; 3]);
+            at.weekday = Some(2);
+            let loaded = hub.player_loaded_messages(&at);
+            loaded.iter().any(|message| {
+                wire::WorldNetEvent::from_raw(message)
+                    .is_ok_and(|event| event.event_name == "OnLoginBonus")
+            })
+        };
+        assert!(welcomes(WorldKind::Hub));
+        assert!(welcomes(WorldKind::Adventure));
+        assert!(!welcomes(WorldKind::Tutorial));
     }
 
     #[test]

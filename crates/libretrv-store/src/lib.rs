@@ -159,11 +159,11 @@ pub mod trades;
 mod ts;
 pub mod worlds;
 
-pub use accounts::{Account, Accounts, mask_glyph_id};
+pub use accounts::{Account, Accounts, CHOSEN_NAME_LEN, NameRefusal, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use auth::{
-    Auth, AuthRefusal, Awaiting, CodeKind, CodeRow, LIBRE_ID_BASE, Login, NewCode, Setting, SignUp,
-    SignedUp, TicketRow,
+    Admission, Auth, AuthRefusal, Awaiting, CodeKind, CodeRow, LIBRE_ID_BASE, Login, NewCode,
+    Setting, SignUp, SignedUp, TicketRow,
 };
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use claims::{ClaimRow, ClaimWrite, Claims};

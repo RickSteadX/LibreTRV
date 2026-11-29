@@ -128,7 +128,7 @@ mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 mod contests;
 pub(crate) use contests::Contests;
-pub(crate) use golden_thread::GoldenThreadChange;
+pub(crate) use golden_thread::{GoldenThreadChange, begins_in_tutorial};
 pub(crate) use progression::ProgressionRefused;
 pub(crate) use star_bar::DailySet;
 pub(crate) use subclass::SubclassRefused;
@@ -155,6 +155,7 @@ mod plots;
 mod progress;
 mod progression;
 mod star_bar;
+mod starter;
 mod subclass;
 mod tally;
 mod tomes;
@@ -2207,8 +2208,17 @@ impl WorldHost {
         entitlements.extend(keys.iter().filter_map(|key| content::class_product(key)));
         let at = view.position;
         let member = self.members.get(&session);
+        // Owning no class where classes are owned, it waits to pick its starter in the tutorial
+        // (`libretrv_world::Registry::join`).
+        let pending = keys.is_empty() && self.registry.classes_owned();
+        let shown = PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z]);
+        let shown = if pending {
+            shown.awaiting_starter()
+        } else {
+            shown
+        };
         Some(
-            PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
+            shown
                 .with_owned(owned)
                 .with_entitlements(entitlements)
                 .with_progress(self.wire_progress(session))
@@ -3341,6 +3351,13 @@ impl WorldHost {
     ) -> Option<Vec<u8>> {
         let profile = self.player_profile(store, session)?;
         self.entry.equipment(&profile, placeable)
+    }
+
+    /// Where `session`'s player stands in its world, feet in blocks.
+    pub(crate) fn position_of(&self, session: SessionId) -> Option<[f32; 3]> {
+        let world = self.registry.world_of(session)?;
+        let player = self.registry.instance(world)?.player(session)?;
+        Some(player.position.to_array())
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as libretrv-world does

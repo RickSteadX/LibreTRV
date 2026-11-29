@@ -1474,6 +1474,7 @@ impl ServerBuilder {
             challenge_override,
             open_minigame: Mutex::new(None),
             assignments: Mutex::new(std::collections::HashMap::new()),
+            left_worlds: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
             engine_abilities: std::sync::OnceLock::new(),
@@ -1793,11 +1794,49 @@ pub(crate) struct Shared {
     /// The worlds `world.assign` sends accounts' logins to, in memory only
     /// ([`Shared::assigned`]).
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
+    /// The world each account's player left at its last unclean end, where its next login within
+    /// [`RETURN_WINDOW`] goes ([`Shared::left_world`]); in memory only.
+    left_worlds: Mutex<std::collections::HashMap<AccountId, LeftWorld>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
     /// The abilities the engine runs, of [`Shared::world_content`]: one for every connection
     /// ([`Shared::engine_abilities`]).
     engine_abilities: std::sync::OnceLock<Arc<crate::world::actions::EngineAbilities>>,
+}
+
+/// How long after an unclean end (no `AUTH_LOGOUT`) a login goes back to the world the player
+/// left (the owner's answer, 10 minutes; OBSERVED: the new account's re-login 17 s after a crash
+/// went back to the adventure world it left).
+pub(crate) const RETURN_WINDOW: Duration = Duration::from_secs(600);
+
+/// The world a player left at an unclean end ([`Shared::left_world`]).
+#[derive(Debug, Clone, Copy)]
+struct LeftWorld {
+    world: WorldId,
+    at: Option<[f32; 3]>,
+    left: Instant,
+}
+
+/// Whether a login goes back to a world of `kind` its player left at an unclean end: a world
+/// served again as it was, an adventure world, the Sky Realm, a tutorial world, the lobby or the
+/// geode hub; not the hub (where a login goes anyway), a run's or a coin game's (gone with their
+/// players) nor a club's (its own admission).
+fn returns_to(kind: WorldKind) -> bool {
+    matches!(
+        kind,
+        WorldKind::Adventure
+            | WorldKind::SkyRealm
+            | WorldKind::Tutorial
+            | WorldKind::TowerLobby
+            | WorldKind::GeodeHub
+    )
+}
+
+/// Where a login goes ([`Shared::assigned`]): the world and, back in a world left at an unclean
+/// end, where in it.
+pub(crate) struct LoginWorld {
+    pub(crate) instance: Arc<crate::world::Instance>,
+    pub(crate) arrival: Option<[f32; 3]>,
 }
 
 /// What the connections count for `server.metrics`, each on its own task.
@@ -1890,23 +1929,87 @@ impl Shared {
         };
     }
 
-    /// The instance `account`'s login goes to: the world `world.assign` gave it while trvd serves
-    /// it, served now when it is a club's or stopped idle ([`crate::travel::serve_named`]), else
-    /// the hub, made anew when it has expired ([`crate::travel::live_hub`]). The caller holds the
-    /// idle lock to read until the login is assigned there.
-    pub(crate) async fn assigned(
-        self: &Arc<Self>,
-        account: AccountId,
-    ) -> Option<Arc<crate::world::Instance>> {
-        let world = lock(&self.assignments).get(&account).copied();
-        let assigned = match world {
-            Some(world) => crate::travel::serve_named(self, world).await.ok().flatten(),
-            None => None,
-        };
-        match assigned {
-            Some(instance) => Some(instance),
-            None => crate::travel::live_hub(self).await,
+    /// Notes that `session`'s player left `world` at `at`, its connection ended: its next login
+    /// within [`RETURN_WINDOW`] goes back there, unless its client logged out first or since
+    /// ([`Shared::logged_out`]) or the world is not one a login goes back to.
+    pub(crate) fn left_world(
+        &self,
+        session: &crate::sessions::Session,
+        world: &libretrv_store::World,
+        at: Option<[f32; 3]>,
+    ) {
+        let account = session.account.id;
+        let mut left = lock(&self.left_worlds);
+        if session.logged_out() || !returns_to(world.kind) {
+            left.remove(&account);
+            return;
         }
+        let world = world.id;
+        let entry = LeftWorld {
+            world,
+            at,
+            left: Instant::now(),
+        };
+        left.insert(account, entry);
+    }
+
+    /// Notes that `session`'s client logged out, a clean end: its next login goes where any login
+    /// goes.
+    pub(crate) fn logged_out(&self, session: &crate::sessions::Session) {
+        let mut left = lock(&self.left_worlds);
+        session.set_logged_out();
+        left.remove(&session.account.id);
+    }
+
+    /// Where `account`'s login goes, in order:
+    /// - the world `world.assign` gave it while trvd serves it, served now when it is a club's
+    ///   or stopped idle ([`crate::travel::serve_named`]);
+    /// - the world its player left at an unclean end within [`RETURN_WINDOW`] and the world's
+    ///   lifetime, at the place it left ([`Shared::left_world`]; the owner's answer);
+    /// - a tutorial world while trvd serves the tutorial and the account begins there
+    ///   ([`crate::world::host::begins_in_tutorial`], [`crate::travel::serve_tutorial`]);
+    /// - the hub, made anew when it has expired ([`crate::travel::live_hub`]).
+    ///
+    /// The caller holds the idle lock to read until the login is assigned there.
+    pub(crate) async fn assigned(self: &Arc<Self>, account: AccountId) -> Option<LoginWorld> {
+        let placed = |instance| LoginWorld {
+            instance,
+            arrival: None,
+        };
+        let world = lock(&self.assignments).get(&account).copied();
+        if let Some(world) = world
+            && let Ok(Some(instance)) = crate::travel::serve_named(self, world).await
+        {
+            return Some(placed(instance));
+        }
+        let left = lock(&self.left_worlds).remove(&account);
+        if let Some(left) = left.filter(|left| left.left.elapsed() <= RETURN_WINDOW) {
+            let live = |instance: &Arc<crate::world::Instance>| {
+                let now = crate::travel::unix_now();
+                !libretrv_world::world_expired(&instance.world, self.world_lifetime, now)
+            };
+            let back = crate::travel::serve_named(self, left.world).await;
+            if let Ok(Some(instance)) = back.map(|served| served.filter(live)) {
+                info!(%account, world = %left.world, "a login goes back to the world its player left at an unclean end");
+                return Some(LoginWorld {
+                    instance,
+                    arrival: left.at,
+                });
+            }
+        }
+        if self.serves_tutorial() {
+            let begins =
+                move |store: &mut Store| crate::world::host::begins_in_tutorial(store, account);
+            if self.store.call(begins).await.unwrap_or(false) {
+                match crate::travel::serve_tutorial(self).await {
+                    Ok(instance) => return Some(placed(instance)),
+                    Err(code) => {
+                        warn!(%account, code, "no tutorial world could be served; the login goes to the hub");
+                    }
+                }
+            }
+        }
+        crate::travel::live_hub(self).await.map(placed)
     }
 }
 

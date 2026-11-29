@@ -102,8 +102,9 @@ pub(crate) use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
 pub use auth::{
     AUTH_PING_STEP, GLOBAL_CHANNEL, RESP2_TOKEN_MIN, SAY_CHANNEL, WORLD_CHANNEL,
     auth_handshake_accepted, auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2,
-    chat_error, keepalive, login_notices, login_refused, logout_reason, net_nm, player_line,
-    system_line, world_address, world_channel_name, world_info,
+    chat_error, keepalive, login_notices, login_queue, login_refused, logout_reason, name_answer,
+    name_prompt, net_nm, pending_queue, player_line, system_line, world_address,
+    world_channel_name, world_info,
 };
 pub(crate) use auth::{
     CHAT_TEXT_TOO_LONG, CHAT_TOO_MANY_MESSAGES, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices,

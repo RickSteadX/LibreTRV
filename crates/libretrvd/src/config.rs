@@ -83,10 +83,16 @@ pub struct Config {
 pub struct AuthConfig {
     /// `glyph` or `libre`.
     pub mode: AuthMode,
-    /// `invite` (a code from an admin) or `open` (anyone); `trvctl auth signup` switches it.
+    /// `off`, `invite` (a code from an admin) or `open` (anyone); `trvctl auth signup` switches
+    /// it.
     pub signup: SignupMode,
     /// Whether each new sign-up waits for an admin's approval.
     pub approval: bool,
+    /// Minutes a sign-up by first login has to be completed (its code or, in open sign-up, its
+    /// name typed in the game's name box) before it lapses and its name is free again.
+    pub signup_window: u32,
+    /// Whether trvd's web page offers its sign-up form beside the game's own sign-up.
+    pub web_signup: bool,
     /// How long a ticket trvd issues logs in, in hours.
     pub ticket_lifetime_h: u32,
     /// Whether a ticket's AS login must come from the address it was asked from.
@@ -108,6 +114,8 @@ impl Default for AuthConfig {
             mode: AuthMode::Glyph,
             signup: SignupMode::Invite,
             approval: false,
+            signup_window: DEFAULT_SIGNUP_WINDOW_MIN,
+            web_signup: false,
             ticket_lifetime_h: DEFAULT_TICKET_LIFETIME_H,
             bind_ticket_address: true,
             secrets_dir: PathBuf::from("/etc/trvd/auth"),
@@ -133,6 +141,8 @@ pub enum AuthMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SignupMode {
+    /// Nobody signs up; a setup code still sets an existing account's login.
+    Off,
     /// A sign-up needs an invite code.
     #[default]
     Invite,
@@ -152,6 +162,12 @@ pub enum KeyExchangeMode {
     /// Every connection must start with it.
     Require,
 }
+
+/// `auth.signup_window`'s default: 15 minutes.
+pub const DEFAULT_SIGNUP_WINDOW_MIN: u32 = 15;
+
+/// `auth.signup_window`'s largest: a day.
+pub const MAX_SIGNUP_WINDOW_MIN: u32 = 1440;
 
 /// `auth.ticket_lifetime_h`'s default: 12 hours.
 pub const DEFAULT_TICKET_LIFETIME_H: u32 = 12;
@@ -377,10 +393,11 @@ pub struct WorldConfig {
     /// keeps the start it was made under either way.
     #[serde(default = "default_new_account_start")]
     pub new_account_start: bool,
-    /// New accounts begin in the tutorial: an account on the new-account start does not hold
-    /// what the tutorial gives (the starter horse, the starter minecart and the basic fishing
-    /// pole, which every other player owns) until play gives it. Off by default; leave it off
-    /// until trvd serves the tutorial world, or new players have no mount.
+    /// New accounts begin in the tutorial: a new account's logins go to a tutorial world until
+    /// it reaches the hub, it picks its starter class there (not `starter_class`), and an account
+    /// on the new-account start does not hold what the tutorial gives (the starter horse, the
+    /// starter minecart and the basic fishing pole, which every other player owns) until play
+    /// gives it. Needs `new_account_start`. Off by default.
     #[serde(default)]
     pub tutorial: bool,
     /// A cornerstone file (`trv-cornerstone/1`; the new-account capture's starter hut is its
@@ -1074,6 +1091,12 @@ impl Config {
             issues.push(
                 "auth.ticket_lifetime_h",
                 format!("must be 1 to {MAX_TICKET_LIFETIME_H} hours"),
+            );
+        }
+        if !(1..=MAX_SIGNUP_WINDOW_MIN).contains(&auth.signup_window) {
+            issues.push(
+                "auth.signup_window",
+                format!("must be 1 to {MAX_SIGNUP_WINDOW_MIN} minutes"),
             );
         }
         if auth.secrets_dir.as_os_str().is_empty() {

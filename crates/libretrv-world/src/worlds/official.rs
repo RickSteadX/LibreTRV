@@ -29,6 +29,10 @@ const GEN: &str = "biome/gen/";
 /// The dungeon list of a starting zone: its outpost, by the word after it (OBSERVED).
 const OUTPOST_LIST: &str = "biome/gen/target_outpost_";
 
+/// The dungeon list of a starting zone that names its start point otherwise, by the word after it
+/// (OBSERVED: the tutorial's start village, `target_adventure_start_tutorial`).
+const TARGET_LIST: &str = "biome/gen/target_";
+
 /// The grid every official adventure world shares (scenario f3, f5, f7, f12) and where players
 /// arrive.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -83,11 +87,13 @@ impl OfficialZone {
         self.tags.iter().any(|tag| tag == STARTING_TAG)
     }
 
-    /// The word of its outpost, `target_outpost_<word>` (`death`, `neoncity`), if its dungeon
-    /// list is one.
+    /// The word of its outpost, `target_outpost_<word>` (`death`, `neoncity`), or of the start
+    /// point another target list names, `target_<word>` (`adventure_start_tutorial`), if its
+    /// dungeon list is one.
     #[must_use]
     pub fn outpost(&self) -> Option<&str> {
-        self.dungeon_list.strip_prefix(OUTPOST_LIST)
+        (self.dungeon_list.strip_prefix(OUTPOST_LIST))
+            .or_else(|| self.dungeon_list.strip_prefix(TARGET_LIST))
     }
 }
 

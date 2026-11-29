@@ -2380,16 +2380,19 @@ impl Registry {
     // presence
 
     /// With a starter class ([`RegistryOptions::starter_class`]): an account that owns no class is
-    /// given the starter (a gameplay write), and a stored class it does not own gives way to the
-    /// starter. Without one, `class` as it is.
+    /// given the starter (a gameplay write), unless it `waits` to pick its own
+    /// ([`Registry::starter_waits`]), when it shows the starter owning none; a stored class it does
+    /// not own gives way to the starter. Without one, `class` as it is. Whether it gave the starter
+    /// now rides along.
     fn owned_class(
         &self,
         store: &mut Store,
         account: AccountId,
         class: ClassId,
-    ) -> Result<ClassId, WorldError> {
+        waits: bool,
+    ) -> Result<(ClassId, bool), WorldError> {
         let Some(starter) = self.options.starter_class else {
-            return Ok(class);
+            return Ok((class, false));
         };
         let starter_key = &self
             .content
@@ -2399,14 +2402,44 @@ impl Registry {
             .key;
         let owned = store.profile().owned_classes(account)?;
         if owned.is_empty() {
+            if waits {
+                return Ok((starter, false));
+            }
             store.profile().grant_class_local(account, starter_key)?;
-            return Ok(starter);
+            return Ok((starter, true));
         }
         Ok(if self.owns(&owned, class) {
-            class
+            (class, false)
         } else {
-            starter
+            (starter, false)
         })
+    }
+
+    /// Whether `account`, joining `world`, waits to pick its starter class there rather than be
+    /// given the configured one: it is on the new-account start, new accounts begin in the
+    /// tutorial ([`NewStart::tutorial`]) and `world` is a tutorial world, where the official class
+    /// picker opens (OBSERVED: no class owned at the tutorial's entry, 0x14 f3 true). Elsewhere,
+    /// a new account that left the tutorial before its pick is given the starter.
+    fn starter_waits(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        world: WorldId,
+    ) -> Result<bool, WorldError> {
+        if !self.new_start.as_ref().is_some_and(|start| start.tutorial)
+            || !new_start::is_new_start(store, account)?
+        {
+            return Ok(false);
+        }
+        let kind = store.worlds().get(world)?.map(|world| world.kind);
+        Ok(kind == Some(libretrv_store::WorldKind::Tutorial))
+    }
+
+    /// Whether classes are owned, a class switch asking for the class's row
+    /// ([`RegistryOptions::starter_class`]); without, every class is available.
+    #[must_use]
+    pub fn classes_owned(&self) -> bool {
+        self.options.starter_class.is_some()
     }
 
     /// Whether `account` owns `class` as a class switch asks it: always without a starter class
@@ -2635,9 +2668,20 @@ impl Registry {
         // something.
         self.on_new_start(store, seed.account)?;
         let class = self.stored_class(store, seed.account)?;
-        let class = self.owned_class(store, seed.account, class)?;
+        let waits = self.starter_waits(store, seed.account, world)?;
+        let (class, given) = self.owned_class(store, seed.account, class, waits)?;
         let mut inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
+        if given {
+            // The starter given now comes with its weapon (the seed's class items), in its empty
+            // slot: an account that left the tutorial before its pick holds none yet.
+            let weapons: Vec<_> = (seed.starter_items.iter())
+                .filter(|(kind, ..)| *kind == ContainerKind::Class)
+                .cloned()
+                .collect();
+            let update = crate::grants::put_empty(&mut inventory, &weapons, &self.ids);
+            self.note_inventory(seed.account, &update, None);
+        }
         let now = self.wall_ms(Instant::now());
         let swept = inventory.decay(&self.content.items, &self.ids, now, Sweep::Join);
         let quick_slots = (!swept.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
@@ -4703,7 +4747,7 @@ impl Registry {
         // As the upkeep table keys them, which watering and harvesting look them up by.
         let met = |path: String| {
             let upkeep = self.content.plants.upkeep(&path)?;
-            let met = self.meets(session, &upkeep.requirements, &|_| None, 0);
+            let met = self.meets(session, &upkeep.requirements, (&|_| None, &|_| false), 0);
             met.then(|| upkeep.path.clone())
         };
         let reached = instance.own_upkeeps(session, meets);
@@ -4763,7 +4807,9 @@ impl Registry {
             return None;
         };
         let upkeep = self.content.plants.upkeep(interactive);
-        if upkeep.is_some_and(|upkeep| !self.meets(session, &upkeep.requirements, &|_| None, 0)) {
+        if upkeep.is_some_and(|upkeep| {
+            !self.meets(session, &upkeep.requirements, (&|_| None, &|_| false), 0)
+        }) {
             return None;
         }
         let instance = self.instances.get_mut(&world)?;

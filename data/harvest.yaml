@@ -54,6 +54,17 @@ layers:
     rates: {frontier01: 2.3, frontier02: 1.5, peacefulhills_falltrees_caves: 1.5, highlands_undead: 1.8, tundra02: 1.4, dragon03: 1.25}
     spacing: 0
     plants: [[plant/harvesting_mushroom, 95], [plant/bulb_moon, 5]]
+  # The tutorial's start and peaceful zones' layers (OBSERVED by name, its zones' f9; the new-account capture's player
+  # picked 55 sun bulbs there, the feed trough's recipe asking 3). INFERRED: the peaceful hills' plants and rates.
+  peaceful_harvesting_tutorial:
+    place: top
+    rate: 23.1
+    plants: [[plant/bulb_sun, 178], [plant/bulb_moon, 49], [plant/peaceful_sunshrine, 4]]
+  caves01_harvesting_tutorial:
+    place: cave_floor
+    rate: 1.5
+    spacing: 0
+    plants: [[plant/harvesting_mushroom, 95], [plant/bulb_moon, 5]]
   # OBSERVED: highlands02 mushroom 2.36, stump 0.73, moon 0.24; Frigga's Fjord 2.21, 0.69, 0.13.
   highlands01_harvesting:
     place: top

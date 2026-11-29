@@ -3155,7 +3155,9 @@ fn mastery_component(mastery: &MasteryShown) -> Result<Body, BuildError> {
 }
 
 /// The class progression: the active class, every owned class at its level (the start level
-/// without progress) with its experience into the level, marked owned, the starter class chosen;
+/// without progress) with its experience into the level, marked owned, the starter class chosen
+/// (while it waits to be picked, f3 true and no class owned or levelled, the active one shown at
+/// 0: OBSERVED, the tutorial's entry; FACT, the client opens its class picker then);
 /// at the cap its Paragon levels (field 9, which the HUD shows there in place of the level) and
 /// the experience into the next (field 10; FACT, `FUN_140645500`, `FUN_14035e840`;
 /// `libretrv_world::progress`); each class's subclass, field 8 whole, -1 for none (FACT
@@ -3166,7 +3168,8 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut owned = vec![Val::Int(0); CLASS_COUNT];
     let mut paragon = vec![Val::Int(0); CLASS_COUNT];
     let mut capped = vec![Val::Int(0); CLASS_COUNT];
-    for class in profile.owned_classes.iter().chain([&profile.active_class]) {
+    let active = (!profile.starter_pending).then_some(&profile.active_class);
+    for class in profile.owned_classes.iter().chain(active) {
         if let Some(index) = usize::try_from(*class).ok().filter(|i| *i < CLASS_COUNT) {
             let progress = profile.progress_of(*class);
             levels[index] = Val::Int(i64::from(progress.level).max(START_LEVEL));
@@ -3185,7 +3188,7 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     body.set(9, Val::List(paragon))?;
     body.set(10, Val::List(capped))?;
     body.set(2, Val::Int(profile.active_class))?;
-    body.set(3, Val::Bool(false))?;
+    body.set(3, Val::Bool(profile.starter_pending))?;
     body.set(4, Val::List(owned))?;
     let subclass = |class: i64| {
         let sub = profile.subclass_of(class);

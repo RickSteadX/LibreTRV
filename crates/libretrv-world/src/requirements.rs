@@ -15,8 +15,12 @@
 //! - `clubpermission N` holds when the player's rank in the club of the world it stands in holds
 //!   permission N, `clubmember` when that rank is above Initiate; both fail outside a club's world
 //!   (FACT `FUN_140857bd0`, `FUN_14083b6b0`, `FUN_14064b9b0`);
-//! - `tags` and `personalobjective` never hold; what the latter's fields 2 and 3 mean is UNKNOWN
-//!   (field 3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly.
+//! - `personalobjective` holds when the player completed the objective its field 0 names, as the
+//!   host's record of its objectives says (`Subject::completed`; FACT the client's test reads 0x23A
+//!   f8, OBSERVED: the tutorial's feed trough, whose recipe asks `harvest_feed`, crafted after
+//!   that step's completion); with field 2 or 3 other than 0 it fails, their meaning UNKNOWN (field
+//!   3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly;
+//! - `tags` never holds.
 //!
 //! Any other type, or a mode not listed, fails closed and is logged once. A piñata's throw tests
 //! its item's `worldtype` nodes alone ([`world_allows`]).
@@ -47,6 +51,8 @@ pub(crate) struct Subject<'a> {
     pub(crate) world: i64,
     /// What of the collectables it lacks, as the host says ([`crate::CraftRequest::lacks`]).
     pub(crate) lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    /// Whether it completed an objective, as the host says ([`crate::CraftRequest::completed`]).
+    pub(crate) completed: &'a dyn Fn(&str) -> bool,
     /// Its TRV mastery level, the host's.
     pub(crate) mastery: u32,
     /// Its place in the club of the club's world it is in; `None` in any other world.
@@ -108,7 +114,11 @@ impl Subject<'_> {
                 Some(Param::Texts(titles)) => check(node, titles.iter().map(|_| false)),
                 _ => unknown(node),
             },
-            "tags" | "personalobjective" => false,
+            "personalobjective" => match (node.param(0), int(node, 2), int(node, 3)) {
+                (Some(Param::Text(id)), None | Some(0), None | Some(0)) => (self.completed)(id),
+                _ => unknown(node),
+            },
+            "tags" => false,
             "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
             "worldtype" => world_allows(std::slice::from_ref(node), self.world),
             "clubpermission" => int(node, 0)

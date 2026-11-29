@@ -53,6 +53,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(25, "0025_geode_hub.sql"),
     migration!(26, "0026_auth.sql"),
     migration!(27, "0027_tutorial.sql"),
+    migration!(28, "0028_signup.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.

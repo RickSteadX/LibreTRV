@@ -76,9 +76,10 @@ world:
   # On by default; false keeps new accounts on the older start (150-slot bags, a 55-slot build
   # bag, 100 of each Primal block). An account keeps the start it was made under either way.
   # new_account_start: true
-  # New accounts begin in the tutorial: a new account goes without the starter horse, minecart
-  # and fishing pole every other player owns until play gives them. Leave it off until trvd serves
-  # the tutorial world, or new players have no mount.
+  # New accounts begin in the tutorial: a new account's logins go to a tutorial world until it
+  # reaches the hub, it picks its starter class there (not starter_class), and it goes without the
+  # starter horse, minecart and fishing pole every other player owns until play gives them. Needs
+  # new_account_start; the start village and Sebastian stand only with world.dungeon_archive.
   # tutorial: false
   # A cornerstone file a new account's slot 0 holds from its start, so that its first claim
   # raises it: the new-account capture's starter hut is `trvcap cornerstone --claim 2 --conn 2`
@@ -376,17 +377,26 @@ network:
 auth:
   # glyph (the default): a Glyph ticket's account id against the allow-list, its signature never
   # checked; for a LAN or a tailnet of friends, the bench and trv-hc. libre: trvd is the identity
-  # provider. Players sign up on trvd's page (listen.auth) and log in in the game's own login
-  # window, started from the launch kit; only tickets trvd signed log in, and Glyph tickets are
-  # refused for everyone. `trvd auth init` writes the signing key first.
+  # provider. Players start TRV from the launch kit and log in in the game's own login window;
+  # a new player signs up there at its first login (a new login name and password, then its code
+  # in the box that opens). Only tickets trvd signed log in, and Glyph tickets are refused for
+  # everyone. `trvd auth init` writes the signing key first.
   mode: glyph
   # invite: a sign-up needs a code an admin made (`trvctl invite create --uses N --days D`). open:
-  # anyone may sign up. `trvctl auth signup open|invite` (or the admin page) switches it while trvd
-  # runs, and that switch is kept over this key until it is switched back.
+  # anyone may sign up, no code. off: nobody signs up, though a setup code still sets an existing
+  # account's login. `trvctl auth signup open|invite|off` (or the admin page) switches it while
+  # trvd runs, and that switch is kept over this key until it is switched back.
   signup: invite
   # true: each new sign-up waits for an admin's approval (`trvctl account pending`, then
-  # `trvctl account allow-pending signup-<id>`). A setup code never waits.
+  # `trvctl account allow-pending signup-<id>`); its player sees the pending queue meanwhile. A
+  # setup code never waits.
   approval: false
+  # Minutes a sign-up begun in the login window has to get its code typed in the box (or, in open
+  # sign-up, its name) before it lapses and its login name is free again (1 to 1440).
+  signup_window: 15
+  # true: trvd's web page (listen.auth) offers its sign-up form too. The page's password change
+  # is always there.
+  web_signup: false
   # How long a ticket logs in after the login window got it, in hours (1 to 168). The client keeps
   # its ticket for the session, and a world change re-uses it.
   ticket_lifetime_h: 12

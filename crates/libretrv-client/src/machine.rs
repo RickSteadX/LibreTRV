@@ -84,6 +84,8 @@ pub(crate) struct Machine {
     presence_sent: bool,
     /// `NM_USERNAME` arrived, so the global channel join is due.
     username_seen: bool,
+    /// The names still to type at a name prompt ([`crate::ClientConfig::names`]), the next first.
+    names: VecDeque<String>,
     channel_request_sent: bool,
     /// The `AUTH_RESP1` token as it stood when the world assignment arrived (P1 copies it then).
     world_token: Option<Secret<i64>>,
@@ -145,6 +147,7 @@ impl Machine {
             version: config.version.clone(),
             keepalive: config.keepalive,
             ready_delay: config.ready_delay,
+            names: config.names.iter().cloned().collect(),
             limits: config.limits,
             started: now,
             allowed: Stage::AsConnect,
@@ -725,8 +728,41 @@ impl Machine {
                     detail: "the server answered with login status 2 ($LoginGenericError)",
                 });
             }
+            // Login status 0 opens the real client's name window (FACT `FUN_1400fbbb0`).
+            msgs::NetNmInner::NmRequestName(status)
+                if status.unknown_0.unwrap_or(0) == 0 && self.assignment.is_none() =>
+            {
+                self.type_next_name()?;
+            }
+            msgs::NetNmInner::Unknown(raw) if raw.type_id == msgs::RequestFailed::TYPE_ID => {
+                let limits = self.limits.parse_limits();
+                let code = msgs::RequestFailed::from_raw_with(&raw, limits)
+                    .ok()
+                    .and_then(|answer| answer.unknown_1)
+                    .map_or(0, |result| result.code);
+                if code == 0 {
+                    self.push_event(Event::NameAccepted);
+                } else {
+                    self.push_event(Event::NameRefused { code });
+                    self.type_next_name()?;
+                }
+            }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Types the next of [`crate::ClientConfig::names`] at the name prompt; with none left the
+    /// login cannot go on.
+    fn type_next_name(&mut self) -> Result<(), ClientError> {
+        let Some(name) = self.names.pop_front() else {
+            return Err(ClientError::LoginRefused {
+                conn: Conn::As,
+                detail: "the server asked for a name and no name is left to type",
+            });
+        };
+        let message = choices::chosen_name(&name);
+        self.send(Outgoing::SessionData, message, Instant::now());
         Ok(())
     }
 

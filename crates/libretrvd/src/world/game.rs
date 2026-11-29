@@ -419,6 +419,12 @@ async fn in_game(
     }
     if entry.joined {
         shared.worlds.left(player.session);
+        // Where its player stood, for its login after an unclean end (`Shared::left_world`).
+        let left = player.session;
+        let at = instance
+            .host
+            .call_world(move |_, host| host.position_of(left));
+        shared.left_world(&session, &instance.world, at.await.ok().flatten());
         post_leave(
             shared,
             instance,
@@ -866,6 +872,12 @@ async fn net_event(
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::SET_SUBCLASS if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) => {
             set_subclass(player, conn, entry, &event, &name).await
+        }
+        net_event::UNLOCK_STARTER_CLASS | net_event::SET_STARTER_CLASS_SELECTED
+            if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) =>
+        {
+            starter_event(player, entry, &event, &name);
+            Ok(())
         }
         club if event.event_constant == Some(net_event::CLUB_COMPONENT_ID)
             && (net_event::CLUB_EVENTS.contains(&club)
@@ -1708,6 +1720,36 @@ fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNet
 /// world host without holding this connection (`host`'s `adventures` module): an accept, a track
 /// and a give-up are answered there, a window's opening moves the objectives of that window
 /// (`host`'s `golden_thread`); `SetHidden` keeps nothing.
+/// The tutorial's starter class pick (`crate::world::host`'s `starter` module): posted to the
+/// world in order, so that the pick's `SetClass` after it finds the class owned.
+fn starter_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "starter class pick before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let host = &player.instance.host;
+    if event.event_name == net_event::SET_STARTER_CLASS_SELECTED {
+        _ = host.post_world(move |store, world| world.starter_class_selected(store, session));
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(product) = net_event::objective_named(&params) else {
+        note_event(
+            entry,
+            name,
+            "an UnlockStarterClass in another layout; ignored",
+        );
+        return;
+    };
+    _ = host.post_world(move |store, world| {
+        if let Err(refusal) = world.unlock_starter_class(store, session, &product) {
+            world.count_refused(&refusal);
+            info!(%refusal, "a starter class pick was refused");
+        }
+    });
+}
+
 fn objective_event(
     player: &Player<'_>,
     entry: &mut Entry,

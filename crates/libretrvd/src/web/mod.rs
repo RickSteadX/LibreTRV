@@ -1,19 +1,25 @@
-//! trvd's login endpoint and sign-up page (`listen.auth`, `auth.mode: libre`), plain HTTP behind
+//! trvd's login endpoint and account page (`listen.auth`, `auth.mode: libre`), plain HTTP behind
 //! Caddy or `tailscale serve` (docs/flows.md section 1a):
 //!
 //! - `POST /auth/v1_2` speaks the client's own login window: `username`, `password` and `channel`
-//!   form-encoded (OBSERVED, spike S0). The right password of an account that may play gets 200
-//!   and a ticket trvd signed (`crate::identity::tickets`), bound to the asker's address. An
-//!   unknown name, a wrong password, a locked login and an address past its limit all get the same
-//!   401, which the client shows as "Failed to connect to auth server" whatever it says (OBSERVED).
-//!   The right password of a denied account, or of one waiting for approval, gets 200 and a ticket
-//!   that is not `ACTIVE`, which the client refuses itself with "You are not authorized to play
-//!   this game", its form left filled (OBSERVED).
-//! - `GET /` is the sign-up page; `POST /register` signs up or sets a login with a setup code;
-//!   `POST /password` changes a password, which revokes the account's tickets.
+//!   form-encoded (OBSERVED, spike S0). The right password of an account that may log in gets 200
+//!   and a ticket trvd signed (`crate::identity::tickets`), bound to the asker's address; its AS
+//!   login holds it at a gate while its sign-up is not finished or waits for approval
+//!   (`crate::signup`). A name trvd does not know begins a sign-up by first login when sign-up
+//!   takes one ([`identity::may_begin_sign_up`]): a provisional login, and its ticket. A wrong
+//!   password of an account with a live setup code gets a reset ticket that carries the new
+//!   password, set once the code is typed in the game's name box. An unknown name that begins no
+//!   sign-up, a wrong password, a locked login and an address past its limit all get the same
+//!   401, which the client shows as "Failed to connect to auth server" whatever it says
+//!   (OBSERVED). The right password of a denied account gets 200 and a ticket that is not
+//!   `ACTIVE`, which the client refuses itself with "You are not authorized to play this game",
+//!   its form left filled (OBSERVED).
+//! - `GET /` is the account page; `POST /password` changes a password, which revokes the
+//!   account's tickets; `POST /register` signs up or sets a login with a setup code, only with
+//!   `auth.web_signup`.
 //!
 //! An address may fail [`FAILURES_PER_MINUTE`] password checks a minute; past that it is refused
-//! without hashing. It may post [`SIGN_UPS_PER_HOUR`] sign-ups an hour. At most [`HASHING`]
+//! without hashing. It may begin [`SIGN_UPS_PER_HOUR`] sign-ups an hour. At most [`HASHING`]
 //! argon2 hashes run at once (19 MiB each), off the runtime's threads. `X-Forwarded-For` is read
 //! only from `auth.trusted_proxies`. Nothing here logs a login name, a password or a ticket.
 
@@ -137,19 +143,20 @@ fn client_address(peer: IpAddr, request: &Request, trusted: &[IpNet]) -> IpAddr 
 
 async fn route(shared: &Arc<Shared>, web: &Web, client: IpAddr, request: &Request) -> Response {
     let rules = shared.sign_up_rules();
+    let form = shared.auth.web_signup.then_some(rules);
     match (request.method, request.path.as_str()) {
-        (Method::Get, "/") => page(200, rules, &Notice::None),
+        (Method::Get, "/") => page(200, form, &Notice::None),
         (Method::Post, "/auth/v1_2") => {
             login(shared, web, client, &Form::parse(&request.body)).await
         }
-        (Method::Post, "/register") => {
+        (Method::Post, "/register") if form.is_some() => {
             let (status, notice) = sign_up(shared, web, client, &Form::parse(&request.body)).await;
-            page(status, rules, &notice.as_notice())
+            page(status, form, &notice.as_notice())
         }
         (Method::Post, "/password") => {
             let (status, notice) =
                 change_password(shared, web, client, &Form::parse(&request.body)).await;
-            page(status, rules, &notice.as_notice())
+            page(status, form, &notice.as_notice())
         }
         _ => Response::text(404, "not found"),
     }
@@ -210,7 +217,7 @@ async fn check(
         .await;
     let login = match looked {
         Ok(Ok(Lookup::Check(login))) => login,
-        Ok(Ok(Lookup::Locked)) => {
+        Ok(Ok(Lookup::Locked(_))) => {
             web.failures.note(client, Instant::now());
             return Some((Verdict::Locked, None));
         }
@@ -242,38 +249,155 @@ async fn login(shared: &Arc<Shared>, web: &Web, client: IpAddr, form: &Form) -> 
     let (Some(login_name), Some(typed)) = (form.get("username"), form.get("password")) else {
         return refused();
     };
-    let Some((verdict, login)) = check(shared, web, client, login_name, typed).await else {
+    if web.failures.full(client, Instant::now()) {
+        info!(peer = %client, "login endpoint: an address past its failed checks; refused unhashed");
         return refused();
-    };
+    }
     let now = time::OffsetDateTime::now_utc();
-    match (verdict, login) {
-        (Verdict::Accepted(login), _) => {
-            let lifetime = shared.auth.ticket_lifetime;
-            let bound = shared.auth.bind_address.then_some(client);
-            let account = login.account;
-            let issued = shared
-                .store
-                .call(move |store| {
-                    tickets::issue(store, &key, Holder::from(&login), bound, now, lifetime)
-                })
-                .await;
-            match issued {
-                Ok(Ok(ticket)) => {
-                    info!(account = %account, "login endpoint: ticket issued");
-                    ticket_answer(&ticket)
-                }
-                _ => Response::text(503, "the server failed"),
-            }
+    let name = login_name.to_owned();
+    let looked = shared
+        .store
+        .call(move |store| identity::look_up(store, &name, now))
+        .await;
+    let login = match looked {
+        Ok(Ok(Lookup::Check(Some(login)))) => login,
+        Ok(Ok(Lookup::Check(None))) => {
+            return begin_sign_up(shared, web, client, login_name, typed).await;
         }
-        (Verdict::NotAuthorized { account, reason }, Some(login)) => {
+        Ok(Ok(Lookup::Locked(login))) => {
+            web.failures.note(client, Instant::now());
+            return match reset(shared, web, client, &login, typed).await {
+                Some(answer) => answer,
+                None => refused(),
+            };
+        }
+        _ => return refused(),
+    };
+    let matched = web.verify(typed, Some(login.password_hash.clone())).await;
+    if !matched && let Some(answer) = reset(shared, web, client, &login, typed).await {
+        web.failures.note(client, Instant::now());
+        return answer;
+    }
+    let kept = login.clone();
+    let verdict = shared
+        .store
+        .call(move |store| identity::conclude(store, Some(login), matched, now))
+        .await;
+    match verdict {
+        Ok(Ok(Verdict::Accepted(login))) => issue(shared, &key, client, &login, None).await,
+        Ok(Ok(Verdict::NotAuthorized { account, reason })) => {
             info!(account = %account, reason, "login endpoint: the right password, not authorized");
-            match tickets::not_authorized(&key, Holder::from(&login), now) {
+            match tickets::not_authorized(&key, Holder::from(&kept), now) {
                 Ok(ticket) => ticket_answer(&ticket),
                 Err(_) => refused(),
             }
         }
+        _ => {
+            web.failures.note(client, Instant::now());
+            refused()
+        }
+    }
+}
+
+/// A ticket for `login`, bound to `client` when tickets are bound; a reset ticket with the hash of
+/// the new password (`resets`).
+async fn issue(
+    shared: &Arc<Shared>,
+    key: &Arc<Zeroizing<Vec<u8>>>,
+    client: IpAddr,
+    login: &Login,
+    resets: Option<String>,
+) -> Response {
+    let when = (time::OffsetDateTime::now_utc(), shared.auth.ticket_lifetime);
+    let bound = shared.auth.bind_address.then_some(client);
+    let (key, login) = (Arc::clone(key), login.clone());
+    let account = login.account;
+    let issued = shared
+        .store
+        .call(move |store| {
+            let holder = Holder::from(&login);
+            tickets::issue(store, &key, holder, bound, when, resets.as_deref())
+        })
+        .await;
+    match issued {
+        Ok(Ok(ticket)) => {
+            info!(account = %account, "login endpoint: ticket issued");
+            ticket_answer(&ticket)
+        }
+        _ => Response::text(503, "the server failed"),
+    }
+}
+
+/// A login name trvd does not know: a sign-up by first login when sign-up takes one, the name
+/// and the password fit the rules and the address has sign-ups left this hour; else the 401 of an
+/// unknown name, counted as a failure.
+async fn begin_sign_up(
+    shared: &Arc<Shared>,
+    web: &Web,
+    client: IpAddr,
+    login_name: &str,
+    typed: &str,
+) -> Response {
+    let Some(key) = shared.auth.ticket_key.clone() else {
+        return refused();
+    };
+    let rules = shared.sign_up_rules();
+    let now = time::OffsetDateTime::now_utc();
+    let may = shared
+        .store
+        .call(move |store| identity::may_begin_sign_up(store, rules, now))
+        .await;
+    let fits = libretrv_store::auth::is_login_name(login_name) && password::acceptable(typed);
+    if !matches!(may, Ok(Ok(true))) || !fits || web.sign_ups.full(client, Instant::now()) {
+        // The same work as a wrong password.
+        web.verify(typed, None).await;
+        web.failures.note(client, Instant::now());
+        return refused();
+    }
+    web.sign_ups.note(client, Instant::now());
+    let Some(hash) = web.hash(typed).await else {
+        return refused();
+    };
+    let until = now.saturating_add(shared.auth.signup_window);
+    let name = login_name.to_owned();
+    let begun = shared
+        .store
+        .call(move |store| store.auth().begin_sign_up(&name, &hash, until))
+        .await;
+    match begun {
+        Ok(Ok(login)) => {
+            info!(account = %login.account, "login endpoint: a sign-up by first login began");
+            issue(shared, &key, client, &login, None).await
+        }
         _ => refused(),
     }
+}
+
+/// A password reset: when `login`'s account has a live setup code and `typed` fits the password
+/// rules, a reset ticket carrying `typed`'s hash; the AS sets it once the code is typed in the
+/// name box (`crate::signup`). `None` otherwise.
+async fn reset(
+    shared: &Arc<Shared>,
+    web: &Web,
+    client: IpAddr,
+    login: &Login,
+    typed: &str,
+) -> Option<Response> {
+    let key = shared.auth.ticket_key.clone()?;
+    if !password::acceptable(typed) {
+        return None;
+    }
+    let (account, now) = (login.account, time::OffsetDateTime::now_utc());
+    let pending = shared
+        .store
+        .call(move |store| store.auth().has_setup_code(Some(account), now))
+        .await;
+    if !matches!(pending, Ok(Ok(true))) {
+        return None;
+    }
+    let hash = web.hash(typed).await?;
+    info!(account = %account, "login endpoint: a new password for a reset; it waits for the code");
+    Some(issue(shared, &key, client, login, Some(hash)).await)
 }
 
 /// What a form did, for the page.

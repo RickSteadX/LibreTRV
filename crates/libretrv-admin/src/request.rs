@@ -716,6 +716,8 @@ pub const INVITE_NOTE_MAX: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignupMode {
+    /// Nobody signs up; setup codes still set existing accounts' logins.
+    Off,
     /// A sign-up needs an invite code.
     Invite,
     /// Anyone may sign up.
@@ -726,7 +728,7 @@ pub enum SignupMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthSignupParams {
-    /// Open or by invite; unchanged when absent.
+    /// Off, by invite or open; unchanged when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<SignupMode>,
     /// Each new sign-up waits for an admin's approval; unchanged when absent.

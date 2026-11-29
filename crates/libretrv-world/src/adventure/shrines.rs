@@ -8,8 +8,10 @@
 //!   `spawn_shrines` ([`SpawnShrines::pad_of`]); a starting zone of trvd's own recipes takes its
 //!   tier's official outpost ([`crate::worlds::official::AdventureWorlds::outpost`]). The install
 //!   ships none (FACT): like a lair, a shrine is the server's.
-//! - **Where it stands**: the world spawn's shrine with its plug on the spawn's column, turned the
-//!   data's `turns` (OBSERVED 180°), its floor the spawn's plateau; each other starting hex's on
+//! - **Where it stands**: the world spawn's shrine with its plug on the spawn's column, turned so
+//!   that its plug faces the data's `turns` (OBSERVED: the Highlands pads, plug facing 0, turned
+//!   180°; the tutorial's start village, plug facing 2, unturned, its anchors where the capture's
+//!   objects stood; INFERRED the rule), its floor the spawn's plateau; each other starting hex's on
 //!   its site (else its centre), turned by a draw (ours; OBSERVED, another world's second shrine
 //!   turned a quarter), its floor and ramp as a land dungeon's
 //!   (`AdventureGround::on_ground`), inside its hex's cell. A pad's plug stands one cell above
@@ -33,6 +35,14 @@
 //!   so a player arrives standing on it and falls some 24 blocks onto the floor
 //!   ([`crate::ColumnTerrain`]'s spawn; OBSERVED, s1's first move at the shrine's centre about a
 //!   block under its beam, falling; INFERRED that it began on the beam).
+//! - **Points of interest**: a biome zone whose dungeon list is a `target_<word>` that
+//!   data/kits.yaml's `spawn_shrines.targets` names stands those pads, each its count of times, in
+//!   each of its hexes within the map's rings of the spawn (`MAP_RINGS`): the first on the hex's
+//!   site as a starting hex's shrine other than the spawn's, the others at points drawn
+//!   `AROUND` it, clear of those before (OBSERVED: the tutorial's peaceful zone, its
+//!   `target_peaceful_tutorial_sebastian`, held Sebastian and his horse and mining pits with their
+//!   carts in each of the three hexes of the village's ring the capture saw; the archive's
+//!   `tutorial/peaceful_sebastian` and `tutorial/mining_pit`; the points ours).
 //! - **Without the archive**, or a pad that does not read, the zone holds no shrine and the
 //!   spawn stays on its plateau (ours).
 
@@ -43,7 +53,7 @@ use std::sync::Arc;
 use libretrv_content::dungeon::{Kit, KitError, KitLimits, load_lone};
 use libretrv_content::kiwi::Cell;
 
-use super::dungeons::{CLEAR_MARGIN, FLOOR_RAMP, FLOOR_RAMP_MOST};
+use super::dungeons::{CLEAR_MARGIN, FLOOR_RAMP, FLOOR_RAMP_MOST, MAP_RINGS};
 use super::shapes::Level;
 use super::{AdventureGround, sky};
 use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv};
@@ -192,6 +202,13 @@ impl Shrines {
 /// carry, by height.
 pub(super) type ShrineColumn = (Vec<(i32, Option<Cell>)>, Vec<(i32, Vec<u8>)>);
 
+/// How far from its hex's site a later point of interest of the hex stands, least and most, in
+/// blocks (ours: the capture's mining pits stood some 20 to 50 blocks from Sebastian).
+const AROUND: [i32; 2] = [20, 52];
+
+/// The points drawn for a later point of interest before the hex holds no more of it (ours).
+const AROUND_TRIES: u64 = 12;
+
 /// A cell of a shrine: protected and with the no-item bit (module docs).
 fn protected(cell: Cell) -> Cell {
     Cell {
@@ -209,22 +226,40 @@ impl AdventureGround {
             return self;
         }
         let tier_outpost = AdventureWorlds::builtin().outpost(self.world.tier);
-        let starts: Vec<(Hex, Option<&str>)> = (self.recipe.zones.iter())
+        let starts = (self.recipe.zones.iter())
             .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
-            .map(|zone| (Hex::new(zone.rule.a, zone.rule.b), zone.outpost()))
-            .collect();
+            .map(|zone| {
+                let word = zone.outpost().or(tier_outpost).unwrap_or_default();
+                (Hex::new(zone.rule.a, zone.rule.b), pads.data.pad_of(word))
+            });
+        // A biome zone's points of interest in each of its hexes near the spawn (module docs).
+        let near = (1..=MAP_RINGS).flat_map(|ring| self.spawn_hex.ring(ring));
+        let targets = near.flat_map(|hex| {
+            let zone = self
+                .layout
+                .zone_of(hex)
+                .and_then(|at| self.recipe.zones.get(at));
+            let zone = zone.filter(|zone| zone.role != ZoneRole::Start);
+            let word = zone.and_then(|zone| zone.outpost()).unwrap_or_default();
+            let each = pads.data.target_pads(word).iter();
+            let each = each.flat_map(|target| (0..target.count).map(|_| target.pad.as_str()));
+            each.map(move |pad| (hex, pad))
+        });
+        let placing: Vec<(Hex, &str)> = starts.chain(targets).collect();
         let mut shrines = Shrines {
             digest: FNV_START,
             ..Shrines::default()
         };
-        for (hex, outpost) in starts {
-            let pad = pads
-                .data
-                .pad_of(outpost.or(tier_outpost).unwrap_or_default());
+        for (hex, pad) in placing {
             let Some(kit) = pads.kit(pad) else {
                 continue;
             };
-            let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns) else {
+            // The hex's first stands on its site, the others around it, clear of those before.
+            let before: Vec<&PlacedDungeon> = (shrines.list.iter())
+                .filter(|shrine| shrine.hex == hex)
+                .map(|shrine| shrine.dungeon.as_ref())
+                .collect();
+            let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns, &before) else {
                 continue;
             };
             let [x, _, z] = dungeon.origin;
@@ -269,14 +304,24 @@ impl AdventureGround {
         self
     }
 
-    /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there.
-    fn shrine_at(&self, hex: Hex, kit: &Arc<Kit>, spawn_turns: u8) -> Option<PlacedDungeon> {
+    /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there: the
+    /// hex's first (`before` empty) on its site, else its centre; a later one at a point drawn
+    /// around the site, clear of `before`, the hex's shrines so far.
+    fn shrine_at(
+        &self,
+        hex: Hex,
+        kit: &Arc<Kit>,
+        spawn_turns: u8,
+        before: &[&PlacedDungeon],
+    ) -> Option<PlacedDungeon> {
         let shape = &kit.pieces.first()?.shape;
         let spawn = hex == self.spawn_hex;
-        let draw = mix(self.seed ^ mix(0x5A_1E00 ^ mix(hex.q as u64 ^ mix(hex.r as u64))));
-        // Two bits: the conversion is exact.
+        let nth = before.len() as u64;
+        let draw = mix(self.seed ^ mix(0x5A_1E00 ^ mix(hex.q as u64 ^ mix(hex.r as u64 ^ nth))));
+        // Two bits: the conversion is exact. The spawn's pad is turned so that its plug faces
+        // `spawn_turns` (module docs).
         let turns = if spawn {
-            spawn_turns & 3
+            spawn_turns.wrapping_sub(shape.plug.turns) & 3
         } else {
             (draw & 3) as u8
         };
@@ -300,10 +345,30 @@ impl AdventureGround {
         // Within a few hundred blocks of the origin: the conversions are exact.
         let site = self.layout.site(hex).map(|v| v.floor() as i32);
         let centre = hex.centre(self.layout.hex_size()).map(|v| v.floor() as i32);
-        [site, centre].into_iter().find_map(|point| {
+        let around = |n| {
+            let draw = mix(draw ^ mix(n));
+            // A reach of at most 52 and a tenth of a degree: the conversions are exact.
+            let reach = AROUND[0] + (draw % (AROUND[1] - AROUND[0] + 1) as u64) as i32;
+            let angle = ((draw >> 16) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+            let [dx, dz] =
+                [angle.cos(), angle.sin()].map(|v| (v * f64::from(reach)).round() as i32);
+            [site[0] + dx, site[1] + dz]
+        };
+        let points: Vec<[i32; 2]> = if before.is_empty() {
+            vec![site, centre]
+        } else {
+            (0..AROUND_TRIES).map(around).collect()
+        };
+        let clear = |placed: &PlacedDungeon| {
+            let (low, high) = placed.extent();
+            before
+                .iter()
+                .all(|other| !other.meets(low, high, CLEAR_MARGIN))
+        };
+        points.into_iter().find_map(|point| {
             let (placed, _) = self.on_ground(at(point))?;
             self.fits(hex, &placed).ok()?;
-            Some(placed)
+            clear(&placed).then_some(placed)
         })
     }
 

@@ -1,7 +1,8 @@
 //! `trvd auth kit --out DIR`: the launch kit an admin hands players, for the game's own login
 //! window (docs/runbooks/players.md): the two launch scripts, `libre-server.cfg` with the login
-//! endpoint's public address and the AS's, and `server.pem`, the key exchange's public key, when
-//! `trvd auth init` wrote one. No ticket, no hosts edit, no administrator rights.
+//! endpoint's public address and the AS's, `README.txt` for the player ([`PLAYER_TEXT`]), and
+//! `server.pem`, the key exchange's public key, when `trvd auth init` wrote one. No ticket, no
+//! hosts edit, no administrator rights.
 
 use std::io::Write;
 use std::net::IpAddr;
@@ -14,6 +15,32 @@ const LAUNCH_SH: &str = include_str!("../../../../tools/libre-launch.sh");
 
 /// The Windows launcher.
 const LAUNCH_BAT: &str = include_str!("../../../../tools/libre-launch.bat");
+
+/// The kit's `README.txt`: how a player starts and signs up (docs/runbooks/players.md).
+pub const PLAYER_TEXT: &str = "\
+Playing on this LibreTRV server
+===============================
+
+Start TRV with this kit: double-click libre-launch.bat (Windows), or run
+./libre-launch.sh (Linux, Steam's Proton). The first start may ask for the
+folder holding Trove_x64.exe (Games/Trove/Live).
+
+First login: type a new username and password, then your invite code in the box.
+
+- The username (3 to 24 letters, digits, _ - .) is private; the password is
+  8 characters or more.
+- A box opens with \"Welcome! Type the code you were given in this box.\"
+  Type the code there without its dash and press OK.
+- \"Invite accepted!\": type the name you want in game in the same box.
+- Finish within 15 minutes, or the username is free again and you start over.
+- Open sign-up asks no code: the box asks your name at once.
+- A setup code from the admin (an account from before) goes in the same box
+  and brings back your old account.
+
+Next time the window fills in your username: type your password.
+Forgot it? Ask the admin for a reset code, log in with your username and a new
+password, and type the code in the box.
+";
 
 /// The public key of the key exchange in `auth.secrets_dir`, which the kit carries as
 /// `server.pem`.
@@ -68,6 +95,7 @@ fn write(config: &Config, dir: &Path, out: &mut dyn Write) -> Result<(), String>
         ("libre-launch.sh", LAUNCH_SH.as_bytes()),
         ("libre-launch.bat", LAUNCH_BAT.as_bytes()),
         ("libre-server.cfg", cfg.as_bytes()),
+        ("README.txt", PLAYER_TEXT.as_bytes()),
     ];
     if let Some(pem) = &pem {
         files.push(("server.pem", pem));

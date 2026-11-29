@@ -111,6 +111,7 @@ impl WorldHost {
             .unwrap_or_default();
         let (content, players) = (Arc::clone(self.registry.content()), self.entry.players());
         let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
+        let completed = |id: &str| super::golden_thread::completed(member, id);
         let request = CraftRequest {
             recipe,
             count,
@@ -118,6 +119,7 @@ impl WorldHost {
             unlocked: &member.recipes,
             mastery: member.mastery.level,
             lacks: &lacks,
+            completed: &completed,
         };
         match self.registry.begin_craft(session, &request, now) {
             Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),

@@ -240,3 +240,138 @@ fn the_free_ball_bundt_deal_gives_its_mount_once() {
     let again = f.host.buy(&mut f.store, SessionId(1), deal, Instant::now());
     assert_eq!(again.err(), Some(PurchaseRefusal::ProductNotFound));
 }
+
+/// The golden thread's first two tutorial steps.
+const PICK: &str = "golden_thread_adventureworld_select_starter_class";
+const NEXT: &str = "golden_thread_adventureworld_interact_qubesly";
+
+/// A host whose classes are owned (the knight the starter class, as trvd's) and whose new accounts
+/// begin in the tutorial, its content's golden thread the tutorial's first two steps, its `hub`
+/// a tutorial world; and its hub.
+fn tutorial_host() -> (Fixture, WorldId) {
+    use libretrv_content::tables::{Activities, Activity, Objective};
+
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let mut book = Activities::default();
+    for (id, kind) in [(PICK, "starterclass"), (NEXT, "interacted")] {
+        let objective = Objective {
+            kind: kind.into(),
+            count: 1,
+            ..Objective::default()
+        };
+        let step = Activity {
+            id: id.into(),
+            category: 1,
+            objective,
+            ..Activity::default()
+        };
+        book.by_id.insert(id.to_owned(), step);
+    }
+    let order = [PICK, NEXT].map(str::to_owned).to_vec();
+    book.threads.insert("golden_thread".into(), order);
+    content.activities = Arc::new(book);
+    let entry = Arc::new(HubEntry::synthetic(Some(0)).unwrap());
+    let f = Fixture::start_with_content(None, entry, Some(0), FIRST_ID, Arc::new(content));
+    let mut f = f.on_start(true);
+    let tutorial = f
+        .host
+        .serve_tutorial_world(&mut f.store, 1_795_000_000, 7, false);
+    let hub = std::mem::replace(&mut f.hub, tutorial.unwrap().world.id);
+    (f, hub)
+}
+
+/// A new account that begins in the tutorial enters its tutorial world owning no class, its
+/// starter shown at level 0 with 0x14 f3 true, holding the golden thread's starter-class step; the
+/// picker's batch gives it the class it picked, made active, f3 false, and completes the step. A
+/// second pick is refused.
+#[test]
+fn a_new_player_picks_its_starter_class_in_the_tutorial() {
+    use super::starter::StarterRefusal;
+    use libretrv_entity::{EntityView, Val};
+
+    let (mut f, _) = tutorial_host();
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let shown = f.host.player_profile(&mut f.store, session).unwrap();
+    assert!(shown.starter_pending && shown.owned_classes.is_empty());
+    assert_eq!(shown.active_class, 0, "the knight shown");
+    let progress = |f: &mut Fixture| {
+        let profile = f.host.own_profile(&mut f.store, session).unwrap();
+        let ids = f.host.own_ids(EntityId(41));
+        let body = f.host.entry.players().own(&profile, &ids, alice.0).unwrap();
+        let entity = EntityView::parse(&body).unwrap();
+        let class = entity.component(0x14).unwrap();
+        (class.field(3), class.field(2))
+    };
+    assert_eq!(progress(&mut f), (Some(Val::Bool(true)), Some(Val::Int(0))));
+    let tracked = |f: &Fixture| {
+        let member = f.host.members.get(&session).unwrap();
+        member.adventurer.as_ref().unwrap().tracked.clone()
+    };
+    assert_eq!(tracked(&f), PICK);
+    drain(&mut to_alice);
+
+    // The batch of 00:27.449: the pick, its class switch, the picker's close.
+    let product = "PLAYERCLASS_candybarbarian";
+    f.host
+        .unlock_starter_class(&mut f.store, session, product)
+        .unwrap();
+    // No class update before the switch's: the knight shown is never told owned.
+    let told = drain(&mut to_alice);
+    assert!(deltas(&told, 41, 0x14).is_empty());
+    f.host.switch_class(&mut f.store, session, 5).unwrap();
+    f.host.starter_class_selected(&mut f.store, session);
+    f.host.follow_adventures(&mut f.store);
+    let owned = f.store.profile().owned_classes(alice).unwrap();
+    assert_eq!(owned, ["candybarbarian"]);
+    assert_eq!(
+        progress(&mut f),
+        (Some(Val::Bool(false)), Some(Val::Int(5)))
+    );
+    assert_eq!(tracked(&f), NEXT, "the starter-class step completed");
+    let again = f
+        .host
+        .unlock_starter_class(&mut f.store, session, "PLAYERCLASS_KNIGHT");
+    assert_eq!(again, Err(StarterRefusal::Picked));
+}
+
+/// The picked class comes with its featured loadout, the class file's starter weapon at its
+/// weapon slot, class x 6 + 3, and nothing in its other slots; a new account that left the
+/// tutorial before its pick is given the configured starter, the knight, with its weapon at its
+/// next join elsewhere.
+#[test]
+fn a_starter_class_comes_with_its_starter_weapon() {
+    use libretrv_world::inventory::ContainerKind::Class;
+
+    let (mut f, hub) = tutorial_host();
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    f.join(1, alice, 41);
+    let worn = |f: &Fixture, session| {
+        let held = f.host.registry().inventory(SessionId(session)).unwrap();
+        let class = held.container(Class).unwrap();
+        let worn: Vec<(usize, String)> = (0..class.len())
+            .filter_map(|at| Some((at, class.get(at)?.item.prefab.clone())))
+            .collect();
+        worn
+    };
+    assert_eq!(worn(&f, 1), [], "nothing before the pick");
+    let product = "PLAYERCLASS_CANDYBARBARIAN";
+    f.host
+        .unlock_starter_class(&mut f.store, session, product)
+        .unwrap();
+    let weapon = "equipment/zqsynthetic/starterweapon_candybarbarian";
+    assert_eq!(worn(&f, 1), [(33, weapon.to_owned())]);
+
+    // Bob leaves the tutorial before his pick: the hub gives him the knight and its weapon.
+    f.hub = hub;
+    let bob = f.account("Bob");
+    let marker = serde_json::json!("103-473");
+    let extras = [(new_start::START_KEY, &marker)];
+    f.store.profile().set_extras(bob, &extras).unwrap();
+    f.join(2, bob, 42);
+    assert_eq!(f.store.profile().owned_classes(bob).unwrap(), ["knight"]);
+    let weapon = "equipment/zqsynthetic/starterweapon_knight";
+    assert_eq!(worn(&f, 2), [(3, weapon.to_owned())]);
+}

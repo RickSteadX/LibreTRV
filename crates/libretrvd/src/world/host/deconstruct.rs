@@ -146,6 +146,8 @@ impl WorldHost {
         let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
         let requirements = Requirement::list(&station.requirement);
         let mastery = member.mastery.level;
-        self.registry.meets(session, &requirements, &lacks, mastery)
+        let completed = |id: &str| super::golden_thread::completed(member, id);
+        self.registry
+            .meets(session, &requirements, (&lacks, &completed), mastery)
     }
 }

@@ -603,22 +603,27 @@ async fn after_login_messages_are_parsed_within_the_in_game_limits() {
 /// The key the libre tests sign tickets with.
 const TICKET_KEY: [u8; libretrv_codec::SIGNING_KEY_LEN] = [7; libretrv_codec::SIGNING_KEY_LEN];
 
-/// A harness in libre mode whose store holds one signed-up account, #1 "Newbie".
+/// A harness in libre mode whose store holds one signed-up account, #1 "Newbie", named.
 async fn libre_harness() -> Harness {
-    use libretrv_store::auth::SignUp;
+    use libretrv_store::auth::{Admission, SignUp};
     let prepare: Prepare = Box::new(|store| {
         let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
         let sign_up = SignUp {
             login_name: "Newbie",
             password_hash: hash,
             code: None,
-            open: true,
-            approval: false,
+            admission: Admission {
+                open: true,
+                invites: true,
+                approval: false,
+            },
         };
-        store
-            .auth()
-            .sign_up(libretrv_store::Actor::server(), &sign_up)
-            .unwrap();
+        let server = libretrv_store::Actor::server();
+        let made = store.auth().sign_up(server, &sign_up).unwrap();
+        let named = store
+            .accounts()
+            .choose_name(server, made.account(), "Newbie");
+        named.unwrap().unwrap();
     });
     Harness::start_with(Options {
         auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),

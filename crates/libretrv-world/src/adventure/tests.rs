@@ -3029,6 +3029,115 @@ pub(crate) fn made_up_pads() -> shrines::ShrinePads {
     shrines::ShrinePads::new(kits, Arc::new(source), data)
 }
 
+/// The tutorial world's start hex holds its start village, the pad of its start zone's
+/// `target_adventure_start_tutorial`: its plug, which faces 2, on the spawn's column (64, -64) and
+/// the pad unturned, so that Qubesly's anchor 23 blocks north of the plug stands at the start
+/// village's place (OBSERVED, (64.5, -40.5) in the capture). The peaceful tutorial zone's hexes
+/// near it each hold Sebastian's point of interest.
+#[test]
+fn the_tutorial_world_stands_its_start_village_on_the_spawn() {
+    use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
+    use libretrv_content::dungeon::{Kit, KitKind, KitPiece, PLUG, piece_cells, piece_shape};
+    let voxel = |pos, block_type, flags| Voxel {
+        pos,
+        block_type,
+        colour: Colour {
+            r: 0,
+            g: 0,
+            b: 0x40,
+        },
+        flags,
+    };
+    let mut voxels = Vec::new();
+    for x in -6..=6 {
+        for z in -30..=6 {
+            voxels.push(voxel([x, 0, z], 21, 0));
+        }
+    }
+    // The plug faces 2 (flags turns << 3), as the archive's village's.
+    voxels.push(voxel([0, 1, -23], PLUG, 2 << 3));
+    let qubesly = "npc/tutorial/startingzone_qubesly_scriptable_01";
+    voxels.push(voxel([0, 1, 0], 5, 0));
+    let mut data = vec![0x08, u8::try_from(qubesly.len()).unwrap()];
+    data.extend_from_slice(qubesly.as_bytes());
+    data.push(0x1e);
+    let entities = vec![BlueprintEntity {
+        pos: [0, 1, 0],
+        data,
+    }];
+    let blueprint = Blueprint::from_voxels(voxels, entities);
+    let path = std::path::PathBuf::from("e_g_start_adventure_tutorial.blueprint");
+    let shape = piece_shape("e_g_start_adventure_tutorial", &path, &blueprint).unwrap();
+    assert_eq!(shape.plug.turns, 2);
+    let mut source = crate::dungeons::MemoryPieces::new();
+    source.insert(path, piece_cells(&blueprint));
+    let kit = Arc::new(Kit {
+        name: "e_g_start_adventure_tutorial".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: true,
+    });
+    let data = crate::data::KitData::builtin().spawn_shrines.clone();
+    let pad = "tutorial/e_g_start_adventure_tutorial";
+    // Sebastian's point of interest and the mining pits, the same made-up kit.
+    let poi = "tutorial/peaceful_sebastian";
+    let mut kits = vec![
+        (pad.to_owned(), Arc::clone(&kit)),
+        (poi.to_owned(), Arc::clone(&kit)),
+    ];
+    for target in data.target_pads("peaceful_tutorial_sebastian") {
+        kits.push((target.pad.clone(), Arc::clone(&kit)));
+    }
+    let pads = shrines::ShrinePads::new(kits, Arc::new(source), data);
+    let g = AdventureGround::new(TierWorld::tutorial(7), template()).unwrap();
+    let g = g.with_shrines(&pads);
+    let (spawn, pois): (Vec<_>, Vec<_>) = (g.shrines().iter()).partition(|s| s.pad == pad);
+    let [shrine] = &spawn[..] else {
+        panic!("{} start villages", spawn.len());
+    };
+    // Sebastian stands in the peaceful tutorial zone's hexes near the spawn, the village's ring
+    // all of them (the highlands only begin at ring 2).
+    let peaceful = |hex| {
+        let zone = &g.recipe().zones[g.layout().zone_of(hex).unwrap()];
+        zone.outpost() == Some("peaceful_tutorial_sebastian")
+    };
+    assert!(pois.iter().all(|poi| peaceful(poi.hex)));
+    let ring = g.spawn_hex().ring(1);
+    let sebastians = |hex| {
+        (pois.iter())
+            .filter(|s| s.hex == hex && s.pad == poi)
+            .count()
+    };
+    let in_ring = ring.iter().filter(|hex| sebastians(**hex) == 1).count();
+    assert!(in_ring >= 3, "{in_ring} of the ring's 6 hexes");
+    // Its mining pits around Sebastian, none meeting another.
+    let pits = (pois.iter()).filter(|s| s.pad.starts_with("tutorial/mining_pit/"));
+    assert!(pits.clone().count() >= 3 * in_ring, "{}", pits.count());
+    for (n, a) in pois.iter().enumerate() {
+        for b in &pois[n + 1..] {
+            let (low, high) = b.dungeon.extent();
+            assert!(!a.dungeon.meets(low, high, 0), "{} meets {}", a.pad, b.pad);
+        }
+    }
+    let ([sx, sz], floor) = (g.spawn_column(), g.plateau());
+    assert_eq!([sx, sz], [64, -64]);
+    assert_eq!(shrine.dungeon.origin, [sx, floor + 1, sz]);
+    let placed = (g.shrine_objects().iter()).find(|object| object.path == qubesly);
+    let cell = placed.unwrap().cell;
+    assert_eq!(
+        [cell.x, cell.z],
+        [64, -41],
+        "unturned, where the capture's Qubesly stood"
+    );
+}
+
 /// A Novice world's starting hexes each hold a spawn shrine; the spawn's stands on the spawn's
 /// column with its floor on the plateau, turned 180°, its cells protected, its updraft lifting,
 /// its objects turned with it (the sign record left out, the Qubesly lifted out of the steps); a

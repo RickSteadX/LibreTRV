@@ -1,58 +1,17 @@
-//! trvd's login endpoint in libre mode: the sign-up page and the client's `/auth/v1_2`.
+//! trvd's login endpoint in libre mode: the client's `/auth/v1_2`, sign-up by first login, and
+//! the account page.
 
 mod support;
-
-use std::net::SocketAddr;
 
 use libretrv_client::TestIdentity;
 use libretrv_codec::{LocalTicket, verify_signed_ticket};
 use libretrv_store::auth::{CodeKind, NewCode, digest};
 use libretrv_store::{Actor, LIBRE_ID_BASE, Store};
 use support::e2e::{config_for, login_with};
+use support::web::{get, post};
 use support::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 const TICKET_KEY: [u8; libretrv_codec::SIGNING_KEY_LEN] = [9; libretrv_codec::SIGNING_KEY_LEN];
-
-/// An answer: its status, headers (names in lower case) and body.
-struct Answer {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
-impl Answer {
-    fn header(&self, name: &str) -> Option<&str> {
-        let found = self.headers.iter().find(|(key, _)| key == name);
-        found.map(|(_, value)| value.as_str())
-    }
-}
-
-/// Posts `body` form-encoded to `path`, as the client's login window does.
-async fn post(addr: SocketAddr, path: &str, body: &str) -> Answer {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap();
-    let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap()[9..12].parse().unwrap();
-    let headers = lines
-        .filter_map(|line| line.split_once(": "))
-        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
-        .collect();
-    Answer {
-        status,
-        headers,
-        body: body.to_owned(),
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_login_endpoint_speaks_the_clients_contract() {
@@ -68,7 +27,7 @@ async fn the_login_endpoint_speaks_the_clients_contract() {
         store.auth().create_code(Actor::server(), &invite).unwrap();
     });
     let harness = Harness::start_with(Options {
-        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),
+        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY).with_web_signup()),
         prepare: Some(prepare),
         ..Options::default()
     })
@@ -95,8 +54,10 @@ async fn the_login_endpoint_speaks_the_clients_contract() {
     assert_eq!(identity.account_id, LIBRE_ID_BASE + 1);
     assert_eq!(identity.email.expose(), "Newbie");
     assert_eq!(identity.ip_address.as_deref(), Some("127.0.0.1"));
-    let player = TestIdentity::issued(&answer.body).unwrap();
-    drop(login_with(harness.as_addr(), config_for(player)).await);
+    // A signed-up account names itself at its first login (crate::auth's name stage).
+    let mut player = config_for(TestIdentity::issued(&answer.body).unwrap());
+    player.names = vec!["Newbie".to_owned()];
+    drop(login_with(harness.as_addr(), player).await);
 
     // A wrong password: 401 and LOGIN_FAILED, counted. Past five a minute the address is refused
     // without a check, the right password too, and the account's count stays.
@@ -123,7 +84,7 @@ async fn an_invite_is_spent_once_and_audited() {
     };
 
     let mut harness = Harness::start_with(Options {
-        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),
+        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY).with_web_signup()),
         ..Options::default()
     })
     .await;
@@ -148,8 +109,8 @@ async fn an_invite_is_spent_once_and_audited() {
     assert_eq!(again.status, 400);
     assert!(again.body.contains("the code is not valid"));
 
-    // Open sign-up with approval: a sign-up waits, its right password tells the player so, and
-    // allow-pending lets it in.
+    // Open sign-up with approval: a sign-up waits, its right password gets a ticket whose AS login
+    // waits in the pending queue (crate::signup), and allow-pending lets it in.
     let status: AuthStatus = admin
         .call_as(&Request::AuthSignup(AuthSignupParams {
             mode: Some(SignupMode::Open),
@@ -163,10 +124,7 @@ async fn an_invite_is_spent_once_and_audited() {
     let login = "username=Waiting&password=correct+horse&channel=131";
     let held = post(endpoint, "/auth/v1_2", login).await;
     assert_eq!(held.status, 200);
-    assert!(
-        held.body
-            .contains("<accountStatus>SUSPENDED</accountStatus>")
-    );
+    assert!(held.body.contains("<accountStatus>ACTIVE</accountStatus>"));
     let pending: Vec<PendingLogin> = admin.call_as(&Request::AccountPending).await.unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].token, "signup-2");
@@ -229,4 +187,139 @@ async fn an_invite_is_spent_once_and_audited() {
     let status: AuthStatus = admin.call_as(&Request::AuthStatus).await.unwrap();
     assert_eq!((status.signup.as_str(), status.approval), ("open", true));
     assert_eq!(status.logins, 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_name_and_password_begin_a_sign_up_that_lapses_and_frees_its_name() {
+    use libretrv_admin::results::AuthStatus;
+    use libretrv_admin::{AuthSignupParams, Request, SignupMode};
+
+    let harness = Harness::start_with(Options {
+        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),
+        ..Options::default()
+    })
+    .await;
+    let endpoint = harness.auth_addr();
+    let login =
+        |name: &str, password: &str| format!("username={name}&password={password}&channel=131");
+
+    // By invite (the default), a name trvd does not know begins a sign-up: a ticket for a new
+    // account whose login is provisional and whose profile holds nothing.
+    let begun = post(endpoint, "/auth/v1_2", &login("Newbie", "correct+horse")).await;
+    assert_eq!(begun.status, 200);
+    let ticket = LocalTicket::from_text(&begun.body).unwrap();
+    let (xml, signature) = (ticket.xml().expose(), ticket.signature().expose());
+    let identity = verify_signed_ticket(xml, signature, &TICKET_KEY).unwrap();
+    assert_eq!(identity.account_id, LIBRE_ID_BASE + 1);
+    let mut reader = Store::open(&harness.db_path).unwrap();
+    let held = reader.auth().login("newbie").unwrap().unwrap();
+    assert!(held.is_provisional());
+    assert!(libretrv_world::new_start::is_fresh(&mut reader, held.account).unwrap());
+
+    // The name is held: another password is a wrong one, the right one gets a ticket again.
+    let other = post(endpoint, "/auth/v1_2", &login("newbie", "other+horse")).await;
+    assert_eq!(other.status, 401);
+    let again = post(endpoint, "/auth/v1_2", &login("Newbie", "correct+horse")).await;
+    assert_eq!(again.status, 200);
+
+    // Past auth.signup_window it lapses, its account and tickets with it: the name is free.
+    let later = time::OffsetDateTime::now_utc() + time::Duration::minutes(16);
+    assert_eq!(reader.auth().purge_provisional(later).unwrap(), 1);
+    assert!(reader.accounts().get(held.account).unwrap().is_none());
+    let anew = post(endpoint, "/auth/v1_2", &login("Newbie", "another+horse")).await;
+    assert_eq!(anew.status, 200);
+
+    // With sign-up off, a name trvd does not know is a wrong password.
+    let mut admin = harness.admin().await;
+    let _: AuthStatus = admin
+        .call_as(&Request::AuthSignup(AuthSignupParams {
+            mode: Some(SignupMode::Off),
+            approval: None,
+        }))
+        .await
+        .unwrap();
+    let off = post(endpoint, "/auth/v1_2", &login("Stranger", "correct+horse")).await;
+    assert_eq!(off.status, 401);
+    assert_eq!(off.header("x-trionworlds-error"), Some("LOGIN_FAILED"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_signs_up_only_when_asked_and_a_reset_code_sets_a_new_password() {
+    use argon2::PasswordHasher;
+    use libretrv_admin::results::CodeIssued;
+    use libretrv_admin::{AccountId, AccountRef, Request, SetupCodeParams};
+    use libretrv_client::Event;
+    use libretrv_store::auth::{Admission, SignUp};
+
+    // A whole account with its name and its first password.
+    let prepare: Prepare = Box::new(|store| {
+        let hash = argon2::Argon2::default()
+            .hash_password_with_salt(b"old horse 1", &[7; 16])
+            .unwrap()
+            .to_string();
+        let open = Admission {
+            open: true,
+            invites: true,
+            approval: false,
+        };
+        let sign_up = SignUp {
+            login_name: "Newbie",
+            password_hash: &hash,
+            code: None,
+            admission: open,
+        };
+        let made = store.auth().sign_up(Actor::server(), &sign_up).unwrap();
+        let named = store
+            .accounts()
+            .choose_name(Actor::server(), made.account(), "Newbie");
+        named.unwrap().unwrap();
+    });
+    let harness = Harness::start_with(Options {
+        auth: Some(libretrvd::AuthSettings::libre(&TICKET_KEY)),
+        prepare: Some(prepare),
+        ..Options::default()
+    })
+    .await;
+    let endpoint = harness.auth_addr();
+
+    // auth.web_signup is off by default: the page has the password form and no sign-up.
+    let page = get(endpoint, "/").await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("action=\"/password\""));
+    assert!(!page.body.contains("action=\"/register\""));
+    let form = "code=&login=Other&password=correct+horse&password2=correct+horse";
+    assert_eq!(post(endpoint, "/register", form).await.status, 404);
+
+    // `trvctl account password-reset`: with its code live, the login name and a new password get
+    // a ticket whose login waits for the code in the name box, which sets the new password.
+    let mut admin = harness.admin().await;
+    let reset: CodeIssued = admin
+        .call_as(&Request::AccountSetupCode(SetupCodeParams {
+            account: AccountRef::Id(AccountId(1)),
+            days: Some(1),
+        }))
+        .await
+        .unwrap();
+    let new = "username=Newbie&password=new+horse+2&channel=131";
+    let asked = post(endpoint, "/auth/v1_2", new).await;
+    assert_eq!(asked.status, 200);
+    let mut config = config_for(TestIdentity::issued(&asked.body).unwrap());
+    config.names = vec![reset.code.replace('-', ""), "spare".to_owned()];
+    let mut player = login_with(harness.as_addr(), config).await;
+    let mut events = Vec::new();
+    while let Ok(Some(event)) = player.poll_event(tokio::time::Instant::now()).await {
+        if matches!(event, Event::NameRefused { .. } | Event::NameAccepted) {
+            events.push(event);
+        }
+    }
+    assert_eq!(
+        events,
+        [Event::NameRefused { code: 1 }, Event::NameAccepted],
+        "the box's text, then the code taken"
+    );
+    player.close().await;
+    let again = post(endpoint, "/auth/v1_2", new).await;
+    assert!(again.body.contains("<accountStatus>ACTIVE</accountStatus>"));
+    let old = "username=Newbie&password=old+horse+1&channel=131";
+    assert_eq!(post(endpoint, "/auth/v1_2", old).await.status, 401);
 }

@@ -168,6 +168,13 @@ pub enum Event {
         /// The new world's field 6, INFERRED its zone level.
         zone_level: Option<i32>,
     },
+    /// `0x0726950E` refusing the name typed at the name prompt: the client types its next name.
+    NameRefused {
+        /// The result's code.
+        code: i64,
+    },
+    /// `0x0726950E {}`: the server took the name typed at the name prompt.
+    NameAccepted,
     /// `NM_WORLD_INFO {0: code}`: the server refused a world change; the client stays where it
     /// is.
     WorldChangeRefused {

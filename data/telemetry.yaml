@@ -288,6 +288,9 @@ refusals:
   host::StyleRefusal: ownership
   host::CostumeRefusal: ownership
   host::ClassRefusal: ownership
+  starter::StarterRefusal: ownership
+  starter::StarterRefusal::UnknownClass: data_miss
+  starter::StarterRefusal::NotInWorld: misuse
   host::ClassRefusal::UnknownNumber: data_miss
   host::ClassRefusal::UnknownKey: data_miss
   claims::GiftRefusal: ownership

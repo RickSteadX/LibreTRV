@@ -14,8 +14,9 @@ tracked: golden_thread
 threads: [golden_thread]
 
 # The step an account made under the official new-account start begins holding; its thread's steps
-# before it count done (ours, until the tutorial world is served: the tutorial then starts at its
-# first step and hands over this same state at the hub).
+# before it count done (ours, while the tutorial world is not served). With world.tutorial on, a new
+# account begins at the thread's first step instead, golden_thread_adventureworld_select_starter_class
+# (OBSERVED, held at the tutorial's entry), and reaches this same state at the hub.
 start: golden_thread_adventureworld_hub
 
 # The step whose completion ends an account's tutorial: the hub's arrival, after which its logins go

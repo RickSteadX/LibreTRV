@@ -231,7 +231,7 @@ fn a_starting_zone_takes_its_outposts_pad() {
 
 /// The archive's spawn pads, when `TRV_DUNGEON_ARCHIVE` names its `poi` folder: every pad
 /// data/kits.yaml names reads, and the Highlands pad places its adventure giver, its stations and
-/// its tutorial NPCs, not its sign record.
+/// its tutorial NPCs, not its sign record; the tutorial's start village its NPCs and stations.
 #[test]
 fn private_spawn_pads_read_with_their_objects() {
     use libretrv_world::adventure::shrines::ShrinePads;
@@ -262,6 +262,30 @@ fn private_spawn_pads_read_with_their_objects() {
         assert!(placed.contains(prefab), "{prefab}");
     }
     assert!(!placed.contains("sign_tutorial_tip"));
+
+    // The tutorial's start village places the tutorial's NPCs and stations (OBSERVED, the
+    // new-account capture's village, tutorial.md 1.3).
+    let kit = pads.kit("tutorial/e_g_start_adventure_tutorial").unwrap();
+    let cells = pads.source().cells(&kit.pieces[0].shape).unwrap();
+    let placed: BTreeSet<&str> = (cells.objects.iter())
+        .map(|object| object.prefab.as_str())
+        .filter(|prefab| !data.leaves_out(prefab))
+        .collect();
+    let wanted = [
+        "npc/tutorial/startingzone_qubesly_scriptable_01",
+        "npc/tutorial/startingzone_qubesly_scriptable_02",
+        "npc/tutorial/startingzone_sebastian",
+        "placeable/crafting/tutorial_startingzone_feedtrough_interactive",
+        "placeable/crafting/tutorial_startingzone_horseshoes_interactive",
+        "placeable/classchanger_interactive",
+        "placeable/portal/hub_tutorial_interactive",
+        "placeable/barbershop_interactive",
+        "placeable/crafting/home_novice_interactive",
+        "placeable/sign/static/howto_adv_world_big_interactive",
+    ];
+    for prefab in wanted {
+        assert!(placed.contains(prefab), "{prefab}");
+    }
 }
 
 /// The portals of every kit of the dungeons, the archive and the cut lairs, when `TRV_DUNGEONS`,

@@ -1358,13 +1358,25 @@ impl Backend {
                 to_result(&self.shared.telemetry.export(params).await?)
             }
             Request::AccountList => {
+                let now = time::OffsetDateTime::now_utc();
                 let (accounts, logins) = self
-                    .store(|store| Ok((store.accounts().list()?, store.auth().logins()?)))
+                    .store(move |store| {
+                        store.auth().purge_provisional(now)?;
+                        Ok((store.accounts().list()?, store.auth().logins()?))
+                    })
                     .await?;
+                // A sign-up by first login not yet completed shows as such.
+                let shown = |login: &libretrv_store::Login| {
+                    if login.is_provisional() {
+                        format!("{} (signing up)", login.login_name)
+                    } else {
+                        login.login_name.clone()
+                    }
+                };
                 let listed = accounts.iter().map(|account| {
                     let login = logins.iter().find(|login| login.account == account.id);
                     AccountSummary {
-                        login: login.map(|login| login.login_name.clone()),
+                        login: login.map(shown),
                         ..summary(account)
                     }
                 });

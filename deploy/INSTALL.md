@@ -130,14 +130,15 @@ No timeout needs changing for the real client. trvd never drops a client for say
 
 ### trvd's own accounts (auth.mode libre)
 
-With `auth.mode: libre` players leave Glyph and the hosts redirect behind: they sign up on trvd's page and log in in the game's own login window, started from a launch kit (docs/runbooks/players.md). Glyph tickets are refused for everyone.
+With `auth.mode: libre` players leave Glyph and the hosts redirect behind: they start TRV from a launch kit and log in in the game's own login window (docs/runbooks/players.md). First login: type a new username and password, then your invite code in the box. Glyph tickets are refused for everyone.
 
 ```sh
 sudo -u trvd trvd --config /etc/trvd/trvd.yaml auth init     # the ticket signing key
 # trvd.yaml: auth.mode: libre, listen.auth: [127.0.0.1:8791], auth.public_url: https://<host>
 trvd --config /etc/trvd/trvd.yaml auth kit --out ./libretrv-kit
-trvctl invite create --uses 1 --days 7 --note friend      # or: trvctl auth signup open
+trvctl invite create --uses 1 --days 7 --note friend      # or: trvctl auth signup open|off
 trvctl account setup-code <account>                       # an account from the Glyph days keeps its profile
+trvctl account password-reset <account>                   # a forgotten password: a one-time code for the box
 trvctl account pending                                    # with auth.approval: sign-ups as signup-<id>
 trvctl account allow-pending signup-<id>
 trvctl auth status; trvctl auth sessions; trvctl auth revoke <account>

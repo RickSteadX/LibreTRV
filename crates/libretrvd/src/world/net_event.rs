@@ -69,6 +69,15 @@ pub const SET_CLASS: &str = "SetClass";
 /// own player, field 4 = 10 (FACT, `FUN_140643da0`; `crate::world::host`'s `subclass` module).
 pub const SET_SUBCLASS: &str = "SetSubclass";
 
+/// The tutorial's class picker's pick, `UnlockStarterClass (string product)` on the own player,
+/// field 4 = 10, before its `SetClass` (OBSERVED, `PLAYERCLASS_candybarbarian`;
+/// `crate::world::host`'s `starter` module).
+pub const UNLOCK_STARTER_CLASS: &str = "UnlockStarterClass";
+
+/// The picker's close, `SetStarterClassSelected ()` on the own player, field 4 = 10, after the
+/// pick's `SetClass` (OBSERVED).
+pub const SET_STARTER_CLASS_SELECTED: &str = "SetStarterClassSelected";
+
 /// The class and subclass of a `SetSubclass`: its first two parameters, integers of any kind; the
 /// force flag after them is the authority's own and is not read (ours).
 #[must_use]

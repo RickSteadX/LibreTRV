@@ -108,7 +108,18 @@ pub struct CraftRequest<'a> {
     /// Of a result that is no item, whether the player lacks what it gives, for one the host
     /// gives; `None` for one it does not.
     pub lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    /// Whether the player completed the objective of this id (trvd: its adventures' record), which
+    /// a `personalobjective` requirement tests (`crate::requirements`).
+    pub completed: &'a dyn Fn(&str) -> bool,
 }
+
+/// What the host tells of a player for its requirements ([`Registry::meets`]): what of the
+/// collectables it lacks and which objectives it completed, as [`CraftRequest::lacks`] and
+/// [`CraftRequest::completed`] do.
+pub type RequirementTests<'a> = (
+    &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    &'a dyn Fn(&str) -> bool,
+);
 
 /// Where a craft stands ([`WorldEvent::Crafted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,9 +418,12 @@ impl Registry {
         now: Instant,
     ) -> Result<u32, CraftRefusal> {
         let wall = self.wall_ms(now);
-        let checked = self.with_subject(session, request.lacks, request.mastery, |subject| {
-            check(subject, request, now, wall)
-        });
+        let checked = self.with_subject(
+            session,
+            (request.lacks, request.completed),
+            request.mastery,
+            |subject| check(subject, request, now, wall),
+        );
         let batch = checked.ok_or(CraftRefusal::NotInWorld)??;
         let count = batch.count;
         if let Some(player) = self.player_mut(session) {
@@ -436,17 +450,18 @@ impl Registry {
     }
 
     /// Whether `session`'s player meets every one of `requirements` (`crate::requirements`;
-    /// trvd: a tome's), at TRV mastery level `mastery` and with `lacks` saying what of the
-    /// collectables it lacks, as [`CraftRequest::lacks`] does; false when it is in no world.
+    /// trvd: a tome's), at TRV mastery level `mastery`, with `lacks` saying what of the
+    /// collectables it lacks and `completed` which objectives it completed, as
+    /// [`CraftRequest::lacks`] and [`CraftRequest::completed`] do; false when it is in no world.
     #[must_use]
     pub fn meets(
         &self,
         session: SessionId,
         requirements: &[Requirement],
-        lacks: &dyn Fn(&RecipeItem) -> Option<bool>,
+        (lacks, completed): RequirementTests<'_>,
         mastery: u32,
     ) -> bool {
-        self.with_subject(session, lacks, mastery, |subject| {
+        self.with_subject(session, (lacks, completed), mastery, |subject| {
             subject.meets_all(requirements)
         })
         .unwrap_or(false)
@@ -457,7 +472,7 @@ impl Registry {
     fn with_subject<T>(
         &self,
         session: SessionId,
-        lacks: &dyn Fn(&RecipeItem) -> Option<bool>,
+        (lacks, completed): RequirementTests<'_>,
         mastery: u32,
         test: impl FnOnce(&Subject<'_>) -> T,
     ) -> Option<T> {
@@ -470,6 +485,7 @@ impl Registry {
             zone: instance.sim.zone_at(player.position.to_array()),
             world: instance.sim.world_type,
             lacks,
+            completed,
             mastery,
             club: instance.club_standing(player.account),
         }))

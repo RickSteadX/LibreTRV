@@ -140,6 +140,7 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
+        completed: &|_| false,
     };
     let held = |t: &Harness, prefab| t.registry.inventory(SessionId(1)).unwrap().count_of(prefab);
 
@@ -202,6 +203,7 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
+        completed: &|_| false,
     };
     let now = Instant::now();
     for (refused, why) in [
@@ -328,6 +330,7 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
+        completed: &|_| false,
     };
 
     let (veteran, once) = (craft("recipe_zq_veteran"), craft("recipe_zq_daily"));
@@ -353,6 +356,52 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
     t.registry.tick(again + ms(40));
     let inventory = t.registry.inventory(SessionId(1)).unwrap();
     assert_eq!((inventory.count_of(ORE), inventory.count_of(DUST)), (3, 2));
+}
+
+/// A recipe that asks a `personalobjective`, as the tutorial's feed trough's asks
+/// `golden_thread_adventureworld_harvest_feed`, crafts once the host says the player completed
+/// it, and is refused before.
+#[test]
+fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
+    const STEP: &str = "golden_thread_adventureworld_harvest_feed";
+    let asked = [
+        (0, Param::Text(STEP.into())),
+        (1, Param::Text(String::new())),
+        (2, Param::Int(0)),
+        (3, Param::Int(0)),
+    ];
+    let trough = Recipe {
+        id: "recipe_zq_refill_trough".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(DUST, 1)],
+        requirement: Some(node("personalobjective", &asked, &[])),
+        batch_max: 9999,
+        ..Recipe::default()
+    };
+    let mut t = harness_with(vec![trough]);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let stacks = [ItemStack::new(ORE, 2)];
+    t.registry
+        .grant_items(&mut t.store, alice, &stacks, &[])
+        .unwrap();
+    let unlocked = BTreeSet::new();
+    let (before, after) = (|_: &str| false, |id: &str| id == STEP);
+    let mut craft = |completed: &dyn Fn(&str) -> bool| {
+        let request = CraftRequest {
+            recipe: "recipe_zq_refill_trough",
+            count: 1,
+            station: None,
+            unlocked: &unlocked,
+            mastery: 0,
+            lacks: &|_| None,
+            completed,
+        };
+        t.registry
+            .begin_craft(SessionId(1), &request, Instant::now())
+    };
+    assert_eq!(craft(&before), Err(CraftRefusal::RequirementsNotMet));
+    assert_eq!(craft(&after), Ok(1));
 }
 
 const STAFF: &str = "equipment/zq_staff";
@@ -548,6 +597,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
+        completed: &|_| false,
     };
     for (session, rank) in [(1, 2000), (2, 100)] {
         let (account, at) = (t.account(&format!("Mage{session}")), SessionId(session));
@@ -961,6 +1011,7 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
             unlocked: &unlocked,
             mastery: 0,
             lacks: &|_| None,
+            completed: &|_| false,
         };
         assert_eq!(
             t.registry.begin_craft(SessionId(1), &request, now),

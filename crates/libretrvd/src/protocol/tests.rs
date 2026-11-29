@@ -644,6 +644,7 @@ fn the_login_notices_follow_the_official_order() {
         connection: 3,
         glyph: 12_345_678,
         name: "Tester",
+        named: false,
         world: &world,
     });
     let inner: Vec<Vec<u32>> = frames

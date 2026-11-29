@@ -77,7 +77,7 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
   box_cells: 4000000                 # ours: the most cells of a lair's box matched (16 MB of grid); past it, no link
   same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone stand hard
 spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
-  turns: 2                           # OBSERVED: the world spawn's shrine turned 180° in 6 of 6 worlds; the other starting zones' turn is drawn (ours)
+  turns: 2                           # the facing of the world spawn's shrine's plug (OBSERVED: the Highlands pad, plug facing 0, turned 180° in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: INFERRED the plug's facing is what is fixed); the other starting zones' turn is drawn (ours)
   fallback: highlands                # ours: the pad of an outpost without its own
   pads:                              # a starting zone's outpost, its dungeon list target_outpost_<word> (OBSERVED, data/adventure_worlds.yaml): its pad, the archive's poi/<path>.blueprint, read in place (FACT, one per folder)
     highlands: shrine/highlands/spawn_pad_01
@@ -91,6 +91,13 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     giantlands: shrine/giantlands/spawn_pad_01 # FACT: the starting zone's buff merchant in the giver's place
     neoncity: shrine/neoncity/spawn_pad_01
     spires: shrine/spires/spawn_pad_01
+    adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
+  targets:                           # a biome zone's points of interest, its dungeon list target_<word>: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
+    peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
+      - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
+      - {pad: tutorial/mining_pit/mining_pit, count: 3, src: "OBSERVED: 9 mining carts in those hexes (its layer peaceful_tutorial_pois)"}
+      - {pad: tutorial/mining_pit/mining_pit_rock, count: 3, src: "INFERRED: 26 mining signs, the carts' 9 and 17 on the rocks, split between the two rocks"}
+      - {pad: tutorial/mining_pit/mining_pit_smallrock, count: 3, src: "INFERRED: as the rock"}
   left_out:                          # a pad's objects not placed, by pattern
     - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
     - "npc/events/*"                 # ours: an event's NPC

@@ -2191,11 +2191,29 @@ pub struct SpawnShrines {
     pub turns: u8,
     /// The outpost whose pad a starting zone takes whose outpost names none.
     pub fallback: String,
-    /// An outpost's pad, by the word of a starting zone's dungeon list `target_outpost_<word>`:
-    /// its path under the archive's `poi` folder, without `.blueprint`.
+    /// An outpost's pad, by the word of a starting zone's dungeon list `target_outpost_<word>`
+    /// (or `target_<word>`, the tutorial's start village): its path under the archive's `poi`
+    /// folder, without `.blueprint`.
     pub pads: BTreeMap<String, String>,
+    /// A biome zone's points of interest, by the word of its dungeon list `target_<word>`: their
+    /// pads, as `pads`, each `count` times in each of the zone's hexes near the spawn, the first
+    /// on the hex's site (the tutorial's Sebastian and mining pits in the peaceful tutorial zone).
+    #[serde(default)]
+    pub targets: BTreeMap<String, Vec<TargetPad>>,
     /// The pads' objects not placed, by pattern (`*` any run of characters).
     pub left_out: Vec<String>,
+}
+
+/// A point of interest of a biome zone ([`SpawnShrines::targets`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPad {
+    /// Its pad, a path under the archive's `poi` folder without `.blueprint`.
+    pub pad: String,
+    /// How many stand in each hex.
+    pub count: u32,
+    #[serde(rename = "src")]
+    _src: String,
 }
 
 impl SpawnShrines {
@@ -2214,10 +2232,20 @@ impl SpawnShrines {
         self.left_out.iter().any(|pattern| matches(pattern, prefab))
     }
 
-    /// Every pad named, each once.
+    /// The points of interest of a biome zone whose dungeon list is `target_<word>`
+    /// ([`SpawnShrines::targets`]): none when the data names none.
+    #[must_use]
+    pub fn target_pads(&self, word: &str) -> &[TargetPad] {
+        self.targets.get(word).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every pad named, the targets' among them, each once.
     pub fn named(&self) -> impl Iterator<Item = &str> {
-        let pads: std::collections::BTreeSet<&str> =
-            self.pads.values().map(String::as_str).collect();
+        let targets = self.targets.values().flatten().map(|target| &target.pad);
+        let pads: std::collections::BTreeSet<&str> = (self.pads.values())
+            .chain(targets)
+            .map(String::as_str)
+            .collect();
         pads.into_iter()
     }
 }

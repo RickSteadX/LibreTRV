@@ -15,7 +15,7 @@
 //! | `mounttype` | a mount summoned (`WorldHost::ride`) |
 //! | `cornerstoneClaimed` | a plot claimed (`plots`) |
 //! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`) |
-//! | `starterclass` | none yet: the tutorial's `UnlockStarterClass` feeds [`Event::StarterClassChosen`] |
+//! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
 //!
 //! The begin on a `scriptable` NPC (a Qubesly), the Rally Blade or a hub board stands unanswered,
 //! as the official server left it (OBSERVED, 3 of 3 Qubesly begins, the Rally Blade's and the
@@ -26,8 +26,9 @@
 //! `experience`, divided by `xp.slowdown`) and the next step held and tracked in its own delta.
 //!
 //! At its join an account without a thread's state is given it: an account made under the
-//! official new-account start ([`new_start`]) holds the start step with every step before it done;
-//! any other has the whole thread done (ours: an account older than the guide gets no guide;
+//! official new-account start ([`new_start`]) holds the start step with every step before it done,
+//! or, when it begins in the tutorial (`world.tutorial`), the thread's first step, the starter
+//! class's; any other has the whole thread done (ours: an account older than the guide gets no guide;
 //! `trvctl goldenthread reset` gives it back). Its tutorial is pending until it completes the
 //! hub's arrival ([`tutorial_pending`]), which a tutorial world's assignment reads.
 
@@ -69,6 +70,21 @@ pub(crate) fn tutorial_pending(store: &mut Store, account: AccountId) -> bool {
         Some(record) => !record.reached(&data.tutorial_done),
         None => new_start(store, account),
     }
+}
+
+/// Whether `account`'s login goes to a tutorial world while trvd serves it (`world.tutorial`, which
+/// rides on the new-account start): its tutorial is pending ([`tutorial_pending`]), or it is a
+/// brand-new account that its first join puts on the new-account start, which has no marker
+/// before that join ([`libretrv_world::new_start::is_fresh`]).
+pub(crate) fn begins_in_tutorial(store: &mut Store, account: AccountId) -> bool {
+    tutorial_pending(store, account)
+        || libretrv_world::new_start::is_fresh(store, account).unwrap_or(false)
+}
+
+/// Whether the player of `member` completed the objective `id` (its adventures' record, the
+/// golden thread's steps among them), which a `personalobjective` requirement tests.
+pub(super) fn completed(member: &super::Member, id: &str) -> bool {
+    (member.adventurer.as_ref()).is_some_and(|record| record.reached(id))
 }
 
 /// What a player stands at toward an objective it is about to hold
@@ -226,6 +242,9 @@ impl WorldHost {
             return false;
         }
         let fresh = new_start(store, account);
+        // A new account that begins in the tutorial holds each thread's first step, the starter
+        // class's for the golden thread (OBSERVED: `select_starter_class` held at the entry).
+        let tutorial = fresh && self.begins_in_tutorial(store, account);
         let now = self.registry.wall_ms(Instant::now());
         // Nothing is counted at a join: a metric step held now counts from 0 until its first
         // check, which the start step (the hub's arrival) never is.
@@ -233,6 +252,7 @@ impl WorldHost {
         for thread in missing {
             let first = book.threads.get(thread).and_then(|steps| steps.first());
             let start = match (fresh, first) {
+                (true, Some(first)) if tutorial => ThreadStart::At(first),
                 (true, _)
                     if book
                         .thread_of(&data.start)

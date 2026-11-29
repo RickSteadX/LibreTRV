@@ -359,6 +359,17 @@ pub fn set_presence() -> RawMessage {
     .to_raw()
 }
 
+/// `AUTH_SESSION_DATA` carrying `NM_USERNAME {0: name}`, the name the player typed at the name
+/// prompt (OBSERVED, the new-account capture's first login).
+#[must_use]
+pub fn chosen_name(name: &str) -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::NmUsername {
+        name: libretrv_codec::Secret::new(name.to_owned()),
+        ..msgs::NmUsername::default()
+    })
+    .to_raw()
+}
+
 /// `AUTH_SESSION_DATA` carrying `SD_SET_LANGUAGE {0: language}`, right after the presence (login
 /// §1.1).
 #[must_use]

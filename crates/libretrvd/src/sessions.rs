@@ -92,6 +92,9 @@ pub(crate) struct Session {
     arrival: Mutex<Option<[f32; 3]>>,
     /// Whether its client has loaded its world ([`Session::set_loaded`]).
     loaded: AtomicBool,
+    /// Whether its client logged out (`AUTH_LOGOUT`), a clean end: its next login goes where any
+    /// login goes, not back to the world it left (`crate::server::Shared::left_world`).
+    logged_out: AtomicBool,
     /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
     /// the player's name: never logged).
     channels: Mutex<Vec<String>>,
@@ -228,6 +231,16 @@ impl Session {
     /// Where the player goes once it enters its next world (an admin's `world.tp`).
     pub(crate) fn set_arrival(&self, at: Option<[f32; 3]>) {
         *lock(&self.arrival) = at;
+    }
+
+    /// Marks that its client logged out ([`Session::logged_out`]).
+    pub(crate) fn set_logged_out(&self) {
+        self.logged_out.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether its client logged out (`AUTH_LOGOUT`), a clean end.
+    pub(crate) fn logged_out(&self) -> bool {
+        self.logged_out.load(Ordering::Relaxed)
     }
 
     /// Takes the position [`Session::set_arrival`] left, once.
@@ -382,7 +395,7 @@ pub(crate) enum ChangeRefusal {
 }
 
 /// The right to finish a login for one account; dropping it without
-/// [`Registry::complete_login`] gives the account back.
+/// [`Registry::complete_reserved`] gives the account back.
 pub(crate) struct LoginClaim {
     registry: Registry,
     glyph: u64,
@@ -395,6 +408,20 @@ impl Drop for LoginClaim {
         if !self.done {
             self.registry.release_claim(self.glyph, self.conn);
         }
+    }
+}
+
+/// A session's id and `AUTH_RESP1` token drawn before the session is made: a login held at a
+/// sign-up gate (`crate::signup`) sends its RESP1 first and makes its session after the gate.
+pub(crate) struct Reserved {
+    pub(crate) id: u64,
+    resp1: Token,
+}
+
+impl Reserved {
+    /// The RESP1 token's value, as `AUTH_RESP1` carries it.
+    pub(crate) fn resp1(&self) -> Zeroizing<i64> {
+        Zeroizing::new(self.resp1.as_i64())
     }
 }
 
@@ -558,18 +585,43 @@ impl Registry {
         }
     }
 
+    /// A session id and RESP1 token for a login whose session is made later
+    /// ([`Registry::complete_reserved`]).
+    pub(crate) fn reserve(&self) -> Result<Reserved, RandomError> {
+        Ok(Reserved {
+            resp1: Token::positive_i63()?,
+            id: self.inner.next_id.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
     /// Accepts the claimed login: a new session awaiting its world login replaces (and ends)
     /// any older session of the account; fails with [`CompleteError::Revoked`] after a deny.
+    #[cfg(test)]
     pub(crate) fn complete_login(
+        &self,
+        claim: LoginClaim,
+        account: AccountInfo,
+        assignment: Assignment,
+    ) -> Result<(Arc<Session>, AsGuard, Zeroizing<i64>), CompleteError> {
+        let reserved = self.reserve()?;
+        let resp1 = reserved.resp1();
+        let (session, guard) = self.complete_reserved(claim, account, assignment, reserved)?;
+        Ok((session, guard, resp1))
+    }
+
+    /// Accepts the claimed login under the id and RESP1 token `reserved` drew: a new session
+    /// awaiting its world login replaces (and ends) any older session of the account; fails with
+    /// [`CompleteError::Revoked`] after a deny.
+    pub(crate) fn complete_reserved(
         &self,
         mut claim: LoginClaim,
         account: AccountInfo,
         assignment: Assignment,
-    ) -> Result<(Arc<Session>, AsGuard, Zeroizing<i64>), CompleteError> {
-        let resp1 = Token::positive_i63()?;
-        let resp1_value = Zeroizing::new(resp1.as_i64());
+        reserved: Reserved,
+    ) -> Result<(Arc<Session>, AsGuard), CompleteError> {
+        let Reserved { id, resp1 } = reserved;
         let session = Arc::new(Session {
-            id: self.inner.next_id.fetch_add(1, Ordering::Relaxed),
+            id,
             glyph: claim.glyph,
             account,
             assignment: Mutex::new(assignment),
@@ -580,6 +632,7 @@ impl Registry {
             travel: AsQueue::new(TRAVEL_WAITING),
             arrival: Mutex::new(None),
             loaded: AtomicBool::new(false),
+            logged_out: AtomicBool::new(false),
             channels: Mutex::new(Vec::new()),
             club_channels: Mutex::new(BTreeMap::new()),
             chat_paced_until: Mutex::new(None),
@@ -619,7 +672,7 @@ impl Registry {
             registry: self.clone(),
             session: Arc::clone(&session),
         };
-        Ok((session, guard, resp1_value))
+        Ok((session, guard))
     }
 
     fn current(&self, glyph: u64) -> Option<Arc<Session>> {

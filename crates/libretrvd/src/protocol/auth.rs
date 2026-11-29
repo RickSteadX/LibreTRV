@@ -3,7 +3,7 @@
 //! and the logout notice.
 
 use libretrv_codec::generated::exe_103_457 as wire;
-use libretrv_codec::{F64Bits, Message, RawField, RawMessage, RawValue, Secret};
+use libretrv_codec::{F64Bits, Message, RawField, RawMessage, RawValue, ResultValue, Secret};
 use libretrv_store::WorldKind;
 
 /// `AUTH_HANDSHAKE_ACK` accepting the client's version: `{0: 1}`, field 0 as wire 1.
@@ -75,6 +75,10 @@ const REQUEST_NAME_VALUE: u32 = 3;
 /// `NM_REQUEST_NAME` field 0 that the client shows as "$LoginGenericError" in a dialog (FACT the
 /// handler `FUN_1400fbbb0`).
 const LOGIN_GENERIC_ERROR: u32 = 2;
+
+/// `NM_REQUEST_NAME` field 0 that the client shows as "$LoadingStatus_LS_PendingQueue" under its
+/// loading screen (FACT the handler `FUN_1400fbbb0`): a sign-up waiting for an admin's approval.
+const PENDING_QUEUE: u32 = 4;
 
 /// `NM_WORLD_INFO` field 3, `"*"` in all three S1 assignments (OBSERVED); meaning UNKNOWN.
 const WORLD_INFO_FIELD_3: &str = "*";
@@ -216,6 +220,9 @@ pub struct LoginNotices<'a> {
     pub glyph: u64,
     /// The account's name, for `NM_USERNAME`.
     pub name: &'a str,
+    /// Whether the player chose the name at this login ([`name_prompt`]): `NM_USERNAME` field 5
+    /// true (OBSERVED, the naming login alone).
+    pub named: bool,
     /// The world the client goes to.
     pub world: &'a WorldInfo,
 }
@@ -225,7 +232,7 @@ pub struct LoginNotices<'a> {
 ///
 /// ```text
 /// frame 1: NM_REQUEST_NAME {0: 3}, NM_LOGIN_QUEUE {0: 1, 2: -1}, NM_RECV_LOGIN {2: cluster name}
-/// frame 2: NM_USERNAME {0: name}, NM_ACK {}
+/// frame 2: NM_USERNAME {0: name, 5: true after a name prompt}, NM_ACK {}
 /// frame 3: NM_ACCOUNT_ID {0: account id}
 /// frame 4: CHANNEL_JOIN $Channel_World#<id>, CHANNEL_JOIN $Channel_Say#<id>, NM_WORLD_INFO
 /// ```
@@ -234,45 +241,25 @@ pub struct LoginNotices<'a> {
 /// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO`, the word
 /// list `0x0836B4C2` and the social list `0x09CE8109`. Which of these messages the client needs
 /// before it opens the world connection is UNKNOWN; the likeliest are `NM_WORLD_INFO` and the
-/// two channel joins.
+/// two channel joins. A new account's name prompt ([`name_prompt`]) comes between frames 1 and 2
+/// (OBSERVED, the new-account capture's first login).
 #[must_use]
 pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
     let LoginNotices {
         connection,
         glyph,
         name,
+        named,
         world,
     } = *notices;
     vec![
-        vec![
-            net_nm(
-                connection,
-                wire::NmRequestName {
-                    unknown_0: Some(REQUEST_NAME_VALUE),
-                    unknown_fields: Vec::new(),
-                },
-            ),
-            net_nm(
-                connection,
-                wire::NmLoginQueue {
-                    unknown_0: Some(1),
-                    unknown_2: Some(-1),
-                    ..wire::NmLoginQueue::default()
-                },
-            ),
-            net_nm(
-                connection,
-                wire::NmRecvLogin {
-                    cluster_name: CLUSTER_NAME.to_owned(),
-                    ..wire::NmRecvLogin::default()
-                },
-            ),
-        ],
+        login_queue(connection),
         vec![
             net_nm(
                 connection,
                 wire::NmUsername {
                     name: Secret::new(name.to_owned()),
+                    unknown_5: named.then_some(true),
                     ..wire::NmUsername::default()
                 },
             ),
@@ -291,6 +278,82 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
             net_nm(connection, world_info(world)),
         ],
     ]
+}
+
+/// The first frame of [`login_notices`]: `NM_REQUEST_NAME {0: 3}`, `NM_LOGIN_QUEUE {0: 1, 2: -1}`,
+/// `NM_RECV_LOGIN {2: cluster name}` (OBSERVED). A login held at a sign-up gate sends it before
+/// its name box.
+#[must_use]
+pub fn login_queue(connection: u64) -> Vec<RawMessage> {
+    vec![
+        net_nm(
+            connection,
+            wire::NmRequestName {
+                unknown_0: Some(REQUEST_NAME_VALUE),
+                unknown_fields: Vec::new(),
+            },
+        ),
+        net_nm(
+            connection,
+            wire::NmLoginQueue {
+                unknown_0: Some(1),
+                unknown_2: Some(-1),
+                ..wire::NmLoginQueue::default()
+            },
+        ),
+        net_nm(
+            connection,
+            wire::NmRecvLogin {
+                cluster_name: CLUSTER_NAME.to_owned(),
+                ..wire::NmRecvLogin::default()
+            },
+        ),
+    ]
+}
+
+/// A sign-up waiting for an admin's approval, told to the player: `NET_NM`
+/// `NM_REQUEST_NAME {0: 4}`, "$LoadingStatus_LS_PendingQueue" under the loading screen (FACT).
+#[must_use]
+pub fn pending_queue(connection: u64) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmRequestName {
+            unknown_0: Some(PENDING_QUEUE),
+            unknown_fields: Vec::new(),
+        },
+    )
+}
+
+/// The name prompt: `NET_NM` `NM_REQUEST_NAME {}`, login status 0, which opens the client's name
+/// window (FACT the handler `FUN_1400fbbb0`; OBSERVED 80 ms after the login's first notices in
+/// the new-account capture). The client answers with `NM_USERNAME {0: name}` in
+/// `AUTH_SESSION_DATA`.
+#[must_use]
+pub fn name_prompt(connection: u64) -> RawMessage {
+    net_nm(connection, wire::NmRequestName::default())
+}
+
+/// The result code of [`name_answer`]'s refusal (ours: the client shows the text of any code but
+/// 0, FACT `FUN_140363520`).
+pub const NAME_REFUSED: i64 = 1;
+
+/// The answer to the name the player typed: `NET_NM` `0x0726950E {}` accepts it and closes the
+/// name window (OBSERVED 291 ms after the client's name; FACT result code 0 closes window 0x376,
+/// `FUN_140363520`); `{1: (1, text)}` refuses it, the client showing `text` in a dialog and the
+/// window staying (OBSERVED), its field cleared once the dialog's OK is pressed (FACT
+/// `FUN_140363970`, `CLEAR_INPUT`). The window's own title is fixed: nothing the server sends
+/// sets it (FACT `FUN_1400fbe70`), so this text is the only one trvd shows there.
+#[must_use]
+pub fn name_answer(connection: u64, refusal: Option<&str>) -> RawMessage {
+    let result = refusal.map(|text| ResultValue {
+        code: NAME_REFUSED,
+        text: text.as_bytes().to_vec().into(),
+    });
+    let answer = wire::RequestFailed {
+        unknown_1: result,
+        ..wire::RequestFailed::default()
+    };
+    net_nm(connection, wire::NetNmInner::Unknown(answer.to_raw()))
 }
 
 /// A refused login, told to the player: `NET_NM` `NM_REQUEST_NAME {0: 2}`, which the client shows

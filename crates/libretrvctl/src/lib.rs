@@ -399,6 +399,7 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 mode: Some(match mode {
                     SignupArg::Open => libretrv_admin::SignupMode::Open,
                     SignupArg::Invite => libretrv_admin::SignupMode::Invite,
+                    SignupArg::Off => libretrv_admin::SignupMode::Off,
                 }),
                 approval: approval.map(|state| state == OnOff::On),
             })
@@ -417,12 +418,13 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Invite(InviteCommand::Revoke { id }) => {
             Request::InviteRevoke(libretrv_admin::InviteRevokeParams { id })
         }
-        Command::Account(AccountCommand::SetupCode { account, days }) => {
-            Request::AccountSetupCode(libretrv_admin::SetupCodeParams {
-                account,
-                days: (days > 0).then_some(days),
-            })
-        }
+        Command::Account(
+            AccountCommand::SetupCode { account, days }
+            | AccountCommand::PasswordReset { account, days },
+        ) => Request::AccountSetupCode(libretrv_admin::SetupCodeParams {
+            account,
+            days: (days > 0).then_some(days),
+        }),
         Command::Account(AccountCommand::List) => Request::AccountList,
         Command::Account(AccountCommand::Allow {
             glyph_account_id,

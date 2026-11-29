@@ -40,7 +40,7 @@ progress:
   itemconsumed: {hook: "a lockbox opened or a box used, by its prefab (Event::Consumed)", src: ours}
   professionRank: {hook: "a craft's step that passed a profession's rank, at the rank now; the rank held at the hold (Event::ProfessionRank)", src: ours}
   cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: ours}
-  starterclass: {hook: "none yet: the tutorial's UnlockStarterClass (Event::StarterClassChosen)", src: ours}
+  starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
   requestWorld: {hook: "the first move of a world entry, its kind and zone level (Event::Entered); trvd has no Delve", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}

@@ -25,8 +25,12 @@ pub struct PlayerProfile {
     pub name: String,
     /// The active class's wire number (crate::world::classes).
     pub active_class: i64,
-    /// The wire numbers of the classes the player owns, the active one included.
+    /// The wire numbers of the classes the player owns, the active one included; none while its
+    /// starter class waits to be picked ([`PlayerProfile::starter_pending`]).
     pub owned_classes: Vec<i64>,
+    /// Whether it waits to pick its starter class (the tutorial's class picker): it owns no class
+    /// yet and shows its active class at level 0, 0x14 f3 true (OBSERVED, the tutorial's entry).
+    pub starter_pending: bool,
     /// Where the player stands.
     pub position: [f32; 3],
     /// Its facing, a yaw in radians.
@@ -217,6 +221,7 @@ impl PlayerProfile {
             name: name.into(),
             active_class,
             owned_classes: vec![active_class],
+            starter_pending: false,
             position,
             facing: 0.0,
             health: None,
@@ -618,6 +623,15 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile waiting to pick its starter class ([`PlayerProfile::starter_pending`]):
+    /// owning no class, not even its active one.
+    #[must_use]
+    pub fn awaiting_starter(mut self) -> Self {
+        self.owned_classes.clear();
+        self.starter_pending = true;
+        self
+    }
+
     /// This profile owning `owned` (wire numbers) besides its active class.
     #[must_use]
     pub fn with_owned(mut self, owned: impl IntoIterator<Item = i64>) -> Self {
@@ -636,6 +650,7 @@ impl fmt::Debug for PlayerProfile {
             .field("name_chars", &self.name.chars().count())
             .field("active_class", &self.active_class)
             .field("owned_classes", &self.owned_classes.len())
+            .field("starter_pending", &self.starter_pending)
             .field("position", &self.position)
             .field("facing", &self.facing)
             .field("health", &self.health.map(|_| "given"))

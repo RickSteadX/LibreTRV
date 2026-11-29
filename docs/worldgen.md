@@ -340,8 +340,9 @@ INFERRED one shrine a starting zone, the world spawn one of them. The install sh
   death (the Cursed Vale's), frontier, fae, candy, neoncity, dino, dragon, spires, giantlands from Uber 7, Uber 9's
   eight one each (OBSERVED); a starting zone of trvd's own recipes takes its tier's, an outpost without a pad the
   fallback's, the Highlands'. Each has its adventure giver.
-- **Where it stands**: the spawn's shrine (in the arrival's hex) with its plug on the spawn's column, its floor the plateau, turned 180°
-  (OBSERVED, the fitted shrines of six worlds); each other starting hex's on its site, else its centre, turned by a
+- **Where it stands**: the spawn's shrine (in the arrival's hex) with its plug on the spawn's column, its floor the plateau, turned
+  so that its plug faces `turns` (2): the Highlands pads, plug facing 0, turned 180° (OBSERVED, the fitted shrines of six
+  worlds), the tutorial's village, plug facing 2, unturned (OBSERVED; INFERRED the rule); each other starting hex's on its site, else its centre, turned by a
   draw (ours; OBSERVED, another world's second shrine turned a quarter), its floor the median ground around it and
   its ramp as a land dungeon's (section 9), inside its hex's cell with the clear margin. As every kit, its plug
   stands one cell over its floor.
@@ -956,6 +957,23 @@ new-account capture's `WORLD_DATA` (conn 2, one world):
   and `peaceful_tutorial` weighted 1 everywhere, each with its template's layers, dungeon list, loot and f22/f26;
 - players arrive on the spawn column (64, -64) (OBSERVED f15); the definition names it `$Tutorial`, scenario
   `adventureportal_tutorial` (`Adventure World`, the four global loot tables, `respawn_releasable`), mode 0.
+
+**The start village and Sebastian** (the official server's points of interest; the install ships neither, FACT). The start
+zone's dungeon list `target_adventure_start_tutorial` names its start point as an outpost's names its pad: data/kits.yaml's
+`spawn_shrines` gives it the dungeon archive's `tutorial/e_g_start_adventure_tutorial` (67 × 48 × 98 with its own ground,
+its plug at local (0, 12, −23) facing 2), placed as the spawn's shrine (section 6): its plug on the spawn column (64, −64),
+unturned, so that each of its anchors stands where the capture's object stood (OBSERVED: Qubesly at (64.5, −40.5), the
+feed trough at (53.5, −35.5), the horseshoe forge, the class changer, the hub portal, the barbershop, the novice bench, the
+chest, the Loot Collector, the refiller, the two signs, Sebastian and his two idle copies, the rooster, chickens and bees,
+each of the 14 checked at its captured column), its floor the spawn's plateau. The peaceful tutorial zone's list
+`target_peaceful_tutorial_sebastian` gives each of its hexes within six rings of the spawn the archive's
+`tutorial/peaceful_sebastian` (Sebastian and his horse), on the hex's site as another starting hex's shrine, and three of
+each of the archive's `tutorial/mining_pit` pads (the pit with its mining cart and sign, the rock and the small rock, their
+ore of kind 27 the mining step's) at points 20 to 52 blocks around it, none meeting another (OBSERVED: the pair in each of
+the three hexes of the village's ring the capture saw, 9 mining carts and 26 mining signs; the split of the rocks and the
+points ours). The start and peaceful zones' `peaceful_harvesting_tutorial` and `caves01_harvesting_tutorial` lay the
+peaceful hills' plants, the sun bulbs the feed trough asks among them (data/harvest.yaml; INFERRED rates). Their NPCs and stations are the world's objects.
+Without `world.dungeon_archive` neither stands (ours).
 
 The ground is generated as an adventure world's from those zones (ours, the owner's answer): the zones' biome rows,
 the official spawn layers of its zones (the start zone's `spawns_startingzone_tutorial` has no row: no open-ground

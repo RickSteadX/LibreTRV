@@ -35,15 +35,18 @@ fn new_token() -> Result<Zeroizing<String>, StoreError> {
 }
 
 /// Issues a ticket to `account` (client id `wire_id`, shown as `name`): a row in the store and the
-/// ticket signed under `key`, living `lifetime` from `now` and bound to `address` when given.
+/// ticket signed under `key`, living `lifetime` from `now` and bound to `address` when given. A
+/// reset ticket carries the hash of the new password typed (`resets`), which its AS login sets
+/// once the account's setup code is typed in the name box.
 pub(crate) fn issue(
     store: &mut Store,
     key: &[u8],
     holder: Holder<'_>,
     address: Option<IpAddr>,
-    now: OffsetDateTime,
-    lifetime: time::Duration,
+    when: (OffsetDateTime, time::Duration),
+    resets: Option<&str>,
 ) -> Result<LocalTicket, StoreError> {
+    let (now, lifetime) = when;
     let token = new_token()?;
     let expiry = now.saturating_add(lifetime);
     let shown = address.map(|ip| crate::net::canonical_ip(ip).to_string());
@@ -53,6 +56,7 @@ pub(crate) fn issue(
         shown.as_deref(),
         now,
         expiry,
+        resets,
     )?;
     let fields = TicketFields {
         account_id: holder.wire_id,
@@ -138,20 +142,30 @@ impl TicketRefusal {
     }
 }
 
+/// A ticket the AS let in: its account, its token's digest (which the session keeps for its
+/// world logins) and whether it is a reset ticket ([`issue`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Admitted {
+    pub(crate) account: AccountId,
+    pub(crate) digest: [u8; 32],
+    pub(crate) resets: bool,
+}
+
 /// The AS's check of a ticket whose signature verified: its row live at `now`, issued to the
-/// account it names and, when `bind`, asked from `peer`; the first use noted. Returns the
-/// account and the token's digest, which the session keeps for its world logins.
+/// account it names and, when `bind`, asked from `peer`; the first use noted. A sign-up past its
+/// window is dropped first, its tickets with it.
 pub(crate) fn check_login(
     store: &mut Store,
     identity: &TicketIdentity,
     peer: IpAddr,
     bind: bool,
     now: OffsetDateTime,
-) -> Result<Result<(AccountId, [u8; 32]), TicketRefusal>, StoreError> {
+) -> Result<Result<Admitted, TicketRefusal>, StoreError> {
     let (Some(token), Some(ACTIVE)) = (&identity.token, identity.account_status.as_deref()) else {
         return Ok(Err(TicketRefusal::Shape));
     };
     let token_hash = digest(token.expose());
+    store.auth().purge_provisional(now)?;
     let Some(row) = store.auth().ticket(&token_hash)? else {
         return Ok(Err(TicketRefusal::Unknown));
     };
@@ -171,7 +185,11 @@ pub(crate) fn check_login(
         return Ok(Err(TicketRefusal::Account));
     }
     store.auth().mark_used(&token_hash, now)?;
-    Ok(Ok((row.account, token_hash)))
+    Ok(Ok(Admitted {
+        account: row.account,
+        digest: token_hash,
+        resets: row.resets,
+    }))
 }
 
 /// The digest a world login's ticket carries, once its signature verified under `key`; `None`

@@ -702,6 +702,27 @@ impl HarvestField {
 mod tests {
     use super::*;
 
+    /// The tutorial's start and peaceful zones lay sun bulbs, which its feed trough's recipe asks
+    /// (data/harvest.yaml's tutorial rows).
+    #[test]
+    fn the_tutorial_zones_lay_the_sun_bulbs_its_feed_trough_asks() {
+        use crate::worlds::{Recipe, TUTORIAL_RECIPE_VERSION, ZoneRecipe, ZoneRole};
+        let recipe = Recipe::tutorial(TUTORIAL_RECIPE_VERSION).unwrap();
+        let bulbs = |zone: &ZoneRecipe| {
+            let layers = HarvestTable::builtin().of_zone(zone);
+            let mut plants = layers.iter().flat_map(|layer| layer.plants());
+            plants.any(|plant| plant.path == "plant/bulb_sun")
+        };
+        let start = recipe
+            .zones
+            .iter()
+            .find(|zone| zone.role == ZoneRole::Start);
+        assert!(bulbs(start.unwrap()));
+        let word = Some("peaceful_tutorial_sebastian");
+        let peaceful = recipe.zones.iter().find(|zone| zone.outpost() == word);
+        assert!(bulbs(peaceful.unwrap()));
+    }
+
     #[test]
     fn a_wild_plants_entity_id_names_its_cell() {
         for cell in [

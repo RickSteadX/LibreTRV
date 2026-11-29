@@ -177,6 +177,45 @@ async fn a_player_goes_through_the_atlas_to_an_adventure_world_and_back_to_the_h
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_after_an_unclean_end_goes_back_to_the_world_left() {
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_000_809;
+    harness.allow_and_skip(glyph, "Crasher").await;
+    let mut player = login(&harness, glyph).await;
+    player
+        .join_atlas(item(ZoneLevel::NOVICE), 0, false)
+        .await
+        .unwrap();
+    follow_change(&mut player, 10, 12, "adventureportal_zonelevel_0").await;
+    let novice = player.world_id();
+    let stood = Vec3::new(3.5, 95.0, -7.5);
+    let step = Movement {
+        position: stood,
+        velocity: Vec3::new(0.0, 0.0, 0.0),
+    };
+    player.send_movement(&step).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The game ends without its logout (a crash): the next login goes back to the world left,
+    // put where it stood (the owner's answer; OBSERVED the crash's re-login going back).
+    player.abandon().await;
+    harness.wait_for_sessions(0).await;
+    let mut back = login(&harness, glyph).await;
+    assert_eq!(back.world_id(), novice, "back in the world left");
+    let put = back
+        .wait_for_event(CHANGE, |event| {
+            matches!(event, Event::NetEvent { name: Some(name), .. } if name == "TeleportTo")
+        })
+        .await;
+    assert!(put.is_ok(), "put where it stood: {put:?}");
+    // A logout is a clean end: the next login goes to the hub.
+    back.close().await;
+    harness.wait_for_sessions(0).await;
+    let hub = login(&harness, glyph).await;
+    assert_eq!(hub.world_kind(), Some(10), "the hub after a logout");
+    hub.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_join_of_a_world_trvd_does_not_serve_is_refused_and_the_player_stays() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_802;

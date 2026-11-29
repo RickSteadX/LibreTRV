@@ -269,10 +269,13 @@ impl WorldHost {
         let requirements = def.map_or(&[][..], |def| def.requirements.as_slice());
         let owned = store.profile().owned_classes(account).unwrap_or_default();
         let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
-        if !self
-            .registry
-            .meets(session, requirements, &lacked, member.mastery.level)
-        {
+        let completed = |id: &str| super::golden_thread::completed(member, id);
+        if !self.registry.meets(
+            session,
+            requirements,
+            (&lacked, &completed),
+            member.mastery.level,
+        ) {
             debug!(session = %session, prefab = %prefab, "an item's requirement not met");
             return;
         }

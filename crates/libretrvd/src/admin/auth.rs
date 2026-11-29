@@ -85,7 +85,7 @@ impl Backend {
                     name,
                 };
                 let now = time::OffsetDateTime::now_utc();
-                let ticket = tickets::issue(store, &key, holder, None, now, lifetime)?;
+                let ticket = tickets::issue(store, &key, holder, None, (now, lifetime), None)?;
                 Ok((ticket, now.saturating_add(lifetime)))
             })
             .await?;
@@ -144,7 +144,7 @@ impl Backend {
                 AuthMode::Libre => "libre",
             }
             .to_owned(),
-            signup: if rules.open { "open" } else { "invite" }.to_owned(),
+            signup: rules.mode_word().to_owned(),
             approval: rules.approval,
             switched: settings.into_iter().map(|setting| setting.name).collect(),
             key_exchange: match self.shared.auth.key_exchange {
@@ -165,14 +165,20 @@ impl Backend {
         actor: Actor,
         params: AuthSignupParams,
     ) -> Result<Value, AdminError> {
-        let changes = (params.mode, params.approval);
+        let mode = params.mode.map(|mode| match mode {
+            SignupMode::Off => crate::config::SignupMode::Off,
+            SignupMode::Invite => crate::config::SignupMode::Invite,
+            SignupMode::Open => crate::config::SignupMode::Open,
+        });
+        let changes = (mode, params.approval);
         self.store(move |store| {
             if let Some(mode) = changes.0 {
-                let value = match mode {
-                    SignupMode::Open => "open",
-                    SignupMode::Invite => "invite",
-                };
-                store.auth().set_setting(actor, "signup", value)?;
+                let word = crate::identity::SignUpRules {
+                    mode,
+                    approval: false,
+                }
+                .mode_word();
+                store.auth().set_setting(actor, "signup", word)?;
             }
             if let Some(approval) = changes.1 {
                 store
@@ -184,14 +190,14 @@ impl Backend {
         .await?;
         let rules = self.shared.switch_sign_up(|rules| {
             if let Some(mode) = changes.0 {
-                rules.open = mode == SignupMode::Open;
+                rules.mode = mode;
             }
             if let Some(approval) = changes.1 {
                 rules.approval = approval;
             }
         });
         info!(
-            open = rules.open,
+            mode = rules.mode_word(),
             approval = rules.approval,
             "an admin switched sign-up"
         );

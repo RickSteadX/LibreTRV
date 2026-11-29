@@ -13,6 +13,7 @@ pub mod columns;
 pub mod e2e;
 pub mod entry;
 pub mod store;
+pub mod web;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;

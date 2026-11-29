@@ -96,7 +96,11 @@ impl Holder for InWorld<'_> {
 
     fn meets(&self, requirement: &Requirement) -> bool {
         let requirements = std::slice::from_ref(requirement);
-        (self.registry).meets(self.session, requirements, self.lacks, self.mastery)
+        // No objective of the host's record is known here: a node asking one stays shut, as
+        // before.
+        let completed = |_: &str| false;
+        let tests = (self.lacks, &completed as &dyn Fn(&str) -> bool);
+        (self.registry).meets(self.session, requirements, tests, self.mastery)
     }
 }
 

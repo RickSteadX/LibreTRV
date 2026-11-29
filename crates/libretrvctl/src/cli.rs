@@ -983,10 +983,10 @@ pub enum InviteCommand {
 pub enum AuthCommand {
     /// Show the auth mode, the sign-up rules in force, the key exchange and the counts.
     Status,
-    /// Switch sign-up to open or by invite, and approval of each sign-up on or off; the switch is
-    /// kept over trvd.yaml's auth.signup and auth.approval.
+    /// Switch sign-up to open, by invite or off, and approval of each sign-up on or off; the
+    /// switch is kept over trvd.yaml's auth.signup and auth.approval.
     Signup {
-        /// open: anyone may sign up; invite: a code is needed.
+        /// open: anyone may sign up; invite: a code is needed; off: nobody signs up.
         #[arg(value_enum)]
         mode: SignupArg,
         /// Each new sign-up waits for `account allow-pending signup-<id>`.
@@ -1049,15 +1049,26 @@ pub enum AccountCommand {
         #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
         name: Option<DisplayName>,
     },
-    /// Make a one-use code that sets an existing account's login name and password on trvd's
-    /// sign-up page (a Glyph-era account's first, or a forgotten password's new one); it keeps
-    /// its profile. Shown this once.
+    /// Make a one-use code that sets an existing account's login (a Glyph-era account's first):
+    /// its player types a new login name and password in the game's login window, then this code
+    /// in the box that opens, and keeps the account's profile. Shown this once.
     SetupCode {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// Days it lives; 0 for no end.
         #[arg(long, default_value_t = 7, value_name = "D")]
+        days: u32,
+    },
+    /// Make a one-use reset code for an account whose player forgot its password: the player
+    /// types its login name and a new password in the game's login window, then this code in the
+    /// box that opens, and the new password is set. Shown this once.
+    PasswordReset {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Days it lives; 0 for no end.
+        #[arg(long, default_value_t = 1, value_name = "D")]
         days: u32,
     },
     /// Make an account's player staff (privilege 400, which the client needs to open a community
@@ -1399,6 +1410,8 @@ pub enum SignupArg {
     Open,
     /// A sign-up needs an invite code.
     Invite,
+    /// Nobody signs up; setup codes still work.
+    Off,
 }
 
 /// World kinds.

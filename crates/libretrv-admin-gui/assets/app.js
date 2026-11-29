@@ -437,9 +437,9 @@ const TABS = {
   'Sign-up': () => [
     card({ title: 'Auth', method: 'auth.status', note: 'The auth mode (trvd.yaml auth.mode), the sign-up rules in force, the key exchange, and how many logins, waiting sign-ups and live tickets there are.' }),
     card({ title: 'Sign-up switch', method: 'auth.signup', fields: [
-      { name: 'mode', type: 'select', options: ['invite', 'open'] },
+      { name: 'mode', type: 'select', options: ['invite', 'open', 'off'] },
       { name: 'approval', label: 'approve each sign-up', type: 'bool' }],
-      note: 'open: anyone may sign up on the login page; invite: a code is needed. The switch is kept over trvd.yaml\'s auth.signup and auth.approval. Waiting sign-ups show under Accounts, Pending logins, as signup-<id>; Allow pending approves one.' }),
+      note: 'A player signs up at its first login: a new login name and password in the game\'s login window, then its code in the box that opens. invite: an invite code is needed; open: anyone, no code; off: nobody, though setup codes still work. The switch is kept over trvd.yaml\'s auth.signup and auth.approval. Waiting sign-ups show under Accounts, Pending logins, as signup-<id>; Allow pending approves one.' }),
     card({ title: 'Make an invite', method: 'invite.create', fields: [
       { name: 'uses', type: 'int', value: 1 },
       { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' },
@@ -450,8 +450,8 @@ const TABS = {
       show(holder, table(reply.result, [['Id', (r) => r.id], ['Kind', (r) => r.kind], ['Account', (r) => r.account || ''], ['Left', (r) => r.uses_left], ['Used', (r) => r.uses], ['Ends', (r) => r.expires_at || 'never'], ['Live', (r) => r.live], ['Note', (r) => r.note || '']]));
     } }),
     card({ title: 'Revoke a code', method: 'invite.revoke', fields: [{ name: 'id', type: 'int' }], confirm: 'Make this code stop working?' }),
-    card({ title: 'Setup code', method: 'account.setup_code', fields: [account(), { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' }],
-      note: 'A one-use code that sets an existing account\'s login name and password on the login page: a Glyph-era account\'s first, or a forgotten password\'s new one. It keeps its profile. Shown this once.' }),
+    card({ title: 'Setup or reset code', method: 'account.setup_code', fields: [account(), { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' }],
+      note: 'A one-use code for an existing account: a Glyph-era account\'s first login, or a forgotten password\'s reset. Its player types a login name (its own, or a new one) and a new password in the game\'s login window, then this code in the box that opens. It keeps its profile. Shown this once.' }),
     card({ title: 'Live tickets', method: 'auth.sessions', fields: [account({ optional: true })], wide: true, after: (reply, holder) => {
       if (!reply.ok) return;
       show(holder, table(reply.result, [['Id', (r) => r.id], ['Account', (r) => r.account], ['Address', (r) => r.address || '-'], ['Issued', (r) => r.issued_at], ['Expires', (r) => r.expires_at], ['First used', (r) => r.first_used_at || '-']]));

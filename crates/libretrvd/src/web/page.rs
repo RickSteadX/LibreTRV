@@ -1,5 +1,6 @@
-//! The sign-up page: one HTML page, no script, two forms (sign up or set a login with a code,
-//! change a password) and a line of what the last form did.
+//! The account page: one HTML page, no script, the password change form, the sign-up form (sign
+//! up or set a login with a code) only with `auth.web_signup`, and a line of what the last form
+//! did.
 
 use libretrv_admin::http::Response;
 
@@ -16,9 +17,9 @@ pub(crate) enum Notice<'a> {
     Refused(&'a str),
 }
 
-/// The page with `notice`, as answer `status`.
-pub(crate) fn page(status: u16, rules: SignUpRules, notice: &Notice<'_>) -> Response {
-    let code = if rules.open {
+/// The sign-up form under `rules`.
+fn sign_up_form(rules: SignUpRules) -> String {
+    let code = if rules.open() {
         "Sign-up is open: leave the code empty, or type a setup code your admin gave you."
     } else {
         "Sign-up needs a code: an invite, or a setup code for an account you already have."
@@ -28,6 +29,22 @@ pub(crate) fn page(status: u16, rules: SignUpRules, notice: &Notice<'_>) -> Resp
     } else {
         ""
     };
+    format!(
+        "<form method=\"post\" action=\"/register\"><h2>Sign up</h2><p>{code}{wait}</p>\
+<label for=\"code\">Code</label><input id=\"code\" name=\"code\" autocomplete=\"off\">\
+<label for=\"login\">Login name (3 to 24 letters, digits, _ - .; private, never shown in game)</label>\
+<input id=\"login\" name=\"login\" autocomplete=\"username\" required>\
+<label for=\"password\">Password (8 to 128 characters)</label>\
+<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" required>\
+<label for=\"password2\">Password again</label>\
+<input id=\"password2\" name=\"password2\" type=\"password\" autocomplete=\"new-password\" required>\
+<button>Sign up</button></form>"
+    )
+}
+
+/// The page with `notice`, as answer `status`; with the sign-up form under `form`'s rules.
+pub(crate) fn page(status: u16, form: Option<SignUpRules>, notice: &Notice<'_>) -> Response {
+    let sign_up = form.map(sign_up_form).unwrap_or_default();
     let notice = match notice {
         Notice::None => String::new(),
         Notice::Done(text) => format!("<p class=\"done\">{}</p>", escape(text)),
@@ -43,15 +60,10 @@ label{{display:block;margin:.5em 0 .1em}}input{{width:100%;padding:.4em;box-sizi
 button{{margin-top:1em;padding:.5em 1.2em}}.done{{color:#155724}}.refused{{color:#a00}}\
 @media (prefers-color-scheme:dark){{body{{color:#ddd;background:#181818}}form{{background:#222;border-color:#444}}}}\
 </style></head><body><h1>LibreTRV account</h1>{notice}\
-<form method=\"post\" action=\"/register\"><h2>Sign up</h2><p>{code}{wait}</p>\
-<label for=\"code\">Code</label><input id=\"code\" name=\"code\" autocomplete=\"off\">\
-<label for=\"login\">Login name (3 to 24 letters, digits, _ - .; private, never shown in game)</label>\
-<input id=\"login\" name=\"login\" autocomplete=\"username\" required>\
-<label for=\"password\">Password (8 to 128 characters)</label>\
-<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" required>\
-<label for=\"password2\">Password again</label>\
-<input id=\"password2\" name=\"password2\" type=\"password\" autocomplete=\"new-password\" required>\
-<button>Sign up</button></form>\
+<p>New here? Start TRV from the LibreTRV launch kit your admin gave you. At your first login, \
+type a new login name (3 to 24 letters, digits, _ - .) and password (8 or more characters) in \
+the game's login window, then your invite code in the box that opens. Your name in game is chosen \
+there next.</p>{sign_up}\
 <form method=\"post\" action=\"/password\"><h2>Change your password</h2>\
 <label for=\"plogin\">Login name</label><input id=\"plogin\" name=\"login\" autocomplete=\"username\" required>\
 <label for=\"old\">Password</label>\
@@ -61,8 +73,8 @@ button{{margin-top:1em;padding:.5em 1.2em}}.done{{color:#155724}}.refused{{color
 <label for=\"new2\">New password again</label>\
 <input id=\"new2\" name=\"new_password2\" type=\"password\" autocomplete=\"new-password\" required>\
 <button>Change it</button></form>\
-<p>Play by starting TRV from the LibreTRV launch kit your admin gave you, and log in with your \
-login name and password in the game's own window. Your name in game is chosen there.</p>\
+<p>Forgot your password? Ask your admin for a reset code, then log in with your login name and a \
+new password, and type the code in the box that opens.</p>\
 </body></html>\n"
     );
     Response::new(status, "text/html; charset=utf-8", body).with_policy(PAGE_POLICY)

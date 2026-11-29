@@ -48,10 +48,13 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument, debug, info, info_span, trace, warn};
 
-use crate::identity::tickets::{self, TicketRefusal};
+use crate::identity::tickets::{self, Admitted, TicketRefusal};
 use crate::net::{Conn, ConnError, ConnPermit, peer_ip};
 use crate::server::Shared;
-use crate::sessions::{AccountInfo, AsGuard, Assignment, CompleteError, Phase, Session};
+use crate::sessions::{
+    AccountInfo, AsGuard, Assignment, CompleteError, LoginClaim, Phase, Reserved, Session,
+};
+use crate::signup::{Held, NameBox};
 use crate::telemetry::{CallKey, Outcome, Role};
 use crate::token::Token;
 use crate::world::log_end;
@@ -91,7 +94,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
         }
         login = tokio::time::timeout_at(deadline, login(shared, &mut conn, peer, conn_id)) => login,
     };
-    let (session, guard) = match login {
+    let accepted = match login {
         Err(_) => {
             conn.scrub_last_segment();
             conn.end_reason("login_timeout");
@@ -109,8 +112,20 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
             }
             return;
         }
-        Ok(Ok(accepted)) => accepted,
+        Ok(Ok(LoggedIn::Ready(accepted))) => accepted,
+        Ok(Ok(LoggedIn::Held(held))) => match pass_gate(shared, &mut conn, held).await {
+            Some(accepted) => accepted,
+            None => return,
+        },
     };
+    let session = Arc::clone(&accepted.session);
+    if let Err(error) = notify(shared, &mut conn, &accepted).await {
+        conn.end_reason("login_unfinished");
+        info!(%error, "the login's notices were not all sent; the session ends");
+        shared.registry.end(&session, "the login was not finished");
+        return;
+    }
+    let guard = accepted.guard;
     conn.logged_in();
     conn.count_for(session.account.id);
     if let Some(tally) = conn.tally() {
@@ -122,8 +137,63 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
     crate::clubs::logged_out(shared, &session);
 }
 
+/// A login held at a gate (`crate::signup`) until it passes ([`pass_gate`]): its claim on the
+/// account's id and what its notices need.
+struct HeldLogin {
+    claim: LoginClaim,
+    held: Held,
+    glyph: u64,
+    masked: String,
+}
+
+/// An AS login past its ticket and account checks.
+enum LoggedIn {
+    /// Accepted and assigned a world, its notices still to be sent.
+    Ready(Accepted),
+    /// Held at a gate, its RESP1 and RESP2 sent and its follow-up in.
+    Held(HeldLogin),
+}
+
+/// Holds `login` at its gate (`crate::signup::pass`), then places and accepts it ([`place`]);
+/// `None` when the login ended there.
+async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> Option<Accepted> {
+    let HeldLogin {
+        claim,
+        held,
+        glyph,
+        masked,
+    } = login;
+    let connection = held.reserved.id;
+    let passed = match crate::signup::pass(shared, conn, &held).await {
+        Ok(passed) => passed,
+        Err(error) => {
+            conn.end_reason("login_held");
+            info!(%error, "the login ended at its gate");
+            return None;
+        }
+    };
+    let naming = match passed.name_box {
+        NameBox::Open => Some(Naming::Ask { open: true }),
+        NameBox::Named => Some(Naming::Chosen),
+        NameBox::Closed => None,
+    };
+    match place(shared, claim, passed.account, held.reserved, glyph, naming).await {
+        Ok(placed) => Some(Accepted {
+            first_sent: true,
+            masked,
+            ..placed
+        }),
+        Err(refusal) => {
+            conn.end_reason("login_refused");
+            refusal.log();
+            let _ = conn.send(&protocol::login_refused(connection)).await;
+            None
+        }
+    }
+}
+
 /// What the store says about the account of a login.
-enum AccountDecision {
+pub(crate) enum AccountDecision {
     Unknown,
     Denied(AccountId),
     NeedsRelay(AccountId, ImportState),
@@ -243,12 +313,58 @@ impl Refusal {
     }
 }
 
+/// A login accepted and assigned a world, its notices still to be sent ([`notify`]).
+struct Accepted {
+    session: Arc<Session>,
+    guard: AsGuard,
+    glyph: u64,
+    masked: String,
+    /// The account's name, `Player<id>` while it has none.
+    name: String,
+    /// The name stage of the login.
+    naming: Naming,
+    /// Whether a gate sent the first frame of the notices (`protocol::login_queue`).
+    first_sent: bool,
+    world: protocol::WorldInfo,
+    world_name: String,
+}
+
+/// The name stage of an accepted login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// No name to choose.
+    No,
+    /// The player chooses its name ([`needs_name`]); `open`: a gate left the box open for it.
+    Ask { open: bool },
+    /// The player chose it at a gate's box.
+    Chosen,
+}
+
+/// Whether `account`'s player chooses its name in game at this login (auth.md P5, the owner's
+/// answer): it has no display name and either a sign-up made it (its client id is a libre one,
+/// `libretrv_store::LIBRE_ID_BASE` on) or it is new, made under the new-account start or holding
+/// nothing its first join would put on it (`start`: the start is configured;
+/// [`libretrv_world::new_start`]). An older Glyph-era account without a name keeps `Player<id>`.
+fn needs_name(store: &mut Store, account: &AccountInfo, start: bool) -> bool {
+    let signed_up = |store: &mut Store| {
+        let stored = store.accounts().get(account.id).ok().flatten();
+        stored
+            .and_then(|stored| stored.glyph_account_id().parse::<u64>().ok())
+            .is_some_and(|wire| wire >= libretrv_store::LIBRE_ID_BASE)
+    };
+    let new = |store: &mut Store| {
+        libretrv_world::new_start::is_new_start(store, account.id).unwrap_or(false)
+            || libretrv_world::new_start::is_fresh(store, account.id).unwrap_or(false)
+    };
+    account.label.is_none() && (signed_up(store) || start && new(store))
+}
+
 async fn login(
     shared: &Arc<Shared>,
     conn: &mut Conn,
     peer: IpAddr,
     conn_id: u64,
-) -> Result<(Arc<Session>, AsGuard), Refusal> {
+) -> Result<LoggedIn, Refusal> {
     let first = conn.recv().await?;
     let first = crate::kx::exchange(shared, conn, peer, first)
         .await
@@ -290,7 +406,7 @@ async fn login(
         .await
         .map_err(|gone| Refusal::Store(gone.to_string()))?
         .map_err(|error| Refusal::Store(error.to_string()))?;
-    let (decision, ticket) = checked.map_err(Refusal::Issued)?;
+    let (decision, admitted) = checked.map_err(Refusal::Issued)?;
     let account = match decision {
         AccountDecision::Unknown if libre => return Err(Refusal::Issued(TicketRefusal::Account)),
         AccountDecision::Unknown => {
@@ -302,26 +418,44 @@ async fn login(
         }
         AccountDecision::Denied(id) => return Err(Refusal::Denied(id)),
         AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
-        AccountDecision::Local(account) => AccountInfo { ticket, ..account },
+        AccountDecision::Local(account) => AccountInfo {
+            ticket: admitted.map(|admitted| admitted.digest),
+            ..account
+        },
     };
-    // The hub, or the world an admin sent the account to (`world.assign`); no idle stop lands
-    // before the session is assigned there (`crate::travel::end_idle_worlds`).
-    let changing = shared.worlds.idle_lock().read().await;
-    let hub = shared.assigned(account.id).await.ok_or(Refusal::NoHub)?;
-    let assignment = Assignment {
-        world: hub.world.id,
-        world_name: hub.world.name.clone(),
+    let reserved = shared.registry.reserve().map_err(|_| Refusal::Random)?;
+    let resp1 = reserved.resp1();
+    let gate = match admitted {
+        Some(admitted) => {
+            let (id, resets) = (account.id, admitted.resets);
+            shared
+                .store
+                .call(move |store| crate::signup::gate_of(store, id, resets))
+                .await
+                .map_err(|gone| Refusal::Store(gone.to_string()))?
+                .map_err(|error| Refusal::Store(error.to_string()))?
+        }
+        None => None,
     };
-    let account_id = account.id;
-    let name = protocol::account_name(account.label.as_deref(), account.id.0);
-    let (session, guard, resp1) = shared
-        .registry
-        .complete_login(claim, account, assignment)
-        .map_err(|error| match error {
-            CompleteError::Revoked => Refusal::Denied(account_id),
-            CompleteError::Random(_) => Refusal::Random,
-        })?;
-    drop(changing);
+    let ready = match gate {
+        Some(gate) => {
+            debug!(?gate, "the login is held at a gate");
+            LoggedIn::Held(HeldLogin {
+                claim,
+                held: Held {
+                    gate,
+                    account,
+                    reserved,
+                },
+                glyph,
+                masked,
+            })
+        }
+        None => LoggedIn::Ready(Accepted {
+            masked,
+            ..place(shared, claim, account, reserved, glyph, None).await?
+        }),
+    };
     let followup = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
     let answer = [
         protocol::auth_resp1(*resp1),
@@ -332,30 +466,180 @@ async fn login(
     drop(answer);
     // The official AS sends its NET_NM only once the follow-up came (s2b-s7a section 1.1).
     await_followup(conn).await?;
+    Ok(ready)
+}
+
+/// Places a login of `account` and makes its session under `reserved`: the hub, the world an
+/// admin sent the account to (`world.assign`), the world it left at an unclean end or a tutorial
+/// world (`Shared::assigned`); no idle stop lands before the session is assigned there
+/// (`crate::travel::end_idle_worlds`). Its name stage is `naming`, or else [`needs_name`]'s.
+async fn place(
+    shared: &Arc<Shared>,
+    claim: LoginClaim,
+    account: AccountInfo,
+    reserved: Reserved,
+    glyph: u64,
+    naming: Option<Naming>,
+) -> Result<Accepted, Refusal> {
+    let changing = shared.worlds.idle_lock().read().await;
+    let placed = shared.assigned(account.id).await.ok_or(Refusal::NoHub)?;
+    let hub = placed.instance;
+    let assignment = Assignment {
+        world: hub.world.id,
+        world_name: hub.world.name.clone(),
+    };
+    let account_id = account.id;
+    let name = protocol::account_name(account.label.as_deref(), account.id.0);
+    let naming = match naming {
+        Some(naming) => naming,
+        None => {
+            let start = shared.hub_entry.new_start().is_some();
+            let asked = account.clone();
+            let ask = shared
+                .store
+                .call(move |store| needs_name(store, &asked, start))
+                .await
+                .unwrap_or(false);
+            if ask {
+                Naming::Ask { open: false }
+            } else {
+                Naming::No
+            }
+        }
+    };
+    let (session, guard) = shared
+        .registry
+        .complete_reserved(claim, account, assignment, reserved)
+        .map_err(|error| match error {
+            CompleteError::Revoked => Refusal::Denied(account_id),
+            CompleteError::Random(_) => Refusal::Random,
+        })?;
+    drop(changing);
+    // Back in the world it left, where it left it.
+    session.set_arrival(placed.arrival);
     let world = protocol::WorldInfo {
         host: shared.worlds.public_address().to_owned(),
         port: hub.port,
         world_id: hub.wire_world_id(),
         kind: hub.world.kind,
     };
+    Ok(Accepted {
+        session,
+        guard,
+        glyph,
+        masked: String::new(),
+        name,
+        naming,
+        first_sent: false,
+        world,
+        world_name: hub.world.name.clone(),
+    })
+}
+
+/// Sends an accepted login's notices (`protocol::login_notices`): the first frame unless a gate
+/// sent it, then, for a player who chooses its name ([`Naming::Ask`]), the name prompt (unless a
+/// gate left the box open) and its answers until a name is taken ([`choose_name`], each entry
+/// within `crate::signup::ENTRY_WAIT`), then the rest with the world assignment.
+async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Result<(), ConnError> {
+    let session = &login.session;
+    let mut name = login.name.clone();
+    if !login.first_sent {
+        conn.send_frame(&protocol::login_queue(session.id)).await?;
+    }
+    if let Naming::Ask { open } = login.naming {
+        if !open {
+            conn.send(&protocol::name_prompt(session.id)).await?;
+        }
+        name = choose_name(shared, conn, session).await?;
+    }
+    let named = login.naming != Naming::No;
     let notices = protocol::login_notices(&protocol::LoginNotices {
         connection: session.id,
-        glyph,
+        glyph: login.glyph,
         name: &name,
-        world: &world,
+        named,
+        world: &login.world,
     });
-    for frame in &notices {
+    for frame in notices.iter().skip(1) {
         conn.send_frame(frame).await?;
     }
     info!(
         session = session.id,
         account = %session.account.id,
-        glyph = %masked,
-        world = %hub.world.name,
-        port = hub.port,
+        glyph = %login.masked,
+        world = %login.world_name,
+        port = login.world.port,
+        named,
         "login accepted; world assigned"
     );
-    Ok((session, guard))
+    Ok(())
+}
+
+/// The name prompt's exchange: each entry the player types in the name box
+/// (`crate::signup::next_entry`, within `crate::signup::ENTRY_WAIT`) is given to the account if
+/// the store takes it (`libretrv_store::Accounts::choose_name`), answered by
+/// `protocol::name_answer` either way; returns the name taken.
+async fn choose_name(
+    shared: &Arc<Shared>,
+    conn: &mut Conn,
+    session: &Session,
+) -> Result<String, ConnError> {
+    let mut keepalive = crate::signup::keepalive(shared);
+    loop {
+        let entry = tokio::time::timeout(
+            crate::signup::ENTRY_WAIT,
+            crate::signup::next_entry(conn, &session.cancel, &mut keepalive),
+        );
+        // The name is personal: it is never logged.
+        let typed = entry
+            .await
+            .map_err(|_| ConnError::Ended("no name was chosen within the prompt's time"))??;
+        let account = session.account.id;
+        let wanted = typed.clone();
+        let chosen = shared
+            .store
+            .call(move |store| {
+                store
+                    .accounts()
+                    .choose_name(Actor::server(), account, &wanted)
+            })
+            .await;
+        let refusal = match chosen {
+            Ok(Ok(Ok(()))) => None,
+            Ok(Ok(Err(refusal))) => Some(refusal),
+            Ok(Err(error)) => {
+                warn!(%error, "the store could not take the chosen name");
+                Some(libretrv_store::NameRefusal::Named)
+            }
+            Err(gone) => {
+                warn!(%gone, "the store is gone at the name prompt");
+                return Err(ConnError::Ended("the store is gone"));
+            }
+        };
+        match refusal {
+            None => {
+                conn.send(&protocol::name_answer(session.id, None)).await?;
+                info!(session = session.id, account = %account, "the player chose its name");
+                return Ok(typed);
+            }
+            Some(refusal) => {
+                info!(session = session.id, %refusal, "a chosen name was refused");
+                let text = name_refusal_text(refusal);
+                conn.send(&protocol::name_answer(session.id, Some(text)))
+                    .await?;
+            }
+        }
+    }
+}
+
+/// What the client shows of a refused name (ours: the official texts are UNKNOWN; the client
+/// shows the result's text as it comes).
+pub(crate) fn name_refusal_text(refusal: libretrv_store::NameRefusal) -> &'static str {
+    match refusal {
+        libretrv_store::NameRefusal::Form => "A name is 3 to 16 letters, digits or underscores.",
+        libretrv_store::NameRefusal::Taken => "That name is taken.",
+        libretrv_store::NameRefusal::Named => "That name cannot be chosen now.",
+    }
 }
 
 /// Waits for the client's `SD_LOGIN_FOLLOWUP`, within the login deadline. Anything else that
@@ -409,14 +693,14 @@ fn read_login(
     Ok(identity)
 }
 
-/// A login's account decision and, in libre mode, the digest of its ticket's token; or why its
+/// A login's account decision and, in libre mode, its ticket as the AS let it in; or why its
 /// ticket was refused.
-type Checked = Result<(AccountDecision, Option<[u8; 32]>), TicketRefusal>;
+type Checked = Result<(AccountDecision, Option<Admitted>), TicketRefusal>;
 
 /// The store's view of a login: in libre mode (`libre`, the peer's address and whether tickets
 /// are bound to it) the ticket's row first ([`tickets::check_login`]), then the account by the
 /// ticket's id ([`check_account`]), which must be the row's. Returns the decision and, in libre
-/// mode, the digest of the ticket's token.
+/// mode, the ticket as it was let in.
 fn check_login(
     store: &mut Store,
     identity: &TicketIdentity,
@@ -433,12 +717,12 @@ fn check_login(
         None => None,
     };
     let decision = check_account(store, identity.account_id)?;
-    if let (Some((issued_to, _)), AccountDecision::Local(account)) = (ticket, &decision)
-        && account.id != issued_to
+    if let (Some(admitted), AccountDecision::Local(account)) = (ticket, &decision)
+        && account.id != admitted.account
     {
         return Ok(Err(TicketRefusal::Account));
     }
-    Ok(Ok((decision, ticket.map(|(_, digest)| digest))))
+    Ok(Ok((decision, ticket)))
 }
 
 /// Tells a refused libre login it was refused, as far as the client can show it (module docs):
@@ -476,10 +760,28 @@ async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64) {
 /// The store's view of a login's account. A first import left staged by an interrupted relay
 /// run is applied here, as libretrv-store's import docs ask; this build has no relay, so this only
 /// happens with a database written by a build that has one.
-fn check_account(store: &mut Store, glyph: u64) -> Result<AccountDecision, StoreError> {
-    let Some(account) = store.accounts().find_by_glyph_id(&glyph.to_string())? else {
-        return Ok(AccountDecision::Unknown);
-    };
+pub(crate) fn check_account(store: &mut Store, glyph: u64) -> Result<AccountDecision, StoreError> {
+    match store.accounts().find_by_glyph_id(&glyph.to_string())? {
+        Some(account) => decide(store, account),
+        None => Ok(AccountDecision::Unknown),
+    }
+}
+
+/// [`check_account`] of the account with local id `id`.
+pub(crate) fn check_account_id(
+    store: &mut Store,
+    id: AccountId,
+) -> Result<AccountDecision, StoreError> {
+    match store.accounts().get(id)? {
+        Some(account) => decide(store, account),
+        None => Ok(AccountDecision::Unknown),
+    }
+}
+
+fn decide(
+    store: &mut Store,
+    account: libretrv_store::Account,
+) -> Result<AccountDecision, StoreError> {
     if !account.allowed {
         return Ok(AccountDecision::Denied(account.id));
     }
@@ -610,8 +912,10 @@ async fn on_message(
                 reason = protocol::logout_reason(reason),
                 "the client logged out"
             );
-            // Before the session ends: its world connection's end, in either order, is a quit.
+            // Before the session ends: its world connection's end, in either order, is a quit,
+            // and its next login goes where any login goes.
             shared.telemetry.logged_out(session.tag);
+            shared.logged_out(session);
             conn.end_reason(match reason {
                 Some(1) => "logged_out_exit",
                 Some(2) => "logged_out_menu",
