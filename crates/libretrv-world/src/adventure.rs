@@ -55,6 +55,7 @@ pub mod dungeons;
 pub mod harvest;
 pub mod lots;
 pub mod ore;
+mod overlay;
 mod seats;
 mod shapes;
 pub mod shrines;
@@ -756,6 +757,9 @@ pub struct AdventureGround {
     /// The liquids settled at generation over the map columns read lately
     /// ([`AdventureGround::overlay`]).
     overlays: Recent<(i32, i32), Option<Arc<Overlay>>>,
+    /// The liquid cells a settle starts from of the map columns made lately
+    /// ([`AdventureGround::loose_liquids`]).
+    loose: Recent<(i32, i32), overlay::Loose>,
     /// For the Sky Realm, its ground ([`sky`]), which takes the place of the land's.
     sky: Option<Arc<sky::SkyGround>>,
     /// Its ore ([`ore`]).
@@ -1261,6 +1265,7 @@ impl AdventureGround {
             stamps: Recent::new(STAMP_MEMO),
             outlines: Recent::new(OUTLINE_MEMO),
             overlays: Recent::new(OVERLAY_MEMO),
+            loose: Recent::new(overlay::LOOSE_MEMO),
             dungeons: Arc::default(),
             lots: Arc::default(),
             sky: None,
@@ -1423,6 +1428,7 @@ impl AdventureGround {
         self.stamps.clear();
         self.outlines.clear();
         self.overlays.clear();
+        self.loose.clear();
         self.prop_memo.clear();
         *self.memo() = PointMap::default();
         self.shed_dungeon_cells();
@@ -1436,6 +1442,7 @@ impl AdventureGround {
         self.naturals = self.naturals.clone();
         self.stamps = self.stamps.clone();
         self.overlays = self.overlays.clone();
+        self.loose = self.loose.clone();
         self.ore = self.ore.clone();
         self.prop_memo = self.prop_memo.clone();
         self.read_alone = Arc::default();
@@ -3223,6 +3230,7 @@ impl AdventureGround {
             .into_iter()
             .filter(|(key, _)| !built.contains_key(key));
         column.set_block_entities(plants.into_iter().chain(harvested).chain(carried))?;
+        self.note_loose(origin, &column, highest);
         Ok(column)
     }
 

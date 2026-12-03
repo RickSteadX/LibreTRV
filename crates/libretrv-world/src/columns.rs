@@ -438,6 +438,33 @@ impl ChunkStore {
         }
     }
 
+    /// Each of its cells through `f`, in index order ([`ChunkCells::index`]), onto `out`: `f`
+    /// called once a distinct cell where a palette holds them.
+    fn map_onto<T: Copy>(&self, f: &dyn Fn(Cell) -> T, out: &mut Vec<T>) {
+        match self {
+            Self::Uniform(cell) => out.extend(std::iter::repeat_n(f(*cell), CHUNK_CELLS)),
+            Self::Paletted {
+                palette,
+                bits,
+                words,
+            } => {
+                let mapped: Vec<T> = palette.iter().map(|&cell| f(cell)).collect();
+                let unknown = f(Cell::default());
+                // `bits` divides 64 and a word's cells divide the chunk's (`pack`).
+                for &word in words.iter() {
+                    for k in 0..64 / bits {
+                        let id = (word >> (k * bits)) & ((1u64 << bits) - 1);
+                        let id = usize::try_from(id).unwrap_or(usize::MAX);
+                        out.push(mapped.get(id).copied().unwrap_or(unknown));
+                    }
+                }
+            }
+            Self::Plain(cells) => {
+                out.extend((0..CHUNK_CELLS).map(|i| f(cells.get(i).unwrap_or_default())));
+            }
+        }
+    }
+
     /// How many cells pass `test`.
     fn count(&self, test: &dyn Fn(Cell) -> bool) -> usize {
         match self {
@@ -1004,6 +1031,35 @@ impl ColumnData {
             Some(chunk) => chunk.any(&test),
             None => test(AIR_CELL),
         })
+    }
+
+    /// Whether one of the cells of chunk `k`, heights 16 `k` to 16 `k` + 15, passes `test`
+    /// ([`ColumnData::any_cell`]).
+    pub(crate) fn chunk_any(&self, k: usize, test: impl Fn(Cell) -> bool) -> bool {
+        match self.cells.get(k) {
+            Some(Some(chunk)) => chunk.any(&test),
+            Some(None) => test(AIR_CELL),
+            None => false,
+        }
+    }
+
+    /// The cells of the chunks `chunks` through `f`, chunk after chunk, each in index order
+    /// ([`ChunkCells::index`]): the cell at column-local `x`, `z` and height `y` is at
+    /// `((y - 16 chunks.start) 16 + z) 16 + x`. `f` is called once a distinct cell where a chunk
+    /// keeps a palette, and for a chunk without cells once, with [`AIR_CELL`].
+    pub(crate) fn map_chunks<T: Copy>(
+        &self,
+        chunks: std::ops::Range<usize>,
+        f: impl Fn(Cell) -> T,
+    ) -> Vec<T> {
+        let mut out = Vec::with_capacity(chunks.len() * CHUNK_CELLS);
+        for k in chunks {
+            match self.cells.get(k) {
+                Some(Some(chunk)) => chunk.map_onto(&f, &mut out),
+                _ => out.extend(std::iter::repeat_n(f(AIR_CELL), CHUNK_CELLS)),
+            }
+        }
+        out
     }
 
     /// Whether the client protects the column (docs/worldgen.md section 1, rule 1): it applies an

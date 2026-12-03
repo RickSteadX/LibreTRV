@@ -2,6 +2,6 @@
 # the_ground_gives_what_it_gave_before_its_memos): per pinned world, FNV-1a of its single reads and of
 # its encoded columns. A change meant to change the ground rewrites them with TRV_REPIN=1; a merge
 # conflict here is settled by running that repin on the merge, never by hand.
-novice-t0-s31 232b47888ea2bbbf ba540ba716a44eb3
+novice-t0-s31 26813cbec3acf77b cedaab4ee3bcb0d8
 uber4-t7-s11 6018f1a4aa4f4fbf ebb8cb1e42007f7e
 longshade-t15-sdeadbeef f7ea7d41dd6bae82 d9b382db6bbfa6ec

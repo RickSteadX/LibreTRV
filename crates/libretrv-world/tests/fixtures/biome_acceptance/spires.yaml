@@ -1,0 +1,62 @@
+# Acceptance statistics of the spires family (design wg2 section 6.3; the spires unit). OBSERVED values of the capture of
+# 2026-11-26 (survey-spires section 6; notes/wg2/spires-tools summary.py, peaks.py, caps.py, grad.py), metric names as
+# the toolkit's or the family's own (adventure::shapes::spires::tests, the checkers' measures in Rust). Statistics only:
+# no column, map or position.
+#
+# The official values are the pure map columns' natural block columns, the spires and the dungeons filled from their
+# neighbours: the sample's kind. Tolerances are the survey's bands, which cover the official per-world spread; a band
+# that is not symmetric about the official value is given by its wider side.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). `pending: D` rows count the spires themselves
+# (decorations, the D unit's).
+spires01:
+  status: active
+  tiers: [0, 1, 5, 6, 7, 9]   # the official columns' tiers
+  official_pure: 4471         # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    dry_under_floor_pct:    {official: 0.03, max: 0.5}    # no dry ground under the plain (survey 5.1)
+    water_at_floor_pct:     {official: 97.0, min: 95}    # the water's top at 60, flush with the plain (5.2)
+    water_on_dirt_pct:      {official: 96.8, min: 95}    # dirt beds
+    stone_top_pct:          {official: 0.0, max: 1}       # no bare stone (the spires' stone is the decorations')
+  full:
+    dry_levels_pct:         {official: [48.7, 13.4, 25.2, 4.0, 8.5], tol: [8.5, 4.6, 7, 2, 4.5], note: "dry columns at 60, 61-64, 65-67, 68-79, 80+"}
+    levels_pct:             {official: [50.5, 10.1, 10.9, 21.6], tol: [10, 5, 5, 8.4], note: "<= 60 (water in), > 70, water, water of the plain"}
+    plain_corr:             {official: [0.67, 0.42], tol: [0.12, 0.17], note: "the plain's indicator correlation at lags 32, 64"}
+    ramp_wall_width:        {official: [8.1, 5.7], tol: [2.9, 2.3], note: "the 61-64 and 68-79 bands' area over their contours"}
+    upland_q:               {official: [74, 85, 94, 106], tol: 4, note: "> 70, q10 50 90 99"}
+    deep_pct:               {official: [24.2, 3.9], tol: [8, "<= 5"], note: "water 6 and 7+ deep"}
+    depth_by_inner:         {official: [2, 3, 5, 6], tol: 1, note: "median depth 1, 3, 6, 10 blocks in from the shore"}
+    water_width:            {official: 14.5, range: [11, 20]}
+    channels:               {official: [3.3, 6.2], tol: [1.7, 1.8], note: "<= 2 deep with no deeper within 4: % of the plain, width"}
+    banks_at_floor_pct:     {official: 89.2, min: 80}
+    surface_q:              {official: [18, 34, 50, 55, 60, 60, 66, 70], tol: [">= 0", ">= 0", ">= 0", ">= 0", 1, 1, 2, 6], note: "q25 50 75 90; the low ones are holes by the spires"}
+    surface_hist8:          {official: [0, 0, 0.02, 0.08, 1.55, 1.96, 9.3, 51.0, 26.7, 1.85], tol: [">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", 8, 6, "<= 4"], note: "bins 56, 64, 72"}
+    liquid_pct:             {official: 10.9, range: [6, 16]}
+    slope_bins:             {official: [84.0, 11.7], tol: 4}
+    corr_length:            {official: 36.7, range: [28, 47], pending: D}
+    "mat_surface.2:14":     {official: 74.2, tol: 6, pending: D}
+    "mat_surface.1:12":     {official: 17.1, tol: 5}
+    multi_run_pct:          {official: 11.8, range: [7, 15], pending: D}
+    covered_pct:            {official: 4.6, range: [2, 7], pending: D}
+spires02:
+  status: active
+  tiers: [2, 9]
+  official_pure: 1023
+  exclude: [spawn_plateau]
+  quick:
+    dry_under_floor_pct:    {official: 0.007, max: 0.5}
+    stone_top_pct:          {official: 0.0, max: 1}
+  full:
+    dry_levels_pct:         {official: [4.0, 1.3, 8.3, 3.6, 83.9], tol: [3, 1.7, 3.7, 2.1, 6.1], note: "dry columns at 61, 62-65, 65-67, 68-79, 80+"}
+    ramp_wall_width:        {official: [7.1, 5.5], tol: [2.9, 2.5]}
+    upland_q:               {official: [92, 102, 114, 132], tol: [4, 4, 4, 6]}
+    peaks:                  {official: [5.4, 26], tol: [1.6, 5], note: "local maxima over 8 blocks, 80+: a 10 k columns, the nearest's distance median"}
+    peak_q:                 {official: [112, 132], tol: [8, "<= 134"], note: "the peaks' heights q50 90"}
+    caps_per100k:           {official: 3.5, range: [1, 6]}
+    upland_gradient_pct:    {official: [69.4, 8.8], tol: [9, 3.2], note: "85+, gradient over 4 blocks 0.25-1 and 1.5+"}
+    surface_q:              {official: [2, 61, 65, 66, 93, 100, 106, 113], tol: [">= 0", ">= 0", ">= 0", ">= 0", 4, 4, 4, 4]}
+    surface_hist8:          {official: [0, 0, 0, 0, 0, 0, 0, 4.33, 9.31, 1.88, 1.69, 13.8, 33.7, 22.8], tol: [">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", ">= 0", 8, 6], note: "bins 96, 104"}
+    slope_bins:             {official: [61.8, 30.2], tol: 6}
+    liquid_pct:             {official: 0.0, max: 1, note: "the capture's 1.5 % is a dungeon's moat at 98"}

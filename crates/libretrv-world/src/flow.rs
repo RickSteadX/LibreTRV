@@ -33,9 +33,14 @@
 //!   `Instance::tell_changes`, which wakes it (`Instance::wake_changes`), and a cornerstone
 //!   that stands wakes its lot's liquids (`Instance::wake_lot`; OBSERVED, a cornerstone's source
 //!   flowed 0.16 s after its cells arrived); one picked up takes its lot's flowed cells with it
-//!   (ours: still cells hold each other up). World-gen liquid sits still (OBSERVED, about 490
-//!   changes against 1.46 million liquid cells; ours, no settling at load), and so does a stored
-//!   liquid until a change beside it or its lot standing again.
+//!   (ours: still cells hold each other up). A map column of generated ground, the first time
+//!   its world sends it, wakes the liquid cells of it that a flow can leave
+//!   (`Instance::settle_loaded`, [`crate::adventure`]'s overlay module): the official server
+//!   settles world-gen liquid as it loads a column (OBSERVED aw, 233,436 changes with no
+//!   player's near them, seconds after their column arrived). trvd runs that flow at once, up
+//!   to `LOAD_LOOKS` looks a tick, so the column goes out with its flows in it, and the rest
+//!   at the ticks as any flow (ours); the flows queued before keep to their ticks. A stored
+//!   liquid sits still until a change beside it or its lot standing again.
 //! - A block converter's liquid (the Hydrakken's acid, `crate::converters`) wakes the flow as its
 //!   holder's patch, and the cells the patch flowed go back in its revert's batch whatever they
 //!   show (OBSERVED 103-463: 155 cells in one batch). A new flowed cell belongs to what feeds it,
@@ -86,6 +91,12 @@ const SOURCE_ON: u32 = 0x1;
 
 /// How often the flow's work is logged while it works.
 const LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// The most looks the flows of the map columns a world sends for the first time make at once
+/// between two ticks, before the columns go ([`Instance::settle_loaded`]); the rest wait for the
+/// ticks (ours: 2,048 looks take about 5 ms of a world's thread, a sea that pours over a step
+/// some 4,000).
+pub(crate) const LOAD_LOOKS: usize = 2_048;
 
 /// data/liquids.yaml, read and checked ([`crate::data::Data::liquids`]): a row a liquid, in the
 /// file's order, and the budget.
@@ -207,6 +218,11 @@ impl Liquids {
         self.ids().find(|&liquid| self.row(liquid).holds(kind))
     }
 
+    /// Whether `kind` is a form of a row's liquid: its still, flowing or source kind.
+    pub(crate) fn wets(&self, kind: u16) -> bool {
+        self.of(kind).is_some()
+    }
+
     /// Whether `kind` is a row's flowing kind, whose data word carries its level.
     pub(crate) fn is_flowing(&self, kind: u16) -> bool {
         self.rows.iter().any(|row| row.flowing == kind)
@@ -297,7 +313,7 @@ impl Row {
 
 /// Whether a flow lays its cell over a cell of `kind` as over air (module docs): air, or a plant
 /// ([`block_kinds::PLANTS`]).
-fn open_kind(kind: u16) -> bool {
+pub(crate) fn open_kind(kind: u16) -> bool {
     kind == 0 || block_kinds::PLANTS.contains(&kind)
 }
 
@@ -448,6 +464,14 @@ pub(crate) struct Flow {
     laid: HashMap<Origin, usize>,
     /// The sources a player turned off, never saved.
     off: HashSet<BlockPos>,
+    /// The map columns whose world-gen liquid was woken as the world first sent them
+    /// ([`Instance::settle_loaded`]).
+    loaded: HashSet<[i32; 2]>,
+    /// The cells those flows changed beside the columns sent, told to their holders at the next
+    /// tick.
+    unsent: Vec<BlockPos>,
+    /// The looks those flows made at once since the last tick ([`LOAD_LOOKS`]).
+    load_looks: usize,
     last_origin: u64,
     counts: FlowCounts,
     window: Window,
@@ -694,6 +718,68 @@ impl Instance {
         self.to_all(&WorldEvent::BlocksChanged(changes.collect()))
     }
 
+    /// The world sends the map columns at `origins` (module docs): each of generated ground it
+    /// never sent before wakes the liquid cells of it a flow can leave
+    /// ([`crate::AdventureGround::loose_liquids`]) as a disturbance of its own, run to rest at
+    /// once while the tick's [`LOAD_LOOKS`] last, and at the ticks after. The cells it changed
+    /// outside `origins` go to the players who hold their columns at the next tick; those inside
+    /// go with the columns.
+    pub(crate) fn settle_loaded(&mut self, origins: &[[i32; 2]]) {
+        let Some(ground) = self.adventure_ground() else {
+            return;
+        };
+        for &origin in origins {
+            if !self.flow.loaded.insert(origin) {
+                continue;
+            }
+            let loose = ground.loose_liquids(origin);
+            if loose.is_empty() {
+                continue;
+            }
+            let cells: Vec<BlockPos> = (loose.iter())
+                .map(|&[x, y, z]| BlockPos::new(x, y, z))
+                .collect();
+            let left = LOAD_LOOKS.saturating_sub(self.flow.load_looks);
+            if left == 0 {
+                let woken = self.flow.origin();
+                self.wake_liquids(&cells, woken);
+                continue;
+            }
+            let (changed, looks) = self.run_to_rest(&cells, left, true);
+            self.flow.load_looks += looks;
+            let sent = |pos: &BlockPos| origins.contains(&column_origin(pos.x, pos.z));
+            let beside = changed.into_iter().filter(|pos| !sent(pos));
+            self.flow.unsent.extend(beside);
+        }
+    }
+
+    /// The cells the flows of newly sent columns changed beside them
+    /// ([`Instance::settle_loaded`]), each to the players who hold its column, and the liquid
+    /// state of those standing in them.
+    fn tell_unsent(&mut self, now: Instant) -> Vec<Outgoing> {
+        let unsent = std::mem::take(&mut self.flow.unsent);
+        if unsent.is_empty() {
+            return Vec::new();
+        }
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let mut events = Vec::new();
+        for session in sessions {
+            let held = unsent.iter().filter(|&&pos| self.has_column(session, pos));
+            let changes: Vec<BlockChange> = held
+                .map(|&pos| BlockChange {
+                    pos,
+                    block: self.block_at(pos),
+                })
+                .collect();
+            if !changes.is_empty() {
+                let event = WorldEvent::BlocksChanged(changes);
+                events.push(Outgoing::new(session, event));
+            }
+        }
+        events.extend(self.follow_flooded(&unsent, now));
+        events
+    }
+
     /// Takes every flowed cell in the map column `column` away: those cells, and those of them
     /// that showed. A cornerstone that stands or goes drops its lot's ([`Instance::wake_lot`],
     /// `Instance::take_cornerstone`): still cells hold each other up, so they would stay.
@@ -776,8 +862,10 @@ impl Instance {
     pub(crate) fn tick_liquids(&mut self, now: Instant) -> Vec<Outgoing> {
         self.flow.counts.evaluated = 0;
         self.flow.counts.written = 0;
+        self.flow.load_looks = 0;
+        let mut events = self.tell_unsent(now);
         if self.flow.queued.is_empty() {
-            return Vec::new();
+            return events;
         }
         let began = Instant::now();
         let data = Arc::clone(&self.content().data);
@@ -811,13 +899,12 @@ impl Instance {
                 }
             }
         }
-        let mut events = Vec::new();
         if !written.is_empty() {
             let changes = written.iter().map(|&pos| BlockChange {
                 pos,
                 block: self.block_at(pos),
             });
-            events = self.to_all(&WorldEvent::BlocksChanged(changes.collect()));
+            events.extend(self.to_all(&WorldEvent::BlocksChanged(changes.collect())));
             events.extend(self.follow_flooded(&written, now));
         }
         self.flow.counts.evaluated = evaluated;
@@ -833,6 +920,33 @@ impl Instance {
     /// sees it: a column sent after it carries its cells. Nothing is told; the cells that
     /// changed, each once, in the order they first changed.
     pub fn flow_to_rest(&mut self, cells: &[BlockPos]) -> Vec<BlockPos> {
+        let most = self.content().data.liquids().budget.queue_most;
+        let most = most.saturating_mul(16);
+        let (changed, looks) = self.run_to_rest(cells, most, false);
+        if looks >= most {
+            let world = self.world().id;
+            info!(%world, looks, "a flow run to rest stopped at its cap; the rest waits for ticks");
+        }
+        changed
+    }
+
+    /// [`Instance::flow_to_rest`] within `most` looks, the cells woken before left to their ticks
+    /// when `alone`: the cells changed, and the looks made.
+    fn run_to_rest(
+        &mut self,
+        cells: &[BlockPos],
+        most: usize,
+        alone: bool,
+    ) -> (Vec<BlockPos>, usize) {
+        let flow = &mut self.flow;
+        let (before, pending) = if alone {
+            (
+                std::mem::take(&mut flow.queue),
+                std::mem::take(&mut flow.woken),
+            )
+        } else {
+            Default::default()
+        };
         let origin = self.flow.origin();
         self.wake_liquids(cells, origin);
         let data = Arc::clone(&self.content().data);
@@ -842,7 +956,6 @@ impl Instance {
             let due = now + self.look_step(liquids, liquid, pos, false);
             self.flow.queue.insert((due, pos), origin);
         }
-        let most = liquids.budget.queue_most.saturating_mul(16);
         let (mut looks, mut changed, mut seen) = (0, Vec::new(), HashSet::new());
         while let Some(((due, pos), origin)) = self.flow.queue.pop_first() {
             self.flow.queued.remove(&pos);
@@ -855,12 +968,12 @@ impl Instance {
                 self.queue_around(pos, liquid, origin, now, liquids);
             }
             if looks >= most {
-                let world = self.world().id;
-                info!(%world, looks, "a flow run to rest stopped at its cap; the rest waits for ticks");
                 break;
             }
         }
-        changed
+        self.flow.queue.extend(before);
+        self.flow.woken.extend(pending);
+        (changed, looks)
     }
 
     /// The liquid state and touches of each player present whose feet cell or the cell below it is

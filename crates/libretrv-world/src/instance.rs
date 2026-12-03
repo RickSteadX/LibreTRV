@@ -2529,6 +2529,7 @@ impl Instance {
         if !self.sim.ents.session.contains_key(&entity) {
             self.views.record(entity, open);
         }
+        self.settle_loaded(&self.entry_origins());
         Some(open)
     }
 
@@ -2656,6 +2657,7 @@ impl Instance {
         if origins.is_empty() {
             return Vec::new();
         }
+        self.settle_loaded(&origins);
         let due: HashSet<[i32; 2]> = origins.iter().copied().collect();
         let mut events = vec![Outgoing::new(
             session,

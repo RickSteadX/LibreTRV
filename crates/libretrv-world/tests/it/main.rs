@@ -20,6 +20,7 @@ mod fishing;
 mod flask;
 mod flow;
 mod gear;
+mod generated_liquids;
 mod ground_rules;
 mod harvest;
 mod hub_layout;
