@@ -1029,6 +1029,10 @@ fn the_fishing_book_reads_the_install() {
     assert_eq!(book.speeds[&3], [8.0, 13.0]);
     assert_eq!(book.speeds[&0], [12.0, 20.0]);
     assert_eq!(book.fish.len(), 155);
+    let common = &book.fish["item/fish/water/common_01"];
+    let silver = "placeable/deco/trophy_fish_water_uncommon_silver";
+    assert_eq!((common.trophy(2), common.trophy(0)), (Some(silver), None));
+    assert!(book.fish.values().all(|fish| fish.trophy(3).is_some()));
     let water = &book.open["water"];
     for fish in ["item/fish/water/common_01", "item/fish/water/rare_ancient"] {
         assert!(water.iter().any(|path| path == fish), "{fish}");

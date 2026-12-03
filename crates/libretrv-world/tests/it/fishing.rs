@@ -52,6 +52,7 @@ fn a_cast_of_the_basic_pole_into_water_floats_its_bobber_on_the_installs_content
         counter: 7,
         pole: POLE.into(),
         owned: vec![POLE.into()],
+        bite: 1.0,
     };
     let mut told = Vec::new();
     for input in [

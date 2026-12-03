@@ -925,6 +925,10 @@ async fn net_event(
             Ok(())
         }
         net_event::EQUIP => equip(player, entry, &event, &name).await,
+        net_event::SET_FAVORITE | net_event::SWAP_FAVORITE_POSITIONS => {
+            favorite_event(player, entry, &event, &name).await;
+            Ok(())
+        }
         net_event::UNEQUIP => unequip(player, entry, &event, &name).await,
         net_event::EQUIP_SKIN | net_event::UNEQUIP_SKIN => {
             let on = event.event_name == net_event::EQUIP_SKIN;
@@ -2498,6 +2502,57 @@ fn text_param(param: &net_event::Param) -> Option<String> {
     }
 }
 
+/// `SetFavorite (int kind, string key, bool)` and `SwapFavoritePositions (int kind, string a,
+/// string b)` on the collections 0x1BC, through the world host
+/// ([`super::host::WorldHost::set_favorite`], [`super::host::WorldHost::swap_favorites`]); a
+/// refusal changes nothing and is logged.
+async fn favorite_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let kind = params.first().and_then(net_event::Param::as_i64);
+    let (key, last) = (params.get(1).and_then(text_param), params.get(2));
+    let (Some(kind), Some(key), Some(last), true) = (kind, key, last, entry.joined) else {
+        note_event(
+            entry,
+            name,
+            "a favourite in another layout or early; ignored",
+        );
+        return;
+    };
+    let session = player.session;
+    let done = if name == net_event::SET_FAVORITE {
+        let Some(on) = last.as_i64() else {
+            note_event(entry, name, "SetFavorite without its bool; ignored");
+            return;
+        };
+        let favorite = move |store: &mut _, world: &mut super::host::WorldHost| {
+            world.set_favorite(store, session, (kind, &key), on != 0)
+        };
+        player.instance.host.call_world(favorite).await
+    } else {
+        let Some(other) = text_param(last) else {
+            note_event(
+                entry,
+                name,
+                "SwapFavoritePositions without its second key; ignored",
+            );
+            return;
+        };
+        let swap = move |store: &mut _, world: &mut super::host::WorldHost| {
+            world.swap_favorites(store, session, kind, (&key, &other))
+        };
+        player.instance.host.call_world(swap).await
+    };
+    if let Ok(Err(refusal)) = done {
+        refused(player, &refusal);
+        debug!(%refusal, event = %name, "a favourite refused; nothing changed");
+    }
+}
+
 /// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0, a costume
 /// or a secondary skin for kinds 4 and 17, a chosen collectable otherwise
 /// ([`host::WorldHost::unequip_collectable`]). On 0x22E it is `Unequip (int index)`, the flask's
@@ -3109,7 +3164,7 @@ mod tests {
         let (entity, own) = components(&update);
         assert_eq!(entity, Some(41));
         let wires: Vec<u64> = own.iter().map(|(wire, _)| *wire).collect();
-        assert_eq!(wires, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
+        assert_eq!(wires, [0x194, 0x52, 0x50, 0x84, 0x14, 0xdc, 0x178]);
         for (wire, body) in &own {
             let built = changes.own.iter().find(|(w, _)| w == wire).unwrap();
             assert_eq!(body, &built.1, "{wire:#x}");
@@ -3184,6 +3239,7 @@ mod tests {
             send_timeout: Duration::from_secs(5),
             traffic: None,
             shutdown: CancellationToken::new(),
+            held_answer: None,
         };
         let mut conn = Conn::new(server, &settings, crate::traffic::Role::World, None);
         if conn

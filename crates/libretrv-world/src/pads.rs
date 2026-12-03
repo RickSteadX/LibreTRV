@@ -379,6 +379,17 @@ impl Pads {
         &self.runs
     }
 
+    /// The pad of its last room when that room is one of `tower`'s Pinnacles, with the zone name
+    /// its floor gives it ([`crate::tower::Floor::zone`]).
+    #[must_use]
+    pub fn pinnacle_zone<'t>(&self, tower: &'t TowerData) -> Option<(usize, &'t str)> {
+        let last = self.rooms.len().checked_sub(1)?;
+        let kit = &self.rooms[last].kit.name;
+        let mut floors = tower.floors.iter();
+        let floor = floors.find(|floor| floor.pinnacle.kit.eq_ignore_ascii_case(kit))?;
+        Some((last, floor.zone.as_str()))
+    }
+
     /// The run's room whose pad holds `x`.
     #[must_use]
     pub fn run_at(&self, x: f32) -> Option<&RoomRun> {

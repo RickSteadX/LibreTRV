@@ -155,10 +155,10 @@ the biome its ground. The map draws the same zones (w2 section 5), so the ground
 that cell's zone's: parity by construction. The client's borders are not the straight Voronoi edges: it cuts each
 cell's edges into points at most 20 blocks apart and moves each by a seed-free simplex warp of up to 10 blocks in x
 and in z (FACT, `FUN_140952c40`, ported bit for bit; `ZoneLayout::warped_cell_at`), so every border is a wavy line
-with features of about 70 blocks. A column takes the cell whose warped outline holds it, in every world kind; the
-height blend below still measures straight distances to sites. OBSERVED, the Radiant Ruins capture: of the columns
-the straight border gives the islands but the warped one the big island, 94.9 % are land, the big island's share;
-of those it gives the other way, 30.7 %, the islands'.
+with features of about 70 blocks. A column takes the cell whose warped outline holds it, in every world kind; in a
+world of legacy rows alone the height blend below still measures straight distances to sites. OBSERVED, the Radiant
+Ruins capture: of the columns the straight border gives the islands but the warped one the big island, 94.9 % are
+land, the big island's share; of those it gives the other way, 30.7 %, the islands'.
 
 - **Height**: each biome (or path row) has a field, its base plus its relief times three octaves of value noise of its wavelength
   (the hub ground's noise, section 2), the rolling ground, plus its hills (`adventure::Hills`): where a slower noise
@@ -170,11 +170,16 @@ of those it gives the other way, 30.7 %, the islands'.
   border, on the line through the two sites, and the height is continuous across it; a sea's field (the sea's and the
   Lost Isles', the grounds with a shore) reaches only 24 blocks into the land, which rises from the shore as the
   official land does (the highlands a median of 68 within 4 blocks of the isles, 77 within 8, 88 within 16, OBSERVED;
-  trvd's 69, 73 and 89). A row's lakes sink its ground to beds under their own water's top where a noise of their own
-  passes a level, banks easing to a rim around them, away from the zone's border and the spawn; its caverns open a
-  void under a crust; its canopy is a sheet high over it. The block columns of one map column share their cells'
-  sites, so a column and its cells read one by one agree to the bit. Within 12 blocks of the spawn the ground is flat
-  at the spawn zone's base, ramping to the blend over 24 more. Heights stay within 8 and 240.
+  trvd's 69, 73 and 89). In a world holding a redone zone (section 6's shapes) a column's own zone weighs 1 and each
+  other zone `exp(-5 d / R)` (taken to 0 at `R`), `d` its distance along the warped outline and `R` the column's own
+  row's reach (`blend:`, 24 by default), mixed with its neighbours' within 4 blocks of the outline: a border's profile
+  is a logistic about the outline, steepest on it, as the official coasts (OBSERVED: the Lost Isles' side falls 62,
+  59, 55, 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks). A row's lakes sink its ground to beds under their own water's
+  top where a noise of their own passes a level, banks easing to a rim around them, away from the zone's border and
+  the spawn; its caverns open a void under a crust; its canopy is a sheet high over it. The block columns of one map
+  column share their cells' sites, so a column and its cells read one by one agree to the bit. Within 12 blocks of
+  the spawn the ground is flat at the spawn zone's base, ramping to the blend over 24 more. Heights stay within 8
+  and 240.
 - **Cells**: they follow the column's own zone, not the blend, so the surface switches on the client's border and
   nowhere else. From the top: the biome's surface; its soil down to 5 to 9 blocks (7 and a noise of ±2); its stone; a
   patch's cell instead of the surface where its noise passes its level and the ground steps enough (the exposed dirt
@@ -771,7 +776,9 @@ the goldens' seven adventure worlds (144 lots, counts only):
 - A lot is 51 cells of the cornerstone base (kind 6) under its floor (OBSERVED, every lot) and air over it, but for
   the decorations standing beside it that reach over it (OBSERVED in 25 of 81 free lots, 15 of 23 in the
   highlands). Its floor lies at the median of its ground, its base a block under the ground around it (OBSERVED,
-  the median over 82 plots). Its plot stands on the edge over the lowest ground outside (OBSERVED: 58 of 79
+  the median over 82 plots), but at most 2 over the ground just outside its lowest side: on a slope or a cliff's
+  edge it sinks into the ground, as 40 % of a capture's 582 lots do, and a lot that would sink more than the
+  deepest of them (31) is none. Its plot stands on the edge over the lowest ground outside (OBSERVED: 58 of 79
   plots), and the instance takes the plots with the ground.
 
 The Sky Realm's lots are section 11's. The ground's profile names the shares' digest. Tests: `adventure::tests::a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot`

@@ -699,6 +699,9 @@ pub(crate) struct HostedWorld {
     /// For a coin game's world, its map (the table's path), which its entry's definition gives
     /// ([`crate::world::minigame_entry`]).
     pub(crate) map: Option<String>,
+    /// For a run's world, its Pinnacle's pad and zone name
+    /// ([`libretrv_world::pads::Pads::pinnacle_zone`]), which its entry's definition gives.
+    pub(crate) pinnacle: Option<(usize, String)>,
 }
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's chosen collectables:
@@ -941,6 +944,9 @@ struct Member {
     /// at the join and kept with each choice, so that its own entity and the others' view of it
     /// hold the same ones.
     selected: BTreeMap<i64, String>,
+    /// The collectables it starred, as the store keeps them (`collections`'s
+    /// [`collections::FAVORITES_KEY`]): read at the join and kept with each star.
+    favorites: crate::world::content::Favorites,
     /// The emblems it put in the flask's two slots, as the store keeps them (`flask`'s
     /// [`flask::FLASK_KEY`]): read at the join and kept with each placement.
     emblems: [String; 2],
@@ -1775,6 +1781,7 @@ impl WorldHost {
                 level: None,
                 services: Vec::new(),
                 map: None,
+                pinnacle: None,
             });
         }
         for world in tier_worlds.into_iter().filter(|_| warm) {
@@ -1993,18 +2000,20 @@ impl WorldHost {
         self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
         let bonus_day = self.weekday();
+        let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
         let seed = seed
             .with_mastery(mastery.level)
+            .with_privilege(privilege)
             .with_patron(self.patron_stats(patron.is_some()))
             .with_daily_bonus(self.daily_bonus_stats(bonus_day, patron.is_some()))
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
+        let favorites = self.stored_extra(store, join.account, collections::FAVORITES_KEY);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
         let heads = self.stored_extra(store, join.account, barbershop::HEADS_KEY);
         let costumes = self.stored_extra(store, join.account, COSTUMES_KEY);
         let secondary = self.stored_extra(store, join.account, SECONDARY_SKINS_KEY);
         let loot_rarity = self.stored_extra(store, join.account, LOOT_RARITY_KEY);
-        let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
         let recipes = self.stored_recipes(store, join.account);
         let karma = self.read_extra(store, join.account, lootbox::KARMA_KEY);
         if karma.is_none() {
@@ -2066,6 +2075,7 @@ impl WorldHost {
                 shown_name: join.shown_name,
                 swing: None,
                 selected,
+                favorites,
                 emblems,
                 styles,
                 heads: (heads, None),
@@ -2255,6 +2265,11 @@ impl WorldHost {
                 .with_selected(
                     member
                         .map(|member| member.selected.clone())
+                        .unwrap_or_default(),
+                )
+                .with_favorites(
+                    member
+                        .map(|member| member.favorites.clone())
                         .unwrap_or_default(),
                 )
                 .with_emblems(
@@ -2899,9 +2914,9 @@ impl WorldHost {
     }
 
     /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
-    /// open station there, the client's tower window its own; at a liquid source its cell sent
-    /// again, nothing changed ([`Registry::press_source`]; INFERRED that the press is this
-    /// message); else nothing.
+    /// open station there, the client's tower window its own; at a liquid source the source
+    /// turned off or on ([`Registry::press_source`]; INFERRED that the press is this message);
+    /// else nothing.
     pub(crate) fn use_station(&mut self, session: SessionId, cell: BlockPos) {
         let world = self.registry.world_of(session);
         let portal = world.and_then(|world| self.registry.portal(world, cell));
@@ -2910,7 +2925,7 @@ impl WorldHost {
                 account,
                 cell,
             });
-        } else if let Some(sent) = self.registry.press_source(session, cell) {
+        } else if let Some(sent) = self.registry.press_source(session, cell, Instant::now()) {
             self.route(sent, None);
         }
     }
@@ -4799,6 +4814,7 @@ impl WorldHost {
                         counter,
                         pole,
                         owned,
+                        bite: self.bite_factor(session),
                     };
                     AbilityInput::Fish(begin)
                 }

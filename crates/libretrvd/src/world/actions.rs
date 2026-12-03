@@ -1585,6 +1585,7 @@ impl Actions {
                 counter,
                 pole,
                 owned: Vec::new(),
+                bite: 1.0,
             };
             answer.inputs.push(AbilityInput::Fish(begin));
             true

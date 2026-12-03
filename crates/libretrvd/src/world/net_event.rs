@@ -269,6 +269,15 @@ pub const EQUIP: &str = "Equip";
 /// The client took a collectable off, `(int KCollectionType, string key)`, on 0x1BC (FACT, the
 /// component's net events); for kind 0, a style.
 pub(crate) const UNEQUIP: &str = "Unequip";
+/// The client starred or unstarred a collectable, `(int KCollectionType, string key, bool)`, on
+/// 0x1BC (FACT, `FUN_140650d60`).
+pub(crate) const SET_FAVORITE: &str = "SetFavorite";
+/// The client traded two favourites' places, `(int KCollectionType, string key, string key)`, on
+/// 0x1BC (FACT, `FUN_1406511a0`).
+pub(crate) const SWAP_FAVORITE_POSITIONS: &str = "SwapFavoritePositions";
+/// The server's answer to a swap of a key that is no favourite, `(int KCollectionType)`, on 0x1BC
+/// (FACT, `FUN_140651020`).
+pub(crate) const ON_SWAP_FAVORITE_FAIL: &str = "OnSwapFavoriteFail";
 /// A style put on, `(string name)`, on the styles component 0x1B6 (FACT, `FUN_1406cdbb0`).
 pub(crate) const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
 /// A style taken off, `(string name)`, on 0x1B6 (FACT, `FUN_1406ce460`: the client sends it for

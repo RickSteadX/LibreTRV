@@ -8,8 +8,9 @@
 //!   effects go on.
 //! - A listener does nothing while its own cooldown, keyed by its own path, runs, when CanApply
 //!   refuses its effect on the holder, or when a draw in [0, 1] passes its chance
-//!   (`FUN_1406e7480`); else its s1 goes on, and once that made an effect its cooldown of s2.f0 s
-//!   starts, one charge, no strings, its owner told (`FUN_1406e75a0`). With s1.f11 what it applied
+//!   (`FUN_1406e7480`); else its s1 goes on, and once that made a new effect its cooldown of
+//!   s2.f0 s starts, one charge, no strings, its owner told (`FUN_1406e75a0`); a refresh of a held
+//!   copy starts none (`FUN_1406c16c0` returns 0 for it). With s1.f11 what it applied
 //!   ends with it, at the emblem's unequip (INFERRED from the 0x108's use of that field). The
 //!   listener itself is never told ([`super::SERVER_ONLY`]); its effects are, as any.
 //! - A 0x2A2 fires as a 0x1E0 does, by its chance and its own cooldown (`FUN_1407c91f0`,
@@ -167,9 +168,10 @@ impl Sim {
         let made = (out.steps[from..].iter().rev())
             .find(|step| step.depth == depth + 1)
             .is_some_and(|step| {
+                // A refresh starts none (FACT `FUN_1406c16c0` returns 0 for it; module docs).
                 matches!(
                     step.outcome,
-                    Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn
+                    Outcome::Added(_) | Outcome::Ran | Outcome::Spawn
                 )
             });
         if made {

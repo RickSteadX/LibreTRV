@@ -112,7 +112,8 @@ impl WorldHost {
     /// interaction `counter` ([`libretrv_world::Registry::use_gearcraft_item`],
     /// [`libretrv_world::Registry::use_boost`], [`libretrv_world::Registry::use_bait`],
     /// [`libretrv_world::Registry::use_ring_box`]); a refused use cancels the interaction, but a
-    /// 0x31C gearcraft item's, which libretrv-world answers `OnBlocked`.
+    /// 0x31C gearcraft item's, which libretrv-world answers `OnBlocked`. An adventure crystal's
+    /// use gets no answer (`request_adventure`).
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,
@@ -127,7 +128,8 @@ impl WorldHost {
             return self.use_experience_coin(store, session, item, counter);
         }
         if self.registry.adventure_item(session, item).is_some() {
-            return self.use_adventure_item(store, session, item, counter);
+            // The client asks the player and sends its YES as a request (`request_adventure`).
+            return;
         }
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
         let prefab = self.usable_prefab(session, item);

@@ -7,12 +7,17 @@
 use std::sync::Arc;
 
 use crate::adventure::{AdventureGround, Sites};
-use crate::zones::Hex;
+use crate::columns::column_origin;
+use crate::zones::{Hex, NEIGHBOURHOOD};
 
 /// How far from the straight border the warped distances are worked out, in blocks: past it they
 /// are infinite. The warp moves a border up to 10 blocks, and a giantlands cut still shows a
 /// block at 25 (design wg2 3.14).
 pub(crate) const WARPED_WITHIN: f64 = 35.0;
+
+/// How far the warp moves an outline's point, in blocks, at most: 10 along x and 10 along z
+/// (FACT, `zones::warp`), with a margin.
+const WARP_SHIFT: f64 = 15.0;
 
 /// A block column's border distances, in blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,6 +93,77 @@ fn pieces(ground: &AdventureGround, hex: Hex) -> Arc<Pieces> {
     let made = Arc::new(Pieces::of(ground, hex));
     ground.outlines.put(hex, Arc::clone(&made));
     made
+}
+
+/// The zones beside a block column ([`beside`]): each other zone within reach and its distance.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Beside {
+    zones: [(Option<usize>, f64); NEIGHBOURHOOD],
+    len: usize,
+}
+
+impl Beside {
+    /// Each zone and its distance from the column, in blocks.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Option<usize>, f64)> + Clone + '_ {
+        self.zones[..self.len].iter().copied()
+    }
+
+    fn add(&mut self, zone: Option<usize>, distance: f64) {
+        match self.zones[..self.len]
+            .iter_mut()
+            .find(|(of, _)| *of == zone)
+        {
+            Some((_, known)) => *known = known.min(distance),
+            None => {
+                self.zones[self.len] = (zone, distance);
+                self.len += 1;
+            }
+        }
+    }
+}
+
+/// The zones other than its own `own` whose ground lies within `within` blocks of the block
+/// column `(x, z)`, `sites` its map column's, each with its distance: to the nearest of its warped
+/// cells, as the client draws them, so along the outline where the zones switch. A cell whose
+/// straight border with the column's nearest site lies `within` plus the warp's reach or farther
+/// is passed over, as no warped point of it can be nearer.
+pub(crate) fn beside(
+    ground: &AdventureGround,
+    sites: &Sites,
+    x: i32,
+    z: i32,
+    own: Option<usize>,
+    within: f64,
+) -> Beside {
+    let p = [f64::from(x) + 0.5, f64::from(z) + 0.5];
+    let squared = |a: [f64; 2]| (a[0] - p[0]) * (a[0] - p[0]) + (a[1] - p[1]) * (a[1] - p[1]);
+    let nearest = (0..sites.len())
+        .min_by(|&a, &b| squared(sites[a].at).total_cmp(&squared(sites[b].at)))
+        .unwrap_or_default();
+    let mine = sites[nearest].at;
+    let mut beside = Beside {
+        zones: [(None, f64::INFINITY); NEIGHBOURHOOD],
+        len: 0,
+    };
+    let mut hexes = None;
+    for (at, site) in sites.iter().enumerate() {
+        if site.zone == own {
+            continue;
+        }
+        if at != nearest {
+            let apart = squared(site.at) - squared(mine);
+            let (dx, dz) = (site.at[0] - mine[0], site.at[1] - mine[1]);
+            if apart / (2.0 * (dx * dx + dz * dz).sqrt()) >= within + WARP_SHIFT {
+                continue;
+            }
+        }
+        let hexes = hexes.get_or_insert_with(|| ground.site_hexes(column_origin(x, z)));
+        let distance = pieces(ground, hexes[at]).distance(p, |_| true);
+        if distance < within {
+            beside.add(site.zone, distance);
+        }
+    }
+    beside
 }
 
 /// The border distances of the block column `(x, z)`, `sites` its map column's.

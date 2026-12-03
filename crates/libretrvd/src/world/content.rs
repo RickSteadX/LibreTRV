@@ -45,7 +45,7 @@ pub use self::built::{
     FLASK_USER, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS,
     PLAYER_GRAVITY, Pick, PlayerBuilder, PlayerBuilderError, RECALL_OBJECTIVE,
     RECALL_OBJECTIVE_DONE_MS, START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT,
-    SYNTHETIC_MARK, default_pole, tower_update,
+    SYNTHETIC_MARK, collection_field, default_pole, favorites_map, tower_update,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
@@ -84,7 +84,7 @@ pub use self::mobs::{
     MinionBirth, MobCatalog, MobPrefab, MobRefusal, dressed_pieces, familiar_birth, minion_birth,
     minion_states_wire, placed_npc_behaviour,
 };
-pub use self::player::{Collected, MasteryShown, OwnIds, PlayerProfile};
+pub use self::player::{Collected, Favorites, MasteryShown, OwnIds, PlayerProfile};
 pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
 pub use self::sales::Sales;
 pub use self::store::{

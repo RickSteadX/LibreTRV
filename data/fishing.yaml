@@ -24,3 +24,7 @@ starter_pole: collections/fishing/basic_pole   # ours: owned by default until Sa
 cast_most_s: 5.0        # ours: a cast whose projectile has not made a lure by then is reset (the arc lands well inside 2 s)
 reel_end_s: 2.5         # ours: the catch lands this long after a reel whose end never comes; the client's own end comes 0.94-0.98 s after its begin (OBSERVED), so 2.5 leaves room for a tick and the link's jitter
 move_cancel: 0.05       # ours, a backstop at the client's own scale: a fisher whose reported position is this far across (x and z: a boat bobs) from its cast spot stops fishing (FACT the client cancels at any velocity)
+bite:     # the bite range's factor by weekday (Monday 0) and a Patron's p: (v - 1) x p + 1 for v of 1 or more, v / p below (FACT FUN_140663b80)
+  days: {1: 0.5}
+  patron: 1.5
+  src: "WIKI Daily Bonus: Tuesday's Gathering Day doubles fishing speed, triples a Patron's (so p 1.5 under the exe's rule; INFERRED, the exe reads p from a Patron table no capture holds); FACT the 103-457 and 103-459 dailybonus files hold no fishing modifier and no effect is a fishingrate, so the official day's factor is the server's"

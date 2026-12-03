@@ -176,7 +176,7 @@ fn fishing_content() -> libretrv_world::WorldContent {
     let fish = libretrv_content::tables::Fish {
         rarity: 1,
         tags: vec!["common_01".into()],
-        size: 0,
+        ..Default::default()
     };
     book.fish.insert(FISH.into(), fish);
     book.open.insert("water".into(), vec![FISH.into()]);
@@ -185,7 +185,7 @@ fn fishing_content() -> libretrv_world::WorldContent {
         tags: ["rarefish", "pools_water_rare", "pool_water", "pool_shark"]
             .map(String::from)
             .into(),
-        size: 0,
+        ..Default::default()
     };
     book.fish.insert(SHARK.into(), shark);
     book.pooled.insert("water".into(), vec![SHARK.into()]);
@@ -655,4 +655,77 @@ fn a_cast_into_flowed_water_and_a_pool_until_it_empties() {
     let (fished, mine) = p.reel_in(100);
     assert_eq!(fished.kind, 19);
     assert!(mine.iter().any(|m| drops(m, FISH)), "{:?}", names(&mine));
+}
+
+/// The bobber's seeds and bite range, 0x206 f8 to f11, of the first bobber spawned among
+/// `messages`.
+fn bobber_fields(messages: &[RawMessage]) -> Option<(i32, i32, f32, f32)> {
+    use libretrv_entity::{UpdateView, Val};
+    messages.iter().find_map(|message| {
+        let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
+        (spawn.asset_path.as_deref() == Some(BOBBER)).then_some(())?;
+        let overrides = UpdateView::parse_lenient(&spawn.entity).ok()?;
+        let bobber = overrides.component(0x206)?;
+        let int = |num| match bobber.get(0, num)? {
+            Val::Int(seed) => i32::try_from(seed).ok(),
+            _ => None,
+        };
+        let real = |num| match bobber.get(0, num)? {
+            Val::F32(secs) => Some(secs),
+            _ => None,
+        };
+        Some((int(8)?, int(9)?, real(10)?, real(11)?))
+    })
+}
+
+/// A Patron's cast on a Tuesday, Gathering Day: its bobber's bite range a third of the Lure's 8
+/// to 13 s (FACT the exe's day and Patron rule, `FUN_140663b80`; data/fishing.yaml's `bite`),
+/// sent in its spawn and judged by the same, so a reel at the dip the client shows is caught.
+#[test]
+fn a_patrons_bite_window_is_scaled_and_judged_the_same() {
+    use crate::world::content::{Catalog, Cost, PlayerBuilder, StoreData};
+
+    let mut p = Pond::new();
+    // Tuesday 2026-11-03 12:00 UTC.
+    p.f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_793_707_200_000);
+    assert_eq!(p.f.host.weekday(), 1);
+    let content = p.f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    p.f.host.set_catalog(Arc::new(catalog.clone()));
+    let pass = catalog.product("TROVE_PATRON_30").unwrap();
+    let admin = Cost::Admin(Actor::Admin { uid: 1, pid: 1 });
+    let alice = p.alice;
+    p.f.host
+        .grant_product(&mut p.f.store, alice, pass, admin)
+        .unwrap();
+    drain(&mut p.to_alice);
+
+    p.cast(1);
+    p.think_for(2.0);
+    let mine = drain(&mut p.to_alice);
+    let (f8, f9, f10, f11) = bobber_fields(&mine).expect("the bobber's fields");
+    assert_eq!((f10, f11), (8.0 / 3.0, 13.0 / 3.0), "a third of the Lure's");
+    let cast = p.f.host.registry.cast(SessionId(1)).unwrap();
+    let (t0, (bite, end)) = (cast.t0.unwrap(), cast.window.unwrap());
+    let (dip, _) = libretrv_world::fishing::bite_window(0.0, f8, f9, f10, f11);
+    let judged = bite.duration_since(t0).as_secs_f64();
+    assert!(
+        (judged - dip).abs() < 1e-3,
+        "{judged} s against the client's {dip} s"
+    );
+    assert!(dip < 13.0 / 3.0 + 1e-3, "{dip} s");
+
+    // The reel a tick after the dip.
+    think(&mut p.f, &mut p.now, bite + libretrv_world::mobs::TICK);
+    assert!(p.now < end);
+    drain(&mut p.to_alice);
+    p.begin(2);
+    p.pole_rpc(net_event::SET_CLIENT_CASTING, Param::Uint(0));
+    p.end(2);
+    p.think_for(0.2);
+    let mine = drain(&mut p.to_alice);
+    assert!(mine.iter().any(|m| drops(m, FISH)), "caught");
 }

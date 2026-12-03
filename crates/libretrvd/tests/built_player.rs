@@ -36,9 +36,9 @@ const ICEMAGE: i64 = 6;
 /// The entries of 0x14's per-class vectors: the exe's class enum has 18 classes.
 const CLASSES: usize = 18;
 /// The components a class switch rewrites, in the official update's order: the ability bar, the
-/// animation set, the rig, the equipment, the class progression, then the head's scale. The
-/// class inventory stays as it is: every class's gear is held at once.
-const SWITCH_ORDER: [u64; 6] = [0x194, 0x52, 0x50, 0x84, 0x14, 0x178];
+/// animation set, the rig, the equipment, the class progression, the head's class, then the head's
+/// scale. The class inventory stays as it is: every class's gear is held at once.
+const SWITCH_ORDER: [u64; 7] = [0x194, 0x52, 0x50, 0x84, 0x14, 0xdc, 0x178];
 /// The class inventory's slot of a class's weapon: `class × 6 + 3` (FACT, `FUN_1406492a0`).
 fn weapon_slot(class: i64) -> usize {
     usize::try_from(class * 6 + 3).unwrap()

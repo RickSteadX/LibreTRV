@@ -784,6 +784,11 @@ pub struct TimeoutsConfig {
     /// that `trvctl` and the telemetry show is then sampled that seldom. 100 to 60000.
     #[serde(default = "default_mapdata_ping_ms")]
     pub mapdata_ping_ms: u64,
+    /// For a rig test of the client's 120 s stage clock only, never on a served server: the
+    /// login step's answer of this name (`WORLD_DATA`, ..., [`crate::protocol::login_answer`]) is
+    /// never sent, so the client's own clock ends the step.
+    #[serde(default)]
+    pub hold_answer: Option<String>,
 }
 
 impl Default for TimeoutsConfig {
@@ -795,6 +800,7 @@ impl Default for TimeoutsConfig {
             keepalive: default_keepalive(),
             world_login: default_world_login_timeout(),
             mapdata_ping_ms: default_mapdata_ping_ms(),
+            hold_answer: None,
         }
     }
 }
@@ -1290,6 +1296,8 @@ impl Config {
             keepalive: Duration::from_secs(self.timeouts.keepalive),
             world_login: Duration::from_secs(self.timeouts.world_login),
             mapdata_ping: Duration::from_millis(self.timeouts.mapdata_ping_ms),
+            hold_answer: (self.timeouts.hold_answer.as_deref())
+                .and_then(crate::protocol::login_answer),
             ..crate::Timeouts::default()
         };
         (limits, timeouts)
@@ -1663,6 +1671,17 @@ impl Config {
             issues.push(
                 "timeouts.dead_peer",
                 "must be at least 1 second: it is how dead peers are found",
+            );
+        }
+        if let Some(name) = &timeouts.hold_answer
+            && crate::protocol::login_answer(name).is_none()
+        {
+            issues.push(
+                "timeouts.hold_answer",
+                format!(
+                    "must name a login step's answer, one of {}",
+                    crate::protocol::LOGIN_ANSWERS.join(", ")
+                ),
             );
         }
         if !MAPDATA_PING_MS.contains(&timeouts.mapdata_ping_ms) {

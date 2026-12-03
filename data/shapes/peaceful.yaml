@@ -8,8 +8,10 @@ rows:
   # marked. The noises are the exe's 2D simplex; the fits are statistical, not the official node trees.
   peacefulhills_falltrees_caves: &peaceful
     shape: simplex_lens
-    # The interior's surface comes back 16 blocks in (q10/50/90 63/80/92 at 0-8 blocks, 77/82/87 from 16).
-    blend: 16
+    # The interior's surface comes back 16 blocks in (q10/50/90 63/80/92 at 0-8 blocks, 77/82/87 from 16), and taller
+    # neighbours reach under 8 blocks in (tops of 96 and more: 1,250 columns within 8 blocks of another path, 13 at
+    # 8-15). Its neighbours' fields reach 20 blocks in, their weight down to a twentieth by 12.
+    blend: 20
     # 3:0 as the first stone under the soil by distance to another path: 99 / 97 / 49 / 14 / 3 % at 0-7 / 8-15 / 16-19 /
     # 20-31 / 32+ blocks, its bottom a median 31 / 17 / 9 blocks under the top. A law of 38 - 1.85 e with no floor, so
     # it ends where it meets the soil (the design's max(12, 30 - 1.3 e) at 0.2 reached 94 % at 16-19 and 8.7 % at 32+).

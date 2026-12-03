@@ -197,7 +197,8 @@ impl WorldHost {
     }
 
     /// A world for one game of the coin game `key` for the run `run`: its map read from the archive
-    /// ([`load_poi`]) and stamped at data's `offset` ([`Pads::poi`]), its players appearing at its
+    /// ([`load_poi`]) and stamped at data's `offset`, lower for a map too tall to stand there
+    /// ([`minigame::fitted_offset`], [`Pads::poi`]), its players appearing at its
     /// first spawn tag, else on top of its centre (ours: two maps have no spawn tag), loaded with
     /// its game and scoreboard services.
     ///
@@ -222,12 +223,20 @@ impl WorldHost {
             WorldError::InvalidConfig(format!("{}: {error}", game.file.display()))
         })?;
         let source = FilePieces::new(limits);
-        let pads = Pads::poi(Arc::new(kit), data.offset, &source, minigame::stand_record)?;
+        let offset = minigame::fitted_offset(&kit, data.offset);
+        if offset != data.offset {
+            info!(
+                key = game.key,
+                ?offset,
+                "a coin game's map stands lower to fit the column"
+            );
+        }
+        let pads = Pads::poi(Arc::new(kit), offset, &source, minigame::stand_record)?;
         let mut spawns: Vec<[f32; 3]> = (pads.rooms()[0].tagged(SPAWN_TAG).into_iter())
             .map(minigame::spawn_at)
             .collect();
         if spawns.is_empty() {
-            spawns.push(centre_top(&pads, data.offset));
+            spawns.push(centre_top(&pads, offset));
         }
         let pads = pads.arriving_at(spawns[0]);
         let coins = minigame::coins(&pads);

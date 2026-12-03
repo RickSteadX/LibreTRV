@@ -7,8 +7,12 @@
 //! replaces a bait: FACT, the consumables' exclusive group `fishingbait`, which every bait effect
 //! carries) and puts the new effect on, cast by itself as an applier's. The effect is held for its
 //! base's time with nothing run: 0x7F2 is read as [`EffectDetail::Other`], and the client shows its
-//! icon (s0 f16) from the add. The player keeps [`HeldBait`]: its keys and uses from the install's
-//! [`libretrv_content::tables::FishingBook`] and when it ends. It ends at its last use (the reel's),
+//! icon (s0 f16) from the add. A tier-3 bait (`rarity_03`, `speed_03`, `trophy_03`) spawns a 0x5C
+//! instead, whose list names four variants of its bait, each with a 0x1DE over the tags
+//! `trophy_bait_recipe_04_tag` and `_05_tag` that exactly one meets (FACT the install,
+//! `bait_trophy_03_splitter`); the effects engine puts that one on, and nothing trvd holds gives
+//! those tags, so it is the plain one. The player keeps [`HeldBait`]: the keys and uses of the bait
+//! that went on, from the install's [`libretrv_content::tables::FishingBook`], and when it ends. It ends at its last use (the reel's),
 //! at its end, or at logout (WIKI: the regular Lure lasts until disconnect; ours for the others):
 //! the host keeps it across world changes within one login ([`Registry::kept_bait`],
 //! [`Registry::resume_bait`]), and a respawn puts back what the death ended, as boosts do
@@ -19,7 +23,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libretrv_content::tables::{BAIT_COMPONENT, Bait, ItemDef, Prefab, Prefabs, prefab_key};
+use libretrv_content::tables::{
+    BAIT_COMPONENT, Bait, EffectDetail, ItemDef, Prefab, Prefabs, prefab_key,
+};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -30,12 +36,26 @@ use crate::inventory::InventoryRefusal;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 
-/// The bait effect an item of `def` gives (module docs): the first entity its use spawns that holds
-/// 0x7F2; `None` for any other item.
+/// The effect an item of `def` puts on for its bait (module docs): the first entity its use spawns
+/// that holds 0x7F2, or a 0x5C whose list holds one; `None` for any other item.
 #[must_use]
 pub fn bait<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
     let mut spawned = def.spawns.iter().filter_map(|path| prefabs.get(path));
-    spawned.find(|prefab| prefab.effect.is_some() && prefab.has(BAIT_COMPONENT))
+    spawned.find(|prefab| is_bait(prefab) || listed(prefabs, prefab).any(is_bait))
+}
+
+/// Whether `prefab` is a bait effect, one holding 0x7F2.
+fn is_bait(prefab: &Prefab) -> bool {
+    prefab.effect.is_some() && prefab.has(BAIT_COMPONENT)
+}
+
+/// The effects a 0x5C `prefab` lists; none for another.
+fn listed<'a>(prefabs: &'a Prefabs, prefab: &'a Prefab) -> impl Iterator<Item = &'a Prefab> {
+    let list = match prefab.effect.as_ref().map(|effect| &effect.detail) {
+        Some(EffectDetail::Apply(list)) => list.effects.as_slice(),
+        _ => &[],
+    };
+    list.iter().filter_map(|path| prefabs.get(path))
 }
 
 /// The bait a player holds (module docs).
@@ -78,16 +98,17 @@ impl Player {
 }
 
 impl Registry {
-    /// The bait effect of the item `item` that `session`'s player holds out of the Deleted list and
-    /// the overflow, when the install's book has its keys; `None` for another item or one it does
-    /// not hold.
+    /// The effect ([`bait`]) of the item `item` that `session`'s player holds out of the Deleted
+    /// list and the overflow, when the install's book has the keys of its bait or of one its list
+    /// names; `None` for another item or one it does not hold.
     #[must_use]
     pub fn bait_of(&self, session: SessionId, item: i64) -> Option<String> {
         let def = self.kept_item_def(session, item)?;
         let content = self.content();
         let effect = bait(&content.prefabs, def)?;
-        content.fishing.bait(&effect.path)?;
-        Some(effect.path.clone())
+        let known = |prefab: &Prefab| content.fishing.bait(&prefab.path).is_some();
+        let known = known(effect) || listed(&content.prefabs, effect).any(known);
+        known.then(|| effect.path.clone())
     }
 
     /// The bait `session`'s player holds at `now`; `None` for none ([`HeldBait::holds`]).
@@ -103,7 +124,7 @@ impl Registry {
     /// # Errors
     ///
     /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such bait out
-    /// of the Deleted list and the overflow, or its effect does not go on.
+    /// of the Deleted list and the overflow, or no bait the book knows goes on.
     pub fn use_bait(
         &mut self,
         session: SessionId,
@@ -114,10 +135,6 @@ impl Registry {
             .bait_of(session, item)
             .ok_or(InventoryRefusal::NoItem)?;
         let content = Arc::clone(self.content());
-        let keys = *content
-            .fishing
-            .bait(&effect)
-            .ok_or(InventoryRefusal::NoItem)?;
         let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
         let used = EntityId(u64::try_from(item).unwrap_or_default());
         let (bag, at, slot) = player
@@ -140,9 +157,19 @@ impl Registry {
         let applied = instance
             .sim
             .apply((entity, entity, None), &effect, Via::Applier, now);
-        let Some(&(Outcome::Added(id) | Outcome::Refreshed(id))) = applied.outcome() else {
+        // The bait that went on: the effect itself, or the one of its list whose 0x1DE its holder
+        // meets (module docs).
+        let put_on = applied.steps.iter().find_map(|step| match step.outcome {
+            Outcome::Added(id) | Outcome::Refreshed(id) => {
+                let keys = content.fishing.bait(&step.prefab)?;
+                Some((id, step.prefab.as_str(), *keys))
+            }
+            _ => None,
+        });
+        let Some((id, bait, keys)) = put_on else {
             return Err(InventoryRefusal::NoItem.into());
         };
+        let bait = prefab_key(bait);
         effect_events.extend(applied.events);
         let ends = instance.sim.effects.get(id).and_then(|added| added.end);
         let others = instance.sessions().filter(|&to| to != session).collect();
@@ -150,8 +177,9 @@ impl Registry {
             .player_mut(session)
             .ok_or(InventoryError::NotInWorld)?;
         player.inventory = tried;
+        debug!(prefab = %path, bait = %bait, "a bait used");
         player.bait = Some(HeldBait {
-            effect: prefab_key(&effect),
+            effect: bait,
             keys,
             uses_left: keys.uses,
             // One that never ends lasts as long as an Instant goes (ours).
@@ -159,7 +187,6 @@ impl Registry {
                 .or_else(|| now.checked_add(Duration::from_secs(u64::from(u32::MAX))))
                 .unwrap_or(now),
         });
-        debug!(prefab = %path, "a bait used");
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
         let consumed = WorldEvent::ConsumableUsed {

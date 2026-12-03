@@ -920,7 +920,9 @@ async fn on_message(
             shared.logged_out(session);
             conn.end_reason(match reason {
                 Some(1) => "logged_out_exit",
-                Some(2) => "logged_out_menu",
+                // Reason 2, the client's "log off", which a window close sends too (OBSERVED, R0
+                // rig n=1, 103-457): not the menu's alone.
+                Some(2) => "logged_out_log_off",
                 _ => "logged_out_other",
             });
             shared.registry.end(session, "the client logged out");

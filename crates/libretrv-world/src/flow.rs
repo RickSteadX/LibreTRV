@@ -15,12 +15,20 @@
 //!   that a still side over its liquid, a lake's top, still feeds).
 //! - A liquid never enters another's cell, and a still cell under any liquid takes bit 4
 //!   (OBSERVED: plasma over water 90 times).
-//! - A changed cell's six neighbours look again a row's step later, reading their neighbours then
-//!   (OBSERVED steps per liquid; INFERRED the late read, which settles to the same cells with fewer
-//!   messages; UNKNOWN the steps of lava, milk and balefire and acid's reach).
-//! - Flowed cells sit in a layer of their own, never saved, shown over air or over a form of their
-//!   liquid they rank at or above: a liquid cell the world holds is raised or covered, never
-//!   lowered, and shows again where nothing feeds it (ours).
+//! - A changed cell's six neighbours look again a step later, reading their neighbours then
+//!   (INFERRED the late read, which settles to the same cells with fewer messages). The step is
+//!   the row's `flow_step_ms` for a neighbour that shows the liquid flowing or falling, its
+//!   `step_ms` for one that shows it still or an on source, and for an air cell or a plant the
+//!   one the changed cell's new form names (OBSERVED aw, data/liquids.yaml's header: water's 7
+//!   ticks of 40.5 ms from a flowing cell and 4 from a still one or for a cover; lava's falls 1.5
+//!   to 4.5 s; UNKNOWN milk's and balefire's steps and acid's reach). A disturbance's cells take
+//!   the step of a change to air.
+//! - Flowed cells sit in a layer of their own, never saved, shown over air, a plant or a form of
+//!   their liquid they rank at or above: a liquid cell the world holds is raised or covered, never
+//!   lowered, and shows again where nothing feeds it (ours). A flow enters a plant's cell as air
+//!   (OBSERVED aw: 114 flows into tufts, flowers and reeds, kinds 8, 34, 63 and 106, none after a
+//!   hit on the plant), and the plant shows again where the flow recedes (ours: the plant is the
+//!   world's own cell, kept under the layer).
 //! - Only a disturbance wakes the flow: every change of the world's cells goes out through
 //!   `Instance::tell_changes`, which wakes it (`Instance::wake_changes`), and a cornerstone
 //!   that stands wakes its lot's liquids (`Instance::wake_lot`; OBSERVED, a cornerstone's source
@@ -35,13 +43,15 @@
 //!   that woke it (ours), so a patch's liquid never outlives it where another change woke it (the
 //!   Uplands' plasma mortars, side by side on a slab, once left a pool that ran for good).
 //! - A source shows on, its data word's bit 0 set and every other bit kept, its rotation bits 27
-//!   and 28 too (OBSERVED: every golden source on, 0x18000001 and 0x08000001; ours until a toggle
-//!   is served). A player's press on one is answered by its cell sent again
-//!   (`Instance::press_source`).
-//! - A cell is open to a flow in the world's bounds, where the world shows air or a liquid that
-//!   does not stand (data/liquids.yaml's `stands`: honey), no object stands and no area is
-//!   protected, in the lot of the cell it flows from or outside every lot as it is (ours, so a flow
-//!   never washes a plant away).
+//!   and 28 too (OBSERVED: every golden source on, 0x18000001 and 0x08000001), until a player
+//!   presses it: the authority flips bit 0 (FACT `FUN_1405857b0`), so a press turns it off, and
+//!   its flow recedes, or on again (`Instance::press_source`). The switch is never saved (ours).
+//! - A cell is open to a flow in the world's bounds, where the world shows air, a plant or a
+//!   liquid that does not stand (data/liquids.yaml's `stands`: honey), no object stands and no
+//!   area is protected, in the lot of the cell it flows from or outside every lot as it is (ours,
+//!   so a flow never crosses into a garden from outside its lot).
+//! - [`Instance::flow_to_rest`] runs a flow to rest at once, the clock left out, for a caller
+//!   that lays liquid before any player sees it.
 //! - The budget, data/liquids.yaml's `budget` (ours): evaluations and writes a tick, the queue, the
 //!   cells one disturbance lays and the layer's size. A disturbance past the queue's cap is dropped
 //!   and its liquid stands, as world-gen liquid does; the flow's own next looks are never dropped,
@@ -61,6 +71,7 @@ use crate::columns::{block_cell, column_origin, index_in_column, pos_in_column};
 use crate::data::DataError;
 use crate::events::{BlockChange, EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::{BlockPos, Position};
+use crate::guard::EditCause;
 use crate::instance::Instance;
 use crate::liquids::PROBE_LIFT;
 
@@ -93,6 +104,8 @@ struct Row {
     sources: Vec<u16>,
     reach: u8,
     step_ms: [u64; 2],
+    #[serde(default)]
+    flow_step_ms: Option<[u64; 2]>,
     levels: bool,
     falls: bool,
     cells_most: Option<usize>,
@@ -123,7 +136,7 @@ struct LiquidsFile {
 impl Liquids {
     /// The table of `text`, refused unless each row's still and flowing kinds are liquids
     /// ([`block_kinds::liquid`]) and its sources are not, no kind is in two rows, the reach is 1
-    /// to 8, the step's least is above 0 and at most its most, every count is above 0 and every
+    /// to 8, each step's least is above 0 and at most its most, every count is above 0 and every
     /// row and the budget name their source.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("liquids.yaml: {what}"));
@@ -133,7 +146,10 @@ impl Liquids {
             let name = name.as_str().unwrap_or("a key").to_owned();
             let row: Row =
                 serde_norway::from_value(row).map_err(|e| fault(format!("{name}: {e}")))?;
-            let [least, most] = row.step_ms;
+            let steps_fit = [Some(row.step_ms), row.flow_step_ms]
+                .into_iter()
+                .flatten()
+                .all(|[least, most]| 0 < least && least <= most);
             let fits = block_kinds::liquid(row.still)
                 && block_kinds::liquid(row.flowing)
                 && row
@@ -141,8 +157,7 @@ impl Liquids {
                     .iter()
                     .all(|&kind| kind != 0 && !block_kinds::liquid(kind))
                 && (1..=8).contains(&row.reach)
-                && 0 < least
-                && least <= most
+                && steps_fit
                 && row.cells_most != Some(0)
                 && !row.src.is_empty();
             if !fits {
@@ -229,11 +244,11 @@ impl Liquids {
         }
     }
 
-    /// Whether `entry` shows over the world's own cell `base` (module docs): over air, or over a
-    /// form of its liquid it ranks at or above.
+    /// Whether `entry` shows over the world's own cell `base` (module docs): over air or a plant,
+    /// or over a form of its liquid it ranks at or above.
     pub(crate) fn shows_over(&self, entry: &Entry, base: Cell) -> bool {
         let ranks = |was: Level| entry.level.rank() >= was.rank();
-        base.kind == 0
+        open_kind(base.kind)
             || (self.row(entry.liquid).holds(base.kind)
                 && self.level(entry.liquid, base).is_none_or(ranks))
     }
@@ -255,6 +270,15 @@ impl Row {
         9 - self.reach
     }
 
+    /// The least and most milliseconds of a look ([`Instance::look_step`]): `flow_step_ms` for
+    /// one that `flowing` names, else `step_ms`.
+    fn steps(&self, flowing: bool) -> [u64; 2] {
+        match self.flow_step_ms {
+            Some(steps) if flowing => steps,
+            _ => self.step_ms,
+        }
+    }
+
     /// Its flowing cell at `level`, lit as `light`.
     fn flowing_cell(&self, level: Level, light: u16) -> Cell {
         let data = match level {
@@ -269,6 +293,12 @@ impl Row {
             light,
         }
     }
+}
+
+/// Whether a flow lays its cell over a cell of `kind` as over air (module docs): air, or a plant
+/// ([`block_kinds::PLANTS`]).
+fn open_kind(kind: u16) -> bool {
+    kind == 0 || block_kinds::PLANTS.contains(&kind)
 }
 
 /// A liquid of data/liquids.yaml, by its row's place.
@@ -416,6 +446,8 @@ pub(crate) struct Flow {
     queued: HashSet<BlockPos>,
     /// The flowed cells each disturbance holds.
     laid: HashMap<Origin, usize>,
+    /// The sources a player turned off, never saved.
+    off: HashSet<BlockPos>,
     last_origin: u64,
     counts: FlowCounts,
     window: Window,
@@ -686,25 +718,56 @@ impl Instance {
         shown
     }
 
-    /// `session`'s player pressed the liquid source at `pos` (module docs; INFERRED that the
-    /// press is the client's `InteractWithBlock` at its cell, as the toggle runs on the authority
-    /// alone, FACT `FUN_1405857b0`): its cell as shown sent to that player again, nothing changed.
-    /// `None` where no source shows there, or the player is not here.
-    pub(crate) fn press_source(&self, session: SessionId, pos: BlockPos) -> Option<Vec<Outgoing>> {
-        self.sim.players.get(&session)?;
-        let cell = self.cell_at(pos, self.is_open())?;
-        let liquids = self.content().data.liquids();
-        let liquid = liquids.of(cell.kind)?;
-        if !liquids.row(liquid).sources.contains(&cell.kind) {
+    /// `session`'s player pressed the liquid source at `pos` at `now` (module docs; INFERRED that
+    /// the press is the client's `InteractWithBlock` at its cell, as the toggle runs on the
+    /// authority alone, FACT `FUN_1405857b0`): turned off where it shows on and on where it shows
+    /// off, its cell told to every player present at once and the cells beside it woken, so its
+    /// flow recedes or runs again. Where the player may not build there (a placement's rules,
+    /// ours) its cell as shown goes to that player again, nothing changed. `None` where no source
+    /// shows there, or the player is not here.
+    pub(crate) fn press_source(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        let account = self.sim.players.get(&session)?.account;
+        let base = self.blocks().base_cell(pos, self.is_open())?;
+        let data = Arc::clone(&self.content().data);
+        let liquids = data.liquids();
+        let liquid = liquids.of(base.kind)?;
+        if !liquids.row(liquid).sources.contains(&base.kind) {
             return None;
         }
-        debug!(world = %self.world().id, "a liquid source pressed; its cell sent again");
+        let world = self.world().id;
+        let allowed = crate::guard::authorize_block(&self.rules(), account, pos, EditCause::Place);
+        if allowed.is_err() {
+            debug!(%world, "a liquid source pressed where its player may not build; sent again");
+            let change = BlockChange {
+                pos,
+                block: self.block_at(pos),
+            };
+            let event = WorldEvent::BlocksChanged(vec![change]);
+            return Some(vec![Outgoing::new(session, event)]);
+        }
+        // By what it shows: a placed source no change has woken since its world opened shows its
+        // own cell, off.
+        let on = (self.cell_at(pos, self.is_open())).is_some_and(|cell| cell.data & SOURCE_ON != 0);
+        if on {
+            self.flow.off.insert(pos);
+        } else {
+            self.flow.off.remove(&pos);
+        }
+        let origin = self.flow.origin();
+        if let Settled::Written(liquid, origin) = self.settle(pos, origin, liquids, true) {
+            self.queue_around(pos, liquid, origin, now, liquids);
+        }
+        debug!(%world, on = !on, "a liquid source turned");
         let change = BlockChange {
             pos,
             block: self.block_at(pos),
         };
-        let event = WorldEvent::BlocksChanged(vec![change]);
-        Some(vec![Outgoing::new(session, event)])
+        Some(self.to_all(&WorldEvent::BlocksChanged(vec![change])))
     }
 
     /// The flow's part of the tick at `now` (module docs): the cells due looked at, within the
@@ -721,7 +784,7 @@ impl Instance {
         let liquids = data.liquids();
         let budget = &liquids.budget;
         for (pos, origin, liquid) in std::mem::take(&mut self.flow.woken) {
-            let due = now + self.step(liquids, liquid);
+            let due = now + self.look_step(liquids, liquid, pos, false);
             self.flow.queue.insert((due, pos), origin);
         }
         let (mut evaluated, mut written) = (0, Vec::new());
@@ -744,17 +807,7 @@ impl Instance {
                 }
                 Settled::Written(liquid, origin) => {
                     written.push(pos);
-                    let due = now + self.step(liquids, liquid);
-                    let bounds = self.config().bounds;
-                    for at in around(pos)
-                        .into_iter()
-                        .skip(1)
-                        .filter(|at| at.is_in(&bounds))
-                    {
-                        if self.flow.queued.insert(at) {
-                            self.flow.queue.insert((due, at), origin);
-                        }
-                    }
+                    self.queue_around(pos, liquid, origin, now, liquids);
                 }
             }
         }
@@ -771,6 +824,43 @@ impl Instance {
         self.flow.counts.written = written.len();
         self.note_flow(now, began.elapsed());
         events
+    }
+
+    /// Runs the flow at `cells` to rest at once, the clock left out (module docs): `cells` woken
+    /// as one disturbance, as `Instance::wake_liquids` wakes them, then every look due, those
+    /// woken before too, made in due order until none is left, under the budget's caps but the
+    /// writes a tick, and at most `queue_most` × 16 looks. So a whole flow lies before a player
+    /// sees it: a column sent after it carries its cells. Nothing is told; the cells that
+    /// changed, each once, in the order they first changed.
+    pub fn flow_to_rest(&mut self, cells: &[BlockPos]) -> Vec<BlockPos> {
+        let origin = self.flow.origin();
+        self.wake_liquids(cells, origin);
+        let data = Arc::clone(&self.content().data);
+        let liquids = data.liquids();
+        let mut now = Instant::now();
+        for (pos, origin, liquid) in std::mem::take(&mut self.flow.woken) {
+            let due = now + self.look_step(liquids, liquid, pos, false);
+            self.flow.queue.insert((due, pos), origin);
+        }
+        let most = liquids.budget.queue_most.saturating_mul(16);
+        let (mut looks, mut changed, mut seen) = (0, Vec::new(), HashSet::new());
+        while let Some(((due, pos), origin)) = self.flow.queue.pop_first() {
+            self.flow.queued.remove(&pos);
+            now = now.max(due);
+            looks += 1;
+            if let Settled::Written(liquid, origin) = self.settle(pos, origin, liquids, true) {
+                if seen.insert(pos) {
+                    changed.push(pos);
+                }
+                self.queue_around(pos, liquid, origin, now, liquids);
+            }
+            if looks >= most {
+                let world = self.world().id;
+                info!(%world, looks, "a flow run to rest stopped at its cap; the rest waits for ticks");
+                break;
+            }
+        }
+        changed
     }
 
     /// The liquid state and touches of each player present whose feet cell or the cell below it is
@@ -794,9 +884,45 @@ impl Instance {
         events
     }
 
-    /// A row's step for `liquid`, drawn from the world's dice where its least and most differ.
-    fn step(&mut self, liquids: &Liquids, liquid: LiquidId) -> Duration {
-        let [least, most] = liquids.row(liquid).step_ms;
+    /// Queues the six neighbours of `pos`, which `liquid` just changed for the disturbance
+    /// `origin`, each a look's step after `now` ([`Instance::look_step`]) and each once.
+    fn queue_around(
+        &mut self,
+        pos: BlockPos,
+        liquid: LiquidId,
+        origin: Origin,
+        now: Instant,
+        liquids: &Liquids,
+    ) {
+        let flowing = (self.blocks().flowed_at(pos)).is_some_and(|e| e.level != Level::Still);
+        let bounds = self.config().bounds;
+        for at in around(pos).into_iter().skip(1) {
+            if at.is_in(&bounds) && self.flow.queued.insert(at) {
+                let due = now + self.look_step(liquids, liquid, at, flowing);
+                self.flow.queue.insert((due, at), origin);
+            }
+        }
+    }
+
+    /// How long the look at `at` for `liquid` waits (module docs): the row's `flow_step_ms` where
+    /// the cell shows the liquid flowing or falling, its `step_ms` where it shows it still or an
+    /// on source, and for any other cell the one of the change that woke it, `by_flowing` where
+    /// that change left a flowing or falling cell; drawn from the world's dice where its least and
+    /// most differ.
+    fn look_step(
+        &mut self,
+        liquids: &Liquids,
+        liquid: LiquidId,
+        at: BlockPos,
+        by_flowing: bool,
+    ) -> Duration {
+        let blocks = self.blocks();
+        let shown = match blocks.flowed_at(at) {
+            Some(entry) => (entry.liquid == liquid).then_some(entry.level),
+            None => (blocks.base_cell(at, self.is_open())).and_then(|c| liquids.level(liquid, c)),
+        };
+        let flowing = shown.map_or(by_flowing, |level| level != Level::Still);
+        let [least, most] = liquids.row(liquid).steps(flowing);
         let unit = if least == most {
             0.0
         } else {
@@ -845,6 +971,10 @@ impl Instance {
         liquids: &Liquids,
         may_write: bool,
     ) -> Settled {
+        if self.flow.off.contains(&pos) && !self.holds_source(pos, liquids) {
+            // A source turned off and taken away: one placed there again shows on.
+            self.flow.off.remove(&pos);
+        }
         let blocks = self.blocks();
         let had = self.flow.layer.get(pos);
         let before = (
@@ -901,6 +1031,17 @@ impl Instance {
         Settled::Written(liquid, by.map_or(origin, |entry| entry.origin))
     }
 
+    /// Whether the world's own cell at `pos` is a source of a row.
+    fn holds_source(&self, pos: BlockPos, liquids: &Liquids) -> bool {
+        let base = self.blocks().base_cell(pos, self.is_open());
+        let source = |cell: Cell| {
+            liquids
+                .ids()
+                .any(|l| liquids.row(l).sources.contains(&cell.kind))
+        };
+        base.is_some_and(source)
+    }
+
     /// The disturbance a new flowed cell fed by `feeder` belongs to (module docs): a flowed
     /// feeder's, or the patch of the converter whose cell it is; else none, and the cell takes
     /// the disturbance that woke it.
@@ -947,8 +1088,8 @@ impl Instance {
     }
 
     /// The world's own cell at `pos` where a flow may lay a cell (module docs): in the world's
-    /// bounds, a cell the world shows that is air or a form of a liquid but one that stands, with
-    /// no object and in no protected area.
+    /// bounds, a cell the world shows that is air, a plant or a form of a liquid but one that
+    /// stands, with no object and in no protected area.
     fn flowable(&self, pos: BlockPos, liquids: &Liquids) -> Option<Cell> {
         let free = pos.is_in(&self.config().bounds)
             && self.object_at(pos).is_none()
@@ -959,11 +1100,11 @@ impl Instance {
             .filter(|_| free)?;
         let liquid = liquids.of(base.kind);
         let open = liquid.is_some_and(|liquid| !liquids.row(liquid).stands_at(base));
-        (base.kind == 0 || open).then_some(base)
+        (open_kind(base.kind) || open).then_some(base)
     }
 
     /// A still cell of `liquid` the world holds at `pos`, with bit 4 while any liquid shows above
-    /// it, or a source, on with every other bit kept (module docs).
+    /// it, or a source, on unless a player turned it off, every other bit kept (module docs).
     fn covered(
         &self,
         pos: BlockPos,
@@ -975,6 +1116,8 @@ impl Instance {
             let above = self.cell_at(up(pos), self.is_open());
             let covered = above.is_some_and(|cell| block_kinds::liquid(cell.kind));
             base.data | if covered { COVERED } else { 0 }
+        } else if self.flow.off.contains(&pos) {
+            base.data & !SOURCE_ON
         } else {
             base.data | SOURCE_ON
         };
@@ -1056,7 +1199,9 @@ impl Instance {
         }
         let blocks = self.blocks();
         if let Some(entry) = blocks.flowed_at(at) {
-            return (entry.liquid == liquid).then_some((entry.level, entry.cell));
+            // An off source's cell feeds nothing.
+            let feeds = entry.liquid == liquid && liquids.level(liquid, entry.cell).is_some();
+            return feeds.then_some((entry.level, entry.cell));
         }
         let base = blocks.base_cell(at, self.is_open())?;
         liquids.level(liquid, base).map(|level| (level, base))
@@ -1078,13 +1223,13 @@ impl Instance {
                 || (level != Level::Still && self.feeding(below, lot, liquid, liquids).is_some()))
     }
 
-    /// Whether a flow from the lot `lot` may lay a cell at `at`, which shows air.
+    /// Whether a flow from the lot `lot` may lay a cell at `at`, which shows air or a plant.
     fn open_to(&self, at: BlockPos, lot: Option<EntityId>, liquids: &Liquids) -> bool {
         self.lot_at(at) == lot
             && self.flowable(at, liquids).is_some()
             && self
                 .cell_at(at, self.is_open())
-                .is_some_and(|cell| cell.kind == 0)
+                .is_some_and(|cell| open_kind(cell.kind))
     }
 
     /// Whether the cell at `pos` stands on a block that stops a player, as a liquid that does not

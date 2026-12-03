@@ -1,0 +1,77 @@
+# Acceptance statistics of the frontier family (design wg2 section 6.3; the frontier unit). OBSERVED values of the capture
+# of 2026-11-26 (survey-frontier section 7; notes/wg2/frontier-probe/frontier_metrics.py), metric names as the toolkit's
+# or the family's own (adventure::shapes::frontier::tests, the checker's measures in Rust). Statistics only: no column,
+# map or position.
+#
+# The official values are the pure map columns' natural block columns (no prefab, no lot base), the sample's kind. The
+# survey quoted them over the border store's columns too (the coast's), so a few differ from its section 7: surface
+# roughness, the seam and the low rock. Tolerances are the survey's, moved with them.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). frontier01's official columns are mostly one world's
+# (world 10: 197 k of 313 k), frontier02's one world's; the sample takes four worlds alike, so the regional quantiles and
+# the longest lags carry wider bands.
+frontier01:
+  status: active
+  tiers: [3, 4, 6, 7]   # the official columns' tiers
+  official_pure: 1389   # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_on_stone_pct: {official: 99.2, min: 97}     # grass and dirt as deep as the soil tree where they end on stone (design 2.1)
+    mesa_rule_pct:          {official: 97.6, min: 97}     # mesa rock on stone, its top at 100-109 (survey 2.2)
+    gaps_in_layer_pct:      {official: 98.3, min: 97}     # gaps of 3+ floored at y 50-79: the cave layer and its rims, no tunnels
+    plain_60_100_pct:       {official: 99.8, min: 99}     # the plain's tops, mesas out (2.1)
+  full:
+    plain_q:                {official: [73, 75, 78, 83, 85, 91], tol: [3, 3, 3, 3, 3, 6], note: "q10 25 50 75 90 99, mesas out"}
+    steps_pct:              {official: [86.1, 12.0, 1.35], tol: [5, 5, "<= 3"], note: "steps 0, 1, 2-3 between plain neighbours"}
+    dh_plain:               {official: [0.20, 0.69, 1.77, 3.28, 4.81], tol: [0.05, 0.17, 0.44, 0.82, 1.45], note: "E|dh| at lags 1 4 16 64 128, +-25 % (128: 30 %)"}
+    corr_length:            {official: 18.1, range: [12, 27]}
+    mesa_per100k:           {official: 26.1, range: [18, 35]}
+    mesa_cover_pct:         {official: 4.86, range: [3.5, 6.5]}
+    mesa_size_q:            {official: [32, 129, 424], tol: [20, 45, 140], note: "columns, q10 50 90"}
+    mesa_top_q:             {official: [102, 105, 107], tol: [2, 1, 2]}
+    mesa_flat_top_median:   {official: 1.0, min: 0.9}
+    mesa_over_ground_median: {official: 24, tol: 4}
+    mesa_wall_ge9_median:   {official: 1.0, min: 0.9}
+    mesa_elong_median:      {official: 1.69, range: [1.4, 2.1]}
+    mesa_nn_q:              {official: [24.0, 37.9, 83.7], tol: [">= 15", 10, ">= 55"], note: "blocks between centroids, q10 50 90"}
+    low_rock_top_pct:       {official: 1.46, range: [0.7, 3]}
+    buried_rock_pct:        {official: 3.19, range: [1.5, 5]}
+    bowls_per100k:          {official: 20.6, range: [12, 32]}
+    cave_cols_pct:          {official: 5.48, range: [3, 9]}
+    chambers_per100k:       {official: 14.6, range: [8, 22]}
+    chamber_floor_q:        {official: [63, 65, 67], tol: 2, note: "6+ columns into a chamber, the floor's top cell"}
+    chamber_ceil_q:         {official: [73, 76, 81], tol: 3, note: "the roof's lowest cell"}
+    dirt_mean_sd:           {official: [6.30, 2.04], tol: [0.7, 0.5]}
+    seam_cols_pct:          {official: 22.8, tol: 8, note: "the 3:0 wedge"}
+    seam_thickness_median:  {official: 13, tol: 5}
+    grass_top_pct:          {official: 91.2, tol: 4}
+    rock_top_pct:           {official: 6.34, range: [4.5, 9.5], note: "mesas and low rock"}
+frontier02:
+  status: active
+  tiers: [3, 6, 10]
+  official_pure: 1237
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_on_stone_pct: {official: 98.4, min: 97}
+    rock_top_pct:           {official: 0.0, max: 0.1}     # no mesa, no stratum (survey 3)
+    gaps_in_layer_pct:      {official: 96.7, min: 96}
+  full:
+    plain_q:                {official: [87, 89, 92, 96, 105, 135], tol: [3, 3, 3, 3, 5, 10], note: "surface q10 25 50 75 90 99"}
+    steps_pct:              {official: [75.3, 22.1, 2.14], tol: [5, 5, "<= 5"]}
+    dh_all:                 {official: [0.31, 1.14, 3.42, 7.10, 8.62], tol: [0.08, 0.29, 0.86, 1.78, 2.16], note: "+-25 %"}
+    dh_plain:               {official: [0.26, 0.92, 2.45, 4.33], tol: [0.07, 0.23, 0.61, 1.08], note: "under 100, lags 1 4 16 64"}
+    corr_length:            {official: 45.1, range: [30, 60]}
+    hills104_cover_pct:     {official: 11.0, range: [7, 14]}
+    hills104_per100k:       {official: 5.5, range: [3, 9]}
+    hills104_peak_q:        {official: [111, 130, 150], tol: [9, 10, 15], note: "q50 q90 max"}
+    hills104_grad_median:   {official: 0.79, range: [0.6, 1.0], note: "straight flanks; trvd before 0.25"}
+    hills104_elong_median:  {official: 2.13, range: [1.6, 2.8]}
+    cave_cols_pct:          {official: 17.0, range: [12, 22]}
+    chambers_per100k:       {official: 13.5, range: [8, 18]}
+    chamber_floor_q:        {official: [61, 62, 66], tol: [2, 2, "<= 68"]}
+    chamber_ceil_q:         {official: [76, 79, 86], tol: [3, 3, 4]}
+    dirt_mean_sd:           {official: [6.17, 2.18], tol: [0.7, 0.5]}
+    seam_cols_pct:          {official: 29.9, tol: 8}
+    seam_thickness_median:  {official: 17, tol: 5}
+    grass_top_pct:          {official: 97.7, min: 94}

@@ -521,7 +521,7 @@ impl Registry {
         if player.inventory.crafting_count(&listing.currency) < price {
             return Err(MarketRefusal::CannotAfford);
         }
-        if credit.is_none() {
+        if credit.is_none() && !self.unlimited(buyer) {
             let held = item_limits::held(store, buyer, &player.inventory, &listing.prefab);
             let held = held.map_err(|_| MarketRefusal::Store)?;
             let limits = self.item_limits();

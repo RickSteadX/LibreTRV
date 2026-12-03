@@ -9,8 +9,10 @@
 //! 1. Each zone has its own ground (`shapes`): its family's shape where `data/shapes/` gives
 //!    its path one, else the legacy height field of its row (its official path's, else its
 //!    biome's: [`BiomeGround`], [`Hills`], [`SubBiome`]), with its lakes, caverns and canopy.
-//! 2. The height blends the fields of the cells near the column, reaching [`BLEND`] blocks into
-//!    each side of a border, a sea's [`SHORE_BLEND`] into the land.
+//! 2. The height blends the fields of the zones near the column. Where a world holds a redone
+//!    zone, each zone takes its neighbours' fields as far in as its own row's reach, by the
+//!    distance to the warped outline (`shapes::blend_weights`); a world of legacy rows alone
+//!    blends over [`BLEND`] blocks on each side of a border, a sea's [`SHORE_BLEND`] into the land.
 //! 3. Around the spawn the ground is flat within [`PLATEAU_RADIUS`], then ramps over
 //!    [`PLATEAU_RAMP`].
 //! 4. The cells follow the column's own zone: surface (or a patch), soil, stone, sand at a sea's
@@ -78,10 +80,10 @@ use underground::{
     CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CaveField, narrowing,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/22`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/24`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes. A
 /// shape family's own change bumps its own version, which the id also holds (`shapes`).
-pub const ADVENTURE_VERSION: u32 = 22;
+pub const ADVENTURE_VERSION: u32 = 24;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -1732,19 +1734,23 @@ impl AdventureGround {
     /// The cells near the map column at `origin`: the hex its centre rounds to and the hexes of
     /// two rings around it, each with its zone and its site.
     fn sites(&self, origin: [i32; 2]) -> Sites {
-        let half = COLUMN_EDGE / 2;
-        let (cx, cz) = (
-            origin[0].saturating_add(half),
-            origin[1].saturating_add(half),
-        );
-        let home = Hex::at(cx as f32, cz as f32, self.layout.hex_size());
-        home.within_two().map(|hex| {
+        self.site_hexes(origin).map(|hex| {
             let [sx, sz] = self.layout.site(hex);
             Site {
                 zone: self.zone_of(hex),
                 at: [f64::from(sx), f64::from(sz)],
             }
         })
+    }
+
+    /// The hexes of [`AdventureGround::sites`], in its order.
+    fn site_hexes(&self, origin: [i32; 2]) -> [Hex; NEIGHBOURHOOD] {
+        let half = COLUMN_EDGE / 2;
+        let (cx, cz) = (
+            origin[0].saturating_add(half),
+            origin[1].saturating_add(half),
+        );
+        Hex::at(cx as f32, cz as f32, self.layout.hex_size()).within_two()
     }
 
     /// The cells of `sites` with their sites' distances from the block column `(x, z)`'s centre.
@@ -1820,20 +1826,22 @@ impl AdventureGround {
                 sea |= floods(cell.zone);
             }
         } else {
-            let distances = near.map(|cell| cell.distance);
-            let reach_of = |site: usize| {
-                near[site]
-                    .zone
-                    .map_or(SHORE_BLEND, |zone| self.shapes[zone].reach)
-            };
-            let blend = shapes::blend_weights(&distances, reach_of);
-            for (cell, &weight) in near.iter().zip(&blend) {
-                if weight <= 0.0 {
-                    continue;
+            // The column's own zone weighs 1, the others by their distance along the warped
+            // outline (design wg2 3.12, as the owner took wave 2's proposal).
+            let reach_of =
+                |zone: Option<usize>| zone.map_or(SHORE_BLEND, |zone| self.shapes[zone].reach);
+            let within =
+                (sites.iter()).fold(reach_of(zone), |most, site| most.max(reach_of(site.zone)));
+            let beside = shapes::toolbox::borders::beside(self, sites, x, z, zone, within);
+            let reaches = (beside.iter()).map(|(other, distance)| (distance, reach_of(other)));
+            let blend = shapes::blend_weights(reach_of(zone), reaches);
+            (sum, weights, sea) = (field_of(zone).0, 1.0, floods(zone));
+            for ((other, _), &weight) in beside.iter().zip(&blend) {
+                if weight > 0.0 {
+                    sum += weight * field_of(other).0;
+                    weights += weight;
+                    sea |= floods(other);
                 }
-                sum += weight * field_of(cell.zone).0;
-                weights += weight;
-                sea |= floods(cell.zone);
             }
         }
         let into = field_of(zone).1;

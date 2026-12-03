@@ -57,7 +57,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 use tokio_util::codec::{Decoder, FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, trace};
+use tracing::{debug, info, trace, warn};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::telemetry::conn::{PEER_CLOSED, PEER_RESET};
@@ -269,6 +269,8 @@ pub(crate) struct ConnSettings {
     /// Cancelled when trvd shuts down: a send waiting for its client gives up then, so that its
     /// connection ends and its player's leave runs within the shutdown's grace.
     pub(crate) shutdown: CancellationToken,
+    /// A login step's answer never sent ([`crate::Timeouts::hold_answer`]).
+    pub(crate) held_answer: Option<u32>,
 }
 
 /// Bytes a login-phase frame body may exceed `limits.max_login_frame` by: its padding (at most
@@ -573,6 +575,8 @@ pub(crate) struct Conn {
     tally: Option<ConnTally>,
     /// The receiving direction's settings, for [`Conn::rekey`].
     recv_config: FrameConfig,
+    /// [`ConnSettings::held_answer`].
+    held_answer: Option<u32>,
 }
 
 impl Conn {
@@ -634,6 +638,7 @@ impl Conn {
             send_flag: Flag::Plain,
             tally,
             recv_config,
+            held_answer: settings.held_answer,
         }
     }
 
@@ -896,6 +901,33 @@ impl Conn {
     }
 
     async fn write_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+        if let Some(held) = self.held_answer
+            && frames
+                .iter()
+                .flat_map(|frame| frame.iter())
+                .any(|message| message.type_id == held)
+        {
+            warn!(
+                type_id = held,
+                "a login step's answer held, as timeouts.hold_answer asks"
+            );
+            let kept: Vec<Vec<RawMessage>> = frames
+                .iter()
+                .map(|frame| {
+                    frame
+                        .iter()
+                        .filter(|message| message.type_id != held)
+                        .cloned()
+                        .collect()
+                })
+                .collect();
+            let kept: Vec<&[RawMessage]> = kept.iter().map(Vec::as_slice).collect();
+            return self.unheld_frames(&kept).await;
+        }
+        self.unheld_frames(frames).await
+    }
+
+    async fn unheld_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
         let queued = std::mem::take(&mut self.queued);
         self.queued_at = None;
         // What is held goes even with no frame to join.
@@ -1227,6 +1259,7 @@ mod tests {
             send_timeout: Duration::from_secs(5),
             traffic: Some(Arc::clone(traffic)),
             shutdown: CancellationToken::new(),
+            held_answer: None,
         };
         let conn = Conn::new(accepted.unwrap().0, &settings, Role::World, None);
         let codec = libretrv_frame::FrameCodec::new(&keys, libretrv_frame::Role::Client);
@@ -1276,6 +1309,7 @@ mod tests {
             send_timeout: Duration::from_secs(600),
             traffic: None,
             shutdown: shutdown.clone(),
+            held_answer: None,
         };
         let mut conn = Conn::new(server, &settings, Role::World, None);
         let sending = tokio::spawn(async move {

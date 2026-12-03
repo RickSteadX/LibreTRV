@@ -1065,7 +1065,8 @@ fn a_buy_and_a_claim_survive_a_crash_whole() {
 
 /// A unique item (carry limit 1, the hub entry's `ItemRestrictionService` row) its taker holds
 /// already: the trade's swap ends it, reason 2 and cause the limit, nothing moved; and a buy of
-/// it is refused with code 4, as the client's own confirmation refuses it.
+/// it is refused with code 4, as the client's own confirmation refuses it, but passes once the
+/// buyer is staff.
 #[test]
 fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
     use libretrv_world::item_limits::ItemLimits;
@@ -1173,6 +1174,15 @@ fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
     assert_eq!(
         (bob_holds.count_of(STONE), bob_holds.count_of(COIN)),
         (1, 100)
+    );
+    // Made staff, privilege 400, he takes it, as his client lets him (FACT `FUN_14076a080`).
+    t.registry.set_privilege(bob, 400);
+    let bought = (t.registry).buy_listing(&mut t.store, SessionId(2), &ask, 20, None, shown);
+    assert!(bought.is_ok(), "{bought:?}");
+    let bob_holds = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!(
+        (bob_holds.count_of(STONE), bob_holds.count_of(COIN)),
+        (2, 90)
     );
 }
 

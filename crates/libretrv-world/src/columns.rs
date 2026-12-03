@@ -3809,11 +3809,11 @@ mod tests {
     /// The terrain of an adventure world of tier 3 and seed 77, with fixed parts from a synthetic
     /// captured column.
     fn adventure_terrain() -> (ColumnTerrain, crate::AdventureGround) {
-        adventure_terrain_of(77)
+        adventure_terrain_of(3, 77)
     }
 
-    /// The terrain of a Master world of `seed`.
-    fn adventure_terrain_of(seed: u32) -> (ColumnTerrain, crate::AdventureGround) {
+    /// The terrain of the world of `tier` and `seed`.
+    fn adventure_terrain_of(tier: u8, seed: u32) -> (ColumnTerrain, crate::AdventureGround) {
         use crate::worlds::{TierWorld, ZoneLevel};
         let column = crate::worldgen::tests::captured(
             [0, 0],
@@ -3822,7 +3822,7 @@ mod tests {
             crate::worldgen::tests::layered(40),
         );
         let template = ShellTemplate::from_shells(&[column.shell()]);
-        let world = TierWorld::new(ZoneLevel::new(3).unwrap(), seed);
+        let world = TierWorld::new(ZoneLevel::new(tier).unwrap(), seed);
         let ground = crate::AdventureGround::new(world, template).unwrap();
         let set = ColumnSet::adventure(ground.clone(), [[0, 0], [-16, 0]]).unwrap();
         assert!(set.is_empty());
@@ -3889,8 +3889,9 @@ mod tests {
 
     #[test]
     fn an_adventure_worlds_caves_are_air_and_its_ore_a_block() {
-        // A world whose caves open some hillsides near the spawn.
-        let (terrain, ground) = adventure_terrain_of(11);
+        // A world whose caves open some hillsides near the spawn: tier 8's dragon and neon zones
+        // keep the legacy caves (tier 3's took their own shapes).
+        let (terrain, ground) = adventure_terrain_of(8, 9);
         let block = Block::Palette(BlockId(1));
         let (mut cave, mut ore, mut opening) = (None, None, None);
         for i in 0..400 {

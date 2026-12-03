@@ -62,6 +62,47 @@ pub fn net_event_message(actor: u64, name: &str, params: &[Param], constant: u32
     message
 }
 
+/// `OnSwapFavoriteFail (int kind)` on the player `entity`'s collections 0x1BC (index 222): its
+/// favourites of `kind` did not trade places (FACT, `FUN_1406511a0`).
+#[must_use]
+pub(crate) fn swap_favorite_failed(entity: u64, kind: i64) -> RawMessage {
+    let kind = Param::Int(kind);
+    net_event_message(
+        entity,
+        net_event::ON_SWAP_FAVORITE_FAIL,
+        &[kind],
+        COLLECTIONS_INDEX,
+    )
+}
+
+/// The update of the player `entity`'s collections 0x1BC that gives its kind `kind`'s favourites,
+/// `keys` by position, whole: the kind object's f2 alone
+/// ([`crate::world::content::favorites_map`]).
+///
+/// # Errors
+///
+/// When `kind` has no field or the schema refuses the delta, a bug.
+pub(crate) fn favorites_update(
+    entity: u64,
+    kind: i64,
+    keys: &std::collections::BTreeMap<u64, String>,
+) -> Result<RawMessage, libretrv_entity::BuildError> {
+    let mut delta = Delta::new(COLLECTIONS)?;
+    if let Some(field) = crate::world::content::collection_field(kind) {
+        let object = Obj::new().with(2, crate::world::content::favorites_map(keys));
+        delta.set(field, Val::Obj(object))?;
+    }
+    let mut update = UpdateBuilder::new();
+    update.push_delta(&delta);
+    Ok(entity_update(entity, &[update.bytes()]))
+}
+
+/// The collections component, 0x1BC.
+const COLLECTIONS: u64 = 0x1bc;
+
+/// The collections component's index, a net event's field 4 there (FACT, the component table).
+const COLLECTIONS_INDEX: u32 = 222;
+
 /// `SetEffectivePrivilegeLevel (int)` on the player `entity`, without field 4 (OBSERVED: the
 /// official entry's, s7-net-events.md); the client sets the effective privilege level from it.
 #[must_use]

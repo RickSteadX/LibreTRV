@@ -40,7 +40,9 @@
 //!   by s2.f6 false, born at its player and naming it as its parent; the counter-case for the next
 //!   exe read is `npcdeath_explosion_spawner`); a player holder's cooldown of f4 seconds starts
 //!   once it lands (INFERRED: the exe asks whether its target holds it; Final Fairy's 200 s is on
-//!   such a 0x5C).
+//!   such a 0x5C). A fire that refreshes its target's held copy starts none (FACT `FUN_1406c16c0`
+//!   returns 0 for a refresh, and `FUN_140655ec0` starts the cooldown only on a new copy); the
+//!   refreshed effect's own apply cooldown still starts (FACT `FUN_1406c0be0`).
 //! - On its dead holder an f2's effect runs at the next tick, the holder counting as live for that
 //!   one apply while it lingers ([`crate::ability_entities::DEATH_LINGER`] for a minion; ours).
 //!
@@ -416,10 +418,9 @@ impl Sim {
             let own = |held: &&super::Effect| held.prefab == *path && held.caster == caster;
             let held = (self.effects.on(target).find(own)).filter(|_| feeds && !killed);
             if let (Some(held), Some(base)) = (held.map(|held| held.id), effect.effect.as_ref()) {
+                // A refresh starts the effect's own cooldown, not the trigger's (module docs).
                 self.refresh_effect(held, None, &base.base, now, &mut landed.events);
                 self.cool(target, path, effect, now, &mut landed.events);
-                let cooled = self.cool_down(holder, path, trigger.cooldown);
-                landed.events.extend(cooled);
                 continue;
             }
             if on_dead && effect.is_spawn() {
@@ -441,7 +442,7 @@ impl Sim {
             (self.effects.mourned, self.effects.just_killed) = (None, None);
             let took = matches!(
                 applied.outcome(),
-                Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn)
+                Some(Outcome::Added(_) | Outcome::Ran | Outcome::Spawn)
             );
             landed.events.extend(applied.events);
             // A throw starts from the trigger's holder (module docs).

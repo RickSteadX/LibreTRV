@@ -183,6 +183,7 @@ pub(crate) use events::{
     teleport_to, wings_movement,
 };
 pub(crate) use events::{active_interactable, aim_direction, dash_aim, dash_leap};
+pub(crate) use events::{favorites_update, swap_favorite_failed};
 pub(crate) use inventory::{
     DECONSTRUCTED, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
     container_body, container_body_with, container_delta, container_wire, deconstructed_body,
@@ -308,6 +309,36 @@ pub const WIRE_WORLD_ID_OFFSET: i64 = 80_000;
 #[must_use]
 pub fn wire_world_id(local: i64) -> i64 {
     WIRE_WORLD_ID_OFFSET.saturating_add(local).saturating_neg()
+}
+
+/// The answers of the login and world-entry steps, each the one the client's 120 s stage clock
+/// waits on (FACT, data/telemetry.yaml `replies`), by name: what `timeouts.hold_answer` may hold.
+pub const LOGIN_ANSWERS: [&str; 8] = [
+    "AUTH_HANDSHAKE_ACK",
+    "AUTH_RESP1",
+    "WORLD_HANDSHAKE_ACK",
+    "WORLD_PRE_CHALLENGE",
+    "WORLD_LOGIN_FINISHED",
+    "WORLD_DATA",
+    "WORLD_LOCAL_PLAYER_LOADED",
+    "WORLD_POST_LOGIN_ACK_ACK",
+];
+
+/// The type of login answer `name` ([`LOGIN_ANSWERS`]).
+#[must_use]
+pub fn login_answer(name: &str) -> Option<u32> {
+    let types = [
+        wire::AuthHandshakeAck::TYPE_ID,
+        wire::AuthResp1::TYPE_ID,
+        wire::WorldHandshakeAck::TYPE_ID,
+        wire::WorldPreChallenge::TYPE_ID,
+        wire::WorldLoginFinished::TYPE_ID,
+        wire::WorldData::TYPE_ID,
+        wire::WorldLocalPlayerLoaded::TYPE_ID,
+        wire::WorldPostLoginAckAck::TYPE_ID,
+    ];
+    let at = LOGIN_ANSWERS.iter().position(|answer| *answer == name)?;
+    Some(types[at])
 }
 
 /// Re-exported generated types of the schema set this build implements, so tests and tools use

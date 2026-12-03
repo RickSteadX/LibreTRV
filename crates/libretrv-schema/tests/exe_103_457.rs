@@ -655,6 +655,9 @@ fn net_events() {
                 }
                 "InitiateTrade" => Some((Some(113), vec![vec![]], vec![vec![Int64, Int64]])),
                 "TradeTerminated" => Some((Some(30), vec![vec![Int, Int]], vec![])),
+                "SwapFavoritePositions" => {
+                    Some((Some(222), vec![vec![]], vec![vec![Int, String, String]]))
+                }
                 _ => None,
             }
         };
@@ -726,7 +729,7 @@ fn net_events() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("handled by one component", 258),
+            ("handled by one component", 257),
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),

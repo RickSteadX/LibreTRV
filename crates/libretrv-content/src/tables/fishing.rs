@@ -10,8 +10,9 @@
 //!   uncommon and rare shares by rarity key), `fishtrophydata` (no trophy, basic, silver and gold
 //!   shares by trophy key) and `fishweightdata` (field 0 the size classes' shares, field 1 each
 //!   fish size's band in pounds): `{0: key, ...}` rows in root field 0, read by key.
-//! - `fish/fish`: each fish's size, field 4 of its row. Its wall trophies (fields 1 to 3) are not
-//!   read: which one a trophy fish yields is UNKNOWN.
+//! - `fish/fish`: each fish's size, field 4 of its row, and its wall trophies, fields 1 to 3: the
+//!   one a Loot Collector adds for a trophy of size class 1 (basic), 2 (silver) or 3 (gold) (FACT
+//!   `FUN_1407db2d0`, [`Fish::trophy`]).
 //! - The fish, `item/fish/**`: rarity (0x62 field 9) and tags (0xD4).
 //! - The candidates by liquid: `abilities/daily/daily_fish_<liquid>_<pools|nonpools>_spawner`,
 //!   whose 0x7FA section 2 field 6 lists every fish the daily counts for that liquid, open or pool
@@ -114,6 +115,21 @@ pub struct Fish {
     pub tags: Vec<String>,
     /// Its size in `fish/fish` (`KFishSize` 0 to 3), 0 where the table lacks it.
     pub size: i64,
+    /// Its wall trophies in `fish/fish`, fields 1 to 3, by size class 1 to 3, as prefab keys;
+    /// empty where the table lacks one.
+    pub trophies: [String; 3],
+}
+
+impl Fish {
+    /// The wall trophy a fish of size class `class` (0x26E field 1) yields at a Loot Collector:
+    /// its row's field `class` for 1 to 3 (FACT `FUN_1407db2d0`); none for another class or an
+    /// empty field.
+    #[must_use]
+    pub fn trophy(&self, class: i64) -> Option<&str> {
+        let at = usize::try_from(class).ok()?.checked_sub(1)?;
+        let trophy = self.trophies.get(at)?;
+        (!trophy.is_empty()).then_some(trophy.as_str())
+    }
 }
 
 /// A bait effect's keys and lasting (module docs).
@@ -213,16 +229,24 @@ impl FishingBook {
                 }
             }
         }
-        let mut sizes = BTreeMap::new();
+        let mut rows = BTreeMap::new();
         keyed(&read(FISH_SIZES_PATH)?, &mut |_, row| {
-            sizes.insert(prefab_key(&text(row, 0)), int(row, 4).unwrap_or(0));
+            let trophy = |field| prefab_key(&text(row, field));
+            let row_of = (int(row, 4).unwrap_or(0), [1, 2, 3].map(trophy));
+            rows.insert(prefab_key(&text(row, 0)), row_of);
         });
         for (entry, data) in install.scan(install.entries(&format!("{FISH_DIR}**.binfab"))?) {
             let path = prefab_key(entry.path());
             if let Some(def) = item_def(&path, &data?) {
-                let size = sizes.get(&path).copied().unwrap_or(0);
+                let (size, trophies) = rows.get(&path).cloned().unwrap_or_default();
                 let (rarity, tags) = (def.rarity, def.tags);
-                book.fish.insert(path, Fish { rarity, tags, size });
+                let fish = Fish {
+                    rarity,
+                    tags,
+                    size,
+                    trophies,
+                };
+                book.fish.insert(path, fish);
             }
         }
         for (entry, data) in install.scan(install.entries(CANDIDATES)?) {

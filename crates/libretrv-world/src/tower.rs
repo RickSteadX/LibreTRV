@@ -146,8 +146,18 @@ pub struct Floor {
     /// The list its clear's `OnFloorSetCompleted` carries.
     pub clear_list: Vec<i64>,
     pub pinnacle: Rooted,
+    /// The zone name its Pinnacle shows (FACT, the zone keys).
+    #[serde(default = "pinnacle_zone")]
+    pub zone: String,
     pub loot: [String; 3],
     pub souls: BTreeMap<String, [u32; 3]>,
+}
+
+/// A Pinnacle's zone name unless its floor names another (FACT, the language's "Shadow Pinnacle").
+pub const PINNACLE_ZONE: &str = "$Objective_ShadowPinnacle";
+
+fn pinnacle_zone() -> String {
+    PINNACLE_ZONE.to_owned()
 }
 
 /// The Titans' and their summons' numbers by prefab, which take the place of the tiers' for them

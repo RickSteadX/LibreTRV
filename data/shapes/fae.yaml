@@ -1,4 +1,115 @@
 # The fae family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-rows: {}
+#
+# The Fae Forest, fitted to the capture of 2026-11-26 (worlds 12, 14, 16, 20, 28, 30; survey-fae sections 2 and 4) with
+# the wg2 toolkit, OBSERVED unless marked. The noises are the exe's 2D simplex and its bomb of parametric spirals
+# (stamps: a lattice cell in blocks, the spiral's radial turns a cell, its style); the fits are statistical, not the
+# official node trees, and every offset is a world's own (the official ones are UNKNOWN).
+
+# The surface all three paths share, at the family's seed, so fae zones meet with no seam (99.5 % of the steps across
+# fae borders are 0 or 1): floor(76.3 + 40 smoothtwostep2x(t)), t one octave at scale 280 (fit 260-300; autocorrelation
+# at 16 / 32 / 64 blocks 0.73-0.81 / 0.56-0.64 / 0.29-0.44). The ramp's flat middle, 96.3, is the shelf at exactly 96
+# (15-19 % of the tops, 95 on 6-8 %; the survey's 76.5 put too little on 95); nothing over 116. On the shelf (t within
+# 0.1 of 0.5) spiral curls stand 1 block proud past 0.72 and 2 past 0.95 (97 on 5-10 % of the tops, 98 on 2-5 %).
+# Pooled over the three paths the tops run q5/10/25/50/75/90/95 79/82/91/96/101/110/114.
+shared:
+  surface:
+    scale: 280
+    low: 76.3
+    high: 116.3
+    curls: {cell: 90, radial: 8, style: sin}
+    shelf: 0.1
+    steps: [0.72, 0.95]
+
+rows:
+  # Bewitching Wood: a hall of rounded corridors round pillars under 40 % of the columns; under high ground its floor
+  # lies at 78-80 and its roof rises with the ground (89 under 96, 96 under 112, at most 97), under low ground the roof
+  # lies about 5 under the top and the floor some 10 under the roof (floor q50 61 / 67 / 70 / 74 under tops of 76 / 80
+  # / 84 / 88, roof 71 / 75 / 79 / 83). Crescent scoops cut into the surface (12.95 a 100 k columns, 26-67 long), one
+  # sheer wall and one ramp, 5-16 deep, bottoming out at 81-90 beside the hall, which opens into their sides.
+  faewilds01: &bewitching
+    shape: fae
+    # 3:0 under the soil along hex borders: half-width 16 to depth 8, then 0.42 less a block (design 2.2); 3:0 is 11.5 %
+    # of the stone 12 / 16 / 20 under the top (the design's same-zone rate 0.2 gave 7.9 %).
+    wedge: {depth: [46, 2.4], same_zone: 0.35}
+    params:
+      # Cuts reach their full depth 8 blocks from another zone's warped outline (ours, design wg2 3.11).
+      fade: 8
+      hall:
+        # Two exe octaves at scale 60 over their 55th percentile: open on 45 % of the plan (corridor half-width q10/50/90
+        # 2/11/20, pillars 3/14/27).
+        plan: {octaves: 2, scale: 60, level: 0.073}
+        # Less of the low ground holds it: 40-47 % of the columns under tops of 92 and more, 24-31 % under 80-91 (its
+        # level 0.025 higher a block of top under 92, ours).
+        below: 92
+        fall: 0.025
+        # Roof min(97, round(0.5 H + 40.5 + a wobble), H - 5); floor round(min(0.12 H + 66.5, roof - 10) + a wobble):
+        # void heights 8-16 (mode 10), gaps of 8-15 on 66 % of the gapped columns, 16-31 on 13 %, 4-7 on 12 %.
+        roof: {base: 40.5, slope: 0.5}
+        roof_wobble: {scale: 40, amp: 4}
+        cap: 97
+        under: 5
+        floor: {base: 66.5, slope: 0.12}
+        floor_wobble: {scale: 40, amp: 4.5}
+        air: 10
+        least: 3
+      # Scoops: one arm of the spiral's sawtooth (inwards), a single crescent each (two arms drew S-shaped swirls),
+      # round(depth (b - level) / (1 - level)) deep; 8.0 % of the columns lie 5 or more under their 7 x 7 highest. Where
+      # one cuts through the hall's roof, the ground under it stays.
+      scoops: {stamps: {cell: 90, radial: 6, style: inwards, arms: 1}, level: 0.66, depth: 22}
+  # Spellbound Thicket: a hall behind thin meandering walls (5-7 wide, 12-20 apart) under about half the zone, its floor
+  # 73-76, its roof 85-89 (q50 87), under low ground 5 under the top; spiral gorges cut down to dirt beds at 72-73
+  # under open water to 76 (4.5 % of the columns), vertical walls about 20 high; near them a film of that water on the
+  # hall's floor at 75 (under a roof on 5.8 % of the columns: 85 % of the hall within 2 blocks of open water, 50 % at
+  # 3-5, 34 % at 6-10, 24 % at 11-20, 6 % past; the wet floors at 75, the dry ones at 71-78).
+  faewilds02:
+    shape: fae
+    # The wedge as fae01's; 3:0 is 17.3 % of the deep stone (the design's 0.2-0.9, tuned).
+    wedge: {depth: [46, 2.4], same_zone: 0.7}
+    params:
+      fade: 8
+      hall:
+        # Walls along the zero lines of one octave at 32 (open where |n| passes its 40th percentile, 60 %), within the
+        # regions where an octave at 200 passes -0.05 (about half the zone; 25 % of the columns hold the hall).
+        plan: {region: {scale: 200}, level: -0.05, walls: {scale: 32}, width: 0.297}
+        # Less of the low ground holds it: 33 % of the columns under tops of 96-103, 22 / 16 / 9 / 6 % under 92 / 88 / 84
+        # / 80 (the region's level 0.06 higher a block of top under 92, ours).
+        below: 92
+        fall: 0.06
+        # Roof round(87 + a wobble), floor round(74.5 + a wobble), and under low ground as fae01's.
+        roof: {base: 87}
+        roof_wobble: {scale: 40, amp: 1.5}
+        cap: 97
+        under: 5
+        floor: {base: 74.5}
+        floor_wobble: {scale: 40, amp: 1.5}
+        air: 10
+        least: 3
+        # 7-11 % of the voids reach 97 (24 high; gaps of 16-31 on 12.6 % of the gapped columns).
+        lift: {octave: {scale: 50}, level: 0.45, roof: 98}
+        # Dirt (1, 1) floors on 21 % of the hall.
+        dirt: {octave: {scale: 12}, level: 0.55}
+      # Gorges: fewer and curlier stamps than the caverns' (5.9 a 100 k, official 5.5-7.6, extent 36-51; at the
+      # caverns' cell 90 and radial 8 they came out as plain crescents), cut down to a dirt bed at 73.
+      gorges: {stamps: {cell: 130, radial: 12, style: sin}, level: 0.74, floor: 73}
+      # Water to 76 over the beds; on the hall's floor, raised or lowered to 75, where the gorges' field passes 0.5.
+      water: {level: 76, fringe: 0.5, floor: 75}
+  # Uncanny Valley: spiral caverns floored at exactly y 50 on 21 % of the columns, a water film at 51 in 99.9 % of
+  # them. Tall ones are 7-9 high at the wall, 12 one block in and 22 (air 51-72) from the third block in (heights 7-11
+  # on 20 % of the cavern columns, 12-21 on 8 %, 22 on 24 %); low ones 3 to 5 high (47 %).
+  faewilds03:
+    shape: fae
+    # The wedge as fae01's; 3:0 is 22.2 % of the deep stone (the design's 0.8-0.9).
+    wedge: {depth: [46, 2.4], same_zone: 0.9}
+    params:
+      fade: 8
+      water: {level: 51}
+      caverns:
+        floor: 50
+        # The void's height by the field's rise over its level (cell 90: 11 stamps a 100 k, extent 62, nearest 70).
+        tall: {stamps: {cell: 90, radial: 8, style: sin}, level: 0.655, profile: [[0, 7], [0.055, 11], [0.08, 21], [0.085, 22]]}
+        # 3 to 5 cells (heights 3 / 4 / 5 on 22 / 27 / 51 % of them; cell 120: 7.1 a 100 k, extent 70).
+        low: {stamps: {cell: 120, radial: 8, style: sin}, level: 0.673, profile: [[0, 2.5], [0.07, 4.5], [0.071, 5]]}
+  # trvd's own recipes' fae zones.
+  fae: *bewitching

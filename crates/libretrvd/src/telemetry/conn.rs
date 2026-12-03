@@ -13,7 +13,8 @@
 //!
 //! The tally also sees how its connection runs and ends: the frames it sends (the largest by
 //! the message that made it, those past `big_frame_bytes`), the gaps between the frames a
-//! joined client sends (a stall past `stall_ms`), a world change, and the end's reason
+//! joined client sends (a stall past `stall_ms`, unless next to a frame that sets the draw
+//! distance: the client's settings pause, [`ConnTally::frame_in`]), a world change, and the end's reason
 //! ([`ConnTally::ended`], `disconnect`). A world connection the client dropped while in its world
 //! is handed to the book as a possible crash ([`Telemetry::world_dropped`]) with its flight: the
 //! kinds it last received and sent, never a value.
@@ -320,6 +321,10 @@ pub(crate) struct ConnTally {
     joined: Option<Instant>,
     /// Whether a frame came since the entry: the gap before it is the client's loading.
     armed: bool,
+    /// The frame being read set the draw distance (`WORLD_CHANNEL_JOIN2`).
+    sets_draw: bool,
+    /// A gap past `stall_ms` and its sample, held until the frame that closed it is read.
+    held_stall: Option<(u64, Value)>,
     /// A world change is under way: the end is trvd's, and the gaps the client's change.
     transferring: bool,
     /// The kinds last received and sent.
@@ -361,6 +366,8 @@ impl ConnTally {
             end: None,
             joined: None,
             armed: false,
+            sets_draw: false,
+            held_stall: None,
             transferring: false,
             flight: Flight::default(),
             frame_max: 0,
@@ -486,8 +493,13 @@ impl ConnTally {
     }
 
     /// A frame came `gap` after the one before: a joined client's gap over `stall_ms` is a
-    /// stall, kept with the last frame sent before it.
+    /// stall, kept with the last frame sent before it. A gap next to a frame that sets the draw
+    /// distance, the one before it or the one that closes it, is the client's settings pause
+    /// instead: accepting Settings > Video stops the client for 7.7 to 7.9 s around its
+    /// `WORLD_CHANNEL_JOIN2` (OBSERVED, R0 rig n=2, 103-457).
     pub(crate) fn frame_in(&mut self, gap: Duration) {
+        self.settle_stall();
+        let after_draw = std::mem::take(&mut self.sets_draw);
         if self.joined.is_none() || self.transferring || !std::mem::replace(&mut self.armed, true) {
             return;
         }
@@ -496,15 +508,33 @@ impl ConnTally {
         }
         let ms = millis(gap);
         self.delta.record("rx_gap_ms", ms);
-        if ms > self.telemetry.thresholds().stall_ms {
+        if ms <= self.telemetry.thresholds().stall_ms {
+            return;
+        }
+        if after_draw {
+            self.settings_pause(ms);
+            return;
+        }
+        let now = Instant::now();
+        let last = self.flight.tx.back().map(|(at, name, bytes)| {
+            json!({"kind": name.text(catalog()), "bytes": bytes, "ms_before": millis(now - *at)})
+        });
+        let sample = json!({"gap_ms": ms, "world": self.world, "last_sent": last});
+        self.held_stall = Some((ms, sample));
+    }
+
+    /// The gap held is a stall: its closing frame set no draw distance.
+    fn settle_stall(&mut self) {
+        if let Some((_, sample)) = self.held_stall.take() {
             self.delta.issue("crash_risk", "stall", 1);
-            let now = Instant::now();
-            let last = self.flight.tx.back().map(|(at, name, bytes)| {
-                json!({"kind": name.text(catalog()), "bytes": bytes, "ms_before": millis(now - *at)})
-            });
-            let sample = json!({"gap_ms": ms, "world": self.world, "last_sent": last});
             self.delta.sample("stalls", sample);
         }
+    }
+
+    /// A gap of `ms` that the client's own settings made: a use, never a crash risk.
+    fn settings_pause(&mut self, ms: u64) {
+        let world = self.world.clone().unwrap_or_else(|| "<none>".to_owned());
+        self.delta.usage("settings_pause", world, None, 1, ms);
     }
 
     /// A world change began: the transfer goes out and trvd closes the connection.
@@ -532,6 +562,12 @@ impl ConnTally {
     pub(crate) fn received(&mut self, message: &RawMessage) {
         if self.merged.elapsed() >= self.every {
             self.merge();
+        }
+        if message.type_id == wire::WorldChannelJoin2::TYPE_ID {
+            self.sets_draw = true;
+            if let Some((ms, _)) = self.held_stall.take() {
+                self.settings_pause(ms);
+            }
         }
         if matches!(
             message.type_id,
@@ -992,6 +1028,7 @@ impl ConnTally {
     /// the client dropped while in its world goes to the book as a possible crash; every request
     /// still open was never answered.
     pub(crate) fn finish(&mut self) {
+        self.settle_stall();
         let (reason, session_over) = self.end.unwrap_or(if self.logged_in {
             ("unknown", false)
         } else {
@@ -1309,6 +1346,43 @@ mod tests {
     use libretrv_content::tables::{Prefab, Prefabs};
 
     use super::*;
+
+    /// An answer trvd holds back (`timeouts.hold_answer`) counts as never given at the client's
+    /// own clock for its step: 120 s for a login step, 240 s for the world's data, since the map
+    /// load asks for the hub at 120 s and fails only at its second expiry (FACT, 103-457).
+    #[test]
+    fn a_held_answer_times_out_at_the_clock_the_exe_reads() {
+        let mut tally = ConnTally::new(Arc::clone(Telemetry::off()), Role::World, Duration::MAX);
+        for asked in [wire::WorldChannelJoin::TYPE_ID, wire::WorldReady::TYPE_ID] {
+            tally.received(&RawMessage::empty(asked));
+        }
+        let never = |tally: &ConnTally, ask: &str| {
+            let replies = tally.replies.iter();
+            let replies = replies.filter(|(rule, _)| catalog().rule(**rule).unwrap().0.ask == ask);
+            replies.map(|(_, reply)| reply.never).sum::<u64>()
+        };
+        let waited = |tally: &mut ConnTally, secs: u64| {
+            for open in &mut tally.open {
+                open.at = Instant::now()
+                    .checked_sub(Duration::from_secs(secs))
+                    .unwrap();
+            }
+            tally.expire(false);
+        };
+        waited(&mut tally, 119);
+        assert_eq!((never(&tally, "WORLD_READY"), tally.open.len()), (0, 2));
+        waited(&mut tally, 121);
+        assert_eq!(never(&tally, "WORLD_READY"), 1);
+        assert_eq!(never(&tally, "WORLD_CHANNEL_JOIN"), 0);
+        waited(&mut tally, 239);
+        assert_eq!(never(&tally, "WORLD_CHANNEL_JOIN"), 0);
+        waited(&mut tally, 241);
+        assert_eq!(never(&tally, "WORLD_CHANNEL_JOIN"), 1);
+        assert_eq!(
+            crate::protocol::login_answer("WORLD_DATA"),
+            Some(wire::WorldData::TYPE_ID)
+        );
+    }
 
     #[test]
     fn a_begins_path_counts_by_its_game_key_and_any_other_text_as_other() {

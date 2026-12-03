@@ -286,6 +286,9 @@ pub struct PlayerSeed {
     /// The player's TRV mastery level ([`crate::progress::Mastery`]), whose power rank its stats
     /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
     pub mastery: u32,
+    /// The account's privilege level ([`Registry::set_privilege`]); 0, a player's, by
+    /// [`PlayerSeed::new`].
+    pub privilege: i64,
     /// Whether the player receives map columns (trvd: a player with a map-data connection; a
     /// puppet has none).
     pub columns: bool,
@@ -341,6 +344,7 @@ impl PlayerSeed {
             patron: Vec::new(),
             daily_bonus: Vec::new(),
             mastery: 0,
+            privilege: 0,
             columns: true,
             progress: BTreeMap::new(),
             subclasses: BTreeMap::new(),
@@ -441,6 +445,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_mastery(mut self, level: u32) -> Self {
         self.mastery = level;
+        self
+    }
+
+    /// This seed of an account at privilege level `privilege` (see [`PlayerSeed::privilege`]).
+    #[must_use]
+    pub fn with_privilege(mut self, privilege: i64) -> Self {
+        self.privilege = privilege;
         self
     }
 
@@ -790,6 +801,8 @@ pub struct Registry {
     void_rescue: crate::void_rescue::VoidRescue,
     /// The item carry limits ([`Registry::set_item_limits`]).
     item_limits: crate::item_limits::ItemLimits,
+    /// The accounts of a privilege the carry limits pass ([`Registry::set_privilege`]).
+    unlimited: BTreeSet<AccountId>,
     /// Inventory changes not yet written, by account.
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
     /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
@@ -1179,6 +1192,7 @@ impl Registry {
             deaths: true,
             void_rescue: crate::void_rescue::VoidRescue::default(),
             item_limits: crate::item_limits::ItemLimits::default(),
+            unlimited: BTreeSet::new(),
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
             new_start: None,
@@ -2746,6 +2760,7 @@ impl Registry {
         let wall = at.map_or(0, |at| self.wall_ms(at));
         crafting.renew(self.content.recipes.resets(), wall);
         self.load(store, world)?;
+        self.set_privilege(seed.account, seed.privilege);
         let instance = self
             .instances
             .get_mut(&world)
@@ -4162,12 +4177,29 @@ impl Registry {
         events
     }
 
-    /// The player of `session` pressed the liquid source at `cell` ([`crate::flow`]): its cell
-    /// as shown, sent to that player again, nothing changed; `None` where no source shows there.
-    #[must_use]
-    pub fn press_source(&self, session: SessionId, cell: BlockPos) -> Option<Vec<Outgoing>> {
+    /// The liquid flow of `world` at `cells` run to rest at once ([`Instance::flow_to_rest`]): the
+    /// cells that changed, none for a world not open.
+    pub fn flow_to_rest(&mut self, world: WorldId, cells: &[BlockPos]) -> Vec<BlockPos> {
+        let instance = self.instances.get_mut(&world);
+        instance
+            .map(|instance| instance.flow_to_rest(cells))
+            .unwrap_or_default()
+    }
+
+    /// The player of `session` pressed the liquid source at `cell` at `now` ([`crate::flow`]):
+    /// turned off or on, its cell told to every player present; where the player may not build
+    /// there, its cell as shown sent to that player again, nothing changed. `None` where no source
+    /// shows there.
+    pub fn press_source(
+        &mut self,
+        session: SessionId,
+        cell: BlockPos,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
         let world = self.world_of(session)?;
-        self.instances.get(&world)?.press_source(session, cell)
+        self.instances
+            .get_mut(&world)?
+            .press_source(session, cell, now)
     }
 
     /// Where a dungeon's completion portal, teleporter or a run's room's open next portal takes the
@@ -4225,6 +4257,22 @@ impl Registry {
     #[must_use]
     pub fn item_limits(&self) -> &crate::item_limits::ItemLimits {
         &self.item_limits
+    }
+
+    /// `account`'s privilege level from now on: one of [`crate::item_limits::UNLIMITED_PRIVILEGE`]
+    /// or more passes every carry limit, as its client lets it (trvd: an admin's
+    /// `account.privilege`; [`PlayerSeed::privilege`] at a join).
+    pub fn set_privilege(&mut self, account: AccountId, privilege: i64) {
+        if privilege >= crate::item_limits::UNLIMITED_PRIVILEGE {
+            self.unlimited.insert(account);
+        } else {
+            self.unlimited.remove(&account);
+        }
+    }
+
+    /// Whether `account` passes the carry limits ([`Registry::set_privilege`]).
+    pub(crate) fn unlimited(&self, account: AccountId) -> bool {
+        self.unlimited.contains(&account)
     }
 
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with

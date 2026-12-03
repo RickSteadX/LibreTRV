@@ -1,0 +1,99 @@
+# Acceptance statistics of the Fae Forest (design wg2 section 6.3; the fae unit). OBSERVED values of the capture of
+# 2026-11-26 (biome/faewilds01, 02, 03; survey-fae sections 2 and 5), metric names as the wg2 toolkit's or the family's
+# own (adventure::shapes::fae::tests, after the survey's faecheck.py: notes/wg2/fae-tools). Statistics only: no column,
+# map or position. "Natural" official columns lie 5 or more blocks from a prefab or lot cell (19-23 % of the fae lies
+# within 4 of a lair); the sample has no prefab, so its every column is natural. Where metrics.py's value over every
+# official column differs from the natural one (pits and rims of placed content), the row takes the natural one.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). The surface is one field for the three paths
+# (global quantiles q10/25/50/75/90 82/90/96/101/109); a path's few worlds see a few hundred blocks of it each, so its
+# q10 and q90 move by 5 or more from world to world (official fae01 world 12 q90 111, fae02 world 12 q10 73 and
+# world 30 85; the sample's seeds 101-109 and 74-91): those rows take that spread.
+faewilds01:
+  status: active
+  tiers: [4, 9]          # the official columns' tiers
+  official_pure: 1024    # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:            {official: 98.5, min: 97}                      # grass and dirt to the soil tree's depth (2.2)
+    gaps_in_band_pct:         {official: 97.6, min: 99}    # every gap in the hall's heights, y 55-99: no tunnels (2.6)
+    interior_tops_le_118_pct: {official: 100, min: 99.9, within: 24}        # nothing over the 116 cap but the curls (2.1)
+    wet_interior_pct:         {official: 0.4, max: 0.1}                     # no water of its own (2.8: 1.5 % at prefabs)
+  full:
+    tops_q_10_25_50_75_90: {official: [84, 92, 96, 102, 112], tol: [6, 4, 1, 4, 6]}
+    tops_96_pct:           {official: 18.7, tol: 5}
+    tops_ge_118_pct:       {official: 0.0, max: 1.5}
+    multi_run_pct:         {official: 39.7, tol: 6}
+    covered_pct:           {official: 16.7, tol: 4}
+    major_2_1_top_q50:     {official: 77, tol: 2, note: "the hall's floor"}
+    major_2_0_bottom_q50:  {official: 93, tol: 3, note: "the hall's roof"}
+    gap_bins_4_8_16:       {official: [12.9, 70.1, 12.2], tol: 12, note: "natural gaps of 4-7, 8-15, 16-31 (metrics.py 11.6, 66.4, 13.3)"}
+    air_peak:              {official: [84, 35.6], tol: [2, 6], note: "y, and air there under the tops over it"}
+    air_by_y:              {official: [0.05, 0.12, 1.5, 3.1, 7.0, 18.1, 28.7, 35.6, 26.1, 14.2, 5.7], tol: 6, note: "y 52 56 64 72 76 78 80 84 88 92 96"}
+    deep_3_0_pct:          {official: 11.5, tol: 6, note: "the wedge: 3:0 of the stone 12, 16, 20 under the top"}
+    steep_ge5_pct:         {official: 8.0, tol: 3, note: "5 or more under the 7 x 7 highest: the scoops"}
+    slope_bins_0_1:        {official: 95.1, min: 93}
+    # Natural (metrics.py 0.56 / 0.37); lag 64 swings by 0.25 with the worlds' share of high ground (official world 12
+    # 0.66; the sample's seeds 0.33-0.55).
+    autocorr_32_64:        {official: [0.81, 0.66], tol: [0.12, 0.3]}
+faewilds02:
+  status: active
+  tiers: [4, 5, 10]
+  official_pure: 320
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:            {official: 98.4, min: 97}
+    gaps_in_band_pct:         {official: 99.0, min: 99, note: "y 60-99"}
+    interior_tops_le_118_pct: {official: 99.95, min: 99.9, within: 24}
+    water_at_level_pct:       {official: 82.1, min: 99, note: "interior water tops at 76 (the official's others are placed liquids)"}
+  full:
+    # The sample's fae02 zones lie on lower ground than the official's, and beside the Lost Isles' sea (the official's
+    # beside other land): its q10 and q25 run 7-9 under.
+    tops_q_10_25_50_75_90: {official: [87, 93, 96, 101, 106], tol: [10, 10, 1, 4, 6]}
+    tops_96_pct:           {official: 15.4, tol: 5}
+    tops_ge_118_pct:       {official: 0.06, max: 1.5}
+    multi_run_pct:         {official: 24.3, tol: 6}
+    covered_pct:           {official: 12.5, tol: 4}
+    major_2_1_top_q50:     {official: 73, tol: 2}
+    major_2_0_bottom_q50:  {official: 88, tol: 3}
+    gap_bins_4_8_16:       {official: [6.1, 77.8, 10.7], tol: 12, note: "natural (metrics.py 5.6, 75.9, 12.6)"}
+    air_by_y:              {official: [0.03, 0.01, 0.04, 1.1, 20.8, 24.7, 25.2, 23.8, 5.7, 3.8, 5.0], tol: 6, note: "the peak's y is ill-defined: flat over 78-84"}
+    water_75_76_open_pct:  {official: 4.5, tol: 2.5, note: "faecheck natural 3.7"}
+    water_75_76_roof_pct:  {official: 5.8, tol: 2.5}
+    liquid_pct:            {official: 6.8, tol: 3}
+    water_top_q50:         {official: 76, tol: 0}
+    water_depth_q50:       {official: 3, tol: 1}
+    deep_3_0_pct:          {official: 17.3, tol: 6}
+    slope_bins_0_1:        {official: 96.4, min: 93}
+    # Natural (metrics.py 0.58 / 0.29, which the toolkit's survey band takes). The value follows how much of the shared
+    # surface's large-scale relief a sample holds: the official per world 0.46 / 0.06 (world 12) and 0.43 / 0.22 (30),
+    # both on the surface's middle; the sample's four seeds 0.42-0.64 / 0.12-0.45, with more of its low and high ground.
+    autocorr_32_64:        {official: [0.46, 0.15], tol: [0.2, 0.3], note: "natural; the per-seed spread (above)"}
+faewilds03:
+  status: active
+  tiers: [4, 6, 8]
+  official_pure: 1565
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:            {official: 96.9, min: 97}
+    gaps_in_band_pct:         {official: 92.5, min: 99, note: "every gap floored at 50 or over, roofed at 73 or under"}
+    interior_tops_le_118_pct: {official: 99.1, min: 98.5, within: 24, note: "the official's over 118 are lair domes"}
+    water_at_level_pct:       {official: 94.9, min: 99}
+    floor50_water_pct:        {official: 99.96, min: 99, note: "a water film at 51 over every cavern floor at 50"}
+  full:
+    tops_q_10_25_50_75_90: {official: [82, 90, 96, 100, 109], tol: [4, 3, 1, 3, 4]}
+    tops_96_pct:           {official: 18.8, tol: 5}
+    tops_ge_118_pct:       {official: 1.03, max: 1.5}
+    multi_run_pct:         {official: 25.3, tol: 6}
+    covered_pct:           {official: 9.6, tol: 4}
+    major_2_1_top_q50:     {official: 50, tol: 0, note: "the caverns' floor"}
+    major_2_0_bottom_q50:  {official: 73, tol: 3}
+    gap_bins_2_4_8_16:     {official: [11.1, 36.6, 25.6, 25.1], tol: 12, note: "natural (metrics.py 10.2, 32.2, 26.7, 27.7)"}
+    air_peak:              {official: [51, 23.0], tol: [2, 6]}
+    air_by_y:              {official: [22.7, 11.8, 6.5, 5.7, 0.08, 0.09, 0.09, 0.1, 0.03, 0.07, 0.12], tol: [6, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1]}
+    floor50_pct:           {official: 22.5, tol: 4, note: "survey 21.3"}
+    floor50_tall_pct:      {official: 24.4, tol: 7, note: "of them 22 or more high"}
+    deep_3_0_pct:          {official: 22.2, tol: 6}
+    slope_bins_0_1:        {official: 97.4, min: 93}
+    autocorr_32_64:        {official: [0.75, 0.50], tol: 0.12, note: "natural (metrics.py 0.64 / 0.44)"}

@@ -1,0 +1,92 @@
+# Acceptance statistics of the Permafrost (design wg2 section 6.3; the tundra unit). OBSERVED values of the capture of
+# 2026-11-26 (biome/tundra01, 02 and 03; survey-tundra sections 2 and 5, measured again by the rebuilt tundra_check.py
+# in notes/wg2/tundra-tools, which reproduces the survey's), metric names as the wg2 toolkit's or the family's own
+# (adventure::shapes::tundra::tests). Statistics only: no column, map or position.
+#
+# Official columns are natural ones: no lot, prefab or snow-built dungeon within 6 blocks (survey 1). "Clean" ones lie
+# more than 3 blocks from any column with air under its ground; "interior" ones 24 or more from another zone (the
+# official: another path's block columns). The official toolkit rows (surface_q, layers, mats) still hold lots and snow
+# dungeons, so their bounds are the survey's wide ones.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). tundra01 and tundra03 are thin samples on both
+# sides (the official 95 % one world, and two worlds); over 16 seeds trvd's meet the official values more closely than
+# its 4-seed sample does, so their tolerances are the survey's wide ones.
+tundra02:
+  status: active
+  tiers: [1, 2, 9]                  # the official columns' tiers
+  official_pure: 3054               # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:             {official: 99.98, min: 99}           # snow and permafrost to the soil tree's depth (2.2)
+    gaps_in_band_pct:          {official: 99.76, min: 99}           # every gap in y 60-108: one lens, no tunnels (2.4)
+    two_gaps_pct:              {official: 0.05, max: 0.5}           # columns with two gaps or more
+    interior_tops_in_band_pct: {official: 99.0, min: 98.5, within: 24}   # tops 60-108, mouths to the lens floor (2.1)
+    liquid_interior_pct:       {official: 0.01, max: 0.1}           # no water of its own (2.5)
+    snow_top_pct:              {official: 98.4, min: 97}            # one cell of snow on the top (2.2)
+  full:
+    clean_top_q_10_50_90_99: {official: [95, 101, 105, 109], tol: [2, 2, 2, "<= 112"]}
+    interior_sd:             {official: 4.08, tol: 1, note: "clean, interior; the clean sd 4.72 holds the borders"}
+    clean_steps_0_pct:       {official: 92.5, range: [89, 96]}
+    clean_lag64_p50_p90:     {official: [2, 6], tol: [1, 2], note: "abs top difference 64 blocks apart"}
+    clean_lag128_p50_p90:    {official: [4, 9], tol: [2, 3]}
+    soil_hist_4_11:          {official: [3.7, 12.9, 16.3, 16.2, 17.5, 17.4, 13.0, 2.4], tol: 2}
+    stone30_pct:             {official: 30.4, tol: 8, note: "single-run columns with 3:0 under the soil: the wedge"}
+    multi_run_pct:           {official: 14.3, range: [10, 18]}
+    covered_pct:             {official: 9.9, range: [6, 13], note: "a gap of 12 or more"}
+    thin_lens_centre:        {official: 81, tol: 1.5, note: "gaps of 2-5"}
+    lens_air_4_low_high:     {official: [80, 83], tol: 2}
+    lens_air_16_low_high:    {official: [73, 88], tol: 2}
+    mouth_pct:               {official: 3.3, range: [1, 8], note: "interior lens open to the sky, tops 66-82 (survey 3.7)"}
+    surface_q_10_50_90:      {official: [94, 101, 106], tol: 2}
+    layers_major_1:          {official: 87.3, range: [85, 93]}
+    cave_floor_q50:          {official: 73, range: [71, 76]}
+    gap_q50:                 {official: 15, range: [12, 18]}
+    slope_bins_0:            {official: 88.8, range: [87, 95]}
+    mat_surface.100:0:       {official: 91.5, min: 90, note: "the official's lots and dungeons cover the rest"}
+    mat_soil.102:0:          {official: 92.1, min: 90}
+    mat_deep.3:6:            {official: 70.1, tol: 6}
+    mat_deep.3:0:            {official: 17.5, tol: 5}
+    mat_deep.0:0:            {official: 10.3, tol: 4}
+tundra01:
+  status: active
+  tiers: [1, 6, 8]
+  official_pure: 422
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:             {official: 99.92, min: 99}
+    gaps_in_band_pct:          {official: 100, min: 99}             # every gap in y 70-126
+    two_gaps_pct:              {official: 0.05, max: 0.5}
+    interior_tops_in_band_pct: {official: 99.96, min: 99.5, within: 24}
+    liquid_interior_pct:       {official: 0, max: 0.1}
+    snow_top_pct:              {official: 97.2, min: 97}
+  full:
+    clean_top_q_10_50_90_99: {official: [94, 103, 117, 125], tol: 3}
+    clean_sd:                {official: 8.9, range: [7.4, 10.4]}
+    clean_steps_0_pct:       {official: 78.7, range: [73, 85]}
+    clean_lag64_p50_p90:     {official: [7, 16], tol: [2, 4]}
+    stone30_pct:             {official: 30.5, tol: 8}
+    multi_run_pct:           {official: 11.3, range: [7, 16]}
+    thin_lens_centre:        {official: 95, tol: 3}
+    lens_air_4_low_high:     {official: [94, 97], tol: 3}
+    slope_bins_0:            {official: 77.7, range: [72, 85]}
+    mat_deep.3:0:            {official: 19.2, tol: 6}
+tundra03:
+  status: active
+  tiers: [1, 5]
+  official_pure: 156
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:             {official: 100, min: 99}
+    gaps_in_band_pct:          {official: 99.3, min: 99}            # every gap in y 95-131
+    two_gaps_pct:              {official: 0.01, max: 0.5}
+    interior_tops_in_band_pct: {official: 99.2, min: 98.5, within: 24}
+    liquid_interior_pct:       {official: 0, max: 0.1}
+    snow_top_pct:              {official: 97.4, min: 97}
+  full:
+    clean_top_q_10_50_90_99: {official: [106, 120, 128, 130], tol: 3}
+    clean_top_max:           {official: 133, max: 133}
+    clean_sd:                {official: 7.5, range: [6, 9]}
+    multi_run_pct:           {official: 8.5, range: [4, 13]}
+    thin_lens_centre:        {official: 108, tol: 1}
+    mat_deep.3:0:            {official: 22.7, tol: 8}

@@ -16,15 +16,18 @@ shadowchest:
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
 # Ours: dungeon and lair chests from Uber 1, and the vaults' loot items, drop a Chaos Chest, its found
-# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects); OBSERVED 19 %: 4 of
-# 21 small-chest rolls. Below Uber 1 none (OBSERVED, the new-account capture: 0 of 10 chests at zones 0 to 2).
+# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects). OBSERVED 7 %: 2 of 30
+# small chests at zones 4 and up (the goldens 2 of 6, 103-455 to 459, one a Sunday's; aw 0 of 24, 103-473, a
+# Thursday). Below Uber 1 none, ours: the goldens' 2 of 7 at Novice against the new-account capture's 0 of 10 at zones
+# 0 to 2. WIKI-x: the chance falls after each Chaos Chest and Sunday raises it, neither kept.
 chaoschestdrop:
   - zones: [4, 15]
-    chance: 19
+    chance: 7
     items: {item/lootbox/chaoschest_notrade: [1, 1]}
     found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
             text: $ChaosChestDrop}
-  # And a Credit Pouch (250 credits on use, FACT), ours 5 %.
+  # And a Credit Pouch (250 credits on use, FACT), 5 % the owner's choice (shop Q2), not official: none in aw's and
+  # the new-account capture's 37 chests.
   - {zones: [4, 15], chance: 5, items: {item/consumable/credits250_noauction: [1, 1]}}
 # Astral Echoes, the Celestial's currency for the star chart's spheres:
 # FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4). OBSERVED
@@ -48,11 +51,12 @@ lairchest:
 dungeonchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # OBSERVED 2; WIKI-pn "at least 1" at Uber 9
   - {zones: [4, 15], gem_box: [1, 2]}                             # OBSERVED 1; WIKI-x "a variable number"
-# FACT the items and their 100, 200 and 500 flux; OBSERVED a Crystal or a Relic in about a third of chest rolls; WIKI-x
-# the Artifact "rare"; ours the split.
-fluxrockcommon: [{chance: 25, items: {item/fluxrock_01: [1, 1]}}]
-fluxrockuncommon: [{chance: 10, items: {item/fluxrock_02: [1, 1]}}]
-fluxrockrare: [{chance: 3, items: {item/fluxrock_03: [1, 1]}}]
+# FACT the items and their 100, 200 and 500 flux. OBSERVED a Crystal, a Relic and an Artifact in 6, 1 and 1 of 58
+# small chests, rounded: the goldens 5, 1 and 0 of 21 (103-455 to 459, three of the Crystals a Sunday's), aw 0 of 27
+# and the new-account capture 1, 0 and 1 of 10 (103-473).
+fluxrockcommon: [{chance: 10, items: {item/fluxrock_01: [1, 1]}}]
+fluxrockuncommon: [{chance: 2, items: {item/fluxrock_02: [1, 1]}}]
+fluxrockrare: [{chance: 2, items: {item/fluxrock_03: [1, 1]}}]
 # A mob's drops, rolled for its killer and each player near
 # it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
 # chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The

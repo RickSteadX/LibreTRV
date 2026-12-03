@@ -3072,3 +3072,50 @@ fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
         Some(Val::F64(45.0))
     );
 }
+
+/// A run's world data names its Pinnacle's pad by its floor's zone, the rest of the run the Shadow
+/// Dungeon, as the client finds a position's zone; a run of a Pinnacle alone is its zone
+/// throughout, and the Daughter's floor names the Altar of the Moon.
+#[test]
+fn the_pinnacles_world_data_names_its_zone() {
+    use libretrv_world::pads::PAD;
+    use libretrv_world::tower::{PINNACLE_ZONE, TowerData};
+    use libretrv_world::worlds::ZoneLevel;
+    use libretrv_world::zones::ZoneLayout;
+
+    let level = ZoneLevel::new(8);
+    let pinnacle = Some((3, PINNACLE_ZONE));
+    let run = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, pinnacle).unwrap();
+    let message = round_trip(&world_data(&run));
+    let read = crate::reading::parse_world_data(&message).unwrap();
+    assert_eq!(read, run);
+    let layout = ZoneLayout::new(&read.layout(), read.seed);
+    let named = |x: i32, z: i32| {
+        let at = layout.warped_zone_at(x as f32, z as f32).unwrap();
+        read.scenario.zones[at].name.as_str()
+    };
+    // Each pad's middle and its corners, 8 blocks in.
+    for pad in 0..4 {
+        let (low, high) = (pad * PAD + 8, (pad + 1) * PAD - 8);
+        let wanted = if pad == 3 {
+            PINNACLE_ZONE
+        } else {
+            RUN_SCENARIO.1
+        };
+        for (x, z) in [(low, 8), (high, PAD - 8), ((low + high) / 2, PAD / 2)] {
+            assert_eq!(named(x, z), wanted, "pad {pad} at ({x}, {z})");
+        }
+    }
+    assert_eq!(
+        read.scenario.zones.iter().map(|zone| zone.level).max(),
+        Some(8)
+    );
+
+    let alone = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, Some((0, "$Zq")));
+    assert_eq!(alone.unwrap().scenario.zones[0].name, "$Zq");
+    let daughter = TowerData::builtin()
+        .floors
+        .iter()
+        .find(|f| f.titan.ends_with("luna"));
+    assert_eq!(daughter.unwrap().zone, "$Objective_AltaroftheMoon");
+}

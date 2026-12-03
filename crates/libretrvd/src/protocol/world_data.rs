@@ -46,8 +46,9 @@
 //! of its template (data/adventure_worlds.yaml) and the live events' layers
 //! ([`libretrv_world::worlds::Recipe::with_events`]).
 //!
-//! The Shadow Tower's lobby and a run's world get one zone over the whole world
-//! ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
+//! The Shadow Tower's lobby and a run's world get one zone over the whole world, but a run's
+//! Pinnacle, whose pad is a fixed zone of its floor's name (`$Objective_ShadowPinnacle`, the
+//! Daughter's `$Objective_AltaroftheMoon`; FACT the keys) ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
 //! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
 //! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
 //! biome, whose official values are UNKNOWN.
@@ -129,6 +130,10 @@ pub const LOBBY_SCENARIO: (&str, &str) = (
 /// The scenario name and the zone of a run's world: the floors' scenario of floor_sets and the
 /// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
 pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
+
+/// A run's hexes along z when its Pinnacle has a zone of its own: far deeper than a pad, so that
+/// every room lies in the row of hexes at r = 0 (ours).
+const PINNACLE_HEX_DEPTH: f32 = 100_000.0;
 
 /// The scenario name of a club's world, world definition f10 and the world change's portal key
 /// (ours: the install has no club world).
@@ -471,13 +476,15 @@ impl WorldDefinition {
 
     /// The definition of the Shadow Tower's world `kind` (its lobby or a run's), whose id on the
     /// wire is `id`, with its spawn's column at `spawn` and, for a run, its floor's zone level
-    /// `level` (module docs); `None` for another kind.
+    /// `level` and its Pinnacle's pad and zone name `pinnacle` (module docs); `None` for another
+    /// kind.
     #[must_use]
     pub fn tower(
         id: i64,
         kind: WorldKind,
         spawn: [i32; 2],
         level: Option<ZoneLevel>,
+        pinnacle: Option<(usize, &str)>,
     ) -> Option<Self> {
         let (scenario_name, zone) = match kind {
             WorldKind::TowerLobby => LOBBY_SCENARIO,
@@ -485,11 +492,29 @@ impl WorldDefinition {
             _ => return None,
         };
         let level = level.map(|level| i32::from(level.get()));
-        let zone = Zone {
-            // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
-            level: level.unwrap_or(0),
-            // The first zone takes every hex no rule gives another (FACT, w2 section 4).
-            ..Zone::bare(ZoneRule::new(Placement::Ring, 0, 0), zone.to_owned())
+        // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
+        let zone_level = level.unwrap_or(0);
+        let named = |rule, name: &str| Zone {
+            level: zone_level,
+            ..Zone::bare(rule, name.to_owned())
+        };
+        // The first zone takes every hex no rule gives another (FACT, w2 section 4).
+        let first = ZoneRule::new(Placement::Ring, 0, 0);
+        let pinnacle = pinnacle.filter(|_| kind == WorldKind::Run);
+        let (zones, hex_size) = match pinnacle {
+            // A run of a Pinnacle alone: the world is its zone.
+            Some((0, name)) => (vec![named(first, name)], [290.0; 2]),
+            // The rooms stand in a row of pads along x from 0 (`libretrv_world::pads::PAD`). Hexes
+            // two Pinnacle offsets wide and far deeper than a pad put the rooms before it in hex
+            // (0, 0) and its pad in hex (1, 0), a fixed zone's (ours; FACT the cells, w2 section 3).
+            Some((pad, name)) => {
+                let width = 2.0 * pad as f32 * libretrv_world::pads::PAD as f32;
+                let fixed = ZoneRule::new(Placement::Fixed, 1, 0);
+                let zones = vec![named(first, zone), named(fixed, name)];
+                (zones, [width / 3f32.sqrt(), PINNACLE_HEX_DEPTH])
+            }
+            // One zone: the grid's numbers do not matter (ours).
+            None => (vec![named(first, zone)], [290.0; 2]),
         };
         Some(Self {
             id,
@@ -508,12 +533,11 @@ impl WorldDefinition {
                 services: Vec::new(),
                 display: TOWER_DISPLAY.to_owned(),
                 mode: ADVENTURE_MODE,
-                // One zone: the grid's numbers do not matter (ours).
-                hex_size: [290.0; 2],
+                hex_size,
                 jitter_factor: 0.0,
                 noise_scale: [1.0; 2],
                 ring_random: false,
-                zones: vec![zone],
+                zones,
                 combat: 0,
             },
         })

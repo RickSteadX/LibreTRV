@@ -191,6 +191,9 @@ pub struct Timeouts {
     pub world_login: Duration,
     /// How long shutdown waits for connections to close.
     pub shutdown_grace: Duration,
+    /// The login step's answer, by its type, that is never sent (`timeouts.hold_answer`, a rig
+    /// test's).
+    pub hold_answer: Option<u32>,
 }
 
 impl Default for Timeouts {
@@ -205,6 +208,7 @@ impl Default for Timeouts {
             world_time_sync: crate::protocol::WORLD_TIME_SYNC_PERIOD,
             world_login: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(10),
+            hold_answer: None,
         }
     }
 }
@@ -1387,6 +1391,7 @@ impl ServerBuilder {
                 send_timeout: send_timeout(&self.timeouts),
                 traffic: Some(Arc::clone(&traffic)),
                 shutdown: shutdown.clone(),
+                held_answer: self.timeouts.hold_answer,
             },
             relaying: self.relaying,
             traffic,

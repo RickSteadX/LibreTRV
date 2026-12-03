@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | the gear's parts | the bound weapon, hat and face of the active class: for each entry of the class file's field 9 of the item's type, a part at the entry's attach point (`AP_hat` for a hat, `AP_face` for a face) with the item's blueprint, the entry's field 3 as the part's field 4 for a weapon, and for a hat or face the head's scale as its field 3; when the entry names an effects point, the item's effects (0x100 field 9) in the part at that point, which holds no blueprint when it is another one | FACT `FUN_1407c0850`, `FUN_1407c0c20`, `FUN_14077d800`, `FUN_14077d8b0`, `FUN_14077dec0`; OBSERVED in the goldens' players |
 //! | the keys | each attach point the class file names, part or effects, at its own key in file order (the knight's `AP_r_prop` 0 and `AP_hat` 1, the gunslinger's `prop_r_JNT`, `VFX_weapon_r`, `prop_l_JNT`, `VFX_weapon_l` 0 to 3 and `AP_hat` 4), then the skin's parts; a piece put on later goes back to its point's key | OBSERVED: the official rigs at an entry held the gear's parts first in that order, then the skin; ours that a part keeps one key while its point is used (below) |
-//! | the head | field 8 the hat's blueprint and field 9 the face's while each shows, field 0 the bits a hat (1) or helmet (2) and a face (4) set | FACT `FUN_1407c3d70`, `FUN_140667e80`; OBSERVED (field 8 the hat part's blueprint in 237 of 237 stranger entities with a hat part) |
+//! | the head | field 8 the hat's blueprint and field 9 the face's while each shows, field 0 the bits a hat (1) or helmet (2) and a face (4) set, field 7 the active class (OBSERVED 190 of 190 arrivals, 103-473) | FACT `FUN_1407c3d70`, `FUN_140667e80`; OBSERVED (field 8 the hat part's blueprint in 237 of 237 stranger entities with a hat part) |
 //! | the helmet | a hat whose appearance is a `Helmet` hides the face: 0x84 field 2's element of the face gets 8, and the face has no part and no head field | FACT `FUN_1407c3fb0`, `FUN_1407c1db0`; OBSERVED 0x8 at the face of all 170 player entities whose face item had no part |
 //! | the fishing pole | while its player fishes, a part of the pole's model at `AP_pole` after every other part, its weapon hidden ([`POLE_HIDES_WEAPON`]) | FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer: the pole's part in, the weapon's out, and back at the reset |
 //! | hidden slots | a slot whose 0x84 field 2 element has any of the low 17 bits shows nothing: the weapon while its player rides, glides, builds or is dead, the reasons its client sets (`crate::world::actions`) | FACT `FUN_1407c0850`; OBSERVED: the weapon's parts went with every mount and came back with the dismount |
@@ -17,7 +17,8 @@
 //! A change of the look goes as the deltas the official server sent (items section 3.4): a part
 //! added or replaced is a map entry inserted at its key with the fields that are not the client's
 //! defaults (op 1), a part gone is removed (op 3), and the map's count is its size after; the
-//! head's changed fields and the face's hide element. A rig of another skeleton (a class switch)
+//! head's changed fields, its mode with any change of the hat or the face (OBSERVED na), and the
+//! face's hide element; a style, its class's element with the changed names alone (OBSERVED na). A rig of another skeleton (a class switch)
 //! goes whole. ([`Look::delta`].)
 //!
 //! Ours: a part that goes and comes back (an unequip and an equip, a mount and a dismount) takes
@@ -447,6 +448,7 @@ impl GearLooks {
             mode,
             hat: shown(&hat),
             face: shown(&face),
+            class: profile.active_class,
             custom: match profile.heads.is_empty() {
                 true => Default::default(),
                 false => (profile.heads.clone(), profile.active_class),
@@ -675,6 +677,9 @@ pub struct Head {
     pub hat: String,
     /// Field 9: the face's blueprint, empty for none.
     pub face: String,
+    /// Field 7: the active class's wire number, 0x14 f2's (OBSERVED in 190 of 190 arrivals, aw
+    /// and na, 103-473).
+    pub class: i64,
     /// Fields 5 and 6: the barbershop's head of each class, by wire number, and the active
     /// class's number; empty for a player whose classes have none.
     pub custom: (CustomHeads, i64),
@@ -803,6 +808,7 @@ impl Look {
         if !self.head.face.is_empty() {
             head.set(9, Val::Str(self.head.face.clone()))?;
         }
+        head.set(7, Val::Int(self.head.class))?;
         let (heads, class) = &self.head.custom;
         if !heads.is_empty() {
             let state = |at: i64| heads.get(&at).map_or_else(Obj::new, CustomHead::state);
@@ -855,7 +861,10 @@ impl Look {
             None
         } else {
             let mut head = Delta::new(HEAD)?;
-            if self.head.mode != before.head.mode {
+            // The mode goes with any change of the hat or the face, the same or not (OBSERVED na,
+            // 6 of 6 hat and face equips).
+            let worn = |head: &Head| (head.mode, head.hat.clone(), head.face.clone());
+            if worn(&self.head) != worn(&before.head) {
                 head.set(0, Val::Int(self.head.mode))?;
             }
             if self.head.hat != before.head.hat {
@@ -863,6 +872,9 @@ impl Look {
             }
             if self.head.face != before.head.face {
                 head.set(9, Val::Str(self.head.face.clone()))?;
+            }
+            if self.head.class != before.head.class {
+                head.set(7, Val::Int(self.head.class))?;
             }
             // A barbershop head changed, or another class's shows (a switch): its element and,
             // where the class has one, f6 (ours: a class without one keeps the head shown).
@@ -911,10 +923,15 @@ pub(crate) fn styles_body(profile: &PlayerProfile) -> Result<Body, BuildError> {
 
 /// The element of 0x1B6 field 0 of the class `class`: `{f0: its names by item type}`.
 fn class_styles(profile: &PlayerProfile, class: usize) -> Val {
+    Val::Obj(Obj::new().with(0, Val::List(style_names(profile, class))))
+}
+
+/// The style names of `profile`'s class `class` by item type ([`STYLE_SLOTS`]), empty for none.
+fn style_names(profile: &PlayerProfile, class: usize) -> Vec<Val> {
     let styles = i64::try_from(class)
         .ok()
         .and_then(|class| profile.styles.get(&class));
-    let names = (0..STYLE_SLOTS)
+    (0..STYLE_SLOTS)
         .map(|item| {
             let name = i64::try_from(item)
                 .ok()
@@ -923,13 +940,12 @@ fn class_styles(profile: &PlayerProfile, class: usize) -> Val {
                 .unwrap_or_default();
             Val::Str(name)
         })
-        .collect();
-    Val::Obj(Obj::new().with(0, Val::List(names)))
+        .collect()
 }
 
 /// The delta of 0x1B6 from `before`'s styles to `after`'s: each class whose styles changed, its
-/// element with its names whole (OBSERVED: one name changed in the official delta); `None` when no
-/// class's changed.
+/// element with the names that changed alone (OBSERVED na 11:21: one class's element, one name in
+/// it); `None` when no class's changed.
 ///
 /// # Errors
 ///
@@ -941,9 +957,15 @@ pub(crate) fn styles_change(
     let mut delta = Delta::new(STYLES)?;
     let mut any = false;
     for class in 0..CLASS_COUNT {
-        let element = class_styles(after, class);
-        if class_styles(before, class) != element {
-            delta.set_index(0, CLASS_COUNT as u64, class as u64, element)?;
+        let was = style_names(before, class);
+        let items: Vec<(u64, Val)> = (style_names(after, class).into_iter().enumerate())
+            .filter(|(item, name)| was[*item] != *name)
+            .map(|(item, name)| (item as u64, name))
+            .collect();
+        if !items.is_empty() {
+            let count = STYLE_SLOTS as u64;
+            let names = Obj::new().with(0, Val::Elements { count, items });
+            delta.set_index(0, CLASS_COUNT as u64, class as u64, Val::Obj(names))?;
             any = true;
         }
     }
@@ -952,6 +974,7 @@ pub(crate) fn styles_change(
 
 #[cfg(test)]
 mod tests {
+    use libretrv_content::binfab::Value;
     use libretrv_entity::{Change, ComponentView};
     use libretrv_world::EntityId;
     use libretrv_world::inventory::Slot;
@@ -1110,6 +1133,7 @@ mod tests {
                 mode: 1 | 4,
                 hat: "zq_hat.blueprint".into(),
                 face: "zq_face.blueprint".into(),
+                class: 1,
                 ..Head::default()
             }
         );
@@ -1117,7 +1141,13 @@ mod tests {
         // Without gear the skin keeps its keys, after the class's points.
         let bare = look(&PlayerProfile::new("Zq", 1, [0.0; 3]));
         assert_eq!(bare.parts.keys().copied().collect::<Vec<_>>(), [6, 7]);
-        assert_eq!(bare.head, Head::default());
+        assert_eq!(
+            bare.head,
+            Head {
+                class: 1,
+                ..Head::default()
+            }
+        );
     }
 
     #[test]
@@ -1136,6 +1166,7 @@ mod tests {
                 mode: 2,
                 hat: "zq_helm.blueprint".into(),
                 face: String::new(),
+                class: 1,
                 ..Head::default()
             }
         );
@@ -1283,12 +1314,22 @@ mod tests {
             names[item_type::HAT as usize],
             Val::Str("ZQ_Crown.blueprint".into())
         );
+        // One class's element, the hat's name alone in it (na's form).
         let change = styles_change(&hat, &styled).unwrap().unwrap();
-        let delta = ComponentView::parse_delta(STYLES, &change).unwrap();
-        let classes = delta.patch(0, 0).unwrap();
-        assert_eq!(classes.count, CLASS_COUNT as u64);
-        assert_eq!(classes.entries.len(), 1);
-        assert_eq!(classes.entries[0].0, 1);
+        let doc = libretrv_content::binfab::parse_sections_delta(&change);
+        let Some(Value::VectorDelta { count, entries, .. }) = doc.sections[0].get(0) else {
+            panic!("{:?}", doc.sections[0].get(0));
+        };
+        let [(1, Value::Object(class))] = &entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_eq!(*count, CLASS_COUNT as u64);
+        let Some(Value::VectorDelta { count, entries, .. }) = class.get(0) else {
+            panic!("{class:?}");
+        };
+        assert_eq!(*count, STYLE_SLOTS as u64);
+        let at: Vec<u64> = entries.iter().map(|(at, _)| *at).collect();
+        assert_eq!(at, [item_type::HAT as u64]);
         assert_eq!(styles_change(&hat, &hat).unwrap(), None);
         assert!(looks.fits(1, item_type::HAT));
         assert!(!looks.fits(1, item_type::WEAPON_BOW));

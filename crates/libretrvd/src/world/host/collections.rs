@@ -31,6 +31,12 @@
 //! since those once paid no collectable, and turns the switch on for the accounts of
 //! `admin.chat_accounts`, the admin's own test accounts ([`WorldHost::settle_collections`]).
 //!
+//! A player's favourites, the collectables it starred (`SetFavorite`) and reordered
+//! (`SwapFavoritePositions`), are kept per kind by position ([`FAVORITES_KEY`],
+//! [`crate::world::content::Favorites`]) and shown in each kind object's f2; a change answers
+//! with the kind's f2 whole, and a swap of a key that is no favourite with `OnSwapFavoriteFail`
+//! (FACT, `FUN_140651020`). The client waits for the answer (FACT).
+//!
 //! Recipes are kind 1: every player knows those that need no unlocking, which the builder lists,
 //! and those it unlocked are the store's [`RECIPE_COLLECTION`] rows, which an admin's
 //! `collection.grant` and `collection.remove` of kind recipe add and delete. A player in a world
@@ -50,9 +56,14 @@ use tracing::{debug, error, info, warn};
 
 use super::badges::BADGES_KEY;
 use super::progress::MASTERY_PAID_KEY;
-use super::{COLLECTIONS_KEY, Member, WorldHost};
+use super::{COLLECTIONS_KEY, Delivery, EquipRefusal, Member, WorldHost};
 use crate::admin::audit;
-use crate::world::content::{Collected, HubEntry, PlayerProfile};
+use crate::protocol;
+use crate::world::content::{Collected, Favorites, HubEntry, PlayerProfile};
+
+/// The key of `profile_meta`'s `extra` under which trvd keeps an account's favourites
+/// ([`crate::world::content::Favorites`]).
+pub(crate) const FAVORITES_KEY: &str = "favorites";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps an account's all-collections
 /// switch (module docs): `true` on, absent or `false` off.
@@ -184,6 +195,75 @@ pub(super) fn chosen_bonuses(
 }
 
 impl WorldHost {
+    /// `session`'s player starred (`on`) or unstarred the collectable `key` of kind `kind` in its
+    /// collections window (`SetFavorite (int kind, string key, bool)`, `crate::world::game`), as
+    /// [`Favorites::star`] changes them; the store keeps them and its client gets the kind's f2.
+    /// A star of a key the window does not list is refused; one that changes nothing answers
+    /// nothing.
+    pub(crate) fn set_favorite(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (kind, key): (i64, &str),
+        on: bool,
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        if on && !self.entry.players().lists(kind, key) {
+            return Err(EquipRefusal::Unknown);
+        }
+        let mut favorites = member.favorites.clone();
+        if !favorites.star(kind, key, on) {
+            return Ok(());
+        }
+        self.keep_favorites(store, session, kind, favorites)
+    }
+
+    /// `session`'s player moved its favourite `a` of kind `kind` to `b`'s place in its
+    /// collections window, and `b` to `a`'s (`SwapFavoritePositions (int kind, string a, string
+    /// b)`, `crate::world::game`): kept and answered as [`WorldHost::set_favorite`]; when either
+    /// is no favourite, nothing changes and its client gets `OnSwapFavoriteFail (int kind)`
+    /// (FACT, `FUN_140651020`, `FUN_1406511a0`).
+    pub(crate) fn swap_favorites(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        kind: i64,
+        (a, b): (&str, &str),
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let mut favorites = member.favorites.clone();
+        if !favorites.swap(kind, a, b) {
+            let failed = protocol::swap_favorite_failed(member.entity.0, kind);
+            self.deliver_frame(session, vec![failed], Delivery::Reliable);
+            return Ok(());
+        }
+        self.keep_favorites(store, session, kind, favorites)
+    }
+
+    /// `session`'s player's favourites become `favorites`, changed in kind `kind`: stored, held,
+    /// and its kind object's f2 sent whole to its own client, a map the client clears first
+    /// (FACT, the map reader's ops; ours the form, which no capture shows).
+    fn keep_favorites(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        kind: i64,
+        favorites: Favorites,
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        self.store_extra(store, account, FAVORITES_KEY, &favorites)?;
+        let update = protocol::favorites_update(entity.0, kind, &favorites.of(kind));
+        if let Some(member) = self.members.get_mut(&session) {
+            member.favorites = favorites;
+        }
+        match update {
+            Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
+            Err(error) => error!(%error, kind, "the favourites' answer could not be built"),
+        }
+        Ok(())
+    }
+
     /// Whether `account` begins in the tutorial (`world.tutorial`): it is on the new-account
     /// start ([`new_start`]) and new accounts begin there. It goes without what the tutorial
     /// gives, trvd's stand-ins ([`Collected::no_stand_ins`]), until play gives it.

@@ -1090,14 +1090,14 @@ fn players_see_each_others_built_entity() {
     );
     // Bob gets the class switch's changes, the ability bar first and the class progression
     // after the animation, the rig and the bindings, as the official update has them; the
-    // head's scale last. The bar's delta holds the two new abilities alone; the class inventory
+    // head's class (f7) and scale last. The bar's delta holds the two new abilities alone; the class inventory
     // stays as it is, every class's gear held at once.
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 6)));
     let components = update_components(&told[0]);
     let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(kinds, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
+    assert_eq!(kinds, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0xdc, 0x178]);
     assert_eq!(prefab_ids(&components[0].1), fresh[..2]);
     assert_eq!(slots(&components), [39]);
     let class = ComponentView::parse(0x14, &components[5].1).unwrap();
@@ -1124,7 +1124,7 @@ fn players_see_each_others_built_entity() {
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 0)));
     let components = update_components(&told[0]);
     let switched: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(switched, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
+    assert_eq!(switched, [0x194, 0x52, 0x50, 0x84, 0x14, 0xdc, 0x178]);
     assert_eq!(prefab_ids(&components[0].1), again[..2]);
     // A switch to the class she has changes nothing: her ids stay, nobody is told.
     let same = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
@@ -4659,7 +4659,7 @@ fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays
     let common = Fish {
         rarity: 0,
         tags: vec!["common_01".into()],
-        size: 0,
+        ..Fish::default()
     };
     content.fishing.fish.insert(COMMON.into(), common);
     content.fishing.weights.insert(0, [1.0, 20.0]);
@@ -22184,6 +22184,11 @@ fn challenge_fixture() -> Fixture {
 
 /// [`challenge_fixture`] with the dungeon challenges `more`, `(key, biome path)`, in its table.
 fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
+    challenge_fixture_of(more, &[5, 40, 99])
+}
+
+/// [`challenge_fixture_with`], each challenge's levels of the `goals`.
+fn challenge_fixture_of(more: &[(&str, &str)], goals: &[i64]) -> Fixture {
     use crate::protocol::challenges::{CHALLENGE_SERVICE_COMPONENT, service_body};
 
     use crate::world::content::{Catalog, ChallengesData, PlayerBuilder, Schedule, StoreData};
@@ -22196,8 +22201,7 @@ fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
     service.push_raw(CHALLENGE_SERVICE_COMPONENT, service_body(None));
     let entry = HubEntry::synthetic(None).unwrap();
     let entry = entry.with_sent_service(CHALLENGE_SERVICE, service.assemble().into());
-    let levels = [5, 40, 99]
-        .into_iter()
+    let levels = (goals.iter().copied())
         .zip(1..)
         .map(|(goal, level)| ChallengeLevel {
             name: "$zq_highlands".to_owned(),
@@ -22233,6 +22237,7 @@ fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
         ("challenge_level_1", claim(DRAGON_COIN, 1)),
         ("challenge_level_2", claim(DRAGON_CACHE, 1)),
         ("challenge_level_3", claim(DRAGON_CACHE, 1)),
+        ("challenge_level_4", claim(DRAGON_CACHE, 1)),
     ];
     let claims = Claims::from_claims(claims.map(|(key, claim)| (key.to_owned(), claim)));
     let item = |prefab: &str, name: &str| ItemDef {
@@ -22752,6 +22757,67 @@ fn a_dungeon_in_the_hours_biome_pays_each_tier_once() {
     challenge_chest(&mut f, 1, Biome::Highlands);
     assert!(challenge_status(&challenge_told(&mut to_alice).concat()).is_empty());
     assert_eq!(stored_progress(&mut f), (Some(3), Some(6)));
+}
+
+/// A coin game's end with a score of 131 over thresholds of 25, 50, 100 and 130 (made up) pays its
+/// four levels in one frame: `OnLevelCompleted` 1, the day's bonus, `OnLevelCompleted` 2 to 4,
+/// then one own update, the status before the five receipts, and no chat line (OBSERVED aw,
+/// notes/aw/coin.md section 6).
+#[test]
+fn a_coin_game_score_of_131_pays_four_levels_in_one_frame_with_no_chat_line() {
+    use libretrv_codec::Secret;
+    const KEY: &str = "highlands_quest";
+    let mut f = challenge_fixture_of(&[], &[1, 1, 1, 1]);
+    let alice = f.account("Alice");
+    master(&mut f, alice, 10);
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), TUESDAY_14 + 60_000);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.host.think(&mut f.store, Instant::now());
+    drain(&mut to_alice);
+
+    let run = crate::world::content::Run {
+        key: KEY.to_owned(),
+        starts_ms: TUESDAY_14,
+        ends_ms: TUESDAY_14 + 1_200_000,
+    };
+    let reached = crate::world::content::levels_reached(&[25.0, 50.0, 100.0, 130.0], 131);
+    f.host
+        .pay_minigame(&mut f.store, SessionId(1), &run, reached);
+    let frames = challenge_told(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("not one frame: {}", frames.len());
+    };
+    let key = || Param::Text(Secret::new(KEY.as_bytes().to_vec()));
+    let level = |n| ("OnLevelCompleted".to_owned(), vec![key(), Param::Int(n)]);
+    let events: Vec<(String, Vec<Param>)> = (frame.iter())
+        .filter_map(|message| wire::WorldNetEvent::from_raw(message).ok())
+        .map(|event| {
+            let params = net_event::parse_params(&event.params.bytes).unwrap();
+            (event.event_name, params)
+        })
+        .collect();
+    let granted = ("OnDailyBonusGranted".to_owned(), Vec::new());
+    assert_eq!(events, [level(1), granted, level(2), level(3), level(4)]);
+    let own = &frame[5];
+    let components: Vec<u64> = update_components(own).into_iter().map(|(c, _)| c).collect();
+    let wanted = [
+        protocol::challenges::CHALLENGES_COMPONENT,
+        protocol::CLAIMS_COMPONENT,
+    ];
+    assert_eq!(components, wanted);
+    let levels = (1..=4).map(|n| format!("challenge_level_{n}"));
+    let paid: Vec<String> = std::iter::once("challenge_daily".to_owned())
+        .chain(levels)
+        .collect();
+    assert_eq!(receipts(std::slice::from_ref(own)), paid);
+    assert_eq!(challenge_status(frame), [((5, 0), Some(0))]);
+    let line = protocol::world_line("").type_id;
+    assert!(
+        frame.iter().all(|message| message.type_id != line),
+        "{frame:?}"
+    );
 }
 
 /// On a Friday each claim of the first tier is paid twice (2 + 10 Dragon Coins), three times for a

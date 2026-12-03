@@ -249,3 +249,112 @@ async fn the_all_collections_switch_owns_everything_at_once_and_earned_keeps_the
     notes.sort();
     assert_eq!(notes, ["all to earned", "earned to all"]);
 }
+
+/// The badges (kind 14, 0x1BC f15) a player starred, by position, in a 0x1BC body or update.
+fn starred_badges(body: &[u8]) -> Vec<(u64, String)> {
+    let view = libretrv_entity::ComponentView::parse(0x1bc, body).unwrap();
+    let Some(Val::Obj(badges)) = view.get(0, 15) else {
+        panic!("the badges: {:?}", view.get(0, 15));
+    };
+    let Some(Val::Map(starred)) = badges.get(0, 2) else {
+        panic!("the starred badges: {:?}", badges.get(0, 2));
+    };
+    let key = |element: &Val| match element {
+        Val::Obj(element) => match element.get(0, 0) {
+            Some(Val::Str(key)) => key.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    starred
+        .iter()
+        .map(|(at, element)| (*at, key(element)))
+        .collect()
+}
+
+/// A badge starred (`SetFavorite`), reordered (`SwapFavoritePositions`) and unstarred keeps its
+/// place after a fresh entry: the HUD tracker and the Journal read 0x1BC f15 f2 in rising
+/// position, and a swap of a badge that is no favourite fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starred_badge_stays_first_after_reentry() {
+    use libretrv_codec::{Blob, RawMessage};
+    use libretrvd::world::content::PlayerBuilder;
+    use libretrvd::world::net_event::{self, Param};
+
+    const BADGE_GLYPH: u64 = 900_000_000_000_973;
+    const BADGE_EMAIL: &str = "zq.badges@example.invalid";
+    let [a, b, c] = ["zq_a", "zq_b", "zq_c"].map(|name| format!("collections/badge/{name}"));
+    let badges = vec![a.clone(), b.clone(), c.clone()];
+    let players = PlayerBuilder::synthetic().with_owned_only(14, badges);
+    let entry = libretrvd::HubEntry::synthetic_with(players, None).unwrap();
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(entry)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(BADGE_GLYPH, "Zq Badges").await;
+    let event = |own: u64, name: &str, params: &[Param]| -> RawMessage {
+        wire::WorldNetEvent {
+            entity_id: own,
+            params: Blob::new("NetEventParams", net_event::encode_params(params)),
+            event_name: name.to_owned(),
+            event_constant: Some(222),
+            ..Default::default()
+        }
+        .to_raw()
+    };
+    let star = |own, key: &str, on: bool| {
+        let on = Param::Uint(u64::from(on));
+        event(own, "SetFavorite", &[Param::Int(14), Param::text(key), on])
+    };
+    let swap = |own, x: &str, y: &str| {
+        let keys = [Param::Int(14), Param::text(x), Param::text(y)];
+        event(own, "SwapFavoritePositions", &keys)
+    };
+    let listed = |pairs: &[(u64, &String)]| -> Vec<(u64, String)> {
+        pairs
+            .iter()
+            .map(|(at, key)| (*at, (*key).clone()))
+            .collect()
+    };
+
+    let mut player = enter(&harness, BADGE_GLYPH, BADGE_EMAIL, 1).await;
+    let own = player.entity;
+    // Each star takes the place after the highest.
+    for key in [&a, &b, &c] {
+        player.world.send(&star(own, key, true)).await;
+    }
+    let mut shown = Vec::new();
+    for _ in 0..3 {
+        shown = starred_badges(&next_collections(&mut player).await);
+    }
+    assert_eq!(shown, listed(&[(0, &a), (1, &b), (2, &c)]));
+    // C to the front, B unstarred: the places are not closed up.
+    player.world.send(&swap(own, &a, &c)).await;
+    let swapped = starred_badges(&next_collections(&mut player).await);
+    assert_eq!(swapped, listed(&[(0, &c), (1, &b), (2, &a)]));
+    player.world.send(&star(own, &b, false)).await;
+    let unstarred = starred_badges(&next_collections(&mut player).await);
+    assert_eq!(unstarred, listed(&[(0, &c), (2, &a)]));
+    // A swap with B, no favourite now, fails and changes nothing.
+    player.world.send(&swap(own, &a, &b)).await;
+    loop {
+        let message = player.world.next().await;
+        assert_ne!(message.type_id, wire::WorldEntityUpdate::TYPE_ID);
+        let Ok(event) = wire::WorldNetEvent::from_raw(&message) else {
+            continue;
+        };
+        if event.event_name == "OnSwapFavoriteFail" {
+            let params = net_event::parse_params(&event.params.bytes).unwrap();
+            assert_eq!(params, [Param::Int(14)]);
+            assert_eq!(event.event_constant, Some(222));
+            break;
+        }
+    }
+
+    // A fresh entry holds them where they were: C first.
+    drop(player);
+    harness.wait_for_sessions(0).await;
+    let again = enter(&harness, BADGE_GLYPH, BADGE_EMAIL, 2).await;
+    assert_eq!(starred_badges(&entered(&again)), unstarred);
+}

@@ -1,4 +1,58 @@
 # The undead family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-rows: {}
+rows:
+  # The Cursed Vale (biome/highlands_undead): a flat plain at y 82 to 95 and tablelands at 108 to 117 joined by long
+  # even ramps, over one flat cave band open in places as pits, and soil dells. Fitted to the capture of 2026-11-26
+  # (worlds 08, 10, 20, 30; 922 k natural block columns; survey-undead sections 1 and 3) with the wg2 toolkit, OBSERVED
+  # unless marked. The noises are the exe's 2D simplex; the fits are statistical, not the official node trees.
+  highlands_undead: &vale
+    shape: vale
+    # The interior's surface comes back 12 to 20 blocks in.
+    blend: 20
+    # 3:0 under the soil down to 44 - 2.1 d blocks at d from a zone border (41 37 33 30 26 22 18 14 11 at 0 to 16), on
+    # every zone border and about one in five hex borders inside a zone.
+    wedge: {depth: [44, 2.1], same_zone: 0.2}
+    params:
+      surface:
+        # Plateaus where the mask runs over its level: at the same places in every world (the surfaces of two worlds
+        # correlate at 0.76 with the same plateau placement); 25 % of the land at 102 or more, 12 to 31 % a world. The
+        # level gives 22 % over an 11,000-block square, and the width ramps of 0.31 a block over 16 blocks (median;
+        # official 0.27); the offset (ours) is one at which the harness's sample holds about as much (18.5 %).
+        mask: {wave: 560, octaves: 3, offset: [-2500, 8800]}
+        level: -0.07
+        width: 0.65
+        # The plain, 82 to 96, and the tablelands' tops, 111 to 118: each world's own detail (ours), shared by its
+        # undead zones. The plain's short wave puts 36 % of the columns in 5x5 windows of one height.
+        floor:
+          mean: 89
+          terms: [{relief: 7, fbm: {wave: 320, offset: [0, 0]}}, {relief: 0.6, fbm: {wave: 96, offset: [500, 500]}}]
+        top: {mean: 115, terms: [{relief: 3, fbm: {wave: 160, octaves: 2, offset: [0, 0]}}]}
+      # The cave band, seed-free: on 16.6 % of the natural columns, 49 % of 64-block tiles free of it; floor 56-60 on
+      # 66 % (q10/50/90 56/59/68), ceiling q10/50/90 72/78/91, gap q25/50/75 15/18/21, roof 10/14/19; the gap 13, 18
+      # and 19 at 1, 2 and 3+ columns in from a wall.
+      lens:
+        gate: {fbm: {wave: 440, octaves: 2, offset: [-5300, 2900]}, level: 0.16}
+        passages: {fbm: {wave: 96, octaves: 2, offset: [1700, 6100]}, width: 0.25}
+        wall: [0.5, 1.6]
+        centre: 67.5
+        upper: 30
+        # Floor medians 59 under tops to 107, 63 at 108-113, 64 at 114 and over.
+        floor: {base: 58.7, noise: {wave: 48, offset: [-900, -4400]}, amp: 2.5, lift: [106, 0.6]}
+        # Ceiling medians 76 / 78 / 79 / 81 / 87 / 93 under tops of 84-89 / 90-95 / 96-101 / 102-107 / 108-113 / 114+.
+        roof: {from: 70.5, slope: 0.72, least: 8, most: 24, noise: {wave: 32, offset: [4500, 800]}, amp: 2}
+        # The mouths: pits of 20+ columns 5+ under their 12-block ring, 13 per 100 k natural columns (10 away from lots
+        # and dungeons), depth q50/75/90 11/23/28; steps of 6+ 7.4 per 1,000 columns, 79 % beside a cave, half of them
+        # a lip of 2-3 cells over 17 of air (q50) over the pit's floor or its ramp; overhanging edges on 1.2 % of the
+        # columns. The noise and the lips' widths are ours, fitted to those counts.
+        mouths: {fbm: {wave: 100, octaves: 2, offset: [2600, -3900]}, level: 0.3, ramp: 0.15, open: 0.9, thin: 0.3,
+          lip: 2.5, undercut: 0.8, slope: 1.2, overhang: 18}
+      # Dells with no cave under them, 43 % of the pits: soil V-shapes, one side a cliff under a lip; the pits away
+      # from lots and dungeons bottom at q10/50/90 60/76/96, 5/11/27 deep (ours: their own noise, seed-free).
+      dells: {fbm: {wave: 150, octaves: 2, offset: [-6100, -2700]}, level: 0.5, ramp: 0.2, depth: 15,
+        sides: {wave: 60, offset: [3300, 1500]}, rim: -0.4, cliff: 8, lip: 2}
+      # Dells, voids and mouths reach their full depth 6 blocks from another zone's warped outline (ours, design wg2
+      # 3.11).
+      fade: 6
+  # trvd's own recipes' undead zones.
+  undead: *vale

@@ -676,7 +676,12 @@ StartQuest: {component: 1055, params_handled: [[]]}
 StartSpecial: {component: 44, params_handled: [[]], params_sent: [[string, bool]]}
 StartZoneChange: {params_sent: [[]]}
 StartedPlacement: {component: 419, params_handled: [[uint_or_bool]], params_sent: [[bool]]}
-SwapFavoritePositions: {component: 222, params_handled: [[]], params_sent: [[int, string]]}
+SwapFavoritePositions:
+  component: 222
+  params_handled: [[]]
+  params_sent: [[int, string, string]]
+  notes: '(int kind, string key, string key), the two favourites trading positions: the client''s sender FUN_1406511a0 writes
+    all three (FACT, read by hand where the seed has two).'
 SwapItemsWithinInventory:
   params_handled: [[int64]]
   params_sent: [[int64, int, int, int, int]]

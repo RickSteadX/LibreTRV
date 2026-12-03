@@ -1,7 +1,8 @@
 //! The coin collection minigame's map: its coins, where its players stand, and the block entity
 //! a coin's cell carries (docs/flows.md, the hourly challenge's minigames).
 //!
-//! A map is a POI blueprint of the dungeon archive stamped unturned ([`crate::pads::Pads::poi`]).
+//! A map is a POI blueprint of the dungeon archive stamped unturned ([`crate::pads::Pads::poi`]),
+//! lowered where it would leave the column's top ([`fitted_offset`]).
 //! A coin is a cell of block type [`COIN_KIND`] whose value says its kind ([`SMALL_COIN`],
 //! [`LARGE_COIN`], [`TIME_PICKUP`]; FACT, the `prefabs/placeable/block/gameplay/pickup_coin_*`
 //! prefabs), with a block entity naming its prefab and, by player entity, who took it
@@ -11,7 +12,10 @@
 //! the others (FACT, the block entity's reads `FUN_140557840` and `FUN_140557920`).
 
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
+use libretrv_content::dungeon::Kit;
 
+use crate::columns::COLUMN_HEIGHT;
+use crate::dungeons::{Layout, Placed};
 use crate::pads::Pads;
 
 /// The block type of a coin: 160, "Collision Target" (FACT, the client's block registrations and
@@ -51,6 +55,26 @@ pub struct Coin {
 #[must_use]
 pub fn pickup_value(data: u32) -> u32 {
     data & 0xFF
+}
+
+/// Where the one-piece map `kit` stands for the offset `offset`: there when its top stays under
+/// the column's top, else lowered until its top cell is the column's top (ours: the observed
+/// offset is that of FountainIsland, 119 cells tall; at its height the archive's greenElevation, 202
+/// tall, and Radiant Run, 210, would leave the column, so their worlds could not be made).
+#[must_use]
+pub fn fitted_offset(kit: &Kit, offset: [i32; 3]) -> [i32; 3] {
+    let root = Placed {
+        piece: 0,
+        turns: 0,
+        offset: [0, 0, 0],
+    };
+    let layout = Layout {
+        placed: vec![root],
+        queries: 0,
+    };
+    let (_, high) = layout.bounds(kit);
+    let [x, y, z] = offset;
+    [x, y.min(COLUMN_HEIGHT - 1 - high[1]), z]
 }
 
 /// The prefab a pickup cell's block entity `record` names: its first section's field 6.
@@ -264,6 +288,46 @@ mod tests {
         assert!(!pads.cell(41, 61, 41).is_solid());
         let body = &pads.cells(0).unwrap().records(40, 40)[0].1;
         assert_eq!(body, &coin_body(prefab, &[]));
+    }
+
+    /// A map taller than the column leaves above the offset stands lower, its top at the
+    /// column's top, and is stamped; a short map keeps the offset.
+    #[test]
+    fn a_map_too_tall_for_the_offset_stands_lower() {
+        use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};
+        use libretrv_content::dungeon::{KitLimits, load_poi};
+
+        use crate::dungeons::FilePieces;
+
+        // A map's file stays while its kit is stamped: its cells are read from it.
+        let dir = tempfile::tempdir().unwrap();
+        let map = |height: i32| {
+            let voxels = (0..height).map(|y| Voxel {
+                pos: [0, y, 0],
+                block_type: 3,
+                colour: Colour { r: 0, g: 0, b: 9 },
+                flags: 0,
+            });
+            let path = dir
+                .path()
+                .join(format!("e_g_minigame_collect_zq{height}.blueprint"));
+            let bytes = Blueprint::from_voxels(voxels, Vec::new());
+            std::fs::write(&path, blueprint::encode(&bytes).unwrap()).unwrap();
+            load_poi(&path, &KitLimits::DEFAULT).unwrap()
+        };
+        let offset = [64, 90, 64];
+        // greenElevation's 202 cells.
+        let tall = map(202);
+        let fitted = fitted_offset(&tall, offset);
+        assert_eq!(fitted, [64, 54, 64]);
+        let source = FilePieces::new(KitLimits::DEFAULT);
+        let stamped = |kit, at| Pads::poi(std::sync::Arc::new(kit), at, &source, stand_record);
+        assert!(stamped(tall.clone(), offset).is_err());
+        let pads = stamped(tall, fitted).unwrap();
+        assert!(pads.cell(64, COLUMN_HEIGHT - 1, 64).is_solid());
+        assert!(pads.cell(64, 54, 64).is_solid());
+        // FountainIsland's 119 cells fit where they were seen.
+        assert_eq!(fitted_offset(&map(119), offset), offset);
     }
 
     #[test]

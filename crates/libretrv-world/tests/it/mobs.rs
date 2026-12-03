@@ -4265,7 +4265,8 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
     };
     let from = put(&mut t, &god, god.position, 3.0);
     strike(&mut t, &god, from, 0.85, now);
-    put(&mut t, &god, god.position, 100.0);
+    // Out of their way, but within the 86 blocks a player is shown mobs (`mob_view_enter`).
+    put(&mut t, &god, god.position, 80.0);
     now += TICK;
     let told = to(&t.registry.tick(now), 1);
     assert!(told.len() <= 400, "{} events at their births", told.len());
@@ -4310,9 +4311,9 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
     let (left, landed) = (close(&places(&t, now)), landed.unwrap());
     assert!(3 * left <= 2 * landed, "{left} of {landed}");
     assert!(pushed > 0);
-    // A second one, hit to 15 % 100 blocks ahead of the first, brings the 9 left of the Titans'
+    // A second one, hit to 15 % 60 blocks ahead of the first, brings the 9 left of the Titans'
     // 100.
-    put(&mut t, &god, god.position, -100.0);
+    put(&mut t, &god, god.position, -60.0);
     let other = titan(&mut t, now);
     let from = put(&mut t, &other, other.position, 3.0);
     strike(&mut t, &other, from, 0.85, now);

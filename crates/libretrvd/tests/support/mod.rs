@@ -108,6 +108,7 @@ pub fn timeouts() -> Timeouts {
         world_time_sync: Duration::from_secs(600),
         world_login: Duration::from_secs(10),
         shutdown_grace: Duration::from_secs(5),
+        hold_answer: None,
     }
 }
 

@@ -8,9 +8,10 @@ rows:
   # of a world takes the family's seed, so they share one sea.
   pirate01: &pirate01
     shape: isles
-    # The coasts are the zone blend alone: the official land comes back to its level about 16 blocks in, the isles to
-    # their floor 16 to 20 blocks in. 16 fits the capture's coast best of 8, 12, 16 and 20 (ours, toolkit).
-    blend: 16
+    # The coasts are the zone blend alone: the land's ground reaches this far out over the sea floor. The capture's isles
+    # side of a coast tops 61 / 55 / 50 / 46 / 41 at 1 / 4 / 8 / 12 / 20 blocks; 28 gives 65 / 56 / 49 / 42 / 38, 24 and
+    # 32 each miss a row (ours, toolkit).
+    blend: 28
     params:
       # The shelf where the exe's two-octave simplex at scale 170 (in a sampler 0 to 1, a world offset) runs over its
       # 53.5 % quantile: shelf on 46 % of the open sea, its outline's autocorrelation 1/8/32/64 .978/.828/.394/.026.

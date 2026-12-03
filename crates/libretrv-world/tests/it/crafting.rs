@@ -1135,6 +1135,79 @@ fn the_enhancer_puts_the_gearcraft_tag_on() {
     assert_eq!(piece.rarity, item_rarity::SHADOW5);
 }
 
+/// The Adventurine Boost used from the bag (the T slot uses the same item): a boost, its unique
+/// hour of AdventurineGainBoost +50 put on its player, one taken; a mysticism potion with the same
+/// kind of effect stays a potion.
+#[test]
+fn the_adventurine_boost_raises_the_adventurine_gain() {
+    use libretrv_content::tables::{Modifier, StatEffect};
+    const ITEM: &str = "item/consumable/zq_adventurine_50";
+    const BOOST: &str = "effects/zq/effect_adventurine_50";
+    const POTION: &str = "item/consumable/mysticism/potion/zq_luck";
+    const ADVENTURINE_GAIN: usize = 34;
+    let stats = StatEffect {
+        modifiers: vec![Modifier {
+            stat: ADVENTURINE_GAIN as i64,
+            op: 1,
+            amount: 50.0,
+            label: "adventurine_boost_50".into(),
+            flags: 51,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    };
+    let mut boost = effect(BOOST, 0x110, EffectDetail::Stats(stats), Vec::new());
+    if let Some(effect) = boost.effect.as_mut() {
+        (effect.base.duration, effect.base.unique) = (3_600.0, true);
+    }
+    let stacked = |path: &str, tags: Vec<String>| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        spawns: vec![BOOST.into()],
+        tags,
+        ..ItemDef::new(path)
+    };
+    let items = vec![
+        stacked(ITEM, Vec::new()),
+        stacked(POTION, vec![libretrv_world::boosts::POTION_TAG.into()]),
+    ];
+    let content = Arc::unwrap_or_clone(content())
+        .with_items(ItemCatalog::from_items(items))
+        .with_prefabs(Prefabs::from_prefabs([boost]));
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let (account, at, start) = (t.account("Seeker"), SessionId(1), Instant::now());
+    t.registry
+        .join_hub(&mut t.store, at, PlayerSeed::new(account))
+        .unwrap();
+    let given = [ItemStack::new(ITEM, 2), ItemStack::new(POTION, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &given, &[])
+        .unwrap();
+    let held = |t: &Harness, path: &str| {
+        let inventory = t.registry.inventory(at).unwrap();
+        let (.., slot) = (inventory.items())
+            .find(|(.., slot)| slot.item.prefab == path)
+            .unwrap();
+        i64::try_from(slot.item.id.0).unwrap()
+    };
+    let (item, potion) = (held(&t, ITEM), held(&t, POTION));
+    assert_eq!(t.registry.boost_of(at, potion), None);
+    assert!(t.registry.potion_of(at, potion));
+    assert_eq!(t.registry.boost_of(at, item).as_deref(), Some(BOOST));
+
+    let gain = |t: &Harness| t.registry.stats(at).unwrap().value(ADVENTURINE_GAIN);
+    let before = gain(&t);
+    t.registry.use_boost(at, item, start).unwrap();
+    assert_eq!(gain(&t), before + 50.0);
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(ITEM), 1);
+    // A second while the first runs is refused, as the unique effect's.
+    assert!(t.registry.use_boost(at, item, start).is_err());
+}
+
 /// A mysticism potion drunk from the bag: one of the stack taken and its use's effect put on its
 /// player, cast by itself; an item not tagged a potion is none. Its recipe's completion, the
 /// crafting payout as in the install, does not make it a gearcraft item, which the bag would
@@ -1202,4 +1275,162 @@ fn a_mysticism_potion_drunk_from_the_bag_puts_its_effect_on() {
         .any(|out| matches!(&out.event, WorldEvent::EffectAdded { prefab, .. } if prefab == BREW));
     assert!(brewed, "{events:?}");
     assert_eq!(t.registry.inventory(at).unwrap().count_of(POTION), 2);
+}
+
+/// A tier-3 bait used from the bag puts on the variant of its 0x5C list whose 0x1DE its player
+/// meets, with that variant's uses: the plain one, asking for no recipe tag, as the install's
+/// `bait_trophy_03_splitter` lists it (FACT).
+#[test]
+fn a_tier_three_bait_puts_on_the_variant_its_player_meets() {
+    use libretrv_content::tables::{BAIT_COMPONENT, Bait};
+    const ITEM: &str = "item/consumable/fishingbait/zq_trophy_03";
+    const SPLITTER: &str = "effects/fishingbait/zq_trophy_03_splitter";
+    const PLAIN: &str = "effects/fishingbait/zq_trophy_03";
+    const TAGGED: &str = "effects/fishingbait/zq_trophy_03_rarity";
+    let list = ApplyEffects {
+        effects: vec![TAGGED.into(), PLAIN.into()],
+        ..ApplyEffects::default()
+    };
+    let splitter = effect(SPLITTER, 0x5C, EffectDetail::Apply(list), Vec::new());
+    let tag = || Condition::Tags(vec!["zq_bait_recipe_tag".into()]);
+    let variant = |path, conditions| {
+        let mut prefab = effect(path, BAIT_COMPONENT, EffectDetail::Other, conditions);
+        if let Some(effect) = prefab.effect.as_mut() {
+            effect.base.duration = 7_200.0;
+        }
+        prefab
+    };
+    let plain = variant(PLAIN, vec![Condition::SetNone(vec![tag()])]);
+    let tagged = variant(TAGGED, vec![tag()]);
+    let bait = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        spawns: vec![SPLITTER.into()],
+        ..ItemDef::new(ITEM)
+    };
+    let mut content = Arc::unwrap_or_clone(content())
+        .with_items(ItemCatalog::from_items(vec![bait]))
+        .with_prefabs(Prefabs::from_prefabs([splitter, plain, tagged]));
+    let keys = |uses| Bait {
+        seconds: 7_200.0,
+        uses,
+        rarity: 0,
+        trophy: 6,
+        speed: 3,
+    };
+    content.fishing.baits.insert(PLAIN.into(), keys(125));
+    content.fishing.baits.insert(TAGGED.into(), keys(150));
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let (account, at, start) = (t.account("Angler"), SessionId(1), Instant::now());
+    t.registry
+        .join_hub(&mut t.store, at, PlayerSeed::new(account))
+        .unwrap();
+    t.registry
+        .grant_items(&mut t.store, account, &[ItemStack::new(ITEM, 2)], &[])
+        .unwrap();
+    let inventory = t.registry.inventory(at).unwrap();
+    let (.., slot) = (inventory.items())
+        .find(|(.., slot)| slot.item.prefab == ITEM)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    assert_eq!(t.registry.bait_of(at, item).as_deref(), Some(SPLITTER));
+
+    t.registry.use_bait(at, item, start).unwrap();
+    let held = t.registry.held_bait(at, start).unwrap();
+    assert_eq!((held.effect.as_str(), held.uses_left), (PLAIN, 125));
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(ITEM), 1);
+}
+
+/// A trophy fish collected at a Loot Collector yields its `fish/fish` row's wall trophy of its
+/// size class beside its rules' yield, an average one none (FACT `FUN_1405ad700`,
+/// `FUN_1407db2d0`).
+#[test]
+fn a_trophy_fish_yields_its_wall_trophy() {
+    use libretrv_content::tables::{DeconstructBook, Fish, Material, YieldRule, upgrade_station};
+    use libretrv_world::inventory::global_slot;
+    use libretrv_world::{FishData, Registry};
+
+    const FISH: &str = "item/fish/water/common_01";
+    const PASTE: &str = "item/zq_fish_paste";
+    let trophies =
+        ["basic", "silver", "gold"].map(|size| format!("placeable/deco/trophy_fish_zq_{size}"));
+    let fish = ItemDef {
+        category: "Items".into(),
+        item_type: item_type::FISH,
+        tags: vec!["common_01".into()],
+        components: vec![0x26e],
+        stackable: true,
+        ..ItemDef::new(FISH)
+    };
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let mut defs = vec![fish, item(PASTE, "Crafting")];
+    defs.extend(trophies.iter().map(|path| item(path, "Decoration")));
+    let mut content = Arc::unwrap_or_clone(content()).with_items(ItemCatalog::from_items(defs));
+    let rule = YieldRule {
+        tags: vec!["common_01_ver1".into()],
+        fixed: vec![Material {
+            prefab: PASTE.into(),
+            count: 3,
+        }],
+        ..YieldRule::default()
+    };
+    let kind = upgrade_station::DECONSTRUCTOR;
+    content.deconstruct =
+        DeconstructBook::default().with_table(item_type::FISH, kind, "fish", vec![rule]);
+    let row = Fish {
+        tags: vec!["common_01".into()],
+        trophies: trophies.clone(),
+        ..Fish::default()
+    };
+    content.fishing.fish.insert(FISH.into(), row);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let caught = |size| {
+        ItemData::Fish(FishData {
+            weight: 900,
+            size,
+            version: 1,
+        })
+    };
+    let stacks = [
+        ItemStack::new(FISH, 1).with_data(caught(0)),
+        ItemStack::new(FISH, 1).with_data(caught(2)),
+    ];
+    t.registry
+        .grant_items(&mut t.store, alice, &stacks, &[])
+        .unwrap();
+    let standing = t.hub().player(SessionId(1)).unwrap().position;
+    let collect = |registry: &mut Registry, size| {
+        let held = registry.inventory(SessionId(1)).unwrap().items();
+        let held = held.filter(|(.., slot)| slot.item.data == caught(size));
+        let (bag, at, _) = held.into_iter().next().expect("the fish");
+        let slot = global_slot(bag, at).unwrap();
+        let station = Some((standing, kind));
+        registry
+            .deconstruct(SessionId(1), &[(slot, 1)], station, 1_000)
+            .unwrap();
+    };
+    let count =
+        |t: &Harness, prefab: &str| t.registry.inventory(SessionId(1)).unwrap().count_of(prefab);
+
+    collect(&mut t.registry, 0);
+    assert_eq!(count(&t, PASTE), 3, "its rules' yield");
+    assert!(
+        trophies.iter().all(|trophy| count(&t, trophy) == 0),
+        "an average fish, none"
+    );
+
+    collect(&mut t.registry, 2);
+    assert_eq!(count(&t, PASTE), 6);
+    let held: Vec<u64> = trophies.iter().map(|trophy| count(&t, trophy)).collect();
+    assert_eq!(held, [0, 1, 0], "a silver trophy's own");
 }

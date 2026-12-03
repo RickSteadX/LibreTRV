@@ -62,6 +62,14 @@ impl WorldHost {
         factor.round().clamp(1.0, MOST_COPIES) as usize
     }
 
+    /// What `session`'s player's casts multiply their bite range by today, a Patron's while it is
+    /// one ([`libretrv_world::fishing::FishingData::bite_factor`]).
+    pub(super) fn bite_factor(&self, session: SessionId) -> f32 {
+        let patron = (self.members.get(&session)).is_some_and(|member| member.patron.is_some());
+        let fishing = self.registry.content().data.fishing();
+        fishing.bite_factor(self.weekday(), patron)
+    }
+
     /// Gives `session`'s player the Daily Bonus of `weekday`, a Patron's for `patron`, told to its
     /// world as a restat.
     pub(super) fn give_daily_bonus(&mut self, session: SessionId, weekday: i64, patron: bool) {

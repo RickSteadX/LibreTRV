@@ -563,6 +563,8 @@ impl WorldHost {
     ) -> Result<bool, ProgressRefusal> {
         let before: i64 = self.stored_extra(store, account, PRIVILEGE_KEY);
         self.store_extra(store, account, PRIVILEGE_KEY, &privilege)?;
+        // The carry limits pass staff, as their client lets them (libretrv_world::item_limits).
+        self.registry.set_privilege(account, privilege);
         let session = self
             .session_of_account(account)
             .filter(|session| self.registry.world_of(*session).is_some());

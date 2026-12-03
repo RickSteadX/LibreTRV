@@ -196,7 +196,7 @@ answer_messages:
 # trvd sends on a refusal (`refused:`), and the late and never bounds in ms. A refusal the
 # dispatch records while handling the request closes it as refused too. never_ms is 30000 unless
 # given (ours: the client keeps no deadline in game, FACT); the login stages have the
-# client's 120 s stage clock (FACT). Bounds marked ours only decide what counts as late.
+# client's 120 s stage clock, on wall time (FACT FUN_1404397c0, FUN_1404393b0). Bounds marked ours only decide what counts as late.
 # `shared: true` where an answer's name also goes to this client about other players (FACT,
 # protocol/events.rs: `ReceiveItemRPC` relays the others' aims, leaps and dashes): such an answer
 # closes a request only when its field 0 is the connection's own entity. Every other answer here
@@ -208,7 +208,7 @@ replies:
   - {ask: WORLD_HANDSHAKE, answers: [WORLD_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: WORLD_HANDSHAKE_DONE, answers: [WORLD_PRE_CHALLENGE], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: WORLD_LOGIN, answers: [WORLD_LOGIN_FINISHED], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_CHANNEL_JOIN, answers: [WORLD_DATA], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
+  - {ask: WORLD_CHANNEL_JOIN, answers: [WORLD_DATA], late_ms: 10000, never_ms: 240000, src: "FACT the map load's clock: at 120 s it asks the hub (SD_JOIN_WORLD {0: 2}), restarts and fails at 240 s"}
   - {ask: WORLD_READY, answers: [WORLD_LOCAL_PLAYER_LOADED], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: WORLD_POST_LOGIN_ACK, answers: [WORLD_POST_LOGIN_ACK_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: AUTH_PING, answers: [AUTH_PING], late_ms: 1000, src: ours}

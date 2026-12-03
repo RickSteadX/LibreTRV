@@ -16608,7 +16608,8 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
         (down.velocity, down.mob) = ([0.0, -5.0, 0.0], true);
         rig.spawn(down, ms)
     };
-    put(&mut rig, 1, spot([x0, y0, z0], 60.0, 60.0));
+    // Alice clear of them, but within the 86 blocks a player is shown mobs (`mob_view_enter`).
+    put(&mut rig, 1, spot([x0, y0, z0], 20.0, -30.0));
     put(&mut rig, 2, spot([x0, y0, z0], -60.0, 60.0));
     drop(&mut rig, spot([x0, y0, z0], 0.0, -40.0), ms);
     drop(&mut rig, spot([x0, y0, z0], 0.0, -20.0), ms);
@@ -20659,4 +20660,69 @@ fn the_bees_nova_spawns_five_stingers() {
         );
     }
     assert!(!rig.view().sim.ents.brain[&mob].uses.busy());
+}
+
+/// The Tomb Raiser's tier 1 passive, its power rank asked of no one, raises its pets at its kills
+/// by its chooser's weights, 11, 3, 3, 3 and 1 of 21 (the chance, the 30 s cooldown and the pick
+/// all on the instance's dice): over 1,500 kills 9 s apart, pet1 is about half of them and every
+/// pet comes.
+#[test]
+fn the_installs_tomb_raiser_raises_its_pets_by_its_choosers_weights() {
+    let Some(real) = installed() else { return };
+    let tier = "abilities/subclass/tomb_raiser/tomb_raiser_effect_tier1";
+    let prefabs: Vec<Prefab> = real
+        .prefabs
+        .iter()
+        .map(|prefab| {
+            let mut prefab = prefab.clone();
+            if prefab.path == tier {
+                prefab.requirements = None;
+            }
+            prefab
+        })
+        .collect();
+    let real = real.with_prefabs(Prefabs::from_prefabs(prefabs));
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    // Her cooldowns run one second a second.
+    let alice = rig.join_seeded(1, |mut seed: PlayerSeed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        most(1e9)(seed)
+    });
+    let now = rig.at(0);
+    let worn = (rig.instance().sim).apply((alice, alice, None), tier, Via::Applier, now);
+    assert!(matches!(worn.outcome(), Some(Outcome::Added(_))));
+    let mut blow = libretrv_content::tables::DamageInfo::DEFAULT;
+    blow.flat = 1_000_000;
+    let mut raised: BTreeMap<String, u32> = BTreeMap::new();
+    for kill in 0..1_500 {
+        let ms = 1_000 + kill * 9_000;
+        rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1.0), 1);
+        let struck = rig.registry.strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&blow),
+            rig.at(ms),
+            &|_| true,
+        );
+        assert!(struck.unwrap().hits == 1);
+        for tick in 1..=10 {
+            for event in to(&rig.tick(ms + 40 * tick), 1) {
+                if let WorldEvent::MinionSpawned(view) = event {
+                    *raised.entry(view.prefab.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    let pet = |n: u32| {
+        raised
+            .get(&format!("npc/summon/tomb_raiser_subclass_pet{n}"))
+            .copied()
+    };
+    let all: u32 = raised.values().sum();
+    let first = f64::from(pet(1).unwrap_or(0)) / f64::from(all);
+    assert!(
+        raised.len() == 5 && (1..=5).all(|n| pet(n).is_some()),
+        "{raised:?}"
+    );
+    assert!((0.45..0.62).contains(&first) && all > 150, "{raised:?}");
 }

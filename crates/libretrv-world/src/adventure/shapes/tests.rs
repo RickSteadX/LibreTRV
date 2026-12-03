@@ -4,9 +4,7 @@ use std::sync::{Arc, LazyLock};
 use super::toolbox::fbm::fbm;
 use super::*;
 use crate::adventure::tests::{ground, made_up_kits, made_up_pads};
-use crate::adventure::{
-    AdventureGround, BLEND, DRY, Natural, ORE_KIND, PLANT_BODY, SHORE_BLEND, Wet,
-};
+use crate::adventure::{AdventureGround, DRY, Natural, ORE_KIND, PLANT_BODY, SHORE_BLEND, Wet};
 
 /// The made-up two-level shape's slab: its lowest and highest `y`.
 const SLAB: [i32; 2] = [125, 130];
@@ -165,71 +163,55 @@ fn a_columns_natural_is_kept_whole() {
 }
 
 #[test]
-fn blend_weights_run_on_where_the_nearest_site_changes() {
-    // Rows reaching 14 to 48 blocks (frontier02's coast, a shore, the default, the legacy): every
-    // site's share of a column's blend changes by under 0.1 a block, where three zones meet too.
-    // The legacy rule's reach jumps as the nearest site changes between land and a shore.
+fn zone_weights_run_on_and_are_even_on_the_warped_outline() {
+    // Rows reaching 14 to 48 blocks (frontier02's coast, the isles, the default, the old legacy):
+    // every zone's share of a column's blend changes by under 0.1 a block, where three zones meet
+    // too, and where the zone switches between two columns each weighs its neighbour almost as
+    // its own: the blend follows the outline the client draws, not the straight one.
     let g = ground(3, 77);
     let reaches = [14.0, 20.0, 24.0, 48.0];
     let reach = |zone: Option<usize>| zone.map_or(SHORE_BLEND, |zone| reaches[zone % 4]);
-    let legacy = |zone: Option<usize>, nearest: Option<usize>| {
-        let shore = |zone: Option<usize>| zone.is_none_or(|zone| zone % 4 == 1);
-        if !shore(nearest) && shore(zone) {
-            SHORE_BLEND
-        } else {
-            BLEND
-        }
-    };
-    let shares = |x: i32, z: i32, continuous: bool| -> Vec<([u64; 2], f64)> {
+    let shares = |x: i32, z: i32| -> Vec<(Option<usize>, f64)> {
         let sites = g.sites(crate::columns::column_origin(x, z));
-        let near = AdventureGround::near(&sites, x, z);
-        let distances = near.map(|cell| cell.distance);
-        let weights = if continuous {
-            blend_weights(&distances, |site| reach(near[site].zone))
-        } else {
-            let nearest = (near.iter())
-                .min_by(|a, b| a.distance.total_cmp(&b.distance))
-                .unwrap()
-                .zone;
-            let least = distances.iter().copied().fold(f64::INFINITY, f64::min);
-            std::array::from_fn(|site| {
-                let reach = legacy(near[site].zone, nearest);
-                smoothstep(1.0 - (distances[site] - least) / (2.0 * reach))
-            })
-        };
-        let total: f64 = weights.iter().sum();
-        let keys = sites.iter().map(|site| site.at.map(f64::to_bits));
-        keys.zip(weights.map(|weight| weight / total)).collect()
+        let own = g.zone_at(x, z);
+        let beside = toolbox::borders::beside(&g, &sites, x, z, own, 48.0);
+        let weights = blend_weights(reach(own), beside.iter().map(|(zone, d)| (d, reach(zone))));
+        let mut shares = vec![(own, 1.0)];
+        shares.extend(beside.iter().map(|(zone, _)| zone).zip(weights));
+        let total: f64 = shares.iter().map(|&(_, weight)| weight).sum();
+        shares
+            .iter()
+            .map(|&(zone, weight)| (zone, weight / total))
+            .collect()
     };
-    let step = |a: &[([u64; 2], f64)], b: &[([u64; 2], f64)]| {
-        let of = |shares: &[([u64; 2], f64)], key| {
-            (shares.iter()).find_map(|&(at, share)| (at == key).then_some(share))
-        };
+    let of = |shares: &[(Option<usize>, f64)], zone| {
+        (shares.iter()).find_map(|&(of, share)| (of == zone).then_some(share))
+    };
+    let step = |a: &[(Option<usize>, f64)], b: &[(Option<usize>, f64)]| {
         (a.iter().chain(b))
-            .map(|&(key, _)| (of(a, key).unwrap_or(0.0) - of(b, key).unwrap_or(0.0)).abs())
+            .map(|&(zone, _)| (of(a, zone).unwrap_or(0.0) - of(b, zone).unwrap_or(0.0)).abs())
             .fold(0.0, f64::max)
     };
-    let (mut triple, mut legacy_jumps) = (0, 0);
+    let (mut triple, mut switches) = (0, 0);
     for line in (-600..600).step_by(40) {
         for i in -600..600 {
             for [x, z, nx, nz] in [[i, line, i + 1, line], [line, i, line, i + 1]] {
-                let (a, b) = (shares(x, z, true), shares(nx, nz, true));
+                let (a, b) = (shares(x, z), shares(nx, nz));
                 assert!(step(&a, &b) < 0.1, "({x}, {z}) to ({nx}, {nz})");
-                let zones = (a.iter().zip(g.sites(crate::columns::column_origin(x, z))))
-                    .filter(|((_, share), _)| *share > 0.05)
-                    .map(|(_, site)| site.zone)
-                    .collect::<std::collections::BTreeSet<_>>();
-                triple += usize::from(zones.len() >= 3);
-                legacy_jumps +=
-                    usize::from(step(&shares(x, z, false), &shares(nx, nz, false)) >= 0.1);
+                triple += usize::from(a.iter().filter(|&&(_, share)| share > 0.05).count() >= 3);
+                let (here, there) = (g.zone_at(x, z), g.zone_at(nx, nz));
+                if here != there {
+                    let (across, back) = (of(&a, there), of(&b, here));
+                    assert!(
+                        across.unwrap_or(0.0) > 0.35 && back.unwrap_or(0.0) > 0.35,
+                        "({x}, {z}): {a:?} against ({nx}, {nz}): {b:?}"
+                    );
+                    switches += 1;
+                }
             }
         }
     }
-    assert!(triple > 100, "{triple} columns where three zones weigh");
-    assert!(
-        legacy_jumps > 0,
-        "the legacy rule never jumps here: the test sees nothing"
-    );
+    assert!(triple > 100 && switches > 100, "{triple} {switches}");
 }
 
 #[test]

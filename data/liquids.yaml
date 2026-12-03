@@ -1,15 +1,22 @@
-# The liquid flow (libretrv_world::flow). step_ms: the delay, drawn evenly in [min, max], between a cell's change and
-# its neighbours' next look; reach: how many cells a sheet runs sideways from a feed; levels: whether a flowing
-# cell's data word carries its level and falling bit (else every flowing cell carries data 0); falls: whether it
-# falls into open air below (else it spreads only onto cells standing on a colliding block); cells_most: the cells
-# one disturbance may lay; stands: data bits that make a still or flowing cell of the row a variant that sits still,
-# feeding no flow and taking none.
+# The liquid flow (libretrv_world::flow). step_ms: the delay, drawn evenly in [min, max], of a look at a cell that
+# shows the liquid still or an on source, or at an open cell woken by such a change; flow_step_ms (step_ms where left
+# out): the delay of a look at a cell that shows it flowing or falling, or at an open cell woken by such a change;
+# reach: how many cells a sheet runs sideways from a feed; levels: whether a flowing cell's data word carries its level
+# and falling bit (else every flowing cell carries data 0); falls: whether it falls into open air below (else it
+# spreads only onto cells standing on a colliding block); cells_most: the cells one disturbance may lay; stands: data
+# bits that make a still or flowing cell of the row a variant that sits still, feeding no flow and taking none.
+# The aw capture (103-473, 12 adventure worlds, 248,641 liquid cell changes, ticks of 40.5 ms), each change against
+# the one neighbour that changed before it: water 4 ticks at an air cell beside a still one (2,703 of 5,942) and for a
+# cover under a flowing one (308 of 406); 7 ticks at an air cell beside a flowing one (11,011 of 14,534 falls, 2,464 of
+# 3,669 sides) and at a flowing cell (629 of 808 level changes). Falls: lava median 3.0 s, q05 1.74, q95 4.57, least
+# 1.54 (n 8,821); plasma median 2.7, q05 1.62, q95 4.33 (n 235); chocolate median 1.17, q05 0.85, q95 1.58 (n 195).
+# INFERRED: an even draw from about the least, its middle at the median.
 liquids:
-  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   levels: true,  falls: true,  src: "OBSERVED 80 of 91 steps at 4 ticks; WIKI reach"}
-  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1800, 3300], levels: true,  falls: true,  src: "INFERRED as plasma (5 samples); WIKI 8 blocks"}
-  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1800, 3300], levels: true,  falls: true,  src: "OBSERVED q25-q75 of 145 steps"}
-  chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [850, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED 54 steps; WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
+  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "OBSERVED aw (header); WIKI reach"}
+  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "OBSERVED aw (header); WIKI 8 blocks"}
+  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "OBSERVED aw (header), as lava"}
+  chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED aw (header); WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
   acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
-  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1800, 3300], levels: true,  falls: true,  src: "ours: as lava, no sample"}
-  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
+  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "ours: as lava, no sample"}
+  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
 budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: ours}

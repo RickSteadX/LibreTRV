@@ -1,6 +1,9 @@
 //! Timed boosts: a consumable (0x31C) whose use spawns a stat effect
 //! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]), on 103-457 the
 //! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT),
+//! or unique, the Adventurine Boost's `effects/effect_adventurine_50`, 3,600 s of stat 34
+//! AdventurineGainBoost +50, and the Magic Find potions' and Lucky Clover's, of stat 13 (FACT,
+//! the install: the four unique timed stat effects of its consumables but the mysticism potions'),
 //! a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
 //! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT), or a unique bare effect (0x1D2) of a
 //! positive duration, the Gearcrafting Enhancer's `effects/gearcrafting/enhancer/gearcrafting_enhancer`,
@@ -42,10 +45,14 @@ use crate::registry::Registry;
 use crate::stats::EXPERIENCE_BOOST;
 
 /// The boost an item of `def` gives (module docs): the first entity its use spawns that is an
-/// effect of a positive duration, a stat effect with an ExperienceBoost modifier, a claim modifier
-/// or a unique bare effect; `None` for any other item.
+/// effect of a positive duration, a stat effect with an ExperienceBoost modifier or a unique one,
+/// a claim modifier or a unique bare effect; `None` for a mysticism potion ([`potion`]), whose
+/// use puts on every effect it spawns, and for any other item.
 #[must_use]
 pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
+    if potion(def) {
+        return None;
+    }
     let mut spawned = def.spawns.iter().filter_map(|path| prefabs.get(path));
     spawned.find(|prefab| {
         let Some(effect) = &prefab.effect else {
@@ -53,7 +60,9 @@ pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
         };
         let stat = i64::try_from(EXPERIENCE_BOOST).unwrap_or_default();
         let boosts = match &effect.detail {
-            EffectDetail::Stats(stats) => stats.modifiers.iter().any(|m| m.stat == stat),
+            EffectDetail::Stats(stats) => {
+                effect.base.unique || stats.modifiers.iter().any(|m| m.stat == stat)
+            }
             EffectDetail::ClaimModifier(_) => true,
             EffectDetail::Bare => effect.base.unique,
             _ => false,

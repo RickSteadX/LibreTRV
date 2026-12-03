@@ -420,8 +420,10 @@ fn every_biome_grows_the_installs_blueprints() {
             let decoration = decorations
                 .get(name)
                 .unwrap_or_else(|| panic!("{biome}: no blueprint {name} keeps a cell"));
-            // A tree's reach fits the decorations' grid, its cells are of the kept kinds.
-            assert!(decoration.reach() <= 25, "{name}: {}", decoration.reach());
+            // A tree reaches no farther than the official ones (OBSERVED, aw: the Forbidden
+            // Spires' e_china_spire_large_01 reaches 32 and stands cell for cell), so a column's
+            // read looks over few grid squares; its cells are of the kept kinds.
+            assert!(decoration.reach() <= 32, "{name}: {}", decoration.reach());
             for (x, z) in decoration.footprint() {
                 for &(_, cell) in decoration.column(x, z) {
                     assert!(

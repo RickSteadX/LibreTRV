@@ -508,6 +508,7 @@ impl WorldHost {
             level: None,
             services: Vec::new(),
             map: None,
+            pinnacle: None,
         })
     }
 
@@ -647,6 +648,7 @@ impl WorldHost {
             level: None,
             services: Vec::new(),
             map: None,
+            pinnacle: None,
         })
     }
 
@@ -736,6 +738,7 @@ impl WorldHost {
             level: None,
             services: Vec::new(),
             map: None,
+            pinnacle: None,
         })
     }
 
@@ -749,9 +752,16 @@ impl WorldHost {
         label: &str,
         level: Option<ZoneLevel>,
     ) -> Result<HostedWorld, WorldError> {
+        let tower = self.tower.as_ref().map(|(tower, _)| tower.data());
+        let pinnacle = tower.and_then(|tower| pads.pinnacle_zone(tower));
+        let pinnacle = pinnacle.map(|(pad, zone)| (pad, zone.to_owned()));
         let id = self.registry.open_run(store, pads, label)?;
         let hosted = self.hosted(store, id)?;
-        Ok(HostedWorld { level, ..hosted })
+        Ok(HostedWorld {
+            level,
+            pinnacle,
+            ..hosted
+        })
     }
 
     /// The store's world `id`, loaded with its entry's columns encoded, as a world thread serves
@@ -944,6 +954,7 @@ impl WorldHost {
             level: None,
             services: self.club_chest_services(id),
             map: None,
+            pinnacle: None,
         })
     }
 
@@ -1115,6 +1126,7 @@ impl WorldHost {
             level: None,
             services: Vec::new(),
             map: None,
+            pinnacle: None,
         })
     }
 

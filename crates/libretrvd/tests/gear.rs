@@ -2162,6 +2162,59 @@ async fn two_players_see_each_others_hat_its_style_and_its_removal() {
     harness.stop().await;
 }
 
+/// A hat put on over a worn one answers as na's 6 hat and face equips (103-473) did: one own
+/// update of the bag slot left, the hat slot, the rig, the hat's binding sent again unchanged,
+/// the head with its mode though the mode stayed, and the stats.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn equipping_a_hat_over_a_worn_hat_answers_in_the_official_order() {
+    const NA: [u64; 6] = [0x196, 0x1c0, 0x50, 0x84, 0xdc, 0x0e];
+    let mut harness = Harness::start_with(Options {
+        world_content: Some(content()),
+        content: Some(dressed_hub()),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(GLYPH, NAME).await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let mut a = login_with(tap.as_addr(), client_config(GLYPH)).await;
+    let own = a.own_entity_id().unwrap();
+    let mut admin = harness.admin().await;
+    let account = AccountRef::Id(AccountId(id));
+    let level = LevelSetParams {
+        account,
+        level: 30,
+        class: None,
+    };
+    admin.call(&Request::LevelSet(level)).await.unwrap();
+    for (n, (prefab, rarity)) in [(HAT, 0), (SHADOW_HAT, 7)].into_iter().enumerate() {
+        let granted = grant(&mut admin, id, prefab, rarity).await;
+        let bag_slot = i64::from(granted.slots[0].slot);
+        a.send_net_event(&equip_event("EquipItem", bag_slot))
+            .await
+            .unwrap();
+        wait_for_record(&tap, "the hat's equip", |_| {
+            rig_updates(&tap, own).len() > n
+        })
+        .await;
+    }
+    let run = rig_updates(&tap, own).pop().unwrap();
+    assert_eq!(wires(&run), NA);
+    let update = UpdateView::parse(&run).unwrap();
+    let bindings = update.component(0x84).unwrap();
+    let hat_binding = bindings.patch(0, 0).unwrap().entries;
+    assert_eq!(hat_binding.len(), 1);
+    assert_eq!(hat_binding[0].0, u64::try_from(slot_type::HAT).unwrap());
+    assert_eq!(bindings.get(0, 2), None);
+    // The made-up hats set no mode bit: f0 goes though it stayed 0.
+    let head = update.component(0xdc).unwrap();
+    assert_eq!(head.get(0, 0), Some(Val::Int(0)));
+    let shadow = Val::Str("zq_shadow_hat.blueprint".into());
+    assert_eq!(head.get(0, 8), Some(shadow));
+    drop(a);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
 /// A gem's 0x2D2 field 5 entry: its `StatRollInfo` fields 0, 2, 8 and 9, its list, its field 5,
 /// and the amount of 0x82's modifier at its place; a stat with no roll has no fields 8, 9 and 5,
 /// here 0.

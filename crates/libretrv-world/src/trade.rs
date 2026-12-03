@@ -1021,7 +1021,8 @@ impl Registry {
 
     /// Whether either side of `traders` would hold more of an item the other offers than its
     /// carry limit once their Escrows, `offers`, swap ([`crate::item_limits`]): its count less its
-    /// own offer of the item, and the other's. A store failure counts as past it.
+    /// own offer of the item, and the other's; a side of a privilege past the limits is not asked.
+    /// A store failure counts as past it.
     fn over_limit(
         &self,
         store: &mut Store,
@@ -1039,6 +1040,9 @@ impl Registry {
             let Some(taker) = self.player(traders[to].session) else {
                 continue;
             };
+            if self.unlimited(taker.account) {
+                continue;
+            }
             let limited = offers[from].iter().map(|slot| &slot.item.prefab);
             for prefab in limited.filter(|prefab| limits.limit(prefab).is_some()) {
                 let held = item_limits::held(store, taker.account, &taker.inventory, prefab);

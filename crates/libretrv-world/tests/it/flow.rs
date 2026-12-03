@@ -1,7 +1,9 @@
 //! Liquid flow: water let in by a broken bank falls, then runs sideways down to level 1, and
-//! drains when the bank is mended; a breached lake keeps to the flow's budget; a sponge takes a
-//! flowed cell, and its source; a cornerstone picked up takes its lot's. On the made-up hub
-//! columns of [`crate::columns`], stone up to y 20, except the last test on plotted flat ground.
+//! drains when the bank is mended; water and lava step at the aw capture's times; a flow runs
+//! over a plant and leaves it when it recedes; a pressed source turns off and on; a flow runs to
+//! rest at once; a breached lake keeps to the flow's budget; a sponge takes a flowed cell, and its
+//! source; a cornerstone picked up takes its lot's. On the made-up hub columns of
+//! [`crate::columns`], stone up to y 20, except the last test on plotted flat ground.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,12 +21,18 @@ use libretrv_world::{
     SessionId, WorldContent, WorldEvent,
 };
 
-use crate::columns::{cell_in, decoded, terrain};
+use crate::columns::{cell_in, decoded, terrain, terrain_with};
 use crate::common::*;
 use crate::sponges::{SPONGE, WATER_ITEM, sponge_content};
 
 /// The made-up palette's water: kind 19, value 0, as the install's `gameplay/water`.
 const WATER: Block = Block::Palette(BlockId(8));
+
+/// The made-up palette's water source: kind 66, value 0, as the install's `source/water`.
+const SOURCE: Block = Block::Palette(BlockId(9));
+
+/// The made-up palette's lava: kind 67, value 0.
+const LAVA: Block = Block::Palette(BlockId(10));
 
 /// A harness whose hub stands on the made-up columns, its liquids.yaml `liquids` when given,
 /// Alice in it.
@@ -32,17 +40,25 @@ fn harness(liquids: Option<&str>) -> Harness {
     harness_of(water_content(liquids))
 }
 
-/// The made-up palette with water, its liquids.yaml `liquids` when given.
+/// The made-up palette with water, a water source and lava, its liquids.yaml `liquids` when given.
 fn water_content(liquids: Option<&str>) -> Arc<WorldContent> {
     let mut palette = palette();
-    palette.entries.push(PaletteEntry {
-        index: 8,
-        path: "placeable/block/gameplay/water".into(),
-        block_type: None,
-        flags: None,
-        value: None,
-        raw: [Some(38), Some(0), Some(0)],
-    });
+    let liquids_of = [
+        (8, "placeable/block/gameplay/water", 19),
+        (9, "placeable/block/source/water", 66),
+        (10, "placeable/block/gameplay/lava", 67),
+    ];
+    for (index, path, kind) in liquids_of {
+        palette.entries.push(PaletteEntry {
+            index,
+            path: path.into(),
+            block_type: None,
+            flags: None,
+            value: None,
+            // The block type zigzagged, as the palette stores it.
+            raw: [Some(kind * 2), Some(0), Some(0)],
+        });
+    }
     let blocks = BlockCatalog::from_palette(&palette).unwrap();
     let classes = ClassCatalog::from_classes(&class_table()).unwrap();
     let mut content = WorldContent::new(blocks, classes);
@@ -140,8 +156,152 @@ fn a_broken_bank_lets_the_water_in_down_then_sideways_to_level_one_and_back() {
     }
     let flowed = drop.iter().chain(&trench).map(|&pos| shown(&t, pos).0);
     assert!(flowed.into_iter().all(|kind| kind == 0));
-    // The wake's tick and a step, then a step for each level at most.
-    assert!(ticks <= 1 + 4 + 8 * 4, "drained in {ticks} ticks");
+    // The wake's tick, then a flowing cell's step, 7 ticks, for each of the nine that drain in
+    // turn: the two falling, then the trench's seven.
+    assert!(ticks <= 1 + 9 * 7, "drained in {ticks} ticks");
+}
+
+/// A channel one wide on the ground, walled on both sides and at its head: its head, where a
+/// liquid goes, and its twelve cells past it.
+fn channel(t: &mut Harness) -> (BlockPos, Vec<BlockPos>) {
+    let at = |x, z| BlockPos::new(x, 21, z);
+    let walls = (33..47)
+        .flat_map(|x| [at(x, 39), at(x, 41)])
+        .chain([at(33, 40)]);
+    for pos in walls {
+        t.edit(1, pos, RED).unwrap();
+    }
+    (at(34, 40), (35..47).map(|x| at(x, 40)).collect())
+}
+
+/// The ticks from the first after `liquid` goes in at the head of a fresh channel until each
+/// of its first `cells` cells shows it, and the channel.
+fn steps_of(liquid: Block, cells: usize) -> (Vec<u32>, Vec<BlockPos>) {
+    let mut t = harness(None);
+    let (head, run) = channel(&mut t);
+    let mut now = Instant::now();
+    t.edit(1, head, liquid).unwrap();
+    let mut first = vec![None; cells];
+    for at in 1..=2_000u32 {
+        tick(&mut t, &mut now);
+        for (cell, &pos) in first.iter_mut().zip(&run) {
+            if cell.is_none() && shown(&t, pos).0 != 0 {
+                *cell = Some(at);
+            }
+        }
+        if first.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    (first.into_iter().map(Option::unwrap).collect(), run)
+}
+
+/// Water steps 4 ticks from a still cell and 7 from a flowing one, lava 1.5 to 4.5 s (OBSERVED
+/// aw, data/liquids.yaml).
+#[test]
+fn water_and_lava_step_at_the_aw_times() {
+    let ms = |ticks: u32| ticks * TICK.as_millis() as u32;
+    let (water, _) = steps_of(WATER, 5);
+    // Woken at the first tick, the cell beside the still water a step of 160 ms after it.
+    assert_eq!(water[0], 1 + 4, "{water:?}");
+    let gaps: Vec<u32> = water.windows(2).map(|w| ms(w[1] - w[0])).collect();
+    assert_eq!(gaps, [280; 4], "a flowing cell's next");
+
+    let (lava, _) = steps_of(LAVA, 4);
+    let gaps: Vec<u32> = lava.windows(2).map(|w| ms(w[1] - w[0])).collect();
+    assert!(
+        gaps.iter().all(|gap| (1_500..=4_540).contains(gap)),
+        "{gaps:?}"
+    );
+    assert!(ms(lava[0] - 1) <= 4_540, "{lava:?}");
+}
+
+/// A flow runs over a plant as over air (OBSERVED aw: 114 flows into tufts, flowers and reeds),
+/// and the plant shows again where the flow recedes (ours).
+#[test]
+fn a_flow_leaves_plant_cells_as_aw() {
+    // A tuft (kind 8) on the ground two cells down the channel, the columns' own cell.
+    let tuft = Cell {
+        kind: 8,
+        data: 0,
+        light: 0,
+    };
+    let content = water_content(None);
+    let factory = hub_on(&content.blocks, terrain_with(&[([4, 21, 8], tuft)]));
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let (head, run) = channel(&mut t);
+    assert_eq!(run[1], BlockPos::new(36, 21, 40));
+    assert_eq!(shown(&t, run[1]), (8, 0), "the tuft");
+    let mut now = Instant::now();
+    t.edit(1, head, WATER).unwrap();
+    while tick(&mut t, &mut now).1.queued > 0 {}
+    let levels: Vec<(u16, u32)> = run[..8].iter().map(|&pos| shown(&t, pos)).collect();
+    let sheet: Vec<(u16, u32)> = (1..=8).rev().map(|level| (65, level)).collect();
+    assert_eq!(levels, sheet, "on over the tuft, down to level 1");
+
+    t.edit(1, head, Block::Air).unwrap();
+    while tick(&mut t, &mut now).1.queued > 0 {}
+    assert_eq!(shown(&t, run[1]), (8, 0), "the tuft again");
+    assert!(run.iter().all(|&pos| shown(&t, pos).0 != 65));
+}
+
+/// A press turns a source off: it shows bit 0 clear at once and its flow recedes; a second turns
+/// it on, and it runs again (FACT `FUN_1405857b0`).
+#[test]
+fn pressing_a_source_twice_turns_it_off_then_on_and_the_flow_recedes() {
+    let mut t = harness(None);
+    let (head, run) = channel(&mut t);
+    let mut now = Instant::now();
+    t.edit(1, head, SOURCE).unwrap();
+    while tick(&mut t, &mut now).1.queued > 0 {}
+    let levels = |t: &Harness| -> Vec<u32> {
+        let cell = |pos| match shown(t, pos) {
+            (65, level) => level,
+            (0, _) => 0,
+            other => panic!("{other:?} in the channel"),
+        };
+        run[..9].iter().map(|&pos| cell(pos)).collect()
+    };
+    let sheet = vec![8, 7, 6, 5, 4, 3, 2, 1, 0];
+    assert_eq!(shown(&t, head), (66, 1), "a placed source shows on");
+    assert_eq!(levels(&t), sheet);
+
+    let pressed = t.registry.press_source(SessionId(1), head, now).unwrap();
+    let told = to(&pressed, 1);
+    assert!(
+        told.iter().any(|event| matches!(event,
+            WorldEvent::BlocksChanged(changes) if changes.iter().any(|c| c.pos == head))),
+        "the source told at once"
+    );
+    assert_eq!(shown(&t, head), (66, 0), "off");
+    while tick(&mut t, &mut now).1.queued > 0 {}
+    assert_eq!(levels(&t), vec![0; 9], "receded");
+    assert_eq!(t.hub().flow_counts().layer, 0);
+
+    t.registry.press_source(SessionId(1), head, now).unwrap();
+    assert_eq!(shown(&t, head), (66, 1), "on again");
+    while tick(&mut t, &mut now).1.queued > 0 {}
+    assert_eq!(levels(&t), sheet, "running again");
+    assert!(
+        t.registry.press_source(SessionId(1), run[0], now).is_none(),
+        "no source there"
+    );
+}
+
+/// A flow run to rest at once lays, before any tick, the cells its ticks would.
+#[test]
+fn a_flow_run_to_rest_at_once_lays_what_its_ticks_lay() {
+    let mut t = harness(None);
+    let (head, run) = channel(&mut t);
+    t.edit(1, head, WATER).unwrap();
+    let changed = t.registry.flow_to_rest(t.hub, &[head]);
+    let sheet: Vec<(u16, u32)> = (1..=8).rev().map(|level| (65, level)).collect();
+    let levels: Vec<(u16, u32)> = run[..8].iter().map(|&pos| shown(&t, pos)).collect();
+    assert_eq!(levels, sheet);
+    assert_eq!(changed, run[..8].to_vec());
+    assert!(t.hub().flow_counts().queued == 0);
 }
 
 /// The flow's budget for [`a_breached_lake_keeps_to_its_flow_budget`], small enough to reach, with

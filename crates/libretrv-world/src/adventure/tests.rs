@@ -914,8 +914,10 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 #[test]
 fn caves_and_ore_lie_where_they_belong() {
     // The Novice's ground keeps no legacy caves since its peaceful and highlands zones took their
-    // own shapes (its spires' cover under 0.1 % of their ground): its ore only.
-    for (tier, seed) in [(3, 77), (0, 5)] {
+    // own shapes (its spires' cover under 0.1 % of their ground): its ore only. The caves are read
+    // in a tier-5 world, whose candy zones keep legacy tunnels and no caverns (tier 3's frontier
+    // and undead took their own shapes; the dragon's caverns have their own rules).
+    for (tier, seed) in [(5, 7), (0, 5)] {
         let g = ground(tier, seed);
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
         let (mut land, mut ground_cells, mut covered, mut openings) = (0u32, 0u64, 0u64, 0u32);
@@ -955,7 +957,10 @@ fn caves_and_ore_lie_where_they_belong() {
                                 assert!(caves > 0.0, "{biome}");
                                 assert!(g.caves_allowed(x, z, height, water), "({x}, {y}, {z})");
                                 assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
-                                assert!(height > underground::CAVE_MIN_HEIGHT);
+                                assert!(
+                                    height > underground::CAVE_MIN_HEIGHT,
+                                    "{biome} ({x}, {y}, {z}) under {height}"
+                                );
                                 assert!(height - y < CAVE_DEPTH, "({x}, {y}, {z})");
                                 // A chunk all of air holds no cells, so its covered air reads
                                 // as the sky's.
@@ -1186,9 +1191,9 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 
 #[test]
 fn a_cave_opens_only_a_hillside_and_leads_in() {
-    // Two early worlds with legacy caves (the Novice's zones keep almost none since its peaceful
-    // and highlands took their own shapes).
-    for (tier, seed) in [(1, 9), (3, 11)] {
+    // Two worlds with legacy caves (the Novice's, the Adept's and the Master's zones keep almost
+    // none since their peaceful, highlands, tundra, frontier and undead took their own shapes).
+    for (tier, seed) in [(5, 9), (8, 9)] {
         let g = ground(tier, seed);
         let mut found = 0;
         'search: for x in (-1_000..1_000).step_by(3) {
@@ -1296,7 +1301,7 @@ fn nothing_floats_over_the_caves() {
     // openings, joins the ground: a fill through solid cells from it reaches 200 cells or the
     // edge of the columns read. The legacy caves' rule, in a window of a legacy zone's.
     let mut windows = 0;
-    for (tier, seed) in [(0, 9), (0, 5), (3, 77), (3, 7)] {
+    for (tier, seed) in [(0, 9), (0, 5), (8, 7), (8, 9)] {
         let g = ground(tier, seed);
         let Some(origin) = legacy_cave_window(&g) else {
             continue;
@@ -1873,7 +1878,9 @@ fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
                     let (natural, height) = (g.unpadded_height(x, z), g.height(x, z));
                     let at = format!("{} at ({x}, {z}), reach {r} of {ramp}", d.kit.name);
                     if r > ramp {
-                        assert_eq!(height, natural, "{at}");
+                        // No floor reaches it: its own height (a mesa's top, not the plain under
+                        // it that the floors ease from).
+                        assert_eq!(height, g.natural_at(x, z).height, "{at}");
                         continue;
                     }
                     let (low, high) = (floor.min(natural), floor.max(natural));

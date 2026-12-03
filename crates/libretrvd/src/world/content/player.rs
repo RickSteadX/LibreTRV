@@ -46,6 +46,8 @@ pub struct PlayerProfile {
     /// The collectable it chose of each collection kind (`KCollectionType` to key,
     /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
     pub selected: BTreeMap<i64, String>,
+    /// The collectables it starred, by kind and position: each kind object's f2 in 0x1BC.
+    pub favorites: Favorites,
     /// The emblems it put in the flask's two slots, slot types 30 and 31 (0x22E's `Equip`,
     /// [`super::EMBLEM_SLOT_TYPES`]), "" for none; the builder shows those it owns.
     pub emblems: [String; 2],
@@ -203,6 +205,78 @@ impl Collected {
     }
 }
 
+/// The collectables a player starred in its collections window, by `KCollectionType`: each kind's
+/// keys by position, which its 0x1BC kind object holds in f2, a map of position to `{0: key}`; the
+/// HUD's badge tracker reads it in rising position (FACT, element `FUN_14058c810`, reader
+/// `FUN_1402090b0`). The store keeps it as it is (`profile_meta`'s `extra`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Favorites(BTreeMap<i64, BTreeMap<u64, String>>);
+
+impl Favorites {
+    /// How many favourites a kind keeps: a star past it drops the lowest position (FACT,
+    /// `FUN_140650c20`).
+    pub const CAP: usize = 200;
+
+    /// Each kind with a favourite, and its keys by position.
+    pub fn kinds(&self) -> impl Iterator<Item = (i64, &BTreeMap<u64, String>)> {
+        self.0.iter().map(|(kind, keys)| (*kind, keys))
+    }
+
+    /// The keys of kind `kind` by position; empty for a kind with none.
+    #[must_use]
+    pub fn of(&self, kind: i64) -> BTreeMap<u64, String> {
+        self.0.get(&kind).cloned().unwrap_or_default()
+    }
+
+    /// Stars (`on`) or unstars `key` of kind `kind` as the exe's authority does (FACT,
+    /// `FUN_140650c20`): a new star takes the position after the highest (0 for the first), then
+    /// the lowest positions go while more than [`Favorites::CAP`] are left; an unstar erases its
+    /// entry. Positions are never closed up. Whether anything changed.
+    pub fn star(&mut self, kind: i64, key: &str, on: bool) -> bool {
+        let keys = self.0.entry(kind).or_default();
+        let held = keys
+            .iter()
+            .find(|(_, held)| *held == key)
+            .map(|(at, _)| *at);
+        let changed = match (held, on) {
+            (None, true) => {
+                let next = keys.last_key_value().map_or(0, |(at, _)| at + 1);
+                keys.insert(next, key.to_owned());
+                while keys.len() > Self::CAP {
+                    keys.pop_first();
+                }
+                true
+            }
+            (Some(at), false) => keys.remove(&at).is_some(),
+            _ => false,
+        };
+        if keys.is_empty() {
+            self.0.remove(&kind);
+        }
+        changed
+    }
+
+    /// Trades the positions of `a` and `b` of kind `kind` (FACT, `FUN_140651020`); `false`, and
+    /// nothing changed, when either is no favourite.
+    pub fn swap(&mut self, kind: i64, a: &str, b: &str) -> bool {
+        let Some(keys) = self.0.get_mut(&kind) else {
+            return false;
+        };
+        let at = |key: &str| {
+            keys.iter()
+                .find(|(_, held)| *held == key)
+                .map(|(at, _)| *at)
+        };
+        let (Some(at_a), Some(at_b)) = (at(a), at(b)) else {
+            return false;
+        };
+        keys.insert(at_a, b.to_owned());
+        keys.insert(at_b, a.to_owned());
+        true
+    }
+}
+
 /// A player's TRV mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
 /// level, the experience into it and in all (`libretrv_world::progress::Mastery`), and the reward
 /// ids of every level from 1 to it (the install's mastery track).
@@ -235,6 +309,7 @@ impl PlayerProfile {
             progress: BTreeMap::new(),
             subclasses: BTreeMap::new(),
             selected: BTreeMap::new(),
+            favorites: Favorites::default(),
             emblems: Default::default(),
             inventory: Inventory::new(),
             stats: None,
@@ -599,6 +674,13 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with the collectables it starred.
+    #[must_use]
+    pub fn with_favorites(mut self, favorites: Favorites) -> Self {
+        self.favorites = favorites;
+        self
+    }
+
     /// This profile with its progress in its classes, by wire number.
     #[must_use]
     pub fn with_progress(mut self, progress: BTreeMap<i64, Progress>) -> Self {
@@ -680,6 +762,7 @@ impl fmt::Debug for PlayerProfile {
             .field("progress", &self.progress.len())
             .field("subclasses", &self.subclasses)
             .field("selected", &self.selected.len())
+            .field("favorites", &self.favorites.0.len())
             .field(
                 "emblems",
                 &self.emblems.iter().filter(|e| !e.is_empty()).count(),

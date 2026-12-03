@@ -2256,6 +2256,45 @@ fn a_zone_9_chest_drops_echoes_at_the_aw_rate() {
     }
 }
 
+/// A zone-9 lair chest's Chaos Chest and flux rocks come at the observed small-chest rates: a
+/// Chaos Chest 7 % (2 of 30 at zones 4 and up), a Flux Crystal 10 %, a Relic and an Artifact 2 %
+/// each (6, 1 and 1 of 58); a zone-2 one gives the flux but no Chaos Chest.
+#[test]
+fn a_lair_chests_chaos_chest_and_flux_come_at_the_observed_rates() {
+    use libretrv_world::loot_tags::{LootTags, RollAt};
+    const CHAOS: &str = "item/lootbox/chaoschest_notrade";
+    let (tables, content) = (LootTags::builtin(), content());
+    let tags = [
+        "chaoschestdrop",
+        "fluxrockcommon",
+        "fluxrockuncommon",
+        "fluxrockrare",
+    ];
+    let tags = tags.map(String::from);
+    let items = [
+        CHAOS,
+        "item/fluxrock_01",
+        "item/fluxrock_02",
+        "item/fluxrock_03",
+    ];
+    for (zone, bands) in [
+        (9, [180..=380, 300..=500, 30..=130, 30..=130]),
+        (2, [0..=0, 300..=500, 30..=130, 30..=130]),
+    ] {
+        let mut counts = [0u32; 4];
+        for seed in 0..4_000 {
+            let drawn = tables.roll(&tags, RollAt::new(0, zone), seed, &content);
+            for stack in &drawn.items {
+                if let Some(at) = items.iter().position(|item| *item == stack.prefab) {
+                    counts[at] += 1;
+                }
+            }
+        }
+        let kept = (0..4).all(|at| bands[at].contains(&counts[at]));
+        assert!(kept, "zone {zone}: {counts:?} of 4,000");
+    }
+}
+
 /// Magic Find raises a dropped piece past its zone's draw: at zone 8, whose row draws Legendary
 /// alone, a looter of a huge Magic Find gets pieces raised one or more rarities, never past the
 /// row's Shadow 5, and each raised piece's cube carries the find's particles and sound and comes

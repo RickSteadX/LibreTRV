@@ -14,8 +14,9 @@
 //!   buy confirmation refuses a buy past it with code 4 (`FUN_1402e7dd0`).
 //!
 //! trvd checks a trade's swap ([`crate::Registry::accept_trade`]) and a Marketplace buy
-//! ([`crate::Registry::buy_listing`]), each for the side that receives. Ours: the staff
-//! privilege's exemption is not kept, a player's privilege being the host's.
+//! ([`crate::Registry::buy_listing`]), each for the side that receives, but an account of
+//! [`UNLIMITED_PRIVILEGE`] or more, whose level the host names
+//! ([`crate::Registry::set_privilege`]).
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,9 @@ use libretrv_store::market::ListingState;
 use libretrv_store::{AccountId, Store, StoreError};
 
 use crate::inventory::{ContainerKind, Inventory};
+
+/// The privilege level from which an addition passes every limit (FACT `FUN_14076a080`: staff).
+pub const UNLIMITED_PRIVILEGE: i64 = 400;
 
 /// The carry limits by item path, ASCII case folded (module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

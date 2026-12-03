@@ -15,8 +15,8 @@
 //! - The explosion's 0x204 asks for a liquid at its first tick (`Lure`): the first cell of its 0.1
 //!   box whose liquid tag a pole the account owns carries, a pool by the cell beneath it (FACT
 //!   `FUN_1406d7790`, `FUN_1406d3800`), bears the bobber on the liquid's top with 0x206 f8 to f11:
-//!   two seeds ([`Instance::bobber_seeds`]) and the held bait's speed row, 0 without (FACT
-//!   `FUN_1406d7360`). `SpawnedLure` goes to every player present ahead of state 2 (OBSERVED), and
+//!   two seeds ([`Instance::bobber_seeds`]) and the held bait's speed row, 0 without, times the
+//!   day's and the Patron's factor (FACT `FUN_1406d7360`, [`FishingData::bite_factor`]). `SpawnedLure` goes to every player present ahead of state 2 (OBSERVED), and
 //!   the cast keeps t0 and the [`bite_window`]. No liquid: a server reset.
 //! - A begin in state 2 reels, caught when it falls inside the window (FACT `FUN_1406d4750`);
 //!   `SetClientCasting (false)` in state 2 or 3 marks the reel the client's own. The reel's end
@@ -118,6 +118,17 @@ pub struct FishingData {
     pub reel_end_s: f32,
     /// How far across (x and z) from its cast spot a fisher's reported position may go (ours).
     pub move_cancel: f32,
+    bite: Bite,
+}
+
+/// data/fishing.yaml's `bite` ([`FishingData::bite_factor`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bite {
+    days: BTreeMap<i64, f32>,
+    patron: f32,
+    #[serde(rename = "src")]
+    _src: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -161,6 +172,7 @@ struct FishingFile {
     cast_most_s: f32,
     reel_end_s: f32,
     move_cancel: f32,
+    bite: Bite,
 }
 
 impl FishingData {
@@ -169,8 +181,8 @@ impl FishingData {
     /// # Errors
     ///
     /// A [`DataError`] naming fishing.yaml: a text that does not parse, odds out of 0 to 1, a time
-    /// not above 0, a rares row of no liquid of `liquids` or without a `default`, a honey kind not
-    /// in `liquids`, or no `src`.
+    /// or a bite factor not above 0, a bite day out of 0 to 6, a rares row of no liquid of
+    /// `liquids` or without a `default`, a honey kind not in `liquids`, or no `src`.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("fishing.yaml: {what}"));
         let file: FishingFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
@@ -202,7 +214,13 @@ impl FishingData {
         let odds = [file.junk.unbaited, file.junk.baited];
         let times = [file.cast_most_s, file.reel_end_s, file.move_cancel];
         let srcs = [&file.honey._src, &file.junk._src, &file.waits._src];
+        let bite = &file.bite;
+        let bite_fits = (bite.days.iter())
+            .all(|(day, factor)| (0..7).contains(day) && *factor > 0.0)
+            && bite.patron > 0.0
+            && !bite._src.is_empty();
         let fits = odds.iter().all(|odds| (0.0..=1.0).contains(odds))
+            && bite_fits
             && times.iter().all(|time| *time > 0.0)
             && srcs.iter().all(|src| !src.is_empty())
             && (file.honey.kinds.iter()).all(|kind| file.liquids.contains_key(kind))
@@ -210,8 +228,8 @@ impl FishingData {
             && !file.starter_pole.is_empty();
         if !fits {
             return Err(fault(
-                "odds out of 0 to 1, a time not above 0, a honey kind not in `liquids`, an empty \
-                 item or pole, or no src"
+                "odds out of 0 to 1, a time or bite factor not above 0, a bite day out of 0 to \
+                 6, a honey kind not in `liquids`, an empty item or pole, or no src"
                     .to_owned(),
             ));
         }
@@ -226,7 +244,24 @@ impl FishingData {
             cast_most_s: file.cast_most_s,
             reel_end_s: file.reel_end_s,
             move_cancel: file.move_cancel,
+            bite: file.bite,
         })
+    }
+
+    /// What the bite range of a cast on `weekday` (Monday 0) is multiplied by, a Patron's for
+    /// `patron`: the day's factor `v` (1 on a day the file leaves out), for a Patron `(v − 1) × p
+    /// + 1` where `v` is 1 or more and `v / p` where it is less, `p` the Patron's (FACT
+    /// `FUN_140663b80`, the Daily Bonus's `fishing` modifier, through `FUN_1406d7360`; the values
+    /// are data/fishing.yaml's `bite`).
+    #[must_use]
+    pub fn bite_factor(&self, weekday: i64, patron: bool) -> f32 {
+        let day = self.bite.days.get(&weekday).copied().unwrap_or(1.0);
+        let patron = if patron { self.bite.patron } else { 1.0 };
+        if day >= 1.0 {
+            (day - 1.0) * patron + 1.0
+        } else {
+            day / patron
+        }
     }
 
     /// The liquid tag of `cell` (`water`, `lava`, ...), the client's own list; `None` for a cell
@@ -604,6 +639,9 @@ pub enum FishInput {
         /// The poles its account owns, which trvd fills in: their liquids are what it fishes
         /// (FACT `FUN_1406d3800`).
         owned: Vec<String>,
+        /// What the bite range is multiplied by, which trvd fills in: the day's and the
+        /// player's Patron's ([`FishingData::bite_factor`]).
+        bite: f32,
     },
     /// The item RPC `SetClientCasting (bool)` on 0x200 (256).
     Casting(bool),
@@ -636,6 +674,8 @@ pub struct Cast {
     pub pole: String,
     /// The poles its account owned at the begin.
     owned: Vec<String>,
+    /// What its bite range is multiplied by ([`FishInput::Begin`]).
+    pub bite: f32,
     /// The cast's begin counter, whose late end changes nothing.
     counter: i64,
     /// Where the fisher stood at the begin.
@@ -710,11 +750,12 @@ impl Instance {
                     counter,
                     pole,
                     owned,
+                    bite,
                     ..
                 },
                 None,
             ) => {
-                events.extend(self.begin_cast(session, (counter, pole, owned), now));
+                events.extend(self.begin_cast(session, (counter, pole, owned, bite), now));
             }
             (FishInput::Begin { counter, pole, .. }, Some(CastState::Fishing))
                 if self.cast_of(session).is_some_and(|cast| cast.pole == pole) =>
@@ -836,14 +877,14 @@ impl Instance {
         self.player_mut(session)?.cast.as_mut()
     }
 
-    /// The begin of a cast of `pole` by `session`'s player owning `owned`, at `now`: refused with
-    /// `CancelInteractionRPC` and `CancelFishing` to the owner unless it lives in a hub or an
-    /// adventure world (FACT: never type 11, `FUN_1406d4f20`) and the pole is the install's;
-    /// else state 1, which the others see.
+    /// The begin of a cast of `pole` by `session`'s player owning `owned`, its bite range times
+    /// `bite`, at `now`: refused with `CancelInteractionRPC` and `CancelFishing` to the owner
+    /// unless it lives in a hub or an adventure world (FACT: never type 11, `FUN_1406d4f20`) and
+    /// the pole is the install's; else state 1, which the others see.
     fn begin_cast(
         &mut self,
         session: SessionId,
-        (counter, pole, owned): (i64, String, Vec<String>),
+        (counter, pole, owned, bite): (i64, String, Vec<String>, f32),
         now: Instant,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
@@ -870,6 +911,7 @@ impl Instance {
             state: CastState::Casting,
             pole,
             owned,
+            bite,
             counter,
             spot: player.position.to_array(),
             began: now,
@@ -947,6 +989,7 @@ impl Instance {
         else {
             return Vec::new();
         };
+        let bite = cast.bite;
         let pole = content
             .fishing
             .pole(&cast.pole)
@@ -962,7 +1005,11 @@ impl Instance {
         };
         let speed = bait.map_or(0, |bait| bait.speed);
         let range = content.fishing.speeds.get(&speed).copied();
-        let range = range.unwrap_or(pole.bobber_fields.1);
+        // The day's and the Patron's factor, on both ends of the range it sends and judges by
+        // (FACT `FUN_1406d7360`).
+        let range = range
+            .unwrap_or(pole.bobber_fields.1)
+            .map(|secs| secs * bite);
         let (f8, f9) = self.bobber_seeds();
         // A cell's height in the world.
         let top = pos.y as f32 + liquid_top(content.data.liquids(), cell) + FLOAT;
@@ -1332,6 +1379,7 @@ mod tests {
             rarity,
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
             size,
+            ..Fish::default()
         };
         let lava = [
             ("item/fish/lava/common_01", fish(0, &["common_01"], 0)),

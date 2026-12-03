@@ -11,8 +11,9 @@
 //! locked item ([`Registry::set_lock`]) fails as a blacklisted one. Each collect leaves a 0x214
 //! record that `BuyBack` turns back into the item ([`Registry::buy_back`]), kept in memory within
 //! data/forge.yaml's limits. A fish is looked up by its version and trophy class
-//! ([`subject`]); the fish data/fishing.yaml holds back are refused, as their rules pay what waits
-//! for a world trvd does not serve.
+//! ([`subject`]), and a trophy fish yields its wall trophy too (`wall_trophy`); the fish
+//! data/fishing.yaml holds back are refused, as their rules pay what waits for a world trvd does
+//! not serve.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -187,6 +188,17 @@ fn fish_tags(def: &ItemDef, data: &ItemData) -> Option<Vec<String>> {
         tags.push(format!("{rarity}_{class}"));
     }
     Some(tags)
+}
+
+/// The wall trophy a trophy fish yields at the Loot Collector beside its rules' yield, one of it
+/// where the rules give none (FACT `FUN_1405ad700`, `FUN_1407db2d0`): its `fish/fish` row's for
+/// its size class ([`libretrv_content::tables::Fish::trophy`]), whatever its version.
+fn wall_trophy<'c>(content: &'c WorldContent, def: &ItemDef, data: &ItemData) -> Option<&'c str> {
+    let ItemData::Fish(fish) = data else {
+        return None;
+    };
+    let class = i64::from(fish.size);
+    content.fishing.fish.get(&def.path)?.trophy(class)
 }
 
 /// The 0x62 field 9 trvd sends: the item's own, else the prefab's.
@@ -461,9 +473,15 @@ fn collect(
     if content.deconstruct.blacklisted(&def.path) || locked {
         return Err(Failure::Unknown);
     }
-    let yields = content
+    let mut yields = content
         .deconstruct
         .yields(&subject(def, &held.item.data), kind);
+    if let Some(trophy) = wall_trophy(content, def, &held.item.data)
+        && !yields.iter().any(|had| had.prefab == trophy)
+    {
+        let prefab = trophy.to_owned();
+        yields.push(Material { prefab, count: 1 });
+    }
     if yields.is_empty() {
         return Err(Failure::Nothing);
     }

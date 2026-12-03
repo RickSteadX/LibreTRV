@@ -297,8 +297,10 @@ worldgen:
       hills: {height: 50, dells: 0, wavelength: 144, level: 0.36, rise: 0.3, ridges: 20, terrace: 12, cliffs: 1}}
     plants: []                      # none on the official tundra's snow (OBSERVED)
     # OBSERVED (aw): 19.4 to 20.6 matched objects per 10,000 land columns of the tundra paths, most of kind-18 glass.
+    # Not e_s_icespikes_01 (23 matched by size alone): its glass holds 500 colours, and no kind-18 object of the
+    # official tundra holds more than 8 (OBSERVED, aw, every tundra map column).
     growth: {density: 20, kinds: [[e_s_ice_spike_01, 843], [e_s_ice_spike_03, 477], [e_s_ice_spike_02, 366], [e_s_ice_plume_01, 161],
-      [e_s_ice_plume_02, 52], [e_s_icespikes_01, 23], [e_s_ice_hill_01, 12], [e_s_icewall_01, 8]]}
+      [e_s_ice_plume_02, 52], [e_s_ice_hill_01, 12], [e_s_icewall_01, 8]]}
     caves: 0.207                   # OBSERVED covered air 3.0 % of tundra02's ground (resources research, aw); the radius tuned to it
     ore: [ore_ice]                  # OBSERVED: the Permafrost's
   candy:

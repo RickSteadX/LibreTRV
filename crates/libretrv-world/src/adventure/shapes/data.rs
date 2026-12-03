@@ -28,7 +28,7 @@ pub(crate) struct FamilyFile {
 pub(crate) struct ShapeRow {
     /// The shape its family's module builds.
     pub(crate) shape: String,
-    /// How far its field reaches into a neighbour's side of a border, in blocks
+    /// How far its neighbours' fields reach into its side of a border, in blocks
     /// ([`super::DEFAULT_REACH`] when left out).
     #[serde(default)]
     pub(crate) blend: Option<f64>,

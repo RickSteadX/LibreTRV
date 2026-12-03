@@ -731,6 +731,30 @@ pub const OWNED_KINDS: [(i64, u64, &str); 3] = [
     (15, 16, "collections/aura"),
 ];
 
+/// 0x1BC's field of the kind object of `KCollectionType` `kind`: the kind below 6, one more up to
+/// the auras' 16, then 21 to 23 for kinds 16 to 18 (FACT, `FUN_14064ee90`; gear-items.md section
+/// 6.1).
+#[must_use]
+pub const fn collection_field(kind: i64) -> Option<u64> {
+    match kind {
+        0..=5 => Some(kind as u64),
+        6..=15 => Some(kind as u64 + 1),
+        16..=18 => Some(kind as u64 + 5),
+        _ => None,
+    }
+}
+
+/// A kind object's f2: each favourite's position to `{0: key}` (FACT, the element's visitor
+/// `FUN_1407cd5d0`).
+#[must_use]
+pub fn favorites_map(keys: &BTreeMap<u64, String>) -> Val {
+    let entries = keys.iter().map(|(at, key)| {
+        let element = Obj::new().with(0, Val::Str(key.clone()));
+        (*at, Val::Obj(element))
+    });
+    Val::Map(entries.collect())
+}
+
 /// How many classes 0x1BC's per-class selections hold (OBSERVED: 18 entries in every kind).
 const SELECTION_SLOTS: usize = 18;
 
@@ -1492,6 +1516,26 @@ impl PlayerBuilder {
         self.collections[index].iter().find(|item| item.path == key)
     }
 
+    /// Whether the collections window lists `key` under kind `kind`, as 0x1BC's kind object
+    /// lists what may be owned: a style, a costume or secondary skin, a bar collectable, or a
+    /// fish, badge or aura.
+    #[must_use]
+    pub fn lists(&self, kind: i64, key: &str) -> bool {
+        use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
+        let owned_only = OWNED_KINDS.iter().zip(&self.owned_only);
+        match kind {
+            EQUIPMENT_APPEARANCE => self.looks.styles().any(|style| style.name() == key),
+            SKIN => self.costumes.skin_names().any(|name| name == key),
+            SECONDARY_SKIN => self.costumes.secondary_names().any(|name| name == key),
+            _ => {
+                self.collectable(kind, key).is_some()
+                    || owned_only
+                        .filter(|((owned, _, _), _)| *owned == kind)
+                        .any(|(_, keys)| keys.iter().any(|held| held == key))
+            }
+        }
+    }
+
     /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`]:
     /// the one it chose when it owns it, none when its choice is empty (it took it off, or an
     /// admin took the chosen one away), else the kind's [`CollectionKind::pick`]: its default
@@ -1713,6 +1757,19 @@ impl PlayerBuilder {
                         .with(1, Val::List(selections)),
                 ),
             )?;
+        }
+        // The favourites, in their kind's object (an object of f2 alone for a kind the builder
+        // fills with nothing).
+        for (kind, keys) in profile.favorites.kinds() {
+            let Some(field) = collection_field(kind) else {
+                continue;
+            };
+            let mut object = match body.get(0, field) {
+                Some(Val::Obj(object)) => object.clone(),
+                _ => Obj::new(),
+            };
+            object.put(0, 2, favorites_map(keys));
+            body.set(field, Val::Obj(object))?;
         }
         Ok(body)
     }
@@ -4168,8 +4225,8 @@ mod tests {
             assert_eq!(doc.sections.len(), sections, "{wire:#x}");
         }
         assert_eq!(libretrv_entity::rules::check_own_player(&blob), []);
-        // Nothing of a captured profile: the head is the client's default.
-        assert_eq!(entity.component(0xdc), Some(&[0x1e][..]));
+        // Nothing of a captured profile: the head holds its class (f7, the knight's 0) alone.
+        assert_eq!(entity.component(0xdc), Some(&[0x70, 0x00, 0x1e][..]));
     }
 
     #[test]
@@ -5516,11 +5573,10 @@ mod tests {
         let changes = players
             .changes(&knight, &before_ids, &icemage, &after_ids)
             .unwrap();
-        assert_eq!(wires(&changes.own), [0x14, 0x52, 0x194, 0x50, 0x178, 0x84]);
-        assert_eq!(
-            wires(&changes.others),
-            [0x14, 0x52, 0x194, 0x50, 0x178, 0x84]
-        );
+        // The head's f7, the class (OBSERVED aw's switch).
+        let switched = [0x14, 0x52, 0x194, 0x50, 0x178, 0x84, 0xdc];
+        assert_eq!(wires(&changes.own), switched);
+        assert_eq!(wires(&changes.others), switched);
         // The bar's delta holds the two slots of the class's abilities alone, the ice mage's
         // with the fresh ids.
         let slots: Vec<(u64, String, i64)> = patched(&changes.own, 0x194)
@@ -5990,6 +6046,34 @@ mod tests {
             .filter(|c| b.component(c.wire()).map(ComponentView::body) != Some(c.body()))
             .map(ComponentView::wire)
             .collect()
+    }
+
+    /// A player arriving beside another (`WORLD_PLAYER_FULL_DATA`) holds the official arrivals'
+    /// components in their order and sections, and the head's f7 is its class, 0x14 f2's
+    /// (OBSERVED 190 arrivals, aw and na, 103-473; they also held an empty 0x33C in 77 and 0x21C
+    /// in 3, and a third section of 0x00 nothing reads, none of them kept).
+    #[test]
+    fn an_arrival_entity_holds_the_official_component_set() {
+        let players = builder_of(&[0, 6]);
+        let profile = PlayerProfile::new("Zq", 6, [0.0; 3])
+            .with_owned([6])
+            .with_inventory(starters(&players));
+        let ids = OwnIds {
+            entity: 77,
+            embedded: vec![300, 301, 302, 303, 304],
+        };
+        let blob = players.others_entity(&profile, &ids, 7).unwrap();
+        let arrival = EntityView::parse(&blob).unwrap();
+        let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(w, _)| *w).collect();
+        assert_eq!(arrival.wires().collect::<Vec<_>>(), wires);
+        assert_eq!(wires.len(), 130);
+        for (wire, sections) in OWN_COMPONENTS {
+            let component = arrival.component(wire).unwrap();
+            assert_eq!(component.sections().len(), sections, "{wire:#x}");
+        }
+        let class = arrival.component(0x14).unwrap().field(2);
+        assert_eq!(class, Some(Val::Int(6)));
+        assert_eq!(arrival.component(look::HEAD).unwrap().field(7), class);
     }
 
     #[test]

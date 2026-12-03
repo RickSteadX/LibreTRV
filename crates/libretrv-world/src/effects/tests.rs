@@ -2624,6 +2624,58 @@ fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_
     assert_eq!(cooled, [cooldown(1_040), cooldown(4_040)]);
 }
 
+/// A fire that refreshes its target's held copy starts no cooldown of the trigger, so the next
+/// hit fires again; one that adds a copy starts it (FACT `FUN_1406c16c0` returns 0 for a refresh).
+#[test]
+fn a_trigger_fire_that_refreshes_a_held_copy_starts_no_cooldown() {
+    const ON_HIT: &str = "abilities/test/refresh_trigger";
+    const MARK: &str = "abilities/test/refresh_mark";
+    let mut mark = bare(MARK, 60.0);
+    mark.refreshes.refreshable = true;
+    let mut rig = Rig::new([
+        trigger(ON_HIT, MARK, |dealt| {
+            dealt.on_dealt = true;
+            dealt.cooldown = 2.5;
+        }),
+        mark,
+    ]);
+    let alice = rig.join(1);
+    rig.apply(alice, alice, None, ON_HIT, Via::Applier, 0);
+    let mark = rig.apply(alice, alice, None, MARK, Via::Applier, 0);
+    let Some(Outcome::Added(mark)) = mark.outcome().cloned() else {
+        panic!("{:?}", mark.outcome());
+    };
+    rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1e9), 1);
+    let (mut refreshed, mut cooled) = (Vec::new(), Vec::new());
+    for ms in (1_000..=3_200).step_by(20) {
+        let now = rig.at(ms);
+        let events = match ms {
+            _ if ms % 40 == 0 => rig.registry.tick(now),
+            1_020 | 2_020 => {
+                let strike = rig
+                    .registry
+                    .strike(SessionId(1), Strike::Ability, None, now, &|_| true);
+                strike.unwrap().events
+            }
+            _ => Vec::new(),
+        };
+        for event in to(&events, 1) {
+            match event {
+                WorldEvent::EffectRefreshed { effect, .. } if *effect == mark => {
+                    refreshed.push(ms);
+                }
+                WorldEvent::CooldownStarted { player, started } if *player == alice => {
+                    cooled.push((ms, started.path.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Each hit refreshes her mark at the next tick; neither starts the trigger's 2.5 s.
+    assert_eq!(refreshed, [1_040, 2_040]);
+    assert!(cooled.is_empty(), "{cooled:?}");
+}
+
 /// Base f9 starts at every apply that lands, and a silent one ends silent.
 #[test]
 fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {

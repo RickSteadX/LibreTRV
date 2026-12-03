@@ -123,6 +123,7 @@ floors:
     quest: {text: $Quest_DMoon, size: [102, 149, 102]}
     clear_list: [1]
     pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
+    zone: $Objective_AltaroftheMoon   # FACT the key, "Altar of the Moon"; every other Pinnacle's is $Objective_ShadowPinnacle
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
 # The Titans' and their summons' numbers, which no install file holds (FACT: their prefabs' 0x0E has no MaxHealth).

@@ -5,7 +5,7 @@
 //!
 //! A dungeon chest of the run's biome scores for everyone it credits
 //! ([`WorldHost::challenge_chests`]); each tier reached pays its claim, and the day's bonus while
-//! one is left, in one frame ([`WorldHost::tier_reached`]).
+//! one is left, in one frame, a coin game's tiers all in one ([`WorldHost::tiers_reached`]).
 //!
 //! Each world's players were last told one run, the world's [`Told`]: set at the first join, moved
 //! only by [`WorldHost::follow_challenges`] at the tick, dropped with the world, so a joiner never
@@ -26,6 +26,7 @@ use std::time::Instant;
 use libretrv_admin::CHALLENGE_MINUTES_MAX;
 use libretrv_admin::results::{ChallengeReport, ChallengeRun};
 use libretrv_codec::RawMessage;
+use libretrv_entity::{Delta, UpdateBuilder};
 use libretrv_store::{AccountId, Actor, Store, WorldId, WorldKind};
 use libretrv_world::worlds::ZoneLevel;
 use libretrv_world::{CHALLENGE_REWARD, SessionId, WorldContent};
@@ -613,22 +614,28 @@ impl WorldHost {
         } else {
             points
         };
-        self.progress(store, session, challenger, at, &run.key, points, wall);
+        let gain = Gain {
+            points,
+            wall,
+            together: false,
+        };
+        self.progress(store, session, challenger, (at, &run.key), gain);
     }
 
-    /// `session`'s player of the record `challenger` gains `points` on its status at `at` of the
-    /// challenge `key` at `wall`: below a tier the gain is stored and told; each tier reached is
-    /// paid ([`WorldHost::tier_reached`]).
-    #[allow(clippy::too_many_arguments)] // the gain's parts, each a separate input
+    /// `session`'s player of the record `challenger` gains its points on its status at `at` of the
+    /// challenge `key`: below a tier the gain is stored and told; each tier reached is paid
+    /// ([`WorldHost::tiers_reached`]), in a frame of its own or, for a coin game's, all together.
     fn progress(
         &mut self,
         store: &mut Store,
         session: SessionId,
         mut challenger: Challenger,
-        at: usize,
-        key: &str,
-        points: i64,
-        wall: i64,
+        (at, key): (usize, &str),
+        Gain {
+            points,
+            wall,
+            together,
+        }: Gain,
     ) {
         let content = Arc::clone(self.registry.content());
         let Some(challenge) = content.challenges.get(key) else {
@@ -660,9 +667,23 @@ impl WorldHost {
             }
             return;
         };
+        if together {
+            let mut tiers = vec![tier];
+            tiers.extend(std::iter::from_fn(|| {
+                challenger.next_tier(at, &challenge.levels)
+            }));
+            self.tiers_reached(store, session, challenger, (at, key), &tiers);
+            return;
+        }
         // Each tier commits with its claims, the record after it as their mark; a refused one
         // leaves the member's record as the last paid left it.
-        while let Some(mut paid) = self.tier_reached(store, session, challenger, at, key, &tier) {
+        while let Some(mut paid) = self.tiers_reached(
+            store,
+            session,
+            challenger,
+            (at, key),
+            std::slice::from_ref(&tier),
+        ) {
             match paid.next_tier(at, &challenge.levels) {
                 Some(next) => (challenger, tier) = (paid, next),
                 None => break,
@@ -711,39 +732,50 @@ impl WorldHost {
         if gain == 0 {
             return;
         }
-        let gain = i64::try_from(gain).unwrap_or(0);
-        self.progress(store, session, challenger, at, &run.key, gain, wall);
+        let points = i64::try_from(gain).unwrap_or(0);
+        let gain = Gain {
+            points,
+            wall,
+            together: true,
+        };
+        self.progress(store, session, challenger, (at, &run.key), gain);
     }
 
-    /// `session`'s player reached `tier` of the challenge `key` (FACT, `FUN_1406392b0`), its
-    /// record then `after`, the status at `at`: in one frame, `OnLevelCompleted
-    /// (key, level)`, the day's bonus claim while one is left and the tier's claim, each as many
-    /// times as the day gives it ([`WorldHost::claim_copies`]), committed with `after` as their
-    /// mark; `OnDailyBonusGranted ()` when the day's was paid; the goods, the receipts and the
-    /// status with f5; then one `$ChallengeRewardFormat` line per claim (the order after
-    /// the event ours). Counts Challenges Completed. A give refused for any reason but room
-    /// commits nothing and gives `None`.
-    fn tier_reached(
+    /// `session`'s player reached `tiers` of the challenge `key` (FACT, `FUN_1406392b0`), its
+    /// record then `after`, the status at `at`, all paid in one frame: per tier `OnLevelCompleted
+    /// (key, level)`, then `OnDailyBonusGranted ()` when the day's bonus claim was paid with it
+    /// while one was left; the tiers' claims and bonuses each as many times as the day gives it
+    /// ([`WorldHost::claim_copies`]), committed with `after` as their mark. One tier alone: then
+    /// the goods, the receipts and the status with f5, and one `$ChallengeRewardFormat` line per
+    /// claim (the order after the event ours). Several, a coin game's end: one own update, the
+    /// status with f5 then the receipts, and no line (OBSERVED aw, coin.md section 6). Counts
+    /// Challenges Completed per tier. A give refused for any reason but room commits nothing and
+    /// gives `None`.
+    fn tiers_reached(
         &mut self,
         store: &mut Store,
         session: SessionId,
         mut after: Challenger,
-        at: usize,
-        key: &str,
-        tier: &Reached,
+        (at, key): (usize, &str),
+        tiers: &[Reached],
     ) -> Option<Challenger> {
         let content = Arc::clone(self.registry.content());
         let member = self.members.get(&session)?;
         let (account, own, patron) = (member.account, member.entity.0, member.patron.is_some());
         let daily = content.challenges.daily_claim(key).to_owned();
-        let daily = (after.daily_left > 0 && content.claims.get(&daily).is_some()).then_some(daily);
-        if daily.is_some() {
-            after.daily_left -= 1;
-        }
-        let mut keys = Vec::new();
-        for claim in daily.iter().chain([&tier.claim]) {
-            let copies = self.claim_copies(claim, patron);
-            keys.extend(std::iter::repeat_n(claim.clone(), copies));
+        let daily = content.claims.get(&daily).is_some().then_some(daily);
+        let (mut keys, mut events) = (Vec::new(), Vec::new());
+        for tier in tiers {
+            events.push(protocol::challenges::level_completed(own, key, tier.level));
+            let bonus = daily.as_ref().filter(|_| after.daily_left > 0);
+            if bonus.is_some() {
+                after.daily_left -= 1;
+                events.push(protocol::challenges::daily_bonus_granted(own));
+            }
+            for claim in bonus.into_iter().chain([&tier.claim]) {
+                let copies = self.claim_copies(claim, patron);
+                keys.extend(std::iter::repeat_n(claim.clone(), copies));
+            }
         }
         let record = serde_json::to_value(&after).unwrap_or_default();
         let marks = [(CHALLENGES_KEY, &record)];
@@ -751,22 +783,34 @@ impl WorldHost {
         let gave = gave
             .inspect_err(|error| warn!(?error, key, "a challenge tier's claims were not given"))
             .ok()?;
-        let mut frame = vec![protocol::challenges::level_completed(own, key, tier.level)];
-        if daily.is_some() {
-            frame.push(protocol::challenges::daily_bonus_granted(own));
-        }
+        let mut frame = events;
         let parked = gave.update.is_none() && gave.added.is_none();
-        frame.extend(gave.update);
-        frame.extend(gave.added.map(|added| protocol::delta_update(own, &added)));
-        frame.extend(status_update(own, &after, at, Some(after.daily_left)));
-        let extra = gave.doubled.as_ref().map(|doubled| doubled.extra.clone());
-        frame.extend(reward_lines(&content, &keys, &tier.name, extra));
+        let status = status_delta(&after, at, Some(after.daily_left));
+        match tiers {
+            [tier] => {
+                frame.extend(gave.update);
+                frame.extend(gave.added.map(|added| protocol::delta_update(own, &added)));
+                frame.extend(status.map(|status| protocol::delta_update(own, &status)));
+                let extra = gave.doubled.as_ref().map(|doubled| doubled.extra.clone());
+                frame.extend(reward_lines(&content, &keys, &tier.name, extra));
+            }
+            _ => {
+                let mut update = UpdateBuilder::new();
+                for delta in status.iter().chain(&gave.added) {
+                    update.push_delta(delta);
+                }
+                frame.push(protocol::entity_update(own, &[update.bytes()]));
+                frame.extend(gave.update);
+            }
+        }
         if let Some(member) = self.members.get_mut(&session) {
             // Nothing to tell: its claims wait hidden for the next chest.
             member.hidden |= parked;
             member.challenger = Some(after.clone());
         }
-        self.count_challenge(session);
+        for _ in tiers {
+            self.count_challenge(session);
+        }
         self.deliver_doubled(session, frame, gave.doubled.into_iter().collect());
         Some(after)
     }
@@ -877,12 +921,25 @@ fn status_update(
     at: usize,
     daily: Option<i64>,
 ) -> Option<RawMessage> {
+    let delta = status_delta(challenger, at, daily)?;
+    Some(protocol::delta_update(own, &delta))
+}
+
+/// The 0x250 delta of `challenger`'s status at `at`, f5 `daily` with it.
+fn status_delta(challenger: &Challenger, at: usize, daily: Option<i64>) -> Option<Delta> {
     let status = Challenger::status_shown(challenger.statuses.get(at)?);
     let count = challenger.statuses.len() as u64;
     let delta = protocol::challenges::progressed(at as u64, count, &status, daily);
-    let delta =
-        delta.inspect_err(|error| warn!(%error, "a challenge's progress could not be told"));
-    Some(protocol::delta_update(own, &delta.ok()?))
+    delta
+        .inspect_err(|error| warn!(%error, "a challenge's progress could not be told"))
+        .ok()
+}
+
+/// A gain of challenge points at `wall`, its tiers paid `together` (a coin game's).
+struct Gain {
+    points: i64,
+    wall: i64,
+    together: bool,
 }
 
 /// The system lines of a tier's claims `keys` (each key once per copy) of the tier named by the

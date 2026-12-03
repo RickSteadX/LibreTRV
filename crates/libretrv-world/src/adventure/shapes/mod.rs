@@ -58,9 +58,20 @@ mod undead;
 pub(crate) use data::ShapeRow;
 pub(crate) use legacy::Legacy;
 
-/// How far a new shape's field reaches into its neighbours' side of a border, in blocks, where its
+/// How far its neighbours' fields reach into a new shape's side of a border, in blocks, where its
 /// row sets no `blend` (design wg2 2.3: the official interior level comes back 16 to 24 blocks in).
 pub(crate) const DEFAULT_REACH: f64 = 24.0;
+
+/// How near a border a column's reach mixes with its neighbours' rows', in blocks (ours): past
+/// it the column takes its own row's ([`blend_weights`]).
+pub(crate) const MIXED_REACH: f64 = 4.0;
+
+/// How many times a neighbour's weight falls by `e` over the column's reach ([`blend_weights`]):
+/// its scale is a fifth of the reach (ours; the official coasts' logistic has a scale of about 5).
+const FALL: f64 = 5.0;
+
+/// `exp(-FALL)`: the weight at the reach, taken off so it ends at 0 there.
+const FALL_END: f64 = 0.006_737_946_999_085_467;
 
 /// A shape family: one module under `shapes/`, one file `data/shapes/<name>.yaml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -983,7 +994,7 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
         0
     }
 
-    /// How far its field reaches into a neighbour's side of a border, in blocks (design wg2 3.12).
+    /// How far its neighbours' fields reach into its side of a border, in blocks (design wg2 3.12).
     fn reach(&self) -> f64;
 
     /// The height the plateau flattens toward when the spawn stands in its zone.
@@ -1132,34 +1143,36 @@ pub(crate) fn digest(shapes: &[ZoneShape]) -> u64 {
     digest
 }
 
-/// The weights of the sites `near` in a column's blend by the continuous rule (design wg2 3.12),
-/// `reach_of` a site's row's reach: each site's provisional weight at reach [`DEFAULT_REACH`]
-/// weighs the rows' reaches into the column's, and each site reaches the lesser of its own and
-/// the column's. A site's weight is a continuous function of the position, so no weight jumps
-/// where the nearest site changes.
+/// The weights of the zones beside a column in its blend (design wg2 3.12, as the owner took wave
+/// 2's proposal), its own zone weighing 1: `others` each one's distance from the column along
+/// the warped outline ([`toolbox::borders::beside`]) and its row's reach, `own` its own row's.
+/// Neighbours reach into a zone as far as its own row says, its reach mixing with theirs only
+/// within [`MIXED_REACH`] of a border, so a zone that comes back to its own level soon keeps a
+/// tall neighbour out whatever that one's reach. A weight falls from 1 on the outline as
+/// `exp(-FALL d / reach)`, ending at the reach: a border's profile is then a logistic about the
+/// outline, steepest on it, as the official ones (OBSERVED, the aw capture: the Lost Isles' side
+/// of a coast 62, 59, 55, 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks, a logistic of scale 4.7; steps
+/// of 3 or more between neighbouring columns most common on the outline and fewer every block
+/// in). Every weight is a continuous function of the position: the distances are, and on an
+/// outline both sides mix their reaches alike.
 pub(crate) fn blend_weights(
-    distances: &[f64],
-    reach_of: impl Fn(usize) -> f64,
+    own: f64,
+    others: impl Iterator<Item = (f64, f64)> + Clone,
 ) -> [f64; crate::zones::NEIGHBOURHOOD] {
-    let nearest = distances.iter().copied().fold(f64::INFINITY, f64::min);
-    let (mut provisional, mut weighed) = (0.0, 0.0);
-    for (site, &distance) in distances.iter().enumerate() {
-        let behind = distance - nearest;
-        if behind >= 2.0 * DEFAULT_REACH {
-            continue;
+    let (mut provisional, mut weighed) = (1.0, own);
+    for (distance, reach) in others.clone() {
+        if distance < MIXED_REACH {
+            let p = smoothstep(1.0 - distance / MIXED_REACH);
+            provisional += p;
+            weighed += p * reach;
         }
-        let p = smoothstep(1.0 - behind / (2.0 * DEFAULT_REACH));
-        provisional += p;
-        weighed += p * reach_of(site);
     }
-    // The nearest site's provisional weight is 1.
-    let column = weighed / provisional;
+    let reach = weighed / provisional;
     let mut weights = [0.0; crate::zones::NEIGHBOURHOOD];
-    for (site, &distance) in distances.iter().enumerate() {
-        let reach = reach_of(site).min(column);
-        let behind = distance - nearest;
-        if behind < 2.0 * reach {
-            weights[site] = smoothstep(1.0 - behind / (2.0 * reach));
+    for ((distance, _), weight) in others.zip(&mut weights) {
+        if distance < reach {
+            let fall = toolbox::detmath::exp(-FALL * distance / reach);
+            *weight = ((fall - FALL_END) / (1.0 - FALL_END)).max(0.0);
         }
     }
     weights

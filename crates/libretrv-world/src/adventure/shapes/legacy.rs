@@ -187,9 +187,10 @@ impl Shape for Legacy {
         layers
     }
 
-    /// Read only where a world holds a redone zone (design wg2 3.12): there a land row reaches
-    /// [`super::DEFAULT_REACH`] as the redone rows do (owner question 2, its recommended answer),
-    /// a sea's [`SHORE_BLEND`]. A world of legacy rows alone keeps the blend before the shapes.
+    /// Read only where a world holds a redone zone (design wg2 3.12): there its neighbours reach
+    /// [`super::DEFAULT_REACH`] into a land row as into the redone rows (owner question 2, its
+    /// recommended answer), [`SHORE_BLEND`] into a sea's. A world of legacy rows alone keeps the
+    /// blend before the shapes.
     fn reach(&self) -> f64 {
         if self.row.ground.shore.is_some() {
             SHORE_BLEND

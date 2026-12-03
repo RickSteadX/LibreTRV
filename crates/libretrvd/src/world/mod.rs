@@ -170,7 +170,7 @@ impl Instance {
         spawn: [i32; 3],
         dungeon_map: Option<&[u8]>,
     ) {
-        *lock(&self.entry) = adventure_entry(shared, world, spawn, dungeon_map, None, None);
+        *lock(&self.entry) = adventure_entry(shared, world, spawn, dungeon_map, (None, None), None);
         *lock(&self.spawn) = spawn;
     }
 
@@ -181,7 +181,14 @@ impl Instance {
         let Some(club) = crate::clubs::world_shown(shared, &self.world) else {
             return;
         };
-        let entry = adventure_entry(shared, &self.world, self.spawn(), None, None, Some(&club));
+        let entry = adventure_entry(
+            shared,
+            &self.world,
+            self.spawn(),
+            None,
+            (None, None),
+            Some(&club),
+        );
         *lock(&self.entry) = with_services(entry, &self.services);
     }
 }
@@ -417,6 +424,7 @@ impl WorldManager {
             level,
             services,
             map,
+            pinnacle,
             ..
         } = hosted;
         let club = crate::clubs::world_shown(shared, &world);
@@ -433,7 +441,7 @@ impl WorldManager {
                 &world,
                 spawn,
                 dungeon_map.as_deref(),
-                level,
+                (level, pinnacle.as_ref()),
                 club.as_ref(),
             ),
         };
@@ -532,14 +540,15 @@ impl WorldManager {
 /// Sky Realm, the entry made from `shared`'s hub entry ([`content::HubEntry::adventure`]) with its
 /// world's definition, the live events in force, and the columns around the spawn, the Sky
 /// Realm's with its own respawn service ([`content::HubEntry::with_respawn`]); for the Shadow
-/// Tower's worlds the same with the tower's definition, and for a club's world, shown as `club`
-/// says, its club's; for any other world, the hub entry itself.
+/// Tower's worlds the same with the tower's definition, a run's at its floor's zone level with
+/// its Pinnacle's pad and zone name (`run`), and for a club's world, shown as `club` says, its
+/// club's; for any other world, the hub entry itself.
 pub(crate) fn adventure_entry(
     shared: &Shared,
     world: &World,
     spawn: [i32; 3],
     dungeon_map: Option<&[u8]>,
-    level: Option<ZoneLevel>,
+    (level, pinnacle): (Option<ZoneLevel>, Option<&(usize, String)>),
     club: Option<&crate::clubs::WorldShown>,
 ) -> Arc<content::HubEntry> {
     let hub = &shared.hub_entry;
@@ -567,7 +576,8 @@ pub(crate) fn adventure_entry(
             }
         },
         (None, None) => {
-            match crate::protocol::WorldDefinition::tower(id, world.kind, column, level) {
+            let pinnacle = pinnacle.map(|(pad, zone)| (*pad, zone.as_str()));
+            match crate::protocol::WorldDefinition::tower(id, world.kind, column, level, pinnacle) {
                 Some(definition) => definition,
                 None => return Arc::clone(hub),
             }

@@ -209,9 +209,11 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
     assert_eq!(today[6].as_zigzag(), Some(1));
 }
 
-/// The Friday challenge's crystal: its use from the bag accepts its 24-hour adventure at once, the
-/// crystal its giver, and takes the crystal; a second use, the crystal gone, is cancelled. A
-/// challenge level reached (the coin game's tier) completes the adventure at the next tick.
+/// The Friday challenge's crystal: its use from the bag gets no answer, as the client asks the
+/// player; a NO sends nothing and leaves no adventure held. The YES, `RequestAdventure` with the
+/// crystal as giver, accepts its 24-hour adventure and takes the crystal; a second use, the crystal
+/// gone, is cancelled. A challenge level reached (the coin game's tier) completes the adventure at
+/// the next tick.
 #[test]
 fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
     const CRYSTAL: &str = "item/consumable/adventurecrystal/auto_24h_challenge_01";
@@ -270,8 +272,23 @@ fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
         Some(CHALLENGE)
     );
 
-    // The use: the accept, its giver the crystal, then the crystal taken.
+    // The use, and a NO: nothing told, nothing held, the crystal kept.
     f.host.use_box(&mut f.store, session, item, 7);
+    assert!(drain(&mut to_alice).is_empty());
+    let member = f.host.members.get(&session).unwrap();
+    assert!(member.adventurer.as_ref().unwrap().held.is_empty());
+    assert_eq!(
+        f.host
+            .registry()
+            .inventory(session)
+            .unwrap()
+            .count_of(CRYSTAL),
+        1
+    );
+
+    // The YES: the accept, its giver the crystal, then the crystal taken.
+    f.host
+        .request_adventure(&mut f.store, session, CHALLENGE, item);
     let told = drain(&mut to_alice);
     let accepted = deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT);
     let [accept] = &accepted[..] else {

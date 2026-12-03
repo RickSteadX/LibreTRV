@@ -15,6 +15,11 @@
 //!   2), over [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot), air above but for
 //!   decorations beside it (OBSERVED: 25 of the 81 free plots' lots, in at most 64 of their 256
 //!   block columns; 15 of 23 in the highlands, 5 of 46 in the starting zones, 5 of 12 elsewhere).
+//! - On a slope or a cliff's edge the floor sinks to `RISE` over the ground just outside its
+//!   lowest side, so the base never stands out of the ground there; a lot that would sink more
+//!   than `SUNK` under the ground around is none. OBSERVED in the 582 lots of a 12-world
+//!   capture, read as here: the floor stands 1 over its lowest side at 61 %, 2 at 23 %, more at
+//!   10 % (up to 9 over the side's whole edge); under the ground around at 40 %, down to 31.
 //! - Its plot stands on the edge over the lowest ground outside, facing in (OBSERVED: 58 of 79
 //!   plots), a tie going by `FACINGS`.
 //! - In the Sky Realm (docs/worldgen.md section 11) lots lie on the big island alone (OBSERVED:
@@ -42,6 +47,10 @@ use crate::worlds::{Realm, ZoneRole};
 /// of the goldens).
 pub const LOT_DEPTH: i32 = 51;
 
+/// The version of where lots lie and stand, in their digest and so in the terrain's profile id:
+/// stored edits sit on them (2: floors sink on slopes).
+const LOTS_VERSION: u32 = 2;
+
 /// The cornerstone base, kind 6 value 0 (OBSERVED: all but 50 of the goldens' 1.6 million).
 pub const LOT_BASE: Cell = solid(6, 0);
 
@@ -50,6 +59,14 @@ const SAMPLES: [i32; 3] = [4, 8, 11];
 
 /// How far out of a lot's edge the ground outside is read, in blocks (ours).
 const OUTSIDE: i32 = 2;
+
+/// How far a lot's floor may stand over the ground just outside its lowest side, in blocks: the
+/// goldens' bound on the floor less the median ground outside (module docs), held on every side.
+const RISE: i32 = 2;
+
+/// How far a sunk lot's floor may lie under the median ground just outside it, in blocks
+/// (OBSERVED: the deepest of the capture's 582 lots, module docs).
+const SUNK: i32 = 31;
 
 /// The facings in the order a tie of the ground outside goes, the most common first (OBSERVED:
 /// 40, 25, 18 and 8 of the goldens' 91 adventure plots).
@@ -62,7 +79,8 @@ pub(super) struct Lot {
     pub(super) facing: u8,
 }
 
-/// The lots of a ground by their columns' origins, and the digest of the shares drawn with.
+/// The lots of a ground by their columns' origins, and the digest of their version and the shares
+/// drawn with.
 #[derive(Debug, Default)]
 pub(super) struct Lots {
     by_origin: BTreeMap<[i32; 2], Lot>,
@@ -70,7 +88,7 @@ pub(super) struct Lots {
 }
 
 impl Lots {
-    /// The digest of the shares, `None` for a ground without lots drawn.
+    /// The digest of their version and the shares, `None` for a ground without lots drawn.
     pub(super) fn digest(&self) -> Option<u64> {
         self.digest
     }
@@ -92,6 +110,7 @@ impl AdventureGround {
             })
             .collect();
         let mut digest = FNV_START;
+        fnv(&mut digest, &LOTS_VERSION.to_le_bytes());
         for share in &shares {
             fnv(&mut digest, &share.to_bits().to_le_bytes());
         }
@@ -270,26 +289,33 @@ impl AdventureGround {
                     .as_ref()
             })
             .map_or(0, |slab| slab.lot_sink);
-        let floor = median(ground) - sink;
+        let (out, end) = (-OUTSIDE, last + OUTSIDE);
+        let outside = FACINGS.map(|facing| {
+            SAMPLES.map(|i| match facing {
+                0 => self.lot_ground(x + i, z + out),
+                1 => self.lot_ground(x + out, z + i),
+                2 => self.lot_ground(x + i, z + end),
+                _ => self.lot_ground(x + end, z + i),
+            })
+        });
+        let sides = outside.map(|side| median(side.to_vec()));
+        let (side, _) = sides.iter().enumerate().min_by_key(|&(_, &y)| y)?;
+        // Sunk to the lowest side's ground but for the void's, unless deeper than the official's.
+        let mut floor = median(ground) - sink;
+        if let Some(&low) = sides.iter().filter(|&&y| y >= 0).min() {
+            floor = floor.min(low + RISE);
+        }
+        if median(outside.concat()) - floor > SUNK {
+            return None;
+        }
         let liquid = (self.liquid_top(x + middle, z + middle)).map_or(SEA_LEVEL, |(top, _)| top);
         if floor <= SEA_LEVEL.max(liquid) + 2 {
             return None;
         }
-        let outside = |facing: u8| {
-            let (out, end) = (-OUTSIDE, last + OUTSIDE);
-            median(
-                SAMPLES
-                    .map(|i| match facing {
-                        0 => self.lot_ground(x + i, z + out),
-                        1 => self.lot_ground(x + out, z + i),
-                        2 => self.lot_ground(x + i, z + end),
-                        _ => self.lot_ground(x + end, z + i),
-                    })
-                    .to_vec(),
-            )
-        };
-        let facing = FACINGS.into_iter().min_by_key(|&facing| outside(facing))?;
-        Some(Lot { floor, facing })
+        Some(Lot {
+            floor,
+            facing: FACINGS[side],
+        })
     }
 }
 
@@ -315,4 +341,42 @@ fn threshold(share: f64) -> f64 {
         }
     }
     high
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adventure::tests::ground;
+
+    /// A Novice world's lots in its dells, on its highlands' slopes and by its spires' cliffs: the
+    /// base never stands out of the ground just outside its lowest side; on a slope the floor
+    /// sinks instead, never deeper than the official's (wg2 rig, wave 2: grey towers out of
+    /// dells).
+    #[test]
+    fn a_lot_sinks_into_a_slope_instead_of_standing_out_of_it() {
+        let bare = ground(0, 31);
+        let g = ground(0, 31).with_lots(Data::builtin());
+        let median = |mut heights: Vec<i32>| {
+            heights.sort_unstable();
+            heights[heights.len() / 2]
+        };
+        let mut sunk = 0;
+        for plot in g.plots() {
+            let [x, z] = plot.origin;
+            let (out, end) = (-OUTSIDE, COLUMN_EDGE - 1 + OUTSIDE);
+            let read = |[dx, dz]: [i32; 2]| bare.height(x + dx, z + dz);
+            let outside = [0, 1, 2, 3]
+                .map(|side| SAMPLES.map(|i| read([[i, out], [out, i], [i, end], [end, i]][side])));
+            let lowest = outside.iter().map(|side| median(side.to_vec())).min();
+            assert!(
+                plot.floor <= lowest.unwrap() + RISE,
+                "{plot:?} over {outside:?}"
+            );
+            let around = median(outside.concat());
+            assert!(plot.floor >= around - SUNK, "{plot:?} under {outside:?}");
+            let inside = SAMPLES.iter().flat_map(|&i| SAMPLES.map(|j| read([i, j])));
+            sunk += usize::from(plot.floor < median(inside.collect()));
+        }
+        assert!(sunk > 0, "no lot on a slope");
+    }
 }

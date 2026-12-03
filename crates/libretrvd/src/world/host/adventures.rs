@@ -23,10 +23,12 @@
 //! by the player's AdventurineGainBoost (data/adventures.yaml, INFERRED base) and its auto-use
 //! item is rolled apart (`bonus`). Past the category's daily cap nothing is paid (INFERRED).
 //!
-//! An adventure crystal (an item holding 0x336 and 0x62 f23) is a giver in the player's bag: its use
-//! accepts its adventure at once, the item its giver, and takes the item (FACT `FUN_1405f6130`, the
-//! authority's branch of the source's begin); its bag body shows the offer
-//! (`protocol::inventory`).
+//! An adventure crystal (an item holding 0x336 and 0x62 f23) is a giver in the player's bag; its bag
+//! body shows the offer (`protocol::inventory`). Its use gets no answer: the source's begin takes
+//! the authority's branch only for an item no player holds, and for one in the bag the client asks
+//! the player itself, its YES a `RequestAdventure (id, the item's id)` and its NO nothing (FACT
+//! `FUN_1405f6130`). That request accepts the adventure, the item its giver, then takes the item
+//! (ours: OBSERVED aw, the accept 108 ms after the YES, n=1; the take then INFERRED).
 //!
 //! The record is written at each request, completion and end, and at the leave when play moved it
 //! since (ours: a step alone waits in memory).
@@ -196,6 +198,10 @@ impl WorldHost {
         id: &str,
         giver: i64,
     ) {
+        let crystal = self.registry.adventure_item(session, giver);
+        if crystal.as_deref() == Some(id) {
+            return self.accept_crystal(store, session, id, giver);
+        }
         let source = self.giver_at(session, giver);
         let offered = source.as_ref().is_some_and(|source| source.offers(id));
         if let Err(refusal) = self.accept_adventure(store, session, id, (giver, offered)) {
@@ -264,26 +270,13 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player's use `counter` of its adventure crystal `item`
-    /// (`libretrv_world::adventures::item_offer`): its adventure accepted at once with the item as
-    /// its giver, then the item taken, as the authority's begin does (FACT `FUN_1405f6130`); a
-    /// refused accept keeps the item and cancels the use.
-    pub(super) fn use_adventure_item(
-        &mut self,
-        store: &mut Store,
-        session: SessionId,
-        item: i64,
-        counter: i64,
-    ) {
-        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
-            return;
-        };
+    /// `session`'s player's YES to its adventure crystal `item`'s offer `id` (module docs): the
+    /// adventure accepted, the crystal its giver, then the crystal taken; a refused accept keeps
+    /// it.
+    fn accept_crystal(&mut self, store: &mut Store, session: SessionId, id: &str, item: i64) {
         let prefab = self.usable_prefab(session, item);
-        let offer = self.registry.adventure_item(session, item);
-        let accepted =
-            offer.map(|offer| self.accept_adventure(store, session, &offer, (item, true)));
-        if !matches!(accepted, Some(Ok(()))) {
-            return self.cancel_interaction(session, entity, counter);
+        if let Err(refusal) = self.accept_adventure(store, session, id, (item, true)) {
+            return debug!(?refusal, "a crystal's adventure refused");
         }
         match self.registry.use_adventure_item(session, item) {
             Ok(events) => {

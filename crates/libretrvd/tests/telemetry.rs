@@ -563,6 +563,92 @@ async fn a_client_that_drops_without_logging_out_is_a_crash_suspect_and_one_that
     }
 }
 
+/// A window close's logout is the client's "log off", never the menu's own; a gap next to a frame
+/// that sets the draw distance, the frame before it or the one that closes it, is the client's
+/// settings pause (Settings > Video stops it there), while one between plain frames is a stall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_close_logs_off_and_a_video_settings_pause_is_no_stall() {
+    let harness = Harness::start_with(Options {
+        telemetry: Some(TelemetrySettings {
+            thresholds: Thresholds {
+                merge_every_s: 0,
+                stall_ms: 1_000,
+                ..Thresholds::default()
+            },
+            ..TelemetrySettings::default()
+        }),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_987;
+    harness.allow_and_skip(glyph, "Zqsettler").await;
+    let Player {
+        mut as_conn,
+        mut world,
+        mapdata,
+        entity,
+        ..
+    } = enter(&harness, glyph, "zqsettler@example.invalid", 87).await;
+    let draw = wire::WorldChannelJoin2 {
+        draw_distance: 128,
+        unknown_fields: Vec::new(),
+    };
+    let gap = || tokio::time::sleep(Duration::from_millis(1_300));
+    // The first frame after the entry ends the loading, which is no gap.
+    world.send(&ping(entity)).await;
+    gap().await;
+    world.send(&draw.to_raw()).await;
+    gap().await;
+    world.send(&ping(entity)).await;
+    gap().await;
+    world.send(&ping(entity)).await;
+    let window_close = wire::AuthLogout {
+        reason: Some(2),
+        unknown_fields: Vec::new(),
+    };
+    as_conn.send(&window_close.to_raw()).await;
+    drop((world, mapdata));
+    assert!(as_conn.closed().await.is_empty());
+    harness.wait_for_sessions(0).await;
+
+    let mut admin = harness.admin().await;
+    let count = |report: &TelemetryReport, class: &str, key: &str| {
+        let rows = report.issues.iter();
+        let rows = rows.filter(|row| row.class == class && row.key == key);
+        rows.map(|row| row.n).sum::<u64>()
+    };
+    let mut report: TelemetryReport = admin.call_as(&issues()).await.unwrap();
+    for _ in 0..100 {
+        if count(&report, "disconnect", "as/logged_out_log_off") > 0
+            && count(&report, "crash_risk", "stall") > 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        report = admin.call_as(&issues()).await.unwrap();
+    }
+    assert_eq!(
+        count(&report, "disconnect", "as/logged_out_log_off"),
+        1,
+        "{:?}",
+        report.issues
+    );
+    assert_eq!(count(&report, "disconnect", "as/logged_out_menu"), 0);
+    assert_eq!(
+        count(&report, "crash_risk", "stall"),
+        1,
+        "{:?}",
+        report.issues
+    );
+    let usage: TelemetryReport = admin.call_as(&usage()).await.unwrap();
+    let paused = usage
+        .usage
+        .iter()
+        .filter(|row| row.what == "settings_pause");
+    let paused: Vec<_> = paused.map(|row| (row.key.as_str(), row.n)).collect();
+    assert_eq!(paused, [("hub", 2)], "{:?}", usage.usage);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn play_shows_in_usage_by_feature_and_world_and_a_session_by_its_length() {
     use libretrv_content::tables::{Prefab, Prefabs};
