@@ -4,6 +4,7 @@ description = "LibreTRV wire protocol: TLV message envelope and fields, raw and 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

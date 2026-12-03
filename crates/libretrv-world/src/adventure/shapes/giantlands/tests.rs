@@ -259,6 +259,7 @@ fn the_arrival_stands_on_its_own_plate() {
             level: Level::Upper,
             y: 132,
             ease,
+            floor: 60,
         })
     };
     assert_eq!(shape.plate(3, None), Some((126, 128)), "the natural plate");

@@ -203,6 +203,9 @@ pub(crate) struct Pad {
     pub(crate) y: i32,
     /// How strongly the floors pull, 0 (the column's own ground) to 1 (on a floor).
     pub(crate) ease: f64,
+    /// The column's Base height: `y` for a Base pad; under an Upper pad its own height, or the
+    /// floors' on its lower ground where one reaches it too.
+    pub(crate) floor: i32,
 }
 
 impl Pad {
@@ -212,23 +215,18 @@ impl Pad {
             level: Level::Base,
             y,
             ease: 0.0,
-        }
-    }
-
-    /// The column's Base height under this pad, `natural` its own: an Upper pad leaves it.
-    pub(crate) fn base(&self, natural: &Natural) -> i32 {
-        match self.level {
-            Level::Base => self.y,
-            Level::Upper => natural.height,
+            floor: y,
         }
     }
 }
 
-/// The levels of a block column: its Base height and the top of its upper run, if it has one.
+/// The levels of a block column: its Base height, the top of its upper run, if it has one, and
+/// the floor of its lower level under its ground, if its shape gives it one ([`Shape::lower`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Levels {
     pub(crate) base: i32,
     pub(crate) upper: Option<i32>,
+    pub(crate) lower: Option<i32>,
 }
 
 /// The kind of a column's liquid top: three bits in the packed `Natural`.
@@ -961,6 +959,14 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
 
     /// The top of the upper level as planners read it, if the column has one.
     fn upper(&self, natural: &Natural) -> Option<i32> {
+        let _ = natural;
+        None
+    }
+
+    /// The floor of a lower level under the column's ground as planners read it, if the column
+    /// has one: a void band's floor that bodies stand on as on a level of its own (dragon03's
+    /// cavern floor under its crust), not a cave's. Its top cell is the band's lowest `y` - 1.
+    fn lower(&self, natural: &Natural) -> Option<i32> {
         let _ = natural;
         None
     }

@@ -4,6 +4,7 @@ description = "Admin RPC protocol shared by trvd and trvctl (JSON lines over a U
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

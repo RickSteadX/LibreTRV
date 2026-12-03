@@ -1,8 +1,12 @@
 //! Timed boosts: a consumable (0x31C) whose use spawns a stat effect
 //! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]), on 103-457 the
 //! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT),
-//! or a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
-//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT). The client's
+//! a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
+//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT), or a unique bare effect (0x1D2) of a
+//! positive duration, the Gearcrafting Enhancer's `effects/gearcrafting/enhancer/gearcrafting_enhancer`,
+//! 180 s, unique, holding the tag `gearcrafting_enhancer` that switches a gearcraft to its enhancer
+//! tree (FACT; of the install's 0x31C items only the Enhancer spawns a unique bare one,
+//! `crate::gearcraft`). The client's
 //! active-boost test takes both alike: an item with 0x62 f23 and a 0x31C whose effect its player
 //! holds (FACT `FUN_1407be580`). What a held claim modifier gives is the host's
 //! ([`Registry::claim_modifiers`], [`Registry::end_boost`]).
@@ -16,6 +20,11 @@
 //! so that the client counts it to its end from its start (f5) and duration (f4, FACT), and ends
 //! when the player's boost does, also where the clock cannot go back so far. A Dragon Coin Boost's
 //! time runs the same way (ours: its texts say only "This effect lasts 7 days").
+//!
+//! A mysticism potion (an item tagged [`POTION_TAG`], 27 of 103-457, FACT) drunk from the bag
+//! ([`Registry::use_potion`]) takes one of the stack and puts on each effect its use spawns, cast
+//! by its player as an applier's: the removal of the potions held (`remove_mysticism_potions`),
+//! then its own 4-hour effect (FACT, the install), as a Marketplace buy's auto-use does.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,8 +42,8 @@ use crate::registry::Registry;
 use crate::stats::EXPERIENCE_BOOST;
 
 /// The boost an item of `def` gives (module docs): the first entity its use spawns that is an
-/// effect of a positive duration, a stat effect with an ExperienceBoost modifier or a claim
-/// modifier; `None` for any other item.
+/// effect of a positive duration, a stat effect with an ExperienceBoost modifier, a claim modifier
+/// or a unique bare effect; `None` for any other item.
 #[must_use]
 pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
     let mut spawned = def.spawns.iter().filter_map(|path| prefabs.get(path));
@@ -46,10 +55,21 @@ pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
         let boosts = match &effect.detail {
             EffectDetail::Stats(stats) => stats.modifiers.iter().any(|m| m.stat == stat),
             EffectDetail::ClaimModifier(_) => true,
+            EffectDetail::Bare => effect.base.unique,
             _ => false,
         };
         effect.base.duration > 0.0 && boosts
     })
+}
+
+/// The tag of the mysticism potions (FACT, 27 items of 103-457), which a Marketplace buy also
+/// uses at once (`$Marketplace_PurchaseConfirmAutoConsumeTagged`).
+pub const POTION_TAG: &str = "auctionautoconsume";
+
+/// Whether an item of `def` is a mysticism potion (module docs).
+#[must_use]
+pub fn potion(def: &ItemDef) -> bool {
+    def.tags.iter().any(|tag| tag == POTION_TAG) && !def.spawns.is_empty()
 }
 
 /// A claim modifier a player holds ([`Registry::claim_modifiers`]).
@@ -163,6 +183,93 @@ impl Registry {
         }
         events.extend(applied.events);
         Ok(events)
+    }
+
+    /// Whether `session`'s player holds the mysticism potion `item` where a use may take it.
+    #[must_use]
+    pub fn potion_of(&self, session: SessionId, item: i64) -> bool {
+        self.kept_item_def(session, item).is_some_and(potion)
+    }
+
+    /// `session`'s player drinks at `now` its mysticism potion `item` (module docs): one taken, a
+    /// quick slot naming its emptied slot cleared, each effect its use spawns put on.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such potion
+    /// out of the Deleted list and the overflow.
+    pub fn use_potion(
+        &mut self,
+        session: SessionId,
+        item: i64,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, InventoryError> {
+        let def = self.kept_item_def(session, item).filter(|def| potion(def));
+        let spawns = def.ok_or(InventoryRefusal::NoItem)?.spawns.clone();
+        let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
+        let used = EntityId(u64::try_from(item).unwrap_or_default());
+        let (bag, at, slot) = (player.inventory.usable(used)).ok_or(InventoryRefusal::NoItem)?;
+        let path = slot.item.prefab.clone();
+        let mut tried = player.inventory.clone();
+        let mut update = tried.take(bag, at, 1)?;
+        update.merge(tried.clear_quick_slots(bag, at));
+        let (entity, account) = (player.entity, player.account);
+        let effect_events = self.use_effects(session, &spawns, now);
+        let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
+        let others = instance.sessions().filter(|&to| to != session).collect();
+        let player = instance
+            .player_mut(session)
+            .ok_or(InventoryError::NotInWorld)?;
+        player.inventory = tried;
+        debug!(prefab = %path, "a potion drunk");
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        let drunk = WorldEvent::ConsumableUsed {
+            player: entity,
+            container: bag.index(),
+            item: used,
+            path,
+            update: update.clone(),
+        };
+        let mut events = inventory_events(session, entity, update, others);
+        match events.first_mut() {
+            Some(first) => first.event = drunk,
+            None => events.push(Outgoing::new(session, drunk)),
+        }
+        events.extend(effect_events);
+        Ok(events)
+    }
+
+    /// Puts on `session`'s player at `now` what a use of an item spawning `spawns` puts on: each
+    /// of them that is an effect, cast by the player itself as an applier's, as a boost's use
+    /// does ([`crate::boosts`]). A mysticism potion's are two (FACT, the install): one that
+    /// removes the effects tagged `mysticism_potion`, then its own, applied 0.1 s later, for 4 h.
+    pub(crate) fn use_effects(
+        &mut self,
+        session: SessionId,
+        spawns: &[String],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let Some(entity) = self.player(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let effects = spawns.iter().filter(|path| {
+            let prefab = content.prefabs.get(path);
+            prefab.is_some_and(|prefab| prefab.effect.is_some())
+        });
+        let mut events = Vec::new();
+        for path in effects {
+            let applied = instance
+                .sim
+                .apply((entity, entity, None), path, Via::Applier, now);
+            events.extend(applied.events);
+        }
+        debug!(%session, "an item's use put its effects on");
+        events
     }
 
     /// The time left of each boost `session`'s player runs at `now`, in milliseconds, by its

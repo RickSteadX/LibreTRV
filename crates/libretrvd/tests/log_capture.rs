@@ -403,16 +403,10 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     let content = Arc::new(libretrvd::HubEntry::synthetic(Some(support::entry::STARTER)).unwrap());
 
     // The account may give chat commands: a fresh store gives it local id 1.
-    let fae = libretrv_world::data::Data::builtin()
-        .named("fae")
-        .unwrap()
-        .prefab
-        .as_str();
     let mut harness = Harness::start_with(Options {
         content: Some(content),
         chat_accounts: vec![1],
         mobs: Some(Arc::new(libretrvd::world::content::MobCatalog::synthetic())),
-        spawn_templates: Some(spawn_templates(&[fae])),
         telemetry_files: true,
         ..Options::default()
     })

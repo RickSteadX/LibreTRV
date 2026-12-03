@@ -130,11 +130,11 @@ pub type ClaimChange<'a> = (u64, &'a str, Vec<(u64, Val)>);
 /// [`BuildError`] when a class is not the schema's, a bug here.
 pub fn claims_update(
     own: u64,
-    added: &[(u64, Val)],
-    changed: &[ClaimChange<'_>],
+    (added, changed, removed): (&[(u64, Val)], &[ClaimChange<'_>], &[u64]),
     count: u64,
 ) -> Result<RawMessage, BuildError> {
-    Ok(delta_update(own, &claims_delta(added, changed, count)?))
+    let delta = claims_delta((added, changed, removed), count)?;
+    Ok(delta_update(own, &delta))
 }
 
 /// The own entity's update of the 0x2E8 `delta` ([`claims_delta`]).
@@ -146,14 +146,14 @@ pub fn delta_update(own: u64, delta: &Delta) -> RawMessage {
 }
 
 /// The delta of a 0x2E8 map of `count`: each `(seq, element)` of `added` added, then each
-/// `(seq, class, fields)` of `changed` with its base `fields` set.
+/// `(seq, class, fields)` of `changed` with its base `fields` set, then each `seq` of `removed`
+/// removed.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when a class is not the schema's, a bug here.
 pub fn claims_delta(
-    added: &[(u64, Val)],
-    changed: &[ClaimChange<'_>],
+    (added, changed, removed): (&[(u64, Val)], &[ClaimChange<'_>], &[u64]),
     count: u64,
 ) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CLAIMS_COMPONENT)?;
@@ -168,6 +168,9 @@ pub fn claims_delta(
         let mut element = ObjectBuilder::new(libretrv_entity::POLYMORPHIC)?;
         element.set(1, claim.into_val())?;
         delta.patch_entry(0, *seq, element.into_val())?;
+    }
+    for seq in removed {
+        delta.remove_entry(0, *seq)?;
     }
     delta.map_count(0, count)?;
     Ok(delta)
@@ -192,7 +195,8 @@ pub fn seen_answer(
         let seen = seen
             .iter()
             .map(|&(seq, class)| (seq, class, vec![(13, Val::Bool(true))]));
-        frame.push(claims_update(own, &[], &seen.collect::<Vec<_>>(), count)?);
+        let seen: Vec<ClaimChange<'_>> = seen.collect();
+        frame.push(claims_update(own, (&[], &seen, &[]), count)?);
     }
     Ok(frame)
 }

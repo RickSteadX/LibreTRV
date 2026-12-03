@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use libretrv_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, ClubSummary, ItemMatch, ItemMatches, PendingLogin,
-    ProtectedArea, PuppetStatus, WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, ClubSummary, DetachedClub, ItemMatch, ItemMatches,
+    PendingLogin, ProtectedArea, PuppetStatus, WorldSummary,
 };
 use libretrv_admin::results::{CodeInfo, ListingReport, TicketInfo, TradePostReport};
 use libretrv_admin::{
@@ -442,6 +442,7 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 level: match level {
                     cli::Privilege::Staff => libretrv_admin::PrivilegeName::Staff,
                     cli::Privilege::Player => libretrv_admin::PrivilegeName::Player,
+                    cli::Privilege::Developer => libretrv_admin::PrivilegeName::Developer,
                 },
             })
         }
@@ -909,6 +910,13 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Club(ClubCommand::List) => Request::ClubList,
         Command::Club(ClubCommand::Show { club }) => Request::ClubShow(ClubParams { club }),
         Command::Club(ClubCommand::Disband { club }) => Request::ClubDisband(ClubParams { club }),
+        Command::Club(ClubCommand::Detached) => Request::ClubDetached,
+        Command::Club(ClubCommand::Restore { club, master }) => {
+            Request::ClubRestore(libretrv_admin::ClubRestoreParams { club, master })
+        }
+        Command::Club(ClubCommand::Purge { club }) => {
+            Request::ClubPurge(libretrv_admin::ClubIdParams { club })
+        }
         Command::Garden(GardenCommand::List { account }) => {
             Request::GardenList(AccountParams { account })
         }
@@ -974,6 +982,9 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                     }
                 },
             }
+        }
+        Command::Gear(GearCommand::Restat { apply }) => {
+            Request::GearRestat(libretrv_admin::GearRestatParams { apply })
         }
         Command::Gem(GemCommand::Grant {
             account,
@@ -1422,6 +1433,11 @@ fn print_result(
         }),
         Request::ClubShow(_) => show(out, err, value, render::club),
         Request::ClubDisband(_) => show(out, err, value, render::club_disbanded),
+        Request::ClubDetached => show(out, err, value, |out, list: &Vec<DetachedClub>| {
+            render::detached_clubs(out, list)
+        }),
+        Request::ClubRestore(_) => show(out, err, value, render::club_restored),
+        Request::ClubPurge(_) => show(out, err, value, render::club_purged),
         Request::AuthRevoke(_) => show(out, err, value, render::tickets_revoked),
         Request::AuthStatus | Request::AuthSignup(_) => show(out, err, value, render::auth_status),
         Request::AuthSessions(_) => show(out, err, value, |out, list: &Vec<TicketInfo>| {
@@ -1472,6 +1488,7 @@ fn print_result(
         | Request::GearGrant(_)
         | Request::GemGrant(_) => show(out, err, value, render::items_changed),
         Request::InventoryList(_) => show(out, err, value, render::items_held),
+        Request::GearRestat(_) => show(out, err, value, render::gear_restat),
         Request::XpGrant(_) | Request::LevelSet(_) => show(out, err, value, render::class_progress),
         Request::MasteryGrant(_) | Request::MasterySet(_) => show(out, err, value, render::mastery),
         Request::AccountPrivilege(_) => show(out, err, value, render::privilege),

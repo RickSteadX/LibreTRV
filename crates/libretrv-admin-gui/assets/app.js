@@ -267,7 +267,8 @@ function card(spec) {
     }
     let confirmed = false;
     if (destructive || spec.confirm) {
-      const isDry = spec.method === 'import.apply' && params && params.dry_run;
+      const isDry = (spec.method === 'import.apply' && params && params.dry_run)
+        || (spec.method === 'gear.restat' && !(params && params.apply));
       if (!isDry) {
         const question = typeof spec.confirm === 'function' ? spec.confirm(params) : (spec.confirm || `Run ${spec.method}? It cannot be undone.`);
         if (!window.confirm(`${question}\n\n${JSON.stringify(shownParams(params))}`)) return;
@@ -508,6 +509,14 @@ const TABS = {
     card({ title: 'Club', method: 'club.show', fields: [{ name: 'club', placeholder: 'id or name' }], note: 'Members by account and rank (1 Invited to 8 Master), and each rank\'s permission ids.' }),
     card({ title: 'Disband a club', method: 'club.disband', fields: [{ name: 'club', placeholder: 'id or name' }],
       note: 'As its Master would: every member is told. Its rows and its world stay in the store.', confirm: 'Disband this club for all its members?' }),
+    card({ title: 'Restat stored gear', method: 'gear.restat', fields: [{ name: 'apply', label: 'write the changes', type: 'bool' }],
+      note: 'Pieces from Radiant up stored below the official values, raised to them. Without "write" a dry run lists them. A run is refused while anyone plays.',
+      confirm: 'Raise every stored piece below the official values? Players\' items change.' }),
+    card({ title: 'Detached clubs', method: 'club.detached', button: 'Show', note: 'Every disbanded club the store keeps: its world and the filled slots of its chests.' }),
+    card({ title: 'Restore a club', method: 'club.restore', fields: [{ name: 'club', type: 'int' }, account({ name: 'master' })],
+      note: 'A disbanded club live again under this Master, its world, chests and name as they were.' }),
+    card({ title: 'Purge a club', method: 'club.purge', fields: [{ name: 'club', type: 'int' }],
+      note: 'A disbanded club and its world deleted for good. Refused while a chest of it holds an item, or its world is loaded.', confirm: 'Delete this club and its world for good?' }),
     card({ title: 'Garden', method: 'garden.list', fields: [account()] }),
     card({ title: 'Age a garden', method: 'garden.age', fields: [account(), { name: 'hours', type: 'int' }], note: 'Moves every time of a standing garden back; it grows within a second.' }),
     card({ title: 'Set crafting skill', method: 'crafting.skill', fields: [account(), { name: 'profession', placeholder: 'gardening' }, { name: 'skill', type: 'int' }] }),

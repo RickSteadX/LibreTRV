@@ -17,8 +17,10 @@
 //! mastery grants came (OBSERVED forms): `GrantExperience` on 0x1C4's
 //! index 226 ([`protocol::mastery_experience`]) when it gained, `ApplyLevelUpEffects` on 226
 //! after a level up ([`protocol::mastery_level_up`], to the others too), then 0x1C4 whole (the
-//! others its level when it changed), then the new stats and power rank. Level 0 is a player
-//! without mastery: 0x1C4 at the client's defaults, no power rank.
+//! others its level when it changed), then the new stats and power rank. A player enters a world at
+//! mastery 1 at least, as the official authority raises a 0 at the entry (FACT `FUN_1406f7120`;
+//! [`WorldHost::stored_mastery`]); an admin's level 0 lasts until the next entry, 0x1C4 at the
+//! client's defaults and no power rank meanwhile.
 //!
 //! Play pays mastery as the files do: each collectable a player earns
 //! in play ([`WorldHost::collected_mastery`]), a badge's through `super::badges` alone, each class
@@ -57,6 +59,10 @@ pub(crate) const PRIVILEGE_KEY: &str = "privilege";
 /// The privilege level of staff (FACT, docs/research/protocol-map/player-build.md section 1:
 /// 400 or more); what `account.privilege staff` gives.
 pub(crate) const STAFF_PRIVILEGE: i64 = 400;
+
+/// The privilege level from which the client sends the extended `/club` commands (FACT
+/// `FUN_140485b90`: above 999); what `account.privilege developer` gives.
+pub(crate) const DEVELOPER_PRIVILEGE: i64 = 1000;
 
 /// A player's privilege level, as the official entry gave it (OBSERVED: 100 in the hub and the
 /// adventure worlds): what `account.privilege player` gives back.
@@ -307,16 +313,45 @@ impl WorldHost {
 }
 
 impl WorldHost {
-    /// `account`'s TRV mastery as the store keeps it ([`MASTERY_KEY`]), made sound against the
-    /// track; none (level 0) when the store holds none or cannot be read.
+    /// `session`'s player's use of its experience coin `item` with its interaction `counter`
+    /// ([`libretrv_world::Registry::use_experience_coin`]): `OnConsumed` on the coin's container,
+    /// then the slot it left and its experience as a kill's ([`WorldHost::route_with_progress`]:
+    /// `GrantExperience`, a level up's frames and the mastery its levels pay); a refused use
+    /// cancels the interaction.
+    pub(crate) fn use_experience_coin(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: i64,
+        counter: i64,
+    ) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        match self.registry.use_experience_coin(session, item) {
+            Ok(used) => {
+                let id = u64::try_from(item).unwrap_or_default();
+                let consumed = protocol::experience_coin_consumed(entity.0, used.container, id);
+                self.deliver_frame(session, vec![consumed], Delivery::Reliable);
+                self.route_with_progress(store, used.events);
+                info!(session = %session, "an experience coin used");
+            }
+            Err(error) => {
+                debug!(session = %session, %error, "an experience coin's use refused");
+                self.count_refused(&error);
+                self.cancel_interaction(session, entity, counter);
+            }
+        }
+    }
+
+    /// `account`'s TRV mastery as its next world entry finds it: as the store keeps it
+    /// ([`MASTERY_KEY`]), made sound against the track, level 0 raised to 1 ([`Mastery::entered`],
+    /// the official entry's floor). A store that holds none or cannot be read gives level 0
+    /// raised so.
     pub(super) fn stored_mastery(&self, store: &mut Store, account: AccountId) -> Mastery {
         let stored: StoredMastery = self.stored_extra(store, account, MASTERY_KEY);
-        Mastery::new(
-            stored.level,
-            stored.xp,
-            stored.total,
-            &self.registry.content().mastery,
-        )
+        let table = &self.registry.content().mastery;
+        Mastery::new(stored.level, stored.xp, stored.total, table).entered(table)
     }
 
     /// `mastery` as 0x1C4 shows it, with the reward ids of its levels; `None` at level 0.

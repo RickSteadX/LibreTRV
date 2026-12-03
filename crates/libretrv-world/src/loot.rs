@@ -131,8 +131,20 @@ pub struct LootCube {
     /// Its flight to the owner, in seconds: the distance over [`CUBE_FLIGHT_SPEED`]; 0 for a cube
     /// that waits, until it is looted.
     pub flight: f32,
-    /// The sound it carries, its own section's field 10: empty but on a drop's ([`crate::effects`]).
+    /// The particles it carries, its own section's field 9: empty but on a piece Magic Find
+    /// raised ([`crate::drops::MAGIC_FIND_PARTICLES`]).
+    pub particles: String,
+    /// The sound it carries, its own section's field 10: empty but on a drop's ([`crate::effects`])
+    /// and a piece Magic Find raised ([`crate::drops::MAGIC_FIND_SOUND`]).
     pub sound: String,
+}
+
+/// How [`Registry::give_loot`] gives: where its cubes fall (`None`: no cube, a credit), whether
+/// what it gives is play ([`Act::Gained`]), and the places of its stacks Magic Find raised.
+struct Given<'a> {
+    at: Option<Position>,
+    counted: bool,
+    raised: &'a [usize],
 }
 
 /// A cube waiting for its owner's `Loot`.
@@ -370,7 +382,30 @@ impl Registry {
         drop: LootDrop,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        self.give_loot(world, drop.owner, drop.items, (Some(drop.at), true), now)
+        self.drop_found_loot(world, drop, &[], now)
+    }
+
+    /// [`Registry::drop_loot`] of a drop whose stacks at the places `raised` are pieces Magic Find
+    /// raised ([`crate::drops`]): each one's cube carries the find's particles and sound, the
+    /// owner is told [`WorldEvent::MagicFindTriggered`] right before it, and the owner's
+    /// player-event listeners hear it ([`crate::effects`]' `listener`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::drop_loot`].
+    pub(crate) fn drop_found_loot(
+        &mut self,
+        world: WorldId,
+        drop: LootDrop,
+        raised: &[usize],
+        now: Instant,
+    ) -> Result<LootOutcome, WorldError> {
+        let given = Given {
+            at: Some(drop.at),
+            counted: true,
+            raised,
+        };
+        self.give_loot(world, drop.owner, drop.items, given, now)
     }
 
     /// [`Registry::drop_loot`] of an admin's grant: what it gives, now or when its cubes are
@@ -385,7 +420,12 @@ impl Registry {
         drop: LootDrop,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        self.give_loot(world, drop.owner, drop.items, (Some(drop.at), false), now)
+        let given = Given {
+            at: Some(drop.at),
+            counted: false,
+            raised: &[],
+        };
+        self.give_loot(world, drop.owner, drop.items, given, now)
     }
 
     /// Gives `items` to the player of `owner` in `world` at `now` as [`Registry::drop_loot`]
@@ -403,20 +443,29 @@ impl Registry {
         items: Vec<ItemStack>,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        self.give_loot(world, owner, items, (None, true), now)
+        let given = Given {
+            at: None,
+            counted: true,
+            raised: &[],
+        };
+        self.give_loot(world, owner, items, given, now)
     }
 
-    /// [`Registry::drop_loot`] of `items` for the player of `session`, their cubes falling `at`, or
-    /// with no cube at all ([`Registry::credit_loot`]); what it gives is play ([`Act::Gained`])
-    /// when `counted`.
+    /// [`Registry::drop_loot`] of `items` for the player of `session` as `given` says
+    /// ([`Given`]).
     fn give_loot(
         &mut self,
         world: WorldId,
         session: SessionId,
         items: Vec<ItemStack>,
-        (at, counted): (Option<Position>, bool),
+        given: Given<'_>,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
+        let Given {
+            at,
+            counted,
+            raised,
+        } = given;
         let mut outcome = LootOutcome::default();
         let wall = self.wall_ms(now);
         let (account, update) = {
@@ -431,7 +480,8 @@ impl Registry {
             let (account, owner, standing) = (player.account, player.entity, player.position);
             let mut update = InventoryUpdate::default();
             let mut waiting = Vec::new();
-            for stack in items {
+            for (place, stack) in items.into_iter().enumerate() {
+                let found = raised.contains(&place);
                 let Some(def) = content.items.get(&stack.prefab) else {
                     warn!(
                         world = %world,
@@ -474,8 +524,13 @@ impl Registry {
                     at,
                     toss: toss(cube),
                     flight: 0.0,
+                    particles: String::new(),
                     sound: String::new(),
                 };
+                if found {
+                    made.particles = crate::drops::MAGIC_FIND_PARTICLES.to_owned();
+                    made.sound = crate::drops::MAGIC_FIND_SOUND.to_owned();
+                }
                 if !waits(def) {
                     match player.inventory.add(&stack, &content.items, &ids, wall) {
                         Ok(change) => {
@@ -489,7 +544,7 @@ impl Registry {
                         Err(refusal) => outcome.left.push((stack.clone(), refusal)),
                     }
                 }
-                waiting.push((made, stack));
+                waiting.push((made, stack, found));
             }
             if at.is_none() {
                 for stack in &outcome.given {
@@ -511,7 +566,16 @@ impl Registry {
                 let told = instance.to_all(&WorldEvent::LootCollected(cube.clone()));
                 outcome.events.extend(told);
             }
-            for (cube, stack) in waiting {
+            for (cube, stack, found) in waiting {
+                if found {
+                    let triggered = WorldEvent::MagicFindTriggered { player: owner };
+                    outcome.events.push(Outgoing::new(session, triggered));
+                    let heard = instance.sim.hear_magic_find(owner, now);
+                    outcome.events.extend(heard.events);
+                    outcome
+                        .events
+                        .extend(instance.run_spawns(heard.spawns, now));
+                }
                 let told = instance.to_all(&WorldEvent::LootSpawned(cube.clone()));
                 outcome.events.extend(told);
                 outcome.waiting.push(cube.clone());

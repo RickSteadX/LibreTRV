@@ -2091,13 +2091,18 @@ impl Sim {
             self.catch_removal(&effect, events);
         }
         if self.takes_along(&effect.prefab) {
-            // One on another live holder is told its end, whatever the parent's (module docs).
+            // One on another holder is told its end, whatever the parent's, while that holder is
+            // live or a player, dead or not: a dead player's own ends are told (`tick_effects`),
+            // and one ended silently would keep its icon and stats on the client through the
+            // respawn (critic W4: a parent whose holder goes in its owner's death tick).
+            let shown =
+                |holder: EntityId| self.live(holder) || self.ents.session.contains_key(&holder);
             let children: Vec<(EntityId, bool)> = self
                 .effects
                 .iter()
                 .filter(|child| child.parent == Some(id))
                 .map(|child| {
-                    let elsewhere = child.holder != effect.holder && self.live(child.holder);
+                    let elsewhere = child.holder != effect.holder && shown(child.holder);
                     (child.id, told || elsewhere)
                 })
                 .collect();

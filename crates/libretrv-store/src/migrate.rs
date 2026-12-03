@@ -54,6 +54,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(26, "0026_auth.sql"),
     migration!(27, "0027_tutorial.sql"),
     migration!(28, "0028_signup.sql"),
+    migration!(29, "0029_club_zone_builders.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -164,6 +165,7 @@ mod tests {
                 "club_chest_items",
                 "club_members",
                 "club_ranks",
+                "club_zone_builders",
                 "club_zones",
                 "clubs",
                 "collections",

@@ -12,21 +12,22 @@
 //! way ([`Registry::decay`]).
 //!
 //! A change that its caller stores at once beside something else (a purchase's credits, a used
-//! pouch's claim, a progression status, an NPC purchase count) gets the account's whole unsaved
-//! slots with its own over them, to write in that commit ([`Saved::AtCommit`]): else an unflushed
-//! move of a spent item would leave it in its old stored slot after a crash, the price paid.
+//! pouch's claim, a progression status, an NPC purchase count, a used item's unlocks, a Club
+//! Card's club) gets the account's whole unsaved slots with its own over them, to write in that
+//! commit ([`Saved::AtCommit`]): else an unflushed move of a spent item would leave it in its old
+//! stored slot after a crash, the price paid.
 //!
 //! [`Registry::commit_held`] is the one commit for every move that crosses owners: a trade's swap,
 //! and the Marketplace's listings, buys, cancels and claims. Play's own moves reach the store
-//! lazily, at the flush, and the flush writes community chests and players in separate
-//! transactions, so a commit of only the changed rows would duplicate an item after a crash in two
-//! ways: a move noted but not flushed, then a trade of the moved item, leaves it in its old slot in
-//! the store and with the partner too; and an item taken from a community chest, unflushed, then
-//! traded away, stays in the chest's stored slot and with the partner (or, the other way round, an
-//! item put into a chest stays in its giver's stored bag). So `commit_held` writes the world's
-//! whole unsaved item state, every member's unsaved rows and every unsaved chest slot of its
-//! chests, with the change over them, in the one transaction its caller's store call opens
-//! ([`libretrv_store::Held`]); memory changes only after that commits.
+//! lazily, at the flush (which writes each world's players and chests in one transaction,
+//! [`Registry::write_world_items`]), so a commit of only the changed rows would duplicate an item
+//! after a crash in two ways: a move noted but not flushed, then a trade of the moved item, leaves
+//! it in its old slot in the store and with the partner too; and an item taken from a community
+//! chest, unflushed, then traded away, stays in the chest's stored slot and with the partner (or,
+//! the other way round, an item put into a chest stays in its giver's stored bag). So
+//! `commit_held` writes the world's whole unsaved item state, every member's unsaved rows and every
+//! unsaved chest slot of its chests, with the change over them, in the one transaction its
+//! caller's store call opens ([`libretrv_store::Held`]); memory changes only after that commits.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -99,6 +100,50 @@ pub enum GrantError {
     /// The store failed.
     #[error(transparent)]
     World(#[from] WorldError),
+}
+
+/// Who holds items in `instance`: the accounts of its players, and every storage they reach (its
+/// placed community chests and its club's two).
+pub(crate) fn holders(instance: &Instance) -> (Vec<AccountId>, Vec<crate::chests::Storage>) {
+    let members = instance.players().map(|(_, view)| view.account).collect();
+    let club = instance.club().into_iter().flat_map(|club| {
+        [false, true].map(|officer| crate::chests::Storage::Club { club, officer })
+    });
+    let storage = instance
+        .objects()
+        .filter(|object| crate::chests::is_community_chest(&object.path))
+        .map(|object| crate::chests::Storage::Placed(object.id))
+        .chain(club)
+        .collect();
+    (members, storage)
+}
+
+/// Calls `write` with the store's [`Held`] of `rows` and `chests`.
+fn with_held<T>(
+    rows: &[AccountRows],
+    chests: &[crate::chests::UnsavedChest],
+    write: impl FnOnce(&Held<'_>) -> T,
+) -> T {
+    let players: Vec<HeldRows<'_>> = rows
+        .iter()
+        .map(|rows| HeldRows {
+            account: rows.account,
+            filled: &rows.filled,
+            emptied: &rows.emptied,
+        })
+        .collect();
+    let chest_rows: Vec<HeldChest<'_>> = chests
+        .iter()
+        .map(|chest| HeldChest {
+            storage: chest.key.stored(),
+            filled: &chest.filled,
+            emptied: &chest.emptied,
+        })
+        .collect();
+    write(&Held {
+        players: &players,
+        chests: &chest_rows,
+    })
 }
 
 /// Puts each of `placed` in its slot of `inventory` under a new id from `ids` when the slot is
@@ -230,6 +275,25 @@ impl Registry {
         Ok(change)
     }
 
+    /// [`Registry::take_items`] once `commit` has stored what the take pays for and the rows it
+    /// is given, the account's whole unsaved slots with the take's over them (module docs): a used
+    /// item's unlocks, a Club Card's club. Returns `commit`'s result beside the change.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::take_items`], and `commit`'s error; nothing changes then.
+    pub fn take_items_with<T>(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        (kind, at, count): (ContainerKind, usize, u32),
+        starter: &[(ContainerKind, usize, ItemStack)],
+        commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
+    ) -> Result<(HeldChange, T), GrantError> {
+        let take = |inventory: &mut Inventory| Ok(inventory.take(kind, at, count)?);
+        self.change_items(store, account, starter, take, Saved::AtCommit, commit)
+    }
+
     /// Takes `count` of the prefab `prefab` from `account`'s player as a craft takes an
     /// ingredient ([`Inventory::take_prefab`]): a fee of the game's, such as the Shadow Tower's
     /// flux. `starter` is what a new account holds (module docs).
@@ -329,17 +393,7 @@ impl Registry {
                 _ => return Err(WorldError::UnknownSession(session).into()),
             }
         }
-        let members: Vec<AccountId> = instance.players().map(|(_, view)| view.account).collect();
-        // Every storage its players reach: its placed community chests and its club's two.
-        let club = instance.club().into_iter().flat_map(|club| {
-            [false, true].map(|officer| crate::chests::Storage::Club { club, officer })
-        });
-        let storage: Vec<crate::chests::Storage> = instance
-            .objects()
-            .filter(|object| crate::chests::is_community_chest(&object.path))
-            .map(|object| crate::chests::Storage::Placed(object.id))
-            .chain(club)
-            .collect();
+        let (members, storage) = holders(instance);
         let updates = {
             let mut sides: Vec<&mut Inventory> =
                 tried.iter_mut().map(|side| &mut side.inventory).collect();
@@ -360,27 +414,7 @@ impl Registry {
             .collect();
         let rows = self.held_rows(&members, &changed);
         let chests = self.chests.unsaved_of(storage);
-        let players: Vec<HeldRows<'_>> = rows
-            .iter()
-            .map(|rows| HeldRows {
-                account: rows.account,
-                filled: &rows.filled,
-                emptied: &rows.emptied,
-            })
-            .collect();
-        let chest_rows: Vec<HeldChest<'_>> = chests
-            .iter()
-            .map(|chest| HeldChest {
-                storage: chest.key.stored(),
-                filled: &chest.filled,
-                emptied: &chest.emptied,
-            })
-            .collect();
-        let held = Held {
-            players: &players,
-            chests: &chest_rows,
-        };
-        let committed = commit(store, &held)?;
+        let committed = with_held(&rows, &chests, |held| commit(store, held))?;
         // Committed: from here to the assignment nothing may fail.
         if let Some(instance) = self.instance_mut(world) {
             for side in &mut tried {
@@ -410,6 +444,60 @@ impl Registry {
             });
         }
         Ok((outcome, committed))
+    }
+
+    /// The flush's write of `world`'s items: its players' unsaved slots and its chests' in one
+    /// transaction, as [`Registry::commit_held`] writes them, so that a move between a player and
+    /// a chest is stored whole or not at all. Returns how many player slots it wrote and the
+    /// error, if it failed. Then, as before one transaction: each player's slots alone (a refusal
+    /// noted, so that the next flush leaves that player out of its world's transaction), and its
+    /// chests only when every one of those was stored; else they wait for the next flush.
+    pub(crate) fn write_world_items(
+        &mut self,
+        store: &mut Store,
+        world: libretrv_store::WorldId,
+    ) -> (usize, Option<WorldError>) {
+        let Some(instance) = self.instance(world) else {
+            return (0, None);
+        };
+        let (members, storage) = holders(instance);
+        let rows = self.held_rows(&members, &[]);
+        let chests = self.chests.unsaved_of(storage);
+        if rows.is_empty() && chests.is_empty() {
+            return (0, None);
+        }
+        let written = rows
+            .iter()
+            .map(|rows| rows.filled.len() + rows.emptied.len());
+        let written: usize = written.sum();
+        let stored = with_held(&rows, &chests, |held| store.items().write_held(held));
+        let error = match stored {
+            Ok(()) => {
+                for rows in &rows {
+                    self.mark_slots_written(rows.account);
+                }
+                self.chests.mark_written(&chests);
+                return (written, None);
+            }
+            Err(error) => WorldError::from(error),
+        };
+        tracing::warn!(world = %world, %error, "writing a world's items in one transaction failed; each player alone");
+        let mut alone = 0;
+        let mut all = true;
+        for rows in &rows {
+            match self.write_items(store, rows.account) {
+                Ok(count) => alone += count,
+                Err(_) => all = false,
+            }
+        }
+        if all {
+            let keys: Vec<_> = chests.iter().map(|chest| chest.key).collect();
+            let (_, failed) = self.chests.flush_where(store, |key| keys.contains(key));
+            if failed.is_some() {
+                tracing::warn!(world = %world, "a world's chests stay unsaved");
+            }
+        }
+        (alone, Some(error))
     }
 
     /// The rows [`Registry::commit_held`] writes: each of `members`' unsaved slots, with each

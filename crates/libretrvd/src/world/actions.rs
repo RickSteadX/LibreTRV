@@ -19,7 +19,7 @@
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost (`libretrv_world::boosts`), a bait (`libretrv_world::baits`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost or a mysticism potion (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`libretrv_world::fishing`); other RPCs: nothing, the name logged once | nothing |
@@ -566,6 +566,17 @@ impl Riding {
             mounted: self.slot.is_some(),
         }
     }
+
+    /// The ride as a newcomer's copy of the player is spawned with it
+    /// ([`protocol::MountState`]): mounted while the client says so, the slot the others were
+    /// told (the conveyance's through a glide off it), the kind.
+    pub(crate) fn mount_state(&self) -> protocol::MountState {
+        protocol::MountState {
+            mounted: self.slot.is_some(),
+            slot: self.shown.or(self.slot),
+            kind: self.kind,
+        }
+    }
 }
 
 /// An answer due later.
@@ -1039,6 +1050,8 @@ pub(super) struct Actions {
     noted: Vec<(&'static str, &'static str, u64)>,
     /// A recall's channel ended outside a hub ([`Actions::take_recall`]).
     recall: bool,
+    /// Where the hub's recall last sent the player by `TeleportTo` ([`Actions::take_teleported`]).
+    teleported: Option<[f32; 3]>,
     /// The player's facing from its last `SetInput`.
     yaw: Option<f32>,
     /// The swings of the basic attack held down.
@@ -1545,10 +1558,15 @@ impl Actions {
             answer.swing_begin = self.melee_begin(counter, path, context.now);
             return Some(answer);
         }
-        let mut answer = Answer::for_others(
-            vec![protocol::begin_interaction(entity, subject)],
-            Delivery::Lossy,
-        );
+        // A conveyance's begin toggles the others' copies of the rider's mount state (FACT
+        // `FUN_140773730`), so a lost one would leave them showing the opposite from then on.
+        let delivery = if context.engine.conveys(path) {
+            Delivery::Reliable
+        } else {
+            Delivery::Lossy
+        };
+        let mut answer =
+            Answer::for_others(vec![protocol::begin_interaction(entity, subject)], delivery);
         let served = if path.is_empty() {
             // A world interactive: the target is the spawned entity, the path empty (OBSERVED,
             // all 32 of S1, s7-action-content section 3.3). The world host knows which entities
@@ -1609,11 +1627,15 @@ impl Actions {
                 context.lootboxes.ring_box(context.prefabs, def)
                     || boosts::boost(context.prefabs, def).is_some()
                     || baits::bait(context.prefabs, def).is_some()
+                    || def.experience_coin.is_some()
+                    || def.adventure.is_some()
+                    || boosts::potion(def)
             });
-            used || gearcraft::item_roots(context.recipes, item).is_some()
+            used || gearcraft::item_roots(context.recipes, context.items, item).is_some()
         }) {
-            // A ring box, a boost, a bait or a gearcraft item: its use alone uses it up (lootbox,
-            // shop, fishing and progression designs).
+            // A ring box, a boost, a mysticism potion, a bait, an experience coin, an adventure
+            // crystal or a gearcraft item: its use alone uses it up (lootbox, shop, fishing and
+            // progression designs; the crystal FACT `FUN_1405f6130`).
             answer.used = Some((subject, counter));
             true
         } else if let Some(store) =
@@ -2382,6 +2404,12 @@ impl Actions {
         std::mem::take(&mut self.recall)
     }
 
+    /// Where the hub's recall sent the player by `TeleportTo` since the last call: the game
+    /// connection has the world host send the columns there at once.
+    pub(super) fn take_teleported(&mut self) -> Option<[f32; 3]> {
+        self.teleported.take()
+    }
+
     /// When the next answer or strike is due, if any.
     pub(super) fn next_due(&self) -> Option<Instant> {
         let sync = self.sync.map(|(at, _)| at);
@@ -2414,7 +2442,10 @@ impl Actions {
                     "",
                     "",
                 )]),
-                Due::Teleport { to, .. } => Some(vec![protocol::teleport_to(context.entity, to)]),
+                Due::Teleport { to, .. } => {
+                    self.teleported = Some(to);
+                    Some(vec![protocol::teleport_to(context.entity, to)])
+                }
                 Due::Recall { .. } => {
                     self.recall = true;
                     None
@@ -3635,12 +3666,17 @@ mod tests {
         let ended = f.on(end, &[Param::Int64(4), text(KEY_ITEM)]).unwrap();
         assert_eq!(ended.key_end, Some(4));
 
-        // A mount: no cancel, its CooldownComplete 0.6 s later.
+        // A mount: no cancel, its CooldownComplete 0.6 s later; the others' begin never dropped,
+        // since it toggles their copies of the rider's mount state.
         let mut f = Fixture::new();
         let path = "collections/mount/x";
         let answer = f.on(begin, &interaction(77, 3, path)).unwrap();
         assert!(answer.own.is_empty());
-        assert_eq!(answer.others, [begun(77)]);
+        let reliably = (
+            vec![protocol::begin_interaction(ENTITY, 77)],
+            Delivery::Reliable,
+        );
+        assert_eq!(answer.others, [reliably]);
         assert_eq!(f.actions.next_due(), Some(f.now + COOLDOWN_AFTER_USE));
         f.later(599);
         assert!(f.due().is_empty());

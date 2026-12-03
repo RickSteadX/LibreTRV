@@ -67,6 +67,7 @@ pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPOR
 pub use abilities::{CHARGED_THROW_USE, ThrowCharge, ThrowTier};
 pub use abilities::{FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
+pub use abilities::{PATTERN_USE, PatternShape, SpawnPattern};
 pub use activities::{
     ACTIVITIES_DIR, ACTIVITY_META_PATH, ADVENTURE_SOURCE_COMPONENT, Activities, Activity,
     AdventureSource, GOLDEN_THREAD_PATH, NPC_PREFABS, Objective, category as activity_category,
@@ -89,7 +90,10 @@ pub use catalog::{
     Modifier, MountAccessory, MountMovement, RandomUnlock, StatRoll, StoreItem, TOME_COMPONENT,
     TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
 };
-pub use catalog::{BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT};
+pub use catalog::{
+    BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT,
+    ExperienceCoin,
+};
 pub use challenges::{
     CHALLENGE_PATH, Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges,
 };
@@ -125,7 +129,7 @@ pub use effects::{
     SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
     STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner,
     StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
-    TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
+    TOWN_PORTAL_COMPONENT, TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
@@ -191,7 +195,7 @@ pub use items::{
 };
 pub use keys::{
     CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, LEAP_EVENTS, MOVE_STATE,
-    MOVESPEED, MoveKeys, ROTATE, ShotKeys, THROW_EVENTS,
+    MOVESPEED, MoveKeys, PATTERN_EVENTS, ROTATE, ShotKeys, THROW_EVENTS,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use leaderboards::{Board, BoardSource, LEADERBOARDS_PATH, LeaderboardTable};
@@ -226,7 +230,7 @@ pub use portals::{
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use progression::{
     Grant, Node, PROGRESSION_DIR, ProgressionSystem, ProgressionSystems, Root, UPGRADE_TREES_DIR,
-    UPGRADES_DIR, Upgrade,
+    UPGRADES_DIR, Upgrade, reset_mode,
 };
 pub use recipes::{
     Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,

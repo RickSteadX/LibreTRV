@@ -77,7 +77,7 @@ pub fn market_listings(
     }
     wire::WorldMarketListings {
         unknown_0: (request != 0).then_some(request),
-        unknown_1: Some(account),
+        account_id: Some(account),
         listings: blob.into(),
         unknown_3: (collected != 0).then_some(collected),
         ..wire::WorldMarketListings::default()
@@ -145,6 +145,23 @@ pub fn own_listings(open_slots: u32, listings: &[Listing], now: i64) -> Val {
 pub fn market_update(own: u64, field: u64, value: Val) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(MARKET_COMPONENT)?;
     delta.set(field, value)?;
+    Ok(delta_update(own, &delta))
+}
+
+/// The own entity `own`'s 0x290 at its entry: `slots` in f0 ([`own_listings`]) and f2 true. The
+/// official server sent `{f2: true}` at every entry (OBSERVED: 5 of 5 na and 6 aw entries, the own
+/// entity's first update after `WORLD_LOCAL_PLAYER_LOADED`). Its only reader is the component's
+/// after-read slot (FACT `FUN_140206fd0`): with f2 true it tells `$Marketplace_ItemSoldLogin`
+/// once, when a slot holds a sale (`FUN_1402064e0`); the window's opening reads it not. Sent with
+/// f0, the slots are there when it reads them.
+///
+/// # Errors
+///
+/// [`BuildError`] when the slots do not fit f0, a bug here.
+pub fn market_at_entry(own: u64, slots: Val) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(MARKET_COMPONENT)?;
+    delta.set(0, slots)?;
+    delta.set(2, Val::Bool(true))?;
     Ok(delta_update(own, &delta))
 }
 
@@ -455,7 +472,7 @@ mod tests {
         let raw = market_listings(4, 12_345_678_901, &records, 2);
         let answer = wire::WorldMarketListings::from_raw(&raw).unwrap();
         assert_eq!(
-            (answer.unknown_0, answer.unknown_1, answer.unknown_3),
+            (answer.unknown_0, answer.account_id, answer.unknown_3),
             (Some(4), Some(12_345_678_901), Some(2))
         );
         assert_eq!(answer.unknown_4, None);

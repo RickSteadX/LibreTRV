@@ -110,6 +110,7 @@ player:
     5: 50.0                   # EnergyRegen; ours
     8: 40.0                   # MovementSpeed; OBSERVED, the hub-world golden's base (4 blocks a second on foot)
     9: 2.0                    # Jump; OBSERVED, the golden's
+    13: 100.0                 # MagicFind; OBSERVED, the golden's (every player's)
     14: 1000.0                # Lasermancy; ours: at 0 the block tool broke no block
     15: 100.0                 # AttackSpeed; ours
     17: 100.0                 # CraftingSpeed; ours: crafts at their recipes' time, a Patron's +100 at twice the speed
@@ -144,6 +145,12 @@ loot:
   chest_reach: 12.0           # a player this near a chest uses it; ours
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
   pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
+  # Magic Find on a dropped gear piece (libretrv_world::drops::magic_find): a step's chance is the looter's MagicFind
+  # (stat 13) times per_point, at most most_chance; each step raises the piece one rarity and the next step may follow,
+  # up to its zone row's `most` (loot.yaml). WIKI: a chance on every drop, several triggers stack.
+  magic_find:
+    per_point: 0.00025        # INFERRED: na's 1 trigger in 30 dropped pieces at about 125 (the base 100 OBSERVED, WIKI's kill bonus up to 50); aw's 29 in 108 then put that account near 1,100
+    most_chance: 0.75         # ours
 
 # Experience (libretrv_world::progress). A kill pays its zone level's `kill` to the killer
 # and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
@@ -168,13 +175,13 @@ mastery:
   slowdown: 1     # ours: divides every mastery grant of play, like xp.slowdown; 1 is the files' points
 
 # A rolled stat's value at its rarity's tier 1, by trvd's stat name, and where a roll lands, where data/gear_values.yaml
-# has no official row for it (fallback only): Relic to Shadow 5, Mystic 2 to 5, and a stat no capture showed at that
+# has no official row for it (fallback only): Shadow 3 to 5, Mystic 2 to 5, and a stat no capture showed at that
 # rarity.
 gear:
   ranges:
-    physical_damage: 40.0           # ours: a Relic weapon's 216..240 stays above the official Legendary's 155..214
-    magic_damage: 40.0              # ours: as physical_damage
-    maximum_health: 100.0           # ours
+    physical_damage: 60.0           # ours: a Shadow 3 weapon's 540..600 stays above the official Shadow 2's 506..612
+    magic_damage: 60.0              # ours: as physical_damage
+    maximum_health: 105.0           # ours: a Shadow 2 hat's 850..945 stays above the official Shadow 1's 826..1126
     maximum_health_percent: 0.01    # ours
     health_regen: 5.0               # ours
     energy_regen: 1.0               # ours

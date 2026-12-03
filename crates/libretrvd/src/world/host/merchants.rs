@@ -20,8 +20,12 @@
 //! shown at all ([`shows_placed`]).
 //!
 //! The catalogs are the spawn's own inline 0x218 f0, read with the component schema
-//! ([`Catalog`]); a named merchant whose spawn carries no inline 0x218 sells nothing and is
-//! logged. The fields read, as the Celestial's spawn holds them in the hub entry (OBSERVED,
+//! ([`Catalog`]): a whole entity's, or a spawn over its prefab's override, which the entry cut
+//! takes by prefab from an earlier entry where a contributor's capture kit blanked it (the
+//! November hub's; `trvcap world-entry --services-from`), with its behaviour host, without which
+//! the window ends the client's game ([`runs_behaviour`]). A merchant's prefab names its catalogs
+//! and holds no offer (FACT, 103-457), so a named merchant whose spawn carries no inline 0x218
+//! sells nothing and is logged. The fields read, as the Celestial's spawn holds them in the hub entry (OBSERVED,
 //! forms only; the offsets FACT, `FUN_1406ff3a0` and `FUN_140700140`):
 //!
 //! | Field | Read as |
@@ -54,7 +58,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use libretrv_content::tables::Material;
-use libretrv_entity::{Delta, EntityView, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
+use libretrv_entity::{Delta, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
 use libretrv_store::Store;
 use libretrv_world::{EntityId, ItemStack, SessionId};
 use serde::Deserialize;
@@ -62,6 +66,7 @@ use tracing::{debug, info, trace, warn};
 
 use super::{Delivery, WorldHost};
 use crate::protocol::{self, messages as wire};
+use crate::world::content::{spawn_components, spawn_prefab};
 
 const MERCHANTS_YAML: &str = include_str!("../../../../../data/merchants.yaml");
 
@@ -294,17 +299,16 @@ struct Catalog {
     any: bool,
 }
 
-/// The catalogs of `spawn`'s inline 0x218, with its prefab; `None` for a spawn with none.
+/// The catalogs of `spawn`'s inline 0x218, with its prefab; `None` for a spawn with none. A spawn
+/// over a prefab (the entry's form A) carries them as its override, and is served only when it
+/// carries its behaviour host too, naming its running behaviour ([`runs_behaviour`]).
 fn catalogs_of(spawn: &wire::WorldSpawnEntity) -> Option<(String, Vec<Catalog>)> {
-    // A spawn over a prefab (the entry's form A) names it and carries only its overrides.
-    if spawn.asset_path.is_some() {
+    let prefab = spawn_prefab(spawn)?;
+    let components = spawn_components(spawn);
+    if spawn.asset_path.is_some() && !runs_behaviour(&components) {
         return None;
     }
-    let entity = EntityView::parse_lenient(&spawn.entity).ok()?;
-    let Some(Val::Str(prefab)) = entity.component(0)?.get(0, 0) else {
-        return None;
-    };
-    let store = entity.component(NPC_STORE_COMPONENT)?;
+    let store = (components.iter()).find(|view| view.wire() == NPC_STORE_COMPONENT)?;
     let Some(Val::List(catalogs)) = store.get(1, 0) else {
         return Some((prefab, Vec::new()));
     };
@@ -313,6 +317,19 @@ fn catalogs_of(spawn: &wire::WorldSpawnEntity) -> Option<(String, Vec<Catalog>)>
         _ => None,
     });
     Some((prefab, catalogs.collect()))
+}
+
+/// The behaviour host component (FACT, index 111), whose f1 names the component that runs the
+/// NPC's behaviour.
+const BEHAVIOUR_HOST: u64 = 0xde;
+
+/// Whether `components` hold a behaviour host whose f1 names a component: the store's window sets
+/// its NPC's behaviour through it the first time it opens, and ends the game where f1 is the
+/// prefab's -1 (FACT `FUN_1406fe2a0`, `FUN_14074d310`; rig 2026-12-03, a spawn over its prefab
+/// whose behaviour a capture kit had blanked).
+fn runs_behaviour(components: &[libretrv_entity::ComponentView<'_>]) -> bool {
+    let host = components.iter().find(|view| view.wire() == BEHAVIOUR_HOST);
+    matches!(host.and_then(|host| host.get(0, 1)), Some(Val::Int(index)) if index >= 0)
 }
 
 fn catalog_of(catalog: &Obj) -> Catalog {
@@ -418,7 +435,10 @@ impl WorldHost {
         }
         let spawn = self.entry_spawn(session, merchant)?;
         let (prefab, catalogs) = catalogs_of(spawn)?;
-        let served = merchants().iter().find(|served| served.prefab == prefab)?;
+        let prefab = prefab.trim_start_matches('!');
+        let served = merchants()
+            .iter()
+            .find(|s| s.prefab.eq_ignore_ascii_case(prefab))?;
         trace!(
             prefab,
             reason = served.reason,
@@ -545,5 +565,70 @@ impl WorldHost {
             return Err(Refusal::Limit);
         }
         Ok(offer.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::world::content::{CapturedEntryContent, HubEntry, PlayerBuilder};
+
+    /// The 103-457 install `TRV_INSTALL` names and the hub entry `TRV_PRIVATE_ENTRY` names (the
+    /// October hub's, whose merchants carry their catalogs inline), if both are set and there.
+    fn install_and_entry() -> Option<(PathBuf, HubEntry)> {
+        let (Some(root), Some(entry)) = (
+            std::env::var_os("TRV_INSTALL"),
+            std::env::var_os("TRV_PRIVATE_ENTRY"),
+        ) else {
+            eprintln!("TRV_INSTALL or TRV_PRIVATE_ENTRY is not set: skipped");
+            return None;
+        };
+        let root = PathBuf::from(root);
+        if !root.join("manifest.txt").is_file() {
+            eprintln!("no TRV install at {}: skipped", root.display());
+            return None;
+        }
+        let file = CapturedEntryContent::load(Path::new(&entry)).expect("the entry loads");
+        let players = Arc::new(PlayerBuilder::synthetic());
+        let entry = HubEntry::new(&file, players, Some(0)).expect("the entry builds");
+        Some((root, entry))
+    }
+
+    /// Every merchant data/merchants.yaml serves stands in the hub entry with a catalog whose first
+    /// offer trvd sells (a plain one in a catalog of f4 -1, with no reset) gives an item the
+    /// install holds for an item it holds.
+    #[test]
+    fn every_served_row_sells_its_first_offer() {
+        // The rows read without the install.
+        assert!(merchants().iter().all(|row| !row.reason.is_empty()));
+        let Some((root, entry)) = install_and_entry() else {
+            return;
+        };
+        let content = crate::world::tables::from_install(&root).expect("the content loads");
+        for row in merchants() {
+            let spawn = entry.spawn_burst().find_map(|spawn| {
+                let (prefab, catalogs) = catalogs_of(spawn)?;
+                prefab.eq_ignore_ascii_case(&row.prefab).then_some(catalogs)
+            });
+            let catalogs =
+                spawn.unwrap_or_else(|| panic!("{}: no spawn with a catalog", row.prefab));
+            let sold = (catalogs.iter().filter(|catalog| catalog.any))
+                .flat_map(|catalog| &catalog.offers)
+                .find(|offer| offer.plain && offer.reset == 0);
+            let offer = sold.unwrap_or_else(|| panic!("{}: no offer trvd sells", row.prefab));
+            assert!(
+                content.items.get(&offer.price.prefab).is_some(),
+                "{}: {offer:?}",
+                row.prefab
+            );
+            assert!(
+                content.items.get(&offer.item).is_some(),
+                "{}: {offer:?}",
+                row.prefab
+            );
+        }
     }
 }

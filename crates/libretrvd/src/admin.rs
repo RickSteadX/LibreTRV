@@ -249,6 +249,67 @@ impl Backend {
         Ok(())
     }
 
+    /// Every host: the store thread's, and each world thread's while worlds have threads.
+    fn all_hosts(&self) -> Vec<WorldHandle> {
+        let mut hosts: Vec<WorldHandle> = vec![self.shared.store.clone().into()];
+        if self.shared.threads.threaded() {
+            hosts.extend(self.shared.worlds.hosts());
+        }
+        hosts
+    }
+
+    /// `gear.restat` (`libretrv_world::gear::restat`): a dry run reads the store as it is; a run
+    /// is refused while any player or puppet is in a world, whose items live in memory, and
+    /// writes every host's unsaved state first, then reads each host's chests again.
+    async fn restat_gear(
+        &self,
+        actor: Actor,
+        apply: bool,
+    ) -> Result<libretrv_admin::results::GearRestatReport, AdminError> {
+        if apply {
+            let mut playing = 0;
+            for host in self.all_hosts() {
+                let count = |_: &mut Store, host: &mut WorldHost| {
+                    let instances = host.registry().instances();
+                    Ok(instances
+                        .map(|world| world.players().count())
+                        .sum::<usize>())
+                };
+                playing += Self::run_on(host, count).await?;
+            }
+            if playing > 0 {
+                return Err(AdminError::invalid_state(format!(
+                    "{playing} players are in worlds; restat gear when no one plays"
+                )));
+            }
+            for host in self.all_hosts() {
+                Self::run_on(host, |store, host| Ok(host.flush_all(store)?)).await?;
+            }
+        }
+        let pieces = self
+            .world(move |store, host| {
+                let content = std::sync::Arc::clone(host.registry().content());
+                let tuning = &content.data.tuning().gear;
+                let with = (&*content.items, &content.gem_tiers, tuning);
+                Ok(libretrv_world::gear::restat::restat_stored(
+                    store, with, actor, apply,
+                )?)
+            })
+            .await?;
+        if apply {
+            for host in self.all_hosts() {
+                let reload =
+                    |store: &mut Store, host: &mut WorldHost| Ok(host.reload_chests(store)?);
+                Self::run_on(host, reload).await?;
+            }
+            info!(%actor, pieces = pieces.len(), "stored gear restatted");
+        }
+        Ok(libretrv_admin::results::GearRestatReport {
+            applied: apply,
+            pieces: pieces.into_iter().map(restatted_piece).collect(),
+        })
+    }
+
     /// The thread of the served world `world`, else the store thread's host.
     fn host_of_world(&self, world: WorldId) -> WorldHandle {
         self.shared.worlds.get(world).map_or_else(
@@ -1085,6 +1146,57 @@ fn club_summary(club: &libretrv_world::clubs::Club) -> libretrv_admin::results::
     }
 }
 
+/// A piece `gear.restat` raised, as it shows it.
+fn restatted_piece(
+    piece: libretrv_world::gear::restat::Restatted,
+) -> libretrv_admin::results::RestattedPiece {
+    use libretrv_store::ItemHolder;
+    let (holder, container) = match piece.holder {
+        ItemHolder::Account { account, container } => {
+            (format!("account:{account}"), Some(container))
+        }
+        ItemHolder::Chest(object) => (format!("chest:{object}"), None),
+        ItemHolder::ClubChest { club, officer } => {
+            let officer = if officer { ":officer" } else { "" };
+            (format!("club:{club}{officer}"), None)
+        }
+    };
+    let stats = (piece.stats.into_iter())
+        .map(
+            |(stat, op, before, after)| libretrv_admin::results::RestattedStat {
+                stat,
+                op,
+                before,
+                after,
+            },
+        )
+        .collect();
+    libretrv_admin::results::RestattedPiece {
+        holder,
+        container,
+        slot: piece.slot,
+        prefab: piece.prefab,
+        rarity: piece.rarity,
+        stats,
+    }
+}
+
+/// A disbanded club as `club.detached` shows it.
+fn detached_club(detached: libretrv_store::DetachedClub) -> libretrv_admin::results::DetachedClub {
+    let club = detached.club;
+    let disbanded = club.disbanded_at.unwrap_or(club.created_at);
+    libretrv_admin::results::DetachedClub {
+        id: u64::try_from(club.id.0).unwrap_or(0),
+        name: club.name,
+        vault: club.kind == 1,
+        world: admin_world(club.world),
+        disbanded_at: Timestamp::from_system_time(SystemTime::from(disbanded))
+            .unwrap_or_else(Timestamp::now),
+        chest_slots: detached.chest_slots,
+        placed_slots: detached.placed_slots,
+    }
+}
+
 /// A live club as `club.show` shows it: members by account id and rank, never by name.
 fn club_report(
     book: &libretrv_world::clubs::Book,
@@ -1787,6 +1899,7 @@ impl Backend {
                 self.grant(actor, "inventory.grant", id, stack, note, None)
                     .await
             }
+            Request::GearRestat(params) => to_result(&self.restat_gear(actor, params.apply).await?),
             Request::GearGrant(params) => {
                 let id = self.account_id(params.account.clone()).await?;
                 let made = self
@@ -1893,6 +2006,9 @@ impl Backend {
                 let privilege = match params.level {
                     libretrv_admin::PrivilegeName::Staff => crate::world::host::STAFF_PRIVILEGE,
                     libretrv_admin::PrivilegeName::Player => crate::world::host::PLAYER_PRIVILEGE,
+                    libretrv_admin::PrivilegeName::Developer => {
+                        crate::world::host::DEVELOPER_PRIVILEGE
+                    }
                 };
                 let report = self
                     .for_account(id, move |store, host| {
@@ -2465,6 +2581,46 @@ impl Backend {
                     .await
                     .map_err(AdminError::internal)?;
                 to_result(&summary)
+            }
+            Request::ClubDetached => {
+                let detached = self
+                    .store(|store| store.clubs().detached().map_err(JobError::Store))
+                    .await?;
+                to_result(&detached.into_iter().map(detached_club).collect::<Vec<_>>())
+            }
+            Request::ClubRestore(params) => {
+                let master = self.account_id(params.master).await?;
+                let club = libretrv_world::clubs::ClubId(params.club.cast_signed());
+                let restored = crate::clubs::restore_by_admin(&self.shared, actor, club, master);
+                let club = restored.await?;
+                let book = self.shared.clubs.read();
+                let found = book
+                    .club(club)
+                    .ok_or_else(|| no_club(&club.0.to_string()))?;
+                to_result(&club_summary(found))
+            }
+            Request::ClubPurge(params) => {
+                let club = libretrv_world::clubs::ClubId(params.club.cast_signed());
+                let row = self
+                    .store(move |store| Ok(store.clubs().get(club)?))
+                    .await?;
+                let row = row.ok_or_else(|| no_club(&params.club.to_string()))?;
+                let loaded = (self.shared.worlds.all().into_iter())
+                    .any(|instance| instance.world.id == row.world);
+                if loaded {
+                    return Err(AdminError::invalid_state(format!(
+                        "club {club}'s world is loaded; purge it once the world unloads"
+                    )));
+                }
+                let purged = self
+                    .store(move |store| Ok(store.clubs().purge(actor, club)?))
+                    .await?;
+                to_result(&libretrv_admin::results::PurgedClub {
+                    id: params.club,
+                    world: admin_world(purged.world),
+                    edits: purged.edits,
+                    objects: purged.objects,
+                })
             }
             Request::GardenList(params) => {
                 let id = self.account_id(params.account).await?;

@@ -54,6 +54,9 @@ pub struct Mob {
 pub struct GoodKarma {
     pub name: String,
     pub prefab: String,
+    /// The spawn layers whose zones bear it (`crate::npcs::good_karma`).
+    #[serde(default)]
+    pub layers: Vec<String>,
 }
 
 /// How a mob that shoots fires (mobs.yaml); its bullet and life are its ability's shooter's
@@ -306,8 +309,16 @@ pub struct RoleFactors {
     pub health_add: f64,
     /// The stat 12 factor.
     pub damage: f32,
+    /// The factor on its level's Dark (stat 40); 1 where the row gives none.
+    #[serde(default = "no_factor")]
+    pub dark: f32,
     /// Where the values come from.
     pub source: String,
+}
+
+/// A factor of 1, a row's default.
+fn no_factor() -> f32 {
+    1.0
 }
 
 /// The roles' factors (mob_tiers.yaml's `roles`), one for each [`crate::mobs::MobRole`].
@@ -791,6 +802,26 @@ pub struct Loot {
     #[serde(rename = "pickup_after_ms", deserialize_with = "millis")]
     pub pickup_after: Duration,
     pub pickup_toss_out: f32,
+    pub magic_find: MagicFind,
+}
+
+/// Magic Find's trigger on a dropped gear piece (tuning.yaml's `loot.magic_find`,
+/// [`crate::drops`]): each step's chance is the looter's MagicFind times `per_point`,
+/// at most `most_chance`.
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MagicFind {
+    pub per_point: f32,
+    pub most_chance: f32,
+}
+
+impl MagicFind {
+    /// The chance of each step for a looter of `magic_find`, from 0 to `most_chance`.
+    #[must_use]
+    pub fn chance(&self, magic_find: f32) -> f32 {
+        (magic_find * self.per_point).clamp(0.0, self.most_chance)
+    }
 }
 
 /// Experience (tuning.yaml's `xp`): `kill` and `lair` hold one amount
@@ -1379,6 +1410,8 @@ impl<'de> Deserialize<'de> for Stars {
 pub struct RarityRow {
     /// Its lowest and highest zone level.
     pub zones: [u8; 2],
+    /// The highest rarity Magic Find raises a piece to there ([`crate::drops`]).
+    pub most: DropRarity,
     /// Its rarities' weights.
     #[serde(flatten)]
     pub weights: Weights<DropRarity>,
@@ -1438,9 +1471,20 @@ impl LootGear {
         }
     }
 
+    /// The highest rarity Magic Find raises a piece dropped at zone level `level` to: its row's
+    /// `most`.
+    pub(crate) fn most_at(&self, level: u8) -> i64 {
+        let row = self.rarity.iter().find(|row| row.zones[1] >= level);
+        match row.map(|row| row.most) {
+            Some(DropRarity::Is(rarity)) => rarity,
+            _ => 0,
+        }
+    }
+
     /// The first fault of its rarities and stars: a row past the highest zone level, a zone level
-    /// with no row or with two, a world row of no world kind, a `shadow` key that is no Shadow
-    /// tier, a star count off a piece's levels, weights that sum to 0.
+    /// with no row or with two, a `most` that is no rarity, a world row of no world kind, a
+    /// `shadow` key that is no Shadow tier, a star count off a piece's levels, weights that sum
+    /// to 0.
     fn fault(&self) -> Option<String> {
         let kinds = self.worlds.keys();
         if let Some(kind) = kinds
@@ -1451,9 +1495,16 @@ impl LootGear {
         }
         let (mut next, max) = (0, ZoneLevel::MAX.get());
         for &RarityRow {
-            zones: [low, high], ..
+            zones: [low, high],
+            most,
+            ..
         } in &self.rarity
         {
+            if most == DropRarity::Shadow {
+                return Some(format!(
+                    "gear.rarity: zones {low} to {high}: most is no rarity"
+                ));
+            }
             if high > max {
                 return Some(format!("gear.rarity: zones {low} to {high} go past {max}"));
             }
@@ -2563,7 +2614,7 @@ mod tests {
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, &typo).unwrap_err();
         assert!(refused.0.contains("repeats_ms"), "{refused}");
         // loot.yaml: a rarity that is none, a zone level with no row, weights that sum to 0.
-        let typo = LOOT_YAML.replacen("Rare: 92", "Rar: 92", 1);
+        let typo = LOOT_YAML.replacen("Rare: 15", "Rar: 15", 1);
         let refused = read::<LootRules>("loot.yaml", &typo).unwrap_err();
         assert!(refused.0.contains("Rar is not a rarity"), "{refused}");
         let mut gap = data.loot().clone();

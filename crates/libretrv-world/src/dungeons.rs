@@ -31,7 +31,9 @@ use libretrv_content::dungeon::{
 use libretrv_content::kiwi::Cell;
 
 use crate::block_kinds;
-use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, SOLID_LIGHT};
+use crate::columns::{
+    HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, SOLID_LIGHT, stamp_marks,
+};
 use crate::data::KitData;
 use crate::error::WorldError;
 use crate::geom::BlockPos;
@@ -1066,6 +1068,8 @@ pub struct PlacedDungeon {
     ramp: i32,
     /// Whether it stands in the air ([`PlacedDungeon::at_height`]).
     in_air: bool,
+    /// Whether its floor lies on its ground's upper level ([`PlacedDungeon::upper`]).
+    upper: bool,
 }
 
 impl PlacedDungeon {
@@ -1092,6 +1096,7 @@ impl PlacedDungeon {
             extent,
             ramp: 0,
             in_air: false,
+            upper: false,
         }
     }
 
@@ -1131,6 +1136,23 @@ impl PlacedDungeon {
     pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
         let (low, high) = self.layout.bounds(&self.kit);
         (self.world(low), self.world(high))
+    }
+
+    /// This dungeon standing on its ground's upper level ([`PlacedDungeon::upper`]).
+    #[must_use]
+    pub(crate) fn on_upper(self) -> Self {
+        Self {
+            upper: true,
+            ..self
+        }
+    }
+
+    /// Whether its floor lies on its ground's upper level, a slab over the ground's lower one (the
+    /// Sundered Uplands' plates): the world map's record then sets f6 (INFERRED, research w2
+    /// section 6: 4 of the 5 records of the two-level zones that set it stood over y 100).
+    #[must_use]
+    pub fn upper(&self) -> bool {
+        self.upper
     }
 
     /// This dungeon with the ground easing back from its floor over `ramp` blocks around its
@@ -1533,8 +1555,9 @@ fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
 
 /// The cell a piece's voxel writes in the world, its piece turned `turns`: a colour voxel (21, 24)
 /// as a structure, kind 23, so that only a blast breaks it, and every cell with the no-item bit,
-/// whatever its kind. OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no
-/// kind 24, where the kits hold types 21 and 24 and no 23; inside the dungeons' boxes 66 to 96 % of
+/// whatever its kind, but the ore ([`stamp_marks`]). OBSERVED: the official dungeons hold kind-23
+/// cells, all with the bit, and no kind 24, where the kits hold types 21 and 24 and no 23; inside
+/// the dungeons' boxes 66 to 96 % of
 /// the grass carries the bit against 0.7 % outside, and snow and ice carry it inside the tundra
 /// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too and, `hardened`,
 /// become hard dirt and hard stone, 500 hardness where theirs is 200 ([`block_kinds`]): OBSERVED,
@@ -1563,7 +1586,7 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
     }
     Cell {
         kind,
-        data: data | NO_ITEM_CELL_BIT,
+        data: data | stamp_marks(kind, NO_ITEM_CELL_BIT),
         light: SOLID_LIGHT,
     }
 }

@@ -197,8 +197,10 @@ pub const RUN_USES: [u64; 21] = [
 
 /// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
 /// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
-pub const RUN: [u64; 91] = [
+pub const RUN: [u64; 93] = [
     SHOOTER_USE,
+    // A mob's spawn pattern ([`SpawnPattern`]).
+    PATTERN_USE,
     FAN_USE,
     SUMMON_USE,
     SELF_CAST_USE,
@@ -290,6 +292,8 @@ pub const RUN: [u64; 91] = [
     super::SAVE_BLOCK_COMPONENT,
     super::parts::PARTS_COMPONENT,
     super::NO_RIDE_COMPONENT,
+    // The Origin Portal Potion's portal (libretrv-world's `town_portal`).
+    super::TOWN_PORTAL_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose, each with its reason (ours): an ability that
@@ -1453,9 +1457,14 @@ impl Readiness {
         let channels = |used: &Prefab| used.channel.as_deref().is_some_and(ChannelUse::runs_whole);
         let leaps = |used: &Prefab| used.leap.as_deref().is_some_and(|leap| !leap.unread);
         let throws = |used: &Prefab| used.thrower.as_deref().is_some_and(BrainThrow::runs_on_mob);
+        let patterns = |used: &Prefab| {
+            used.pattern
+                .as_deref()
+                .is_some_and(SpawnPattern::runs_on_mob)
+        };
         let whole = effects.get(path).is_some_and(|used| {
             let runs = timed(used) || cast(used) || shoots(used) || channels(used) || leaps(used);
-            let runs = runs || throws(used);
+            let runs = runs || throws(used) || patterns(used);
             swings_whole(used) || runs
         });
         let own = whole.then(|| prefab_key(path));
@@ -3670,6 +3679,125 @@ impl Thrower {
     #[must_use]
     pub fn cooldown_with(&self, modifiers: &[NamedModifier]) -> f64 {
         NamedModifier::apply(self.cooldown, AbilityUse::COOLDOWN, modifiers)
+    }
+}
+
+/// The spawn pattern use (index 291; FACT `FUN_140796990` its begin, `FUN_1407966b0` its key
+/// events, `FUN_1407967e0` its spawns, the visitor `0x140796b40` its fields).
+pub const PATTERN_USE: u64 = 0x246;
+
+/// A spawn pattern 0x246 (s1), a brain's use (FACT, [`PATTERN_USE`]'s functions): its begin starts
+/// its cooldown and plays its state, and once, at the state's `hit_begin`, or at its
+/// `interruptible` where none came first, it spawns each of its prefabs where its shape puts it
+/// (at its begin where it names no state). The bee's `nova_stinger` holds one, five stingers in a
+/// ring.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnPattern {
+    /// Field 0: the state its begin plays (`instant_spin`).
+    pub state: String,
+    /// Field 3: the prefabs it spawns, each once, in the shape's turn.
+    pub spawns: Vec<String>,
+    /// Field 4: its cooldown in seconds, started at the begin (FACT `FUN_14065ca10`'s duration).
+    pub cooldown: f64,
+    /// Field 8: where each goes and how fast.
+    pub shape: PatternShape,
+}
+
+/// A spawn pattern's shape, 0x246 s1 f8's class (FACT, the registry `FUN_14086b8d0`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternShape {
+    /// `ring` (FACT `FUN_14086c630`): spawn `i` of `n` at the angle `i × 2π / n` on from its user's
+    /// yaw, `radius` (f0, default 1) out along it on the ground plane from its user's feet, then
+    /// `offset` (f2) on, its velocity f1 turned by that angle about the vertical, facing it.
+    Ring {
+        /// Field 0.
+        radius: f32,
+        /// Field 1.
+        velocity: [f32; 3],
+        /// Field 2.
+        offset: [f32; 3],
+    },
+    /// `basic` (FACT `FUN_14086bfc0`): each at its user's feet plus `offset` (f1, unturned), its
+    /// velocity f0 turned as its user faces, facing its user's yaw.
+    Basic {
+        /// Field 0.
+        velocity: [f32; 3],
+        /// Field 1.
+        offset: [f32; 3],
+    },
+    /// Another class (`npcattacktarget`, `randominradius`, `randomvelocity`, `target`,
+    /// `throwtarget` among them), unread.
+    Other(String),
+}
+
+impl SpawnPattern {
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        let shape = object.get(8).and_then(Value::as_object);
+        let class = shape.map(|shape| text(shape, 0)).unwrap_or_default();
+        let fields = shape
+            .and_then(|shape| shape.get(1)?.as_object().cloned())
+            .unwrap_or_default();
+        let vector = |number| super::effects::floats(&fields, number, [0.0; 3]);
+        let shape = if class.eq_ignore_ascii_case("ring") {
+            PatternShape::Ring {
+                radius: float(&fields, 0).unwrap_or(1.0),
+                velocity: vector(1),
+                offset: vector(2),
+            }
+        } else if class.eq_ignore_ascii_case("basic") {
+            PatternShape::Basic {
+                velocity: vector(0),
+                offset: vector(1),
+            }
+        } else {
+            PatternShape::Other(class)
+        };
+        Self {
+            state: text(object, 0),
+            spawns: paths(object, 3),
+            cooldown: double(object, 4).unwrap_or(0.0),
+            shape,
+        }
+    }
+
+    /// Whether a mob's use runs all of it: a shape the engine places and something to spawn.
+    #[must_use]
+    pub fn runs_on_mob(&self) -> bool {
+        !self.spawns.is_empty() && !matches!(self.shape, PatternShape::Other(_))
+    }
+
+    /// Where its spawn `index` goes from a user standing at `feet` facing `yaw` (0 facing +z,
+    /// growing towards +x): its place, its velocity and the yaw it faces; `None` for a shape the
+    /// engine does not place.
+    #[must_use]
+    pub fn place(
+        &self,
+        index: usize,
+        feet: [f32; 3],
+        yaw: f32,
+    ) -> Option<([f32; 3], [f32; 3], f32)> {
+        let turned = |[x, y, z]: [f32; 3], angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            [x * cos + z * sin, y, z * cos - x * sin]
+        };
+        let count = self.spawns.len().max(1) as f32;
+        match &self.shape {
+            PatternShape::Ring {
+                radius,
+                velocity,
+                offset,
+            } => {
+                let angle = index as f32 * std::f32::consts::TAU / count + yaw;
+                let out = [angle.sin() * radius, 0.0, angle.cos() * radius];
+                let at = std::array::from_fn(|k| feet[k] + out[k] + offset[k]);
+                Some((at, turned(*velocity, angle), angle))
+            }
+            PatternShape::Basic { velocity, offset } => {
+                let at = std::array::from_fn(|k| feet[k] + offset[k]);
+                Some((at, turned(*velocity, yaw), yaw))
+            }
+            PatternShape::Other(_) => None,
+        }
     }
 }
 

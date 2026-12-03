@@ -4,6 +4,7 @@ description = "SQLite persistence: accounts, imported profiles, cornerstones, wo
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

@@ -14,8 +14,9 @@
 //!   listener itself is never told ([`super::SERVER_ONLY`]); its effects are, as any.
 //! - A 0x2A2 fires as a 0x1E0 does, by its chance and its own cooldown (`FUN_1407c91f0`,
 //!   `FUN_1407c9420`), at a dungeon or lair its player holder clears and is paid for
-//!   ([`Sim::hear_dungeon_done`], INFERRED the event), at once where the exe waits for its tick.
-//!   Its Magic Find event never fires: trvd rolls no Magic Find (ours).
+//!   ([`Sim::hear_dungeon_done`], INFERRED the event), and at each piece its player's Magic Find
+//!   raised ([`Sim::hear_magic_find`], [`crate::drops`]; INFERRED, the Conjurer's Crucible
+//!   Vial's text "when your magic find triggers"), at once where the exe waits for its tick.
 //! - A 0x2A6 draws by weight, as a 0x226 (`FUN_140832690`), and applies the picked entry's 0x1E0
 //!   s1 effect once to its holder, as a hit's (`FUN_140797620`, `FUN_140797330`). With s2.f0
 //!   (`unique`) an entry whose path the holder holds as an effect, a worn emblem's listener, weighs
@@ -86,23 +87,33 @@ impl Sim {
     /// The dungeon or lair clear `holder`, a player, is paid for at `now`, heard by its 0x2A2s of
     /// s2.f1 (module docs): what they tell and the spawns they ask for.
     pub(crate) fn hear_dungeon_done(&mut self, holder: EntityId, now: Instant) -> Landed {
+        self.hear_player_event(holder, now, |event| event.on_dungeon_done)
+    }
+
+    /// A piece `holder`, a player, was given that its Magic Find raised, at `now`, heard by its
+    /// 0x2A2s of s2.f0 (module docs): what they tell and the spawns they ask for.
+    pub(crate) fn hear_magic_find(&mut self, holder: EntityId, now: Instant) -> Landed {
+        self.hear_player_event(holder, now, |event| event.on_magic_find)
+    }
+
+    /// An event of `holder`, a player, at `now`, heard by its 0x2A2s that `hears` (module docs).
+    fn hear_player_event(
+        &mut self,
+        holder: EntityId,
+        now: Instant,
+        hears: impl Fn(&PlayerEvent) -> bool,
+    ) -> Landed {
         let content = Arc::clone(&self.content);
         let listeners: Vec<Listener> = (self.effects.on(holder))
             .filter_map(|held| {
                 let found = content.prefabs.get(&held.prefab)?;
                 match &found.effect.as_ref()?.detail {
-                    EffectDetail::PlayerEvent(PlayerEvent {
-                        applies,
-                        on_dungeon_done: true,
-                        cooldown,
-                        chance,
-                        ..
-                    }) => Some(Listener {
+                    EffectDetail::PlayerEvent(event) if hears(event) => Some(Listener {
                         id: held.id,
                         own: found.path.as_str(),
-                        applies,
-                        cooldown: *cooldown,
-                        chance: *chance,
+                        applies: &event.applies,
+                        cooldown: event.cooldown,
+                        chance: event.chance,
                     }),
                     _ => None,
                 }

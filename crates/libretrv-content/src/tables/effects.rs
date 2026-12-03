@@ -18,6 +18,7 @@
 //! | a chest's or a mob's 0x4E | 7, 8, 19 | [`LootSpec`], [`Prefab::loot`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
+//! | 0xB0 town portal | 0 the portal's seconds | [`Prefab::town_portal`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 6, 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::hittable`], [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
@@ -266,6 +267,13 @@ pub const BRAIN_USE_COMPONENT: u64 = 0x11E;
 pub const TRANSFORM_COMPONENT: u64 = 0x2E;
 /// The timed removal (index 161; FACT `FUN_1406ed5f0`, the note's section 4.2).
 pub const TIMED_REMOVAL_COMPONENT: u64 = 0x142;
+
+/// The town portal component, `TownPortal` (index 88; FACT, its names `townportal` and `TownPortal`
+/// in its vtable `0x14113afd0`): on the authority, the entity that holds it opens a portal to the
+/// world's starting point where it stands, for f0 seconds, and goes (FACT `FUN_140793790`: the
+/// portal registered with the world's 0xAC service, owner, owner's name, position and f0, then the
+/// holder destroyed); the Origin Portal Potion's `townportal_spawn` holds it.
+pub const TOWN_PORTAL_COMPONENT: u64 = 0xB0;
 /// The effects applied at spawn (index 160; FACT `FUN_1406be050`, the note's section 4.2).
 pub const AT_SPAWN_COMPONENT: u64 = 0x140;
 /// The prefab spawner (index 163; FACT `FUN_140784670`: a projectile's impact, the note's section
@@ -608,6 +616,9 @@ pub struct Prefab {
     pub area_effect: Option<AreaEffect>,
     /// 0x142 f0: the seconds after which it removes itself (default −1, never).
     pub lifetime: Option<f64>,
+    /// 0xB0 f0: the seconds the town portal it opens stands ([`TOWN_PORTAL_COMPONENT`]; default
+    /// 90).
+    pub town_portal: Option<f64>,
     /// 0x220 f0: the seconds after which it has its holder removed (default −1, never).
     pub sets_removal: Option<f64>,
     /// 0x1DE, which an effect's CanApply checks of its holder.
@@ -722,6 +733,8 @@ pub struct Prefab {
     pub leap: Option<Box<super::LeapUse>>,
     /// 0x72 s1: its throw, a brain's use.
     pub thrower: Option<Box<super::BrainThrow>>,
+    /// 0x246 s1: its spawn pattern, a brain's use.
+    pub pattern: Option<Box<super::SpawnPattern>>,
     /// A `finder` use's own EntityFinder (f1, its filter and sort beside it), which must find
     /// someone about the brain (FACT `FUN_140701640`: the class's finder at +0x70).
     pub gate_finder: Option<Box<Finder>>,
@@ -1319,6 +1332,8 @@ impl Prefab {
             }),
             lifetime: first_of(TIMED_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
+            town_portal: first_of(TOWN_PORTAL_COMPONENT)
+                .map(|object| double(&object, 0).unwrap_or(90.0)),
             sets_removal: first_of(SET_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             requirements: first_of(super::REQUIREMENTS_COMPONENT)
@@ -1427,6 +1442,8 @@ impl Prefab {
                 .and_then(|doc| Some(Box::new(super::LeapUse::read(doc.sections.get(1)?)))),
             thrower: doc(super::THROWER_USE)
                 .and_then(|doc| Some(Box::new(super::BrainThrow::read(doc.sections.get(1)?)))),
+            pattern: doc(super::PATTERN_USE)
+                .and_then(|doc| Some(Box::new(super::SpawnPattern::read(doc.sections.get(1)?)))),
             gate_finder,
             pickup_effects: first_of(PICKUP_COMPONENT)
                 .map(|object| paths(&object, 0))
@@ -1496,7 +1513,7 @@ impl Prefab {
     }
 
     /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's, its 0x184's,
-    /// its 0xBA's, its 0x78's, its 0x72's.
+    /// its 0xBA's, its 0x78's, its 0x72's, its 0x246's where it names one.
     pub fn use_states(&self) -> impl Iterator<Item = &str> {
         let throw = self
             .thrower
@@ -1539,6 +1556,11 @@ impl Prefab {
             .chain(shot)
             .chain(leap)
             .chain(throw)
+            .chain(
+                (self.pattern.iter())
+                    .map(|pattern| pattern.state.as_str())
+                    .filter(|state| !state.is_empty()),
+            )
     }
 
     /// Whether it is an effect written inline in another prefab ([`Prefabs::get`]), which no file
@@ -1724,6 +1746,11 @@ impl Prefab {
             self.thrower
                 .iter()
                 .map(|throw| throw.thrower.bullet.as_str()),
+        );
+        out.extend(
+            self.pattern
+                .iter()
+                .flat_map(|pattern| pattern.spawns.iter().map(String::as_str)),
         );
         let cast = self
             .self_cast
@@ -2995,8 +3022,8 @@ pub struct PlayerEvent {
     /// s1: what it applies.
     pub applies: Applies,
     /// s2 f0: its holder's Magic Find triggering sets it off (INFERRED from the Conjurer's
-    /// Crucible Vial's text, "when your magic find triggers"; ours: trvd rolls no Magic Find, so
-    /// it never fires).
+    /// Crucible Vial's text, "when your magic find triggers"; `libretrv_world`'s Magic Find, once
+    /// for each piece it raised).
     pub on_magic_find: bool,
     /// s2 f1: a dungeon its holder completes sets it off (INFERRED from the Quester's Vial's text,
     /// "when you complete a dungeon"; ours: a lair or dungeon whose clear pays the player,
@@ -4099,8 +4126,10 @@ pub struct InterceptEntry {
 
 /// The prefabs 0x11A spawns (s1), each field at the schema's default when left out. FACT, the
 /// install (the note's section 2.1): the ice mage's explosion spawners spawn at the holder
-/// (`Basic`) with the stats of f17, and write f3, f9 and f12 true. INFERRED: they hand on owner
-/// and team (`FUN_1407954b0`'s help texts name both); which bool says which is UNKNOWN.
+/// (`Basic`) with the stats of f17, and write f3, f9 and f12 true. FACT `FUN_1407954b0`'s help
+/// texts by the visitor `FUN_140795a50`'s field numbers: f3 hands on the spawner's owner, f9 the
+/// loot and f12 the spawner's team; `FUN_140795d90` copies f3, f12 and f17 into the spawned
+/// entity's 0x146.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpawnPrefabs {
     /// Field 1: the spawn type (an enum).
@@ -4149,9 +4178,9 @@ pub struct SpawnPrefabs {
     /// Field 18: the tags its spawns take (OBSERVED values `nokillcredit`, `noloot`, `noaffix`).
     pub tags: Vec<String>,
     /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
-    /// order. f20 refuses it outside a PvP world (FACT `FUN_1407951b0`). f9 is whether its spawns
-    /// drop loot (FACT, `FUN_1407954b0`'s help texts in field order, which name f12 the team and
-    /// f13 the owner's prefab; the engine's team of f9 and stats of f12 are INFERRED).
+    /// order. f20 refuses it outside a PvP world (FACT `FUN_1407951b0`). f3 hands on the owner,
+    /// f9 the loot and f12 the team (FACT, the struct's docs); f13 adds the `clone` tag (FACT
+    /// `FUN_140795d90`).
     pub flags: [bool; 6],
 }
 
@@ -4501,6 +4530,11 @@ pub struct Projectile {
     pub group: i64,
     /// Field 14: it faces its flight, else its shooter's yaw (FACT `FUN_14078e3e0`).
     pub faces_flight: bool,
+    /// Field 15: its impact takes its own whole rotation at the hit (FACT `FUN_140784670`).
+    pub impact_copies_facing: bool,
+    /// Field 24, read without f15: its impact's +z turns onto the contact's normal (FACT
+    /// `FUN_140784670`, `FUN_1409064d0`).
+    pub impact_faces_normal: bool,
     /// Field 16: its impact goes at the body it stops on, else at the contact (FACT
     /// `FUN_1407851a0`).
     pub impact_at_target: bool,
@@ -4580,6 +4614,8 @@ impl Projectile {
             pierce: whole(object, 7).unwrap_or(0),
             group: whole(object, 10).unwrap_or(0x40),
             faces_flight: boolean(object, 14, false),
+            impact_copies_facing: boolean(object, 15, false),
+            impact_faces_normal: boolean(object, 24, false),
             impact_at_target: boolean(object, 16, false),
             heal: object
                 .get(17)

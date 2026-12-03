@@ -83,6 +83,21 @@ pub fn marked_cell(cell: Cell) -> Cell {
     }
 }
 
+/// The marks among `marks` ([`NO_ITEM_CELL_BIT`], [`PROTECTED_CELL_BIT`]) that a structure's
+/// stamp (a dungeon's, a shrine's, a point of interest's) gives its cell of `kind`: all of them,
+/// but none to the ore ([`block_kinds::RESOURCE_KIND`]), which stays breakable and gives its ore
+/// as the ground's does. OBSERVED: within 8 blocks of the new-account capture's 35 mining signs
+/// and carts, 124 ore cells carry neither bit and 4,464 rock cells (kind 23) both; no ore cell of
+/// aw's 57,763 columns carries either (92,741).
+#[must_use]
+pub(crate) fn stamp_marks(kind: u16, marks: u32) -> u32 {
+    if kind == block_kinds::RESOURCE_KIND {
+        0
+    } else {
+        marks
+    }
+}
+
 /// The block kind of the hub's plaza: hardness 500, above the block tool's power of 300 (FACT,
 /// mining.md section 2.1).
 pub const HARD_PLAZA_KIND: u16 = 23;

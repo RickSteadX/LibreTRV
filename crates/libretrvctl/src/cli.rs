@@ -44,7 +44,7 @@ drops with (0 Common, 1 Uncommon and Rare, 2 Epic to Crystal, 3 Mystic; 1 a ring
 more are given, each from its type's groups. A gem: its element, size, ability and tier, its
 level, and its tier's number of stats, drawn by weight from those its prefab names. STAT is NAME
 or NAME=AMOUNT, the amount within the stat's range at that rarity and level (for gear where the
-captures show the official value, Common to Legendary and Radiant up, only that value at that
+captures show the official value, Common to Shadow 2 and Radiant up, only that value at that
 level; else trvd's ranges; the install's for gems): physical_damage, magic_damage, maximum_health,
 maximum_health_percent (0.2 is 20 %), health_regen, energy_regen, stability, critical_hit,
 movement_speed, jump, magic_find, lasermancy, attack_speed, critical_damage, light; also
@@ -213,7 +213,7 @@ pub enum Command {
     /// Set a player's crafting skill.
     #[command(subcommand)]
     Crafting(CraftingCommand),
-    /// List, show or disband clubs.
+    /// List, show or disband clubs; list, restore or purge disbanded ones.
     #[command(subcommand)]
     Club(ClubCommand),
     /// List the trades running at trading posts.
@@ -721,6 +721,23 @@ pub enum ClubCommand {
         /// The club's id, or else its name.
         club: String,
     },
+    /// Every disbanded club the store keeps: its world and the filled slots of its chests.
+    Detached,
+    /// Bring a disbanded club back under a Master, its world, chests and name as they were (its
+    /// ranks, zones and blocks the defaults); refused while a live club holds its name.
+    Restore {
+        /// The disbanded club's id (`club detached`).
+        club: u64,
+        /// Its Master: local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        master: AccountRef,
+    },
+    /// Delete a disbanded club and its world for good; refused while its chests, or a chest in
+    /// its world, hold an item, or while its world is loaded.
+    Purge {
+        /// The disbanded club's id (`club detached`).
+        club: u64,
+    },
 }
 
 /// `crafting` verbs.
@@ -893,6 +910,14 @@ pub enum GearCommand {
         /// them.
         #[arg(long)]
         force: bool,
+    },
+    /// Raise every stored piece from Radiant up whose rolls lie below the official values
+    /// (data/gear_values.yaml) to them, in the players' bags and the chests: a dry run that lists
+    /// them, unless --apply. A run is refused while anyone is in a world.
+    Restat {
+        /// Write the changes (audited); without it nothing changes.
+        #[arg(long)]
+        apply: bool,
     },
 }
 
@@ -1072,12 +1097,13 @@ pub enum AccountCommand {
         days: u32,
     },
     /// Make an account's player staff (privilege 400, which the client needs to open a community
-    /// chest) or a player again (100); audited, and seen at once by a player in a world.
+    /// chest), a developer (1000, which its extended `/club` commands need) or a player again
+    /// (100); audited, and seen at once by a player in a world.
     Privilege {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// Staff or player.
+        /// Staff, developer or player.
         #[arg(value_enum)]
         level: Privilege,
     },
@@ -1374,6 +1400,8 @@ pub enum Privilege {
     Player,
     /// Staff (400).
     Staff,
+    /// A developer (1000): the client's extended `/club` commands.
+    Developer,
 }
 
 /// Whether an account owns every collectable, for testing, or what it earned.

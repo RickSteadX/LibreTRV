@@ -585,7 +585,10 @@ fn param_word(word: &str) -> &'static str {
 /// `export_schema.py`): `DetachPart` two strings where the seed has one and no handler,
 /// `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int and two
 /// bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4 (362)
-/// as their senders write them.
+/// as their senders write them. Three trade and market events were read again by hand
+/// (docs/research/protocol-map/net-events.md): `GetSpecificListingDetailsInternal` sends three
+/// parameters where the seed has two, `InitiateTrade` two int64 where it has one, and
+/// `TradeTerminated` is the server's (int key, int reason), which the client never sends.
 #[test]
 fn net_events() {
     let catalog = catalog();
@@ -642,6 +645,26 @@ fn net_events() {
                 def.params_sent == two && def.notes.contains("by hand"),
                 "{name}"
             );
+            continue;
+        }
+        let trade_by_hand = {
+            use libretrv_schema::ParamKind::{Int, Int64, String};
+            match name {
+                "GetSpecificListingDetailsInternal" => {
+                    Some((None, vec![], vec![vec![Int64, String, String]]))
+                }
+                "InitiateTrade" => Some((Some(113), vec![vec![]], vec![vec![Int64, Int64]])),
+                "TradeTerminated" => Some((Some(30), vec![vec![Int, Int]], vec![])),
+                _ => None,
+            }
+        };
+        if let Some((component, handled, sent)) = trade_by_hand {
+            assert_eq!(
+                (def.component, &def.params_handled, &def.params_sent),
+                (component, &handled, &sent),
+                "{name}"
+            );
+            assert!(def.notes.contains("by hand"), "{name}");
             continue;
         }
         let read_by_hand = {
@@ -703,11 +726,11 @@ fn net_events() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("handled by one component", 260),
+            ("handled by one component", 258),
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),
-            ("sent only, no component", 100),
+            ("sent only, no component", 99),
         ])
     );
     assert_eq!(

@@ -12,8 +12,11 @@
 //! the live entities hostile to its chain's root (`Sim::hostile`). Spawn chains stop at
 //! `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`. The sources of the rules:
 //! - A 0xAE projectile is swept in 1/30 s steps ([`sweep`]) and rests at its stopping contact, an
-//!   impact born there (FACT `FUN_140784670`); a 0xB2 explosion hits once, nearest first, then
-//!   wears blocks by the exe's falloff, a mob's chain's of f4 0 staying (FACT).
+//!   impact born there (FACT `FUN_140784670`), facing the projectile's way and turned by its
+//!   spawner's f8, or set whole to the projectile's own rotation by 0xAE f15, else turned to face
+//!   the contact's normal by f24 (FACT the same; the f8 given up then INFERRED); a 0xB2 explosion
+//!   hits once, nearest first, then wears blocks by the exe's falloff, a mob's chain's of f4 0
+//!   staying (FACT).
 //! - A 0x140 makes the entity an effect holder, an ability entity in f1 born at it (FACT
 //!   `FUN_1406be050`); in a mob's chain it is told to no one, its hits kept (OBSERVED 103-463
 //!   capture: none of the Dreadnought's 24 salvo bursts was told; its hit FACT data,
@@ -31,9 +34,11 @@
 //! - A trap's bullet stopping on a block is told as a mob's (OBSERVED: a removal alone on a
 //!   player).
 //! - A 0x11A spawns at its holder, a `Basic` place at its offset, moving at its f15.f1.f0 turned
-//!   by its holder's heading (FACT `FUN_14086bfc0`; the Pirate Lord's shell, born on its victim's
-//!   team by f9 0, which its hits do not use), its flags handing on the caster, team and stats
-//!   (INFERRED); a player's chain's minion of f9 false is born with `noloot` (FACT f9's help
+//!   by its holder's heading (FACT `FUN_14086bfc0`); its f3 hands on the caster as owner and its
+//!   f12 the caster's team, else a spawn keeps its prefab's (FACT `FUN_1407954b0`'s help texts,
+//!   `FUN_140795d90`'s copy into the 0x146, `FUN_1406c22a0`; the fallback INFERRED), so the
+//!   Pirate Lord's shell, f12 1, is born on its player's team, which its hits do not use; a
+//!   player's chain's minion of f9 false is born with `noloot` (FACT f9's help
 //!   text); `RandomVelocity` draws with the instance's dice (INFERRED); a `Ring` sets them evenly
 //!   round the heading (FACT `FUN_14086c630`; OBSERVED, every group of the new capture).
 //! - A zone spawn's creature ([`NPC_ZONE`]) is a mob of Normal rank (INFERRED), its caster its
@@ -71,7 +76,7 @@ use crate::abilities::Fire;
 use crate::columns::COLUMN_HEIGHT;
 use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS, rotate};
 use crate::effects::{EffectMap, NO_CASTER, Outcome, SpawnRequest, Via, shows};
-use crate::entities::{Birth, Entities};
+use crate::entities::{Birth, Chain, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Landing, Player, Rolls, Sim, Vitals};
@@ -107,6 +112,10 @@ mod walker;
 /// The tag of a boss's clone, which a spawn's mob is born [`MobRole::Clone`] by (OBSERVED: the
 /// clones' `clone noaffix nokillcredit noloot`).
 const CLONE_TAG: &str = "clone";
+
+/// 0x0C f1's default, a team of no one's (FACT, the component's default), which a spawn of a
+/// prefab without one keeps.
+const NO_TEAM: i64 = 0;
 
 /// A bone's turn where its holder poses none: no turn, as the exe's for a bone the skeleton lacks.
 pub(crate) const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -487,6 +496,9 @@ pub struct AbilityEntityView {
     pub yaw: Option<f32>,
     /// Its spawner's turn after the facing, 0x146 f8 ([`spawn_rotation`]).
     pub turn: [f32; 3],
+    /// A rotation set whole after its birth, in place of its facing and turn: a 0xAE f15 or f24
+    /// impact's (the module docs).
+    pub whole: Option<[f32; 4]>,
     /// Its caster, 0x0C f0.
     pub caster: EntityId,
     /// Its team.
@@ -523,10 +535,11 @@ pub struct AbilityEntityView {
 }
 
 impl AbilityEntityView {
-    /// Its rotation, 0x2E f6: its facing then its spawner's turn ([`spawn_rotation`]).
+    /// Its rotation, 0x2E f6: the one set whole, else its facing then its spawner's turn
+    /// ([`spawn_rotation`]).
     #[must_use]
     pub fn rotation(&self) -> Option<[f32; 4]> {
-        spawn_rotation(self.yaw, self.turn)
+        self.whole.or_else(|| spawn_rotation(self.yaw, self.turn))
     }
 }
 
@@ -571,6 +584,9 @@ pub(crate) struct EntitySpawn {
     pub(crate) yaw: Option<f32>,
     /// Its spawner's turn, 0x146 f8 ([`AbilityEntityView::turn`]).
     pub(crate) turn: [f32; 3],
+    /// A rotation set whole after its birth, which the told facing and turn give way to: an
+    /// impact's of 0xAE f15 or f24 (`Sim::impact`; FACT `FUN_140784670`).
+    pub(crate) rotation: Option<[f32; 4]>,
     /// Its caster.
     pub(crate) caster: EntityId,
     /// Its team; `None` takes its caster's.
@@ -637,6 +653,7 @@ impl EntitySpawn {
             position,
             yaw: None,
             turn: [0.0; 3],
+            rotation: None,
             caster,
             team: None,
             parent: None,
@@ -1386,6 +1403,19 @@ impl Sim {
             debug!(entity = %id, "an ability entity that never goes lost its caster; removed");
             return self.despawn(id);
         }
+        // A minion a mob's chain cast goes with that mob, its lifetime left: the minions' side
+        // is read from its root's brain (`Sim::hostile`), so it would turn on the mobs (ours;
+        // critic/fix-sim.md: no shipped mob casts one).
+        let mobs_minion = ents.minion.contains_key(&id)
+            && ents.spawned.get(&id).is_some_and(|spawned| {
+                spawned.chain == Chain::Player
+                    && spawned.root != NO_CASTER
+                    && !present(&spawned.root)
+            });
+        if mobs_minion {
+            debug!(minion = %id, "a mob's minion lost its mob; removed");
+            return self.despawn(id);
+        }
         if ents.projectile.contains_key(&id) {
             self.fly(blocks, id, now, 0)
         } else if ents.blast.get(&id).is_some_and(|blast| !blast.spent) {
@@ -1489,15 +1519,17 @@ impl Sim {
         if let Some(place) = self.ents.place.get_mut(&id) {
             place.at = at;
         }
+        // Where its impact goes, and the normal there: none at its life's end (FACT
+        // `FUN_140785d00` passes zero).
         let impact_at = match end {
             Flown::Stopped(stop) => {
                 trace!(entity = %id, "a projectile stopped");
                 self.ents.stopped.insert(id, stop.rest);
-                stop.impact_at
+                stop.impact_at.map(|at| (at, stop.normal))
             }
             Flown::Expired => {
                 trace!(entity = %id, "a projectile flew its life out");
-                projectile.impact_at_end.then_some(at)
+                projectile.impact_at_end.then_some((at, [0.0; 3]))
             }
             Flown::On | Flown::Fell(_) => None,
         };
@@ -1508,8 +1540,8 @@ impl Sim {
             events.extend(self.to_told(told, &last));
         }
         // A damage-only shot spawns no impact (module docs).
-        if let Some(point) = impact_at.filter(|_| hit == ShotHit::Full) {
-            events.extend(self.impact(&walk, yaw, point));
+        if let Some(at) = impact_at.filter(|_| hit == ShotHit::Full) {
+            events.extend(self.impact(&walk, yaw, at));
         }
         if matches!(end, Flown::Expired | Flown::Fell(_)) {
             events.extend(self.despawn(id));
@@ -1520,7 +1552,12 @@ impl Sim {
     /// The impact (0x146) of the projectile of `walk` facing `yaw`, spawned at `at` (module docs);
     /// a minion, a body or a zone impact's mob where the projectile rests, off the face it met, a
     /// minion to stand below it.
-    fn impact(&mut self, walk: &Walk<'_>, yaw: Option<f32>, at: [f32; 3]) -> Vec<Outgoing> {
+    fn impact(
+        &mut self,
+        walk: &Walk<'_>,
+        yaw: Option<f32>,
+        (at, normal): ([f32; 3], [f32; 3]),
+    ) -> Vec<Outgoing> {
         let Some(impact) = &walk.prefab.spawner else {
             return Vec::new();
         };
@@ -1564,6 +1601,7 @@ impl Sim {
         let spawn = EntitySpawn {
             yaw,
             turn: impact.turn,
+            rotation: impact_rotation(walk.projectile, yaw, normal),
             team: walk.prefab.team.filter(|_| trap),
             parent: spawned.and_then(|s| s.parent),
             inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
@@ -1863,21 +1901,25 @@ impl Sim {
             {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
             }
-            let [owner, team, stats] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
+            // f3 hands on the caster as owner, f12 the spawner's team, f9 the loot (module docs).
+            let [owner, loot, team] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
+            // The caster's stats go with f12 too (ours: the exe copies only f17's list into the
+            // impact's 0x146 f7, FACT `FUN_140795d90`; the stats' gate was left as it was).
+            let stats = team;
             let held_by_mob = (self.ents.spawned.get(&request.holder)).is_some_and(|s| s.mob());
             // A player's chain's spawn of f9 false drops no loot (module docs).
             let player = self
                 .player_of(root_of(&self.ents, request.caster))
                 .is_some();
-            let lootless = (player && !held_by_mob && !spawn.flags[1]).then_some(NO_LOOT);
+            let lootless = (player && !held_by_mob && !loot).then_some(NO_LOOT);
             let caster = if owner {
                 request.caster
             } else {
                 request.holder
             };
-            let team = self
-                .ents
-                .team(if team { request.caster } else { request.holder });
+            // The spawner's team is its caster's (FACT `FUN_1406c22a0` fills the 0x11A's 0x0C
+            // from the caster alone); without f12 a spawn keeps its own prefab's (INFERRED).
+            let team = team.then(|| self.ents.team(request.caster));
             // At a mob's or a player's bone, facing its heading, else at the holder, unturned
             // (`crate::mobs`'s `played`).
             let bone = spawn.bone.as_deref();
@@ -1958,9 +2000,10 @@ impl Sim {
                     events.extend(self.zone_born(blocks, (spawn, prefab), cast, born, now));
                     continue;
                 }
+                let own = content.prefabs.get(prefab).and_then(|own| own.team);
                 let birth = EntitySpawn {
                     yaw,
-                    team: Some(team),
+                    team: Some(team.unwrap_or(own.unwrap_or(NO_TEAM))),
                     parent: Some(request.holder),
                     velocity,
                     inherit: stats.then(|| spawn.stats.clone()),
@@ -2009,8 +2052,9 @@ impl Sim {
             );
             return Vec::new();
         };
-        // A caster that tells its level, a Titan, bears its mobs at it, and they tell it too, a
-        // ranked creature −1; any other caster's are at the world's.
+        // A caster that tells its level, a tiered mob or a Titan, bears its mobs at it, and they
+        // tell it too, a ranked creature −1; any other caster's are at the world's, told as its
+        // births are.
         let told = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.level);
         let told = told.and_then(|level| u8::try_from(level).ok());
         let level = told.unwrap_or_else(|| u8::try_from(self.level).unwrap_or(u8::MAX));
@@ -2026,7 +2070,9 @@ impl Sim {
         };
         let mut seed = content.mob_seed(kind, level, role).zoned(plan);
         let ranked = spawn.spawn_type == NPC_RANKED;
-        seed.level = told.map(|level| if ranked { -1 } else { i32::from(level) });
+        if let Some(level) = told {
+            seed.level = Some(if ranked { -1 } else { i32::from(level) });
+        }
         // A Titan's summon wakes to take its target the tick after its activation and draws at
         // the next (crate::mobs). One of a zone spawn faces a quarter turn, a ranked one its
         // projectile's heading (OBSERVED 103-463 capture: the pistol's and the
@@ -2072,10 +2118,13 @@ impl Sim {
             debug!(prefab, "a mob's 0x210 refused its birth");
             return Vec::new();
         }
-        // A crowding Titan's summons crowd too.
-        let crowding = &crate::tower::TowerData::builtin().crowding;
-        let crowds = cast.is_some_and(|cast| crowding.contains(&cast.prefab));
-        seed.crowds = crowds && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
+        // A Titan's summons crowd only as their Titan does (shadow_tower.yaml's `crowding`); any
+        // other caster's by their prefab's f16 ([`MobSeed::with_kind`]).
+        if summoned {
+            let crowding = &crate::tower::TowerData::builtin().crowding;
+            let crowds = cast.is_some_and(|cast| crowding.contains(&cast.prefab));
+            seed.crowds = crowds && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
+        }
         let home = at.map(|axis| axis.floor() as i32);
         let view = self.born(blocks, &seed, at, home, yaw, now);
         // Where it stands, unless that is in the blocks: it falls from there (module docs).
@@ -2430,6 +2479,16 @@ impl Sim {
                 .flatten(),
         };
         self.ents.spawn(id, birth);
+        // A town portal's spawn opens its portal at the next tick (crate::town_portal).
+        if let Some(seconds) = prefab.town_portal {
+            let (owner, at) = (spawn.caster, spawn.position);
+            (self.town_portals).push(crate::town_portal::PortalDue {
+                spawn: id,
+                owner,
+                at,
+                seconds,
+            });
+        }
         let hides = self.ents.hide.get(&id).copied();
         // A fuse on the mob side shows its prefab's team (module docs).
         let team = (prefab.team.filter(|_| self.ents.sided.contains_key(&id))).unwrap_or(team);
@@ -2468,6 +2527,7 @@ impl Sim {
                 position: spawn.position,
                 yaw: spawn.yaw,
                 turn: spawn.turn,
+                whole: spawn.rotation,
                 caster: spawn.caster,
                 team,
                 parent: spawn.parent,
@@ -2758,6 +2818,33 @@ pub fn spawn_rotation(yaw: Option<f32>, turn: [f32; 3]) -> Option<[f32; 4]> {
             .into_iter()
             .fold(facing.unwrap_or([0.0, 0.0, 0.0, 1.0]), product),
     )
+}
+
+/// The rotation an impact of `projectile`, which faced `yaw`, is set to whole at a contact of
+/// `normal` (FACT `FUN_140784670`): with 0xAE f15 the projectile's own, with f24 alone the
+/// shortest turn of +z onto the normal (`FUN_1409064d0`); `None` for neither, or for f24 without a
+/// normal, at the end of its life, where the exe's turn of a zero normal is no rotation (ours).
+/// trvd keeps a projectile's facing as its yaw alone.
+fn impact_rotation(
+    projectile: &Projectile,
+    yaw: Option<f32>,
+    normal: [f32; 3],
+) -> Option<[f32; 4]> {
+    if projectile.impact_copies_facing {
+        return spawn_rotation(Some(yaw.unwrap_or(0.0)), [0.0; 3]);
+    }
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if !projectile.impact_faces_normal || length < 1e-6 {
+        return None;
+    }
+    let [x, y, z] = normal.map(|axis| axis / length);
+    // From +z onto the normal: the axis +z × n, half the angle; about y for one facing −z.
+    if z < -1.0 + 1e-6 {
+        return Some([0.0, 1.0, 0.0, 0.0]);
+    }
+    let (axis, w) = ([-y, x, 0.0], 1.0 + z);
+    let size = (axis[0] * axis[0] + axis[1] * axis[1] + w * w).sqrt();
+    Some([axis[0] / size, axis[1] / size, 0.0, w / size])
 }
 
 /// The Hamilton product `a` then `b` of two quaternions (x, y, z, w): `b` turned in `a`'s frame.

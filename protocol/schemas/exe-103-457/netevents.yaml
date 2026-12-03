@@ -225,7 +225,10 @@ GetListingsInternal:
   notes: The client sends it and handles it nowhere in this exe (FACT); the component is field 4 in the S7 catalogue (OBSERVED,
     docs/research/s7-net-events.md).
 GetPublicMMRResetConfirmation: {component: 480, params_handled: [[]]}
-GetSpecificListingDetailsInternal: {params_sent: [[int64, string]]}
+GetSpecificListingDetailsInternal:
+  params_sent: [[int64, string, string]]
+  notes: 'The request id, the item and the currency: the sell tab''s price comparison. Its sender FUN_140205be0 writes three
+    parameters (FACT, read by hand where the seed has two).'
 GiveTo:
   component: 121
   params_sent: [[int64, int, int, int, int, int]]
@@ -249,7 +252,12 @@ HideEquipmentSlot: {component: 66, params_handled: [[]], params_sent: [[bool, in
 IncreaseClubDisplayPriority: {params_sent: [[int64]]}
 IncrementMarketplaceTimeCount: {params_sent: [[int64]]}
 IndividualVictory: {component: 345, params_handled: [[int64]], params_sent: [[int64]]}
-InitiateTrade: {component: 113, params_handled: [[]], params_sent: [[int64]]}
+InitiateTrade:
+  component: 113
+  params_handled: [[]]
+  params_sent: [[int64, int64]]
+  notes: 'Two int64, the trading post and the other player: the reader FUN_14026aa90 and the authority''s FUN_1406d01b0 take
+    both (FACT, read by hand where the seed has one).'
 InteractWithBlock:
   params_handled: [[vec3i]]
   notes: Its handlers sit in no component's vtable (FACT), so no component here.
@@ -688,7 +696,11 @@ TouchGardening: {component: 464, params_handled: [[int64]], params_sent: [[int64
 TouchProgressionSystem: {component: 1012, params_handled: [[string]], params_sent: [[string]]}
 TrackObjective: {component: 285, params_handled: [[string]], params_sent: [[string]]}
 TradeLimitChanged: {component: 1023, params_handled: [[]]}
-TradeTerminated: {component: 30, params_handled: [[]], params_sent: [[int]]}
+TradeTerminated:
+  component: 30
+  params_handled: [[int, int]]
+  notes: 'Server to client only, (int trade key, int reason): the reader FUN_140780470 reads both and the authority''s
+    FUN_1407b2a60 writes them (FACT, read by hand where the seed has no parameters and a client sender of one int).'
 Transfer: {params_sent: [[string]]}
 TransferItemInternal: {params_sent: [[int64, string, string, int, int, int]]}
 TrashItem: {params_sent: [[int]]}

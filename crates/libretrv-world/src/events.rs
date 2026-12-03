@@ -545,6 +545,26 @@ pub enum WorldEvent {
         /// Its velocity, in blocks per second.
         velocity: [f32; 3],
     },
+    /// An Origin Portal Potion's portal opened ([`crate::town_portal`]): to every player of the
+    /// world.
+    TownPortalOpened {
+        /// The portal's entity.
+        portal: EntityId,
+        /// Where it stands.
+        position: [f32; 3],
+        /// Its thrower.
+        owner: EntityId,
+        /// Its thrower's name, empty for none.
+        name: String,
+    },
+    /// An Origin Portal Potion's portal closed ([`crate::town_portal`]): to every player of the
+    /// world.
+    TownPortalClosed {
+        /// The portal's entity.
+        portal: EntityId,
+        /// Where it stood.
+        position: [f32; 3],
+    },
     /// The mob turned where it stands.
     MobTurned {
         /// The mob.
@@ -588,12 +608,25 @@ pub enum WorldEvent {
         /// the start's choice, `FUN_14065ccf0`; INFERRED the end's).
         silent: bool,
     },
-    /// The mob is home and whole again.
+    /// The mob came home from its give-up and heals (crate::mobs): its `HealingState` raises its
+    /// HealthRegen by `regen` until it is whole, its walking slow at 0, in its state `heal`; with
+    /// no `regen`, an aggro ended its heal.
+    MobHealing {
+        /// The mob.
+        mob: EntityId,
+        /// Its heal's HealthRegen, twice its most.
+        regen: Option<f32>,
+        /// Its modifier sheet's size after the change.
+        size: usize,
+    },
+    /// The mob is home and whole again: its heal ends, and it is idle.
     MobHealed {
         /// The mob.
         mob: EntityId,
         /// Its health now, its most.
         health: f64,
+        /// Its modifier sheet's size after the change.
+        size: usize,
     },
     /// For a player who comes after a mob was hurt, or at a drain's tick on a minion: its health
     /// now.
@@ -975,6 +1008,13 @@ pub enum WorldEvent {
     /// The player found loot whose roll tells it so ([`crate::loot_tags::Found`]), such as a
     /// Chaos Chest.
     ItemFound(crate::loot_tags::Found),
+    /// The recipient's Magic Find raised the piece whose cube spawns next ([`crate::drops`]): its
+    /// chat says so (OBSERVED, `$MagicFind_Triggered` right before the raised piece's cube, 29 of
+    /// 29 aw triggers).
+    MagicFindTriggered {
+        /// The recipient's player entity.
+        player: EntityId,
+    },
     /// The player broke a dungeon chest, whose loot fell for it (trvd's rewards of play,
     /// [`crate::Registry::chest_credited`]).
     ChestBroken {

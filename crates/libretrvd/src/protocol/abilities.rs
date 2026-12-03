@@ -783,8 +783,10 @@ pub struct AbilityEntitySpawn<'a> {
     /// Where it is, 0x2E f0 (and the spawn's cell).
     pub position: [f32; 3],
     /// Its rotation, 0x2E f6: [`yaw_quaternion`]'s but where its spawner's 0x146 f8 turns it
-    /// ([`libretrv_world::ability_entities::spawn_rotation`]); `None` leaves it out (OBSERVED: 3 of 27
-    /// iceshards explosions had none; every rotation of the golden turned about y alone).
+    /// ([`libretrv_world::ability_entities::spawn_rotation`]) or an impact of 0xAE f15 or f24
+    /// is set whole ([`libretrv_world::ability_entities::AbilityEntityView::rotation`]); `None`
+    /// leaves it out (OBSERVED: 3 of 27 iceshards explosions had none; every rotation of the
+    /// golden turned about y alone).
     pub rotation: Option<[f32; 4]>,
     /// For what flies (an icicle), the world clock of its start, 0xAE f1; `None` leaves 0xAE out.
     pub world_time: Option<f64>,

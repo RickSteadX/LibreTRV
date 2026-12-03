@@ -514,10 +514,11 @@ pub trait HarvestGround {
     /// Every harvest layer a zone within some hundred blocks of `(x, z)` lists.
     fn harvest_near(&self, x: i32, z: i32) -> Vec<&'static HarvestLayer>;
 
-    /// The cell a plant of `spot` stands in on the block column `(x, z)`, its draw `draw`, and
-    /// whether it is a cave's: none where none may stand. A cave floor's chance of
-    /// `floors / FLOORS` is the caller's: this returns the floors' count beside.
-    fn seat(&self, spot: Spot, draw: u64, x: i32, z: i32) -> Option<Seat>;
+    /// The cell a plant of `spot` stands in on the block column `at`, within `heights` (a
+    /// plant's [`HarvestPlant::heights`]: on a column of two levels, the level that holds it), its
+    /// draw `draw`, and whether it is a cave's: none where none may stand. A cave floor's chance
+    /// of `floors / FLOORS` is the caller's: this returns the floors' count beside.
+    fn seat(&self, spot: Spot, draw: u64, at: [i32; 2], heights: Option<[i32; 2]>) -> Option<Seat>;
 }
 
 /// Where a plant may stand on a column ([`HarvestGround::seat`]).
@@ -667,7 +668,8 @@ impl HarvestField {
             if member > 0 && ground.rate_at(layer, px, pz).is_none() {
                 continue;
             }
-            let Some(seat) = ground.seat(layer.place, draw(salt ^ 0x5EA7), px, pz) else {
+            let seat = ground.seat(layer.place, draw(salt ^ 0x5EA7), [px, pz], plant.heights);
+            let Some(seat) = seat else {
                 continue;
             };
             if seat.cave

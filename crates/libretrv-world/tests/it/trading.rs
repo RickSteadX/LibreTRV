@@ -402,6 +402,62 @@ fn a_move_then_a_trade_before_the_flush_duplicates_nothing() {
     assert_eq!(store.trades().recent(None, 10).unwrap().len(), 1);
 }
 
+/// The flush writes a world's chests and players in one transaction: when the player's rows
+/// fail, a deposit into a community chest is stored neither in the chest nor out of the bag, and
+/// once the store takes them again, both. Before, the chest went in on its own and the item was
+/// in both places after a crash.
+#[test]
+fn a_failure_between_chest_and_player_writes_saves_neither() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let mut t = on_file(&path);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let surface = libretrv_world::provisional::FLAT_SURFACE_Y;
+    let near = Position::new(40.5, surface as f32 + 1.0, 42.5);
+    (t.registry)
+        .move_player(SessionId(1), near, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let cell = BlockPos::new(40, surface + 1, 40);
+    let placed = t
+        .registry
+        .place_object(&mut t.store, SessionId(1), COMMUNITY_CHESTS[0], cell, 0)
+        .unwrap();
+    let (chest, object) = (placed.object.entity.unwrap(), placed.object.id);
+    (t.registry)
+        .grant_items(&mut t.store, alice, &[ItemStack::new(SCROLL, 3)], &[])
+        .unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    let deposit = ChestMove::Deposit {
+        from: BAG,
+        at: 0,
+        count: 3,
+        target: None,
+    };
+    (t.registry)
+        .chest_move(&mut t.store, SessionId(1), chest, deposit, Instant::now())
+        .unwrap();
+    // The store refuses Alice's emptied slot, as a failing disk would.
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(&format!(
+        "CREATE TRIGGER zq_refuse BEFORE DELETE ON items WHEN OLD.account_id = {} \
+         BEGIN SELECT RAISE(ABORT, 'zq refused'); END;",
+        alice.0
+    ))
+    .unwrap();
+    let in_store = |store: &mut Store| {
+        let bag = store.items().load(alice).unwrap();
+        let chest = store.chest_items().load(object).unwrap();
+        let bag = bag.iter().map(|row| row.count).sum::<u32>();
+        (bag, chest.iter().map(|row| row.count).sum::<u32>())
+    };
+    assert!(t.registry.flush_all(&mut t.store).is_err());
+    assert_eq!(in_store(&mut t.store), (3, 0), "saved neither");
+    side.execute_batch("DROP TRIGGER zq_refuse;").unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    assert_eq!(in_store(&mut t.store), (0, 3), "saved both");
+}
+
 /// What sits in a player's Escrow at a join goes back to its bag first, once; with a full bag it
 /// stays in the Escrow, still once.
 #[test]
@@ -941,7 +997,14 @@ fn a_buy_and_a_claim_survive_a_crash_whole() {
         };
         let (listing, _) = t
             .registry
-            .list_item(&mut t.store, SessionId(1), &ask, 20, ID.to_owned(), start)
+            .list_item(
+                &mut t.store,
+                SessionId(1),
+                &ask,
+                (20, 0),
+                ID.to_owned(),
+                start,
+            )
             .unwrap();
         // The fee of the client's curve for 1,000, kept by the Marketplace until the sale.
         assert_eq!(listing.fee, 25);
@@ -998,4 +1061,236 @@ fn a_buy_and_a_claim_survive_a_crash_whole() {
     );
     assert!(store.market().get(ID).unwrap().is_none());
     assert!(store.market().of_seller(alice).unwrap().is_empty());
+}
+
+/// A unique item (carry limit 1, the hub entry's `ItemRestrictionService` row) its taker holds
+/// already: the trade's swap ends it, reason 2 and cause the limit, nothing moved; and a buy of
+/// it is refused with code 4, as the client's own confirmation refuses it.
+#[test]
+fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
+    use libretrv_world::item_limits::ItemLimits;
+
+    let dir = tempfile::tempdir().unwrap();
+    let unique = |item: &str| ItemLimits::new([(item.to_owned(), 1)]);
+    let at = at_post(&dir.path().join("trade.db"));
+    let AtPost { mut t, post, .. } = at;
+    t.registry.set_item_limits(unique(SCROLL));
+    for account in at.accounts {
+        t.registry
+            .grant_items(&mut t.store, account, &[ItemStack::new(SCROLL, 1)], &[])
+            .unwrap();
+    }
+    let start = Instant::now();
+    for session in [1, 2] {
+        t.registry
+            .use_post(SessionId(session), post, 20, start)
+            .unwrap();
+    }
+    t.registry
+        .initiate_trade(SessionId(1), post, at.entities[1], start)
+        .unwrap();
+    t.registry
+        .escrow_give(SessionId(1), BAG, 0, 1, start)
+        .unwrap();
+    for session in [1, 2] {
+        t.registry.lock_trade(SessionId(session)).unwrap();
+    }
+    let later = start + Duration::from_secs(2);
+    t.registry
+        .accept_trade(&mut t.store, SessionId(2), later)
+        .unwrap();
+    let events = t
+        .registry
+        .accept_trade(&mut t.store, SessionId(1), later)
+        .unwrap();
+    let causes: Vec<_> = (events.iter())
+        .filter_map(|out| match &out.event {
+            WorldEvent::TradeEnded { reason, cause, .. } => Some((*reason, *cause)),
+            _ => None,
+        })
+        .collect();
+    let over = (Reason::Failed, Some(TradeRefusal::OverLimit));
+    assert_eq!(causes, [over, over]);
+    let held = |t: &Harness, session| {
+        let inventory = t.registry.inventory(SessionId(session)).unwrap();
+        inventory.count_of(SCROLL)
+    };
+    assert_eq!((held(&t, 1), held(&t, 2)), (1, 1));
+
+    // On the Marketplace: Bob holds the one stone he may, and Alice's listing of one is refused
+    // him, nothing paid.
+    const ID: &str = "00000000-0000-4000-8000-000000000002";
+    let mut t = on_market(&dir.path().join("market.db"));
+    t.registry.set_item_limits(unique(STONE));
+    let [alice, bob] = [t.account("Alice"), t.account("Bob")];
+    t.join(1, alice);
+    t.join(2, bob);
+    t.registry.set_wall_clock(start, NOW);
+    let gifts = [
+        (alice, STONE, 1),
+        (alice, COIN, 100),
+        (bob, STONE, 1),
+        (bob, COIN, 100),
+    ];
+    for (account, prefab, count) in gifts {
+        let gift = [ItemStack::new(prefab, count)];
+        t.registry
+            .grant_items(&mut t.store, account, &gift, &[])
+            .unwrap();
+    }
+    let (from, at, _) = (t.registry.inventory(SessionId(1)).unwrap().items())
+        .find(|(_, _, s)| s.item.prefab == STONE)
+        .unwrap();
+    let ask = ListingAsk {
+        slot: 0,
+        item: Some((from, at)),
+        count: 1,
+        currency: COIN,
+        price: 10,
+    };
+    t.registry
+        .list_item(
+            &mut t.store,
+            SessionId(1),
+            &ask,
+            (20, 0),
+            ID.to_owned(),
+            start,
+        )
+        .unwrap();
+    let ask = PurchaseAsk {
+        id: ID,
+        currency: COIN,
+        price: 10,
+        item: STONE,
+        count: 1,
+    };
+    let shown = start + Duration::from_secs(61);
+    let bought = (t.registry).buy_listing(&mut t.store, SessionId(2), &ask, 20, None, shown);
+    assert_eq!(bought.unwrap_err(), MarketRefusal::OverLimit);
+    assert_eq!(MarketRefusal::OverLimit.code(), 4);
+    let bob_holds = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!(
+        (bob_holds.count_of(STONE), bob_holds.count_of(COIN)),
+        (1, 100)
+    );
+}
+
+/// A Marketplace buy of three of an `auctionautoconsume` potion uses one at once, its use's
+/// effect put on the buyer, and bags the other two.
+#[test]
+fn a_bought_potion_stack_applies_one_and_bags_the_rest() {
+    use libretrv_content::tables::{Effect, EffectBase, EffectDetail, Modifier, StatEffect};
+    use libretrv_world::market::AUTO_CONSUME;
+
+    const ID: &str = "00000000-0000-4000-8000-000000000003";
+    const BREW: &str = "effects/zq_potion_brew";
+    let dir = tempfile::tempdir().unwrap();
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let potion = ItemDef {
+        tags: vec![AUTO_CONSUME.to_owned()],
+        spawns: vec![BREW.to_owned()],
+        ..item(POTION, "Items")
+    };
+    let items = ItemCatalog::from_items(vec![potion, item(COIN, "Crafting")]);
+    // A 4-hour stat effect, as a mysticism potion's own.
+    let modifier = Modifier {
+        stat: 0,
+        op: 0,
+        amount: 0.01,
+        label: "zq_potion".into(),
+        flags: 1,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: 14_400.0,
+        player_factor: 1.0,
+        unique: true,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let stats = StatEffect {
+        modifiers: vec![modifier],
+        holder_is_source: false,
+    };
+    let brew = Prefab {
+        path: BREW.into(),
+        components: vec![0x110],
+        effect: Some(Effect {
+            component: 0x110,
+            base,
+            detail: EffectDetail::Stats(stats),
+        }),
+        ..Prefab::default()
+    };
+    let mut content = Arc::unwrap_or_clone(crate::common::content())
+        .with_items(items)
+        .with_prefabs(Prefabs::from_prefabs([brew]));
+    content.auction.currencies = vec![COIN.to_owned()];
+    let content = Arc::new(content);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = Store::open(dir.path().join("trvd.db")).unwrap();
+    let mut t = Harness::with_factory(store, content, Box::new(factory));
+    let [alice, bob] = [t.account("Alice"), t.account("Bob")];
+    t.join(1, alice);
+    let bob_entity = joined_entity(&t.join(2, bob), 2);
+    let start = Instant::now();
+    t.registry.set_wall_clock(start, NOW);
+    let gifts = [(alice, POTION, 3), (alice, COIN, 100), (bob, COIN, 100)];
+    for (account, prefab, count) in gifts {
+        let gift = [ItemStack::new(prefab, count)];
+        t.registry
+            .grant_items(&mut t.store, account, &gift, &[])
+            .unwrap();
+    }
+    let (from, at, _) = (t.registry.inventory(SessionId(1)).unwrap().items())
+        .find(|(_, _, s)| s.item.prefab == POTION)
+        .unwrap();
+    let ask = ListingAsk {
+        slot: 0,
+        item: Some((from, at)),
+        count: 3,
+        currency: COIN,
+        price: 30,
+    };
+    t.registry
+        .list_item(
+            &mut t.store,
+            SessionId(1),
+            &ask,
+            (20, 0),
+            ID.to_owned(),
+            start,
+        )
+        .unwrap();
+    let ask = PurchaseAsk {
+        id: ID,
+        currency: COIN,
+        price: 30,
+        item: POTION,
+        count: 3,
+    };
+    let shown = start + Duration::from_secs(61);
+    let (sold, events) = t
+        .registry
+        .buy_listing(&mut t.store, SessionId(2), &ask, 20, None, shown)
+        .unwrap();
+    assert_eq!((sold.state, sold.count), (ListingState::Sold, 3));
+    let bags = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!((bags.count_of(POTION), bags.count_of(COIN)), (2, 70));
+    let brewed: Vec<_> = (events.iter())
+        .filter_map(|out| match &out.event {
+            WorldEvent::EffectAdded { holder, prefab, .. } => Some((*holder, prefab.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(brewed.contains(&(bob_entity, BREW)), "{brewed:?}");
 }

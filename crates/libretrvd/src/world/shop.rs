@@ -8,7 +8,7 @@
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet; anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
+//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet, its buy-once key pending in 0xA6 f12, and in the next frame the own update that moves the key to f8 and empties f12 (OBSERVED, na's free class coin deal); anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
 //!
 //! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
 //! section 2): no class was bought in S1, so the reply to a store purchase of a class is INFERRED
@@ -178,8 +178,11 @@ pub enum Bought {
     Paid {
         /// The price paid.
         paid: u32,
-        /// The own update of the buyer's items and wallet.
+        /// The own update of the buyer's items and wallet, with its buy-once key pending (0xA6
+        /// f12).
         update: Option<RawMessage>,
+        /// The own update that settles the pending key into f8, for the frame after.
+        settled: Option<RawMessage>,
     },
 }
 
@@ -199,8 +202,13 @@ pub(crate) fn purchase_frames(
     let purchased = protocol::purchase_update(own, granted);
     match bought {
         Bought::Owned => vec![vec![purchased]],
-        Bought::Paid { update, .. } => {
-            vec![std::iter::once(purchased).chain(update.clone()).collect()]
+        Bought::Paid {
+            update, settled, ..
+        } => {
+            let answer = std::iter::once(purchased).chain(update.clone()).collect();
+            std::iter::once(answer)
+                .chain(settled.clone().map(|settled| vec![settled]))
+                .collect()
         }
         // What the grant told, then in the order of a coin's grant of a class
         // (`crate::world::game`).

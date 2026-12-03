@@ -101,10 +101,17 @@ impl WorldHost {
         let claimed = claimed.map(|state| serde_json::to_value(state).unwrap_or_default());
         let mark = claimed.as_ref().map(|state| (DEALS_KEY, state));
         let cost = Cost::Paid(session, currency, paid);
-        let update = self.grant_marked(store, account, sold, cost, mark.as_slice())?;
-        let update = update.update;
+        let given = self.grant_marked(store, account, sold, cost, mark.as_slice())?;
+        let (update, settled) = (given.update, given.settled);
         let tab = sold.tab.clone().unwrap_or_default();
-        Ok((tab, Bought::Paid { paid, update }))
+        Ok((
+            tab,
+            Bought::Paid {
+                paid,
+                update,
+                settled,
+            },
+        ))
     }
 
     /// `account`'s deals as the store keeps them, `None` when they do not read, and its list of

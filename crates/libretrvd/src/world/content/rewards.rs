@@ -58,6 +58,8 @@ pub struct ClaimsRow {
     pub claim_all: usize,
     /// The milliseconds a session waits between two.
     pub claim_all_every_ms: u64,
+    /// The milliseconds a session waits between two CLAIMs.
+    pub claim_every_ms: u64,
     /// Its source.
     pub src: String,
 }

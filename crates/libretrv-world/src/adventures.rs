@@ -302,6 +302,14 @@ pub enum Event<'a> {
     CornerstoneClaimed,
     /// It chose its starter class: `starterclass`.
     StarterClassChosen,
+    /// One of its stats reached this total: `statTotal`, at its total or above (the hidden power
+    /// rank step names the power rank, 25).
+    StatTotal {
+        /// The client's stat type.
+        stat: i64,
+        /// Its total now.
+        total: i64,
+    },
 }
 
 /// What [`Adventurer::complete`] did.
@@ -399,6 +407,9 @@ fn advanced(
         ("equipped", Event::Chose { kind }) => i64::from(objective.collections.contains(kind)),
         ("professionrank", Event::ProfessionRank { profession, rank }) => {
             return (either(&objective.targets, profession) && *rank > progress).then_some(*rank);
+        }
+        ("stattotal", Event::StatTotal { stat, total }) => {
+            return (objective.stats.contains(stat) && *total > progress).then_some(*total);
         }
         ("mounttype", Event::Mounted)
         | ("cornerstoneclaimed", Event::CornerstoneClaimed)
@@ -708,6 +719,70 @@ impl Adventurer {
     /// alone.
     pub fn forget_done(&mut self) {
         self.held.retain(|held| !held.done);
+    }
+}
+
+/// The adventure an adventure item of `source` offers, drawn from the item's id `item`
+/// ([`libretrv_content::tables::AdventureSource::drawn`]): the same in its bag's body and at its
+/// use (ours: an offer that stays with the item; every crystal of 103-457 has one in its pool).
+#[must_use]
+pub fn item_offer(source: &libretrv_content::tables::AdventureSource, item: i64) -> Option<&str> {
+    source.drawn(crate::worldgen::mix(item.cast_unsigned()))
+}
+
+impl crate::Registry {
+    /// The adventure `session`'s player's item `item` gives at its use, an adventure crystal's
+    /// ([`libretrv_content::tables::ItemDef::adventure`]): its offer, drawn from the item's id;
+    /// `None` for no such item in its bags or one that gives none.
+    #[must_use]
+    pub fn adventure_item(&self, session: crate::SessionId, item: i64) -> Option<String> {
+        let def = self.kept_item_def(session, item)?;
+        Some(item_offer(def.adventure.as_ref()?, item)?.to_owned())
+    }
+
+    /// Takes `session`'s player's adventure item `item` after its adventure was accepted: one of
+    /// its stack, a quick slot naming its emptied slot cleared, told as a consumable's use.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::InventoryError`] for no such item or a player in no world; nothing changes then.
+    pub fn use_adventure_item(
+        &mut self,
+        session: crate::SessionId,
+        item: i64,
+    ) -> Result<Vec<crate::Outgoing>, crate::InventoryError> {
+        use crate::{InventoryError, InventoryRefusal, Outgoing, WorldEvent};
+        self.adventure_item(session, item)
+            .ok_or(InventoryRefusal::NoItem)?;
+        let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
+        let used = crate::EntityId(u64::try_from(item).unwrap_or_default());
+        let (bag, at, slot) = (player.inventory.usable(used)).ok_or(InventoryRefusal::NoItem)?;
+        let path = slot.item.prefab.clone();
+        let mut tried = player.inventory.clone();
+        let mut update = tried.take(bag, at, 1)?;
+        update.merge(tried.clear_quick_slots(bag, at));
+        let (entity, account) = (player.entity, player.account);
+        let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
+        let others = instance.sessions().filter(|&to| to != session).collect();
+        let player = instance
+            .player_mut(session)
+            .ok_or(InventoryError::NotInWorld)?;
+        player.inventory = tried;
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        let consumed = WorldEvent::ConsumableUsed {
+            player: entity,
+            container: bag.index(),
+            item: used,
+            path,
+            update: update.clone(),
+        };
+        let mut events = crate::moves::inventory_events(session, entity, update, others);
+        match events.first_mut() {
+            Some(first) => first.event = consumed,
+            None => events.push(Outgoing::new(session, consumed)),
+        }
+        Ok(events)
     }
 }
 

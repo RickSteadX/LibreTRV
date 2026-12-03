@@ -10,7 +10,8 @@
 //! completed by the same rules; at its completion the next step of its thread is held, tracked
 //! when its thread is the tracked one (OBSERVED: each new golden-thread step became f9, in the
 //! completion's own delta, 14 of 14). A metric step counts from the counter at its hold (OBSERVED:
-//! its own f2 the dungeons done so far), a profession rank from the rank at its hold.
+//! its own f2 the dungeons done so far), a profession rank from the rank at its hold, a stat total
+//! from the stat at its hold (ours, as the rank).
 //!
 //! An account is given each thread's state once ([`Adventurer::give_thread`]): a new player holds
 //! the start step with the steps before it done; an older account has the whole thread done, so
@@ -135,7 +136,7 @@ pub enum ThreadStart<'a> {
 }
 
 /// What a player stands at now toward an objective it is about to hold: a `metric`'s counter, a
-/// `professionRank`'s rank, 0 for the others (module docs).
+/// `professionRank`'s rank, a `statTotal`'s stat, 0 for the others (module docs).
 pub type Standing<'s> = &'s dyn Fn(&Objective) -> i64;
 
 impl Adventurer {
@@ -167,7 +168,7 @@ impl Adventurer {
         let stands = standing(objective);
         let (baseline, progress) = match objective.kind_folded().as_str() {
             "metric" => (stands, 0),
-            "professionrank" => (0, stands.min(objective.count)),
+            "professionrank" | "stattotal" => (0, stands.min(objective.count)),
             _ => (0, 0),
         };
         let held = Held {
@@ -728,5 +729,98 @@ mod tests {
             ["golden_thread_21_interact", "golden_thread_22_quest"]
         );
         assert_eq!(me.tracked, "golden_thread_23_interact");
+    }
+
+    /// The two hidden threads trvd runs beside the golden thread hold their one step each, untracked:
+    /// the horseshoes' craft completes the craft step and holds nothing after it; the power rank
+    /// step counts the rank told, completing at its total, and a player already past it at the
+    /// hold completes at once.
+    #[test]
+    fn the_hidden_golden_threads_run_one_step_at_a_time() {
+        const SHOES: &str = "golden_thread_hidden_craft_shoes";
+        const RANK: &str = "golden_thread_hidden_power_rank";
+        let data = ThreadData::builtin();
+        assert!(data.runs(SHOES) && data.runs(RANK));
+        let mut book = book();
+        let shoes = Objective {
+            recipes: vec![
+                "recipe_magrider_starter".into(),
+                "recipe_item_consumable_tutorial_startingzone_horseshoes".into(),
+            ],
+            ..Objective::default()
+        };
+        let rank = Objective {
+            count: 60,
+            stats: vec![crate::stats::POWER_RANK as i64],
+            ..Objective::default()
+        };
+        for (id, kind, objective) in [
+            (SHOES, "craftingComplete", shoes),
+            (RANK, "statTotal", rank),
+        ] {
+            book.by_id.insert(id.into(), step(id, kind, id, objective));
+            book.threads.insert(id.into(), vec![id.into()]);
+        }
+        let none = |_: &Objective| 0;
+        let mut me = Adventurer::new(NOON);
+        let golden = (data.tracked.as_str(), data.tracked.as_str());
+        me.give_thread(&book, golden, ThreadStart::At(HUB), NOON, &none);
+        for thread in [SHOES, RANK] {
+            let held = me.give_thread(
+                &book,
+                (thread, &data.tracked),
+                ThreadStart::At(thread),
+                NOON,
+                &none,
+            );
+            assert_eq!(held.map(|held| held.id), Some(thread.to_owned()));
+        }
+        assert_eq!(me.tracked, HUB, "a hidden step is never tracked");
+
+        // Another craft moves nothing; the horseshoes complete the craft step and hold no next.
+        let craft = |recipe| Event::Crafted {
+            recipe,
+            station: "",
+            count: 1,
+        };
+        assert!(
+            me.progress(&book, &craft("recipe_refill_trough"), &[])
+                .is_empty()
+        );
+        let made = craft("recipe_item_consumable_tutorial_startingzone_horseshoes");
+        assert_eq!(me.progress(&book, &made, &[]), [(SHOES.to_owned(), 1)]);
+        assert_eq!(me.due(&book, |_| 0), [SHOES]);
+        let done = me.complete(&book, SHOES, NOON + 1).unwrap();
+        assert!((done.counted, done.claim.as_str()) == (true, SHOES));
+        assert!(me.advance(&book, data, SHOES, NOON + 1, &none).is_none());
+
+        // The power rank counts what it reaches, the step done at 60.
+        let rank = |total| Event::StatTotal {
+            stat: crate::stats::POWER_RANK as i64,
+            total,
+        };
+        let other = Event::StatTotal {
+            stat: 2,
+            total: 900,
+        };
+        assert!(me.progress(&book, &other, &[]).is_empty());
+        assert_eq!(me.progress(&book, &rank(45), &[]), [(RANK.to_owned(), 45)]);
+        assert!(me.progress(&book, &rank(30), &[]).is_empty());
+        assert!(me.due(&book, |_| 0).is_empty());
+        assert_eq!(me.progress(&book, &rank(75), &[]), [(RANK.to_owned(), 60)]);
+        assert_eq!(me.due(&book, |_| 0), [RANK]);
+        assert_eq!(me.tracked, HUB);
+
+        // A player at power rank 75 when the step is given holds it met.
+        let mut strong = Adventurer::new(NOON);
+        let at_75 = |objective: &Objective| if objective.stats.is_empty() { 0 } else { 75 };
+        strong.give_thread(
+            &book,
+            (RANK, &data.tracked),
+            ThreadStart::At(RANK),
+            NOON,
+            &at_75,
+        );
+        assert_eq!(strong.due(&book, |_| 0), [RANK]);
     }
 }

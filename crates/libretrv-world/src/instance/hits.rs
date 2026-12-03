@@ -59,6 +59,10 @@ use crate::worlds::ZoneLevel;
 /// The tag of a mob whose kill counts for nothing (FACT values: a zone spawn's f18).
 const NO_KILL_CREDIT: &str = "nokillcredit";
 
+/// The brain component, which a dead entity holds for its kill to fire its killer's f17 (FACT
+/// `FUN_140655a20`: component index 0x2B).
+const BRAIN_COMPONENT: u64 = 0x56;
+
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
 /// [`PreferredType::Unknown`] where the content holds no gear table for it, or the table no f18.
 pub(crate) fn preferred_type(content: &WorldContent, class: ClassId) -> PreferredType {
@@ -192,7 +196,7 @@ const SAVE_SHARE: f64 = 0.5;
 /// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
 /// it, as does a minion's drain (`Sim::drain_minion`), the death tails (`Sim::mob_dies`,
 /// `Sim::wound`, `Sim::prop_hit`, `Sim::minion_falls`) write 0, a knockout and a respawn make it
-/// the most, `heal`, `restore` and `regen` raise it and `follow` clamps it. `max` is written by the
+/// the most, `restore` and `regen` raise it and `follow` clamps it. `max` is written by the
 /// birth, `follow` and the respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
@@ -283,7 +287,8 @@ impl Vitals {
         }
     }
 
-    /// Raises `now` by `share` of its most, up to it: a player's regeneration. Only while it lives.
+    /// Raises `now` by `share` of its most, up to it: a player's regeneration, a mob's heal at home.
+    /// Only while it lives.
     pub(crate) fn regen(&mut self, share: f64) -> f64 {
         debug_assert!(self.alive());
         self.now = (self.now + self.max * share).min(self.max);
@@ -309,14 +314,6 @@ impl Vitals {
             self.now = (self.now + amount).min(self.max);
         }
         self.now - before
-    }
-
-    /// Whole again: its most, when it lives and was below it.
-    pub(crate) fn heal(&mut self) -> Option<f64> {
-        (self.alive() && self.now < self.max).then(|| {
-            self.now = self.max;
-            self.max
-        })
     }
 }
 
@@ -600,7 +597,8 @@ impl Sim {
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
     /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
-    /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's, or on a creature
+    /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's or in a PvP world
+    /// another player's, or on a creature
     /// minion, by itself), or a hit its dealer deals nothing of; each lands nothing, f16 and spawns
     /// included. A Cursed Skulls totem, which has none, is noted as struck by a player's chain
     /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals, and its dealer's the
@@ -646,7 +644,7 @@ impl Sim {
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
         // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
-        // a player's chain's on a fuse on the mob side (ours), a mob's on a minion the mobs fight
+        // a player's chain's on a fuse on the mob side (ours), a foe's on a minion the mobs fight
         // and a creature minion's own effect's, as no one's.
         // Nor does a zone spawn's mob yet unhurt.
         let unhurt = self
@@ -665,7 +663,14 @@ impl Sim {
         }
         let minion = self.ents.owner.contains_key(&target);
         let sided = self.ents.sided.contains_key(&target) && self.player_of(root).is_some();
-        let fought = minion && self.ents.brain.contains_key(&root) && self.fought(target);
+        // The mobs fight a player's minion of 0x02 f6, and in a PvP world so do the other players
+        // (INFERRED: f6 lets a hostile hit in, and the sides are the roots', FACT
+        // `FUN_140784200`).
+        let foe = self.ents.brain.contains_key(&root)
+            || (self.pvp
+                && self.ents.session.contains_key(&root)
+                && root != root_of(&self.ents, target));
+        let fought = minion && foe && self.fought(target);
         let own = dealer.entity == target
             && self.ents.minion.contains_key(&target)
             && matches!(hit.form, HitForm::Effect { .. });
@@ -724,8 +729,14 @@ impl Sim {
             moved: moved.is_some(),
         };
         let mut spent = Vec::new();
-        // A mob's kill is its dealer's (`Heard::Killed`), asked before its death changes it.
-        let brained = self.ents.brain.contains_key(&target);
+        // A kill of one with a brain (0x56) is its dealer's (`Heard::Killed`): a mob, or a minion,
+        // all of which hold one in the install (FACT `FUN_140655a20`), asked before its death
+        // changes it.
+        let brained = self.ents.brain.contains_key(&target)
+            || (minion
+                && self
+                    .prefab_of(target)
+                    .is_some_and(|p| p.has(BRAIN_COMPONENT)));
         // The damage modifiers read a type 4 as its dealer's class has it, on either path.
         let typed = class_preferred(damage, dealer.preferred).unwrap_or(*damage);
         for _ in 0..if dealt.double { 2 } else { 1 } {

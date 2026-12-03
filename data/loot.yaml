@@ -5,24 +5,25 @@ near:
   reach: 45      # blocks, for a source with no 0x4E; otherwise its own f19 (FACT: 45 on 4,936 of 4,957; INFERRED)
 gear:
   mob_scale: 0.6 # ours: a 0x4E f7 under 1 is a chance times this; 0.15 -> 9 %, OBSERVED 11 of 127 own-hit kills
-  # A dropped piece's rarity: a draw by weight from the row of the world's zone level (a Shadow Tower room's floor's).
-  # The rows hold every zone level from 0 to 15 once, in order. Shadow draws gear.shadow.
+  # A dropped piece's rarity: a draw by weight from the row of the world's zone level (a Shadow Tower room's floor's),
+  # then Magic Find's steps up to the row's `most` (libretrv_world::drops::magic_find). The rows hold every zone level
+  # from 0 to 15 once, in order. Shadow draws gear.shadow. The weights are the draw before Magic Find: the pieces no
+  # trigger raised (OBSERVED, aw and na: a raised piece's cube carries the find's particles, and a trigger raises any
+  # rarity alike, so the rest are the draw's). Relic came only from a trigger (0 of 45 plain pieces at zones 4 to 13).
+  # `most`: ours below Uber 6; WIKI-x Uber Worlds: Radiant from Magic Find from Uber 6 (zone 9) on.
   rarity:
-    - {zones: [0, 0], src: OBSERVED, Uncommon: 95, Rare: 5}                                 # 21 of 22 pieces (aw 17, na 5)
-    - {zones: [1, 1], src: OBSERVED, Rare: 92, Epic: 8}                                     # na: 12 Rare, 1 Epic
-    - {zones: [2, 2], src: OBSERVED, Epic: 89, Legendary: 11}                               # na: 8 Epic, 1 Legendary
-    - {zones: [3, 3], src: ours, Legendary: 80, Relic: 15, Resplendent: 5}                  # OBSERVED 2 of 2 Legendary
-    - {zones: [4, 5], src: OBSERVED, Legendary: 76, Relic: 11, Resplendent: 11, Shadow: 2}  # zone 5: 7 / 1 / 1 of 9;
-                                                                                            # Shadow ours, FACT "from Uber"
-    - {zones: [6, 7], src: ours, Legendary: 62, Relic: 16, Resplendent: 16, Shadow: 6}      # between the two
-    - {zones: [8, 15], src: OBSERVED, Legendary: 52, Relic: 20, Resplendent: 19, Shadow: 9} # zones 8, 10, 12 pooled, 44
-      # pieces. WIKI-x says drops get "progressively easier" higher up, but zone 12's 16 pieces held less Shadow than
-      # zone 8's 20 (OBSERVED); one row until more is captured
-  # A world kind's own row, by its store name, in place of its zone level's. The Sky Realm's: OBSERVED 20 Legendary and 8
-  # Relic of 28 giants' pieces, none higher, which the zone 4 to 5 row would give about 1 time in 50 and the zone 8 to
-  # 15 row 1 in 10,000. A source's 0x4E f8 is the least rarity of its pieces (FACT; 4, Legendary, on the giant).
+    - {zones: [0, 0], src: OBSERVED, most: Shadow5, Uncommon: 7}                       # na: zone 0's 4, the tutorial's 3
+    - {zones: [1, 1], src: OBSERVED, most: Shadow5, Rare: 15, Epic: 1}                 # aw 2 Rare; na 13 Rare, 1 Epic
+    - {zones: [2, 2], src: OBSERVED, most: Shadow5, Epic: 11, Legendary: 1}            # aw 4 Epic; na 7 Epic, 1 Legendary
+    - {zones: [3, 3], src: ours, most: Shadow5, Legendary: 1}                          # zone 4's; OBSERVED 2 of 2 Legendary
+    - {zones: [4, 8], src: OBSERVED, most: Shadow5, Legendary: 19}                     # aw: 19 of 19 at zones 4, 6, 7, 8
+    - {zones: [9, 15], src: OBSERVED, most: Radiant1, Legendary: 21, Resplendent: 3, Shadow1: 2}  # aw, zones 9, 10, 13
+  # A world kind's own row, by its store name, in place of its zone level's (its zone level's `most` still holds). The
+  # Sky Realm's: OBSERVED 20 Legendary and 8 Relic of 28 giants' pieces, none higher; the 8 Relic INFERRED Magic Find's
+  # (29 %, aw's trigger rate; Relic came from no plain piece in aw), so the draw is Legendary. A source's 0x4E f8 is the
+  # least rarity of its pieces (FACT; 4, Legendary, on the giant).
   worlds:
-    sky_realm: {src: OBSERVED, Legendary: 71, Relic: 29}
+    sky_realm: {src: INFERRED, Legendary: 1}
   shadow: {src: ours, Shadow1: 35, Shadow2: 30, Shadow3: 18, Shadow4: 12, Shadow5: 5}  # OBSERVED 4: S1, S2, S2, S5
   stars: {src: OBSERVED, 0: 60, 1: 6, 2: 3, 3: 3}                                       # 72 adventure pieces
   # A gearcraft's piece comes at these stars, a crafted leaf's (f25 gearcrafting_crafted_*) or a vault leaf's

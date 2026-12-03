@@ -34,6 +34,11 @@
 //!   [`Cooldowns::switch_away`]), before the entered class's starts (ours). Completions come in path order (ours).
 //! - Each spend and completion is kept for the player's cooldown watchers (0x2B0), heard at the
 //!   effects' next tick (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3).
+//! - trvd tells a start once. The official server re-tells the running entries' remaining time
+//!   in its component sync about every 1.05 s, the flask's as the Knight shield's (OBSERVED aw:
+//!   the shield's entry told 29 times over its 30 s, 18 of the 28 gaps 1.05 s); the client counts
+//!   down by itself (FACT, the tick above runs on both sides), so the re-tells change nothing it
+//!   shows.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

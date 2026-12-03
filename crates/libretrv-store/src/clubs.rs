@@ -1,5 +1,6 @@
 //! Clubs: each club's row, its members by account with their rank, the ranks a club changed, its
-//! blocklist, its world (migration 0019) and the zones of its world it changed (migration 0020).
+//! blocklist, its world (migration 0019), the zones of its world it changed (migration 0020) and the
+//! builders of its zones restricted by account (migration 0029).
 //!
 //! The store keeps what trvd's club book (`libretrv_world::clubs`) decides; it checks only what its
 //! tables need (a live club, a name free without regard to case, a rank 1 to 8 for a member, one
@@ -11,8 +12,10 @@
 //! A disband ([`ClubChange::Disband`]) marks the club and removes its members, ranks, blocks and
 //! zones; the club row, its world row and whatever its chests hold ([`crate::ClubChestItems`],
 //! migration 0021) stay in the store, detached, so that no deposited item is ever destroyed, and
-//! the name is free again. A club's world is never deleted ([`crate::Worlds::delete`] refuses its
-//! kinds).
+//! the name is free again. An admin lists the detached clubs ([`Clubs::detached`]), brings one
+//! back under a Master ([`Clubs::restore`]), or deletes one and its world for good
+//! ([`Clubs::purge`]), never while its storage holds an item. [`crate::Worlds::delete`] refuses a
+//! club's world.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use time::OffsetDateTime;
@@ -24,6 +27,7 @@ use crate::audit::{self, Actor};
 use crate::encoding::is_unique_violation;
 use crate::error::{Result, StoreError};
 use crate::ids::{AccountId, ClubId, WorldId};
+use crate::items::{self, ItemRow};
 use crate::ts::{self, Ts};
 use crate::worlds::WorldKind;
 
@@ -95,6 +99,9 @@ pub struct ZoneRow {
     pub mask: u32,
     /// Whether casual damage reaches it.
     pub damageable: bool,
+    /// Whether it restricts by account: only its builders ([`ClubChange::Builder`]) may build
+    /// there.
+    pub by_account: bool,
 }
 
 /// A live club whole: its row, members, changed ranks, blocked accounts and changed zones.
@@ -110,6 +117,30 @@ pub struct ClubRecord {
     pub blocked: Vec<AccountId>,
     /// The zones it changed, by key.
     pub zones: Vec<ZoneRow>,
+    /// The accounts it named builders of a zone, by zone, then account.
+    pub builders: Vec<(u32, AccountId)>,
+}
+
+/// A disbanded club the store keeps ([`Clubs::detached`]): its row and what its storage holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachedClub {
+    /// The club's row.
+    pub club: ClubRow,
+    /// The filled slots of its two chests.
+    pub chest_slots: u64,
+    /// The filled slots of the community chests placed in its world.
+    pub placed_slots: u64,
+}
+
+/// What [`Clubs::purge`] deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Purged {
+    /// The club's world.
+    pub world: WorldId,
+    /// Its world's block edit rows.
+    pub edits: u64,
+    /// Its world's placed objects.
+    pub objects: u64,
 }
 
 /// Parameters for [`Clubs::create`].
@@ -176,6 +207,17 @@ pub enum ClubChange {
     },
     /// Sets what the club changed of a zone.
     Zone(ZoneRow),
+    /// Names an account a builder of a zone, or no longer.
+    Builder {
+        /// The club.
+        club: ClubId,
+        /// The zone's key.
+        zone: u32,
+        /// The account.
+        account: AccountId,
+        /// A builder.
+        on: bool,
+    },
     /// Disbands the club; its row, world and chests stay.
     Disband {
         /// The club.
@@ -184,7 +226,13 @@ pub enum ClubChange {
 }
 
 /// The tables of a club's own rows, which a disband empties.
-const CHILD_TABLES: [&str; 4] = ["club_members", "club_ranks", "club_blocks", "club_zones"];
+const CHILD_TABLES: [&str; 5] = [
+    "club_members",
+    "club_ranks",
+    "club_blocks",
+    "club_zones",
+    "club_zone_builders",
+];
 
 const CLUB_COLUMNS: &str = "id, name, kind, motd, world_id, created_at, disbanded_at";
 
@@ -252,6 +300,40 @@ fn live_club(conn: &Connection, club: ClubId) -> Result<ClubRow> {
     .ok_or(StoreError::ClubNotFound(club))
 }
 
+/// A disbanded club's row: [`StoreError::ClubNotFound`] for none, [`StoreError::InvalidInput`]
+/// for a live one.
+fn detached_club(conn: &Connection, club: ClubId) -> Result<ClubRow> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {CLUB_COLUMNS} FROM clubs WHERE id = ?1"),
+            [club],
+            club_from_row,
+        )
+        .optional()?
+        .ok_or(StoreError::ClubNotFound(club))?;
+    if row.disbanded_at.is_none() {
+        return Err(StoreError::InvalidInput(format!("club {club} is live")));
+    }
+    Ok(row)
+}
+
+/// The filled slots of `club`'s two chests, and of the community chests placed in its world.
+fn held_slots(conn: &Connection, club: &ClubRow) -> Result<(u64, u64)> {
+    let chests: i64 = conn.query_row(
+        "SELECT count(*) FROM club_chest_items WHERE club_id = ?1",
+        [club.id],
+        |row| row.get(0),
+    )?;
+    let placed: i64 = conn.query_row(
+        "SELECT count(*) FROM chest_items WHERE object_id IN
+             (SELECT id FROM placed_objects WHERE world_id = ?1)",
+        [club.world],
+        |row| row.get(0),
+    )?;
+    let count = |n: i64| u64::try_from(n).unwrap_or_default();
+    Ok((count(chests), count(placed)))
+}
+
 /// The audit note: who asked, by account, when a player did, and what changed.
 fn by_note(by: Option<AccountId>, note: &str) -> String {
     match by {
@@ -271,6 +353,18 @@ impl Clubs<'_> {
     /// [`WorldKind::VaultClub`], seed the club's id, recipe the template version) and its maker as
     /// its Master, in one transaction. Returns the club whole. Audited as `club.create`.
     pub fn create(&mut self, actor: Actor, new: &NewClub) -> Result<ClubRecord> {
+        self.create_with_items(actor, new, (&[], &[]))
+    }
+
+    /// [`Clubs::create`] with a gameplay write of the maker's slots ([`crate::Items::write`]:
+    /// `filled` and `emptied`) in the same transaction, all or none: the Club Card the club is
+    /// made with, taken.
+    pub fn create_with_items(
+        &mut self,
+        actor: Actor,
+        new: &NewClub,
+        (filled, emptied): (&[ItemRow], &[(u32, u32)]),
+    ) -> Result<ClubRecord> {
         check_name(&new.name)?;
         let world_kind = match new.kind {
             0 => WorldKind::Club,
@@ -324,29 +418,10 @@ impl Clubs<'_> {
         );
         audit::note(&tx, actor, "club.create", &id.audit_target(), &note)?;
         let record = record(&tx, live_club(&tx, id)?)?;
+        items::write(&tx, new.creator, filled, emptied)?;
         tx.commit()?;
         info!(club = %id, %world, %actor, "club created");
         Ok(record)
-    }
-
-    /// Takes back a creation whose card could not be taken: removes the club, its rows and its
-    /// world row, still empty, in one transaction. Audited as `club.undo_create`.
-    pub fn undo_create(&mut self, actor: Actor, club: ClubId) -> Result<()> {
-        let tx = self.store.conn.transaction()?;
-        let row = live_club(&tx, club)?;
-        for table in CHILD_TABLES {
-            tx.execute(&format!("DELETE FROM {table} WHERE club_id = ?1"), [club])?;
-        }
-        tx.execute("DELETE FROM clubs WHERE id = ?1", [club])?;
-        tx.execute(
-            "DELETE FROM worlds WHERE id = ?1 AND kind IN ('club', 'vault_club')",
-            [row.world],
-        )?;
-        let note = format!("world {}", row.world);
-        audit::note(&tx, actor, "club.undo_create", &club.audit_target(), &note)?;
-        tx.commit()?;
-        info!(%club, %actor, "club creation taken back");
-        Ok(())
     }
 
     /// Writes `changes` in order in one transaction, each audited as `club.<change>` with `by`,
@@ -371,6 +446,135 @@ impl Clubs<'_> {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The disbanded clubs the store keeps, by id, each with what its storage holds.
+    pub fn detached(&self) -> Result<Vec<DetachedClub>> {
+        let conn = &self.store.conn;
+        let mut statement = conn.prepare(&format!(
+            "SELECT {CLUB_COLUMNS} FROM clubs WHERE disbanded_at IS NOT NULL ORDER BY id"
+        ))?;
+        let rows = statement
+            .query_map([], club_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|club| {
+                let (chest_slots, placed_slots) = held_slots(conn, &club)?;
+                Ok(DetachedClub {
+                    club,
+                    chest_slots,
+                    placed_slots,
+                })
+            })
+            .collect()
+    }
+
+    /// Brings the disbanded `club` back, `master` its Master, joined at `joined_at` (Unix
+    /// seconds), its primary club when it has none, last in its order; its world, its chests and
+    /// its name as they were, its ranks, zones and blocks the defaults. Audited as `club.restore`.
+    /// Returns the club whole.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidInput`] for a live club, [`StoreError::ClubNameTaken`] when a live
+    /// club holds its name now, [`StoreError::AccountNotFound`]; nothing changes then.
+    pub fn restore(
+        &mut self,
+        actor: Actor,
+        club: ClubId,
+        master: AccountId,
+        joined_at: i64,
+    ) -> Result<ClubRecord> {
+        let joined = unix(joined_at)?;
+        let tx = self.store.conn.transaction()?;
+        accounts::ensure_exists(&tx, master)?;
+        let row = detached_club(&tx, club)?;
+        let revived = tx.execute("UPDATE clubs SET disbanded_at = NULL WHERE id = ?1", [club]);
+        match revived {
+            Err(error) if is_unique_violation(&error) => return Err(StoreError::ClubNameTaken),
+            other => other?,
+        };
+        let (primary, position): (bool, i64) = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM club_members m JOIN clubs c ON c.id = m.club_id
+                                WHERE m.account_id = ?1 AND m.is_primary = 1 AND c.disbanded_at IS NULL),
+                    coalesce((SELECT max(m.position) + 1 FROM club_members m JOIN clubs c ON c.id = m.club_id
+                              WHERE m.account_id = ?1 AND c.disbanded_at IS NULL), 0)",
+            [master],
+            |found| Ok((found.get(0)?, found.get(1)?)),
+        )?;
+        let member = MemberRow {
+            club,
+            account: master,
+            name: None,
+            rank: 8,
+            joined_at: joined.0.unix_timestamp(),
+            join_chat: true,
+            position,
+            primary,
+        };
+        put_member(&tx, &member)?;
+        let note = format!("world {}, master account:{master}", row.world);
+        audit::note(&tx, actor, "club.restore", &club.audit_target(), &note)?;
+        let record = record(&tx, live_club(&tx, club)?)?;
+        tx.commit()?;
+        info!(%club, %actor, "club restored");
+        Ok(record)
+    }
+
+    /// Deletes the disbanded `club` for good: its row and its world with every row of the world's
+    /// own (its edits, placed objects, protected areas, placed dungeons and killed residents), in
+    /// one transaction. Audited as `club.purge`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidInput`] for a live club, and for one whose chests, or a community
+    /// chest placed in its world, hold an item: no item is ever destroyed. Nothing changes then.
+    pub fn purge(&mut self, actor: Actor, club: ClubId) -> Result<Purged> {
+        let tx = self.store.conn.transaction()?;
+        let row = detached_club(&tx, club)?;
+        let (chest_slots, placed_slots) = held_slots(&tx, &row)?;
+        if chest_slots + placed_slots > 0 {
+            return Err(StoreError::InvalidInput(format!(
+                "club {club}'s storage holds {} filled slots; it is kept",
+                chest_slots + placed_slots
+            )));
+        }
+        let world = row.world;
+        let count = |sql: &str| -> Result<u64> {
+            let n: i64 = tx.query_row(sql, [world], |found| found.get(0))?;
+            Ok(u64::try_from(n).unwrap_or_default())
+        };
+        let purged = Purged {
+            world,
+            edits: count("SELECT count(*) FROM chunk_edits WHERE world_id = ?1")?,
+            objects: count("SELECT count(*) FROM placed_objects WHERE world_id = ?1")?,
+        };
+        for table in CHILD_TABLES {
+            tx.execute(&format!("DELETE FROM {table} WHERE club_id = ?1"), [club])?;
+        }
+        tx.execute("DELETE FROM club_chest_items WHERE club_id = ?1", [club])?;
+        tx.execute("DELETE FROM clubs WHERE id = ?1", [club])?;
+        for table in [
+            "placed_objects",
+            "chunk_edits",
+            "protected_areas",
+            "world_dungeons",
+            "dead_residents",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
+        }
+        tx.execute(
+            "DELETE FROM worlds WHERE id = ?1 AND kind IN ('club', 'vault_club')",
+            [world],
+        )?;
+        let note = format!(
+            "world {world}, {} edits, {} objects",
+            purged.edits, purged.objects
+        );
+        audit::note(&tx, actor, "club.purge", &club.audit_target(), &note)?;
+        tx.commit()?;
+        info!(%club, %actor, "club purged");
+        Ok(purged)
     }
 
     /// The club with this id, live or disbanded.
@@ -483,7 +687,7 @@ fn record(conn: &Connection, club: ClubRow) -> Result<ClubRecord> {
         .query_map([id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut zones = conn.prepare_cached(
-        "SELECT club_id, zone, mask, damageable FROM club_zones WHERE club_id = ?1 ORDER BY zone",
+        "SELECT club_id, zone, mask, damageable, by_account FROM club_zones WHERE club_id = ?1 ORDER BY zone",
     )?;
     let zones = zones
         .query_map([id], |row| {
@@ -492,8 +696,15 @@ fn record(conn: &Connection, club: ClubRow) -> Result<ClubRecord> {
                 zone: row.get(1)?,
                 mask: row.get(2)?,
                 damageable: row.get(3)?,
+                by_account: row.get(4)?,
             })
         })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut builders = conn.prepare_cached(
+        "SELECT zone, account_id FROM club_zone_builders WHERE club_id = ?1 ORDER BY zone, account_id",
+    )?;
+    let builders = builders
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(ClubRecord {
         club,
@@ -501,6 +712,7 @@ fn record(conn: &Connection, club: ClubRow) -> Result<ClubRecord> {
         ranks,
         blocked,
         zones,
+        builders,
     })
 }
 
@@ -605,16 +817,45 @@ fn apply(tx: &Transaction<'_>, change: &ClubChange) -> Result<(ClubId, &'static 
         ClubChange::Zone(zone) => {
             live_club(tx, zone.club)?;
             tx.execute(
-                "INSERT INTO club_zones (club_id, zone, mask, damageable) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO club_zones (club_id, zone, mask, damageable, by_account)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (club_id, zone) DO UPDATE SET mask = excluded.mask,
-                     damageable = excluded.damageable",
-                params![zone.club, zone.zone, zone.mask, zone.damageable],
+                     damageable = excluded.damageable, by_account = excluded.by_account",
+                params![
+                    zone.club,
+                    zone.zone,
+                    zone.mask,
+                    zone.damageable,
+                    zone.by_account
+                ],
             )?;
             let note = format!(
-                "zone {:#x} mask {:#x} damageable {}",
-                zone.zone, zone.mask, zone.damageable
+                "zone {:#x} mask {:#x} damageable {} by account {}",
+                zone.zone, zone.mask, zone.damageable, zone.by_account
             );
             (zone.club, "club.zone", note)
+        }
+        ClubChange::Builder {
+            club,
+            zone,
+            account,
+            on,
+        } => {
+            live_club(tx, *club)?;
+            if *on {
+                tx.execute(
+                    "INSERT INTO club_zone_builders (club_id, zone, account_id) VALUES (?1, ?2, ?3)
+                     ON CONFLICT DO NOTHING",
+                    params![club, zone, account],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM club_zone_builders WHERE club_id = ?1 AND zone = ?2 AND account_id = ?3",
+                    params![club, zone, account],
+                )?;
+            }
+            let note = format!("zone {zone:#x} account:{account} builder {on}");
+            (*club, "club.zone_builder", note)
         }
         ClubChange::Disband { club } => {
             let row = live_club(tx, *club)?;
@@ -686,11 +927,19 @@ mod tests {
                 zone: 0xFFFF_0001,
                 mask: 0x8000_0000,
                 damageable: false,
+                by_account: true,
+            };
+            let builder = ClubChange::Builder {
+                club,
+                zone: 0xFFFF_0001,
+                account: b,
+                on: true,
             };
             let changes = [
                 ClubChange::Member(member),
                 ClubChange::Rank(rank),
                 ClubChange::Zone(zone),
+                builder,
             ];
             store
                 .clubs()
@@ -724,10 +973,12 @@ mod tests {
             (
                 record.zones[0].zone,
                 record.zones[0].mask,
-                record.zones[0].damageable
+                record.zones[0].damageable,
+                record.zones[0].by_account
             ),
-            (0xFFFF_0001, 0x8000_0000, false)
+            (0xFFFF_0001, 0x8000_0000, false, true)
         );
+        assert_eq!(record.builders, [(0xFFFF_0001, b)]);
         let row = store.worlds().get(world).unwrap().unwrap();
         assert_eq!((row.kind, row.recipe), (WorldKind::Club, Some(1)));
         // A disband keeps the club's world row and frees its name.
@@ -776,10 +1027,5 @@ mod tests {
         assert!(vault.club.id > club);
         let row = store.worlds().get(vault.club.world).unwrap().unwrap();
         assert_eq!(row.kind, WorldKind::VaultClub);
-        store
-            .clubs()
-            .undo_create(Actor::server(), vault.club.id)
-            .unwrap();
-        assert!(store.worlds().get(vault.club.world).unwrap().is_none());
     }
 }

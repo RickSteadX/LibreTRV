@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 100] = [
+pub const METHODS: [&str; 104] = [
     "status",
     "server.metrics",
     "server.net",
@@ -141,6 +141,7 @@ pub const METHODS: [&str; 100] = [
     "inventory.remove",
     "inventory.list",
     "gear.grant",
+    "gear.restat",
     "gem.grant",
     "xp.grant",
     "level.set",
@@ -192,6 +193,9 @@ pub const METHODS: [&str; 100] = [
     "club.list",
     "club.show",
     "club.disband",
+    "club.detached",
+    "club.restore",
+    "club.purge",
     "auth.ticket",
     "auth.revoke",
     "auth.status",
@@ -204,11 +208,12 @@ pub const METHODS: [&str; 100] = [
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 14] = [
+const PARAMLESS: [&str; 15] = [
     "status",
     "auth.status",
     "invite.list",
     "club.list",
+    "club.detached",
     "server.metrics",
     "server.net",
     "mob.list",
@@ -410,6 +415,11 @@ pub enum Request {
     /// with the piece made.
     #[serde(rename = "gear.grant")]
     GearGrant(GearGrantParams),
+    /// `gear.restat`: every stored piece from Radiant up whose rolls lie below
+    /// data/gear_values.yaml's rows, raised to them; a dry run unless `apply`, which is refused
+    /// while a player is in a world; returns a [`GearRestatReport`](crate::results::GearRestatReport).
+    #[serde(rename = "gear.restat")]
+    GearRestat(GearRestatParams),
     /// `gem.grant`: give an account's player one gem, the `prefab` or the one of `element`,
     /// `size`, `ability` and `tier`, as `inventory.grant` gives; its level and stats as given,
     /// the rest rolled by the game's rules, which trvd checks what is given against. Returns an
@@ -653,6 +663,20 @@ pub enum Request {
     /// kept in the store; returns the [`ClubSummary`](crate::results::ClubSummary) it had.
     #[serde(rename = "club.disband")]
     ClubDisband(ClubParams),
+    /// `club.detached`: every disbanded club the store keeps, with its world and what its
+    /// storage holds; returns a list of [`DetachedClub`](crate::results::DetachedClub).
+    #[serde(rename = "club.detached")]
+    ClubDetached,
+    /// `club.restore`: a disbanded club live again under a Master, its world, chests and name as
+    /// they were; refused while a live club holds the name; returns the
+    /// [`ClubSummary`](crate::results::ClubSummary) it has now.
+    #[serde(rename = "club.restore")]
+    ClubRestore(ClubRestoreParams),
+    /// `club.purge`: a disbanded club and its world deleted for good, refused while its chests or
+    /// a chest in its world hold an item or its world is loaded; returns
+    /// [`PurgedClub`](crate::results::PurgedClub).
+    #[serde(rename = "club.purge")]
+    ClubPurge(ClubIdParams),
     /// `auth.ticket`: a ticket trvd signs for an account, as its login endpoint issues one but
     /// bound to no address, for tests and a rig's `-T` file; libre mode only; returns
     /// [`IssuedTicket`](crate::results::IssuedTicket).
@@ -701,6 +725,33 @@ pub enum Request {
 pub struct ClubParams {
     /// The club, by id or by name (case aside).
     pub club: String,
+}
+
+/// Parameters of `gear.restat`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GearRestatParams {
+    /// Write the changes; without it, only report them.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+/// Parameters of `club.purge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClubIdParams {
+    /// The disbanded club's id (`club.detached`).
+    pub club: u64,
+}
+
+/// Parameters of `club.restore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClubRestoreParams {
+    /// The disbanded club's id (`club.detached`).
+    pub club: u64,
+    /// Its Master: a member of rank 8, its primary club when it has none.
+    pub master: AccountRef,
 }
 
 /// Most sign-ups one invite takes; ours.
@@ -1322,7 +1373,7 @@ pub struct MasterySetParams {
 pub struct AccountPrivilegeParams {
     /// The account.
     pub account: AccountRef,
-    /// Staff or a player.
+    /// A player, staff or a developer.
     pub level: PrivilegeName,
 }
 
@@ -1334,6 +1385,9 @@ pub enum PrivilegeName {
     Player,
     /// Staff, 400 (FACT, the client's gates).
     Staff,
+    /// A developer, 1000: the client sends the extended `/club` commands (`setrankname`,
+    /// `setzonerestricttype`, `setzonerestrictplayer`) only from 1000 up (FACT `FUN_140485b90`).
+    Developer,
 }
 
 /// Parameters of `account.collections`.
@@ -2189,6 +2243,7 @@ impl Request {
             Self::InventoryRemove(_) => "inventory.remove",
             Self::InventoryList(_) => "inventory.list",
             Self::GearGrant(_) => "gear.grant",
+            Self::GearRestat(_) => "gear.restat",
             Self::GemGrant(_) => "gem.grant",
             Self::XpGrant(_) => "xp.grant",
             Self::LevelSet(_) => "level.set",
@@ -2240,6 +2295,9 @@ impl Request {
             Self::ClubList => "club.list",
             Self::ClubShow(_) => "club.show",
             Self::ClubDisband(_) => "club.disband",
+            Self::ClubDetached => "club.detached",
+            Self::ClubRestore(_) => "club.restore",
+            Self::ClubPurge(_) => "club.purge",
             Self::AuthTicket(_) => "auth.ticket",
             Self::AuthRevoke(_) => "auth.revoke",
             Self::AuthStatus => "auth.status",
@@ -2290,10 +2348,12 @@ impl Request {
             | Self::MarketList(_)
             | Self::ClubList
             | Self::ClubShow(_)
+            | Self::ClubDetached
             | Self::AuthStatus
             | Self::AuthSessions(_)
             | Self::InviteList => false,
             Self::ImportApply(params) => !params.dry_run,
+            Self::GearRestat(params) => params.apply,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
             | Self::AccountAllowPending(_)
@@ -2351,6 +2411,8 @@ impl Request {
             | Self::CraftingSkill(_)
             | Self::MarketCancel(_)
             | Self::ClubDisband(_)
+            | Self::ClubRestore(_)
+            | Self::ClubPurge(_)
             | Self::AuthTicket(_)
             | Self::AuthRevoke(_)
             | Self::AuthSignup(_)
@@ -2489,6 +2551,10 @@ impl Request {
             }
             Self::ClubShow(params) | Self::ClubDisband(params) => {
                 check_free_text("club", &params.club)
+            }
+            Self::ClubRestore(ClubRestoreParams { club: 0, .. })
+            | Self::ClubPurge(ClubIdParams { club: 0 }) => {
+                Err(InvalidValue::new("club must be a club's id, 1 or more"))
             }
             Self::ChallengeStart(params) => check_free_text("key", &params.key),
             Self::AdventuresGrant(params) | Self::AdventuresComplete(params) => {
@@ -3369,6 +3435,22 @@ mod tests {
                 }),
                 json!({"method": "club.disband", "params": {"club": "Zq Crew"}}),
             ),
+            (Request::ClubDetached, json!({"method": "club.detached"})),
+            (
+                Request::GearRestat(GearRestatParams { apply: true }),
+                json!({"method": "gear.restat", "params": {"apply": true}}),
+            ),
+            (
+                Request::ClubRestore(ClubRestoreParams {
+                    club: 7,
+                    master: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "club.restore", "params": {"club": 7, "master": 3}}),
+            ),
+            (
+                Request::ClubPurge(ClubIdParams { club: 7 }),
+                json!({"method": "club.purge", "params": {"club": 7}}),
+            ),
             (
                 Request::AuthTicket(AccountParams {
                     account: AccountRef::Id(AccountId(3)),
@@ -3584,6 +3666,7 @@ mod tests {
             "inventory.grant",
             "inventory.remove",
             "gear.grant",
+            "gear.restat",
             "gem.grant",
             "xp.grant",
             "level.set",
@@ -3618,6 +3701,8 @@ mod tests {
             "crafting.skill",
             "market.cancel",
             "club.disband",
+            "club.restore",
+            "club.purge",
             "auth.ticket",
             "auth.revoke",
             "auth.signup",

@@ -111,13 +111,17 @@ pub struct CraftRequest<'a> {
     /// Whether the player completed the objective of this id (trvd: its adventures' record), which
     /// a `personalobjective` requirement tests (`crate::requirements`).
     pub completed: &'a dyn Fn(&str) -> bool,
+    /// Whether the player holds this tag (trvd: its held progression upgrades' tags), which a
+    /// `tags` requirement tests (`crate::requirements`).
+    pub tagged: &'a dyn Fn(&str) -> bool,
 }
 
 /// What the host tells of a player for its requirements ([`Registry::meets`]): what of the
-/// collectables it lacks and which objectives it completed, as [`CraftRequest::lacks`] and
-/// [`CraftRequest::completed`] do.
+/// collectables it lacks, which objectives it completed and which tags it holds, as
+/// [`CraftRequest::lacks`], [`CraftRequest::completed`] and [`CraftRequest::tagged`] do.
 pub type RequirementTests<'a> = (
     &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    &'a dyn Fn(&str) -> bool,
     &'a dyn Fn(&str) -> bool,
 );
 
@@ -420,7 +424,7 @@ impl Registry {
         let wall = self.wall_ms(now);
         let checked = self.with_subject(
             session,
-            (request.lacks, request.completed),
+            (request.lacks, request.completed, request.tagged),
             request.mastery,
             |subject| check(subject, request, now, wall),
         );
@@ -458,10 +462,10 @@ impl Registry {
         &self,
         session: SessionId,
         requirements: &[Requirement],
-        (lacks, completed): RequirementTests<'_>,
+        tests: RequirementTests<'_>,
         mastery: u32,
     ) -> bool {
-        self.with_subject(session, (lacks, completed), mastery, |subject| {
+        self.with_subject(session, tests, mastery, |subject| {
             subject.meets_all(requirements)
         })
         .unwrap_or(false)
@@ -472,7 +476,7 @@ impl Registry {
     fn with_subject<T>(
         &self,
         session: SessionId,
-        (lacks, completed): RequirementTests<'_>,
+        (lacks, completed, tagged): RequirementTests<'_>,
         mastery: u32,
         test: impl FnOnce(&Subject<'_>) -> T,
     ) -> Option<T> {
@@ -486,6 +490,7 @@ impl Registry {
             world: instance.sim.world_type,
             lacks,
             completed,
+            tagged,
             mastery,
             club: instance.club_standing(player.account),
         }))

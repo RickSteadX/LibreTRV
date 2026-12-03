@@ -7,9 +7,13 @@
 //! A system's root object: f0 its name; f1 its roots `{0: node, 1: orb, 2: upgraded at creation}`
 //! (INFERRED the exe's +0xF8 flag, `FUN_1405e29b0`: set on the three `standard` roots and
 //! `fishing.tree`); f2 its nodes; f4 the cap on unlocked nodes and f5 the cap on held upgrades,
-//! -1 for none (INFERRED, sysdef +0x1B8 and +0x1E8: gearcrafting's 7 is its "up to 6 nodes" text
-//! and its root); f8 the reset mode (INFERRED sysdef +0x248: `standard` 0, gearcrafting and
-//! runecrafting 1, fishing 2); f9 the reset cost. f3 and f10 to f15 are texts and art.
+//! -1 for none (sysdef +0x1B8 and +0x1E8; gearcrafting's 7 is its "up to 6 nodes" text and its
+//! root); f7 whether a client's `Downgrade` is allowed (sysdef +0x218, 0 in all four files); f8
+//! the reset mode (sysdef +0x248: 0 a refund, 1 a reset, any other neither; `standard` 0,
+//! gearcrafting and runecrafting 1, fishing 2); f9 the reset cost. The fields' offsets are FACT
+//! (the system definition's reader `FUN_1408192d0`, which the loader `FUN_140818740` fills; the
+//! gates `FUN_140817780` and `FUN_1405e3430` read +0x218 and +0x248). f3 and f10 to f15 are texts
+//! and art; the reader names no f6.
 //!
 //! A node, one object or two sections: f0 its id; f2 what unlocking it costs; f3 its requirement
 //! (class `progression` `{0: system, 1: node, 2: tree}`, another requirement class, or `null`); f4
@@ -33,6 +37,14 @@ use super::recipes::Requirement;
 use super::upgrades::{Material, materials};
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
+
+/// The reset modes of a system's f8 (FACT `FUN_1405e3430`: a refund asks mode 0, a reset mode 1).
+pub mod reset_mode {
+    /// A `RefundSystem` is allowed: the Star Chart's.
+    pub const REFUND: i64 = 0;
+    /// A `ResetSystem` is allowed: gearcrafting's and runecrafting's.
+    pub const RESET: i64 = 1;
+}
 
 /// The folder of the systems.
 pub const PROGRESSION_DIR: &str = "prefabs/progression";
@@ -107,7 +119,9 @@ pub struct ProgressionSystem {
     pub unlock_cap: i64,
     /// f5: the most held upgrades, negative for no cap.
     pub upgrade_cap: i64,
-    /// f8: the reset mode.
+    /// f7: whether a client's `Downgrade` is allowed.
+    pub downgrade: bool,
+    /// f8: the reset mode ([`reset_mode`]).
     pub reset_mode: i64,
     /// f9: what a reset or refund costs.
     pub reset_cost: Vec<Material>,
@@ -155,6 +169,7 @@ impl ProgressionSystem {
                 .collect(),
             unlock_cap: int(root, 4).unwrap_or(-1),
             upgrade_cap: int(root, 5).unwrap_or(-1),
+            downgrade: int(root, 7).is_some_and(|flag| flag != 0),
             reset_mode: int(root, 8).unwrap_or_default(),
             reset_cost: materials(root, 9),
             nodes,

@@ -16,18 +16,16 @@
 //! 5. Read the hub entry `world.entry_content` names ([`CapturedEntryContent`]) into trvd's model
 //!    of it with the players trvd builds ([`load_hub_entry`], [`HubEntry`]); the placeholder
 //!    content builds no player, so the binary does not start ([`Prepared::world_entry`]).
-//! 6. Read the prefabs of the mobs `!spawn` brings into being ([`load_mobs`], [`MobCatalog`]), the
-//!    spawn templates `world.spawn_templates` names ([`SpawnTemplates`]) and the install's
-//!    environment blueprints ([`load_decorations`]).
-//! 7. Read the product books `world.product_books` names ([`ProductBooks`]) and the store file
-//!    `world.store` names, over data/store.yaml's rows ([`load_store`]).
+//! 6. Read the prefabs of the mobs `!spawn` brings into being ([`load_mobs`], [`MobCatalog`]) and
+//!    the install's environment blueprints ([`load_decorations`]).
+//! 7. Read the store file `world.store` names, over data/store.yaml's rows ([`load_store`]).
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
 //!    hub entry's players ([`load_geode_hub`]).
 //!
-//! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
-//! and the spawn templates, which come from private captures, are described by counts only.
+//! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content,
+//! which comes from a private capture, is described by counts only.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
@@ -63,8 +61,7 @@ use crate::world::columns::{
 };
 use crate::world::content::{
     BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubEntry, HubEntryError,
-    MobCatalog, PlayerBuilder, ProductBooks, ProductBooksError, SpawnTemplates,
-    SpawnTemplatesError, StoreData,
+    MobCatalog, PlayerBuilder, StoreData,
 };
 use crate::world::tables;
 
@@ -121,10 +118,6 @@ pub struct Prepared {
     pub spawn_shrines: Option<Arc<ShrinePads>>,
     /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
     pub tower: Option<Arc<Tower>>,
-    /// The spawn templates, when `world.spawn_templates` names a file.
-    pub spawn_templates: Option<Arc<SpawnTemplates>>,
-    /// The store's product books, when `world.product_books` names a file.
-    pub product_books: Option<Arc<ProductBooks>>,
     /// The store's rows with the file's over them, when `world.store` names one.
     pub store: Option<Arc<StoreData>>,
     /// The captured map columns past the entry's, when `world.map_columns` names a file.
@@ -160,8 +153,6 @@ impl std::fmt::Debug for Prepared {
             .field("entry_content", &self.entry_content)
             .field("hub_entry", &self.hub_entry)
             .field("mobs", &self.mobs)
-            .field("spawn_templates", &self.spawn_templates)
-            .field("product_books", &self.product_books)
             .field("map_columns", &self.map_columns)
             .field("geode_hub", &self.geode_hub)
             .finish()
@@ -269,16 +260,6 @@ pub enum StartupError {
     /// listed.
     #[error("world.dungeon_archive: {0}")]
     DungeonArchive(String),
-    /// The spawn template file could not be used.
-    #[error(
-        "world.spawn_templates: {0}; write it again with trvcap spawn-templates, or remove the key"
-    )]
-    SpawnTemplates(#[source] SpawnTemplatesError),
-    /// The product-book file could not be used.
-    #[error(
-        "world.product_books: {0}; write it again with trvcap product-books, or remove the key"
-    )]
-    ProductBooks(#[source] ProductBooksError),
     /// The store file could not be used.
     #[error("world.store: {0}")]
     Store(String),
@@ -1061,46 +1042,6 @@ fn mob_names(mobs: &MobCatalog) -> String {
     }
 }
 
-/// Step 6 too: the spawn templates `world.spawn_templates` names, if any.
-///
-/// # Errors
-///
-/// [`StartupError::SpawnTemplates`].
-pub(crate) fn load_spawn_templates(
-    config: &Config,
-) -> Result<Option<Arc<SpawnTemplates>>, StartupError> {
-    config
-        .world
-        .spawn_templates
-        .as_deref()
-        .map(|path| {
-            SpawnTemplates::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::SpawnTemplates)
-        })
-        .transpose()
-}
-
-/// Step 7: the product books `world.product_books` names, if any.
-///
-/// # Errors
-///
-/// [`StartupError::ProductBooks`].
-pub(crate) fn load_product_books(
-    config: &Config,
-) -> Result<Option<Arc<ProductBooks>>, StartupError> {
-    config
-        .world
-        .product_books
-        .as_deref()
-        .map(|path| {
-            ProductBooks::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::ProductBooks)
-        })
-        .transpose()
-}
-
 /// Step 7: data/store.yaml's rows with those of the file `world.store` names over them, if it
 /// names one ([`StoreData::with_file`]).
 ///
@@ -1393,29 +1334,6 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             "the adventure worlds grow the install's environment blueprints"
         );
     }
-    let spawn_templates = load_spawn_templates(config)?;
-    if let (Some(templates), Some(path)) = (&spawn_templates, &config.world.spawn_templates) {
-        info!(
-            file = %path.display(),
-            summary = %templates.summary(),
-            "spawn templates loaded"
-        );
-    }
-    let product_books = load_product_books(config)?;
-    if let (Some(books), Some(path)) = (&product_books, &config.world.product_books) {
-        info!(
-            file = %path.display(),
-            summary = %books.summary(),
-            "product books loaded"
-        );
-        for warning in content_mode_warnings(
-            "world.product_books",
-            path,
-            "it comes from a private capture",
-        ) {
-            warn!("{warning}");
-        }
-    }
     let store = load_store(config)?;
     if let (Some(data), Some(path)) = (&store, &config.world.store) {
         // The file's own rows, which it adds to the data's.
@@ -1453,8 +1371,6 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         sky_marker,
         spawn_shrines,
         tower,
-        spawn_templates,
-        product_books,
         store,
         map_columns,
         geode_hub,
@@ -1858,43 +1774,6 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Ok(None) => {}
         Err(error) => problem(&mut report, error.to_string()),
     }
-    if let Some(path) = config.world.spawn_templates.as_deref() {
-        match SpawnTemplates::load(path) {
-            Ok(templates) => {
-                let _ = writeln!(
-                    report,
-                    "spawn templates {}: {}; not used: !spawn builds its mobs from the install's \
-                     prefabs",
-                    path.display(),
-                    templates.summary()
-                );
-            }
-            Err(error) => problem(&mut report, StartupError::SpawnTemplates(error).to_string()),
-        }
-    }
-
-    match config.world.product_books.as_deref() {
-        None => {
-            let _ = writeln!(
-                report,
-                "product books: none (world.product_books names no file; the store sells the class \
-                 page trvd builds from its class table)"
-            );
-        }
-        Some(path) => match ProductBooks::load(path) {
-            Ok(books) => {
-                let _ = writeln!(
-                    report,
-                    "product books {}: {}; not used for answers: the store sells the class page \
-                     trvd builds from its class table",
-                    path.display(),
-                    books.summary()
-                );
-            }
-            Err(error) => problem(&mut report, StartupError::ProductBooks(error).to_string()),
-        },
-    }
-
     if let Some(path) = &config.world.store {
         match load_store(&config) {
             Ok(_) => {

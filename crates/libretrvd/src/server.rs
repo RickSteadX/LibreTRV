@@ -48,9 +48,7 @@ use crate::world::columns::{
     self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, MapBeyond, MapStreamSettings,
     STREAM_RADIUS_RANGE, StreamPacing,
 };
-use crate::world::content::{
-    CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
-};
+use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, StoreData};
 use crate::world::host::{
     AdventureGrounds, Contests, GeodeGround, HostRecipe, MapStream, Relaying,
 };
@@ -325,12 +323,10 @@ pub struct ServerBuilder {
     class_numbering: Option<ClassNumbering>,
     chat_accounts: Vec<AccountId>,
     mobs: Option<Arc<MobCatalog>>,
-    spawn_templates: Option<Arc<SpawnTemplates>>,
     map_stream: Option<MapStreamSettings>,
     map_columns: Option<Arc<CapturedColumns>>,
     map_beyond: MapBeyond,
     geode_hub: Option<GeodeHub>,
-    product_books: Option<Arc<ProductBooks>>,
     store_data: Option<Arc<StoreData>>,
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
@@ -381,11 +377,9 @@ impl std::fmt::Debug for ServerBuilder {
             .field("timeouts", &self.timeouts)
             .field("chat_accounts", &self.chat_accounts)
             .field("mobs", &self.mobs)
-            .field("spawn_templates", &self.spawn_templates)
             .field("map_stream", &self.map_stream)
             .field("map_columns", &self.map_columns)
             .field("map_beyond", &self.map_beyond)
-            .field("product_books", &self.product_books)
             .field("blueprints", &self.blueprints)
             .field("telemetry", &self.telemetry)
             .field("auth", &self.auth)
@@ -420,12 +414,10 @@ impl ServerBuilder {
             class_numbering: None,
             chat_accounts: Vec::new(),
             mobs: None,
-            spawn_templates: None,
             map_stream: None,
             map_columns: None,
             map_beyond: MapBeyond::default(),
             geode_hub: None,
-            product_books: None,
             store_data: None,
             blueprints: None,
             decorations: None,
@@ -643,22 +635,6 @@ impl ServerBuilder {
     #[must_use]
     pub fn mobs(mut self, mobs: Arc<MobCatalog>) -> Self {
         self.mobs = Some(mobs);
-        self
-    }
-
-    /// The mob births `trvcap spawn-templates` cut from a capture (the binary reads them from
-    /// `world.spawn_templates`); `!spawn` does not copy them.
-    #[must_use]
-    pub fn spawn_templates(mut self, templates: Arc<SpawnTemplates>) -> Self {
-        self.spawn_templates = Some(templates);
-        self
-    }
-
-    /// The store's product books (the binary reads them from `world.product_books`);
-    /// the store does not answer from them ([`ClassPage`]).
-    #[must_use]
-    pub fn product_books(mut self, books: Arc<ProductBooks>) -> Self {
-        self.product_books = Some(books);
         self
     }
 
@@ -994,12 +970,6 @@ impl ServerBuilder {
             let boards = &content.leaderboards;
             Arc::new(Contests::load(boards, &content.claims, refusal))
         });
-        if let Some(books) = &self.product_books {
-            info!(
-                summary = %books.summary(),
-                "the product books (world.product_books) are loaded but not used for answers"
-            );
-        }
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
         let player_death = self.player_death;
@@ -1329,13 +1299,6 @@ impl ServerBuilder {
                      (world.content: install)"
                 );
             }
-        }
-        if let Some(templates) = &self.spawn_templates {
-            info!(
-                summary = %templates.summary(),
-                "the spawn templates (world.spawn_templates) are loaded but not used: !spawn \
-                 builds its mobs from the install's prefabs"
-            );
         }
 
         notifier.status("starting: binding listeners");

@@ -12,7 +12,8 @@
 //!   the cap raised by each f4 tag its owner holds (FACT `FUN_1406f4960`, census exe section 7).
 //! - A hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant), but the
 //!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED: 1 decoy of 99 killed by a
-//!   mob; the exe's f6 a hit's knockback, FACT `FUN_1408c1170`), within its 0x02 clamp (FACT
+//!   mob; the exe's f6 a hit's knockback, FACT `FUN_1408c1170`), in a PvP world another player's
+//!   chain's too (INFERRED, the same f6 rule), within its 0x02 clamp (FACT
 //!   `FUN_1408c1350`, `FUN_1408bfb90`); dead, it goes [`DEATH_LINGER`] later (OBSERVED S1).
 //! - Its activation goes out at its first tick (OBSERVED 12 of 12 in the frame after its birth). A
 //!   player who comes later is not shown it (left out).

@@ -265,11 +265,18 @@ fn player_hurt_frame(
     frame
 }
 
-/// The components the official update of a class switch leads with, in its order: the ability bar
+/// The components of the official update of a class switch, in its order: the ability bar
 /// 0x194, the class inventory 0x1C0, the animation player 0x52, the model rig 0x50, the equipment
 /// 0x84 and the class progression 0x14, to the switcher and to the others alike (OBSERVED,
-/// docs/research/s1-gameplay-messages.md section 4.3).
-const CLASS_CHANGE_ORDER: [u64; 6] = [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14];
+/// docs/research/s1-gameplay-messages.md section 4.3); then, to the switcher, the head 0xDC, the
+/// effects 0x102, the costume 0x1AC, the attachments 0x178, the costume's effects 0x1CA, the
+/// fuel 0x1CC and the stats 0x0E (OBSERVED aw, 1 switch on 103-473; a subclass change's answer
+/// held 0x194, 0x84, 0x14, 0x102 and 0x0E in this order). The styles 0x1B6, which no switch held,
+/// go before the head, as an equip's and a style's updates had them (OBSERVED,
+/// docs/research/gear-items.md section 3.4).
+const CLASS_CHANGE_ORDER: [u64; 14] = [
+    0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x1b6, 0xdc, 0x102, 0x1ac, 0x178, 0x1ca, 0x1cc, 0x0e,
+];
 
 /// `components` in the order of [`CLASS_CHANGE_ORDER`], those it does not name after them in the
 /// order they came: in the official update they follow the leading ones, in an order nobody
@@ -346,6 +353,34 @@ fn object_spawn(
     ))
 }
 
+/// The town portal component 0xAA's wire (registry 85).
+const PORTAL_COMPONENT: u64 = 0xaa;
+
+/// The form-A spawn of an Origin Portal Potion's portal (`libretrv_world::town_portal`): its prefab
+/// at `position` (a cell's floor centre), its transform's position alone, and 0xAA s1.2 its owner
+/// `owner` and s1.3 the owner's `name` (OBSERVED, na: 3 of 3 portals so).
+fn town_portal_spawn(
+    portal: u64,
+    position: [f32; 3],
+    owner: u64,
+    name: &str,
+) -> Result<RawMessage, libretrv_entity::BuildError> {
+    let mut record = libretrv_entity::Delta::new(PORTAL_COMPONENT)?;
+    record.set_in(1, 2, Val::I64(owner.cast_signed()))?;
+    record.set_in(1, 3, Val::Str(name.to_owned()))?;
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&record);
+    let cell = position.map(|v| v.floor() as i32);
+    let path = libretrv_world::town_portal::PORTAL_PREFAB;
+    Ok(protocol::placed_object_spawn_with(
+        portal,
+        path,
+        cell,
+        0,
+        &run.bytes(),
+    ))
+}
+
 impl WorldHost {
     /// The spawn of `plot` for the player of `to` ([`protocol::plot_spawn`]): the cornerstone's
     /// owner on it by the name the others know it by, the sign the entry's plot on its lot shows
@@ -410,7 +445,9 @@ impl WorldHost {
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a mob's first use of a slot with the 0x16 touch of its item after it, in one frame ([`protocol::slot_touch`]), a minion's without | world, reliable | OBSERVED (s8-mob-attacks sections 2.1 and 2.2; the chloromancer golden, 6 of 6 plants that fired; the 103-463 capture, 93 of 93 first uses) |
     /// | `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPC (exe 103-457); OBSERVED 103-463 capture, 4 of 4 jumps, and no `SetPositionTarget` at the begin |
     /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound, none under `silentcooldown` (INFERRED) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture, and its shields' spawn's, 9 of 9) |
-    /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
+    /// | `MobHealing` | the heal's update: the walking slow at ×0 and `HealingState` added with its regeneration, 0x76 in `heal`; with none, the heal's entry removed, its aggro ending it ([`protocol::mob_healing`]), the count the event's | world, reliable | OBSERVED (aw and na, 176 of 176 arrivals home); the removal at an aggro ours |
+    /// | `MobHealed` | the health bar's update, then the heal's end: 0x58 standing, the walking slow back and `HealingState` removed, 0x76 `idlewander` ([`protocol::health_update`], [`protocol::mob_healed`]), the count the event's, in one frame | world, reliable | OBSERVED (aw and na: one update at each heal's end) |
+    /// | `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]); a minion's pieces those its owner's skin dressed it with ([`dressed_pieces`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
@@ -464,6 +501,7 @@ impl WorldHost {
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
     /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
     /// | `ItemFound` | `ApplyEffects (particles, sound, text)` on the own 0x31E ([`protocol::apply_effects`]), to the owner | world, reliable | OBSERVED (c1 and hub-world, a Chaos Chest's drop) |
+    /// | `MagicFindTriggered` | the top-level `#INFO` line `$MagicFind_Triggered` ([`protocol::magic_find_line`]), to the owner, before its raised piece's cube | world, reliable | OBSERVED (aw, 29 of 29 triggers) |
     /// | `ChestBroken` | nothing: the host gives everyone it credits its stars and their fills ([`WorldHost::chest_rewards`]) | | ours |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `DashAimed` | `ReceiveItemRPC` of the teleport's item, `SetPositionTarget (target, position)` on its 0x78 ([`protocol::dash_aim`]), to the others | world, reliable | FACT mode 2 (`FUN_14075cb10`); the field 4 ours |
@@ -582,6 +620,21 @@ impl WorldHost {
             // Placed objects travel as spawns with the entity id libretrv-world gave them, to the
             // players who hold their column (libretrv-world sends the others theirs as the column
             // streams in).
+            WorldEvent::TownPortalOpened {
+                portal,
+                position,
+                owner,
+                name,
+            } => match town_portal_spawn(portal.0, *position, owner.0, name) {
+                Ok(spawn) => one(spawn, world),
+                Err(error) => {
+                    error!(%error, "a town portal's spawn could not be built");
+                    Vec::new()
+                }
+            },
+            WorldEvent::TownPortalClosed { portal, position } => {
+                one(protocol::object_despawn(portal.0, *position), world)
+            }
             WorldEvent::ObjectPlaced(object) => {
                 // A community chest shows what it holds (libretrv_world::chests).
                 let chest = object.entity.zip(self.registry.chest_of(object.id));
@@ -855,7 +908,18 @@ impl WorldHost {
                 let path = bytes::Bytes::copy_from_slice(path.as_bytes());
                 one(protocol::cooldown_complete(mob.0, path, "", sound), world)
             }
-            WorldEvent::MobHealed { mob, health } | WorldEvent::MobHealth { mob, health } => {
+            WorldEvent::MobHealing { mob, regen, size } => {
+                one(protocol::mob_healing(mob.0, *regen, *size as u64), world)
+            }
+            WorldEvent::MobHealed { mob, health, size } => {
+                let slow = data.tuning().ai.walk_slow;
+                let frame = vec![
+                    protocol::health_update(mob.0, *health),
+                    protocol::mob_healed(mob.0, slow, *size as u64),
+                ];
+                vec![(frame, world)]
+            }
+            WorldEvent::MobHealth { mob, health } => {
                 one(protocol::health_update(mob.0, *health), world)
             }
             WorldEvent::MobHit {
@@ -1022,6 +1086,9 @@ impl WorldHost {
                 .unwrap_or_default(),
             WorldEvent::QuestCompleted { player } if own(*player) => {
                 one(protocol::world_line(protocol::QUEST_COMPLETE_LINE), world)
+            }
+            WorldEvent::MagicFindTriggered { player } if own(*player) => {
+                one(protocol::magic_find_line(), world)
             }
             WorldEvent::PropRemoved { entity, position } => {
                 one(protocol::object_despawn(entity.0, *position), world)
@@ -1608,7 +1675,8 @@ impl WorldHost {
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`]), where it stands and faces, its health, progress,
     /// choices, what it holds and its stats sheet ([`Registry::stats`]; OBSERVED, S1), none of its
-    /// slots, without what it does not own (`collections`), the pole in its hand while it fishes.
+    /// slots, without what it does not own (`collections`), the pole in its hand while it fishes,
+    /// what it rides ([`protocol::MountState`]).
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -1666,6 +1734,11 @@ impl WorldHost {
                     .map(|member| member.styles.clone())
                     .unwrap_or_default(),
             )
+            .with_heads(
+                member
+                    .map(|member| member.heads.0.clone())
+                    .unwrap_or_default(),
+            )
             .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
             .with_pole(session.map_or("", |session| self.pole_in_hand(session)))
             .with_costumes(
@@ -1694,7 +1767,8 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_form(session.and_then(|session| self.registry.polymorph(session)))
-            .with_club_badge(self.club_badge(view.account));
+            .with_club_badge(self.club_badge(view.account))
+            .with_mount(member.map_or(protocol::MountState::ON_FOOT, |member| member.mount));
         let pin = member.map_or(&[][..], |member| member.ride_pin.as_slice());
         self.entry.players().owned_view(profile, pin)
     }

@@ -11,7 +11,7 @@
 //! | [`club_removed`] | `CLUB_STATE {0: id, 2: true}` | FACT |
 //! | [`badge_body`], [`badge_delta`] | 0x188 f0 the primary club's name, f1 its id, f2 a timepoint of the last primary change (ms), f3 the club ids in order | FACT f0, f3; OBSERVED f0 with f1; ours f2 and f0's value |
 //! | [`club_line`] | a `#INFO` system line on the AS | ours |
-//! | [`world_permissions_body`], [`world_permissions_update`] | a club's world's `worldpermissions` service 0xE4: f4 `{zone key: ZonePermissionRecord {0: 1 ByRank, 1: the mask, 3: damageable}}`, f0 and f1 always written (a record without f1 reads as mask 0, nobody); f0 and f3 empty, as every golden's | FACT the schema and the policy's reading (`FUN_1407ce160`, `FUN_1407ce680`); ours f1 the mask as `RestrictZone` sends it |
+//! | [`world_permissions_body`], [`world_permissions_update`] | a club's world's `worldpermissions` service 0xE4: f4 `{zone key: ZonePermissionRecord {0: 1 ByRank or 0 ByAccount, 1: the mask, 2: {account: {0: account, 1: 1}} its builders, 3: damageable}}`, f0 and f1 always written (a record without f1 reads as mask 0, nobody); f0 and f3 empty, as every golden's | FACT the schema and the policy's reading (`FUN_1407ce160`, `FUN_1407ce680`, `FUN_1407ce7f0`; the builder record `FUN_14053ace0`); ours f1 the mask as `RestrictZone` sends it, and the builder record's f0 |
 //! | [`club_chest_service`], [`club_chest_inventory`] | a club's world's `clubchest` and `officerchest` services: entity kind 0x36 holding the `gmworldinventory` service's 0x0 and a 0x1A6 (the ServiceInventory, s0 f0 the slots, s2 f0 true for the officer chest); its whole 0x1A6 to a player at its chest's use | FACT the names, the component and the officer flag the window reads (`FUN_14073bdd0`, `FUN_14073bcf0`); ours the rest |
 //! | [`club_channel_joined`], [`club_channel_left`] | `CHANNEL_JOIN {0: "\|club<id>", 1: the club's name}`, `NM_CHANNEL_LEFT {0: "\|club<id>"}` in `NET_NM` on the AS | FACT the `\|club` prefix makes a class-3 channel, tied to its club by its display string as a club name (`FUN_1403011c0`, `FUN_140233970`); ours the id after the prefix and f1 the name |
 
@@ -317,15 +317,29 @@ pub const WORLD_PERMISSIONS: u64 = 0xE4;
 /// `ZonePermissionRecord` f0 ByRank (FACT `KClubZoneRestrictionType` 1, the record's default).
 const BY_RANK: i64 = 1;
 
+/// `ZonePermissionRecord` f0 ByAccount (FACT `KClubZoneRestrictionType` 0, `FUN_1405a1d30`).
+const BY_ACCOUNT: i64 = 0;
+
+/// `ZoneAccountPermissionRecord` f1 of a builder: bit 0, may build there (FACT `FUN_1407ce160`).
+const BUILDER: i64 = 1;
+
 /// A club's world's 0xE4 with the zone records `zones` (module docs).
 #[must_use]
 pub fn world_permissions_body(zones: &[(u32, Zone)]) -> Vec<u8> {
+    let builder = |account: &AccountId| {
+        let record = Obj::new()
+            .with(0, Val::I64(account.0))
+            .with(1, Val::Int(BUILDER));
+        (account.0.cast_unsigned(), Val::Obj(record))
+    };
     let record = |zone: &Zone| {
         // f1 is an `int`: the mask's 32 bits as the client keeps them (NOBODY's bit 31 its sign).
         let mask = i64::from(zone.mask.cast_signed());
+        let kind = if zone.by_account { BY_ACCOUNT } else { BY_RANK };
         Obj::new()
-            .with(0, Val::Int(BY_RANK))
+            .with(0, Val::Int(kind))
             .with(1, Val::Int(mask))
+            .with(2, Val::Map(zone.builders.iter().map(builder).collect()))
             .with(3, Val::Bool(zone.damageable))
     };
     let records = zones
@@ -391,6 +405,10 @@ mod tests {
         };
         let bytes = club_object(&club, data, |account| account == master, -1_000_005);
         let view = ObjectView::parse(CLUB_CLASS, &bytes).unwrap();
+        // Every part as the client's readers take it: f11's permission arrays are uint arrays,
+        // which the client reads only on wire 1 (FACT, `RankPermissions`' constructor). On wire 0
+        // it read every rank as holding nothing, and refused every build by rank (the rig).
+        assert_eq!(view.notes(), []);
         assert_eq!(view.get(0, 0), Some(Val::I64(3)));
         assert_eq!(view.get(0, 3), Some(Val::List(vec![Val::I64(-1_000_005)])));
         assert_eq!(view.get(0, 13), Some(Val::Int(VAULT_CLUB)));
@@ -419,6 +437,11 @@ mod tests {
             _ => panic!("a rank object"),
         };
         assert_eq!((ids(0), ids(8)), (0, Permission::ALL.len()));
+        let Val::Obj(master_rank) = &ranks[8] else {
+            panic!("a rank object");
+        };
+        let basic = Val::Int(Permission::ZoneRestrictLow.id().into());
+        assert!(matches!(master_rank.get(0, 0), Some(Val::List(ids)) if ids.contains(&basic)));
         let Some(Val::Map(names)) = view.get(0, 10) else {
             panic!("the rank names");
         };

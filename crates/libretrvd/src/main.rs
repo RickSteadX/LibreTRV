@@ -139,12 +139,6 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(tower) = prepared.tower {
             builder = builder.tower(tower);
         }
-        if let Some(templates) = prepared.spawn_templates {
-            builder = builder.spawn_templates(templates);
-        }
-        if let Some(books) = prepared.product_books {
-            builder = builder.product_books(books);
-        }
         if let Some(data) = prepared.store {
             builder = builder.store_data(data);
         }

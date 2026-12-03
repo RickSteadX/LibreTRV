@@ -8,10 +8,13 @@
 # other threads are not (OBSERVED: the tiny-quest and Agency inserts left f9 alone).
 tracked: golden_thread
 
-# The threads trvd runs, each one step held at a time (ours: the golden thread alone for now; the
-# official server holds every thread's current step, expertise, geodian, depths, tiny quests and
-# welcome back among them, OBSERVED 35 to 38 objectives at each entry).
-threads: [golden_thread]
+# The threads trvd runs, each one step held at a time: the golden thread and its two hidden threads
+# the tutorial completes, each one step paying a tip badge (FACT, prefabs/meta/activity f4 and
+# prefabs/claim/goldenthread; OBSERVED: hidden_craft_shoes done with the horseshoes' craft,
+# hidden_power_rank at 10:49 after the quest's gear went on). The official server holds every
+# thread's current step, expertise, geodian, depths, tiny quests and welcome back among them
+# (OBSERVED 35 to 38 objectives at each entry); trvd runs these three (ours).
+threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
 
 # The step an account made under the official new-account start begins holding; its thread's steps
 # before it count done (ours, while the tutorial world is not served). With world.tutorial on, a new

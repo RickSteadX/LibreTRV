@@ -1,0 +1,38 @@
+# Acceptance statistics of the Lost Isles (design wg2 section 6.3; the isles unit). OBSERVED values of the capture of
+# 2026-11-26 (biome/pirate01, eleven worlds; survey-pirate sections 2 and 5), metric names as the wg2 toolkit's or the
+# family's own (adventure::shapes::isles::tests). Statistics only: no column, map or position. The coast's profile
+# needs border columns the harness does not sample: the toolkit checks it (survey-pirate 5, coast.py).
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
+pirate01:
+  status: active
+  tiers: [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 13]   # the official columns' tiers
+  official_pure: 8240                           # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    # Two cells of sand (under the sea, on the beach) or one of grass, then dirt to the soil tree's depth, then stone
+    # (survey 2.1: exact on 98.8 % of natural columns, prefabs and props cutting the rest).
+    stack_rule_pct:     {official: 98.8, min: 97}
+    sea_top_pct:        {official: 99.7, min: 99}            # the water's top at y 60 (19 in prefabs' pools)
+    # Away from islands and other zones the ground is the two floors and the walls between them, y 18 to 46 (far
+    # field: 0.1 % at 47-59).
+    open_sea_floor_pct: {official: 99.9, min: 99.5, where: "no island's flank, >= 40 from other zones"}
+    # No hills: land tops 65 and up are prefabs or border blends (survey 2.5).
+    top_over_64_pct:    {official: 0, max: 0, within: 40}
+    layers_major:       {official: [98.8], tol: [">= 98"]}
+  full:
+    surface_q_10_25_50_75_90: {official: [19, 19, 39, 45, 58], tol: [1, 1, 6, 2, 5]}
+    surface_hist8_groups:     {official: [40.7, 9.3, 35.4, 9.2, 2.5], tol: [6, 4, 6, 4, "<= 4"], note: "16-23, 24-39, 40-47, 56-63, 64+"}
+    liquid_pct:               {official: 89.9, tol: 3}
+    water_depth_q_50_90:      {official: [27, 41], tol: [5, 1]}
+    slope_bins_0_1_2_9:       {official: [75.7, 15.8, 3.6, 0.65], tol: [4, 4, 1.5, 0.4], note: "steps 0, 1, 2, 9-15"}
+    corr_length:              {official: 39.8, tol: 6}
+    autocorr_16_64:           {official: [0.688, 0.159], tol: [0.08, 0.10]}
+    mat_surface.20:1:         {official: 91.1, tol: 3}
+    mat_surface.2:10:         {official: 5.9, tol: 3}
+    mat_soil.1:9:             {official: 66.8, tol: 5}
+    mat_soil.20:1:            {official: 30.6, tol: 4}
+    mat_deep.3:0:             {official: 97.5, min: 94.5}
+    floor_levels:             {official: [31.1, 31.2], min: 25, note: "shares of y 19 and of y 42-45"}
+    shelf_split:              {official: [28, 20, 20, 27], tol: 5, note: "y 42, 43, 44, 45 of the shelf"}

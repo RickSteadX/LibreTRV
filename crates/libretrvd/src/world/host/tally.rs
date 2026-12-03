@@ -68,11 +68,12 @@ enum Feed {
     ChallengeLevel,
     MarketPurchase,
     MarketSale,
+    MagicFind,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -98,6 +99,7 @@ impl Feed {
         Self::ChallengeLevel,
         Self::MarketPurchase,
         Self::MarketSale,
+        Self::MagicFind,
     ];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
@@ -126,6 +128,7 @@ impl Feed {
             Self::ChallengeLevel => "challenge_level",
             Self::MarketPurchase => "market_purchase",
             Self::MarketSale => "market_sale",
+            Self::MagicFind => "magic_find",
             Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
         })
     }
@@ -615,9 +618,15 @@ impl WorldHost {
             WorldEvent::PlayerDied { victim, .. } => (Feed::Death, *victim, 1),
             WorldEvent::LockboxOpened { player, .. } => (Feed::LockboxOpened, *player, 1),
             WorldEvent::UpgradeFinished { player, .. } => (Feed::Forged, *player, 1),
-            WorldEvent::PowerRankChanged { player, .. } => {
+            WorldEvent::MagicFindTriggered { player } => (Feed::MagicFind, *player, 1),
+            WorldEvent::PowerRankChanged { player, power_rank } => {
                 if self.members.get(&to).is_some_and(|m| m.entity == *player) {
                     self.follow_class(to);
+                    let total = libretrv_world::adventures::Event::StatTotal {
+                        stat: libretrv_world::stats::POWER_RANK as i64,
+                        total: *power_rank,
+                    };
+                    self.adventure_event(to, &total);
                 }
                 return;
             }

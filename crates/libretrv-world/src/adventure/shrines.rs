@@ -19,12 +19,14 @@
 //!   floor is four over it (FACT, the pads' layers).
 //! - **Its ground**: flat at its floor within its footprint and easing back around it, nothing
 //!   growing there, as a dungeon's ([`crate::adventure::dungeons`]); its cells take the place of whatever
-//!   they meet, every one protected and with the no-item bit, as the Sky Realm's arrival's
-//!   (OBSERVED there; UNKNOWN on a land shrine), its colours made structure; an upward updraft
-//!   source lifts its air current as the Sky Realm's do ([`crate::adventure::sky::lift`]).
+//!   they meet, every one protected and with the no-item bit but its ore, which stays breakable
+//!   and gives its ore (`columns::stamp_marks`; OBSERVED, the tutorial's mining pits:
+//!   their rock with both bits, their ore with neither), its colours made structure; an upward
+//!   updraft source lifts its air current as the Sky Realm's do ([`crate::adventure::sky::lift`]).
 //! - **Its objects**: every anchor that names a prefab ([`crate::dungeons::PlacedDungeon::objects`]), but those
-//!   the data leaves out, each turned with the pad; one anchored under the walking floor stands
-//!   on it (ours: the Highlands Qubesly's anchor lies in the steps).
+//!   the data leaves out, each turned with the pad, where the official server's stand
+//!   (`settled`): a station or a sign in its anchor's cell; an NPC creature risen out of the
+//!   pad's blocks it is born in, else dropped onto the first under it.
 //! - **What trvd serves of them** (trvd's world host): the adventure giver
 //!   (`npc/outpost/<biome>_adventure`, an `AdventureSourceComponent` holder, FACT), the biome's
 //!   workbench and the donation bench (crafting stations), the Loot Collector, the Rejuvenation
@@ -56,7 +58,8 @@ use libretrv_content::kiwi::Cell;
 use super::dungeons::{CLEAR_MARGIN, FLOOR_RAMP, FLOOR_RAMP_MOST, MAP_RINGS};
 use super::shapes::Level;
 use super::{AdventureGround, sky};
-use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv};
+use crate::block_kinds;
+use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv, stamp_marks};
 use crate::data::SpawnShrines;
 use crate::dungeons::{
     DungeonCells, FilePieces, KitClass, Layout, PieceSource, Placed, PlacedDungeon, turn,
@@ -178,9 +181,8 @@ impl Shrine {
 /// (FACT, every spawn pad: local y 32 over the plug's 5).
 pub const BEAM_RISE: i32 = 27;
 
-/// The cell a pad's walking floor carries, over its plug (FACT, every spawn pad: its stations'
-/// anchors at local y 8 over the plug's 5).
-pub const FLOOR_RISE: i32 = 3;
+/// The prefab folder of the creatures, whose brains run (FACT, the install's `prefabs/npc`).
+const CREATURES: &str = "npc/";
 
 /// A ground's shrines, their objects and a digest of what they are made of.
 #[derive(Debug, Default)]
@@ -209,10 +211,10 @@ const AROUND: [i32; 2] = [20, 52];
 /// The points drawn for a later point of interest before the hex holds no more of it (ours).
 const AROUND_TRIES: u64 = 12;
 
-/// A cell of a shrine: protected and with the no-item bit (module docs).
+/// A cell of a shrine: protected and with the no-item bit, but its ore (module docs).
 fn protected(cell: Cell) -> Cell {
     Cell {
-        data: cell.data | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
+        data: cell.data | stamp_marks(cell.kind, NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT),
         ..cell
     }
 }
@@ -267,6 +269,12 @@ impl AdventureGround {
             let level = self
                 .shape_of(natural.zone)
                 .pad_level(&natural, dungeon.floor());
+            // Its map record marks the level, as a dungeon's does.
+            let dungeon = if level == Level::Upper {
+                dungeon.on_upper()
+            } else {
+                dungeon
+            };
             let source = pads.source.as_ref();
             let Ok(cells) = dungeon.cells(source, true) else {
                 tracing::warn!(
@@ -276,13 +284,18 @@ impl AdventureGround {
                 continue;
             };
             let cells = protected_and_lifted(cells);
-            let objects = dungeon.objects(source).unwrap_or_default();
-            let objects = objects
+            let mut objects: Vec<ObjectSpec> = (dungeon.objects(source).unwrap_or_default())
                 .into_iter()
-                .filter(|o| !pads.data.leaves_out(&o.path));
-            shrines
-                .objects
-                .extend(objects.map(|object| raised(object, &cells, dungeon.origin[1])));
+                .filter(|o| !pads.data.leaves_out(&o.path))
+                .collect();
+            for n in 0..objects.len() {
+                let held: Vec<BlockPos> = (objects.iter().enumerate())
+                    .filter(|&(m, _)| m != n)
+                    .map(|(_, other)| other.cell)
+                    .collect();
+                objects[n] = settled(objects[n].clone(), &cells, &held);
+            }
+            shrines.objects.extend(objects);
             fnv(&mut shrines.digest, pad.as_bytes());
             for v in dungeon.origin.into_iter().chain([hex.q, hex.r]) {
                 fnv(&mut shrines.digest, &v.to_le_bytes());
@@ -472,16 +485,37 @@ fn protected_and_lifted(cells: DungeonCells) -> DungeonCells {
     })
 }
 
-/// `object` of a shrine whose plug stands at `plug`: one under the walking floor stands on the
-/// first cell at or over the floor that `cells` leave free (module docs).
-fn raised(object: ObjectSpec, cells: &DungeonCells, plug: i32) -> ObjectSpec {
-    let BlockPos { x, mut y, z } = object.cell;
-    if y >= plug + FLOOR_RISE {
+/// Where `object` of a shrine whose cells are `cells` stands, as the official server's do, the
+/// pad's other objects in `held` (a cell holds one object):
+/// - a station or a sign in the cell it is born in
+///   ([`libretrv_content::dungeon::PieceObject::pos`]), its anchor's;
+/// - an NPC creature born there and settled: risen out of the blocks it is born in, else dropped
+///   onto the first block under it, short of another object's cell.
+///
+/// OBSERVED (the new-account capture's spawns over its map columns): the tutorial village's 11
+/// stations and signs, Sebastian and his two idle copies, and the three Highlands outposts' 33
+/// stations, signs and NPCs at their anchors' heights (the how-to sign a cell over the floor), the
+/// mining signs on their rocks' tops; the two village Qubesly born over their kind-76 anchors, in
+/// the floor, standing on it, and the rooster on its own (a cell trvd leaves out, so here it drops
+/// onto the floor); the Highlands' Qubesly on the steps over its own in one outpost and in them,
+/// unsettled, in two. Sebastian's second, anchored over his first, dropped to his feet (here it
+/// stays over him).
+fn settled(object: ObjectSpec, cells: &DungeonCells, held: &[BlockPos]) -> ObjectSpec {
+    if !object.path.starts_with(CREATURES) {
         return object;
     }
-    y = plug + FLOOR_RISE;
-    while y < 255 && cells.at(x, y, z).flatten().is_some() {
-        y += 1;
+    let BlockPos { x, mut y, z } = object.cell;
+    let blocked =
+        |y: i32| (cells.at(x, y, z).flatten()).is_some_and(|cell| block_kinds::collides(cell.kind));
+    let free = |y: i32| !blocked(y) && !held.contains(&BlockPos::new(x, y, z));
+    if blocked(y) {
+        while y < 255 && blocked(y) {
+            y += 1;
+        }
+    } else if (0..y).any(blocked) {
+        while free(y - 1) {
+            y -= 1;
+        }
     }
     ObjectSpec {
         cell: BlockPos::new(x, y, z),
@@ -505,3 +539,7 @@ fn cells_digest(cells: &DungeonCells, dungeon: &PlacedDungeon) -> u64 {
     }
     digest
 }
+
+#[cfg(test)]
+#[path = "shrines_tests.rs"]
+mod tests;

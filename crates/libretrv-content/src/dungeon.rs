@@ -20,7 +20,7 @@
 //! error, never a panic. A kit holds its pieces' shapes ([`PieceShape`]), not their cells, which
 //! [`load_piece_cells`] reads again when a placed dungeon needs them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,13 @@ pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
 /// anchor stands with its record, as the official map's decorations, plants and traps do
 /// (OBSERVED, the lairs research).
 pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
+
+/// The anchor kind whose object is born in the cell over it: the official server writes the
+/// anchor as a block and stands its NPC on it (OBSERVED, the new-account capture: the tutorial
+/// village's rooster at y 92.001 over its kind-76 cell at 91, two of the Highlands outposts'
+/// Qubesly one cell over their anchors, unsettled; every kind-5 and kind-61 object in its anchor's
+/// cell).
+pub const STANDING_ANCHOR: u16 = 76;
 
 /// The switchable portal (FACT, the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
 /// Tower's stations and next portals.
@@ -301,7 +308,8 @@ pub struct PieceCell {
 /// by the anchor's `w` bits 3 and 4 ([`blueprint::anchor_object_turns`] reads them as a facing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PieceObject {
-    /// The anchor's cell, in the piece's own coordinates.
+    /// The cell it is born in, in the piece's own coordinates: its anchor's, the one over it for
+    /// an anchor of kind [`STANDING_ANCHOR`].
     pub pos: [i32; 3],
     /// The prefab ([`blueprint::BlueprintEntity::prefab_path`]).
     pub prefab: String,
@@ -364,6 +372,7 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
         .map(|e| (e.pos, e.data.as_slice()))
         .collect();
     let mut turns = BTreeMap::new();
+    let mut standing = BTreeSet::new();
     let mut out = PieceCells::default();
     for voxel in &blueprint.voxels {
         let record = anchors.get(&voxel.pos);
@@ -380,6 +389,9 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
             CARVE => out.carves.push(voxel.pos),
             kind if record.is_some() && LEFT_OUT_ANCHORS.contains(&kind) => {
                 turns.insert(voxel.pos, (voxel.flags >> 3) & 3);
+                if kind == STANDING_ANCHOR {
+                    standing.insert(voxel.pos);
+                }
                 if let Some(record) = record.filter(|_| kind == SWITCHABLE_PORTAL) {
                     let record = record.to_vec();
                     out.switches.push(PieceSwitch { cell, record });
@@ -400,8 +412,10 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
         .iter()
         .filter(|entity| !kept.contains_key(&entity.pos))
         .filter_map(|entity| {
+            let [x, y, z] = entity.pos;
+            let over = i32::from(standing.contains(&entity.pos));
             Some(PieceObject {
-                pos: entity.pos,
+                pos: [x, y + over, z],
                 prefab: entity.prefab_path()?.to_owned(),
                 turns: turns.get(&entity.pos).copied().unwrap_or(0),
             })

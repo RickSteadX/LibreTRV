@@ -96,6 +96,8 @@ pub(crate) struct Stop {
     pub(crate) impact_at: Option<[f32; 3]>,
     /// Whether a block stopped it, else a body.
     pub(crate) on_block: bool,
+    /// The contact's normal, which an impact of 0xAE f24 faces.
+    pub(crate) normal: [f32; 3],
 }
 
 /// How a projectile's sweep ended.
@@ -531,6 +533,7 @@ fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>, on_block: bool) -> St
         rest: rest_at(contact),
         impact_at,
         on_block,
+        normal: contact.normal,
     }
 }
 

@@ -10,7 +10,7 @@
 //! | the descriptor | `WORLD_DATA`: the world id and the world object | the world id, in field 0 and as eight bytes inside the world object |
 //! | the services ([`ServiceEntity`]) | `WORLD_SERVICE_STATE`: an entity id, the service's entity, its name | entity ids, in field 0 and in the entity's header |
 //! | the notices | `WORLD_LOCALIZED_NOTICE`: a locale, a key, a text | nothing |
-//! | the permission state | `WORLD_PERMISSION_STATE` | the player's Glyph account id, in field 0 |
+//! | the permission state | `WORLD_PERMISSION_STATE` | the player's Glyph account id, in field 0; [`PERMISSIONS_OPEN`] in fields 1 to 3 |
 //! | the spawn burst | `WORLD_SPAWN_ENTITY`: an entity id, its entity, its cell, its owner | entity ids, in fields 0 and 6 and in the entity's header |
 //! | the own line | `WORLD_LOCAL_PLAYER_LOADED` | the player's entity id, in field 0, and its own entity, in field 2 |
 //!
@@ -52,6 +52,7 @@ use libretrv_codec::{Blob, RawMessage};
 use libretrv_content::tables::ItemCatalog;
 use libretrv_entity::{ComponentView, EntityView, UpdateView, Val};
 use libretrv_world::inventory::ContainerKind;
+use libretrv_world::item_limits::ItemLimits;
 use libretrv_world::new_start::NewStart;
 use libretrv_world::{ItemStack, PlotSpec};
 use tracing::{error, warn};
@@ -291,6 +292,33 @@ impl Fill for wire::WorldLocalizedNotice {
     fn fill(&mut self, _: &Ids, _: Subst) {}
 }
 
+/// What `WORLD_PERMISSION_STATE` f1 to f3 hold for every player at every entry, whichever cut the
+/// entry came from: 3, which opens each gate. FACT, the 457 exe: the handler `FUN_1404ec930` keeps
+/// f1 to f3 XOR f0, and the client tests each back against its player's +0x530, `FUN_140935760`
+/// passing 1 and 3 and `FUN_1409357b0` 2 and 3. f1 gates the Marketplace: its window
+/// (`FUN_1402e3fa0`, either test), the buy (`FUN_1402e7c90`, the first) and the sale
+/// (`FUN_1402e91b0`, the second); f2 trading: the post (`FUN_1402a04a0`) and the trade window
+/// (`FUN_140393b90`), either test; f3 the club chest's window (`FUN_14026c0c0`), either test.
+/// OBSERVED: 3, 3, 3 at 16 of 16 aw entries (an established account); none of f1 to f3 at 10 of
+/// 10 na entries (a fresh account), so each gate read 0 and showed "a purchase worth 5 USD" (rig,
+/// the November hub). Ours: no purchase of trvd's lifts them, so every player gets the
+/// established account's values; what may trade stays each item's 0x62 f14 (data/trading.yaml).
+pub const PERMISSIONS_OPEN: u32 = 3;
+
+/// `permission` with f1 to f3 at [`PERMISSIONS_OPEN`] and f0 always the player's account: the
+/// client XORs each gate with f0 and tests it against its player's +0x530 (FACT, above), so a cut
+/// that left f0 unmarked (the November hub's, OBSERVED: a pseudonym and no substitution) shut every
+/// gate whatever f1 to f3 held.
+fn opened(mut permission: Part<wire::WorldPermissionState>) -> Part<wire::WorldPermissionState> {
+    let open = Some(PERMISSIONS_OPEN);
+    let part = &mut permission.part;
+    (part.unknown_1, part.unknown_2, part.unknown_3) = (open, open, open);
+    if !permission.subst.contains(&Subst::Account(0)) {
+        permission.subst.push(Subst::Account(0));
+    }
+    permission
+}
+
 impl Fill for wire::WorldPermissionState {
     fn decode(message: &RawMessage) -> Option<Self> {
         Self::from_raw(message).ok()
@@ -433,6 +461,8 @@ const CHALLENGE: u64 = crate::protocol::challenges::CHALLENGE_SERVICE_COMPONENT;
 /// The world permissions' component, which the entry's `worldpermissions` service carries (a club's
 /// world's zone records, `crate::protocol::clubs::world_permissions_body`).
 const PERMISSIONS: u64 = crate::protocol::clubs::WORLD_PERMISSIONS;
+/// The `ItemRestrictionService`'s `ItemRestrictionData` (FACT, component 0x3C2, index 481).
+const ITEM_RESTRICTIONS: u64 = 0x3C2;
 
 /// The index in `services` of the first that holds the component `wire` (the contests' 0x2E6, the
 /// hourly challenge's 0x24E, the world permissions' 0xE4), when it takes trvd's
@@ -894,7 +924,7 @@ impl HubEntry {
             descriptor: parts.descriptor,
             services: parts.services,
             notices: parts.notices,
-            permission: parts.permission,
+            permission: parts.permission.map(opened),
             spawn_burst: parts.spawn_burst,
             plots,
             captured: parts.captured,
@@ -1403,6 +1433,32 @@ impl HubEntry {
     /// The world services, in the order sent, as the capture holds them.
     pub fn services(&self) -> impl Iterator<Item = &ServiceEntity> {
         self.services.iter().map(|part| &part.part)
+    }
+
+    /// The item carry limits the entry's `ItemRestrictionService` holds, which its client reads
+    /// too: each `ItemLimit` row of its 0x3C2, `{0: limit, 1: item path}`
+    /// (`libretrv_world::item_limits`); none without one.
+    #[must_use]
+    pub fn item_limits(&self) -> ItemLimits {
+        let rows = self.services().find_map(|service| {
+            let view = EntityView::parse_lenient(&service.entity).ok()?;
+            let data = view.component(ITEM_RESTRICTIONS)?.get(0, 0);
+            let Some(Val::Obj(data)) = data else {
+                return None;
+            };
+            let Some(Val::List(rows)) = data.get(0, 0).cloned() else {
+                return None;
+            };
+            let row = |row: Val| match row {
+                Val::Obj(row) => match (row.get(0, 1), row.get(0, 0)) {
+                    (Some(Val::Str(path)), Some(Val::Int(limit))) => Some((path.clone(), *limit)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            Some(rows.into_iter().filter_map(row).collect::<Vec<_>>())
+        });
+        ItemLimits::new(rows.unwrap_or_default())
     }
 
     /// The notices, in the order sent.
@@ -2279,6 +2335,38 @@ mod tests {
         messages.iter().map(|m| m.type_id).collect()
     }
 
+    /// A fresh account's cut (na: f0 alone, 10 of 10 entries; the November hub's f0 not marked as
+    /// the account) gives every player the established account's 3, 3, 3 (aw: 16 of 16) over its
+    /// own account, so the Marketplace, trading and the club chest's window open whichever cut the
+    /// entry came from.
+    #[test]
+    fn every_entry_opens_the_market_trade_and_club_chest_gates() {
+        let kind = wire::WorldPermissionState::TYPE_ID;
+        let fresh = message(kind, vec![RawField::uint(0, ACCOUNT)]);
+        let fresh = line("player_loaded", &fresh, "");
+        let tag = format!("\"type_id\":\"0x{kind:08X}\"");
+        let lines = rich_lines(&[]).into_iter();
+        let lines: Vec<String> = lines
+            .map(|line| {
+                if line.contains(&tag) {
+                    fresh.clone()
+                } else {
+                    line
+                }
+            })
+            .collect();
+        let loaded = hub(&lines).player_loaded_messages(&entry(OWN + 1));
+        let permission = loaded.iter().find(|m| m.type_id == kind).unwrap();
+        let permission = wire::WorldPermissionState::from_raw(permission).unwrap();
+        let gates = (
+            permission.unknown_1,
+            permission.unknown_2,
+            permission.unknown_3,
+        );
+        assert_eq!(permission.account_id, Some(SOCIAL));
+        assert_eq!(gates, (Some(3), Some(3), Some(3)));
+    }
+
     #[test]
     fn every_part_is_held_typed_and_gets_trvds_values() {
         let hub = hub(&rich_lines(&[]));
@@ -2492,6 +2580,7 @@ mod tests {
             class: libretrv_world::dungeons::KitClass::Lair,
             at: [400, 80, -200],
             origin: [400, 80, -200],
+            upper: false,
         }]);
         let adventure =
             hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map));

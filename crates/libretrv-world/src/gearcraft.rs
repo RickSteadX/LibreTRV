@@ -29,9 +29,10 @@
 //! A gearcraft item used from the bag ([`Registry::use_gearcraft_item`]) runs the effects
 //! [`item_roots`] names: a Pureforged item (`item/consumable/gearcrafting/vault/<slot>`) its slot's
 //! splitter, a crafted gearcraft consumable its recipe's field 19 (FACT: its own use is
-//! `effects/emptyeffect`, so the tree is trvd's, ours). A Pureforged item's
-//! `effects/gearcrafting/progression/vault_bonus`, which its use applies too (FACT), is not run:
-//! nothing it gives is known (ours). The item goes and its pieces come together, or nothing
+//! `effects/emptyeffect`, so the tree is trvd's, ours); a crafted item whose own use runs an
+//! effect is none of them (a mysticism potion's field 19 is its crafting payout). A Pureforged
+//! item's `effects/gearcrafting/progression/vault_bonus`, which its use applies too (FACT), is not
+//! run: nothing it gives is known (ours). The item goes and its pieces come together, or nothing
 //! changes: a 0x31C item is then answered `OnBlocked` (ours: officially it was probably used up for
 //! nothing, INFERRED), a 0x10E item refused.
 //!
@@ -75,6 +76,9 @@ const VAULT_TABLE: &str = "gearcrafting_vault_";
 /// A Pureforged item's path before its slot's `KItemType` name (FACT, the install's eight
 /// `item/consumable/gearcrafting/vault/<slot>`, whose use applies that slot's splitter).
 const PUREFORGED: &str = "item/consumable/gearcrafting/vault/";
+
+/// The effect that does nothing: a crafted gearcraft consumable's own use (FACT, the install).
+const EMPTY_EFFECT: &str = "effects/emptyeffect";
 
 /// A leaf's field 27 before its `KItemType` name (FACT, the install's leaves).
 const TYPE_TABLE: &str = "LootTable_";
@@ -387,16 +391,23 @@ pub(crate) fn splitters() -> impl Iterator<Item = String> {
 
 /// The effects a use of the item at `path` runs (module docs): a Pureforged item's, its slot's
 /// vault splitter; a crafted gearcraft consumable's, the field 19 of the recipe that makes it;
-/// `None` for any other item.
+/// `None` for any other item, and for an item of `items` whose own use runs an effect
+/// (`EMPTY_EFFECT` aside), which that use does instead: a mysticism potion's recipe completes
+/// with its crafting payout (FACT, the install).
 #[must_use]
-pub fn item_roots(recipes: &RecipeBook, path: &str) -> Option<Vec<String>> {
-    let path = path.to_ascii_lowercase();
-    if let Some(slot) = path.strip_prefix(PUREFORGED) {
+pub fn item_roots(recipes: &RecipeBook, items: &ItemCatalog, path: &str) -> Option<Vec<String>> {
+    let lower = path.to_ascii_lowercase();
+    if let Some(slot) = lower.strip_prefix(PUREFORGED) {
         let slot = named_type(slot).filter(|slot| vault_slots().any(|own| own == *slot))?;
         return splitter(slot).map(|splitter| vec![splitter]);
     }
+    let own_use =
+        |def: &ItemDef| (def.spawns.iter()).any(|spawn| !spawn.eq_ignore_ascii_case(EMPTY_EFFECT));
+    if items.get(path).is_some_and(own_use) {
+        return None;
+    }
     recipes
-        .completing(&path)
+        .completing(&lower)
         .map(|recipe| recipe.completion.clone())
 }
 
@@ -449,7 +460,8 @@ impl Registry {
     pub fn gearcraft_of(&self, session: SessionId, item: i64) -> Option<Vec<String>> {
         let id = EntityId(u64::try_from(item).ok()?);
         let (_, _, slot) = self.player(session)?.inventory.usable(id)?;
-        item_roots(&self.content().recipes, &slot.item.prefab)
+        let content = self.content();
+        item_roots(&content.recipes, &content.items, &slot.item.prefab)
     }
 
     /// `session`'s player's use at `now` of its gearcraft item `item` (module docs), its pieces

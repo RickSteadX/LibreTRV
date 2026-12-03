@@ -44,8 +44,9 @@ use std::time::{Duration, Instant};
 use libretrv_content::tables::{
     Behaviour, BlockAttacks, BrainShape, CHANNEL_USE, Condition, CreatureKeys, CreatureShots,
     CreatureSwings, DamageInfo, HitClamp, INTERRUPTIBLE, LEAP_EVENTS, MELEE_COMPONENT,
-    PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs, Projectile, Readiness,
-    SHOOTER_COMPONENT, SelfCast, Shooter, THROW_EVENTS, TRANSFORM_COMPONENT, TimedUse, prefab_key,
+    PATTERN_EVENTS, PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs, Projectile,
+    Readiness, SHOOTER_COMPONENT, SelfCast, Shooter, THROW_EVENTS, TRANSFORM_COMPONENT, TimedUse,
+    prefab_key,
 };
 
 use crate::ability_entities::Target;
@@ -63,6 +64,15 @@ pub(crate) mod leap;
 pub(crate) mod parts;
 mod played;
 pub mod sheet;
+
+/// A mob's heal at home raises its HealthRegen (stat 4) by this many times its most (OBSERVED: aw
+/// and na, 175 of 175 heals, `HealingState`).
+pub const HEAL_REGEN: f64 = 2.0;
+
+/// The share of its most a healing mob regains a second: a tenth of its HealthRegen a second (FACT
+/// `FUN_1408c2810`, the client's rate; OBSERVED: aw's damaged arrivals ended when that rate
+/// made them whole, 0.889 s for 0.875 s predicted).
+pub const HEAL_SHARE: f64 = HEAL_REGEN * 0.1;
 
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). trvd runs [`crate::Registry::tick`] this often.
@@ -173,19 +183,28 @@ pub const CROWD_RADIUS: f32 = 2.0;
 /// (INFERRED: the exe adds the push to its motion input).
 pub const CROWD_PUSH: f32 = 3.0;
 
-/// The push crowding gives a mob at `here` from the live mobs at `others` (FACT
-/// `FUN_14077b610`): the average, over those within [`CROWD_RADIUS`], of the unit direction away
-/// from each over its distance, on the ground plane at most [`CROWD_PUSH`] long, `[x, z]`. One
-/// where it stands gives no direction and counts for nothing (ours).
+/// Nearer than this a crowding neighbour gives no direction, though it counts (FACT
+/// `FUN_14077b610`).
+pub const CROWD_SAME_SPOT: f32 = 1e-5;
+
+/// The push crowding gives a mob at `here` from the crowding live mobs at `others`, its own side's
+/// (FACT `FUN_14077b610`): the average, over those within [`CROWD_RADIUS`], of the unit direction
+/// away from each over its distance, on the ground plane at most [`CROWD_PUSH`] long, `[x, z]`.
+/// One where it stands, within [`CROWD_SAME_SPOT`], gives no direction but counts in the
+/// average (FACT; the exe's count takes every crowding creature its sphere's query finds, ours
+/// those within its radius).
 #[must_use]
 pub fn crowding(here: [f32; 3], others: impl IntoIterator<Item = [f32; 3]>) -> [f32; 2] {
     let (mut sum, mut near) = ([0.0f32; 2], 0.0f32);
     for there in others {
         let away: [f32; 3] = std::array::from_fn(|k| here[k] - there[k]);
         let square: f32 = away.iter().map(|axis| axis * axis).sum();
-        if square > 0.0 && square <= CROWD_RADIUS * CROWD_RADIUS {
+        if square > CROWD_RADIUS * CROWD_RADIUS {
+            continue;
+        }
+        near += 1.0;
+        if square > CROWD_SAME_SPOT * CROWD_SAME_SPOT {
             sum = [sum[0] + away[0] / square, sum[1] + away[2] / square];
-            near += 1.0;
         }
     }
     let push = sum.map(|axis| axis / near.max(1.0));
@@ -456,8 +475,8 @@ pub struct MobSeed {
     /// Its moves ([`BossMove`]) when its prefab has several ability sequences; empty for one with
     /// one, which swings its basic attack.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s or a `meleeBasic`'s brain, which draws its sequences instead
-    /// ([`BossPlan`]).
+    /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which draws its sequences
+    /// instead ([`BossPlan`]).
     pub plan: Option<Arc<BossPlan>>,
     /// Its health at birth when below its most (`!titan`'s share).
     pub health: Option<f64>,
@@ -477,18 +496,19 @@ pub struct MobSeed {
     pub tags: Vec<String>,
     /// The name key its birth gives it, for a prefab that holds none (0x56 f4).
     pub name: Option<String>,
-    /// The level its birth tells (0x56 f10): a Titan's, its floor set's,
-    /// and the same for the mobs its zone spawns bear, −1 for a creature its chain's ranked impact
-    /// bears (OBSERVED: the official births of hostile mobs and their summons told their zone
-    /// level, the ability-made ones −1); none for any other mob, whose birth is as it was (ours).
+    /// The level its birth tells (0x56 f10): a tiered mob's zone level ([`MobSeed::of_tier`]), a
+    /// Titan's its floor set's, and the same for the mobs its zone spawns bear, −1 for a creature
+    /// its chain's ranked impact bears (OBSERVED: the official births of hostile mobs and their
+    /// summons told their zone level, the ability-made ones −1); none at level 0.
     pub level: Option<i32>,
     /// Its owner, a zone spawn's caster (0x11A f3; `MobSeed::zoned`).
     pub owner: Option<EntityId>,
     /// What a hit takes of it, its prefab's 0x02 clamp: a Titan's and a mob's a chain bears;
     /// no other's (ours: 292 creatures hold an f24 of 0, the hub's too).
     pub clamp: Option<HitClamp>,
-    /// Whether crowding pushes it ([`crowding`]): its prefab's 0x56 f16, for a Titan of
-    /// shadow_tower.yaml's `crowding` and the mobs its zone spawns bear; no other mob's (ours).
+    /// Whether crowding pushes it ([`crowding`]): its prefab's 0x56 f16 ([`MobSeed::with_kind`];
+    /// FACT `FUN_14077b3c0`, 907 of the install's 1,619 npc creatures), a Titan's and its zone
+    /// summons' only as shadow_tower.yaml's `crowding` says (ours).
     pub crowds: bool,
     /// Whether it walks ([`MobKind::walks`]).
     pub walks: bool,
@@ -609,8 +629,8 @@ pub struct BossPlan {
     pub retarget: Duration,
     /// 0xDE f0: it backs away from a target nearer.
     pub near: f32,
-    /// 0x56 f13: the share of its speed it backs away at, facing the target (FACT
-    /// `FUN_140613240`, speed mode 4).
+    /// 0x56 f13: the share of its speed it backs away at, facing its way, its flee path's next
+    /// cell (FACT `FUN_140613240`, speed mode 4; `FUN_140612780`, `FUN_140705120`).
     pub back: f32,
     /// It holds within this of a moving target, and within its reach of a standing one:
     /// √(reach² − 0.3 × (reach² − f0²)) (FACT `FUN_140613750`).
@@ -763,7 +783,8 @@ pub struct MobKind {
     pub reach: f32,
     /// A boss's moves ([`BossMove`]); empty for any other mob.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s or a `meleeBasic`'s brain, which a roster birth draws by.
+    /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which a roster birth draws
+    /// by.
     pub plan: Option<Arc<BossPlan>>,
     /// Another brain's, whose every sequence runs on the engine, which a zone spawn's birth draws
     /// by (`MobSeed::zoned`).
@@ -862,8 +883,9 @@ impl MobKind {
                     let shoots = shot.is_some_and(libretrv_content::tables::ShotTimes::whole);
                     let leaps = leap_ends(keys, prefab, used).is_some();
                     let throws = throw_ends(keys, prefab, used).is_some();
+                    let patterned = pattern_times(keys, &prefab.path, used).is_some();
                     let swung = swings.get(&prefab.path, &used.path).is_some();
-                    swung || casts(used) || shoots || leaps || throws
+                    swung || casts(used) || shoots || leaps || throws || patterned
                 }
             };
             read && used.use_states().all(fires)
@@ -919,7 +941,8 @@ impl MobKind {
         let throws = behaviour.filter(|b| b.is(THROWER_BRAIN));
         let basic = behaviour.and_then(ShooterBasic::of);
         let melee = behaviour.is_some_and(|behaviour| behaviour.is("meleeBasic"));
-        let plan = behaviour.filter(|_| boss || melee || whole).map(|brain| {
+        let plan = behaviour.filter(|_| boss || melee || throws.is_some() || whole);
+        let plan = plan.map(|brain| {
             let near = brain.near;
             let slots = prefab.brain_abilities();
             let phases = prefab.phases.as_ref().map(|phases| {
@@ -955,11 +978,13 @@ impl MobKind {
                 }),
             }
         });
-        // A roster birth draws as a `meleeBoss` or a `meleeBasic`, its period from its draw, a
-        // zone spawn's where whole.
+        // A roster birth draws as a `meleeBoss`, a `meleeBasic` or a `throwerBasic`, its period
+        // from its draw (OBSERVED aw and na: lair and mini bosses' uses f3 × stat 24 apart from
+        // draw to draw, 13 gaps at 1.3 s and 5 at 2.0 s, the mushroom cave boss's throws among
+        // them), a zone spawn's where whole.
         let zone_plan = (plan.clone()).filter(|_| !boss && whole).map(Arc::new);
         let (roster, from_end) = (!boss, false);
-        let plan = plan.filter(|_| boss || melee);
+        let plan = plan.filter(|_| boss || melee || throws.is_some());
         let plan = plan.map(|plan| {
             Arc::new(BossPlan {
                 roster,
@@ -1105,6 +1130,9 @@ fn boss_moves(
                 .or(own
                     .and_then(|own| throw_ends(keys, prefab, own))
                     .map(f64::from))
+                .or(own
+                    .and_then(|own| pattern_times(keys, &prefab.path, own))
+                    .map(|(_, end)| f64::from(end)))
                 .map(secs);
             let cooldown = own.and_then(|own| own.swing.as_deref().map(|swing| swing.cooldown));
             let cooldown = cooldown.or(cast.map(|cast| cast.cooldown));
@@ -1113,6 +1141,8 @@ fn boss_moves(
             let cooldown = cooldown.or(own.and_then(|own| Some(own.leap.as_deref()?.cooldown)));
             let thrown_cools = own.and_then(|own| Some(own.thrower.as_deref()?.thrower.cooldown));
             let cooldown = cooldown.or(thrown_cools);
+            let pattern_cools = own.and_then(|own| Some(own.pattern.as_deref()?.cooldown));
+            let cooldown = cooldown.or(pattern_cools);
             Some(BossMove {
                 slot,
                 weight: sequence.weight,
@@ -1136,6 +1166,27 @@ fn throw_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f
     let times = keys.get(&creature.path, &used.thrower.as_deref()?.state)?;
     let [throw, end] = THROW_EVENTS.map(|event| times.first(event));
     Some(throw?.max(end?))
+}
+
+/// When `creature`'s use of `used`'s spawn pattern spawns and when it ends, its state read: it
+/// spawns at the state's `hit_begin`, else at its `interruptible` (FACT `FUN_1407966b0`: events 0
+/// and 3), at its begin for one of no state (FACT `FUN_140796990`), and ends at its
+/// `interruptible`, else at its state's end, not before it spawned (ours, as a mob's use is
+/// released at it); `None` for a state of neither key.
+pub(crate) fn pattern_times(
+    keys: &CreatureKeys,
+    creature: &str,
+    used: &Prefab,
+) -> Option<(f32, f32)> {
+    let pattern = used.pattern.as_deref()?;
+    if pattern.state.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let times = keys.get(creature, &pattern.state)?;
+    let end = times.first(INTERRUPTIBLE);
+    let spawns = times.first(PATTERN_EVENTS[0]).or(end)?;
+    let whole: f32 = times.clips.iter().map(|clip| clip.duration).sum();
+    Some((spawns, end.unwrap_or(whole).max(spawns)))
 }
 
 /// The latest `creature`'s use of `used`'s leap ends, its states read: at its landing's hit after
@@ -1232,6 +1283,10 @@ pub const TIER_TOLD: [usize; 4] = [
 /// A mob's health and stats at a zone level, by its role and its prefab (mob_tiers.yaml).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TierStats {
+    /// The zone level its numbers are of: the world's, clamped to the table, or Novice's for an
+    /// `untiered` prefab, which its birth tells in 0x56 f10 (OBSERVED: every tiered world's npc
+    /// births, aw 5,781 and na 210; the untiered ones 0).
+    pub level: u8,
     /// Its health at birth.
     pub max_health: f64,
     /// Its stats: its level's physical and spell damage, stability and Dark, its stat 12 by its
@@ -1243,7 +1298,8 @@ impl TierStats {
     /// A mob of `role` with `prefab` at zone level `level` (mob_tiers.yaml): the level's row (level
     /// 0's for an `untiered` prefab, level 15's past it), its health the row's times the prefab's
     /// health factor plus the role's `health_add`, its stat 12 the row's times the prefab's and
-    /// the role's damage factors, its stats 0, 1, 6 and 40 the row's. A prefab no row fits, or
+    /// the role's damage factors, its stats 0, 1 and 6 the row's, and 40 the row's times the
+    /// role's Dark factor. A prefab no row fits, or
     /// none, has factors 1 and 1.
     #[must_use]
     pub fn of(data: &Data, level: u8, role: MobRole, prefab: Option<&Prefab>) -> Self {
@@ -1257,6 +1313,7 @@ impl TierStats {
             _ => crate::worlds::ZoneLevel::clamped(level.into()),
         };
         let row = tiers.level(level);
+        let level = level.get();
         let (health, damage) = own.map_or((1.0, 1.0), |own| (own.health, own.damage));
         let role = role.factors(&tiers.roles);
         let mut values = [0.0; crate::stats::STAT_COUNT];
@@ -1265,8 +1322,9 @@ impl TierStats {
         values[crate::combat::PHYSICAL_DAMAGE] = row.physical;
         values[crate::combat::SPELL_DAMAGE] = row.physical;
         values[crate::combat::STABILITY] = row.stability;
-        values[crate::combat::DARK] = row.dark;
+        values[crate::combat::DARK] = row.dark * role.dark;
         Self {
+            level,
             max_health: row.health * (health + role.health_add),
             stats: CombatStats::from_values(values),
         }
@@ -1369,6 +1427,7 @@ impl MobSeed {
             .with_body(kind.bounds, kind.gravity)
             .with_attack(kind.attack.clone());
         seed.prefab = Some(Arc::clone(&kind.prefab));
+        seed.crowds = kind.prefab.crowds;
         seed.search = kind.prefab.search.unwrap_or(ROSTER_SEARCH);
         seed.reach = kind.reach;
         seed.walks = kind.walks;
@@ -1442,7 +1501,9 @@ impl MobSeed {
         self
     }
 
-    /// A melee mob of `kind` of `role` with `prefab` at zone level `level` ([`TierStats::of`]).
+    /// A melee mob of `kind` of `role` with `prefab` at zone level `level` ([`TierStats::of`]),
+    /// telling its tier's level but 0, which a birth leaves out (OBSERVED: Novice births of form A
+    /// without 0x56 f10, aw 269 and na 40).
     pub fn of_tier(
         kind: impl Into<String>,
         data: &Data,
@@ -1452,6 +1513,7 @@ impl MobSeed {
     ) -> Self {
         let tier = TierStats::of(data, level, role, prefab);
         Self {
+            level: (tier.level > 0).then_some(i32::from(tier.level)),
             stats: tier.stats,
             told: tier.told().collect(),
             boss: role.is_boss(),
@@ -1685,8 +1747,8 @@ pub(crate) enum Act {
     /// Its swing lands on the player entity `target`, with `power` times its swing's damage (1
     /// but for a boss's moves).
     Hit { target: EntityId, power: f32 },
-    /// It came home: `Sim::tick_mobs` makes its vitals whole, telling `MobHealed` when they were
-    /// not.
+    /// It came home and heals: `Sim::tick_mobs` regenerates its vitals until they are whole
+    /// ([`Brain::healed`]).
     Home,
     /// The cooldown of its drawn ability in `slot` ended ([`Drawing::cooling`]).
     Cooled { slot: u8 },
@@ -1739,6 +1801,10 @@ enum State {
     Chase { target: EntityId },
     /// Walking back home (no aggro on the way).
     Return,
+    /// Home from its give-up, healing until it is whole ([`Brain::healed`]); it takes a target as
+    /// when idle, but neither wanders nor draws (OBSERVED aw: a heal held its mob in state 3 until
+    /// its health was full or its next aggro).
+    Heal,
     /// A walking minion on its way to its owner ([`Leader`]).
     Follow,
     /// In a `meleeBoss`'s `idlewander` past its leash ([`Wander`]), walking to `to` or standing.
@@ -1876,6 +1942,9 @@ pub(crate) struct Brain {
     /// Whether the players were last told it runs (its chase, the walking modifier off) rather
     /// than walks (its birth's activation and a give-up, the modifier on).
     running: bool,
+    /// Whether a shooter's walking slow was last told negated, as its back-off's
+    /// ([`Brain::walking_slow`]).
+    backs: bool,
     /// Where a shooting mob looks while it fights: its target's bearing
     /// (docs/research/s8-mob-attacks.md section 8.2); `None` when it looks ahead.
     look: Option<f32>,
@@ -1989,6 +2058,8 @@ pub(crate) struct Brain {
     leader: Option<Leader>,
     /// Its chase's path, while it chases ([`Brain::route`]).
     route: Option<Route>,
+    /// How a walking minion that shoots moves in its fight ([`Brain::shooting`]).
+    shooting: Option<Tactics>,
 }
 
 impl Brain {
@@ -2034,6 +2105,7 @@ impl Brain {
             tactic_until: now,
             circle_weight: 1.0,
             running: false,
+            backs: false,
             look: None,
             cast_until: None,
             fight_from: now,
@@ -2098,7 +2170,21 @@ impl Brain {
             untaunted: false,
             leader: None,
             route: None,
+            shooting: None,
         }
+    }
+
+    /// This mind moving in its fight as a `shootattack` does by `tactics` ([`Brain::tactics`]): a
+    /// walking minion's `minionShooter`, whose state 2 is that node (FACT `FUN_14074ed20`).
+    pub(crate) fn shooting(mut self, tactics: Tactics) -> Self {
+        self.shooting = Some(tactics);
+        self
+    }
+
+    /// How it moves in its fight when it shoots: a drawing `shooterBasic`'s plan, else its own
+    /// ([`Brain::shooting`]).
+    fn shoots(&self) -> Option<Tactics> {
+        self.plan().and_then(|plan| plan.shoots).or(self.shooting)
     }
 
     /// This mind thrown from `from` at `velocity`: it falls under its gravity until it lands, and
@@ -2119,7 +2205,7 @@ impl Brain {
     pub(crate) fn retarget(&mut self, now: Instant, target: EntityId, acts: &mut Vec<Act>) {
         self.state = State::Chase { target };
         self.new_chase(now, target);
-        self.running = true;
+        (self.running, self.backs) = (true, false);
         self.engaged = now;
         self.fight_from = now;
         self.swing = None;
@@ -2499,6 +2585,19 @@ impl Brain {
         self.velocity != [0.0; 3]
     }
 
+    /// Whether it heals at home ([`Act::Home`]).
+    pub(crate) fn healing(&self) -> bool {
+        self.state == State::Heal
+    }
+
+    /// Its vitals are whole again at `now` (`Sim::tick_mobs`): its heal ends and it idles.
+    pub(crate) fn healed(&mut self, now: Instant) {
+        if self.state == State::Heal {
+            self.state = State::Idle;
+            self.next_think = now + self.ai.wander_think;
+        }
+    }
+
     pub(crate) fn dead(&self) -> bool {
         self.state == State::Dead
     }
@@ -2511,7 +2610,7 @@ impl Brain {
             State::Return => Some(MobState::GiveUp),
             State::Follow => Some(MobState::Follow),
             State::Dead => Some(MobState::Dead),
-            State::Idle | State::Walk | State::Wander { .. } => None,
+            State::Idle | State::Walk | State::Wander { .. } | State::Heal => None,
         }
     }
 
@@ -2521,11 +2620,11 @@ impl Brain {
     pub(crate) fn shown_slows(&self) -> Option<(Option<f32>, Option<f32>)> {
         let ranged = match &self.attack {
             MobAttack::Ranged(ranged) => ranged.tactics(),
-            _ => self.plan()?.shoots?,
+            _ => self.shoots()?,
         };
         matches!(self.state, State::Chase { .. }).then(|| {
             (
-                (!self.running).then_some(ranged.walk_slow),
+                self.walking_slow(ranged.walk_slow),
                 self.cast_until.map(|_| ranged.cast_slow),
             )
         })
@@ -2577,7 +2676,7 @@ impl Brain {
             // The hit's frame tells the chase, the walking modifier off with it.
             self.state = State::Chase { target: attacker };
             self.new_chase(now, attacker);
-            self.running = true;
+            (self.running, self.backs) = (true, false);
             self.fight_from = clock;
         }
         self.engaged = clock;
@@ -2702,6 +2801,13 @@ impl Brain {
                     self.wander(now, here, &mut acts);
                 }
             }
+            State::Heal => {
+                if let Some(target) = self.aggro(now) {
+                    self.take(now, here, target);
+                    acts.push(Act::State(MobState::Chase { target }));
+                    self.chase(now, here, players, &mut acts);
+                }
+            }
             State::Chase { .. } => self.chase(now, here, players, &mut acts),
             State::Return => {
                 // Held on its way home this long, it makes its home where it stands. One back from
@@ -2720,13 +2826,12 @@ impl Brain {
                     let over = [self.home[0], here[1], self.home[2]];
                     let stop = if back.is_some() { over } else { self.home };
                     self.set_motion(now, stop, [0.0; 3], &mut acts);
-                    self.state = State::Idle;
-                    self.next_think = now + self.ai.wander_think;
+                    // It heals there until it is whole, then idles ([`Brain::healed`]).
+                    self.state = State::Heal;
                     // A roster birth home wanders again (ours).
                     if let Some(drawing) = self.drawing.as_deref_mut() {
                         drawing.fought &= !drawing.plan.roster;
                     }
-                    acts.push(Act::State(MobState::Idle));
                     acts.push(Act::Home);
                 }
             }
@@ -2899,7 +3004,7 @@ impl Brain {
         self.engaged = now;
         self.fight_from = now;
         self.next_swing = self.next_swing.max(now);
-        self.running = true;
+        (self.running, self.backs) = (true, false);
         if let Some(drawing) = &mut self.drawing {
             // Its leash runs from here (FACT `FUN_140613620`), a roster birth's from its home.
             if !drawing.plan.roster {
@@ -3326,7 +3431,7 @@ impl Brain {
                 });
             }
             self.boss_swing = None;
-            self.running = false;
+            (self.running, self.backs) = (false, false);
             let returns = leashed && self.plan().is_some_and(|plan| plan.returns);
             // Past its leash a `meleeBoss` drops its target for its `idlewander`.
             let wanders = leashed && wander.is_some();
@@ -3402,8 +3507,8 @@ impl Brain {
             acts.push(Act::Swing { target, slot: 0 });
             return;
         }
-        // A drawing `shooterBasic` moves as the firefly does.
-        if let Some(tactics) = self.plan().and_then(|plan| plan.shoots) {
+        // A drawing `shooterBasic` moves as the firefly does, and so does a minion shooter.
+        if let Some(tactics) = self.shoots() {
             self.tactics(now, here, at, &tactics, acts);
             return;
         }
@@ -3615,7 +3720,10 @@ impl Brain {
         let walk = self.ai.chase_speed() * ranged.walk_slow;
         let way = if self.tactic == Tactic::BackAway {
             if away < ranged.keep_away {
-                // It backs away for as long as the target stays near (FACT).
+                // It backs away for as long as the target stays near (FACT), facing its way: its
+                // flee path's next cell (FACT `FUN_140612780`, `FUN_140705120`), which the client
+                // shows walking backwards, its model turned to the target by locomotion 6 (FACT
+                // `FUN_140778750`), its walking slow negated ([`Brain::walking_slow`]).
                 self.tactic_until = now + TACTIC_PERIOD;
                 Some((towards + std::f32::consts::PI, walk))
             } else {
@@ -3657,19 +3765,20 @@ impl Brain {
         let due = now.saturating_duration_since(self.steered) >= self.ai.steer_period;
         let held = self.held.is_some();
         let running = pace > walk;
+        let backs = !running && self.tactic == Tactic::BackAway;
         // A rooted one keeps its course and pace for when it may move again, and one whose turn
         // is held its course, as in a chase.
         if !self.rooted()
             && self.turns()
             && ((!self.on_course() && !held)
                 || ((due || held) && off > self.ai.steer_angle)
-                || running != self.running
+                || (running, backs) != (self.running, self.backs)
                 || (speed - self.told_speed).abs() > 1e-3)
         {
-            if running != self.running {
-                self.running = running;
+            if (running, backs) != (self.running, self.backs) {
+                (self.running, self.backs) = (running, backs);
                 acts.push(Act::Pace {
-                    slow: (!running).then_some(ranged.walk_slow),
+                    slow: self.walking_slow(ranged.walk_slow),
                     casting,
                 });
             }
@@ -3677,6 +3786,13 @@ impl Brain {
             self.yaw = heading;
             self.set_motion(now, here, velocity, acts);
         }
+    }
+
+    /// The walking slow a shooter of `slow` is told while it walks, `None` while it runs: negated
+    /// while it backs away, its speed mode 4 (FACT `FUN_14077af10`: MovementSpeed × −0x56 f13;
+    /// OBSERVED aw, 6 of 6 back-offs told ×−0.4 with locomotion 6, facing their way).
+    fn walking_slow(&self, slow: f32) -> Option<f32> {
+        (!self.running).then_some(if self.backs { -slow } else { slow })
     }
 
     /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`), which holds
@@ -3942,16 +4058,22 @@ impl Brain {
         }
     }
 
-    /// Whether crowding pushes it now ([`Brain::crowd`]).
+    /// Whether crowding pushes it now, and counts it in a neighbour's crowd ([`Brain::crowd`]):
+    /// alive with its 0x56 f16 (FACT `FUN_14077b610` counts a neighbour by its own f16).
     pub(crate) fn crowds(&self) -> bool {
         self.crowds && !self.dead()
     }
 
-    /// Its crowd at `now`, the live mobs but itself at `others`: the push it gives a mob crowding
-    /// pushes ([`crowding`]), which its think takes up.
+    /// Its crowd at `now`, the live crowding mobs but itself at `others`: the push it gives a mob
+    /// crowding pushes ([`crowding`]), which its think takes up; none while a stun holds it (FACT:
+    /// the stun's lock bit returns `FUN_14077b610` at once).
     pub(crate) fn crowd(&mut self, now: Instant, others: impl IntoIterator<Item = [f32; 3]>) {
         if self.crowds() {
-            self.crowd = crowding(self.position(now), others);
+            self.crowd = if self.stunned {
+                [0.0; 2]
+            } else {
+                crowding(self.position(now), others)
+            };
         }
     }
 
@@ -4100,6 +4222,9 @@ pub(crate) struct Mind {
     pub(crate) unhurt_until: Option<Instant>,
     /// What a hit takes of it ([`MobSeed::clamp`]).
     pub(crate) clamp: Option<HitClamp>,
+    /// Since when it last regenerated in its heal at home ([`Brain::healing`]); `None` while it
+    /// does not heal.
+    pub(crate) healed_at: Option<Instant>,
     /// Whether a Titan's zone spawn bore it: it counts against tuning.yaml's
     /// `world.titan_summons`, not its `max_mobs`.
     pub(crate) summoned: bool,
@@ -4144,6 +4269,7 @@ impl Mind {
             cooling: BTreeMap::new(),
             pinata: None,
             boss_of: None,
+            healed_at: None,
             summoned: false,
             ranked: seed.ranked,
             world_health: seed

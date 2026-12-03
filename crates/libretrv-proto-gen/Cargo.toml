@@ -4,6 +4,7 @@ description = "Generates Rust message codecs from the protocol/ YAML schema sets
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

@@ -61,6 +61,9 @@ pub struct PlayerProfile {
     /// The styles it put over its gear, by class wire number and then item type: the style's
     /// name (0x1B6, `super::look`).
     pub styles: BTreeMap<i64, BTreeMap<i64, String>>,
+    /// Its classes' heads as the barbershop made them, by class wire number (0xDC f5 and f6,
+    /// `super::look`).
+    pub heads: super::look::CustomHeads,
     /// The hide bits of its weapon slot, element 0 of 0x84 field 2, as its client last set them
     /// (riding, gliding, building; `crate::world::actions`): while any is set its weapon is off
     /// its model.
@@ -164,6 +167,10 @@ pub struct PlayerProfile {
     /// The polymorph it wears (`libretrv_world::Registry::polymorph`): its rig, animation set,
     /// footsteps and hidden slots while held.
     pub form: Option<Polymorph>,
+    /// What it rides as the others' copies are spawned with it, in 0xA2
+    /// ([`crate::protocol::MountState`]); `None` leaves 0xA2 at the client's defaults, as its own
+    /// entity has it.
+    pub mount: Option<crate::protocol::MountState>,
 }
 
 /// What an account earned of the collectables: its rows, each kind's keys as the builder spells
@@ -233,6 +240,7 @@ impl PlayerProfile {
             stats: None,
             unbound: BTreeSet::new(),
             styles: BTreeMap::new(),
+            heads: BTreeMap::new(),
             weapon_hidden: 0,
             pole: String::new(),
             costumes: BTreeMap::new(),
@@ -270,6 +278,7 @@ impl PlayerProfile {
             progression: Vec::new(),
             fuel: Vec::new(),
             form: None,
+            mount: None,
         }
     }
 
@@ -305,6 +314,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_form(mut self, form: Option<Polymorph>) -> Self {
         self.form = form;
+        self
+    }
+
+    /// This profile riding as `mount` says (see [`PlayerProfile::mount`]).
+    #[must_use]
+    pub fn with_mount(mut self, mount: crate::protocol::MountState) -> Self {
+        self.mount = Some(mount);
         self
     }
 
@@ -523,6 +539,13 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with its barbershop heads (see [`PlayerProfile::heads`]).
+    #[must_use]
+    pub fn with_heads(mut self, heads: super::look::CustomHeads) -> Self {
+        self.heads = heads;
+        self
+    }
+
     /// This profile with `styles` (see [`PlayerProfile::styles`]).
     #[must_use]
     pub fn with_styles(mut self, styles: BTreeMap<i64, BTreeMap<i64, String>>) -> Self {
@@ -678,6 +701,7 @@ impl fmt::Debug for PlayerProfile {
             .field("launcher", &self.launcher.as_ref().map(|item| &item.path))
             .field("boat", &self.boat.particles.len())
             .field("form", &self.form.as_ref().map(|form| &form.skeleton))
+            .field("mount", &self.mount)
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

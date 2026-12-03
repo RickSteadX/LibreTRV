@@ -17,15 +17,20 @@
 //!   [`libretrv_content::tables::ChannelUse`]); a player's goes through the same `Sim::shape_hits`.
 //! - A mob's 0x78 slows it at its begin and its states run the rest (`crate::mobs`'s `leap`). A
 //!   player's walker wears no block (`Sim::wear_from`).
+//! - A mob's 0x246 spawns its prefabs once, at its state's `hit_begin` or else its
+//!   `interruptible`, each where its shape puts it from the mob's feet and facing, a ring's
+//!   around it (FACT `FUN_1407966b0`, `FUN_1407967e0`, `FUN_14086c630`; `crate::mobs`'s
+//!   `pattern_times`); a roster birth's bullets land as its plain swing (ours, as its plain swing
+//!   lands its other uses).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use libretrv_content::tables::{
-    ChannelUse, DamageParameters, MeleeVolume, Modifier, Prefab, SwingPath,
+    ChannelUse, DamageParameters, MeleeVolume, Modifier, Prefab, SpawnPattern, SwingPath,
 };
 
-use super::Target;
+use super::{EntitySpawn, SHOT_MASK, ShotHit, Target};
 use crate::attack::{self, AttackReach};
 use crate::combat::{Anchor, MeleeReach, Sweep};
 use crate::events::{EntityId, Outgoing, WorldEvent};
@@ -176,6 +181,9 @@ impl Sim {
         let path = ability.and_then(|ability| content.swings.get(creature, &ability.path));
         let second = ability.and_then(|ability| content.swings.second(creature, &ability.path));
         let shots = ability.and_then(|ability| content.shots.get(creature, &ability.path));
+        let pattern = ability.and_then(|ability| ability.pattern.as_deref());
+        let patterned = ability
+            .and_then(|ability| crate::mobs::pattern_times(&content.keys, creature, ability));
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
         let channel = ability.and_then(|ability| ability.channel.as_deref());
         let cast = ability.and_then(|ability| ability.self_cast.as_deref());
@@ -191,6 +199,13 @@ impl Sim {
         if let Some(ability) = leaps.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
             fired = 1;
             events.extend(self.leap_begins(id, (item, ability)));
+        }
+        if let (Some(pattern), Some((spawns, _))) = (pattern, patterned)
+            && fired == 0
+            && spawns <= elapsed
+        {
+            fired = 1;
+            events.extend(self.pattern_spawns(blocks, id, pattern, now));
         }
         if let (Some(ability), Some(channel), Some(path)) = (ability, channel, path)
             && let Some((_, _, hit)) = ability.hits.first()
@@ -241,7 +256,8 @@ impl Sim {
                 _ => path.duration,
             })
             .or(shots
-                .map(|shots| (shots.interruptible.filter(|_| released)).unwrap_or(shots.duration)));
+                .map(|shots| (shots.interruptible.filter(|_| released)).unwrap_or(shots.duration)))
+            .or(patterned.map(|(_, end)| end));
         let ends = !lasts.is_some_and(|duration| elapsed < duration);
         let shooter = ability.and_then(|ability| ability.shooter.as_deref());
         let swung = ability.and_then(|ability| ability.swing.as_deref());
@@ -269,6 +285,53 @@ impl Sim {
         let slows = ability.and_then(Prefab::use_slow);
         if ends && slows.is_some() {
             events.extend(self.swing_slow(id, item, None));
+        }
+        events
+    }
+
+    /// The spawns of the creature `id`'s spawn `pattern`, each where its shape puts it from `id`'s
+    /// feet and facing (module docs): what flies as a creature's shot, a roster birth's landing as
+    /// its plain swing (`Sim::mob_shot`'s form).
+    fn pattern_spawns(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        pattern: &SpawnPattern,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(at) = self.at(id, now) else {
+            return Vec::new();
+        };
+        let yaw = self.yaw(id).unwrap_or(0.0);
+        let roster = self.ents.brain.get(&id).filter(|mind| {
+            let plan = mind.ai.plan();
+            plan.is_some_and(|plan| plan.roster)
+        });
+        let swing = roster.map(|mind| mind.swing);
+        let mut events = Vec::new();
+        for (index, prefab) in pattern.spawns.iter().enumerate() {
+            let Some((position, velocity, facing)) = pattern.place(index, at, yaw) else {
+                continue;
+            };
+            let flies =
+                (self.content.prefabs.get(prefab)).is_some_and(|own| own.projectile.is_some());
+            let spawn = EntitySpawn {
+                yaw: Some(facing),
+                velocity,
+                mask: flies.then_some(SHOT_MASK),
+                shot: flies,
+                ..EntitySpawn::new(prefab, position, id)
+            };
+            let spawn = match swing.filter(|_| flies) {
+                Some(swing) => EntitySpawn {
+                    inherit: Some(Vec::new()),
+                    hit: ShotHit::DamageOnly,
+                    swing: Some(swing),
+                    ..spawn
+                },
+                None => spawn,
+            };
+            events.extend(self.spawn_at(blocks, spawn, now, 0));
         }
         events
     }

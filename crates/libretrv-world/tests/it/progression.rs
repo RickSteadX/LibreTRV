@@ -79,6 +79,7 @@ fn chart() -> ProgressionSystem {
         }],
         unlock_cap: -1,
         upgrade_cap: -1,
+        downgrade: false,
         reset_mode: 0,
         reset_cost: cost(KEY, 1),
         nodes: nodes
@@ -180,17 +181,84 @@ fn a_chart_unlocks_by_keys_upgrades_by_spheres_and_refunds_with_its_paths_and_ro
     assert_eq!(end, ids(&["r.a.0.a", "r.a.0", "r.a"]));
     assert!(wear.is_empty() && pay.is_empty(), "the root stays on");
     assert_eq!(refunded.upgrades, ids(&["r"]));
-    assert_eq!(refunded.refund(&chart, &rich), Err(Refusal::Nothing));
     assert_eq!(refunded.unlocked, ids(&["r.a"]));
     assert_eq!(
         refunded.open(&chart, &rich),
         ["r", "r.a", "r.a.0", "r.a.0.a"].into()
     );
+}
 
-    // A client's downgrade and a reset change nothing.
+/// The exe's gate of a refund (FACT `FUN_1405e3430` through `FUN_1405e35f0`): a status that holds
+/// an upgrade, the system's reset mode 0 and the reset cost held. The roots alone pass and pay
+/// the cost; a system of another mode refuses it whatever is held.
+#[test]
+fn a_refund_follows_the_exe_gate() {
+    let chart = chart();
+    let rich = bag(20, 10);
+    let fresh = Status::new(&chart);
+    let refunded = fresh.refund(&chart, &rich).unwrap();
     assert_eq!(
-        refunded.client_downgrade(&chart, "r"),
+        (refunded.take, refunded.give, refunded.end, refunded.wear),
+        (cost(KEY, 1), Vec::new(), Vec::new(), Vec::new())
+    );
+    assert_eq!(refunded.status, fresh);
+    assert_eq!(fresh.refund(&chart, &bag(0, 0)), Err(Refusal::Cost));
+    assert_eq!(
+        Status::default().refund(&chart, &rich),
+        Err(Refusal::Nothing)
+    );
+    for mode in [1, 2] {
+        let other = ProgressionSystem {
+            reset_mode: mode,
+            ..chart.clone()
+        };
+        assert_eq!(fresh.refund(&other, &rich), Err(Refusal::Reset));
+    }
+}
+
+/// A client's `Downgrade` follows the system's f7 and a `ResetSystem` its reset mode f8 (FACT,
+/// the sysdef reader `FUN_1408192d0` and the gates `FUN_140817780`, `FUN_1405e3430`): with f7
+/// off a downgrade is refused, with it on it is the authority's; a reset asks mode 1, takes the
+/// reset cost, gives nothing back and holds the creation roots again, the unlocks kept.
+#[test]
+fn downgrade_and_reset_follow_the_sysdef_fields() {
+    let chart = chart();
+    let rich = bag(20, 10);
+    let mut status = Status::new(&chart);
+    for (id, unlock) in [("r.a", true), ("r.a", false), ("r.a.0", false)] {
+        let change = match unlock {
+            true => status.unlock(&chart, id, &rich),
+            false => status.upgrade(&chart, id, &rich),
+        };
+        status = change.unwrap().status;
+    }
+    assert_eq!(status.upgrades, ids(&["r", "r.a", "r.a.0"]));
+
+    // f7 off (every file): refused. On: the minor star ends, its sphere back.
+    assert_eq!(
+        status.client_downgrade(&chart, "r.a.0"),
         Err(Refusal::Downgrade)
     );
-    assert_eq!(refunded.reset(&chart), Err(Refusal::Reset));
+    let allowing = ProgressionSystem {
+        downgrade: true,
+        ..chart.clone()
+    };
+    let down = status.client_downgrade(&allowing, "r.a.0").unwrap();
+    assert_eq!((down.end, down.give), (ids(&["r.a.0"]), cost(SPHERE, 1)));
+
+    // Mode 0 (the Star Chart's) refuses a reset; mode 1 takes the key and nothing comes back.
+    assert_eq!(status.reset(&chart, &rich), Err(Refusal::Reset));
+    let resetting = ProgressionSystem {
+        reset_mode: 1,
+        ..chart.clone()
+    };
+    assert_eq!(status.reset(&resetting, &bag(0, 0)), Err(Refusal::Cost));
+    let reset = status.reset(&resetting, &rich).unwrap();
+    assert_eq!(
+        (reset.take, reset.give, reset.end, reset.wear),
+        (cost(KEY, 1), Vec::new(), ids(&["r.a.0", "r.a"]), Vec::new())
+    );
+    assert_eq!(reset.status.upgrades, ids(&["r"]));
+    assert_eq!(reset.status.unlocked, ids(&["r.a"]));
+    assert_eq!(status.refund(&resetting, &rich), Err(Refusal::Reset));
 }

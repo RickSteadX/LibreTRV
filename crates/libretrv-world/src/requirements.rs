@@ -20,7 +20,10 @@
 //!   f8, OBSERVED: the tutorial's feed trough, whose recipe asks `harvest_feed`, crafted after
 //!   that step's completion); with field 2 or 3 other than 0 it fails, their meaning UNKNOWN (field
 //!   3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly;
-//! - `tags` never holds.
+//! - `tags` holds when the player holds every tag its field 0 lists, as the host says
+//!   ([`crate::CraftRequest::tagged`]; trvd: the tags of its held progression upgrades, INFERRED
+//!   from the names: gearcrafting's `gearcrafting_tier_2` upgrade tag and the Crystal 2 recipes'
+//!   `tags ["gearcrafting_tier_2"]`); a tag no upgrade gives never holds.
 //!
 //! Any other type, or a mode not listed, fails closed and is logged once. A piñata's throw tests
 //! its item's `worldtype` nodes alone ([`world_allows`]).
@@ -53,6 +56,8 @@ pub(crate) struct Subject<'a> {
     pub(crate) lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
     /// Whether it completed an objective, as the host says ([`crate::CraftRequest::completed`]).
     pub(crate) completed: &'a dyn Fn(&str) -> bool,
+    /// Whether it holds a tag, as the host says ([`crate::CraftRequest::tagged`]).
+    pub(crate) tagged: &'a dyn Fn(&str) -> bool,
     /// Its TRV mastery level, the host's.
     pub(crate) mastery: u32,
     /// Its place in the club of the club's world it is in; `None` in any other world.
@@ -118,7 +123,12 @@ impl Subject<'_> {
                 (Some(Param::Text(id)), None | Some(0), None | Some(0)) => (self.completed)(id),
                 _ => unknown(node),
             },
-            "tags" => false,
+            "tags" => match node.param(0) {
+                Some(Param::Texts(tags)) => {
+                    !tags.is_empty() && tags.iter().all(|tag| (self.tagged)(tag))
+                }
+                _ => unknown(node),
+            },
             "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
             "worldtype" => world_allows(std::slice::from_ref(node), self.world),
             "clubpermission" => int(node, 0)

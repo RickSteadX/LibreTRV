@@ -292,15 +292,17 @@ roster:
 # The Good Karma NPCs, not mobs a player fights and not `!spawn`'s: FACT their tags noaggro, noxp and noaffix, their
 # brains wanderer or immobile, team 1 and an adventure source (0x336). OBSERVED aw: born at their tier's health and
 # level like the open ground's mobs, 1 to 5 births in their zones' `*_goodkarma_spawns` layers (the comment's).
+# `layers`: the layers whose zones trvd places one in (libretrv_world::npcs), each the zone the capture saw it born in
+# (OBSERVED); the pirate-hat pebble's isles list no such layer, so trvd places none.
 good_karma:
-  - {name: monkey_martialarts_ore_common, prefab: npc/goodkarma/monkey_martialarts_ore_common}  # OBSERVED aw: highlands
-  - {name: monkey_martialarts_ore_ice, prefab: npc/goodkarma/monkey_martialarts_ore_ice}        # OBSERVED aw: tundra
-  - {name: monkey_martialarts_ore_fire, prefab: npc/goodkarma/monkey_martialarts_ore_fire}      # OBSERVED aw: dragon
-  - {name: monkey_martialarts_ore_rare, prefab: npc/goodkarma/monkey_martialarts_ore_rare}      # OBSERVED aw: candy
-  - {name: monkey_martialarts_bulb_moon, prefab: npc/goodkarma/monkey_martialarts_bulb_moon}    # OBSERVED aw: spires
-  - {name: monkey_martialarts_plasma, prefab: npc/goodkarma/monkey_martialarts_plasma}          # OBSERVED aw: neon city
-  - {name: monkey_martialarts_gl_ashen_fern, prefab: npc/goodkarma/monkey_martialarts_gl_ashen_fern}  # OBSERVED aw: giantlands' lower level
-  - {name: monkey_martialarts_gl_irradiant_powercell, prefab: npc/goodkarma/monkey_martialarts_gl_irradiant_powercell}  # OBSERVED aw: giantlands' upper level
+  - {name: monkey_martialarts_ore_common, prefab: npc/goodkarma/monkey_martialarts_ore_common, layers: [highlands_goodkarma_spawns]}  # OBSERVED aw: highlands
+  - {name: monkey_martialarts_ore_ice, prefab: npc/goodkarma/monkey_martialarts_ore_ice, layers: [tundra_goodkarma_spawns]}        # OBSERVED aw: tundra
+  - {name: monkey_martialarts_ore_fire, prefab: npc/goodkarma/monkey_martialarts_ore_fire, layers: [dragon_goodkarma_spawns]}      # OBSERVED aw: dragon
+  - {name: monkey_martialarts_ore_rare, prefab: npc/goodkarma/monkey_martialarts_ore_rare, layers: [candy_goodkarma_spawns]}      # OBSERVED aw: candy
+  - {name: monkey_martialarts_bulb_moon, prefab: npc/goodkarma/monkey_martialarts_bulb_moon, layers: [spires_goodkarma_spawns]}    # OBSERVED aw: spires
+  - {name: monkey_martialarts_plasma, prefab: npc/goodkarma/monkey_martialarts_plasma, layers: [neoncity_goodkarma_spawns]}          # OBSERVED aw: neon city
+  - {name: monkey_martialarts_gl_ashen_fern, prefab: npc/goodkarma/monkey_martialarts_gl_ashen_fern, layers: [giantlands_lower_goodkarma_spawns]}  # OBSERVED aw: giantlands' lower level
+  - {name: monkey_martialarts_gl_irradiant_powercell, prefab: npc/goodkarma/monkey_martialarts_gl_irradiant_powercell, layers: [giantlands_upper_goodkarma_spawns]}  # OBSERVED aw: giantlands' upper level
   - {name: pebble_piratehat, prefab: npc/goodkarma/pebble_piratehat}                            # OBSERVED aw: isles sea floor
-  - {name: pebble_snowman_head, prefab: npc/goodkarma/pebble_snowman_head}                      # OBSERVED aw: tundra
-  - {name: pebble_snowman_body, prefab: npc/goodkarma/pebble_snowman_body}                      # OBSERVED aw: tundra
+  - {name: pebble_snowman_head, prefab: npc/goodkarma/pebble_snowman_head, layers: [tundra_goodkarma_spawns]}                      # OBSERVED aw: tundra
+  - {name: pebble_snowman_body, prefab: npc/goodkarma/pebble_snowman_body, layers: [tundra_goodkarma_spawns]}                      # OBSERVED aw: tundra

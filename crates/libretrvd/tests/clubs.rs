@@ -171,6 +171,202 @@ async fn an_invite_joins_a_club() {
     );
 }
 
+/// The inner types of an AS login's frames, each frame's in order.
+fn inner_types(notices: &[Vec<RawMessage>]) -> Vec<Vec<u32>> {
+    let inner = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().inner_type;
+    let frame = |frame: &Vec<RawMessage>| frame.iter().map(inner).collect();
+    notices.iter().map(frame).collect()
+}
+
+/// A's club goes in A's login frames, a frame of its own before `NM_ACCOUNT_ID`'s (OBSERVED, aw),
+/// so the club window is filled before the first world loads; B, only invited, gets none there:
+/// its invite comes after its world entry, where the client prompts (FACT `FUN_1402357c0`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn club_state_goes_in_the_login_frames() {
+    let prepare = |store: &mut Store| {
+        seed(store);
+        let invite = libretrv_store::MemberRow {
+            club: libretrv_store::ClubId(1),
+            account: AccountId(2),
+            name: None,
+            rank: 1,
+            joined_at: 1_000,
+            join_chat: true,
+            position: 0,
+            primary: false,
+        };
+        let change = [libretrv_store::ClubChange::Member(invite)];
+        store.clubs().write(Actor::server(), None, &change).unwrap();
+    };
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    let state = wire::ClubState::TYPE_ID;
+    let account_id = wire::NmAccountId::TYPE_ID;
+    let a = as_login(&harness, GLYPH_A, EMAIL_A).await.ok().unwrap();
+    let frames = inner_types(&a.notices);
+    let club_frame = frames.iter().position(|frame| frame == &[state]);
+    let id_frame = frames.iter().position(|frame| frame.contains(&account_id));
+    assert_eq!(club_frame.map(|at| at + 1), id_frame, "{frames:?}");
+    let blob = a.notices[club_frame.unwrap()][0].clone();
+    let nm = wire::NetNm::from_raw(&blob).unwrap();
+    let Ok(wire::NetNmInner::ClubState(club)) = nm.inner() else {
+        panic!("not a club state");
+    };
+    assert_eq!(club.club_id, Some(1));
+
+    let b = as_login(&harness, GLYPH_B, EMAIL_B).await.ok().unwrap();
+    let frames = inner_types(&b.notices);
+    assert!(
+        !frames.iter().flatten().any(|&inner| inner == state),
+        "{frames:?}"
+    );
+}
+
+/// A disbanded club stays in the store detached: `club.detached` lists it with its chests' filled
+/// slots, `club.restore` brings it back under a Master, who is sent it (the club window shows it
+/// again), and `club.purge` deletes an empty one with its world but refuses one whose chest holds
+/// an item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detached_club_comes_back_and_an_empty_one_purges() {
+    use libretrv_admin::results::{DetachedClub, PurgedClub};
+    use libretrv_admin::{AccountRef, ClubIdParams, ClubParams, ClubRestoreParams};
+
+    let prepare = |store: &mut Store| {
+        seed(store);
+        let two = NewClub {
+            name: "Zq Two".to_owned(),
+            kind: 0,
+            creator: AccountId(1),
+            primary: false,
+            position: 1,
+            joined_at: 1_000,
+            template: 1,
+        };
+        store.clubs().create(Actor::server(), &two).unwrap();
+        let deposit = libretrv_store::ChestRow {
+            slot: 0,
+            prefab: "item/zq_ore".into(),
+            count: 3,
+            data: None,
+        };
+        let crew = libretrv_store::ClubId(1);
+        store
+            .club_chest_items()
+            .write(crew, false, &[deposit], &[])
+            .unwrap();
+    };
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    let mut admin = harness.admin().await;
+    for club in ["Zq Crew", "Zq Two"] {
+        let disband = Request::ClubDisband(ClubParams { club: club.into() });
+        admin.call(&disband).await.unwrap();
+    }
+    let detached: Vec<DetachedClub> = admin.call_as(&Request::ClubDetached).await.unwrap();
+    let slots: Vec<(u64, u64)> = detached.iter().map(|c| (c.id, c.chest_slots)).collect();
+    assert_eq!(slots, [(1, 1), (2, 0)]);
+
+    // The club whose chest holds an item stays; the empty one goes, its world with it.
+    let purge = |club| Request::ClubPurge(ClubIdParams { club });
+    assert!(
+        admin.call(&purge(1)).await.is_err(),
+        "an item is never destroyed"
+    );
+    let purged: PurgedClub = admin.call_as(&purge(2)).await.unwrap();
+    let mut store = Store::open(&harness.db_path).unwrap();
+    assert!(
+        store
+            .worlds()
+            .get(libretrv_store::WorldId(purged.world.0.cast_signed()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .clubs()
+            .get(libretrv_store::ClubId(2))
+            .unwrap()
+            .is_none()
+    );
+
+    // A, logged in, gets its club back with its chest.
+    let mut a = enter(&harness, GLYPH_A, EMAIL_A, 66).await;
+    let restore = Request::ClubRestore(ClubRestoreParams {
+        club: 1,
+        master: AccountRef::Id(libretrv_admin::AccountId(1)),
+    });
+    let restored: ClubSummary = admin.call_as(&restore).await.unwrap();
+    assert_eq!((restored.id, restored.name.as_str()), (1, "Zq Crew"));
+    assert_eq!(
+        club_state(&mut a.as_conn).await,
+        (1, vec![(1, Val::Int(8))])
+    );
+    let detached: Vec<DetachedClub> = admin.call_as(&Request::ClubDetached).await.unwrap();
+    assert!(detached.is_empty());
+    assert_eq!(
+        store
+            .club_chest_items()
+            .load(libretrv_store::ClubId(1), false)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// The next `CLUB_STATE` on an AS connection, other `NET_NM` skipped: its custom rank names, f10,
+/// by rank.
+async fn rank_names(conn: &mut Client) -> Vec<(u64, String)> {
+    loop {
+        let message = conn.expect(wire::NetNm::TYPE_ID).await;
+        let nm = wire::NetNm::from_raw(&message).unwrap();
+        let Ok(wire::NetNmInner::ClubState(state)) = nm.inner() else {
+            continue;
+        };
+        let blob = state.club.unwrap();
+        let club = ObjectView::parse(CLUB_CLASS, blob.expose()).unwrap();
+        let Some(Val::Map(names)) = club.get(0, 10) else {
+            panic!("f10");
+        };
+        let name = |(rank, entry): (u64, Val)| match entry {
+            Val::Obj(entry) => match entry.get(0, 0) {
+                Some(Val::Str(name)) => (rank, name.clone()),
+                other => panic!("a rank name {other:?}"),
+            },
+            other => panic!("a rank name entry {other:?}"),
+        };
+        return names.into_iter().map(name).collect();
+    }
+}
+
+/// `/club setrankname "Zq Crew" Member "Crew"` comes as `CLUB_COMMAND` 14 with the rank's number
+/// (FACT `FUN_140484a20`): the club's state names rank 3 so, and the Master is told it took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setrankname_renames_the_rank_in_the_club_state() {
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(seed)),
+        ..Options::default()
+    })
+    .await;
+    let mut a = enter(&harness, GLYPH_A, EMAIL_A, 65).await;
+    assert!(rank_names(&mut a.as_conn).await.is_empty());
+    let rename = wire::ClubCommand {
+        word: Some(14),
+        rest: Some(libretrv_codec::Secret::new(
+            r#""Zq Crew" 3 "Crew""#.to_owned(),
+        )),
+        ..wire::ClubCommand::default()
+    };
+    a.as_conn.send(&session_data(rename)).await;
+    assert_eq!(rank_names(&mut a.as_conn).await, [(3, "Crew".to_owned())]);
+    assert_eq!(line(&mut a.as_conn).await, "$ClubCommand_SetRankSuccess");
+}
+
 const CARD: &str = "item/clubcard";
 
 /// A net event as the real client sends it, field 4 the handling component.

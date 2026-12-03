@@ -379,7 +379,8 @@ fn unhandled_in_note() -> std::collections::BTreeSet<String> {
             _ => {}
         }
     }
-    assert!(names.len() > 150, "{}", names.len());
+    // The note was read: it lists many names, fewer as trvd handles more.
+    assert!(names.len() > 100, "{}", names.len());
     names
 }
 

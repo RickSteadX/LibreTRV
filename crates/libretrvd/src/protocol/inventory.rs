@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
 //! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
+//! | an adventure crystal's offer | 0x336 s1.0 the adventure its use gives (`libretrv_world::adventures::item_offer`), which the client's prompt needs | FACT `FUN_1405f5da0`; the form ours |
 //! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT |
 //! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
@@ -98,8 +99,23 @@ fn item_pointer(
         decay.set(6, Val::List(item.decay.iter().map(status).collect()))?;
         overrides.push((DECAY_COMPONENT, decay.encode()));
     }
+    // An adventure crystal shows its offer, which the client's use asks for (FACT
+    // `FUN_1405f5da0`: no prompt while 0x336 s1.0 is empty).
+    let def = items.get(&item.prefab);
+    let offer =
+        def.and_then(|def| libretrv_world::adventures::item_offer(def.adventure.as_ref()?, id));
+    if let Some(offer) = offer {
+        overrides.push((super::objectives::SOURCE_COMPONENT, offer_body(offer)?));
+    }
     overrides.extend(extra.iter().cloned());
     Ok(Val::prefab_with(&item.prefab, id, overrides))
+}
+
+/// 0x336 over an item's prefab with s1.0 its `offer`.
+fn offer_body(offer: &str) -> Result<Vec<u8>, BuildError> {
+    let mut source = Delta::new(super::objectives::SOURCE_COMPONENT)?;
+    source.set_in(1, 0, Val::Str(offer.to_owned()))?;
+    Ok(source.encode())
 }
 
 /// The components of `data` the client reads over the prefab `def` (module docs): every item's
@@ -621,7 +637,8 @@ pub fn inventory_update(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as
-/// [`inventory_update`] gives them, then 0xA6 ([`wallet_body`]) and any `claims` delta.
+/// [`inventory_update`] gives them, then 0xA6 ([`wallet_body`]) with its `pending` entitlements
+/// when there are any (`super::store::set_pending`), and any `claims` delta.
 ///
 /// # Errors
 ///
@@ -629,13 +646,17 @@ pub fn inventory_update(
 pub fn bought_update(
     entity: u64,
     update: &InventoryUpdate,
-    wallet: &Wallet,
+    (wallet, pending): (&Wallet, &std::collections::BTreeSet<String>),
     items: &ItemCatalog,
     claims: Option<&Delta>,
 ) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
     push_inventory(&mut run, update, items)?;
-    run.push(&wallet_body(wallet, &std::collections::BTreeSet::new())?);
+    let mut store = wallet_body(wallet, &std::collections::BTreeSet::new())?;
+    if !pending.is_empty() {
+        super::store::set_pending(&mut store, pending)?;
+    }
+    run.push(&store);
     if let Some(claims) = claims {
         run.push_delta(claims);
     }

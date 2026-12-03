@@ -1,0 +1,228 @@
+//! The Origin Portal Potion's portals ("Creates a portal on impact which leads to the starting
+//! point of the world", FACT, its text).
+//!
+//! The potion (`townportal`, `townportal_tutorial`) is a thrower: its `townportal_projectile` flies
+//! on the engine and its impact spawns `townportal_spawn`, which holds the town portal component
+//! 0xB0 ([`libretrv_content::tables::TOWN_PORTAL_COMPONENT`]). The authority then opens the portal
+//! where that entity stands and takes the entity away (FACT `FUN_140793790`; OBSERVED na, 3 of 3
+//! uses: `townportal_spawn` born with the projectile, gone 80 ms later as `portal_01` was born):
+//!
+//! - **The portal** is [`PORTAL_PREFAB`] on the floor centre of the spawn's cell, or of its
+//!   thrower's where that cell is not air (FACT `FUN_1407936b0` falls back to the owner's
+//!   position; the test of the cell ours), its owner and the owner's name in its 0xAA s1.2 and s1.3
+//!   (OBSERVED: the thrower's id and a name-length pseudonym), shown to every player of the world;
+//!   it stands for the 0xB0's f0 seconds (90 on the potion's), then goes (INFERRED: the seconds
+//!   the authority passes with the portal; ours that it goes then).
+//! - **Its use**: a begin on it from any player in the world is answered by `TeleportTo` the
+//!   world's starting point (OBSERVED, 3 of 3, nothing else answered; the destination below), with
+//!   the columns there at once as every teleport's.
+//! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`]'s x and z (OBSERVED, 3 of 3)
+//!   on the top of its column in trvd's ground (ours: trvd's village stands lower than the
+//!   official 90), in any other where players appear ([`Instance::spawn`]; ours).
+
+use std::time::{Duration, Instant};
+
+use libretrv_store::WorldKind;
+
+use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::geom::BlockPos;
+use crate::instance::Instance;
+
+/// The portal the town portal opens (OBSERVED, na: `portal_01`).
+pub const PORTAL_PREFAB: &str = "portal_01";
+
+/// Where a tutorial world's portals lead (OBSERVED, na: `TeleportTo (64.5, 90, -71.5)` after each
+/// of 3 portals).
+pub const TUTORIAL_ORIGIN: [f32; 3] = [64.5, 90.0, -71.5];
+
+/// A `townportal_spawn` born, which opens its portal at the next tick: the entity, its thrower,
+/// where it stands and the portal's seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PortalDue {
+    pub(crate) spawn: EntityId,
+    pub(crate) owner: EntityId,
+    pub(crate) at: [f32; 3],
+    pub(crate) seconds: f64,
+}
+
+/// An open portal.
+#[derive(Debug, Clone, PartialEq)]
+struct Open {
+    entity: EntityId,
+    at: [f32; 3],
+    closes: Instant,
+}
+
+/// The open portals of one instance.
+#[derive(Debug, Default)]
+pub(crate) struct TownPortals {
+    open: Vec<Open>,
+}
+
+impl Instance {
+    /// Where the world's portals lead (module docs).
+    #[must_use]
+    pub fn origin(&self) -> [f32; 3] {
+        if self.world().kind != WorldKind::Tutorial {
+            return self.spawn().to_array();
+        }
+        // On trvd's ground there: the official point's x and z, standing on its column's top
+        // (the official village stood at 90, trvd's lower).
+        let [x, y, z] = TUTORIAL_ORIGIN;
+        let top = (self.generator.columns())
+            .and_then(|ground| ground.top_solid_y(x.floor() as i32, z.floor() as i32));
+        [x, top.map_or(y, |top| (top + 1) as f32), z]
+    }
+
+    /// Where the open portal `entity` leads; `None` for no open portal.
+    #[must_use]
+    pub fn town_portal_to(&self, entity: EntityId) -> Option<[f32; 3]> {
+        let mut open = self.town_portals.open.iter();
+        open.any(|portal| portal.entity == entity)
+            .then(|| self.origin())
+    }
+
+    /// One tick of the portals at `now` (module docs): each portal due opens and its
+    /// `townportal_spawn` goes, and each one whose time is up closes.
+    pub(crate) fn tick_town_portals(&mut self, now: Instant) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for due in std::mem::take(&mut self.sim.town_portals) {
+            events.extend(self.sim.despawn(due.spawn));
+            let cell = BlockPos::new(
+                due.at[0].floor() as i32,
+                due.at[1].floor() as i32,
+                due.at[2].floor() as i32,
+            );
+            let owner = self.sim.players.values().find(|p| p.entity == due.owner);
+            let cell = match owner {
+                Some(owner) if !self.block_at(cell).is_air() => {
+                    owner.position.block().unwrap_or(cell)
+                }
+                _ => cell,
+            };
+            let at = [cell.x as f32 + 0.5, cell.y as f32, cell.z as f32 + 0.5];
+            let name = owner
+                .and_then(|owner| owner.name.clone())
+                .unwrap_or_default();
+            let entity = self.sim.ids.next();
+            let seconds = Duration::from_secs_f64(due.seconds.max(0.0));
+            self.town_portals.open.push(Open {
+                entity,
+                at,
+                closes: now + seconds,
+            });
+            let opened = WorldEvent::TownPortalOpened {
+                portal: entity,
+                position: at,
+                owner: due.owner,
+                name,
+            };
+            events.extend(self.to_all(&opened));
+        }
+        let (gone, kept) = std::mem::take(&mut self.town_portals.open)
+            .into_iter()
+            .partition(|portal| portal.closes <= now);
+        self.town_portals.open = kept;
+        for portal in gone {
+            let closed = WorldEvent::TownPortalClosed {
+                portal: portal.entity,
+                position: portal.at,
+            };
+            events.extend(self.to_all(&closed));
+        }
+        events
+    }
+}
+
+impl crate::Registry {
+    /// Where the open portal `subject` that `session`'s player began an interaction with leads
+    /// (module docs); `None` for no open portal of its world.
+    #[must_use]
+    pub fn town_portal_to(&self, session: crate::SessionId, subject: i64) -> Option<[f32; 3]> {
+        let (_, instance) = self.located(session).ok()?;
+        instance.town_portal_to(EntityId(u64::try_from(subject).ok()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use libretrv_content::tables::{Prefab, Prefabs, TOWN_PORTAL_COMPONENT, prefab_key};
+    use libretrv_store::Store;
+
+    use super::*;
+    use crate::ability_entities::EntitySpawn;
+    use crate::test_rig::{account, class, flat_hub, palette, registry, to};
+    use crate::{BlockCatalog, ClassCatalog, PlayerSeed, SessionId, WorldContent};
+
+    const SPAWN: &str = "townportal_spawn";
+
+    /// The Origin Portal Potion's impact spawn holding 0xB0: at the next tick it goes and its
+    /// portal opens on its cell's floor centre, shown to every player with its thrower and name;
+    /// the portal leads to where players appear; 90 s later it closes.
+    #[test]
+    fn the_origin_portal_potion_opens_a_portal_that_takes_its_player_to_the_start() {
+        let mut store = Store::open_in_memory().unwrap();
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+        let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
+        let spawn = Prefab {
+            path: prefab_key(SPAWN),
+            components: vec![0x2E, TOWN_PORTAL_COMPONENT],
+            town_portal: Some(90.0),
+            ..Prefab::default()
+        };
+        let content = Arc::new(
+            WorldContent::new(blocks, classes).with_prefabs(Prefabs::from_prefabs([spawn])),
+        );
+        let mut registry = registry(Arc::clone(&content), flat_hub(&content.blocks));
+        let world = registry.ensure_hub(&mut store).unwrap();
+        let mut seed = |session| PlayerSeed::new(account(&mut store, session));
+        let (alice, bob) = (seed(1), seed(2));
+        for (session, seed) in [(1, alice), (2, bob)] {
+            (registry.join(&mut store, world, SessionId(session), seed)).unwrap();
+        }
+        let thrower = registry.player(SessionId(1)).unwrap().entity;
+        let t0 = Instant::now();
+        let start = registry.instance(world).unwrap().spawn().to_array();
+        let at = [start[0] + 6.3, start[1], start[2] - 2.6];
+        let instance = registry.instance_mut(world).unwrap();
+        let (sim, blocks) = instance.sim_and_blocks();
+        let born = sim.spawn_at(&blocks, EntitySpawn::new(SPAWN, at, thrower), t0, 0);
+        assert!(!born.is_empty(), "the impact spawn is shown");
+
+        let opened = registry.tick(t0 + Duration::from_millis(40));
+        let (mut portal, mut gone) = (None, false);
+        for event in to(&opened, 2) {
+            match event {
+                WorldEvent::TownPortalOpened {
+                    portal: entity,
+                    position,
+                    owner,
+                    ..
+                } => {
+                    let cell = at.map(f32::floor);
+                    assert_eq!(*position, [cell[0] + 0.5, cell[1], cell[2] + 0.5]);
+                    assert_eq!(*owner, thrower);
+                    portal = Some(*entity);
+                }
+                WorldEvent::AbilityEntityGone { .. } => {
+                    gone = true;
+                }
+                _ => {}
+            }
+        }
+        let portal = portal.expect("the portal opens for Bob too");
+        assert!(gone, "the impact spawn goes: {opened:?}");
+        let subject = i64::try_from(portal.0).unwrap();
+        assert_eq!(registry.town_portal_to(SessionId(2), subject), Some(start));
+        assert_eq!(registry.town_portal_to(SessionId(2), subject + 1), None);
+
+        let closed = registry.tick(t0 + Duration::from_secs(91));
+        let closes = to(&closed, 1).into_iter().any(
+            |event| matches!(event, WorldEvent::TownPortalClosed { portal: p, .. } if *p == portal),
+        );
+        assert!(closes);
+        assert_eq!(registry.town_portal_to(SessionId(1), subject), None);
+    }
+}

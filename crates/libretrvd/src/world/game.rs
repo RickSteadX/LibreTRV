@@ -758,6 +758,7 @@ async fn enter(
     if let Some(at) = player.login.take_arrival() {
         conn.send(&protocol::teleport_to(player.entity.0, at))
             .await?;
+        teleported(player, at);
     }
     info!(
         account = %player.account,
@@ -898,6 +899,13 @@ async fn net_event(
                 && net_event::MERCHANT_EVENTS.contains(&asked) =>
         {
             merchant_event(player, entry, &event, &name);
+            Ok(())
+        }
+        asked
+            if event.event_constant == Some(net_event::HEAD_COMPONENT_ID)
+                && net_event::HEAD_EVENTS.contains(&asked) =>
+        {
+            head_event(player, entry, &event, &name);
             Ok(())
         }
         asked
@@ -1046,11 +1054,13 @@ async fn net_event(
                 player.session,
                 event.event_name == net_event::CLIENT_CLAIMED_ALL,
             );
-            // The client keeps its own cooldowns (FACT): answered without holding it.
+            // The client keeps its own cooldowns (FACT): answered without holding it; a CLAIM
+            // carries its arrival for the host's own window.
             let host = &player.instance.host;
             match id {
                 Some(id) if !all => {
-                    _ = host.post_world(move |store, world| world.claim(store, session, &id))
+                    let at = std::time::Instant::now();
+                    _ = host.post_world(move |store, world| world.claim(store, session, &id, at))
                 }
                 None if all => {
                     _ = host.post_world(move |store, world| world.claim_all(store, session))
@@ -1247,10 +1257,20 @@ async fn actions_due(
     for frame in entry.actions.due(&context) {
         conn.send_frame(&frame).await?;
     }
+    if let Some(to) = entry.actions.take_teleported() {
+        teleported(player, to);
+    }
     if entry.actions.take_recall() {
         to_hub(player, "the recall").await;
     }
     Ok(())
+}
+
+/// The player was sent `TeleportTo (to)` on its world connection: the world host sends the map
+/// columns there at once (`WorldHost::send_burst`).
+fn teleported(player: &Player<'_>, to: [f32; 3]) {
+    let session = player.session;
+    _ = (player.instance.host).post_world(move |_, world| world.send_burst(session, to));
 }
 
 /// A world change of the player to the hub, asked for by `what` (the menu's hub entry, the
@@ -1714,6 +1734,24 @@ fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNet
     _ = player.instance.host.post_world(move |store, world| {
         world.purchase(store, session, catalog, offer);
     });
+}
+
+/// A barbershop event on the player's own 0xDC ([`net_event::HEAD_EVENTS`]), done by the world
+/// host in order (`host`'s `barbershop` module).
+fn head_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let edit = super::host::HeadEdit::of(&event.event_name, &params);
+    let (Some(edit), true) = (edit, entry.joined) else {
+        note_event(
+            entry,
+            name,
+            "a barbershop event in another layout or before the entry",
+        );
+        return;
+    };
+    let session = player.session;
+    _ = (player.instance.host)
+        .post_world(move |store, world| world.head_edit(store, session, edit));
 }
 
 /// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
@@ -2862,7 +2900,12 @@ async fn purchase(
         }) => {
             info!(account = %player.account, paid, "class bought in the store, not switched to");
             // What the grant told follows the purchase's answer, as a store product's does.
-            let bought = shop::Bought::Paid { paid, update };
+            let settled = None;
+            let bought = shop::Bought::Paid {
+                paid,
+                update,
+                settled,
+            };
             for frame in shop::purchase_frames(own, product, currency, &bought) {
                 conn.send_frame(&frame).await?;
             }

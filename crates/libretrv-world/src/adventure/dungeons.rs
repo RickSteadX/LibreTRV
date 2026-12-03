@@ -6,12 +6,15 @@
 //! at the row's chance ([`Kits::in_draw`], [`Kits::design_of`], [`crate::dungeons::assemble`]
 //! within [`ASSEMBLY_TRIES`]), inside the hex's cell with [`CLEAR_MARGIN`], then lair sites placed
 //! by tuning.yaml's `dungeons` ([`Refusal`]). Its floor lies at the median natural ground around
-//! its footprints ([`FLOOR_RING`]). Within its footprints the ground lies flat at its floor, and
-//! nothing grows there; around them it eases back to the natural ground ([`FLOOR_RAMP`]), blending
-//! where two dungeons' edges meet (`AdventureGround::padded`); its rooms under the floor are dug
-//! out by the client's column rule ([`PlacedDungeon::cells`]). An admin may place a kit in a hex
-//! ([`AdventureGround::with_placed`], `trvctl world dungeon place`), alone and by the large
-//! dungeon's rules.
+//! its footprints ([`FLOOR_RING`]), on its ground's lower level but in a zone of two levels (the
+//! Sundered Uplands, map flag f29; design wg2 section 4): there a lair site draws its level
+//! ([`UPPER_LAIRS`]), and a lair, shrine or large dungeon stands on the upper level where
+//! [`UPPER_SHARE`] of that ring has one its shape stands floors on. Within its footprints the
+//! ground lies flat at its floor, and nothing grows there; around them it eases back to the
+//! natural ground ([`FLOOR_RAMP`]), blending where two dungeons' edges meet
+//! (`AdventureGround::padded`); its rooms under the floor are dug out by the client's column rule
+//! ([`PlacedDungeon::cells`]). An admin may place a kit in a hex ([`AdventureGround::with_placed`],
+//! `trvctl world dungeon place`), alone and by the large dungeon's rules.
 //!
 //! A biome whose row places its lairs in the air ([`DungeonRow::air`], the Sky Realm's islands)
 //! draws a hex's lair count by the same weights, each a design not yet used in the hex at a point
@@ -27,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libretrv_content::dungeon::Kit;
 use libretrv_content::kiwi::Cell;
 
-use super::shapes::{Level, Pad};
+use super::shapes::{Level, Levels, Pad};
 use super::sky::land;
 use super::{AdventureGround, Natural, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
@@ -53,6 +56,17 @@ pub const FLOOR_RING: [i32; 2] = [2, 4];
 /// The blocks between the points read along each side of that ring (ours: few enough samples).
 pub(crate) const FLOOR_STEP: i32 = 4;
 
+/// The share of a two-level zone's lair sites that stand on its upper level (INFERRED: its zones
+/// list two lair layers, `lair_giantlands_topside` and `_underside`; OBSERVED, the aw capture's
+/// Sundered Uplands: 8 of its 17 lairs and recipe lairs set f6 and stood over y 100, the other 9
+/// under it, as did 3 of its 4 outposts).
+pub const UPPER_LAIRS: f64 = 0.5;
+
+/// The least share of the points around a dungeon's footprints ([`FLOOR_RING`]) with an upper level
+/// for its floor to lie on that level in a two-level zone, where the ground's shape stands floors
+/// on it (its shape's `pad_level`): a plate under most of its ring (ours).
+pub const UPPER_SHARE: f64 = 0.75;
+
 /// The fewest blocks over which the ground around a dungeon's footprints eases back from its floor
 /// to the natural ground ([`PlacedDungeon::ramp`]; ours: a lair's 16-block `site_spread` then
 /// rises about 3 blocks a column at most, where the ground inside the ramp is as the ring reads
@@ -72,7 +86,7 @@ pub const NEAR_MARGIN: i32 = 64;
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
 /// ([`AdventureGround::profile`]); ours.
-pub const PLACING_VERSION: u32 = 4;
+pub const PLACING_VERSION: u32 = 5;
 
 /// The hexes the map's dungeon list covers: this many rings around the spawn's hex (ours).
 pub const MAP_RINGS: u32 = 6;
@@ -112,6 +126,9 @@ pub enum Refusal {
     /// A lair in the air has natural ground over its pieces (OBSERVED: none of the Radiant Ruins'
     /// air currents over a lair's source ran into an island).
     Covered,
+    /// A lair site of a two-level zone drawn on its upper level, and too little of the ring around
+    /// the point has one ([`UPPER_SHARE`]).
+    Level,
 }
 
 /// A hex's dungeons, in the order they were placed, and how many of its lair sites' points each
@@ -330,6 +347,15 @@ pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)
     ((sum / weight).round() as i32, pull)
 }
 
+/// The height of `levels` on the upper level (`upper`), where it has one, else on its ground.
+fn on_level(levels: Levels, upper: bool) -> Option<i32> {
+    if upper {
+        levels.upper
+    } else {
+        Some(levels.base)
+    }
+}
+
 /// Whether every footprint of `a` stays `gap` blocks clear of every footprint of `b`.
 fn apart(a: &PlacedDungeon, b: &PlacedDungeon, gap: i32) -> bool {
     !a.footprints()
@@ -480,8 +506,10 @@ impl AdventureGround {
         let large = placed.first().map(|dungeon: &PlacedDungeon| dungeon.origin);
         let recipes = plan.drawn(biome, KitClass::Recipe);
         let (mut used, mut recipe_lairs) = (BTreeSet::new(), 0);
+        let two_levels = zone.two_levels();
         for site in 0..weighted(&row.lairs, unit(draw(0x517E))) as u64 {
             let draw = |salt: u64| draw(mix(0x517E ^ site) ^ salt);
+            let upper = two_levels && unit(draw(0x1E7E)) < UPPER_LAIRS;
             // A recipe lair at the row's share while a recipe design is left, else a lair.
             let recipe_ok = ranked && recipe_lairs < plan.tuning.recipe_most;
             let recipe_left = || {
@@ -501,7 +529,8 @@ impl AdventureGround {
                 continue;
             };
             used.insert(plan.kits.design_of(kit));
-            if let Some(lair) = self.lair_site(hex, kit, draw, &placed, large, refused) {
+            let others = (&placed[..], large);
+            if let Some(lair) = self.lair_site(hex, kit, draw, others, upper, refused) {
                 recipe_lairs += usize::from(lair.class == KitClass::Recipe);
                 placed.push(lair);
             }
@@ -614,34 +643,77 @@ impl AdventureGround {
         let kit = drawn_kit(all, &kits, &unused, draw(2), draw(3 + ASSEMBLY_TRIES))?;
         let [sx, sz] = self.layout.site(hex);
         let (x, z) = (sx.floor() as i32, sz.floor() as i32);
-        if self.wet(x, z) {
-            return None;
-        }
         let layout = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, draw(3 + n)))?;
         let placed = PlacedDungeon::new(Arc::clone(kit), layout, [x, 0, z])
             .with_class(self.dungeons.kits.class_of(kit));
         let (placed, _) = self.on_ground(placed)?;
+        if !placed.upper() && self.wet(x, z) {
+            return None;
+        }
         self.fits(hex, &placed).ok()?;
         Some(placed)
     }
 
-    /// `placed` on the ground, and the natural ground around it ([`AdventureGround::ground_around`]):
-    /// its root's plug one cell above that ground's median, its ramp ([`FLOOR_RAMP`]) half the
-    /// largest step from its floor to that ground. `None` where the floor would lie on the shore
-    /// or in the sea, or at or under its site's liquid of any kind
-    /// ([`AdventureGround::liquid_top`]).
+    /// `placed` on the ground ([`AdventureGround::placed_on`]): on the upper level in a two-level
+    /// zone where [`UPPER_SHARE`] of the ring around it has one its shape stands floors on, else
+    /// on the lower ground.
     pub(super) fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
-        let around = self.ground_around(&placed);
-        let floor = *around.get(around.len() / 2)?;
+        let around = self.levels_around(&placed);
         let [x, _, z] = placed.origin;
-        let liquid = self.liquid_top(x, z).map_or(SEA_LEVEL, |(top, _)| top);
-        if floor <= SEA_LEVEL.max(liquid) + 1 {
+        let two_levels =
+            (self.zone_at(x, z)).is_some_and(|zone| self.recipe.zones[zone].two_levels());
+        let upper = two_levels && self.stands_upper(&placed, &around);
+        self.placed_on(placed, upper, around)
+    }
+
+    /// `placed` on the upper level (`upper`) or its lower ground, `around` the natural levels
+    /// around its footprints ([`AdventureGround::levels_around`]), and that level's heights there,
+    /// sorted: its root's plug one cell above their median, its ramp ([`FLOOR_RAMP`]) half the
+    /// largest step from its floor to them. `None` where the floor would lie at or under its
+    /// site's liquid of any kind ([`AdventureGround::liquid_top`]), or on legacy ground on the
+    /// shore or under the sea's level.
+    fn placed_on(
+        &self,
+        placed: PlacedDungeon,
+        upper: bool,
+        around: Vec<Levels>,
+    ) -> Option<(PlacedDungeon, Vec<i32>)> {
+        let mut heights: Vec<i32> = (around.into_iter())
+            .filter_map(|levels| on_level(levels, upper))
+            .collect();
+        heights.sort_unstable();
+        let floor = *heights.get(heights.len() / 2)?;
+        let [x, _, z] = placed.origin;
+        // Legacy ground under the sea's level is shore; a redone shape's dry ground there is land
+        // (the Uplands' floor lies under it on a third of its columns, OBSERVED dry).
+        let legacy = self.legacy_of(self.natural_at(x, z).zone).is_some();
+        let liquid = self.liquid_top(x, z).map(|(top, _)| top);
+        let least = liquid.max(legacy.then_some(SEA_LEVEL));
+        if least.is_some_and(|least| floor <= least + 1) {
             return None;
         }
         // Sorted: the largest step is to the lowest or the highest.
-        let step = (floor - around[0]).max(around[around.len() - 1] - floor);
+        let step = (floor - heights[0]).max(heights[heights.len() - 1] - floor);
         let ramp = (step / 2).clamp(FLOOR_RAMP, FLOOR_RAMP_MOST);
-        Some((placed.with_floor(floor).with_ramp(ramp), around))
+        let placed = placed.with_floor(floor).with_ramp(ramp);
+        let placed = if upper { placed.on_upper() } else { placed };
+        Some((placed, heights))
+    }
+
+    /// Whether `placed`, `around` the levels of the ring around its footprints, stands on its
+    /// ground's upper level: [`UPPER_SHARE`] of the ring has one, and its shape stands a floor at
+    /// their median on it ([`super::shapes::Shape::pad_level`]; a canopy's shape stands none).
+    fn stands_upper(&self, placed: &PlacedDungeon, around: &[Levels]) -> bool {
+        let mut uppers: Vec<i32> = around.iter().filter_map(|levels| levels.upper).collect();
+        // A few dozen points: the conversions are exact.
+        if uppers.is_empty() || (uppers.len() as f64) < UPPER_SHARE * around.len() as f64 {
+            return false;
+        }
+        uppers.sort_unstable();
+        let [x, _, z] = placed.origin;
+        let natural = self.natural_at(x, z);
+        let shape = self.shape_of(natural.zone);
+        shape.pad_level(&natural, uppers[uppers.len() / 2]) == Level::Upper
     }
 
     /// Whether `placed`, a dungeon of `hex`, stays within the world's height, inside the hex's
@@ -682,22 +754,22 @@ impl AdventureGround {
         Ok(())
     }
 
-    /// `kit` as a lair site of `hex` beside `placed`, the hex's dungeons so far, `large` the plug
-    /// of its large dungeon: assembled once by `draw`'s seeds and tried at the site's points
-    /// (module docs), each point refused counted in `refused`.
+    /// `kit` as a lair site of `hex` beside `others`, the hex's dungeons so far and the plug of
+    /// its large dungeon, on its upper level where `upper`: assembled once by `draw`'s seeds and
+    /// tried at the site's points (module docs), each point refused counted in `refused`.
     fn lair_site(
         &self,
         hex: Hex,
         kit: &Arc<Kit>,
         draw: impl Fn(u64) -> u64,
-        placed: &[PlacedDungeon],
-        large: Option<[i32; 3]>,
+        others: (&[PlacedDungeon], Option<[i32; 3]>),
+        upper: bool,
         refused: &mut BTreeMap<Refusal, usize>,
     ) -> Option<PlacedDungeon> {
         let layout = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, draw(3 + n)))?;
         (0..u64::from(self.dungeons.tuning.site_tries)).find_map(|n| {
             let point = self.point_in(hex, [0, 1, 2].map(|k| draw(0x100 + 3 * n + k)));
-            match self.lair_at(hex, kit, &layout, point, placed, large) {
+            match self.lair_at(hex, kit, &layout, point, others, upper) {
                 Ok(lair) => Some(lair),
                 Err(refusal) => {
                     *refused.entry(refusal).or_default() += 1;
@@ -708,23 +780,29 @@ impl AdventureGround {
     }
 
     /// `layout` of `kit` as a lair of `hex` at `point`, its plug one cell above the median natural
-    /// ground around its footprints, beside `others`, the hex's dungeons so far, `large` the plug
-    /// of its large dungeon, if the point holds it (module docs).
+    /// ground around its footprints on the upper level where `upper`, else on the lower ground,
+    /// beside `others`, the hex's dungeons so far and the plug of its large dungeon, if the point
+    /// holds it (module docs).
     fn lair_at(
         &self,
         hex: Hex,
         kit: &Arc<Kit>,
         layout: &Layout,
         [x, z]: [i32; 2],
-        others: &[PlacedDungeon],
-        large: Option<[i32; 3]>,
+        (others, large): (&[PlacedDungeon], Option<[i32; 3]>),
+        upper: bool,
     ) -> Result<PlacedDungeon, Refusal> {
-        if self.wet(x, z) {
+        // Water under an upper level's lair is no matter.
+        if !upper && self.wet(x, z) {
             return Err(Refusal::Sea);
         }
         let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
             .with_class(self.dungeons.kits.class_of(kit));
-        let (lair, around) = self.on_ground(lair).ok_or(Refusal::Sea)?;
+        let around = self.levels_around(&lair);
+        if upper && !self.stands_upper(&lair, &around) {
+            return Err(Refusal::Level);
+        }
+        let (lair, around) = self.placed_on(lair, upper, around).ok_or(Refusal::Sea)?;
         self.fits(hex, &lair)?;
         let tuning = &self.dungeons.tuning;
         let [bx, _, bz] = lair.record_spot();
@@ -738,12 +816,15 @@ impl AdventureGround {
         if !far || !clear {
             return Err(Refusal::Gap);
         }
-        // A 3 × 3 grid over its footprint's box, and the ring around it.
+        // A 3 × 3 grid over its footprint's box, and the ring around it, on its level.
         let ([x0, z0], [x1, z1]) = lair.extent();
         let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
-        let heights = grid(x0, x1)
-            .into_iter()
-            .flat_map(|x| grid(z0, z1).map(|z| self.unpadded_height(x, z)));
+        let upper = lair.upper();
+        let heights = grid(x0, x1).into_iter().flat_map(|x| {
+            grid(z0, z1)
+                .into_iter()
+                .filter_map(move |z| on_level(self.levels_planned(x, z), upper))
+        });
         let (low, high) = heights
             .chain(around)
             .fold((i32::MAX, i32::MIN), |(low, high), y| {
@@ -755,10 +836,21 @@ impl AdventureGround {
         Ok(lair)
     }
 
-    /// The natural heights ([`AdventureGround::unpadded_height`]), sorted, around `placed`'s
-    /// footprints: [`FLOOR_RING`] blocks outside each footprint's sides, every [`FLOOR_STEP`]
-    /// blocks along them and at their corners, but for points inside or beside a footprint.
+    /// The natural heights, sorted, around `placed`'s footprints on the level it stands on
+    /// ([`PlacedDungeon::upper`]; the points with none left out): [`AdventureGround::levels_around`].
+    #[cfg(test)]
     pub(super) fn ground_around(&self, placed: &PlacedDungeon) -> Vec<i32> {
+        let mut heights: Vec<i32> = (self.levels_around(placed).into_iter())
+            .filter_map(|levels| on_level(levels, placed.upper()))
+            .collect();
+        heights.sort_unstable();
+        heights
+    }
+
+    /// The natural levels ([`AdventureGround::levels_planned`]) around `placed`'s footprints:
+    /// [`FLOOR_RING`] blocks outside each footprint's sides, every [`FLOOR_STEP`] blocks along
+    /// them and at their corners, but for points inside or beside a footprint.
+    pub(super) fn levels_around(&self, placed: &PlacedDungeon) -> Vec<Levels> {
         let along = |low: i32, high: i32| {
             let steps = (0..).map(move |n| low + n * FLOOR_STEP);
             steps.take_while(move |&at| at < high).chain([high])
@@ -772,13 +864,11 @@ impl AdventureGround {
                 points.extend(along(z0, z1).flat_map(|z| [[x0, z], [x1, z]]));
             }
         }
-        let mut heights: Vec<i32> = points
+        points
             .into_iter()
             .filter(|&[x, z]| !placed.covers(x, z, 1))
-            .map(|[x, z]| self.unpadded_height(x, z))
-            .collect();
-        heights.sort_unstable();
-        heights
+            .map(|[x, z]| self.levels_planned(x, z))
+            .collect()
     }
 
     /// A point drawn evenly, by the three draws `words`, in the hexagon of the grid's hex size
@@ -857,9 +947,10 @@ impl AdventureGround {
     /// lot's floor in its column ([`super::lots`]), a dungeon's or a spawn shrine's
     /// ([`super::shrines`]) floor within its pieces' footprints, easing back to the column's own
     /// height over their ramps around them ([`eased`]), its own height elsewhere. A floor on an
-    /// upper level ([`Level::Upper`], a shrine on a slab) gives an Upper pad, eased from the
-    /// column's upper top, and leaves its Base height. Within its shape's keep-out of a
-    /// footprint or a lot, the column's own height is its shape's plan height.
+    /// upper level ([`Level::Upper`], a lair or a shrine on a slab) gives an Upper pad, eased from
+    /// the column's upper top, and leaves its Base height to the lower ground's floors. Within its
+    /// shape's keep-out of a footprint or a lot, the column's own height is its shape's plan
+    /// height.
     pub(super) fn padded(&self, x: i32, z: i32, natural: &Natural) -> Pad {
         if let Some(lot) = self.lot_of(x, z) {
             return Pad::none(lot.floor - 1);
@@ -883,17 +974,17 @@ impl AdventureGround {
         } else {
             self.dungeons_covering(x, z, FLOOR_RAMP_MOST)
         };
-        // The floors on `level`: the dungeons stand on the Base level (the levels unit sets
-        // theirs).
+        // The floors on `level`.
         let on = |level: Level| {
             let shrines = (self.shrine_floors(x, z))
                 .filter(move |&(_, _, _, on)| on == level)
                 .map(|(reach, ramp, floor, _)| (reach, ramp, floor));
             let dungeons = (near.iter())
-                .filter(move |_| level == Level::Base)
+                .filter(move |dungeon| dungeon.upper() == (level == Level::Upper))
                 .map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor()));
             shrines.chain(dungeons)
         };
+        let (base, pull) = eased(height, on(Level::Base));
         let upper = || on(Level::Upper).filter(|&(reach, ramp, _)| reach <= ramp);
         if let Some((_, _, floor)) = upper().next() {
             let from = shape.upper(natural).unwrap_or(floor);
@@ -902,13 +993,14 @@ impl AdventureGround {
                 level: Level::Upper,
                 y,
                 ease,
+                floor: base,
             };
         }
-        let (y, ease) = eased(height, on(Level::Base));
         Pad {
             level: Level::Base,
-            y,
-            ease,
+            y: base,
+            ease: pull,
+            floor: base,
         }
     }
 

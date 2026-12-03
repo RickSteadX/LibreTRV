@@ -23,6 +23,11 @@
 //! by the player's AdventurineGainBoost (data/adventures.yaml, INFERRED base) and its auto-use
 //! item is rolled apart (`bonus`). Past the category's daily cap nothing is paid (INFERRED).
 //!
+//! An adventure crystal (an item holding 0x336 and 0x62 f23) is a giver in the player's bag: its use
+//! accepts its adventure at once, the item its giver, and takes the item (FACT `FUN_1405f6130`, the
+//! authority's branch of the source's begin); its bag body shows the offer
+//! (`protocol::inventory`).
+//!
 //! The record is written at each request, completion and end, and at the leave when play moved it
 //! since (ours: a step alone waits in memory).
 
@@ -257,6 +262,38 @@ impl WorldHost {
         self.deliver_frame(session, vec![update], Delivery::Reliable);
         self.count_act(session, "adventure_taken", 1);
         Ok(())
+    }
+
+    /// `session`'s player's use `counter` of its adventure crystal `item`
+    /// (`libretrv_world::adventures::item_offer`): its adventure accepted at once with the item as
+    /// its giver, then the item taken, as the authority's begin does (FACT `FUN_1405f6130`); a
+    /// refused accept keeps the item and cancels the use.
+    pub(super) fn use_adventure_item(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: i64,
+        counter: i64,
+    ) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let prefab = self.usable_prefab(session, item);
+        let offer = self.registry.adventure_item(session, item);
+        let accepted =
+            offer.map(|offer| self.accept_adventure(store, session, &offer, (item, true)));
+        if !matches!(accepted, Some(Ok(()))) {
+            return self.cancel_interaction(session, entity, counter);
+        }
+        match self.registry.use_adventure_item(session, item) {
+            Ok(events) => {
+                self.route(events, None);
+                if let Some(prefab) = prefab {
+                    self.consumed_objectives(session, &prefab);
+                }
+            }
+            Err(error) => warn!(session = %session, %error, "an accepted crystal was not taken"),
+        }
     }
 
     /// `session`'s player's `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`):

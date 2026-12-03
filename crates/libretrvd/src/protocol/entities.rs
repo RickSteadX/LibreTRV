@@ -20,7 +20,7 @@ use libretrv_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
 use libretrv_world::EntityId;
 use libretrv_world::liquids::Liquid;
 use libretrv_world::locks::Lock;
-use libretrv_world::mobs::sheet::{CAST_SLOW_KEY, MATCH_LABEL, WALK_SLOW_KEY};
+use libretrv_world::mobs::sheet::{CAST_SLOW_KEY, HEAL_KEY, MATCH_LABEL, WALK_SLOW_KEY};
 use libretrv_world::tower::Portal;
 
 /// Why a body here is never refused.
@@ -741,6 +741,42 @@ fn conveyance(kind: i64, slot: Option<i64>) -> Body {
     mount
 }
 
+/// What a player rides as another client's copy of it holds it in the conveyance component:
+/// f0 whether its client says it is mounted, f1 the slot, f2 the kind.
+///
+/// A copy's f0 is set only by the entity that spawns it: f0's flags (0x10c) hold 0x8, which the
+/// reader of another entity's update skips (FACT `FUN_1404ec3a0`, mode 10), and the copy toggles
+/// f0 itself at each relayed begin of the mount (the mount's use sets the state to the opposite of
+/// f0, FACT `FUN_140773730`). So a copy spawned on foot while its player rides shows the opposite
+/// of every later toggle. The official others' entity carried f0 to f3 for every player (OBSERVED,
+/// S1's 90 others, f0 with two values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MountState {
+    /// f0.
+    pub mounted: bool,
+    /// f1, the client's default 12 when none.
+    pub slot: Option<i64>,
+    /// f2, -1 on foot.
+    pub kind: i64,
+}
+
+impl MountState {
+    /// On foot, never mounted.
+    pub const ON_FOOT: Self = Self {
+        mounted: false,
+        slot: None,
+        kind: ON_FOOT,
+    };
+
+    /// The conveyance component of another player's entity holding this state.
+    #[must_use]
+    pub fn body(&self) -> Body {
+        let mut mount = conveyance(self.kind, self.slot);
+        mount.set(0, Val::Bool(self.mounted)).expect(IN_SCHEMA);
+        mount
+    }
+}
+
 /// How many conveyance kinds the conveyance component's field 6 holds a block for: 4 (FACT: the
 /// client reads `f6[kind]` below 4, `FUN_140771e20`, and the no-ride sets all four,
 /// `FUN_1407710e0`).
@@ -1283,6 +1319,62 @@ fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessa
             .push_delta(&behaviour(wire, 4, &[2], states)),
     };
     entity_update(entity, &[run.bytes()])
+}
+
+/// The stat a mob's heal raises: 4, `HealthRegen` (OBSERVED, 176 of 176 heals).
+const HEALTH_REGEN: i64 = 4;
+
+/// The heal's label (OBSERVED, s8-mob-motion section 6.3).
+const HEALING_LABEL: &str = "HealingState";
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E>, <0x76>}`: a mob home from its give-up heals (OBSERVED
+/// aw and na, 176 of 176 arrivals): its walking slow at ×0, an `npcmovement` entry of no f2, and
+/// [`HEAL_KEY`] `{f0 4 HealthRegen, f1 1 add, f2 regen, f3 "HealingState", f4 the mob, f5 51}`,
+/// the sheet then holding `size` entries; 0x76 in state 3, `heal`. With no `regen` the heal's entry
+/// goes alone (a heal its aggro ended; ours).
+#[must_use]
+pub fn mob_healing(entity: u64, regen: Option<f32>, size: u64) -> RawMessage {
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    if let Some(regen) = regen {
+        let held = speed_modifier(libretrv_world::stats::op::MULTIPLY, None, "npcmovement", -1);
+        let heal = Obj::new()
+            .with(0, Val::Int(HEALTH_REGEN))
+            .with(1, Val::Int(libretrv_world::stats::op::ADD))
+            .with(2, Val::F32(regen))
+            .with(3, Val::Str(HEALING_LABEL.to_owned()))
+            // The id's eight bytes as they are.
+            .with(4, Val::I64(entity as i64))
+            .with(5, Val::Int(51));
+        stats
+            .insert_entry(1, WALK_SLOW_KEY, Val::Obj(held))
+            .expect(IN_SCHEMA)
+            .insert_entry(1, HEAL_KEY, Val::Obj(heal))
+            .expect(IN_SCHEMA);
+        stats.map_count(1, size).expect(IN_SCHEMA);
+        run.push_delta(&stats)
+            .push_delta(&behaviour(wires::BEHAVIOUR, 3, &[], MOB_STATES));
+    } else {
+        stats.remove_entry(1, HEAL_KEY).expect(IN_SCHEMA);
+        stats.map_count(1, size).expect(IN_SCHEMA);
+        run.push_delta(&stats);
+    }
+    entity_update(entity, &[run.bytes()])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x58>, <0x0E>, <0x76>}`: a healing mob is whole and idle
+/// again (OBSERVED aw and na, one update at each heal's end): 0x58 standing, its walking slow back
+/// at `slow` and [`HEAL_KEY`] removed, the sheet then holding `size` entries, 0x76 in state 1,
+/// `idlewander`.
+#[must_use]
+pub fn mob_healed(entity: u64, slow: f32, size: u64) -> RawMessage {
+    let mut stats = walk_slow(Some(slow));
+    stats.remove_entry(1, HEAL_KEY).expect(IN_SCHEMA);
+    stats.map_count(1, size).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&stats)
+        .push_delta(&behaviour(wires::BEHAVIOUR, 1, &[], MOB_STATES));
+    entity_update(entity, &[mob_motion_component(8), run.bytes()])
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}`: a Pinnacle's Titan's first update, in its birth's frame

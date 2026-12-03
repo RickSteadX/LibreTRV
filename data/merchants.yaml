@@ -2,9 +2,13 @@
 # NPC store component 0x218 and shared with the fishing run, whose traders are 0x218 holders too.
 #
 # `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own inline catalogs,
-# read from the entry with the component schema; every other hub 0x218 holder (about 45 in the hub entry: dragons,
-# geodes, delves, titles, gearcrafting, martial arts, mysticism, the club fixtures, Froleek, the fishing traders)
-# keeps trvd's cancelled interaction until its offers are checked against what trvd serves. The list is ours.
+# read from the entry with the component schema (a whole entity's, or a spawn over its prefab's override, which
+# `trvcap world-entry --services-from` takes by prefab where a capture kit blanked it). Every other hub 0x218 holder
+# keeps trvd's cancelled interaction until its offers are checked against what trvd serves: the Delve, Froleek, the
+# cubit stores, the fishing traders, the events, and the geode hub's reliquary merchant (trvd opens no reliquary) and
+# PvP merchant (no unscrubbed entry holds its catalog). A row's first offer trvd sells gives an item the install holds
+# (`every_served_row_sells_its_first_offer`, run with the install and the October hub entry). Offers are OBSERVED in
+# the October hub entry; the list is ours.
 #
 # `placed`: stores that stand as a world's placed objects (the adventure worlds' spawn shrines,
 # libretrv_world::adventure::shrines). Their prefabs name a catalog and hold no offer (FACT, 103-457), and the client
@@ -34,6 +38,36 @@ served:
   - prefab: npc/merchant_club_female_01
     reason: "The hub's club decoration merchant, for Adventurine (OBSERVED, as above): the club banners, carpets, fan
       and statue"
+  - prefab: npc/merchant_hubpirate
+    reason: "Saltwater Sam of the hub, for Flux and Warpseed (OBSERVED, as above, every offer plain and unlimited): the
+      starter clipper and three sails, the Basic Fishing Pole and the Lure for 40 Flux"
+  - prefab: npc/hub/merchant_martialarts
+    reason: "The Neon Punch Club's merchant, for Flux (OBSERVED, as above): the three martial arts benches and the
+      incense, Incense of Brilliance x100 for 100 and Incense of Insight for 1,000; its two stance recipes are refused"
+  - prefab: npc/hub/merchant_martialarts_deco_1
+    reason: The Neon Punch Club's banners, chair and tables for Flux; its first offer, a karma recipe, is refused
+  - prefab: npc/hub/merchant_martialarts_deco_2
+    reason: The Neon Punch Club's chains, platform and poles for Flux
+  - prefab: npc/hub/merchant_gearcrafting
+    reason: "The gearcrafting merchant, for Flux: the eight molds and the bench; the Pureforge bench for tempered
+      elemental blocks. Its keys (cubits, two weekly) and the daily elemental blocks are refused"
+  - prefab: npc/hub/merchant_mysticism
+    reason: "The mysticism merchant, for Flux: its two benches. The daily mana, the weekly mana expansion and the
+      cubit chests are refused"
+  - prefab: npc/hub/merchant_mysticism_deco_1
+    reason: The mysticism banners and Qbthulhu eyes for Flux; its expertise-gated mana expansion is refused
+  - prefab: npc/hub/merchant_mysticism_deco_2
+    reason: The mysticism scroll banners and Qbthulhu tentacles for Flux; its expertise-gated mana expansion is refused
+  - prefab: npc/hub/merchant_mysticism_deco_3
+    reason: The mysticism mana tiles and carpet for Flux; its expertise-gated mana expansion is refused
+  - prefab: npc/merchant_hub_titles
+    reason: "The titles merchant, for Flux: the title authorization, the title bench and three title recipes. The
+      daily title stamp and the cubit title boxes are refused"
+  - prefab: npc/merchant_hub_titles_weekend
+    reason: The titles merchant's weekend stock, as above with its own three title recipes
+  - prefab: npc/dracolyte_merchant_dragon_hub
+    reason: "The Dracolyte, the dragon merchant: the dragon guide for 30 Dragon Coins. Its cubit stock (coins, boosts,
+      caches, eggs, the tome) and the monthly dragon title essence are refused"
 placed:
   - prefab: npc/outpost/adventurine_merchant
     reason: The Outpost Merchant, the Adventurine store of every adventure outpost

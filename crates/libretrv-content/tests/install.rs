@@ -1133,6 +1133,8 @@ fn the_star_charts_nodes_costs_and_light_stars() {
     // The other systems' forms: gearcrafting's caps and reset mode, fishing's root.
     let gearcrafting = systems.get("gearcrafting").unwrap();
     assert_eq!((gearcrafting.upgrade_cap, gearcrafting.reset_mode), (7, 1));
+    // No system allows a client's downgrade (f7, sysdef +0x218).
+    assert!(systems.systems.values().all(|system| !system.downgrade));
     let fishing = systems.get("fishing").unwrap();
     assert_eq!(
         fishing.creation_roots().collect::<Vec<_>>(),

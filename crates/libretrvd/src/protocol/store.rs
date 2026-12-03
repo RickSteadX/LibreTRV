@@ -44,16 +44,18 @@ pub fn wallet_body(wallet: &Wallet, held: &BTreeSet<String>) -> Result<Body, Bui
     Ok(body)
 }
 
-/// The key of the product id `id` in 0xA6 field 8's map: its djb2 hash, `h = h * 33 + byte` from
-/// 5381 in 32 bits (OBSERVED, the new-account capture of 2026-11-28 on 103-473: the keys of
-/// `PLAYERCLASS_CANDYBARBARIAN`, `PLAYERCLASS_BOOMERANGER`, `DEAL_FREE_CLASS_COIN` and
-/// `MOUNT_BALL_BUNDT`; the TRV checksum matched none of its keys).
+/// The key of the product id `id` in 0xA6 field 8's map: the TRV checksum of its bytes, which the
+/// client looks an owned product up by (FACT: the store's ownership test `FUN_1407be770` finds each
+/// of a product's f8 and f14 keys through `FUN_1407d2cf0`, which hashes the id with
+/// `FUN_140533ae0` and finds that key in the map as read; the 103-473 exe's lookup calls the same
+/// hash). The official server keyed the map by the id's djb2 (OBSERVED, the new-account capture of
+/// 2026-11-28: 4 of 4 keys), which that lookup never finds. On the rig (2026-12-03), under djb2 a
+/// class bought showed Owned in its session alone (the client's own record of the purchase) and
+/// its price again after a relog; under this checksum the owned Knight, a bought class and a
+/// pack's buy-once key showed Owned after a relog.
 #[must_use]
 pub fn entitlement_key(id: &str) -> u64 {
-    let hash = (id.bytes()).fold(5381u32, |h, byte| {
-        h.wrapping_mul(33).wrapping_add(u32::from(byte))
-    });
-    u64::from(hash)
+    u64::from(libretrv_content::trv_hash(id.as_bytes()))
 }
 
 /// 0xA6 with field 8, the `CommerceEntitlementSet` the client finds an owned product's keys in,
@@ -64,6 +66,20 @@ pub fn entitlement_key(id: &str) -> u64 {
 ///
 /// As [`wallet_body`].
 pub fn entitlements_body(held: &BTreeSet<String>) -> Result<Body, BuildError> {
+    let mut body = Body::new(STORE_COMPONENT)?;
+    body.set(8, entitlement_set(held))?;
+    Ok(body)
+}
+
+/// 0xA6 field 12, the client's second `CommerceEntitlementSet`, whose keys its ownership test finds
+/// as f8's (FACT `FUN_1407be770`): the entitlements a purchase gave that are not yet in f8. The
+/// official server put a deal's key there in the frame of its `HandlePurchaseUpdate`, then in f8 a
+/// second or three later with f12 emptied (OBSERVED, na: the free class coin and Ball Bundt deals).
+pub const PENDING_ENTITLEMENTS_FIELD: u64 = 12;
+
+/// A `CommerceEntitlementSet` holding `held` whole: each by its [`entitlement_key`], with one
+/// instance of count 1 and no time window (OBSERVED form).
+fn entitlement_set(held: &BTreeSet<String>) -> Val {
     let instance = Val::Map(vec![(
         0,
         Val::Obj(Obj::new().with(0, Val::Int(0)).with(1, Val::Int(1))),
@@ -77,10 +93,35 @@ pub fn entitlements_body(held: &BTreeSet<String>) -> Result<Body, BuildError> {
             Val::Obj(entry.with(5, Val::Bool(false))),
         )
     };
-    let mut body = Body::new(STORE_COMPONENT)?;
-    let set = Obj::new().with(0, Val::Map(held.iter().map(entry).collect()));
-    body.set(8, Val::Obj(set))?;
-    Ok(body)
+    Val::Obj(Obj::new().with(0, Val::Map(held.iter().map(entry).collect())))
+}
+
+/// Sets 0xA6 `body`'s pending entitlements, field 12, to `pending` whole
+/// ([`PENDING_ENTITLEMENTS_FIELD`]).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn set_pending(body: &mut Body, pending: &BTreeSet<String>) -> Result<(), BuildError> {
+    body.set(PENDING_ENTITLEMENTS_FIELD, entitlement_set(pending))?;
+    Ok(())
+}
+
+/// The own entity `entity`'s update that settles a purchase's pending entitlements: 0xA6 f8 whole
+/// as `held`, f12 emptied ([`PENDING_ENTITLEMENTS_FIELD`]).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn entitlements_settled(
+    entity: u64,
+    held: &BTreeSet<String>,
+) -> Result<RawMessage, BuildError> {
+    let mut body = entitlements_body(held)?;
+    set_pending(&mut body, &BTreeSet::new())?;
+    let mut run = UpdateBuilder::new();
+    run.push(&body);
+    Ok(entity_update(entity, &[run.bytes()]))
 }
 
 /// The own entity `entity`'s update to its `wallet`, 0xA6 fields 1 and 2 (the form of S1's
@@ -267,13 +308,15 @@ mod tests {
         held.iter().map(|(key, _)| *key).collect()
     }
 
+    /// The keys are the ids' TRV checksums, which the client finds an owned product by, not
+    /// the djb2 the official server sent.
     #[test]
-    fn entitlements_are_keyed_by_the_djb2_of_their_product_id() {
-        let held = ["PLAYERCLASS_CANDYBARBARIAN", "DEAL_FREE_CLASS_COIN"];
+    fn entitlements_are_keyed_by_the_checksum_the_client_looks_up() {
+        let held = ["PLAYERCLASS_CANDYBARBARIAN", "PLAYERCLASS_KNIGHT"];
         let held = held.map(str::to_owned).into_iter().collect();
         let body = entitlements_body(&held).unwrap();
-        // The na capture's keys (OBSERVED).
-        assert_eq!(keys(&body), [819_545_401, 1_677_962_936]);
-        assert_eq!(entitlement_key("MOUNT_BALL_BUNDT"), 3_019_398_894);
+        assert_eq!(keys(&body), [2_128_946_189, 880_211_250]);
+        // The na capture's key of the free class coin deal (OBSERVED), djb2.
+        assert_ne!(entitlement_key("DEAL_FREE_CLASS_COIN"), 819_545_401);
     }
 }

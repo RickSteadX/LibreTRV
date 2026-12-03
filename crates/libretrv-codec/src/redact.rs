@@ -111,6 +111,8 @@ pub struct Pseudonyms {
     index: Index,
     /// `known` by the first two bytes of each entry; rebuilt after `known` changes.
     prefixes: Option<PrefixIndex>,
+    /// Whether the input was redacted before ([`Pseudonyms::keep_earlier_blanks`]).
+    earlier_blanks: bool,
 }
 
 /// The entries of [`Pseudonyms`]' `known` list by their first two bytes: a counting-sort table of
@@ -211,6 +213,22 @@ impl Pseudonyms {
     /// The scope of the redactions sharing this set.
     pub fn scope(&self) -> Scope {
         self.scope
+    }
+
+    /// For an input redacted before: a marked value of `x` alone is that redaction's blank (the
+    /// form it gives text it cannot pseudonymize), so it is neither learned nor rewritten. Taken
+    /// for a name, it would become a shorter pseudonym and the message would change for nothing.
+    pub fn keep_earlier_blanks(&mut self) {
+        self.earlier_blanks = true;
+    }
+
+    /// Whether `value` is an earlier redaction's blank ([`Pseudonyms::keep_earlier_blanks`]).
+    fn is_earlier_blank(&self, value: &RawValue) -> bool {
+        let text = match value {
+            RawValue::Result(result) => Some(&result.text),
+            other => other.as_bytes(),
+        };
+        self.earlier_blanks && text.is_some_and(|t| !t.is_empty() && t.iter().all(|&b| b == b'x'))
     }
 
     /// Remembers `text` to be overwritten with `replacement`, which has its length.
@@ -1050,7 +1068,10 @@ impl Ctx<'_, '_> {
     ) {
         // A boolean, a byte, a float or a double has no pseudonym: under a mark it stays as it is or
         // becomes 0. Nor is it learned, not even a 0 or 1 that travelled as an integer on wire 0 or 1.
-        if kind == Some(&FieldKind::Bool) || is_number_kind(kind) {
+        if kind == Some(&FieldKind::Bool)
+            || is_number_kind(kind)
+            || self.pseudonyms.is_earlier_blank(value)
+        {
             return;
         }
         // A result's text is learned as any text is.
@@ -1344,6 +1365,9 @@ impl Ctx<'_, '_> {
         raw: &RawValue,
         path: &str,
     ) -> RawValue {
+        if self.pseudonyms.is_earlier_blank(raw) {
+            return raw.clone();
+        }
         // A result's text is marked as any text is; its code stays.
         if let RawValue::Result(result) = raw {
             let text = RawValue::Bytes(result.text.clone());

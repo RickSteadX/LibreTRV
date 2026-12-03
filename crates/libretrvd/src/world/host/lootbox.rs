@@ -123,6 +123,12 @@ impl WorldHost {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
+        if self.registry.experience_coin_of(session, item).is_some() {
+            return self.use_experience_coin(store, session, item, counter);
+        }
+        if self.registry.adventure_item(session, item).is_some() {
+            return self.use_adventure_item(store, session, item, counter);
+        }
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
         let prefab = self.usable_prefab(session, item);
         let used = if self.registry.gearcraft_of(session, item).is_some() {
@@ -135,6 +141,8 @@ impl WorldHost {
                     self.doubler_put_on(store, member.account, &effect);
                 }
             })
+        } else if self.registry.potion_of(session, item) {
+            self.registry.use_potion(session, item, now)
         } else if self.registry.bait_of(session, item).is_some() {
             self.registry.use_bait(session, item, now)
         } else {

@@ -92,11 +92,9 @@ world:
   # find, lasermancy and others). The file comes from a private capture: keep it 0600 as trvcap
   # writes it.
   # base_stats: /var/lib/trvd/hub-world.base-stats.jsonl
-  # Deprecated, leave it out: the spawn templates `trvcap spawn-templates` cut from a redacted
-  # capture. An admin's `!spawn` (admin.chat_accounts) builds each mob's birth from its prefab in
-  # the install; a file named here is still loaded and checked so that old configurations start.
-  # It comes from a private capture: keep it 0600 as trvcap writes it.
-  # spawn_templates: /var/lib/trvd/s1.spawn-templates.jsonl
+  # Retired, leave it out: `spawn_templates` once named the mob births cut from a capture. An
+  # admin's `!spawn` builds each mob from its prefab in the install; the key is ignored with a
+  # warning so that old configurations start.
   # A folder of dungeon kits (docs/research/w11-dungeons.md): subfolders each holding a `.dungeon`
   # file and its piece blueprints. The adventure worlds place the kits of their biomes. trvd reads
   # the folder as untrusted data, within limits, and runs nothing from it. Left out, the worlds hold
@@ -130,12 +128,9 @@ world:
   # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is listed here.
   # Left out, none is.
   # live_events: [snowfest]
-  # Deprecated, leave it out: the product books `trvcap product-books` cut from a redacted
-  # capture. The store sells the class page trvd builds from its class table, and a purchase
-  # grants the class, makes it active and is answered as the official class coin's grant was; a
-  # file named here is still loaded and checked so that old configurations start. It comes from a
-  # private capture: keep it 0600 as trvcap writes it.
-  # product_books: /var/lib/trvd/s1.product-books.jsonl
+  # Retired, leave it out: `product_books` once named the store's books cut from a capture. The
+  # store sells the class page trvd builds from its class table and data/store.yaml's products;
+  # the key is ignored with a warning so that old configurations start.
   # A store file of data/store.yaml's form, read at start: its boxes, products and named lists
   # (entitlements, which `trvctl store grant ACCOUNT --entitlement ID` gives) replace those of
   # the same id or are added, and its sales and New products are added. A sale changes with a

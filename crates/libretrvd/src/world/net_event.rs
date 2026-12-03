@@ -607,8 +607,16 @@ pub(crate) const RESTRICT_ZONE: &str = "RestrictZone";
 /// `(i64 club, uint zone, bool)`: `/club setzonedamageable` on the zone at the player's feet (FACT
 /// `FUN_140484da0`, `FUN_14022eb80`).
 pub(crate) const SET_ZONE_DAMAGEABLE: &str = "SetZoneDamageable";
+/// `(i64 club, uint zone, int type)`: `/club setzonerestricttype` on the zone at the player's feet,
+/// type 0 ByAccount and 1 ByRank (FACT `FUN_140485100`, `FUN_14022ef20`, the names `FUN_1405a1d30`).
+pub(crate) const SET_ZONE_RESTRICT_TYPE: &str = "SetZoneRestrictType";
+/// `(i64 club, uint zone, i64 account, int level)`: `/club setzonerestrictplayer <member> <level>`
+/// on the zone at the player's feet, the account the club's member of that name (0 for none), level
+/// 0 Modify and 1 None (FACT `FUN_140484f40`, `FUN_14022ed00`, `FUN_140590ea0`, the names
+/// `FUN_1405a1b30`).
+pub(crate) const SET_ZONE_RESTRICT_PLAYER: &str = "SetZoneRestrictPlayer";
 /// The club window's events trvd serves (`club_event`).
-pub const CLUB_EVENTS: [&str; 16] = [
+pub const CLUB_EVENTS: [&str; 18] = [
     ADD_TO_DISPLAY_PRIORITY_LIST,
     INCREASE_CLUB_DISPLAY_PRIORITY,
     INVITE,
@@ -625,14 +633,13 @@ pub const CLUB_EVENTS: [&str; 16] = [
     RESET_RANK_PERMISSION,
     RESTRICT_ZONE,
     SET_ZONE_DAMAGEABLE,
+    SET_ZONE_RESTRICT_TYPE,
+    SET_ZONE_RESTRICT_PLAYER,
 ];
-/// The club window's events trvd does not serve, each noted (the
-/// zones by account, terraforming (`/club resetzone` too, FACT `FUN_140483c10`), Club HQ, the
-/// fixtures' autopay and the world text wait on their forms).
-pub const CLUB_EVENTS_UNSERVED: [&str; 7] = [
+/// The club window's events trvd does not serve, each noted (terraforming (`/club resetzone` too,
+/// FACT `FUN_140483c10`), Club HQ, the fixtures' autopay and the world text wait on their forms).
+pub const CLUB_EVENTS_UNSERVED: [&str; 5] = [
     "SetWorldTextId",
-    "SetZoneRestrictType",
-    "SetZoneRestrictPlayer",
     "TerraformZone",
     "SetAllowInClubHQ",
     "RequestClubHQOptOutStatus",
@@ -674,6 +681,11 @@ pub(crate) enum ClubEvent {
     RestrictZone(i64, u32, u32),
     /// [`SET_ZONE_DAMAGEABLE`]: the zone's key and whether it is damageable.
     SetZoneDamageable(i64, u32, bool),
+    /// [`SET_ZONE_RESTRICT_TYPE`]: the zone's key and whether it restricts by account (type 0).
+    SetZoneRestrictType(i64, u32, bool),
+    /// [`SET_ZONE_RESTRICT_PLAYER`]: the zone's key, the account and whether it may build there
+    /// (level 0, Modify).
+    SetZoneRestrictPlayer(i64, u32, i64, bool),
 }
 
 /// The club window event `name` with `params`, in the forms of [`CLUB_EVENTS`]; a bool is any
@@ -718,6 +730,24 @@ pub(crate) fn club_event(name: &str, params: &[Param]) -> Option<ClubEvent> {
         }
         (SET_ZONE_DAMAGEABLE, [club, zone, damageable]) => {
             ClubEvent::SetZoneDamageable(club.as_i64()?, bits(zone)?, on(damageable)?)
+        }
+        // A type or level the client has no name for is no change.
+        (SET_ZONE_RESTRICT_TYPE, [club, zone, kind]) => {
+            let by_account = match kind.as_i64()? {
+                0 => true,
+                1 => false,
+                _ => return None,
+            };
+            ClubEvent::SetZoneRestrictType(club.as_i64()?, bits(zone)?, by_account)
+        }
+        (SET_ZONE_RESTRICT_PLAYER, [club, zone, account, level]) => {
+            let modify = match level.as_i64()? {
+                0 => true,
+                1 => false,
+                _ => return None,
+            };
+            let (club, zone) = (club.as_i64()?, bits(zone)?);
+            ClubEvent::SetZoneRestrictPlayer(club, zone, account.as_i64()?, modify)
         }
         _ => return None,
     })
@@ -1279,6 +1309,23 @@ pub(crate) const NOTIFY_FINISHED: &str = "NotifyFinished";
 pub(crate) const ON_PURCHASE_COMPLETED: &str = "OnPurchaseCompleted";
 /// Field 4 of the NPC store's events: 270, the player's own 0x21C.
 pub(crate) const MERCHANT_COMPONENT_ID: u32 = component(PURCHASE);
+/// Field 4 of the barbershop's events: 110, the own head 0xDC (`crate::world::host`'s
+/// `barbershop`).
+pub(crate) const HEAD_COMPONENT_ID: u32 = component("ApplyPreview");
+/// The barbershop window's events on the own 0xDC, each with [`HEAD_COMPONENT_ID`] (OBSERVED, na
+/// 08:52; `DiscardPreview` FACT, the exe's events of 0xDC).
+pub(crate) const HEAD_EVENTS: [&str; 9] = [
+    "SetPreviewMode",
+    "SetRace",
+    "SetHeadModel",
+    "SetHairModel",
+    "SetEyeModel",
+    "SetHairColor",
+    "SetEyeColor",
+    "ApplyPreview",
+    "DiscardPreview",
+];
+
 /// The NPC store's requests (`crate::world::game`), each with [`MERCHANT_COMPONENT_ID`].
 pub(crate) const MERCHANT_EVENTS: [&str; 2] = [PURCHASE, NOTIFY_FINISHED];
 

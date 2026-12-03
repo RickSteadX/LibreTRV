@@ -316,9 +316,21 @@ impl Chests {
     /// Writes the slots not yet written; what fails stays unsaved. Returns how many chests it
     /// wrote and the first error.
     pub(crate) fn flush(&mut self, store: &mut Store) -> (usize, Option<WorldError>) {
+        self.flush_where(store, |_| true)
+    }
+
+    /// [`Chests::flush`] of the storage `chosen` picks, each chest in its own transaction.
+    pub(crate) fn flush_where(
+        &mut self,
+        store: &mut Store,
+        chosen: impl Fn(&Storage) -> bool,
+    ) -> (usize, Option<WorldError>) {
         let mut written = 0;
         let mut failure = None;
-        let pending = std::mem::take(&mut self.unsaved);
+        let (pending, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.unsaved)
+            .into_iter()
+            .partition(|(key, _)| chosen(key));
+        self.unsaved = kept;
         for (key, slots) in pending {
             let Some(UnsavedChest {
                 filled, emptied, ..
@@ -342,6 +354,27 @@ impl Chests {
             }
         }
         (written, failure)
+    }
+
+    /// Reads every loaded chest from the store again, each at its size: after a change of the
+    /// store's rows (`crate::gear::restat`), with nothing unsaved. A chest that does not read is
+    /// forgotten, to be loaded at its next use.
+    pub(crate) fn reload(
+        &mut self,
+        store: &mut Store,
+        ids: &crate::events::EntityIds,
+        tiers: &libretrv_content::tables::GemTiers,
+    ) -> Result<(), WorldError> {
+        if let (_, Some(error)) = self.flush(store) {
+            return Err(error);
+        }
+        let held = std::mem::take(&mut self.held);
+        for (key, chest) in held {
+            if let Err(error) = self.load(store, key, chest.len(), ids, tiers) {
+                warn!(chest = ?key, %error, "a chest did not read again; it loads at its next use");
+            }
+        }
+        Ok(())
     }
 
     /// Forgets the community chest of `object`, taken away.
@@ -513,6 +546,19 @@ impl Registry {
                 .map(|to| Outgoing::new(to, event.clone())),
         );
         Ok(events)
+    }
+
+    /// Reads every chest this registry loaded from the store again, its unsaved slots written
+    /// first: after the admin's restat of stored gear changed the store's rows
+    /// (`crate::gear::restat`).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::Store`] when the unsaved slots cannot be written; nothing is read again then.
+    pub fn reload_chests(&mut self, store: &mut Store) -> Result<(), WorldError> {
+        let content = std::sync::Arc::clone(self.content());
+        let ids = self.entity_ids().clone();
+        self.chests.reload(store, &ids, &content.gem_tiers)
     }
 
     /// The slots of the loaded community chest of `object`, for its spawn's ServiceInventory; `None`

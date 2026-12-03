@@ -54,8 +54,10 @@ fn a_level_12_mobs_basic_swing_deals_72000_before_the_players_side_and_no_share(
 }
 
 #[test]
-fn from_uber_10_a_tiered_mob_carries_its_levels_dark_and_tells_it() {
-    // Its level's Dark over its prefab's 0, told at its birth (mob_tiers.yaml); below, none.
+fn a_level_13_boss_carries_its_roles_dark() {
+    // Its level's Dark over its prefab's 0 times its role's, told at its birth (mob_tiers.yaml;
+    // OBSERVED aw: 7,620 on ordinary births, ×1.07 on quest bosses, ×1.08 with one more tag);
+    // below, none.
     let data = Data::builtin();
     let prefab = libretrv_content::tables::Prefab {
         stats: Some(vec![0.0; crate::stats::STAT_COUNT]),
@@ -75,15 +77,19 @@ fn from_uber_10_a_tiered_mob_carries_its_levels_dark_and_tells_it() {
         moves: Vec::new(),
     };
     let dark = crate::combat::DARK;
-    let seed = |level| MobSeed::of_tier("spider", data, level, MobRole::Boss, None);
-    let uber_10 = seed(13).with_kind(&kind);
-    assert_eq!(uber_10.stats.stat(dark), 7_620.0);
+    let seed = |level, role| MobSeed::of_tier("spider", data, level, role, None);
+    let at_13 = |role| seed(13, role).with_kind(&kind).stats.stat(dark);
+    let uber_10 = seed(13, MobRole::Boss).with_kind(&kind);
+    assert_eq!(uber_10.stats.stat(dark), 7_620.0 * 1.07);
     assert!(uber_10.told.contains(&dark));
     assert_eq!(
         uber_10.stats.stat(crate::combat::OUTGOING_DAMAGE),
         9_000.0 * 1.1
     );
-    let uber_9 = seed(12).with_kind(&kind);
+    assert_eq!(at_13(MobRole::MiniBoss), 7_620.0 * 1.07);
+    assert_eq!(at_13(MobRole::DungeonBoss), 7_620.0 * 1.08);
+    assert_eq!(at_13(MobRole::Normal), 7_620.0);
+    let uber_9 = seed(12, MobRole::Boss).with_kind(&kind);
     assert_eq!(uber_9.stats.stat(dark), 0.0);
     assert_eq!(uber_9.told, BTreeSet::from(TIER_TOLD));
 }
@@ -706,6 +712,48 @@ fn a_near_target_is_backed_away_from_now_and_then() {
     );
 }
 
+#[test]
+fn a_backing_firefly_faces_its_target_while_it_shoots() {
+    // A firefly sure to back off (shooterBasic f3 at 1) from a player 4 blocks away: it heads
+    // away facing its way, told at locomotion 6 (it looks behind it), so the client turns its
+    // model half round to the player (FACT `FUN_140778750`), and its walking slow is told
+    // negated, as the official server's ×−0.4 (FACT `FUN_14077af10` mode 4; OBSERVED aw).
+    let start = Instant::now();
+    let ranged = Ranged {
+        back_away: 1.0,
+        ..firefly_attack()
+    };
+    let seed = seed().with_attack(MobAttack::Ranged(ranged.clone()));
+    let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed, start - ai().wake);
+    let player = [4.5, 85.0, 0.5];
+    let acts = run(&mut brain, start, 3.0, &[(PLAYER, player)]);
+    let (mut told, mut slow, mut shots) = (None, None, 0);
+    for (_, act) in &acts {
+        match act {
+            Act::Move {
+                position,
+                yaw,
+                look,
+                velocity,
+            } if ground_speed(*velocity) > 0.0 => told = Some((*position, *yaw, *look, *velocity)),
+            Act::Pace { slow: walking, .. } => slow = *walking,
+            // Its shots once it moves (its first may come as its course holds still).
+            Act::Swing { .. } if told.is_some() => {
+                let (at, yaw, look, velocity) = told.unwrap();
+                let bearing = (player[0] - at[0]).atan2(player[2] - at[2]);
+                // Its model, turned half round from its facing, faces the player.
+                assert!(angle_between(yaw + std::f32::consts::PI, bearing) < 0.05);
+                assert!(angle_between(look, bearing) < 0.05);
+                assert!(velocity[0] < 0.0, "away from the player: {velocity:?}");
+                assert_eq!(slow, Some(-ranged.walk_slow));
+                shots += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(shots >= 1, "{acts:?}");
+}
+
 /// A thrower's back-off lasts 2 s at most while its target stays near,
 /// then it picks again (FACT `FUN_14061b180`).
 #[test]
@@ -1095,10 +1143,8 @@ fn an_unreached_player_is_given_up_after_five_seconds_and_the_mob_walks_home() {
     let moves = moves(&back);
     let stop = moves.iter().find(|(_, velocity)| *velocity == [0.0; 3]);
     assert_eq!(stop, Some(&(home, [0.0; 3])));
-    assert!(
-        back.iter()
-            .any(|(_, act)| *act == Act::State(MobState::Idle))
-    );
+    // There it heals (`Sim::tick_mobs` idles it once whole).
+    assert!(back.iter().any(|(_, act)| *act == Act::Home));
     assert!(!back.iter().any(|(_, act)| matches!(act, Act::Swing { .. })));
 }
 
@@ -1137,7 +1183,7 @@ fn a_late_tick_does_not_let_a_returning_mob_walk_past_home() {
     // ...and the host's thread stalls past the moment it gets home.
     let late = gone + Duration::from_secs(3);
     let acts = brain.think(late, &[], &flat());
-    assert!(acts.contains(&Act::State(MobState::Idle)), "{acts:?}");
+    assert!(acts.contains(&Act::Home), "{acts:?}");
     assert_eq!(brain.position(late), home);
     assert!(!brain.moving());
 }
@@ -1457,4 +1503,164 @@ fn a_leg_swept_on_from_where_it_was_ends_as_one_swept_whole_each_tick() {
         }
         assert!(carried_on, "{to:?}: the sweep was carried on");
     }
+}
+
+/// When a lair boss of `prefab` draws in its first 12 s, its uses `lasts`, a player standing at
+/// `away` blocks: its kind read from `prefab` and `abilities` ([`MobKind::of`]), its stat 24 at 1.
+fn lair_boss_draws(
+    prefab: Prefab,
+    abilities: Vec<Prefab>,
+    lasts: &[u64],
+    away: f32,
+) -> Vec<Duration> {
+    let data = Data::builtin();
+    let mob = data.named("mushroom_cave_boss").unwrap();
+    let mut stats = vec![0.0; crate::stats::STAT_COUNT];
+    stats[ACTION_TIME_MOD] = 1.0;
+    let prefab = Prefab {
+        stats: Some(stats),
+        ..prefab
+    };
+    let prefabs = Prefabs::from_prefabs(abilities);
+    let tables = Default::default();
+    let tables: &(BlockAttacks, CreatureSwings, CreatureKeys, CreatureShots) = &tables;
+    let tables = (&tables.0, &tables.1, &tables.2, &tables.3);
+    let mut kind = MobKind::of(mob, &prefab, &prefabs, tables, data);
+    // Its uses as long as their states run (the install's keys, which the test has none of).
+    let mut plan = (**kind.plan.as_ref().expect("a roster birth draws")).clone();
+    assert!(plan.roster);
+    for (sequence, &ms) in plan.sequences.iter_mut().zip(lasts) {
+        sequence.moves[0].lasts = Duration::from_millis(ms);
+    }
+    let gates = vec![true; plan.sequences.len()];
+    kind.plan = Some(Arc::new(plan));
+    let start = Instant::now();
+    let seed = MobSeed::of_tier("boss", data, 5, MobRole::Boss, Some(&prefab)).with_kind(&kind);
+    let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed, start - ai().wake);
+    brain.hold(gates);
+    let acts = run(
+        &mut brain,
+        start,
+        12.0,
+        &[(PLAYER, [0.5 + away, 85.0, 0.5])],
+    );
+    let drawn = acts
+        .iter()
+        .filter(|(_, act)| matches!(act, Act::Swing { .. }));
+    drawn.map(|(at, _)| *at).collect()
+}
+
+#[test]
+fn a_lair_boss_uses_its_slots_at_the_observed_cadence() {
+    use libretrv_content::tables::Sequence;
+    let ability = |path: &str, thrown: bool| Prefab {
+        path: path.into(),
+        components: if thrown { vec![THROWER] } else { Vec::new() },
+        ..Prefab::default()
+    };
+    let sequence = |path: &str, weight| Sequence {
+        abilities: vec![path.into()],
+        weight,
+        condition: None,
+    };
+    let gaps = |draws: &[Duration]| -> Vec<f32> {
+        draws
+            .windows(2)
+            .map(|two| (two[1] - two[0]).as_secs_f32())
+            .collect()
+    };
+    // The mushroom cave boss, a `throwerBasic` (f0 12, f1 18) of 0x56 f3 2.0, throws its bomb or
+    // its cloud every 2.0 s from draw to draw (OBSERVED na: 2.022 and 2.028 s), not after each
+    // throw's delay and a recovery (2.1 s), as trvd's undrawn bosses did.
+    let mushroom = Prefab {
+        path: "npc/biped_mushroom_cave_boss".into(),
+        behaviour: Some(Behaviour {
+            class: Behaviour::THROWER.into(),
+            near: 12.0,
+            reach: 18.0,
+            back_away: 0.2,
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![
+            sequence("abilities/NPC/mushroom_bomb", 1),
+            sequence("abilities/NPC/mushroom_bomb_cloud", 1),
+        ],
+        action_time: Some(2.0),
+        ..Prefab::default()
+    };
+    let bombs = vec![
+        ability("abilities/NPC/mushroom_bomb", true),
+        ability("abilities/NPC/mushroom_bomb_cloud", true),
+    ];
+    // Out of its back-off's f0, within its moves' reach.
+    let draws = lair_boss_draws(mushroom, bombs, &[767, 767], 13.0);
+    assert!(draws.len() >= 5, "{draws:?}");
+    for gap in gaps(&draws) {
+        assert!((gap - 2.0).abs() <= TICK.as_secs_f32(), "{draws:?}");
+    }
+    // The wight king, a `meleeBasic` of f3 1.3: its basic attack (5) and its slam (1), every
+    // 1.3 s from draw to draw (OBSERVED: 1.325 to 1.339 s, 13 gaps), and a draw due while the
+    // slam's 1.6 s run is skipped, the next coming two periods after the slam's (OBSERVED: 2.667
+    // to 2.678 s, 5 gaps).
+    let wight = Prefab {
+        path: "npc/biped_wight_king_boss".into(),
+        behaviour: Some(Behaviour {
+            class: "meleeBasic".into(),
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![
+            sequence("abilities/NPC/basic_attack_melee", 5),
+            sequence("abilities/NPC/slam", 1),
+        ],
+        action_time: Some(1.3),
+        ..Prefab::default()
+    };
+    let swings = vec![
+        ability("abilities/NPC/basic_attack_melee", false),
+        ability("abilities/NPC/slam", false),
+    ];
+    let draws = lair_boss_draws(wight, swings, &[433, 1_600], 1.0);
+    let (period, tick) = (1.3, TICK.as_secs_f32());
+    assert!(draws.len() >= 5, "{draws:?}");
+    for gap in gaps(&draws) {
+        let whole = (gap / period).round();
+        assert!((1.0..=2.0).contains(&whole), "{draws:?}");
+        assert!((gap - whole * period).abs() <= tick, "{draws:?}");
+    }
+}
+
+/// Where two fae of `crowds`, born 0.2 blocks apart, stand after chasing a player 10 blocks off for
+/// 6 s, each tick crowded by the other as `Sim::tick_mobs` crowds them.
+fn two_chasers(crowds: bool) -> [[f32; 3]; 2] {
+    let start = Instant::now() - ai().wake;
+    let mut seed = seed();
+    seed.crowds = crowds;
+    let born = |n: u64, z: f32| Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, z], 0.0, &seed, start);
+    let mut brains = [born(0, 0.4), born(1, 0.6)];
+    let player = [(PLAYER, [10.5, 85.0, 0.5])];
+    let steps = (6.0 / TICK.as_secs_f32()).round() as u32;
+    for step in 1..=steps {
+        let now = start + TICK * step;
+        let at = brains.each_ref().map(|brain| brain.position(now));
+        brains[0].crowd(now, [at[1]]);
+        brains[1].crowd(now, [at[0]]);
+        for brain in &mut brains {
+            think(brain, now, &player, &flat());
+        }
+    }
+    let end = start + TICK * steps;
+    brains.each_ref().map(|brain| brain.position(end))
+}
+
+#[test]
+fn two_f16_walkers_chasing_one_player_end_apart() {
+    // Two mobs of 0x56 f16 after one player: each pushes the other off along the line between
+    // them, the unit direction over the distance within 2 blocks, at most 3 blocks/s (FACT
+    // `FUN_14077b610`), so they stand apart at the player rather than in one spot; without f16
+    // they end where they would stack.
+    let apart = |[a, b]: [[f32; 3]; 2]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    let crowded = apart(two_chasers(true));
+    let stacked = apart(two_chasers(false));
+    assert!(crowded > 0.8, "{crowded}");
+    assert!(stacked < 0.3, "{stacked}");
 }

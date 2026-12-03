@@ -116,8 +116,11 @@ client_events:
   UpdateDepth, UpdateFeaturedProduct, Upgrade, UpgradeItem, UserRequestRemoveEffect, VerifySlot, Vote]
 
 # The top-level and session-data types the client builds (FACT, the exe), with their type id
-# and connection (as, world, map; unknown where neither the set nor a capture says), and the
-# answer types the replies name. MAPDATA_PING is the echo of the server's (OBSERVED).
+# and connection (as, world, map; every for the key exchange, which starts each connection; unknown
+# where neither the set nor a capture says), and the answer types the replies name. MAPDATA_PING is
+# the echo of the server's (OBSERVED). The key exchange: FACT, the reset routine every connection
+# object runs (docs/research/p1-frame-layer.md §5); OBSERVED KEY_EXCHANGE_DATA first on the AS, world
+# and map-data connections on the rig (103-473, docs/flows.md).
 client_messages:
   AUTH_HANDSHAKE: {id: '0x0609C1E0', conn: as}
   AUTH_LOGIN: {id: '0x06BC3345', conn: as}
@@ -142,8 +145,8 @@ client_messages:
   FRIEND_ACKNOWLEDGE: {id: '0x07BADD32', conn: unknown}
   FRIEND_REMOVE: {id: '0x0808B746', conn: unknown}
   FRIEND_REQUEST: {id: '0x0083A32F', conn: unknown}
-  KEY_EXCHANGE: {id: '0x01AE72B3', conn: unknown}
-  KEY_EXCHANGE_DATA: {id: '0x02C2CFE1', conn: unknown}
+  KEY_EXCHANGE: {id: '0x01AE72B3', conn: every}
+  KEY_EXCHANGE_DATA: {id: '0x02C2CFE1', conn: every}
   LATENCY_REPLY: {id: '0x0C1A10A7', conn: unknown}
   MAPDATA_PING: {id: '0x0D5E6671', conn: map}
   NM_CHANNEL_LEFT: {id: '0x00EDABB2', conn: as}
@@ -213,27 +216,27 @@ replies:
   - {ask: RequestPaymentMethods, answers: [HandlePaymentMethods], late_ms: 600, src: "OBSERVED 218-236 ms"}
   - {ask: RequestPurchase, answers: [HandlePurchaseUpdate], late_ms: 3500, src: "OBSERVED up to 1.70 s"}
   - {ask: ClientSeenAll, answers: [ClaimsSeenCompleted], late_ms: 400, src: "OBSERVED 93-116 ms"}
-  - {ask: ClientClaimed, answers: [ClaimSucceeded, ClaimFailed], late_ms: 2000, src: ours}
+  - {ask: ClientClaimed, answers: [ClaimSucceeded, ClaimFailed], late_ms: 400, src: "OBSERVED 96-134 ms, n 6 (aw 5, na 1)"}
   - {ask: ClientClaimedAll, answers: [ClaimAllCompleted], late_ms: 2000, src: ours}
   - {ask: Loot, answers: [OnQueuedText], late_ms: 400, src: "OBSERVED 103-153 ms"}
-  - {ask: SetClass, answers: [OnClassChangeComplete], late_ms: 2000, src: ours}
-  - {ask: SetSubclass, answers: [OnSubclassChangeComplete], late_ms: 2000, src: "INFERRED, same component"}
+  - {ask: SetClass, answers: [OnClassChangeComplete], late_ms: 400, src: "OBSERVED 153-196 ms, n 2 (aw, na)"}
+  - {ask: SetSubclass, answers: [OnSubclassChangeComplete], late_ms: 400, src: "OBSERVED 99 ms, n 1 (aw)"}
   - {ask: SetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "INFERRED, same component"}
   - {ask: ResetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "INFERRED, same component"}
   - {ask: UpgradeItem, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 2000, shared: true, src: ours}
   - {ask: ReceiveItemRPCFromClient/Upgrade, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 400, shared: true, src: "OBSERVED 109 ms, lockbox"}
-  - {ask: ReceiveItemRPCFromClient/Grant, answers: [ReceiveItemRPC/OnGrantComplete], late_ms: 2000, shared: true, src: "ours; the answer INFERRED"}
-  - {ask: GetLeaderboardInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
-  - {ask: GetLeaderboardFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
-  - {ask: GetLeaderboardRadiusInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
-  - {ask: GetLeaderboardRadiusFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
+  - {ask: ReceiveItemRPCFromClient/Grant, answers: [ReceiveItemRPC/OnGrantComplete], late_ms: 400, shared: true, src: "OBSERVED 162 ms, n 1 (na; both names by their length, the kit blanks them)"}
+  - {ask: GetLeaderboardInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
+  - {ask: GetLeaderboardFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
+  - {ask: GetLeaderboardRadiusInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "OBSERVED 315-319 ms, n 2 (na)"}
+  - {ask: GetLeaderboardRadiusFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
   - {ask: GetListingsInternal, answers: [WORLD_MARKET_LISTINGS, OnGetListingsFailure], late_ms: 2000, src: "OBSERVED 10 of 10 answered, 211-352 ms"}
   - {ask: AddListingInternal, answers: [OnAddListingSuccess, OnAddListingFailure], late_ms: 2000, src: ours}
   - {ask: GetSpecificListingDetailsInternal, answers: [OnGetSpecificListingDetailsSuccess], late_ms: 2000, src: ours}
   - {ask: PurchaseListingInternal, answers: [OnPurchaseListingSuccess, OnPurchaseListingFailure], late_ms: 2000, src: ours}
   - {ask: CancelListingInternal, answers: [OnCancelListingSuccess, OnCancelListingFailure], late_ms: 2000, src: ours}
   - {ask: ClaimListingInternal, answers: [OnClaimListingSuccess, OnClaimListingFailure], late_ms: 2000, src: ours}
-  - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 2000, src: ours}
+  - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 400, src: "OBSERVED 102-124 ms, n 2 (aw)"}
 
 # Calls that need no answer (OBSERVED or FACT: no reply): never counted unanswered
 # when ignored.
@@ -370,6 +373,7 @@ refusals:
   trade::TradeRefusal::NotTradable: ownership
   trade::TradeRefusal::EscrowFull: ownership
   trade::TradeRefusal::NoRoom: ownership
+  trade::TradeRefusal::OverLimit: ownership
   trade::TradeRefusal::TooSoon: cooldown
   trade::TradeRefusal::PostInUse: admission
   trade::TradeRefusal::Store: admission
@@ -383,6 +387,7 @@ refusals:
   market::MarketRefusal::CannotAfford: cost
   market::MarketRefusal::CannotAffordFee: cost
   market::MarketRefusal::NoRoom: ownership
+  market::MarketRefusal::OverLimit: ownership
   market::MarketRefusal::Store: admission
   # A club request the club book refused: most are a rank's or a place's; a request
   # trvd does not serve is a data miss, as the subclass run's is.

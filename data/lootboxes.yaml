@@ -571,6 +571,11 @@ tables:
       - {p: 0.03, item: item/mount/dragon_data}             # Amatrix, the Hexed
       - {p: 0.03, item: item/mount/dragon_steampunk}        # Vaentaera, the Perpetual
       - {p: 0.03, item: item/mount/dragon_atmos}            # A.T.M.O.S. - D-R4C
+  # The Starter Greater Dragon Cache (dragon/generic_greater_starter_notrade, the New Player day-4 gift) has its own three
+  # tags and no source for them; its text is the Greater's, so each tier draws the Greater's table (INFERRED).
+  lockbox_generic_dragon_greater_starter_common: {src: INFERRED, rows: [{p: 1, table: lockbox_generic_dragon_greater_common}]}
+  lockbox_generic_dragon_greater_starter_uncommon: {src: INFERRED, rows: [{p: 1, table: lockbox_generic_dragon_greater_uncommon}]}
+  lockbox_generic_dragon_greater_starter_rare: {src: INFERRED, rows: [{p: 1, table: lockbox_generic_dragon_greater_rare}]}
   dragon_souls_100:
     src: FACT
     rows:

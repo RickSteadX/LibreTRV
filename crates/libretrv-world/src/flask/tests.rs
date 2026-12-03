@@ -603,6 +603,70 @@ fn a_drink_reflects_hits_and_frenzies_and_a_clear_gives_a_charge_back() {
     assert!(spends(&again.events).is_empty());
 }
 
+const CRUCIBLE: &str = "abilities/test/magicfind_flask_restorecharge";
+
+/// The Conjurer's Crucible Vial (the install's `vial_magicfindrefill` wears
+/// `magicfind_flask_restorecharge`, a 0x2A2 of s2.f0): a piece Magic Find raised gives a charge
+/// back, its line before it; a piece no trigger raised gives none.
+#[test]
+fn the_crucible_vial_restores_a_charge_when_magic_find_triggers() {
+    use libretrv_content::tables::{Gear, ItemCatalog, ItemDef};
+    let crucible = EffectDetail::PlayerEvent(PlayerEvent {
+        applies: crate::test_rig::by_holder(REFUND_EFFECT),
+        on_magic_find: true,
+        on_dungeon_done: false,
+        cooldown: 0.0,
+        chance: 1.0,
+    });
+    let refund = EffectDetail::Fuel {
+        kind: FLASK_FUEL,
+        amount: 1.0,
+    };
+    let prefabs = vec![
+        drink(0.3, false),
+        prefab(CRUCIBLE, PLAYER_EVENT_COMPONENT, base(f32::MIN), crucible),
+        prefab(REFUND_EFFECT, 0x20C, base(0.0), refund),
+    ];
+    let hat = ItemDef {
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let items = ItemCatalog::from_items(vec![hat]);
+    let mut rig = Rig::with(vec![vial(&[CRUCIBLE])], prefabs, &[], |content| {
+        content.with_items(items)
+    });
+    rig.wear(0);
+    assert_eq!(spends(&rig.q(100, 1)), [(3.0, 2.0)]);
+    let piece = || crate::loot::LootDrop {
+        owner: OWNER,
+        at: crate::geom::Position::new(0.5, 20.0, 0.5),
+        items: vec![crate::loot::ItemStack::new("equipment/zq_hat", 1)],
+    };
+    let (hub, now) = (rig.hub, rig.at(300));
+    let plain = rig
+        .registry
+        .drop_found_loot(hub, piece(), &[], now)
+        .unwrap();
+    assert!(spends(&plain.events).is_empty());
+    let found = rig
+        .registry
+        .drop_found_loot(hub, piece(), &[0], now)
+        .unwrap();
+    assert_eq!(spends(&found.events), [(2.0, 3.0)]);
+    let told = to(&found.events, 1);
+    let line = WorldEvent::MagicFindTriggered { player: rig.player };
+    let spawned = |event: &&WorldEvent| matches!(event, WorldEvent::LootSpawned(_));
+    let at_line = told.iter().position(|event| **event == line).unwrap();
+    assert!(told.iter().position(spawned).unwrap() > at_line);
+}
+
 const EYE_EMBLEM: &str = "collections/flask/test_effect_minionspawn_rangedphysical";
 const DECOY_EMBLEM: &str = "collections/flask/test_effect_decoy";
 const EYE_LISTENER: &str = "abilities/test/use_flask_minionspawn_floateye_physical";

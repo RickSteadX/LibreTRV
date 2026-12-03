@@ -35,9 +35,11 @@
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
 //! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
 //! | 0x284 tome | 0 the charge a fill takes, 1 legendary, 5 the fill's claim | [`TomeDef`] |
+//! | 0x336 adventure source (s1) | the adventure its use accepts, an adventure crystal's | `adventure` ([`AdventureSource`]) |
 
 use serde::{Deserialize, Serialize};
 
+use super::activities::{ADVENTURE_SOURCE_COMPONENT, AdventureSource};
 use super::effects::{TAGS_COMPONENT, boolean};
 use super::enums::collection_type;
 use super::plants::{INSTA_GROWER_COMPONENT, InstaGrower, WATERING_CAN_COMPONENT, WateringCan};
@@ -504,6 +506,22 @@ pub const BADGE_COMPONENT: u64 = 0x256;
 /// The dragon soul component (index 301), on the dragon souls.
 pub const DRAGON_SOUL_COMPONENT: u64 = 0x25a;
 
+/// An experience coin's component: section 1 f0 the class experience its use gives, f4 the class
+/// level it is for below (0 any) (FACT, the 103-457 files: the Minor Experience Coin's 10,000 and
+/// 0, "Grants enough experience to take a class from level 1 to 10!"; the use's test
+/// `FUN_1406765c0`).
+pub const EXPERIENCE_COIN_COMPONENT: u64 = 0x2e0;
+
+/// An experience coin (0x2E0 section 1, [`EXPERIENCE_COIN_COMPONENT`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ExperienceCoin {
+    /// f0: the experience its use gives the active class.
+    pub experience: i64,
+    /// f4: a use needs the active class below this level, and the top level at it or above;
+    /// 0 or less, any level (FACT `FUN_1406765c0`).
+    pub below_level: i64,
+}
+
 /// What fills a tome or a leaflet, and what a fill pays (0x284).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TomeDef {
@@ -622,6 +640,12 @@ pub struct ItemDef {
     /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds (FACT,
     /// the 16 `item/dragon/soul_*`).
     pub dragon_soul: Option<(i64, i64)>,
+    /// 0x2E0: an experience coin.
+    pub experience_coin: Option<ExperienceCoin>,
+    /// 0x336: an adventure crystal's adventure, which its use accepts at once and takes the item
+    /// (FACT `FUN_1405f6130`: the authority's begin on an item holding 0x336 and 0x62 f23 accepts
+    /// its offer and destroys it).
+    pub adventure: Option<AdventureSource>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -676,6 +700,8 @@ impl ItemDef {
             tome: None,
             badge: None,
             dragon_soul: None,
+            experience_coin: None,
+            adventure: None,
             whole: false,
         }
     }
@@ -912,8 +938,24 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 int(&soul, 1).unwrap_or(1),
             )
         }),
+        experience_coin: second(EXPERIENCE_COIN_COMPONENT).map(|coin| ExperienceCoin {
+            experience: int(&coin, 0).unwrap_or_default(),
+            below_level: int(&coin, 4).unwrap_or_default(),
+        }),
+        adventure: sections(ADVENTURE_SOURCE_COMPONENT)
+            .map(|doc| AdventureSource::read(&doc.sections))
+            .filter(|source| !source.pool.is_empty() && consumes_its_offer(&entity)),
         ..identity
     })
+}
+
+/// Whether an item's use takes its 0x336 offer: its 0x62 f23 (FACT `FUN_1405f6130` tests it,
+/// `+0x488`, through the visitor `0x1407693f0`; true on every adventure crystal of 103-457).
+fn consumes_its_offer(entity: &binfab::Entity<&[u8]>) -> bool {
+    component(entity, IDENTITY_COMPONENT, |o| {
+        int(o, 23).is_some_and(|v| v != 0)
+    })
+    .unwrap_or(false)
 }
 
 /// Reads the first section of a component the entity carries (an empty one when its body has

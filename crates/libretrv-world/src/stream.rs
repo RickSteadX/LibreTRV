@@ -31,6 +31,18 @@
 //!
 //! Before a report, the radius is the world's and a column is forgotten as it leaves the circle
 //! ([`within_reach`]).
+//!
+//! # Teleports
+//!
+//! At a server-side `TeleportTo` the official server sent the destination's columns at once, in
+//! one frame past its budget: the square spiral around the destination's column
+//! ([`spiral_offsets`]) less what the client held, 89 and 90 columns at three jumps of the
+//! tutorial (about 240 KiB each) and the 125 small columns the minigame had due, normal ticks
+//! after (OBSERVED, the new-account and adventure captures of 2026-11).
+//! [`crate::Registry::teleport_burst`] does the same, at most [`TELEPORT_BURST`] columns; a column
+//! the ground pool has not made yet is left to the stream. Until the player is reported near the
+//! destination, for at most [`STALE_PASSES`] positions, the destination's columns stay held: a
+//! position the client sent before it took the `TeleportTo` forgets nothing there.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -118,6 +130,40 @@ pub fn stream_offsets(radius: u32) -> Vec<[i32; 2]> {
     offsets
 }
 
+/// The column offsets within `radius` blocks ([`within_reach`]) in the official server's order: a
+/// square spiral, ring by ring outward. Ring `k` starts at `(0, k)` and walks +x to `(k, k)`, -z
+/// to `(k, -k)`, -x to `(-k, -k)`, +z to `(-k, k)` and +x to `(-1, k)` (OBSERVED: 26 of 26 entry
+/// manifests are its first 64 cells, and 97 % of the streamed batches follow it, the captures of
+/// 2026-11).
+pub fn spiral_offsets(radius: u32) -> Vec<[i32; 2]> {
+    let reach = i32::try_from(reach_of(radius)).unwrap_or(i32::MAX);
+    let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
+    let mut offsets = vec![[0, 0]];
+    for k in 1..=reach {
+        offsets.extend((0..=k).map(|x| [x, k]));
+        offsets.extend((-k..k).rev().map(|z| [k, z]));
+        offsets.extend((-k..k).rev().map(|x| [x, -k]));
+        offsets.extend((-k + 1..=k).map(|z| [-k, z]));
+        offsets.extend((-k + 1..0).map(|x| [x, k]));
+    }
+    offsets.retain(|&offset| square(offset) <= i64::from(reach).pow(2));
+    offsets
+}
+
+/// The most map columns a teleport sends at once ([`crate::Registry::teleport_burst`]): 90, the
+/// official bursts' (OBSERVED 89, 90 and 90 at the tutorial's jumps). The official server stopped
+/// at about 240 KiB of columns (INFERRED from those three); trvd counts columns.
+pub const TELEPORT_BURST: usize = 90;
+
+/// How many positions away from a teleport's destination keep its columns held (module docs):
+/// those the client sent before it took the `TeleportTo`, at most one or two at its five a
+/// second; ours.
+pub const STALE_PASSES: u8 = 3;
+
+/// How near a teleport's destination, in blocks along each axis, a reported position counts as
+/// the player arrived (module docs): two columns, room for a fall or a step; ours.
+const ARRIVAL_SLACK: u64 = 2 * COLUMN_EDGE as u64;
+
 /// Chebyshev distance in blocks between two column origins.
 pub fn column_distance(a: [i32; 2], b: [i32; 2]) -> u64 {
     let dx = (i64::from(a[0]) - i64::from(b[0])).unsigned_abs();
@@ -176,6 +222,16 @@ struct ColumnView {
     /// The columns it holds that go to it again in the variant in force, after a protection
     /// switch: the farthest first, so the nearest pops first.
     resend: Vec<[i32; 2]>,
+    /// Where a teleport sent it, until it is reported there (module docs, "Teleports").
+    arrival: Option<Arrival>,
+}
+
+/// Where a teleport sent a player ([`ColumnViews::teleport_burst`]).
+#[derive(Debug, Clone, Copy)]
+struct Arrival {
+    spot: Spot,
+    /// The forgetting passes made since at positions away from it.
+    passes: u8,
 }
 
 impl ColumnView {
@@ -217,6 +273,8 @@ pub(crate) struct ColumnViews {
     stream: Option<StreamSettings>,
     /// [`stream_offsets`] of the streaming radius.
     offsets: Vec<[i32; 2]>,
+    /// [`spiral_offsets`] of the streaming radius.
+    spiral: Vec<[i32; 2]>,
     views: HashMap<SessionId, ColumnView>,
     /// The variant each entry went out in (whether open), by the entity id of its player, until
     /// the player joins.
@@ -232,6 +290,7 @@ impl ColumnViews {
         Self {
             stream,
             offsets: stream.map_or_else(Vec::new, |stream| stream_offsets(stream.radius)),
+            spiral: stream.map_or_else(Vec::new, |stream| spiral_offsets(stream.radius)),
             ..Self::default()
         }
     }
@@ -394,8 +453,22 @@ impl ColumnViews {
         };
         let spot = view.spot(at);
         if view.forgot != Some(spot) {
+            // A position away from a teleport's destination, sent before the client took it,
+            // forgets nothing there (module docs).
+            let away = |arrival: &Arrival| {
+                column_distance(arrival.spot.here, spot.here) > ARRIVAL_SLACK
+                    && arrival.passes < STALE_PASSES
+            };
+            view.arrival = (view.arrival.filter(away)).map(|arrival| Arrival {
+                passes: arrival.passes + 1,
+                ..arrival
+            });
             let mut held = std::mem::take(&mut view.held);
-            held.retain(|&origin| view.keeps(&spot, origin, stream));
+            held.retain(|&origin| {
+                view.keeps(&spot, origin, stream)
+                    || (view.arrival)
+                        .is_some_and(|arrival| view.keeps(&arrival.spot, origin, stream))
+            });
             view.held = held;
             view.forgot = Some(spot);
         }
@@ -408,29 +481,12 @@ impl ColumnViews {
         let circle = self
             .offsets
             .partition_point(|&offset| square(offset) <= reach * reach);
-        let (min, max) = (bounds.min(), bounds.max());
-        // Columns wholly outside the world's bounds stay unsent.
-        let inside = |at: i32, low: i32, high: i32| {
-            at <= high && at.checked_add(COLUMN_EDGE - 1).is_none_or(|end| end >= low)
-        };
-        let [hx, hz] = spot.here;
         let mut due = Vec::new();
         let mut left = false;
-        for &[dx, dz] in &self.offsets[..circle] {
-            let Some(origin) = dx
-                .checked_mul(COLUMN_EDGE)
-                .and_then(|dx| hx.checked_add(dx))
-                .zip(
-                    dz.checked_mul(COLUMN_EDGE)
-                        .and_then(|dz| hz.checked_add(dz)),
-                )
-                .map(|(x, z)| [x, z])
-            else {
+        for &offset in &self.offsets[..circle] {
+            let Some(origin) = origin_in(spot.here, offset, bounds) else {
                 continue;
             };
-            if !inside(origin[0], min[0], max[0]) || !inside(origin[1], min[2], max[2]) {
-                continue;
-            }
             // Held, or one the margin would forget at once.
             if view.held.contains(&origin) || !view.keeps(&spot, origin, stream) {
                 continue;
@@ -452,6 +508,59 @@ impl ColumnViews {
         view.settled = (!left).then_some(spot);
         due
     }
+
+    /// What a teleport of the player of `session` to the block column `to` (x and z) sends at
+    /// once (module docs, "Teleports"): of the first `budget` columns around its column within its
+    /// radius and `bounds` that it does not hold, in spiral order, those `ready` passes; the others
+    /// go to `missing`, for the stream. Its view keeps the destination's columns until it is
+    /// reported there.
+    pub(crate) fn teleport_burst(
+        &mut self,
+        session: SessionId,
+        to: [i32; 2],
+        bounds: &Aabb,
+        budget: usize,
+        ready: &mut dyn FnMut([i32; 2]) -> bool,
+        missing: &mut Vec<[i32; 2]>,
+    ) -> Vec<[i32; 2]> {
+        let (Some(stream), Some(view)) = (self.stream, self.views.get_mut(&session)) else {
+            return Vec::new();
+        };
+        let spot = view.spot(to);
+        view.arrival = Some(Arrival { spot, passes: 0 });
+        let reach = reach_of(view.radius(stream));
+        let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
+        let lacking = (self.spiral.iter())
+            .filter(|&&offset| square(offset) <= reach * reach)
+            .filter_map(|&offset| origin_in(spot.here, offset, bounds))
+            .filter(|origin| !view.held.contains(origin) && view.keeps(&spot, *origin, stream))
+            .take(budget);
+        let mut due = Vec::new();
+        for origin in lacking {
+            if ready(origin) {
+                due.push(origin);
+            } else {
+                missing.push(origin);
+            }
+        }
+        view.held.extend(&due);
+        due
+    }
+}
+
+/// The origin of the column `offset` columns from the column at `here`, when it lies within
+/// `bounds`: a column wholly outside the world's bounds stays unsent.
+fn origin_in(here: [i32; 2], offset: [i32; 2], bounds: &Aabb) -> Option<[i32; 2]> {
+    let along = |at: i32, by: i32| {
+        by.checked_mul(COLUMN_EDGE)
+            .and_then(|by| at.checked_add(by))
+    };
+    let origin = [along(here[0], offset[0])?, along(here[1], offset[1])?];
+    let (min, max) = (bounds.min(), bounds.max());
+    let inside = |at: i32, low: i32, high: i32| {
+        at <= high && at.checked_add(COLUMN_EDGE - 1).is_none_or(|end| end >= low)
+    };
+    (inside(origin[0], min[0], max[0]) && inside(origin[1], min[2], max[2])).then_some(origin)
 }
 
 /// How many budgets of columns not yet made one call of [`ColumnViews::columns_due_ready`] has made
@@ -537,6 +646,88 @@ mod tests {
         assert_eq!(views.open(SessionId(1), EntityId(104), &[]), Some(true));
         assert_eq!(views.open(SessionId(2), EntityId(1), &[]), None);
         assert_eq!(views.entries.len(), MAX_PENDING_ENTRIES - 1);
+    }
+
+    #[test]
+    fn the_spiral_walks_ring_by_ring_from_plus_z() {
+        let spiral = stream_offsets(192).len();
+        let offsets = spiral_offsets(192);
+        assert_eq!(offsets.len(), spiral, "the same circle");
+        assert_eq!(
+            offsets[..9],
+            [
+                [0, 0],
+                [0, 1],
+                [1, 1],
+                [1, 0],
+                [1, -1],
+                [0, -1],
+                [-1, -1],
+                [-1, 0],
+                [-1, 1]
+            ]
+        );
+        // The official entry manifest: the first 64 cells, the 7 by 7 square and 15 cells of
+        // ring 4, (0..4, 4), (4, 3..-4), (3, -4) and (2, -4).
+        let ring = |[dx, dz]: [i32; 2]| dx.abs().max(dz.abs());
+        assert!(offsets[..49].iter().all(|&o| ring(o) <= 3));
+        let mut ring4: Vec<[i32; 2]> = (0..=4).map(|x| [x, 4]).collect();
+        ring4.extend((-4..4).rev().map(|z| [4, z]));
+        ring4.extend([[3, -4], [2, -4]]);
+        assert_eq!(offsets[49..64], ring4[..]);
+        // Ring by ring; corners past the circle left out.
+        assert!(offsets.windows(2).all(|w| ring(w[0]) <= ring(w[1])));
+        assert!(!offsets.contains(&[9, 9]) && offsets.contains(&[0, 12]));
+    }
+
+    #[test]
+    fn a_teleport_burst_sends_the_spiral_there_and_outlasts_stale_positions() {
+        let mut views = ColumnViews::new(Some(StreamSettings { radius: 192 }));
+        let bounds = Aabb::from_corners([-8_192, 0, -8_192], [8_191, 255, 8_191]);
+        let me = SessionId(1);
+        views.open(me, EntityId(7), &[]);
+        let mut missing = Vec::new();
+        let due = |views: &mut ColumnViews, at| {
+            let mut ready = |_| true;
+            views.columns_due_ready(me, at, &bounds, 0, &mut ready, &mut Vec::new())
+        };
+        due(&mut views, [8, 8]);
+        // Far out: the first cells of the spiral around the destination's column, the column
+        // (0, 16) blocks north of it not yet made and left to the stream.
+        let to = [3_000, -500];
+        let here = column_origin(to[0], to[1]);
+        let unmade = [here[0], here[1] + 16];
+        let mut ready = |origin| origin != unmade;
+        let burst = views.teleport_burst(me, to, &bounds, 10, &mut ready, &mut missing);
+        let spiral: Vec<[i32; 2]> = (spiral_offsets(192).iter().take(10))
+            .map(|&[dx, dz]| [here[0] + 16 * dx, here[1] + 16 * dz])
+            .filter(|&origin| origin != unmade)
+            .collect();
+        assert_eq!(burst, spiral);
+        assert_eq!(missing, [unmade]);
+        // Again there: only what it lacks, the unmade column first.
+        let again = views.teleport_burst(me, to, &bounds, 2, &mut |_| true, &mut Vec::new());
+        assert_eq!(again[0], unmade);
+        assert!(!burst.contains(&again[1]));
+        // Positions the client sent before it took the teleport forget none of it ...
+        for (pass, at) in [[40, 8], [72, 8], [104, 8]].into_iter().enumerate() {
+            due(&mut views, at);
+            assert!(
+                burst.iter().all(|&origin| views.holds(me, origin)),
+                "{pass}"
+            );
+        }
+        // ... at most STALE_PASSES of them: the next forgets it as usual.
+        due(&mut views, [136, 8]);
+        assert!(burst.iter().all(|&origin| !views.holds(me, origin)));
+        // Reported there, the stream goes on from the destination.
+        views.teleport_burst(me, to, &bounds, 10, &mut |_| true, &mut Vec::new());
+        due(&mut views, [to[0] + 3, to[1] - 2]);
+        due(&mut views, [8, 8]);
+        assert!(
+            !views.holds(me, here),
+            "arrived: a later position elsewhere forgets as usual"
+        );
     }
 
     #[test]

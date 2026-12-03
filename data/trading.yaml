@@ -52,10 +52,11 @@ market:
   # TRV mastery the market needs: FACT 20 (FUN_1405ff210). Client-fixed.
   min_mastery: 20
   # Free listing slots: FACT 1, mastery rank 20's claim 30010 (TROVE_MASTERY_AUCTION_SLOT), the only one the files
-  # grant; more are sold (auction_slot, grant type 24).
+  # grant; more are sold (the store's MARKETPLACE_SLOT in the UNLOCKS book, grant type 24, data/store.yaml), up to
+  # the client's 36.
   free_slots: 1
-  # Listing slots trvd adds: ours, until slot purchase is served; 0 gives the files' one slot.
-  granted_slots: 11
+  # Listing slots trvd adds to every seller's: ours; 0 since slots are sold, as officially.
+  granted_slots: 0
   # Days a listing stays up: WIKI one week (Patch 11/17/15).
   listing_days: 7
   # Seconds before a new listing shows in others' searches: WIKI one minute (4/19/16), FACT the Marakeet

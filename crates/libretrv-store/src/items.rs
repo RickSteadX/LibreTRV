@@ -159,6 +159,152 @@ impl Items<'_> {
         tx.commit()?;
         Ok(())
     }
+
+    /// Every stored item with data, the players' and the community and club chests', given to
+    /// `change`; each new data it returns replaces the item's. With `apply`, every change is
+    /// written in one transaction with an audit row of `action` (target none, a note of the count);
+    /// without, nothing is written. Returns the changed items, each with its new data.
+    ///
+    /// The store cannot tell whether trvd holds an item in memory; trvd runs it with no player in a
+    /// world and its chests written first, then reads its chests again.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Sqlite`] when a read or a write fails; nothing is written then.
+    pub fn rewrite_data(
+        &mut self,
+        actor: crate::Actor,
+        action: &str,
+        apply: bool,
+        mut change: impl FnMut(&StoredData) -> Option<Value>,
+    ) -> Result<Vec<(StoredData, Value)>> {
+        let tx = self.store.conn.transaction()?;
+        let mut stored = Vec::new();
+        {
+            let mut read = |sql: &str,
+                            holder: &dyn Fn(&rusqlite::Row<'_>) -> rusqlite::Result<ItemHolder>|
+             -> Result<()> {
+                let mut statement = tx.prepare(sql)?;
+                let rows = statement.query_map([], |row| {
+                    Ok(StoredData {
+                        holder: holder(row)?,
+                        slot: row.get(2)?,
+                        prefab: row.get(3)?,
+                        data: json_column(row, 4)?.unwrap_or(Value::Null),
+                    })
+                })?;
+                for row in rows {
+                    stored.push(row?);
+                }
+                Ok(())
+            };
+            read(
+                "SELECT account_id, container, slot, prefab, data_json FROM items
+                 WHERE data_json IS NOT NULL ORDER BY account_id, container, slot",
+                &|row| {
+                    Ok(ItemHolder::Account {
+                        account: row.get(0)?,
+                        container: row.get(1)?,
+                    })
+                },
+            )?;
+            read(
+                "SELECT object_id, 0, slot, prefab, data_json FROM chest_items
+                 WHERE data_json IS NOT NULL ORDER BY object_id, slot",
+                &|row| Ok(ItemHolder::Chest(row.get(0)?)),
+            )?;
+            read(
+                "SELECT club_id, officer, slot, prefab, data_json FROM club_chest_items
+                 WHERE data_json IS NOT NULL ORDER BY club_id, officer, slot",
+                &|row| {
+                    Ok(ItemHolder::ClubChest {
+                        club: row.get(0)?,
+                        officer: row.get(1)?,
+                    })
+                },
+            )?;
+        }
+        let changed: Vec<(StoredData, Value)> = (stored.into_iter())
+            .filter_map(|item| {
+                let new = change(&item)?;
+                Some((item, new))
+            })
+            .collect();
+        if !apply {
+            return Ok(changed);
+        }
+        for (item, new) in &changed {
+            let data = json_param(Some(new));
+            match item.holder {
+                ItemHolder::Account { account, container } => tx.execute(
+                    "UPDATE items SET data_json = ?1 WHERE account_id = ?2 AND container = ?3 AND slot = ?4",
+                    params![data, account, container, item.slot],
+                )?,
+                ItemHolder::Chest(object) => tx.execute(
+                    "UPDATE chest_items SET data_json = ?1 WHERE object_id = ?2 AND slot = ?3",
+                    params![data, object, item.slot],
+                )?,
+                ItemHolder::ClubChest { club, officer } => tx.execute(
+                    "UPDATE club_chest_items SET data_json = ?1
+                     WHERE club_id = ?2 AND officer = ?3 AND slot = ?4",
+                    params![data, club, officer, item.slot],
+                )?,
+            };
+        }
+        let note = format!("{} items", changed.len());
+        crate::audit::note(&tx, actor, action, "items", &note)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// A gameplay write of `held`, players' slots and chests' together, in one transaction, all
+    /// or none: the flush of one world's item state, so that a move between a player and a chest
+    /// is stored whole or not at all ([`crate::trades`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Items::write`], [`ChestItems::write`] and [`ClubChestItems::write`]; nothing is
+    /// written then.
+    pub fn write_held(&mut self, held: &crate::Held<'_>) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        crate::trades::write_held(&tx, held)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Whose storage a stored item lies in ([`Items::rewrite_data`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemHolder {
+    /// A player's container, by its registry index.
+    Account {
+        /// The account.
+        account: AccountId,
+        /// The container.
+        container: u32,
+    },
+    /// A placed object's own storage, a community chest's.
+    Chest(crate::ObjectId),
+    /// A club's Club Chest, or its officer chest with `officer`.
+    ClubChest {
+        /// The club.
+        club: crate::ClubId,
+        /// Whether it is the officer chest.
+        officer: bool,
+    },
+}
+
+/// A stored item with data, as [`Items::rewrite_data`] gives it to its change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredData {
+    /// Whose storage.
+    pub holder: ItemHolder,
+    /// Its slot there.
+    pub slot: u32,
+    /// The item's prefab.
+    pub prefab: String,
+    /// What it holds beyond its prefab.
+    pub data: Value,
 }
 
 /// One filled slot of a placed object's own storage (a community chest's; schema version 7).

@@ -788,6 +788,8 @@ pub struct Registry {
     deaths: bool,
     /// What a move below the world does ([`Registry::set_void_rescue`]).
     void_rescue: crate::void_rescue::VoidRescue,
+    /// The item carry limits ([`Registry::set_item_limits`]).
+    item_limits: crate::item_limits::ItemLimits,
     /// Inventory changes not yet written, by account.
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
     /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
@@ -1051,19 +1053,22 @@ fn store_initial_objects(
 /// [`store_initial_objects`] keeps whose cell holds no stored object or one of another path (ours:
 /// the lobby's stations stand closed at every load), and turns in place one of its path that
 /// faces another way (its content's facing changed:
-/// `libretrv_content::blueprint::anchor_object_turns`).
+/// `libretrv_content::blueprint::anchor_object_turns`). A server's object of its path in its
+/// block column, in a cell no initial object holds, is the same object at its content's former
+/// height, and goes (a shrine's stations were raised a cell over their floor before 2026-12).
 fn restore_initial_objects(
     store: &mut Store,
     world: WorldId,
     objects: &[ObjectSpec],
 ) -> Result<(), WorldError> {
     let stored = store.objects().list(world)?;
+    let initial: HashSet<[i32; 3]> = objects.iter().map(|spec| spec.cell.to_array()).collect();
     let mut cells = HashSet::new();
     let kept = objects
         .iter()
         .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation).is_ok())
         .filter(|spec| cells.insert(spec.cell));
-    let mut back = Vec::new();
+    let (mut back, mut gone) = (Vec::new(), HashSet::new());
     for spec in kept {
         let held = stored
             .iter()
@@ -1074,8 +1079,18 @@ fn restore_initial_objects(
             }
             continue;
         }
-        if let Some(object) = held {
-            store.objects().remove(object.id)?;
+        let BlockPos { x, z, .. } = spec.cell;
+        let moved = stored.iter().find(|object| {
+            let [ox, _, oz] = object.pos;
+            object.owner.is_none()
+                && [ox, oz] == [x, z]
+                && object.path.eq_ignore_ascii_case(&spec.path)
+                && !initial.contains(&object.pos)
+        });
+        for object in held.into_iter().chain(moved) {
+            if gone.insert(object.id) {
+                store.objects().remove(object.id)?;
+            }
         }
         back.push(spec.clone());
     }
@@ -1163,6 +1178,7 @@ impl Registry {
             dice: Dice::default(),
             deaths: true,
             void_rescue: crate::void_rescue::VoidRescue::default(),
+            item_limits: crate::item_limits::ItemLimits::default(),
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
             new_start: None,
@@ -2706,7 +2722,7 @@ impl Registry {
         let mut stats = self.joining_stats(
             &base,
             (seed.bonuses, seed.chosen),
-            (class, &seed.subclasses),
+            (class, &seed.subclasses, self.pvp_state(world)),
             &seed.progress,
             (&inventory, &unbound),
         );
@@ -3355,6 +3371,24 @@ impl Registry {
         events
     }
 
+    /// The player of `session` was sent `TeleportTo (to)`: the map columns around `to` it lacks,
+    /// nearest first in the official square spiral, at most `budget`
+    /// ([`crate::WorldEvent::ColumnsDue`]), then their objects, to go out at once whatever the
+    /// stream's pacing (`crate::stream`, "Teleports"), and whether the ground pool is making more
+    /// of the first `budget` it lacks, which a later call sends. Until it is reported near `to`, a
+    /// position its client sent before it took the teleport forgets none of them. Nothing for a
+    /// player in no world, a world that streams nothing or a `budget` of 0.
+    pub fn teleport_burst(
+        &mut self,
+        session: SessionId,
+        to: Position,
+        budget: usize,
+    ) -> (Vec<Outgoing>, bool) {
+        self.located_mut(session)
+            .map(|instance| instance.teleport_burst(session, to, budget))
+            .unwrap_or_default()
+    }
+
     /// Whether map streaming may still have columns due to the player of `session`
     /// ([`crate::stream`]): its last [`Registry::columns_due`] left some unsent (the ground pool
     /// had not made them yet, or they were past its budget), or had no budget where it stood
@@ -3543,9 +3577,9 @@ impl Registry {
     }
 
     /// The loot of `fell` for each of `looters`, one roll of the registry's dice in all: its own
-    /// pieces ([`crate::drops::piece_count`], [`crate::drops::of_chest`], for its class) and its
-    /// own roll of the tags ([`crate::loot_tags`]), falling where `fell` stands; a failure is
-    /// logged as `source`'s.
+    /// pieces ([`crate::drops::piece_count`], [`crate::drops::of_chest`], for its class and by its
+    /// Magic Find) and its own roll of the tags ([`crate::loot_tags`]), falling where `fell`
+    /// stands; a failure is logged as `source`'s.
     fn drop_each(
         &mut self,
         world: WorldId,
@@ -3569,17 +3603,27 @@ impl Registry {
                 .loot
                 .map_or(0, |loot| crate::drops::piece_count(&loot, gear, seed));
             let wearer = self.wearer(looter).ok();
-            let pieces = wearer.as_ref().map(|wearer| {
-                crate::drops::of_chest(&content, pieces_at, wearer, count, seed.rotate_left(13))
+            let magic_find = self.player(looter).map_or(0.0, |player| {
+                player.stats.value(crate::drops::MAGIC_FIND_STAT)
             });
+            let pieces = wearer.as_ref().map(|wearer| {
+                let seed = seed.rotate_left(13);
+                crate::drops::of_chest(&content, pieces_at, (wearer, magic_find), count, seed)
+            });
+            let (pieces, raised): (Vec<ItemStack>, Vec<bool>) =
+                pieces.unwrap_or_default().into_iter().unzip();
             let at_level = RollAt {
                 wearer: wearer.as_ref(),
                 ..RollAt::new(difficulty, level)
             };
             let tables = &content.loot_tags;
             let tagged = tables.roll(fell.tags, at_level, seed.rotate_left(31), &content);
+            let raised = (raised.iter().enumerate())
+                .filter_map(|(at, &raised)| raised.then_some(at))
+                .collect();
             let drawn = Drawn {
-                items: [pieces.unwrap_or_default(), tagged.items].concat(),
+                items: [pieces, tagged.items].concat(),
+                raised,
                 ..tagged
             };
             events.extend(self.drop_drawn(world, looter, fell.at, drawn, now, source));
@@ -3765,8 +3809,8 @@ impl Registry {
     }
 
     /// `drawn`'s items dropped for the player of `owner` half a block above `at` in `world`
-    /// ([`Registry::drop_loot`]), then its finds told to it ([`crate::WorldEvent::ItemFound`]); a
-    /// failure is logged as `source`'s.
+    /// ([`Registry::drop_loot`], its pieces Magic Find raised told as such), then its finds told
+    /// to it ([`crate::WorldEvent::ItemFound`]); a failure is logged as `source`'s.
     fn drop_drawn(
         &mut self,
         world: WorldId,
@@ -3785,7 +3829,7 @@ impl Registry {
             at,
             items: drawn.items,
         };
-        let mut events = match self.drop_loot(world, drop, now) {
+        let mut events = match self.drop_found_loot(world, drop, &drawn.raised, now) {
             Ok(dropped) => dropped.events,
             Err(error) => {
                 warn!(session = %owner, %error, "{source} loot failed");
@@ -4169,6 +4213,18 @@ impl Registry {
         for instance in self.instances.values_mut() {
             instance.set_void_rescue(rescue);
         }
+    }
+
+    /// The item carry limits a trade and a Marketplace buy keep from now on
+    /// ([`crate::item_limits`]; trvd's: the hub entry's `ItemRestrictionService`).
+    pub fn set_item_limits(&mut self, limits: crate::item_limits::ItemLimits) {
+        self.item_limits = limits;
+    }
+
+    /// The item carry limits ([`Registry::set_item_limits`]).
+    #[must_use]
+    pub fn item_limits(&self) -> &crate::item_limits::ItemLimits {
+        &self.item_limits
     }
 
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
@@ -4747,7 +4803,12 @@ impl Registry {
         // As the upkeep table keys them, which watering and harvesting look them up by.
         let met = |path: String| {
             let upkeep = self.content.plants.upkeep(&path)?;
-            let met = self.meets(session, &upkeep.requirements, (&|_| None, &|_| false), 0);
+            let met = self.meets(
+                session,
+                &upkeep.requirements,
+                (&|_| None, &|_| false, &|_| false),
+                0,
+            );
             met.then(|| upkeep.path.clone())
         };
         let reached = instance.own_upkeeps(session, meets);
@@ -4808,7 +4869,12 @@ impl Registry {
         };
         let upkeep = self.content.plants.upkeep(interactive);
         if upkeep.is_some_and(|upkeep| {
-            !self.meets(session, &upkeep.requirements, (&|_| None, &|_| false), 0)
+            !self.meets(
+                session,
+                &upkeep.requirements,
+                (&|_| None, &|_| false, &|_| false),
+                0,
+            )
         }) {
             return None;
         }
@@ -5213,9 +5279,13 @@ impl Registry {
         self.flush(store, Some(now))
     }
 
-    /// Writes the community chests' unsaved slots ([`crate::chests`]).
+    /// Writes the unsaved slots of the chests no loaded world reaches ([`crate::chests`]); a
+    /// world's own go with its players' ([`Registry::write_world_items`]).
     fn write_chests(&mut self, store: &mut Store, failure: &mut Option<WorldError>) {
-        let (_, failed) = self.chests.flush(store);
+        let reached: BTreeSet<crate::chests::Storage> = (self.instances.values())
+            .flat_map(|instance| crate::grants::holders(instance).1)
+            .collect();
+        let (_, failed) = (self.chests).flush_where(store, |key| !reached.contains(key));
         if let Some(error) = failed {
             failure.get_or_insert(error);
         }
@@ -5273,6 +5343,16 @@ impl Registry {
             }
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
+        // Each world's players and chests in one transaction (crate::grants), then whatever no
+        // world holds: an account that left, a chest of no loaded world.
+        let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
+        for world in worlds {
+            let (written, failed) = self.write_world_items(store, world);
+            report.items_written += written;
+            if let Some(error) = failed {
+                failure.get_or_insert(error);
+            }
+        }
         self.write_all_items(store, &mut report, &mut failure);
         self.write_chests(store, &mut failure);
         failure.map_or(Ok(report), Err)
@@ -5375,7 +5455,8 @@ impl Registry {
         Ok(written)
     }
 
-    /// Writes every account's unsaved inventory changes, noting the first failure.
+    /// Writes every account's unsaved inventory changes that its world's write left (an account
+    /// in no world, one whose slots were refused), each alone, noting the first failure.
     fn write_all_items(
         &mut self,
         store: &mut Store,

@@ -1,15 +1,15 @@
 //! The world host's part of clubs: a club's making, the Club Card the player uses, or the first of
-//! its bag for `/club new`, and its take once the store holds the club (`crate::clubs::create`); a
+//! its bag for `/club new`, taken in the commit that stores the club (`crate::clubs::create`); a
 //! club's world's zone records, which its `worldpermissions` service shows at each entry and again
 //! at each change; and its chests (`libretrv_world::chests`), the `clubchest` and `officerchest`
 //! services its entry adds, which a Club Chest's or a Club Officer Chest's use shows whole and the
 //! moves name.
 
-use libretrv_store::{AccountId, Store, WorldId};
+use libretrv_store::{AccountId, Actor, ClubRecord, ItemRow, NewClub, Store, StoreError, WorldId};
 use libretrv_world::chests::ChestKind;
 use libretrv_world::clubs::ClubType;
 use libretrv_world::inventory::Container;
-use libretrv_world::{ContainerKind, EntityId, SessionId};
+use libretrv_world::{ContainerKind, EntityId, GrantError, SessionId, WorldError};
 use tracing::{debug, error, warn};
 
 use super::{CHEST_SERVICE, Delivery, WorldHost};
@@ -18,6 +18,18 @@ use crate::protocol::clubs::{
     world_permissions_update,
 };
 use crate::world::content::ServiceEntity;
+
+/// What [`WorldHost::create_with_club_card`] did.
+pub(crate) enum CardTake {
+    /// The club, stored with the card's take.
+    Made(Box<ClubRecord>),
+    /// The player holds the card no more.
+    NoCard,
+    /// A live club took the name meanwhile.
+    NameTaken,
+    /// The store failed; nothing changed.
+    Failed,
+}
 
 impl WorldHost {
     /// The Club Card `item` that `account`'s player holds where a use may take it
@@ -43,39 +55,48 @@ impl WorldHost {
         bag.next()
     }
 
-    /// Takes the Club Card `item` from `account`'s player, its own update in place; `false` when
-    /// the player holds it no more.
-    pub(crate) fn take_club_card(
+    /// Makes the club `new` with the Club Card `item` of `account`'s player: the club's rows and
+    /// the card's take in one commit, so that a crash keeps both or neither; the player's own
+    /// update in place. [`CardTake::NoCard`] when the player holds the card no more.
+    pub(crate) fn create_with_club_card(
         &mut self,
         store: &mut Store,
         account: AccountId,
         item: i64,
-    ) -> bool {
+        new: &NewClub,
+    ) -> CardTake {
         if self.club_card(account, Some(item)).is_none() {
-            return false;
+            return CardTake::NoCard;
         }
-        let Some(session) = self.session_of_account(account) else {
-            return false;
-        };
-        let found = u64::try_from(item).ok().and_then(|id| {
-            let (kind, at, _) = self.registry.inventory(session)?.usable(EntityId(id))?;
+        let found = self.session_of_account(account).and_then(|session| {
+            let id = EntityId(u64::try_from(item).ok()?);
+            let (kind, at, _) = self.registry.inventory(session)?.usable(id)?;
             Some((kind, at))
         });
         let Some((kind, at)) = found else {
-            return false;
+            return CardTake::NoCard;
         };
         let starter = self.entry.starter_items();
-        match self
-            .registry
-            .take_items(store, account, kind, at, 1, &starter)
-        {
-            Ok(change) => {
+        let commit = |store: &mut Store, filled: &[ItemRow], emptied: &[(u32, u32)]| {
+            let made = store
+                .clubs()
+                .create_with_items(Actor::server(), new, (filled, emptied));
+            made.map_err(|error| GrantError::World(error.into()))
+        };
+        let taken =
+            (self.registry).take_items_with(store, account, (kind, at, 1), &starter, commit);
+        match taken {
+            Ok((change, record)) => {
                 self.route(change.events, None);
-                true
+                CardTake::Made(Box::new(record))
             }
+            Err(GrantError::World(WorldError::Store(StoreError::ClubNameTaken))) => {
+                CardTake::NameTaken
+            }
+            Err(GrantError::Refused(_)) => CardTake::NoCard,
             Err(error) => {
-                debug!(%error, "a Club Card not taken");
-                false
+                warn!(%error, "a club and its Club Card could not be stored");
+                CardTake::Failed
             }
         }
     }

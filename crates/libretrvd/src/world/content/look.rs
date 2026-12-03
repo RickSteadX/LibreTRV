@@ -10,6 +10,7 @@
 //! | the helmet | a hat whose appearance is a `Helmet` hides the face: 0x84 field 2's element of the face gets 8, and the face has no part and no head field | FACT `FUN_1407c3fb0`, `FUN_1407c1db0`; OBSERVED 0x8 at the face of all 170 player entities whose face item had no part |
 //! | the fishing pole | while its player fishes, a part of the pole's model at `AP_pole` after every other part, its weapon hidden ([`POLE_HIDES_WEAPON`]) | FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer: the pole's part in, the weapon's out, and back at the reset |
 //! | hidden slots | a slot whose 0x84 field 2 element has any of the low 17 bits shows nothing: the weapon while its player rides, glides, builds or is dead, the reasons its client sets (`crate::world::actions`) | FACT `FUN_1407c0850`; OBSERVED: the weapon's parts went with every mount and came back with the dismount |
+//! | the barbershop's head | 0xDC f5, a `HeadState` per class at its wire number, and f6 the active class's: f0 the head, f1 the hair and f2 the eyes' models, f3 the eyes' and f4 the hair's colour, f7 the race, as its preview chose them ([`CustomHead`]); a class with none leaves its element empty, the client's default head | OBSERVED (na 08:52: `ApplyPreview` answered with f5[5] and f6 holding the hair model, the hair's colour and the race); the head and eye fields INFERRED (the capture masked those names) |
 //! | a style | the name in 0x1B6 at the class and the item's type; the item then shows the style's blueprint, name and description, and the part follows; the stats stay | FACT `FUN_1406cda20`, `FUN_1406cca10`; OBSERVED (items section 3.4) |
 //! | the styles there are | every appearance of the install's loot pools (`prefabs/loot/<item type>`), by its blueprint, a banner's by its prefab, each of its pool's item type; an appearance without a type takes its item type's | FACT `FUN_1407d4c00`, `FUN_1407d4990`, `FUN_1407d5510` |
 //!
@@ -446,6 +447,10 @@ impl GearLooks {
             mode,
             hat: shown(&hat),
             face: shown(&face),
+            custom: match profile.heads.is_empty() {
+                true => Default::default(),
+                false => (profile.heads.clone(), profile.active_class),
+            },
         };
         (keyed, head, face_hidden)
     }
@@ -661,7 +666,7 @@ impl Part {
     }
 }
 
-/// The head's fields the gear sets, 0xDC (module docs).
+/// The head's fields the gear and the barbershop set, 0xDC (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Head {
     /// Field 0: the hat's (1, 2) and the face's (4) bits.
@@ -670,6 +675,82 @@ pub struct Head {
     pub hat: String,
     /// Field 9: the face's blueprint, empty for none.
     pub face: String,
+    /// Fields 5 and 6: the barbershop's head of each class, by wire number, and the active
+    /// class's number; empty for a player whose classes have none.
+    pub custom: (CustomHeads, i64),
+}
+
+/// The barbershop's heads of a player's classes, by class wire number, as the store keeps them.
+pub type CustomHeads = BTreeMap<i64, CustomHead>;
+
+/// A class's head as the barbershop made it, 0xDC's `CustomHeadComponent.HeadState` (module docs):
+/// what a preview's `SetRace`, `SetHeadModel`, `SetHairModel`, `SetEyeModel`, `SetHairColor` and
+/// `SetEyeColor` chose. An empty field leaves the client's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CustomHead {
+    /// f7: the race, a `$CustomHead_Race_*` key (OBSERVED `$CustomHead_Race_Guy`).
+    pub race: String,
+    /// f0: the head's model.
+    pub head: String,
+    /// f1: the hair's model.
+    pub hair: String,
+    /// f2: the eyes' model.
+    pub eyes: String,
+    /// f4: the hair's colour, the event's four bytes read big-endian (OBSERVED: `d2 1e 00 ff`
+    /// became `0xD21E00FF`).
+    pub hair_color: Option<u32>,
+    /// f3: the eyes' colour, read as the hair's.
+    pub eye_color: Option<u32>,
+}
+
+impl CustomHead {
+    /// Whether it chose nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Its `HeadState`: the fields it chose.
+    #[must_use]
+    pub fn state(&self) -> Obj {
+        let mut state = Obj::new();
+        for (num, text) in [
+            (0, &self.head),
+            (1, &self.hair),
+            (2, &self.eyes),
+            (7, &self.race),
+        ] {
+            if !text.is_empty() {
+                state.put(0, num, Val::Str(text.clone()));
+            }
+        }
+        for (num, color) in [(3, self.eye_color), (4, self.hair_color)] {
+            if let Some(color) = color {
+                state.put(0, num, Val::Color(color));
+            }
+        }
+        state
+    }
+}
+
+/// The head update that answers an `ApplyPreview` of `head` on the class `class` (a wire number),
+/// to the player and to the others who see it: f3 false, f5's element of the class and f6 the
+/// head, f6 with f8 false, and f10 −1 (OBSERVED, na 08:52.449, in that one update).
+///
+/// # Errors
+///
+/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+pub fn applied_head(class: i64, head: &CustomHead) -> Result<Vec<u8>, BuildError> {
+    let mut delta = Delta::new(HEAD)?;
+    delta.set(3, Val::Bool(false))?;
+    let index = u64::try_from(class).unwrap_or_default();
+    delta.set_index(5, CLASS_COUNT as u64, index, Val::Obj(head.state()))?;
+    let mut current = head.state();
+    current.put(0, 8, Val::Bool(false));
+    delta.set(6, Val::Obj(current))?;
+    delta.set(10, Val::Int(-1))?;
+    Ok(delta.encode())
 }
 
 /// A player's look: its rig, the head's fields and the face's hide (module docs).
@@ -722,6 +803,15 @@ impl Look {
         if !self.head.face.is_empty() {
             head.set(9, Val::Str(self.head.face.clone()))?;
         }
+        let (heads, class) = &self.head.custom;
+        if !heads.is_empty() {
+            let state = |at: i64| heads.get(&at).map_or_else(Obj::new, CustomHead::state);
+            let all = (0..CLASS_COUNT as i64).map(|at| Val::Obj(state(at)));
+            head.set(5, Val::List(all.collect()))?;
+            if let Some(current) = heads.get(class) {
+                head.set(6, Val::Obj(current.state()))?;
+            }
+        }
         Ok(head)
     }
 
@@ -773,6 +863,22 @@ impl Look {
             }
             if self.head.face != before.head.face {
                 head.set(9, Val::Str(self.head.face.clone()))?;
+            }
+            // A barbershop head changed, or another class's shows (a switch): its element and,
+            // where the class has one, f6 (ours: a class without one keeps the head shown).
+            let ((heads, class), (was, _)) = (&self.head.custom, &before.head.custom);
+            for (at, custom) in heads
+                .iter()
+                .filter(|(at, custom)| was.get(*at) != Some(*custom))
+            {
+                let index = u64::try_from(*at).unwrap_or_default();
+                head.set_index(5, CLASS_COUNT as u64, index, Val::Obj(custom.state()))?;
+            }
+            if let Some(current) = heads
+                .get(class)
+                .filter(|_| self.head.custom != before.head.custom)
+            {
+                head.set(6, Val::Obj(current.state()))?;
             }
             Some(head.encode())
         };
@@ -1004,6 +1110,7 @@ mod tests {
                 mode: 1 | 4,
                 hat: "zq_hat.blueprint".into(),
                 face: "zq_face.blueprint".into(),
+                ..Head::default()
             }
         );
         assert!(!shown.face_hidden);
@@ -1029,6 +1136,7 @@ mod tests {
                 mode: 2,
                 hat: "zq_helm.blueprint".into(),
                 face: String::new(),
+                ..Head::default()
             }
         );
         profile.unbound.insert(slot_type::HAT);

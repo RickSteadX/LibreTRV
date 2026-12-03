@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::adventure::LiquidKind;
+use crate::adventure::{LiquidKind, chosen};
 use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, DataError, MobDraw, MobId};
 use crate::events::EntityId;
@@ -50,6 +50,10 @@ const ANY_HEIGHT: [i32; 2] = [i32::MIN, i32::MAX];
 
 /// How far from its pack's point a shadow invasion pack's other members stand, in blocks (ours).
 const PACK_SPREAD: i32 = 3;
+
+/// How far above or below its pack's point a member stands at most, in blocks, so that it stands
+/// on the point's level of a column of two (ours: a ground's levels lie 25 or more apart).
+const PACK_RISE: i32 = 8;
 
 /// The spots of a column whose zones are read for its spawn layers: its corners and its middle.
 const SAMPLES: [[i32; 2]; 5] = [[0, 0], [15, 0], [0, 15], [15, 15], [8, 8]];
@@ -692,16 +696,14 @@ impl Column<'_> {
     }
 
     /// A shadow invasion pack's member of `kind` beside its point `point`, on the ground within
-    /// [`PACK_SPREAD`] of it at a home of its own.
+    /// [`PACK_SPREAD`] of it, on its level ([`PACK_RISE`]), at a home of its own.
     fn lay_beside(&mut self, kind: MobId, point: [i32; 3]) {
         let points = self.laying.data.spawn_layers().points;
         for _ in 0..points.tries {
             let [dx, dz] = [0; 2].map(|_| self.draws.below(2 * PACK_SPREAD + 1) - PACK_SPREAD);
             let (x, z) = (point[0] + dx, point[2] + dz);
-            let Some(y) = self
-                .ground
-                .floor(x, z, points.clear, Place::Ground, ANY_HEIGHT)
-            else {
+            let band = [point[1] - PACK_RISE, point[1] + PACK_RISE + 1];
+            let Some(y) = self.ground.floor(x, z, points.clear, Place::Ground, band) else {
                 continue;
             };
             let home = [x, y, z];
@@ -855,18 +857,24 @@ pub struct OpenGround<'a> {
 }
 
 impl Ground for OpenGround<'_> {
-    /// Inside the world's bounds, `clear` blocks or more from the dungeons and the spawn shrines,
-    /// out of a cave's mouth: on the dry ground's top, or else the canopy's ([`Place::Ground`]), or
-    /// on the ground under the water ([`Place::SeaFloor`]); in the Sky Realm on an island's grass
-    /// or dirt with nothing over it.
+    /// Inside the world's bounds, `clear` blocks or more from the dungeons and the spawn shrines:
+    /// on one of the column's levels within the band ([`Place::Ground`]: the dry ground's top
+    /// where no cave opens it, an upper level's (a slab, a canopy), a lower level's floor (a
+    /// cavern's under a crust); a draw of the column's picks one where two or more are, design
+    /// wg2 3.5), or on the ground under the water ([`Place::SeaFloor`]); in the Sky Realm on an
+    /// island's grass or dirt with nothing over it.
     fn floor(&self, x: i32, z: i32, clear: i32, place: Place, band: [i32; 2]) -> Option<i32> {
-        let height = self.ground.height(x, z);
         let within = |y: &i32| (band[0]..band[1]).contains(y);
         let stand = match self.ground.sky() {
-            Some(sky) => (place == Place::Ground)
-                .then(|| sky.land().natural_top(x, z) == Some((height, true)))
-                .and_then(|top| top.then_some(height + 1)),
+            Some(sky) => {
+                let height = self.ground.height(x, z);
+                (place == Place::Ground)
+                    .then(|| sky.land().natural_top(x, z) == Some((height, true)))
+                    .and_then(|top| top.then_some(height + 1))
+            }
             None => {
+                let levels = self.ground.levels(x, z);
+                let height = levels.base;
                 // Under a liquid of any kind, or in a flush one's top cell; the sea floor's under
                 // water only.
                 let liquid = (self.ground.liquid_top(x, z)).filter(|&(top, _)| height <= top);
@@ -874,8 +882,13 @@ impl Ground for OpenGround<'_> {
                 let water = liquid.is_some_and(|(_, kind)| kind == LiquidKind::Water);
                 let open = self.ground.open(x, z);
                 match place {
-                    Place::Ground if !wet && !open && within(&(height + 1)) => Some(height + 1),
-                    Place::Ground => self.ground.canopy_top(x, z).map(|top| top + 1),
+                    Place::Ground => {
+                        let fits = |top: &crate::adventure::Top| {
+                            within(&(top.y + 1)) && (!top.open_ground() || !wet && !open)
+                        };
+                        let draw = self.ground.level_draw(x, z, 0x5BA3);
+                        chosen(levels.tops(), draw, fits).map(|top| top.y + 1)
+                    }
                     Place::SeaFloor => (water && !open).then_some(height + 1),
                 }
             }

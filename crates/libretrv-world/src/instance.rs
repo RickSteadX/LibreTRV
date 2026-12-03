@@ -542,7 +542,7 @@ fn harvest_view(object: &crate::adventure::harvest::HarvestObject) -> ObjectView
 pub struct Instance {
     world: World,
     config: InstanceConfig,
-    generator: Box<dyn TerrainGenerator>,
+    pub(crate) generator: Box<dyn TerrainGenerator>,
     content: Arc<WorldContent>,
     areas: Vec<Protection>,
     edits: EditLayer,
@@ -556,8 +556,12 @@ pub struct Instance {
     plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
     /// ([`ObjectView::entity`]), and the cell each occupies.
-    objects: BTreeMap<ObjectId, ObjectView>,
+    pub(crate) objects: BTreeMap<ObjectId, ObjectView>,
     object_cells: HashMap<BlockPos, ObjectId>,
+    /// The placed creatures that walk about ([`crate::npcs`]).
+    pub(crate) walkers: crate::npcs::Walkers,
+    /// The Origin Portal Potion's open portals ([`crate::town_portal`]).
+    pub(crate) town_portals: crate::town_portal::TownPortals,
     /// The cell a player's object holds under it, its item's material (crate::objects): what the
     /// client is shown there and its block tool targets ([`Instance::cell_at`]).
     anchors: HashMap<BlockPos, Cell>,
@@ -801,6 +805,8 @@ impl Instance {
             plots,
             objects,
             object_cells,
+            walkers: crate::npcs::Walkers::default(),
+            town_portals: crate::town_portal::TownPortals::default(),
             anchors,
             in_range: BTreeSet::new(),
             sim,
@@ -889,7 +895,12 @@ impl Instance {
         let book = world.book.read().unwrap_or_else(PoisonError::into_inner);
         let club = book.club(world.club)?;
         if club.kind != crate::clubs::ClubType::Storage {
-            return Some(club.zones.iter().map(|(&key, &zone)| (key, zone)).collect());
+            return Some(
+                club.zones
+                    .iter()
+                    .map(|(&key, zone)| (key, zone.clone()))
+                    .collect(),
+            );
         }
         let bounds = &self.config.bounds;
         let hexes = crate::club_world::hexes_within(
@@ -2306,13 +2317,15 @@ impl Instance {
         session: SessionId,
         pick: impl Fn(&ObjectView) -> bool,
     ) -> Vec<Outgoing> {
-        let ids = &self.sim.ids;
+        let (ids, walkers) = (&self.sim.ids, &self.walkers);
         self.objects
             .values_mut()
             .filter(|object| pick(object))
-            .map(|object| {
+            .flat_map(|object| {
                 object.entity.get_or_insert_with(|| ids.next());
-                Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()))
+                // A walking creature away from home is told where it stands (crate::npcs).
+                let placed = Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()));
+                std::iter::once(placed).chain(walkers.shown(session, object))
             })
             .collect()
     }
@@ -2597,6 +2610,37 @@ impl Instance {
             terrain.warm(&missing);
         }
         self.columns_shown(session, due)
+    }
+
+    /// What a teleport of the player of `session` to `to` sends it at once, at most `budget`
+    /// columns ([`crate::Registry::teleport_burst`]): [`WorldEvent::ColumnsDue`] and the placed
+    /// objects in them, and whether the ground pool is making more of them.
+    pub(crate) fn teleport_burst(
+        &mut self,
+        session: SessionId,
+        to: Position,
+        budget: usize,
+    ) -> (Vec<Outgoing>, bool) {
+        if !self.keeps_views() || !self.views.streams() {
+            return (Vec::new(), false);
+        }
+        let Some(block) = to.block() else {
+            return (Vec::new(), false);
+        };
+        let terrain = self.generator.columns();
+        let mut missing = Vec::new();
+        let due = self.views.teleport_burst(
+            session,
+            [block.x, block.z],
+            &self.config.bounds,
+            budget,
+            &mut |origin| terrain.is_none_or(|terrain| terrain.is_ready(origin)),
+            &mut missing,
+        );
+        if let Some(terrain) = terrain {
+            terrain.warm(&missing);
+        }
+        (self.columns_shown(session, due), !missing.is_empty())
     }
 
     /// Whether map streaming may still have columns due to the player of `session`
@@ -4501,6 +4545,8 @@ impl Instance {
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
         events.extend(self.tick_converters(now));
+        events.extend(self.tick_walkers(now));
+        events.extend(self.tick_town_portals(now));
         events.extend(self.tick_liquids(now));
         events.extend(self.tick_fishing(now));
         let (sim, blocks) = self.sim_and_blocks();
@@ -4767,11 +4813,13 @@ impl Sim {
         let mut shots = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
         let steer_transforms = self.content.data.tuning().ai.transform_on_steer;
-        // Where the live mobs stand, which crowds those it pushes (crate::mobs::crowding), by the
-        // square of the crowd's radius they stand in: one that crowds looks at the squares about
-        // its own alone, in spawn order as before, so its push is the same.
+        // Where the live crowding mobs stand, the neighbours a crowding mob counts (FACT
+        // `FUN_14077b610`: by their own f16, none an enemy, the mobs all one side;
+        // crate::mobs::crowding), by the square of the crowd's radius they stand in: one that
+        // crowds looks at the squares about its own alone, in spawn order as before, so its push
+        // is the same.
         let live: Vec<(EntityId, [f32; 3])> = (self.ents.brain.iter())
-            .filter(|(_, mind)| !mind.ai.dead())
+            .filter(|(_, mind)| mind.ai.crowds())
             .map(|(&id, mind)| (id, mind.ai.position(now)))
             .collect();
         let crowding = self.ents.brain.values().any(|mind| mind.ai.crowds());
@@ -4797,6 +4845,28 @@ impl Sim {
             mind.ai.taunt(taunters.get(&entity).copied());
             mind.ai
                 .pull(pulls.get(&entity).copied().unwrap_or_default());
+            // A mob healing at home regenerates its `HealingState`'s HealthRegen, a tenth of it a
+            // second (FACT `FUN_1408c2810`), and idles once whole (OBSERVED aw and na: each heal's
+            // end the first tick its health was full).
+            if let Some(since) = mind.healed_at.filter(|_| mind.ai.healing())
+                && let Some(vitals) = self.ents.vitals.get_mut(&entity)
+                && vitals.alive()
+            {
+                let seconds = now.saturating_duration_since(since).as_secs_f64();
+                let health = vitals.regen(crate::mobs::HEAL_SHARE * seconds);
+                mind.healed_at = Some(now);
+                if health >= vitals.max {
+                    mind.healed_at = None;
+                    mind.ai.healed(now);
+                    let mut event = WorldEvent::MobHealed {
+                        mob: entity,
+                        health,
+                        size: 0,
+                    };
+                    mind.sheet.follow(&mut event);
+                    told.push(event);
+                }
+            }
             for act in mind.ai.think(now, &players, blocks) {
                 // A `meleeBoss`'s today's move turns and paces as its state plays.
                 if let Act::Swing { slot, .. } = act
@@ -4837,7 +4907,19 @@ impl Sim {
                         // The sheet's follow, below, writes it.
                         size: 0,
                     },
-                    Act::State(state) => WorldEvent::MobState { mob: entity, state },
+                    Act::State(state) => {
+                        // An aggro ends a heal, its entry off first (ours).
+                        if mind.healed_at.take().is_some() {
+                            let mut event = WorldEvent::MobHealing {
+                                mob: entity,
+                                regen: None,
+                                size: 0,
+                            };
+                            mind.sheet.follow(&mut event);
+                            told.push(event);
+                        }
+                        WorldEvent::MobState { mob: entity, state }
+                    }
                     Act::Swing { target, slot } if slot > 0 => {
                         debug!(
                             kind = %mind.view.kind,
@@ -4885,14 +4967,17 @@ impl Sim {
                             silent: false,
                         }
                     }
+                    // Home, it heals by its `HealingState`: twice its most on HealthRegen (OBSERVED
+                    // aw and na, 175 of 175 where its most was known).
                     Act::Home => {
-                        let vitals = self.ents.vitals.get_mut(&entity);
-                        let Some(health) = vitals.and_then(Vitals::heal) else {
+                        let Some(vitals) = self.ents.vitals.get(&entity) else {
                             continue;
                         };
-                        WorldEvent::MobHealed {
+                        mind.healed_at = Some(now);
+                        WorldEvent::MobHealing {
                             mob: entity,
-                            health,
+                            regen: Some((crate::mobs::HEAL_REGEN * vitals.max) as f32),
+                            size: 0,
                         }
                     }
                 };
@@ -5450,7 +5535,7 @@ impl Instance {
     }
 
     /// `event` for every player present that holds the map column of `cell`.
-    fn to_holders(&self, cell: BlockPos, event: &WorldEvent) -> Vec<Outgoing> {
+    pub(crate) fn to_holders(&self, cell: BlockPos, event: &WorldEvent) -> Vec<Outgoing> {
         let holders = self.sessions().filter(|&to| self.has_column(to, cell));
         Outgoing::each(holders, event).collect()
     }

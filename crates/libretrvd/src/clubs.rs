@@ -11,10 +11,11 @@
 //!
 //! The client keeps its clubs itself and drops, unasked, every club its own player is not a
 //! member of; it prompts and purges only once its local player exists (FACT `FUN_1402357c0`,
-//! `FUN_1402791f0`). So the states go after each world entry's `WORLD_LOCAL_PLAYER_LOADED`
-//! ([`entered_world`]), never in the login frames. A member's first world entry of a session
-//! and its logout re-send its clubs' states to the other members, for the online bit; a world
-//! change re-sends nothing to them.
+//! `FUN_1402791f0`). So the login frames carry the clubs the account is in, as the official
+//! server's do (OBSERVED, aw: before `NM_ACCOUNT_ID`; [`login_states`]), and every club and invite
+//! goes again after each world entry's `WORLD_LOCAL_PLAYER_LOADED` ([`entered_world`]), where an
+//! invite prompts. A member's first world entry of a session and its logout re-send its clubs'
+//! states to the other members, for the online bit; a world change re-sends nothing to them.
 //!
 //! | Request | Arrives | Command |
 //! |---|---|---|
@@ -24,6 +25,7 @@
 //! | `/club invite <player> <club>` | `CLUB_COMMAND` 4 | invite |
 //! | `/club promote\|demote\|kick <player> <club>` | `CLUB_COMMAND` 6, 7, 8 | one rank up or down, kick; the player among the club's members |
 //! | `/club add\|remove\|clearrankpermissions "<club>" <rank> <permissions>` | `CLUB_COMMAND` 15, 16, 17 (the client rebuilds the text so) | the rank's permissions; each by id or name, apart by spaces or commas |
+//! | `/club setrankname "<club>" <rank> "<name>"` | `CLUB_COMMAND` 14, the rank as its number (the client sends it only for privilege 1000 or more) | the rank's name; an empty one gives the rank its own again |
 //! | `/club block\|unblock <club> <player>` | `CLUB_COMMAND` 18, 19 | the blocklist; the player is the last word |
 //! | `/club newworld` and any other word | `CLUB_COMMAND` 9 | refused as not served (`$ClubCommand_PlatformNotSupported`) |
 //! | the invite prompt's answers | `CLUB_INVITE_ACCEPT`, `CLUB_INVITE_DECLINE`: the club is whichever field names a club the player is invited to (the map's field order is INFERRED) | accept, decline (a decline starts no cooldown) |
@@ -41,10 +43,10 @@
 //! hold Speak and reaches every session in any world joined to the channel whose rank holds
 //! Listen at that moment.
 //!
-//! A club is made in this order: the plan, the club's rows in the store, then the card taken on
-//! the player's world thread; a card gone by then takes the rows back (`Clubs::undo_create`), so
-//! nothing but an unused club row can be lost, never the card. A disband, and the last member's
-//! leave, keep the club's row and its world in the store.
+//! A club is made in this order: the plan, then, on the player's world thread, the club's rows and
+//! the card's take in one commit (`WorldHost::create_with_club_card`), so that a crash keeps both
+//! or neither. A disband, and the last member's leave, keep the club's row and its world in the
+//! store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLockReadGuard};
@@ -61,6 +63,7 @@ use crate::net::lock;
 use crate::protocol::{self, clubs as wire};
 use crate::server::Shared;
 use crate::sessions::Session;
+use crate::world::host::CardTake;
 use crate::world::net_event::ClubEvent;
 
 /// `CLUB_COMMAND` f0 of each `/club` word trvd serves (FACT `FUN_140485b90`).
@@ -83,6 +86,9 @@ pub(crate) mod words {
     pub(crate) const KICK: i32 = 8;
     /// `/club joinbyid <id>`.
     pub(crate) const JOIN_BY_ID: i32 = 11;
+    /// `/club setrankname "<club>" <rank> "<name>"` (FACT `FUN_140484a20`: the client sends the
+    /// rank's number, and only for an account of privilege 1000 or more, `FUN_140485b90`).
+    pub(crate) const SET_RANK_NAME: i32 = 14;
     /// `/club addrankpermissions "<club>" <rank> <permissions>`.
     pub(crate) const ADD_RANK_PERMISSIONS: i32 = 15;
     /// `/club removerankpermissions "<club>" <rank> <permissions>`.
@@ -206,6 +212,18 @@ fn rank_list(rest: &str) -> (String, Option<u8>, Vec<u8>) {
     (unquote(club), rank.parse().ok(), permissions.collect())
 }
 
+/// `"<club>" <rank> "<name>"` of `/club setrankname`, as the client rebuilds it (FACT
+/// `FUN_140484a20`): the club, the rank's number (none for a word that is no number) and the name.
+fn rank_name(rest: &str) -> (String, Option<u8>, String) {
+    let rest = rest.trim();
+    let (club, after) = match rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some((club, after)) => (club, after),
+        None => first_word(rest),
+    };
+    let (rank, name) = first_word(after.trim());
+    (unquote(club), rank.parse().ok(), unquote(name))
+}
+
 /// A `CLUB_COMMAND` of `session`'s player: `/club <word> <rest>` (module docs).
 pub(crate) async fn command(shared: &Arc<Shared>, session: &Arc<Session>, word: i32, rest: &str) {
     let account = session.account.id;
@@ -299,6 +317,17 @@ pub(crate) async fn command(shared: &Arc<Shared>, session: &Arc<Session>, word: 
                 way,
             });
             (asked, Ask::RankPermissions, named)
+        }
+        words::SET_RANK_NAME => {
+            let (club, rank, name) = rank_name(rest);
+            let named = Named::club(&club);
+            let asked = found(&club).map(|club| Command::SetRankName {
+                club,
+                // A rank that is no number: 255, which the book refuses as no rank.
+                rank: rank.unwrap_or(u8::MAX),
+                name: Some(name),
+            });
+            (asked, Ask::RankName, named)
         }
         words::BLOCK | words::UNBLOCK => {
             let (club, player) = rest.rsplit_once(char::is_whitespace).unwrap_or(("", rest));
@@ -447,8 +476,30 @@ pub(crate) async fn window_event(shared: &Arc<Shared>, session: &Arc<Session>, e
             let club = club_of(club);
             (Command::SetZoneDamageable { club, zone, on }, Loud::Yes)
         }
+        E::SetZoneRestrictType(club, zone, by_account) => {
+            let club = club_of(club);
+            let asked = Command::SetZoneRestrictType {
+                club,
+                zone,
+                by_account,
+            };
+            (asked, Loud::Yes)
+        }
+        E::SetZoneRestrictPlayer(club, zone, account, on) => {
+            let (club, target) = (club_of(club), target_of(account));
+            let asked = Command::SetZoneBuilder {
+                club,
+                zone,
+                target,
+                on,
+            };
+            (asked, Loud::Yes)
+        }
     };
-    if let Command::RestrictZone { club, .. } | Command::SetZoneDamageable { club, .. } = asked
+    if let Command::RestrictZone { club, .. }
+    | Command::SetZoneDamageable { club, .. }
+    | Command::SetZoneRestrictType { club, .. }
+    | Command::SetZoneBuilder { club, .. } = asked
         && standing_in(shared, session) != Some(club)
     {
         let named = Named::club(&club_name(shared, club));
@@ -486,9 +537,9 @@ fn club_name(shared: &Shared, club: ClubId) -> String {
 /// What a window event's command names, for its line: the club's name and the member's.
 fn named_of(shared: &Shared, command: &Command) -> Named {
     let (club, target) = match command {
-        Command::Kick { club, target } | Command::SetRank { club, target, .. } => {
-            (*club, Some(*target))
-        }
+        Command::Kick { club, target }
+        | Command::SetRank { club, target, .. }
+        | Command::SetZoneBuilder { club, target, .. } => (*club, Some(*target)),
         Command::Leave { club }
         | Command::Disband { club }
         | Command::Rename { club, .. }
@@ -500,6 +551,7 @@ fn named_of(shared: &Shared, command: &Command) -> Named {
         | Command::ResetRankPermissions { club, .. }
         | Command::RestrictZone { club, .. }
         | Command::SetZoneDamageable { club, .. }
+        | Command::SetZoneRestrictType { club, .. }
         | Command::MakePrimary { club: Some(club) } => (*club, None),
         _ => return Named::default(),
     };
@@ -552,36 +604,22 @@ pub(crate) async fn create(
     let (Some(new), Some((item, _))) = (plan.create.clone(), held) else {
         return;
     };
-    let made = shared
-        .store
-        .call(move |store| store.clubs().create(Actor::server(), &new))
-        .await;
-    let record = match made {
-        Ok(Ok(record)) => record,
-        Ok(Err(StoreError::ClubNameTaken)) => {
+    let made = host
+        .call_world(move |store, world| world.create_with_club_card(store, account, item, &new));
+    let record = match made.await {
+        Ok(CardTake::Made(record)) => *record,
+        Ok(CardTake::NameTaken) => {
             return refuse(shared, session, ClubRefusal::NameTaken, ask, &named);
         }
-        other => {
-            let error = other.map_or_else(|gone| gone.to_string(), |e| format!("{:?}", e.err()));
-            warn!(%error, "a club could not be stored; refused");
+        Ok(CardTake::NoCard) => return refuse(shared, session, ClubRefusal::NoCard, ask, &named),
+        Ok(CardTake::Failed) | Err(_) => {
+            warn!("a club could not be stored; refused");
             let line = text(shared, lines::failed(ask), &named.club);
             session.post_line(wire::club_line(session.id, &line));
             return;
         }
     };
     let club = record.club.id;
-    let taken = host.call_world(move |store, world| world.take_club_card(store, account, item));
-    if !taken.await.unwrap_or(false) {
-        // The card went between the plan and its take: the club goes too.
-        let undone = shared
-            .store
-            .call(move |store| store.clubs().undo_create(Actor::server(), club))
-            .await;
-        if !matches!(undone, Ok(Ok(()))) {
-            warn!(%club, "a club whose card was gone could not be taken back");
-        }
-        return refuse(shared, session, ClubRefusal::NoCard, ask, &named);
-    }
     clubs
         .book
         .write()
@@ -894,6 +932,28 @@ fn badge_changed(shared: &Shared, account: AccountId, badge: Badge) {
     }
 }
 
+/// The states of `session`'s clubs for its login frames, before `NM_ACCOUNT_ID` (OBSERVED, aw's
+/// login: the club window is filled before the first world loads). Invites stay out: the client
+/// prompts only for a club new to it once its local player exists (FACT `FUN_1402357c0`), so
+/// they come after the world entry ([`entered_world`]), as every state does again then. The
+/// account counts as online.
+pub(crate) fn login_states(shared: &Shared, session: &Session) -> Vec<libretrv_codec::RawMessage> {
+    let account = session.account.id;
+    let online = online(shared);
+    let is_online = |member: AccountId| member == account || online.contains_key(&member);
+    let book = shared.clubs.read();
+    let joined = |club: &&libretrv_world::clubs::Club| {
+        (club.members.get(&account)).is_some_and(|member| member.rank > Rank::INVITED)
+    };
+    let held = book.clubs_of(account).into_iter();
+    let held = held.filter_map(|club| book.club(club)).filter(joined);
+    held.map(|club| {
+        let world = protocol::wire_world_id(club.world.0);
+        wire::club_state(session.id, club, book.data(), is_online, world)
+    })
+    .collect()
+}
+
 /// `session`'s player has entered a world: once its `WORLD_LOCAL_PLAYER_LOADED` went out, every
 /// club and invite of its account goes to it; at its first entry of the session its client is
 /// joined to its clubs' chat channels after those states, and the other online members are sent
@@ -941,6 +1001,61 @@ pub(crate) fn logged_out(shared: &Shared, session: &Session) {
     for club in held {
         send_state(shared, &online, club, Some(account));
     }
+}
+
+/// An admin's `club.restore`: the disbanded `club` live again with `master` its Master
+/// ([`libretrv_store::Clubs::restore`]), refused when `master` holds `clubs_most` clubs already;
+/// its Master and its badge told as for a new club.
+///
+/// # Errors
+///
+/// The refusal, or the store's error, as an admin error.
+pub(crate) async fn restore_by_admin(
+    shared: &Arc<Shared>,
+    actor: Actor,
+    club: ClubId,
+    master: AccountId,
+) -> Result<ClubId, libretrv_admin::AdminError> {
+    use libretrv_admin::AdminError;
+    let clubs = &shared.clubs;
+    let _gate = clubs.gate.lock().await;
+    let most = clubs.read().data().clubs_most;
+    if clubs.read().clubs_of(master).len() >= most {
+        let full = format!("account {master} holds {most} clubs already");
+        return Err(AdminError::invalid_state(full));
+    }
+    let now = crate::travel::unix_now();
+    let restored = shared
+        .store
+        .call(move |store| store.clubs().restore(actor, club, master, now));
+    let record = match restored.await {
+        Ok(Ok(record)) => record,
+        Ok(Err(StoreError::ClubNameTaken)) => {
+            return Err(AdminError::invalid_state("a live club holds its name now"));
+        }
+        Ok(Err(StoreError::ClubNotFound(_))) => {
+            return Err(AdminError::not_found(format!("no club {club}")));
+        }
+        Ok(Err(StoreError::InvalidInput(message))) => {
+            return Err(AdminError::invalid_state(message));
+        }
+        Ok(Err(StoreError::AccountNotFound(id))) => {
+            return Err(AdminError::not_found(format!(
+                "account #{id} does not exist"
+            )));
+        }
+        Ok(Err(error)) => return Err(AdminError::internal(error.to_string())),
+        Err(gone) => return Err(AdminError::internal(gone.to_string())),
+    };
+    (clubs.book.write())
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(record);
+    info!(%club, %actor, "club restored by an admin");
+    let mut plan = Plan::default();
+    plan.touched.insert(club);
+    plan.badges.insert(master);
+    tell(shared, &plan);
+    Ok(club)
 }
 
 /// `account` left `club` or was removed from it, or the club went: standing in the club's world,

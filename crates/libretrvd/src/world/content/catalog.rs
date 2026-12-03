@@ -13,7 +13,11 @@
 //! `_description` (OBSERVED).
 //!
 //! A purchase names a product of a book the player is served ([`Catalog::resolve`]); a product of
-//! no tab only an admin grants ([`Catalog::product`], [`Catalog::list`]). A coin or an unlocker
+//! no tab only an admin grants ([`Catalog::product`], [`Catalog::list`]). "BUY FOR TRADE": a
+//! product of items whose bound ones have a tradable copy lists the copies as its tradable grants
+//! (f15), and with a cubit price f21, so the client offers to buy it for trade (FACT
+//! `FUN_14037d7f0`, `FUN_14040d900`) and sends its id with `_TRADABLE` (FACT, OBSERVED 2 of 2);
+//! that purchase gives the copies, ownership aside ([`Uses::tradable_copies`]). A coin or an unlocker
 //! gives a product through the class rule's book of conveyances ([`Catalog::unlock`],
 //! [`super::store::conveyance`]). Patron: [`Catalog::patron`], [`Catalog::patron_stats`]. Deals
 //! are per player ([`DealBook`]), windows and sales govern listing and prices ([`Sales`]), and
@@ -57,11 +61,17 @@ pub const GRANT_ITEM: i64 = 5;
 /// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]): a new account's bags a step
 /// bigger (`libretrv_world::new_start`).
 pub const GRANT_EXPANSION: i64 = 22;
+/// `KGrantType` AuctionSlot (FACT, as [`GRANT_RECIPE`]): one more Marketplace listing slot, the
+/// store's `MARKETPLACE_SLOT` (`libretrv_world::market::BOUGHT_SLOTS_KEY`).
+pub const GRANT_AUCTION_SLOT: i64 = 24;
 /// A product id's ending that names the product before it (FACT, the exe strips it).
 const DEAL_CONVEYANCE: &str = "_DEAL_CONVEYANCE";
 /// A product id's ending that buys the product before it for trade (FACT string; OBSERVED, both
 /// cubit purchases of the goldens).
 const TRADABLE: &str = "_TRADABLE";
+/// What a bound item's path holds beside its tradable copy's (FACT: `goldenkey_notrade` and
+/// `goldenkey`, the patron coins, the name changer, the fishing net in the 103-457 install).
+const NOTRADE: &str = "_notrade";
 /// The tab of the products [`StoreData::new`] names (FACT, the tab list `FUN_14037f880`).
 const NEW: &str = "RECENTLY_ADDED";
 /// A product id's ending that names the product a coin or an unlocker gives (FACT, the exe strips
@@ -588,6 +598,9 @@ pub struct Product {
     pub window: [Option<i64>; 2],
     /// Its sticker's "[Nx] Value!".
     pub value: Option<u32>,
+    /// What buying it for trade gives: its items' tradable copies, each with its count; empty for
+    /// a product not bought for trade ([`Uses::tradable_copies`]).
+    pub tradable: Vec<(String, u32)>,
 }
 
 /// What [`Catalog::claimed`] gives of a claim's items.
@@ -684,6 +697,16 @@ impl Product {
         if let Some(value) = self.value {
             product.set(24, Val::Int(value.into()))?;
         }
+        if !self.tradable.is_empty() {
+            let copies = self.tradable.iter();
+            let copies = copies.map(|(item, count)| grant(GRANT_ITEM, item, *count as f32));
+            product.set(15, Val::List(copies.collect::<Result<_, _>>()?))?;
+            // TWP buys the tradable copy too (FACT `FUN_14040d900`), as the goldens' cubit
+            // purchases did (ours: f21 wherever a cubit price is listed).
+            if self.prices[1].is_some() {
+                product.set(21, Val::Bool(true))?;
+            }
+        }
         Ok((product.into_val(), granted))
     }
 }
@@ -773,7 +796,7 @@ impl<'a> Uses<'a> {
             GRANT_ITEM => return self.refusal(target).map_or(Ok(target.to_owned()), Err),
             GRANT_RECIPE => recipes.get(target).map(|recipe| recipe.id.as_str()),
             GRANT_PLAYER_CLASS => enum_name(target),
-            GRANT_EXPANSION => Some(""),
+            GRANT_EXPANSION | GRANT_AUCTION_SLOT => Some(""),
             _ => granted_collectable(self.players, kind, target).map(|(_, key)| key),
         };
         owned
@@ -797,6 +820,43 @@ impl<'a> Uses<'a> {
         (!image.is_empty() && !shown.image(image)).then_some("an image the install lacks")
     }
 
+    /// The tradable copies of the items of `product`, which buying it for trade gives: each bound
+    /// item's path without `_notrade`, an item the install holds, which trades by trvd's rule
+    /// (`libretrv_world::trade::trade_flag`) and which trvd sells; an item that trades already
+    /// itself. None for a product of other grants or of the Deals tab (whose deals each player
+    /// claims), an item with no such copy, or items that all trade already (ours: the official
+    /// rule is the server's, UNKNOWN).
+    fn tradable_copies(&self, product: &Product) -> Vec<(String, u32)> {
+        if product.tab.as_deref() == Some(DEALS) {
+            return Vec::new();
+        }
+        let items = &self.content.items;
+        let trades = |path: &str| {
+            items
+                .get(path)
+                .is_some_and(libretrv_world::trade::trade_flag)
+        };
+        let mut copies = Vec::new();
+        for (kind, item, count) in &product.grants {
+            if *kind != GRANT_ITEM {
+                return Vec::new();
+            }
+            let copy = if trades(item) {
+                item.clone()
+            } else {
+                let copy = item.replacen(NOTRADE, "", 1);
+                if copy == *item || !trades(&copy) || self.refusal(&copy).is_some() {
+                    return Vec::new();
+                }
+                copy
+            };
+            copies.push((copy, *count));
+        }
+        let bound =
+            (copies.iter().zip(&product.grants)).any(|((copy, _), (_, item, _))| copy != item);
+        if bound { copies } else { Vec::new() }
+    }
+
     /// Why trvd cannot sell the item at `path`; `None` when it can.
     fn refusal(&self, path: &str) -> Option<&'static str> {
         let (content, book) = (self.content, &self.content.lootboxes);
@@ -818,7 +878,8 @@ impl<'a> Uses<'a> {
         };
         let boost = boost(&content.prefabs, def).is_some()
             || libretrv_world::baits::bait(&content.prefabs, def).is_some();
-        let gearcraft = libretrv_world::gearcraft::item_roots(&content.recipes, path).is_some();
+        let roots = libretrv_world::gearcraft::item_roots(&content.recipes, &content.items, path);
+        let gearcraft = roots.is_some();
         // An unlocker of a recipe or collectable trvd gives, or a stash, used from the bag
         // (`crate::world::host`'s unlocks); a geode companion or memento alone does nothing.
         let gives = |found: &Collectable| match found.kind {
@@ -826,7 +887,9 @@ impl<'a> Uses<'a> {
             kind => self.players.collectable_key(kind, &found.key).is_some(),
         };
         let collects = def.unlocks.iter().any(gives) || def.random_unlock.is_some();
-        let used = opens || pinata || taken || unlocks || boost || gearcraft || collects;
+        // An experience coin, used from the bag (`crate::world::host`'s progress).
+        let coin = def.experience_coin.is_some();
+        let used = opens || pinata || taken || unlocks || boost || gearcraft || collects || coin;
         let used = used || def.gear.is_some() || def.gem.is_some();
         (!used).then_some("an item trvd serves no use of")
     }
@@ -916,6 +979,8 @@ pub struct Catalog {
     built: Built,
     deals: DealBook,
     products: BTreeMap<String, Product>,
+    /// Each product bought for trade's purchase ([`Catalog::traded`]), by the product's id.
+    for_trade: BTreeMap<String, Product>,
     lists: BTreeMap<String, Product>,
     sales: Sales,
     /// When a sale or a listed product's window begins or ends, Unix milliseconds, in order.
@@ -946,6 +1011,7 @@ impl Catalog {
                 built: Built::default(),
                 deals: DealBook::default(),
                 products: BTreeMap::new(),
+                for_trade: BTreeMap::new(),
                 lists: BTreeMap::new(),
                 sales: Sales::default(),
                 edges: Vec::new(),
@@ -965,7 +1031,11 @@ impl Catalog {
         let mut deals = Vec::new();
         let offered = offered
             .into_iter()
-            .filter_map(|product| uses.checked(product));
+            .filter_map(|product| uses.checked(product))
+            .map(|mut product| {
+                product.tradable = uses.tradable_copies(&product);
+                product
+            });
         for product in offered {
             if let Some(tab) = &product.tab {
                 let (offer, granted) = product.objects(uses.boosts(&product))?;
@@ -1035,12 +1105,30 @@ impl Catalog {
             tabs,
             built: Built::default(),
             deals,
+            for_trade: (products.values())
+                .filter_map(|product| Some((product.id.clone(), Self::traded(product)?)))
+                .collect(),
             products,
             lists: lists.collect(),
             sales,
             edges,
             earn: data.earn.clone(),
             patron: data.patron.clone(),
+        })
+    }
+
+    /// What buying `product` for trade buys: `<id>_TRADABLE`, its tradable copies for its price,
+    /// with no buy-once key (FACT: buying for trade ignores ownership, `FUN_14037d7f0`); `None`
+    /// for a product not bought for trade.
+    fn traded(product: &Product) -> Option<Product> {
+        let copies = product.tradable.iter();
+        let grants = copies.map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+        (!product.tradable.is_empty()).then(|| Product {
+            id: format!("{}{TRADABLE}", product.id),
+            grants: grants.collect(),
+            once: None,
+            tradable: Vec::new(),
+            ..product.clone()
         })
     }
 
@@ -1105,7 +1193,8 @@ impl Catalog {
     }
 
     /// The product a purchase of `id` buys, `_DEAL_CONVEYANCE` stripped: one of the book of its tab
-    /// that the player is served then, or why it is refused ([`PurchaseRefusal`]).
+    /// that the player is served then, or with `_TRADABLE` its purchase for trade
+    /// ([`Catalog::traded`]); or why it is refused ([`PurchaseRefusal`]).
     ///
     /// # Errors
     ///
@@ -1113,16 +1202,21 @@ impl Catalog {
     pub(crate) fn resolve(&self, id: &[u8], deals: &DealView) -> Result<&Product, PurchaseRefusal> {
         let id = std::str::from_utf8(id).map_err(|_| PurchaseRefusal::ProductNotFound)?;
         let id = id.strip_suffix(DEAL_CONVEYANCE).unwrap_or(id);
-        if id.ends_with(TRADABLE) {
-            return Err(PurchaseRefusal::ProductNotPurchasable);
-        }
+        let (id, for_trade) = match id.strip_suffix(TRADABLE) {
+            Some(id) => (id, true),
+            None => (id, false),
+        };
         let served = |product: &&Product| match product.tab.as_deref() {
             Some(DEALS) => self.deals.lists(deals, &product.id),
             tab => tab.is_some() && open(product.window, deals.now),
         };
-        self.product(id)
-            .filter(served)
-            .ok_or(PurchaseRefusal::ProductNotFound)
+        let product = self.product(id).filter(served);
+        let product = product.ok_or(PurchaseRefusal::ProductNotFound)?;
+        if for_trade {
+            let traded = self.for_trade.get(&product.id);
+            return traded.ok_or(PurchaseRefusal::ProductNotPurchasable);
+        }
+        Ok(product)
     }
 
     /// The product `id`, of a tab or of none, that passed the load check: what an admin may grant.
@@ -1535,5 +1629,18 @@ mod tests {
             ["FRAMEWORK", "MOUNT_0", "WINGS_0", "MOUNT_1", "WINGS_1"]
         );
         assert!(still.contains("MOUNT_153") && !still.contains("MOUNT_154"));
+    }
+
+    /// The Gearcrafting Drop Booster is off sale until its loot table's contents are known; the
+    /// Enhancer, whose tag trvd's gearcrafts read, is still sold.
+    #[test]
+    fn the_drop_booster_is_not_listed() {
+        let data = StoreData::builtin();
+        let sells = |item: &str| {
+            let rows = data.products.iter();
+            rows.filter(|row| row.items.contains_key(item)).count()
+        };
+        assert_eq!(sells("item/consumable/gearcrafting_dropbooster"), 0);
+        assert_eq!(sells("item/consumable/gearcrafting_enhancer"), 3);
     }
 }

@@ -1088,6 +1088,77 @@ pub struct ClubSummary {
     pub world: WorldId,
 }
 
+/// Result of `gear.restat`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GearRestatReport {
+    /// Whether the changes were written; else a dry run.
+    pub applied: bool,
+    /// The pieces raised, or that would be.
+    pub pieces: Vec<RestattedPiece>,
+}
+
+/// A stored piece `gear.restat` raised.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestattedPiece {
+    /// Whose storage: `account:<id>`, `chest:<object id>` or `club:<id>` (`club:<id>:officer`).
+    pub holder: String,
+    /// The container's registry index, for a player's.
+    pub container: Option<u32>,
+    /// The slot.
+    pub slot: u32,
+    /// The piece's prefab.
+    pub prefab: String,
+    /// Its rarity.
+    pub rarity: i64,
+    /// Each stat it gives, with its amount before and after.
+    pub stats: Vec<RestattedStat>,
+}
+
+/// One stat of a [`RestattedPiece`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestattedStat {
+    /// The stat.
+    pub stat: i64,
+    /// Its modifier's operation.
+    pub op: i64,
+    /// Its amount before.
+    pub before: f32,
+    /// Its amount after.
+    pub after: f32,
+}
+
+/// One row of `club.detached`: a disbanded club the store keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachedClub {
+    /// Local id.
+    pub id: u64,
+    /// Its name, free for a new club while it is disbanded.
+    pub name: String,
+    /// Whether it is a vault club.
+    pub vault: bool,
+    /// Its world, kept.
+    pub world: WorldId,
+    /// When it was disbanded.
+    pub disbanded_at: Timestamp,
+    /// The filled slots of its club chest and officer chest.
+    pub chest_slots: u64,
+    /// The filled slots of the community chests placed in its world.
+    pub placed_slots: u64,
+}
+
+/// Result of `club.purge`: what went for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgedClub {
+    /// The club's id.
+    pub id: u64,
+    /// Its world.
+    pub world: WorldId,
+    /// The block edit rows of its world.
+    pub edits: u64,
+    /// The objects placed in its world.
+    pub objects: u64,
+}
+
 /// Result of `club.show`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClubReport {

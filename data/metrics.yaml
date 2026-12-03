@@ -21,6 +21,7 @@ metrics:
   ConsecutiveDaysLoggedIn:    {feed: login_streak}
   MaxConsecutiveDaysLoggedIn: {feed: login_best}
   ItemsForged:     {feed: forged, src: "ours: each gem upgrade"}
+  MagicFindTriggers: {feed: magic_find, src: "INFERRED: each piece Magic Find raised, one line each (the titles' \"triggering MAGIC FIND\")"}
   Purchases:       {feed: purchase, src: "OBSERVED: index 17 moved with purchases"}
   SecondsLoggedIn: {feed: seconds_in_world}
   PinatasThrown:   {feed: pinata_thrown}

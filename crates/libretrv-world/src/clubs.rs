@@ -31,10 +31,12 @@
 //! | order, join chat | a place in the club | `NotMember` |
 //! | block, unblock | Blocklist; only a player not in the club is blocked | `NoPermission`, `AlreadyMember` |
 //! | restrict a zone, make it damageable or not | AccessControl; never in a vault club's world; a zone of its world's ([`crate::club_world::holds_zone`]), a restriction one of the client's four masks ([`zone_masks`]) | `NoPermission`, `BadPermission` |
+//! | restrict a zone by account or by rank, name a builder of it | as a zone above; a builder holds a place in the club | `NoPermission`, `BadPermission`, `TargetNotMember` |
 //!
 //! Building in a club's world ([`Book::builds`]) is the client's own policy
-//! (FACT `FUN_1407ce160`, `FUN_14058f510`): the rank's [`build_mask`] AND the zone's
-//! mask must not be 0, and any damage but mining's (3) and a placement's (31) also needs Bomb and a
+//! (FACT `FUN_1407ce160`, `FUN_14058f510`): in a zone restricted by rank the rank's [`build_mask`]
+//! AND the zone's mask must not be 0, in one restricted by account the account must be a builder
+//! the club named, and any damage but mining's (3) and a placement's (31) also needs Bomb and a
 //! damageable zone (INFERRED that trvd's destroyers' hits are such damage). A zone is a hex of the
 //! world's zone grid ([`crate::zones::Hex::key`]); one the club never changed is open to standard
 //! ranks and damageable ([`Zone::DEFAULT`]). A vault club's world takes no edit: each of its zones
@@ -356,12 +358,17 @@ pub mod zone_masks {
 }
 
 /// What a club's world requires of an edit in one zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Zone {
-    /// The build mask a rank's must meet ([`zone_masks`]).
+    /// The build mask a rank's must meet ([`zone_masks`]), when it restricts by rank.
     pub mask: u32,
     /// Whether casual damage reaches it (`SetZoneDamageable`).
     pub damageable: bool,
+    /// Whether it restricts by account (`SetZoneRestrictType` 0, the client's ByAccount): then
+    /// only its builders may build there, whatever their rank (FACT `FUN_1407ce160`).
+    pub by_account: bool,
+    /// The accounts the club named its builders (`SetZoneRestrictPlayer` Modify).
+    pub builders: BTreeSet<AccountId>,
 }
 
 impl Zone {
@@ -369,12 +376,16 @@ impl Zone {
     pub const DEFAULT: Self = Self {
         mask: zone_masks::STANDARD,
         damageable: true,
+        by_account: false,
+        builders: BTreeSet::new(),
     };
 
     /// A vault club's zones (WIKI: a vault club's world is not modifiable).
     pub const VAULT: Self = Self {
         mask: zone_masks::NOBODY,
         damageable: false,
+        by_account: false,
+        builders: BTreeSet::new(),
     };
 }
 
@@ -629,6 +640,7 @@ impl Club {
             ranks: rows,
             blocked,
             zones,
+            builders,
         } = record;
         let mut ranks: [RankSetting; 9] = Default::default();
         for row in rows {
@@ -652,15 +664,7 @@ impl Club {
             members,
             ranks,
             blocked: blocked.into_iter().collect(),
-            zones: (zones.into_iter())
-                .map(|row| {
-                    let zone = Zone {
-                        mask: row.mask,
-                        damageable: row.damageable,
-                    };
-                    (row.zone, zone)
-                })
-                .collect(),
+            zones: zones_of(zones, builders),
         }
     }
 
@@ -670,7 +674,7 @@ impl Club {
         if self.kind == ClubType::Storage {
             return Zone::VAULT;
         }
-        self.zones.get(&key).copied().unwrap_or(Zone::DEFAULT)
+        self.zones.get(&key).cloned().unwrap_or(Zone::DEFAULT)
     }
 
     /// `rank`'s permissions in this club: its own setting, else `data`'s default.
@@ -686,6 +690,27 @@ impl Club {
     fn count(&self) -> usize {
         self.members.len()
     }
+}
+
+/// The zones of stored `rows` and `builders`: a builder of a zone without a row joins that zone
+/// as [`Zone::DEFAULT`] holds it.
+fn zones_of(rows: Vec<ZoneRow>, builders: Vec<(u32, AccountId)>) -> BTreeMap<u32, Zone> {
+    let mut zones: BTreeMap<u32, Zone> = (rows.into_iter())
+        .map(|row| {
+            let zone = Zone {
+                mask: row.mask,
+                damageable: row.damageable,
+                by_account: row.by_account,
+                builders: BTreeSet::new(),
+            };
+            (row.zone, zone)
+        })
+        .collect();
+    for (key, account) in builders {
+        let zone = zones.entry(key).or_insert(Zone::DEFAULT);
+        zone.builders.insert(account);
+    }
+    zones
 }
 
 fn member_of_row(row: &MemberRow) -> Option<Member> {
@@ -930,6 +955,28 @@ pub enum Command {
         /// Damageable.
         on: bool,
     },
+    /// Sets whether a zone restricts by account or by rank (`SetZoneRestrictType`,
+    /// `/club setzonerestricttype`).
+    SetZoneRestrictType {
+        /// The club.
+        club: ClubId,
+        /// The zone's key, as the client sent it.
+        zone: u32,
+        /// By account.
+        by_account: bool,
+    },
+    /// Names a member a builder of a zone, or no longer (`SetZoneRestrictPlayer`,
+    /// `/club setzonerestrictplayer`).
+    SetZoneBuilder {
+        /// The club.
+        club: ClubId,
+        /// The zone's key, as the client sent it.
+        zone: u32,
+        /// The member.
+        target: AccountId,
+        /// A builder (the client's Modify; None takes it away).
+        on: bool,
+    },
 }
 
 /// What a command asks, for its lines ([`ClubRefusal::key`]).
@@ -1007,7 +1054,10 @@ impl Command {
             | Self::ResetRankPermissions { .. }
             | Self::RankPermissions { .. } => Ask::RankPermissions,
             Self::SetRankName { .. } => Ask::RankName,
-            Self::RestrictZone { .. } | Self::SetZoneDamageable { .. } => Ask::Zone,
+            Self::RestrictZone { .. }
+            | Self::SetZoneDamageable { .. }
+            | Self::SetZoneRestrictType { .. }
+            | Self::SetZoneBuilder { .. } => Ask::Zone,
             _ => Ask::Other,
         }
     }
@@ -1122,9 +1172,13 @@ pub mod lines {
     pub const RANK_PERMISSIONS: &str = "$ClubCommand_RankPermissionsSuccess";
     /// A rank named.
     pub const RANK_NAME: &str = "$ClubCommand_SetRankSuccess";
+    /// A zone restricted by account or by rank.
+    pub const RESTRICT_TYPE: &str = "$ClubZone_RestrictType_Success";
+    /// A zone's builder named or taken away.
+    pub const BUILDER: &str = "$ClubZone_RestrictPlayer_SetPlayerPermissions_Success";
 
     /// Every success line.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 12] = [
         CREATED_BY_CARD,
         CREATED,
         INVITE_SENT,
@@ -1135,6 +1189,8 @@ pub mod lines {
         RENAMED,
         RANK_PERMISSIONS,
         RANK_NAME,
+        RESTRICT_TYPE,
+        BUILDER,
     ];
 
     /// The line of a request the book allowed but the store could not write (ours: the install's
@@ -1226,6 +1282,9 @@ impl ClubRefusal {
                 "$ClubCommand_InsufficientPrivileges"
             }
             (Self::TargetNotFound | Self::TargetOffline, _) => "$ClubCommand_NotOnline",
+            (Self::TargetNotMember, A::Zone) => {
+                "$ClubZone_AccountPermissions_FailedToFindClubMember"
+            }
             (Self::TargetNotMember, _) => "$ClubCommand_TargetNotInClub",
             (Self::AlreadyMember | Self::Blocked, _) => "$ClubCommand_MayNotInvite",
             (Self::AlreadyInvited, _) => "$ClubCommand_Invite_AlreadyInvited",
@@ -1403,22 +1462,28 @@ impl Book {
     }
 
     /// Whether `account` may make a change of `damage_type` (31 a placement, 3 mining) in the zone
-    /// `zone` of `club`'s world: the client's policy (module docs). Refused for no live club, and
-    /// for an account below Member.
+    /// `zone` of `club`'s world: the client's policy (module docs). Refused for no live club, and,
+    /// in a zone restricted by rank, for an account below Member; in one restricted by account,
+    /// for an account the club did not name its builder.
     #[must_use]
     pub fn builds(&self, club: ClubId, account: AccountId, zone: u32, damage_type: i64) -> bool {
         let Some(found) = self.club(club) else {
             return false;
         };
-        let Some(standing) = self.standing(club, account) else {
-            return false;
-        };
+        let standing = self.standing(club, account);
         let required = found.zone(zone);
-        if standing.rank < Rank::MEMBER || build_mask(standing.permissions) & required.mask == 0 {
-            return false;
-        }
-        matches!(damage_type, PLACE_DAMAGE | MINING_DAMAGE)
-            || (standing.has(Permission::Bomb) && required.damageable)
+        let allowed = if required.by_account {
+            required.builders.contains(&account)
+        } else {
+            standing.is_some_and(|standing| {
+                standing.rank >= Rank::MEMBER
+                    && build_mask(standing.permissions) & required.mask != 0
+            })
+        };
+        let bombs = standing.is_some_and(|standing| standing.has(Permission::Bomb));
+        allowed
+            && (matches!(damage_type, PLACE_DAMAGE | MINING_DAMAGE)
+                || (bombs && required.damageable))
     }
 
     /// Whether `account` takes part in `club`'s chat with `p` (`ClubChatSpeak` to be heard,
@@ -2000,15 +2065,52 @@ impl Book {
                 if !zone_masks::ALL.contains(&mask) {
                     return Err(ClubRefusal::BadPermission);
                 }
-                let damageable = found.zone(zone).damageable;
-                plan.changes
-                    .push(Self::zone_change(club, zone, mask, damageable));
+                let changed = Zone {
+                    mask,
+                    ..found.zone(zone)
+                };
+                plan.changes.push(Self::zone_change(club, zone, &changed));
                 plan.zoned.insert(club);
             }
             Command::SetZoneDamageable { club, zone, on } => {
-                let mask = self.zoning(club, actor, zone)?.zone(zone).mask;
-                plan.changes.push(Self::zone_change(club, zone, mask, on));
+                let changed = Zone {
+                    damageable: on,
+                    ..self.zoning(club, actor, zone)?.zone(zone)
+                };
+                plan.changes.push(Self::zone_change(club, zone, &changed));
                 plan.zoned.insert(club);
+            }
+            Command::SetZoneRestrictType {
+                club,
+                zone,
+                by_account,
+            } => {
+                let changed = Zone {
+                    by_account,
+                    ..self.zoning(club, actor, zone)?.zone(zone)
+                };
+                plan.changes.push(Self::zone_change(club, zone, &changed));
+                plan.zoned.insert(club);
+                plan.line = Some(lines::RESTRICT_TYPE);
+            }
+            Command::SetZoneBuilder {
+                club,
+                zone,
+                target,
+                on,
+            } => {
+                let found = self.zoning(club, actor, zone)?;
+                if !found.members.contains_key(&target) {
+                    return Err(ClubRefusal::TargetNotMember);
+                }
+                plan.changes.push(ClubChange::Builder {
+                    club,
+                    zone,
+                    account: target,
+                    on,
+                });
+                plan.zoned.insert(club);
+                plan.line = Some(lines::BUILDER);
             }
         }
         Ok(plan)
@@ -2052,12 +2154,13 @@ impl Book {
         Ok(found)
     }
 
-    fn zone_change(club: ClubId, zone: u32, mask: u32, damageable: bool) -> ClubChange {
+    fn zone_change(club: ClubId, key: u32, zone: &Zone) -> ClubChange {
         ClubChange::Zone(ZoneRow {
             club,
-            zone,
-            mask,
-            damageable,
+            zone: key,
+            mask: zone.mask,
+            damageable: zone.damageable,
+            by_account: zone.by_account,
         })
     }
 
@@ -2144,11 +2247,25 @@ impl Book {
             }
             ClubChange::Zone(row) => {
                 if let Some(club) = self.clubs.get_mut(&row.club) {
-                    let zone = Zone {
-                        mask: row.mask,
-                        damageable: row.damageable,
-                    };
-                    club.zones.insert(row.zone, zone);
+                    let zone = club.zones.entry(row.zone).or_insert(Zone::DEFAULT);
+                    zone.mask = row.mask;
+                    zone.damageable = row.damageable;
+                    zone.by_account = row.by_account;
+                }
+            }
+            ClubChange::Builder {
+                club,
+                zone,
+                account,
+                on,
+            } => {
+                if let Some(club) = self.clubs.get_mut(club) {
+                    let zone = club.zones.entry(*zone).or_insert(Zone::DEFAULT);
+                    if *on {
+                        zone.builders.insert(*account);
+                    } else {
+                        zone.builders.remove(account);
+                    }
                 }
             }
             ClubChange::Disband { club } => {

@@ -2221,6 +2221,138 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
     }
 }
 
+/// A zone-9 lair chest gives Astral Echoes one time in about 20, one stack of 20 to 35, as a zone-2
+/// one does (OBSERVED: 1 of 24 aw chests at zones 4 to 13, a stack of 35; 1 of 13 at zones 0 to
+/// 2, of 20), with its three Glim and, nearly always, 2 to 4 Delve Key Fragments (27 of 27 aw).
+#[test]
+fn a_zone_9_chest_drops_echoes_at_the_aw_rate() {
+    use libretrv_world::loot_tags::{LootTags, RollAt};
+    const ECHOES: &str = "item/currency/progression/progression_essence";
+    const GLIM: &str = "item/crafting/warpseed";
+    const FRAGMENT: &str = "item/crafting/delvekey_01_fragment";
+    let (tables, content) = (LootTags::builtin(), content());
+    let tags = ["lairchest", "astralechoesdrop"].map(String::from);
+    for zone in [9, 2] {
+        let (mut echoes, mut fragments) = (0, 0);
+        for seed in 0..4_000 {
+            let drawn = tables.roll(&tags, RollAt::new(0, zone), seed, &content);
+            let count =
+                |item: &'static str| (drawn.items.iter()).filter(move |stack| stack.prefab == item);
+            for stack in count(ECHOES) {
+                assert!((20..=35).contains(&stack.count), "{stack:?}");
+                echoes += 1;
+            }
+            assert_eq!(count(GLIM).count(), 3);
+            for stack in count(FRAGMENT) {
+                assert!((2..=4).contains(&stack.count), "{stack:?}");
+                fragments += 1;
+            }
+        }
+        assert!(
+            (140..=260).contains(&echoes),
+            "zone {zone}: {echoes} of 4,000"
+        );
+        assert!(fragments > 3_800, "zone {zone}: {fragments} of 4,000");
+    }
+}
+
+/// Magic Find raises a dropped piece past its zone's draw: at zone 8, whose row draws Legendary
+/// alone, a looter of a huge Magic Find gets pieces raised one or more rarities, never past the
+/// row's Shadow 5, and each raised piece's cube carries the find's particles and sound and comes
+/// right after the owner's `MagicFindTriggered`; an unraised piece has neither (OBSERVED, aw: the
+/// line before the raised cube, 29 of 29).
+#[test]
+fn a_magic_find_trigger_raises_a_rarity_and_says_magicfind_triggered() {
+    use libretrv_content::tables::{Equip, Gear, ItemCatalog, ItemDef, Modifier, Prefab, Prefabs};
+    use libretrv_content::tables::{item_rarity, item_type, prefab_key, slot_type};
+    use libretrv_world::drops::{MAGIC_FIND_PARTICLES, MAGIC_FIND_SOUND, MAGIC_FIND_STAT};
+    use libretrv_world::stats::Granted;
+    let data = libretrv_world::data::Data::builtin();
+    let chest = Prefab {
+        path: prefab_key(data.prop_prefab(LAIR_CHEST)),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        loot: Some(LAIR_LOOT),
+        ..Default::default()
+    };
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs([chest]));
+    let content = Arc::new(content.with_items(ItemCatalog::from_items(vec![hat])));
+    let lucky = Modifier {
+        stat: MAGIC_FIND_STAT as i64,
+        op: 1,
+        amount: 1_000_000.0,
+        label: "zq".into(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let mut raised = 0;
+    for _ in 0..3 {
+        let (mut t, _, alice, (_, at), now) = chest_world_of(Arc::clone(&content), 8, kits);
+        let granted = t
+            .registry
+            .set_granted(SessionId(1), Granted::Patron, vec![lucky.clone()]);
+        granted.unwrap();
+        step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+        let mut told = Vec::new();
+        for hit in 1..=3 {
+            let at = now + Duration::from_millis(500 * hit);
+            let swing = Strike::Swing { yaw: None };
+            let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+            told.extend(to(&struck.unwrap().events, 1));
+        }
+        let mut pieces = 0;
+        for (place, event) in told.iter().enumerate() {
+            let WorldEvent::LootSpawned(cube) = event else {
+                continue;
+            };
+            let libretrv_world::ItemData::Gear(gear) = &cube.data else {
+                continue;
+            };
+            pieces += 1;
+            let found = gear.rarity > item_rarity::LEGENDARY;
+            assert!(gear.rarity <= item_rarity::SHADOW5, "{gear:?}");
+            let fx = (cube.particles.as_str(), cube.sound.as_str());
+            let said =
+                place > 0 && told[place - 1] == WorldEvent::MagicFindTriggered { player: alice };
+            if found {
+                assert_eq!(fx, (MAGIC_FIND_PARTICLES, MAGIC_FIND_SOUND));
+                assert!(said, "the line right before the raised piece");
+                raised += 1;
+            } else {
+                assert_eq!(fx, ("", ""));
+                assert!(!said);
+            }
+        }
+        assert_eq!(pieces, 2);
+        let lines = told.iter().filter(
+            |event| matches!(event, WorldEvent::MagicFindTriggered { player } if *player == alice),
+        );
+        assert!(lines.count() <= 2);
+    }
+    assert!(raised > 0, "no piece of six raised at the most chance");
+}
+
 /// A dead mob settles once: its killer gets the kill and its own roll of the mob's tags wherever
 /// it stands, each other player within the mob's 0x4E f19 its own roll and no kill; a `noloot` mob
 /// gives nothing, and a mob that carries `lairchest`, as a world boss does, gives each player near

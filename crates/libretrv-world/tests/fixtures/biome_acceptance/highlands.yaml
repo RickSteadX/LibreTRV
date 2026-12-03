@@ -1,0 +1,76 @@
+# Acceptance statistics of the highlands family (design wg2 section 6.3; the highlands unit). OBSERVED values of the
+# capture of 2026-11-26 (survey-highlands section 5, the toolkit's metrics.py and hl_check.py), metric names as the
+# wg2 toolkit's or the family's own (adventure::shapes::highlands::tests). Statistics only: no column, map or position.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
+#
+# The official columns of each path are mostly one world's (highlands02: world 04 holds 81 % of them), while the
+# sample takes four worlds alike, each on its own regional swell (OBSERVED per-world medians 97 to 128). The upper
+# surface quantiles of four swells spread more than one world's, so they are the toolkit's to report, not rows here.
+# Rows marked "no content" are measured on the official block columns without prefabs, lots or kind 4 (the toolkit's
+# hl_check reading), as the sample holds no dungeon, lot or decoration.
+highlands02:
+  status: active
+  tiers: [0, 1, 5, 6, 9, 10]   # the official columns' tiers
+  official_pure: 2252          # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:   {official: 99.2, min: 95}            # grass and dirt as deep as the soil tree (design 2.1)
+    # One cave band and no tunnels: every void's first air at y 70 to 90 and its last 8 or more under the surface.
+    stray_air_pct:   {official: 0, max: 0}
+    cliff_pct:       {official: 0.15, max: 0.4}           # steps of 9 or more between dry neighbours (survey 1.1)
+  full:
+    surface_q_10_25_50_75: {official: [93, 97, 108, 117], tol: [6, 4, 4, 4]}
+    slope_bins_0_1_9:      {official: [77.1, 19.0, 0.2], tol: [5, 5, "<= 0.4"], note: "steps 0, 1, 9-15"}
+    autocorr_16_32_64:     {official: [0.883, 0.762, 0.556], tol: [">= 0.85", ">= 0.70", ">= 0.45"]}
+    covered_pct:           {official: 21.5, range: [16, 27]}
+    multi_run_pct:         {official: 29.5, range: [23, 35]}
+    layers_major:          {official: [78.5, 21.1, 0.4], tol: [6, 5, "<= 1.5"]}
+    major_2_1_top_q:       {official: [71, 72], tol: [">= 68", 3], note: "the cave floor's top cell, q10 and q50"}
+    major_2_0_bottom_q50:  {official: 91, tol: 4}         # the roof's bottom cell
+    gap_q_50_75:           {official: [15, 19], tol: 3}
+    mat_soil.1:0:          {official: 91.6, min: 88}
+    mat_surface.2:0:       {official: 90.1, min: 87}
+    # The cave band (hl_check caves).
+    cave_pct:                 {official: 27.0, range: [20, 34]}
+    first_71_75_pct:          {official: 62.7, min: 50}
+    d5_first_last_height_q50: {official: [73, 90, 18], tol: [2, 3, 3], note: "5 or more in from a cave's edge"}
+    square_share_q50_80:      {official: [0.17, 0.57], tol: [0.11, 0.13], note: "per 32-block square"}
+    squares_none_pct:         {official: 36, range: [20, 50]}
+highlands_oxbow:
+  status: active
+  tiers: [4, 5, 7, 10]
+  official_pure: 1280
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:   {official: 97.8, min: 95}
+    # Every river's water topped at y 106 on a bed at 103, 102 or 100 (no content; the rest are dungeons' pools).
+    water_top_pct:   {official: 98.5, min: 99.9}
+    bed_levels_pct:  {official: 99.4, min: 99.9}
+    # No cave: covered air only over a river's water, under its vault at 122 (no content; the official's 1.6 % are
+    # small overhangs of a block or two).
+    stray_air_pct:   {official: 1.6, max: 0}
+  full:
+    surface_q_25_50_75_90_95_99: {official: [109, 112, 125, 151, 168, 245], tol: [3, 4, 9, 18, 25, ">= 200"]}
+    liquid_pct:                  {official: 10.6, range: [7, 14]}
+    water_depth_q50:             {official: 6, range: [5, 6]}
+    # The rivers (hl_check rivers).
+    water_pct_by_world:          {official: [15.0, 17.8, 11.8, 14.9], range: [11, 20], note: "in every world"}
+    river_depth_q50_d1_d23_d4:   {official: [3, 4, 6], tol: 0, note: "1, 2-3 and 4+ in from the bank"}
+    d1_covered_pct:              {official: 63, range: [25, 80]}
+    d1_roof_bottom_q50:          {official: 112, range: [111, 113]}
+    d4_covered_pct:              {official: 39, min: 15, note: "worlds with uplands"}
+    d4_roof_bottom_q50:          {official: 123, range: [121, 124]}
+    uplands_worlds:              {official: 2, min: 1, note: "of 4, 5 % of dry tops over 130"}
+    # The hex columns (hl_check hexes; here the shape's own lattice).
+    hex_disc_on_border:          {official: 0.54, min: 0.35}
+    hex_edge_step_q50_118_150:   {official: 8.5, range: [6, 15]}
+    hex_edge_step_q50_150_up:    {official: 15, range: [14, 35]}
+    # No content: steps, overhanging lips and tunnels.
+    slope_mean:                  {official: 0.72, tol: 0.2}
+    slope_9_up_pct:              {official: 1.84, tol: 0.6}
+    multi_run_pct:               {official: 8.5, tol: 2.5}
+    covered_pct:                 {official: 3.4, tol: 1.5}
+    overhang_edge_pct:           {official: 2.1, min: 1.0}
+    mat_surface.2:0:             {official: 87.3, tol: 4, note: "no content; the rest of the dirt tops are sunk trunks (decorations)"}

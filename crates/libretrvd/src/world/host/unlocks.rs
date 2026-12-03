@@ -4,7 +4,8 @@
 //! A recipe item's `Consume` names the item (`crate::world::game` takes both forms;
 //! [`WorldHost::consume_item`]). When the item teaches recipes the player lacks (its 0x1BE field
 //! 8, `libretrv_content::tables::ItemDef::teaches`), the store keeps them ([`RECIPE_COLLECTION`]
-//! rows), one of the item is taken, and the player gets `OnConsumed`
+//! rows) in the commit that takes one of the item (a crash keeps both or neither), and the player
+//! gets `OnConsumed`
 //! ([`protocol::recipe_learnt`]), the update of its slot, then its recipes whole in 0x1BC field 1
 //! (`super::collections`). When it teaches none the player lacks, the item stays and the player
 //! gets `RECIPE_UNLOCK_FAIL`, which shows `$RecipeUnlockFail` (FACT). The forms are the dragon
@@ -42,9 +43,11 @@ use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
     ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type,
 };
-use libretrv_store::{RECIPE_COLLECTION, Store};
+use libretrv_store::{ItemRow, RECIPE_COLLECTION, Store};
 use libretrv_world::lootbox::draw_evenly;
-use libretrv_world::{ContainerKind, EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
+use libretrv_world::{
+    ContainerKind, EntityId, GrantError, Outgoing, SessionId, WorldContent, WorldEvent,
+};
 use tracing::{debug, warn};
 
 use super::tally::DRAGONS;
@@ -270,10 +273,11 @@ impl WorldHost {
         let owned = store.profile().owned_classes(account).unwrap_or_default();
         let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
         let completed = |id: &str| super::golden_thread::completed(member, id);
+        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
         if !self.registry.meets(
             session,
             requirements,
-            (&lacked, &completed),
+            (&lacked, &completed, &tagged),
             member.mastery.level,
         ) {
             debug!(session = %session, prefab = %prefab, "an item's requirement not met");
@@ -332,9 +336,48 @@ impl WorldHost {
             protocol::random_collectable(entity.0, kind.index(), item, &key, drawn)
         });
         let around = (picked.into_iter().collect(), Vec::new());
-        if self.consume_one(store, session, (kind, at, item), around) {
-            self.unlock(store, session, &new);
-        }
+        self.consume_for(store, session, (kind, at, item), around, &new);
+    }
+
+    /// `session`'s player uses up one `item`, held in `kind` at `at`, for the recipes and
+    /// collectables of `granted` it lacks: they are stored in the item's take's commit, so that a
+    /// crash keeps both or neither, then shown as [`WorldHost::unlock`] shows them.
+    fn consume_for(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        held: (ContainerKind, usize, i64),
+        around: (Vec<RawMessage>, Vec<RawMessage>),
+        granted: &Granted,
+    ) {
+        let content = Arc::clone(self.registry.content());
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let recipes = lacking(&content.recipes, &member.recipes, &granted.recipes);
+        let Some(before) = self.player_profile(store, session) else {
+            return;
+        };
+        let ids = self.own_ids(entity);
+        let given = (granted.collectables.iter()).map(|(kind, key)| (*kind, key.as_str()));
+        let collectables = self.collectable_rows(store, account, given);
+        let recipe_rows = recipes.iter().map(|key| (RECIPE_COLLECTION, key.as_str()));
+        let rows: Vec<(&str, &str)> = (collectables.iter())
+            .map(|(_, key, name)| (name.as_str(), key.as_str()))
+            .chain(recipe_rows)
+            .collect();
+        let Some(new) = self.consume_storing(store, session, held, around, &rows) else {
+            return;
+        };
+        let (new_collectables, new_recipes) = new.split_at(collectables.len());
+        let learnt: Vec<String> = (recipes.into_iter().zip(new_recipes))
+            .filter_map(|(key, &new)| new.then_some(key))
+            .collect();
+        let collected: Vec<(i64, String)> = (collectables.into_iter().zip(new_collectables))
+            .filter_map(|((kind, key, _), &new)| new.then_some((kind, key)))
+            .collect();
+        self.show_unlocked(store, session, (&before, &ids), (&learnt, &collected), true);
     }
 
     /// `session`'s player uses up its dragon soul `item`, held in `kind` at `at`, for its `souls`
@@ -378,28 +421,43 @@ impl WorldHost {
         &mut self,
         store: &mut Store,
         session: SessionId,
+        held: (ContainerKind, usize, i64),
+        around: (Vec<RawMessage>, Vec<RawMessage>),
+    ) -> bool {
+        (self.consume_storing(store, session, held, around, &[])).is_some()
+    }
+
+    /// [`WorldHost::consume_one`], with the collection rows `granted` (each kind and key) stored
+    /// in the take's commit; whether each was new, `None` when nothing was taken.
+    fn consume_storing(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
         (kind, at, item): (ContainerKind, usize, i64),
         (before, after): (Vec<RawMessage>, Vec<RawMessage>),
-    ) -> bool {
-        let Some(member) = self.members.get(&session) else {
-            return false;
-        };
+        granted: &[(&str, &str)],
+    ) -> Option<Vec<bool>> {
+        let member = self.members.get(&session)?;
         let (account, own) = (member.account, member.entity.0);
         let starter = self.entry.starter_items();
-        match self
-            .registry
-            .take_items(store, account, kind, at, 1, &starter)
-        {
-            Ok(change) => {
+        let commit = |store: &mut Store, filled: &[ItemRow], emptied: &[(u32, u32)]| {
+            let stored =
+                (store.profile()).grant_collections_with_items(account, granted, (filled, emptied));
+            stored.map_err(|error| GrantError::World(error.into()))
+        };
+        let taken =
+            (self.registry).take_items_with(store, account, (kind, at, 1), &starter, commit);
+        match taken {
+            Ok((change, new)) => {
                 let learnt = protocol::recipe_learnt(own, kind.index(), item);
                 let frame = before.into_iter().chain([learnt]).chain(after).collect();
                 self.deliver_frame(session, frame, Delivery::Reliable);
                 self.route(change.events, None);
-                true
+                Some(new)
             }
             Err(error) => {
                 debug!(session = %session, %error, "a consumed item not taken");
-                false
+                None
             }
         }
     }

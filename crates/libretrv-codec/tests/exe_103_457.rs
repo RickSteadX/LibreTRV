@@ -600,6 +600,26 @@ fn net_events_are_generated() {
         assert_eq!(net_events::component(name), component, "{name}");
     }
     assert_eq!(net_events::component("Ping"), None, "S7 only");
+    // The trade and market signatures read again by hand, where the exe export was wrong.
+    use libretrv_codec::schema::ParamKind::{Int, Int64, String};
+    let signature = |name: &str| {
+        let event = net_events::SIGNATURES.iter().find(|e| e.name == name);
+        let event = event.unwrap_or_else(|| panic!("{name}"));
+        (event.component, event.handled, event.sent)
+    };
+    let none: &[&[libretrv_codec::schema::ParamKind]] = &[];
+    assert_eq!(
+        signature("GetSpecificListingDetailsInternal"),
+        (None, none, &[&[Int64, String, String][..]][..])
+    );
+    assert_eq!(
+        signature("InitiateTrade"),
+        (Some(113), &[&[][..]][..], &[&[Int64, Int64][..]][..])
+    );
+    assert_eq!(
+        signature("TradeTerminated"),
+        (Some(30), &[&[Int, Int][..]][..], none)
+    );
 }
 
 // random canonical messages

@@ -284,6 +284,56 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
     drop(player);
 }
 
+const FLOOR_GLYPH: u64 = 900_000_000_000_964;
+
+/// The official authority raises a mastery of 0 to 1 at the world entry (FACT `FUN_1406f7120`): an
+/// account that never gained any enters with level 1 in its own 0x1C4, no experience into it, and
+/// level 1's power rank in its sheet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_at_mastery_0_enters_at_mastery_1() {
+    let harness = Harness::start_with(Options {
+        world_content: Some(mastery_content()),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(FLOOR_GLYPH, "Zq Floor").await;
+    let player = enter(&harness, FLOOR_GLYPH, "zq.floor@example.invalid", 1).await;
+    let blob = player
+        .loaded
+        .field(2)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    let entity = EntityView::parse(&blob).unwrap();
+    let mastery = entity.component(0x1c4).unwrap();
+    assert_eq!(
+        [1, 2, 3, 5].map(|field| mastery.get(0, field)),
+        [
+            Some(Val::Int(1)),
+            Some(Val::Int(1)),
+            Some(Val::Int(0)),
+            Some(Val::Int(0))
+        ]
+    );
+    // Level 1 gives key 200's power rank, 4, under the mastery's label.
+    let stats = entity.component(0x0e).unwrap();
+    let Some(Val::Map(modifiers)) = stats.get(0, 1) else {
+        panic!("0x0E f1 {:?}", stats.get(0, 1));
+    };
+    let mastery = modifiers.iter().filter_map(|(_, modifier)| match modifier {
+        Val::Obj(fields) if fields.get(0, 3) == Some(&Val::Str("metamods".into())) => {
+            Some((fields.get(0, 0).cloned(), fields.get(0, 2).cloned()))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        mastery.collect::<Vec<_>>(),
+        [(Some(Val::Int(25)), Some(Val::F32(4.0)))]
+    );
+}
+
 const BOARDS_GLYPH: u64 = 900_000_000_000_963;
 const BOARDS_EMAIL: &str = "zq.boards@example.invalid";
 

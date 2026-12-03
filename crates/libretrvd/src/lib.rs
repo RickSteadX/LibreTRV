@@ -91,9 +91,7 @@ pub use world::columns::{
     CapturedColumns, CapturedColumnsError, CapturedColumnsSummary, ColumnsError, ColumnsSummary,
     MapBeyond, MapStreamSettings, ProtectionSummary, StreamPacing,
 };
-pub use world::content::{
-    EntryContext, HubEntry, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,
-};
+pub use world::content::{EntryContext, HubEntry};
 pub use world::ops::{PlayerClass, WorldOpError, WorldOps};
 pub use world::stamp::Blueprints;
 

@@ -393,50 +393,30 @@ fn check_config_prints_a_summary_and_its_verdict() {
     );
     assert!(!stdout.contains("spawn templates"), "{stdout}");
 
-    // Spawn templates: loaded and checked, but not used; then a file that is not one.
-    let templates = fixture.dir.path().join("mobs.jsonl");
-    write_spawn_templates(&templates);
-    let with_templates = fixture.dir.path().join("mobs.yaml");
+    // The retired spawn templates and product books keys: ignored with a warning, whatever they
+    // name.
+    let retired = fixture.dir.path().join("retired.yaml");
     std::fs::write(
-        &with_templates,
+        &retired,
         fixture.config_text().replace(
             "  content: placeholder\n",
-            &format!(
-                "  content: placeholder\n  spawn_templates: {}\n",
-                templates.display()
-            ),
+            "  content: placeholder\n  spawn_templates: /nowhere/mobs.jsonl\n  product_books: ''\n",
         ),
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_trvd"))
         .args(["check-config", "--config"])
-        .arg(&with_templates)
+        .arg(&retired)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     only_the_builder_problem(output.status.code(), &stdout);
-    assert!(
-        stdout.contains(&format!(
-            "spawn templates {}: 1 templates (1 from a hub, 0 with an activation update, 0 \
-             hostile)",
-            templates.display()
-        )),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("; not used: !spawn builds its mobs from the install's prefabs"),
-        "{stdout}"
-    );
-    std::fs::write(&templates, "{}\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_trvd"))
-        .args(["check-config", "--config"])
-        .arg(&with_templates)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stdout}");
-    assert!(stdout.contains("error: world.spawn_templates:"), "{stdout}");
-    assert!(stdout.ends_with("result: 2 problems\n"), "{stdout}");
+    for key in ["world.spawn_templates", "world.product_books"] {
+        assert!(
+            stdout.contains(&format!("warning: {key}: no longer used")),
+            "{stdout}"
+        );
+    }
 
     // An exe the profile does not list is reported, with a non-zero exit.
     std::fs::write(fixture.live.join("Trove_x64.exe"), b"patched").unwrap();
@@ -489,27 +469,6 @@ fn b64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// A synthetic spawn template file: one made-up birth of the fae (a transform and a home block,
-/// no abilities, no activation), never captured bytes.
-fn write_spawn_templates(path: &Path) {
-    let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
-    transform.extend([0u8; 12]);
-    transform.push(0x1e);
-    let home = [0x56, 0x07, 0xfc, 0x01, 0x30, 0x00, 0x00, 0x00, 0x1e];
-    let overrides = [transform, home.to_vec()].concat();
-    std::fs::write(
-        path,
-        format!(
-            "{{\"type\":\"meta\",\"format\":\"trv-spawn-templates/1\"}}\n\
-             {{\"type\":\"template\",\"asset_path\":\"npc/fae_shadow_mwarrior\",\
-             \"world_kind\":10,\"abilities\":[],\"components\":[46,86],\"overrides\":\"{}\"}}\n\
-             {{\"type\":\"end\",\"templates\":1}}\n",
-            b64(&overrides)
-        ),
-    )
-    .unwrap();
 }
 
 /// A synthetic world-entry content file: `WORLD_DATA` and the own entity 4242, three messages
@@ -658,75 +617,6 @@ fn captured_entry_content_is_loaded_and_reported_by_counts() {
     assert_eq!(code, Some(1), "{stdout}");
     assert!(stdout.contains("error: world.entry_content: "), "{stdout}");
     assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
-}
-
-#[test]
-fn product_books_are_loaded_and_reported_by_counts() {
-    let fixture = Fixture::new();
-    let books = support::store::write_product_books(fixture.dir.path());
-    let with_books = |books: &Path| {
-        fixture.config_text().replace(
-            "  content: placeholder\n",
-            &format!(
-                "  content: placeholder\n  product_books: {}\n",
-                books.display()
-            ),
-        )
-    };
-    let check = |text: String| {
-        let path = fixture.dir.path().join("store.yaml");
-        std::fs::write(&path, text).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_trvd"))
-            .args(["check-config", "--config"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )
-    };
-
-    // Without the key: reported as absent.
-    let prepared = startup::prepare(&fixture.config()).unwrap();
-    assert!(prepared.product_books.is_none());
-    let (code, stdout) = check(fixture.config_text());
-    only_the_builder_problem(code, &stdout);
-    assert!(stdout.contains("product books: none"), "{stdout}");
-
-    // With it: loaded, and reported by counts only.
-    let config = Config::parse(&with_books(&books), "fixture.yaml").unwrap();
-    let prepared = startup::prepare(&config).unwrap();
-    let loaded = prepared.product_books.as_ref().expect("product books");
-    assert_eq!(loaded.summary().class_products, 3);
-    let (code, stdout) = check(with_books(&books));
-    only_the_builder_problem(code, &stdout);
-    assert!(
-        stdout.contains(&format!(
-            "product books {}: 1 books, 4 products, 3 of them classes, with the refusal form",
-            books.display()
-        )),
-        "{stdout}"
-    );
-    // The fixture's random folder name may hold a marker.
-    let told = stdout.replace(&fixture.dir.path().display().to_string(), "");
-    for marker in ["ZQ", support::store::CURRENCY] {
-        assert!(!told.contains(marker), "{marker}: {stdout}");
-    }
-
-    // A file trvcap did not finish is refused, at startup and by check-config, by its key.
-    let broken = fixture.dir.path().join("broken.jsonl");
-    std::fs::write(&broken, "{\"type\":\"meta\"}\n").unwrap();
-    let config = Config::parse(&with_books(&broken), "fixture.yaml").unwrap();
-    let error = startup::prepare(&config).unwrap_err();
-    assert!(matches!(error, StartupError::ProductBooks(_)), "{error}");
-    assert!(
-        error.to_string().starts_with("world.product_books"),
-        "{error}"
-    );
-    let (code, stdout) = check(with_books(&broken));
-    assert_eq!(code, Some(1), "{stdout}");
-    assert!(stdout.contains("error: world.product_books: "), "{stdout}");
 }
 
 #[test]

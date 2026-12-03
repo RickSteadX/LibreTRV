@@ -4,6 +4,7 @@ description = "Load benchmark of trvd: many test-client players walking in many 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

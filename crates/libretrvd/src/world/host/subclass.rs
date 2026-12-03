@@ -6,16 +6,19 @@
 //! `OnSubclassChangeComplete (-1)`; an accepted one waits [`crate::world::EQUIP_ANSWER_DELAY`], as
 //! an equip does (docs/research/client-crashes.md section 8), and then [`WorldHost::set_subclass`]
 //! checks it again, keeps it in the store ([`SUBCLASSES_KEY`]) and answers it in one frame:
-//! `OnSubclassChangeComplete (subclass)`, then the own update of what changed (0x14 with f8, and
-//! for the active class the bar's subclass slot under a fresh id with its 0x84 binding at slot type
-//! 34). Its stats go to every player of the world as a restat's do, then the passive's effects as
-//! a worn item's.
+//! `OnSubclassChangeComplete (subclass)`, then one own update of what changed, in the official
+//! answer's order (OBSERVED aw, 1 accepted change, 99 ms after the request): 0x194 the bar's
+//! subclass slot under a fresh id, 0x84 its binding at slot type 34, 0x14 with f8, 0x102 the
+//! passive's effects and 0x0E the stats ([`WorldHost::fold_own`]). The others get their view of
+//! the stats and effects as a restat's and a worn item's.
 //! A class switch names the new class's subclass in its reply ([`super::ClassSwitch::subclass`]).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use libretrv_codec::RawMessage;
+use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_codec::{Message, RawMessage};
+use libretrv_entity::UpdateView;
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use libretrv_world::subclass::SubclassRefusal;
 use libretrv_world::{ClassId, SessionId};
@@ -110,10 +113,13 @@ impl WorldHost {
             warn!(account = %account, %error, "a subclass was not stored; it lasts until the leave");
         }
         info!(account = %account, class = wires.0, subclass = wires.1, "subclass chosen");
+        let mut own = self.subclass_told(store, session, before);
+        own.extend(self.fold_own(session, entity, |host| {
+            host.route(events, None);
+            host.rewear(session);
+        }));
         let mut frame = vec![protocol::subclass_reply(entity, wires.1)];
-        frame.extend(self.subclass_told(store, session, before));
-        self.route(events, None);
-        self.rewear(session);
+        frame.extend((!own.is_empty()).then(|| class_switch_update(entity, own)));
         self.subclass_badges_due(session);
         Ok(frame)
     }
@@ -159,10 +165,16 @@ impl WorldHost {
                 if let Err(error) = self.store_extra(store, account, SUBCLASSES_KEY, &kept) {
                     warn!(account = %account, %error, "a subclass was not stored; it lasts until the leave");
                 }
-                let own = self.subclass_told(store, session, before);
-                self.deliver_frame(session, own, Delivery::Reliable);
-                self.route(events, None);
-                self.rewear(session);
+                let entity = self.members.get(&session).map_or(0, |m| m.entity.0);
+                let mut own = self.subclass_told(store, session, before);
+                own.extend(self.fold_own(session, entity, |host| {
+                    host.route(events, None);
+                    host.rewear(session);
+                }));
+                if !own.is_empty() {
+                    let update = class_switch_update(entity, own);
+                    self.deliver_frame(session, vec![update], Delivery::Reliable);
+                }
                 self.subclass_badges_due(session);
             }
             None => {
@@ -221,7 +233,7 @@ impl WorldHost {
         (self.player_profile(store, session), entity)
     }
 
-    /// The own update of what a subclass change changed of `session`'s player from `before`
+    /// The own components of what a subclass change changed of `session`'s player from `before`
     /// ([`crate::world::content::HubEntry::changes`]), and the others' view of it sent to its
     /// world mates; none without a profile.
     fn subclass_told(
@@ -229,7 +241,7 @@ impl WorldHost {
         store: &mut Store,
         session: SessionId,
         before: Option<crate::world::content::PlayerProfile>,
-    ) -> Vec<RawMessage> {
+    ) -> Vec<(u64, Vec<u8>)> {
         let Some(member) = self.members.get(&session) else {
             return Vec::new();
         };
@@ -248,9 +260,77 @@ impl WorldHost {
             let seen = class_switch_update(entity.0, changes.others);
             self.deliver_to_mates(session, &[seen], Delivery::Reliable);
         }
-        if changes.own.is_empty() {
-            return Vec::new();
-        }
-        vec![class_switch_update(entity.0, changes.own)]
+        changes.own
     }
+
+    /// Runs `routes` as a pass of its own and takes out of it the updates of `session`'s own
+    /// entity `entity` ([`WorldHost::begin_fold`], [`WorldHost::end_fold`]).
+    pub(super) fn fold_own(
+        &mut self,
+        session: SessionId,
+        entity: u64,
+        routes: impl FnOnce(&mut Self),
+    ) -> Vec<(u64, Vec<u8>)> {
+        self.begin_fold();
+        routes(self);
+        self.end_fold(session, entity)
+    }
+
+    /// Starts a pass of its own ([`WorldHost::end_pass`]) whose own updates [`WorldHost::end_fold`]
+    /// takes.
+    pub(super) fn begin_fold(&mut self) {
+        self.end_pass();
+        self.pass = Some(BTreeMap::new());
+    }
+
+    /// Takes out of the pass [`WorldHost::begin_fold`] started the updates of `session`'s own
+    /// entity `entity`: their component records, in the order they came, for the one update the
+    /// official answer of a change sends them in (OBSERVED aw: the answers of a `SetSubclass` and
+    /// of a `SetClass` each held the effects 0x102 and the stats 0x0E in the update of the bar,
+    /// the bindings and the class; [`class_switch_update`] orders them). An update of the
+    /// cooldowns 0x112 stays apart, as the switch's came 0.85 s later in one of its own
+    /// (OBSERVED aw). The rest of the pass goes as it would. The client applies a run's records
+    /// one by one (FACT `FUN_1408c5f30`), so two of one component stay two.
+    pub(super) fn end_fold(&mut self, session: SessionId, entity: u64) -> Vec<(u64, Vec<u8>)> {
+        let mut records = Vec::new();
+        if let Some(held) = self.pass.as_mut().and_then(|pass| pass.get_mut(&session)) {
+            held.world
+                .retain(|(message, _)| match own_records(message, entity) {
+                    Some(found) => {
+                        records.extend(found);
+                        false
+                    }
+                    None => true,
+                });
+        }
+        self.end_pass();
+        records
+    }
+}
+
+/// The cooldowns component, whose updates a fold leaves apart ([`WorldHost::end_fold`]).
+const COOLDOWNS: u64 = 0x112;
+
+/// The component records of `message` when it is a `WORLD_ENTITY_UPDATE` of `entity` that holds
+/// no cooldowns.
+fn own_records(message: &RawMessage, entity: u64) -> Option<Vec<(u64, Vec<u8>)>> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return None;
+    }
+    let id = message.field(0)?.value.as_int()?;
+    if u64::try_from(id).ok()? != entity {
+        return None;
+    }
+    let run = message.field(1)?.value.as_bytes()?;
+    let view = UpdateView::parse_lenient(run).ok()?;
+    let records = view.components();
+    if records.iter().any(|c| c.wire() == COOLDOWNS) {
+        return None;
+    }
+    Some(
+        records
+            .iter()
+            .map(|c| (c.wire(), c.body().to_vec()))
+            .collect(),
+    )
 }

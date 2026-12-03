@@ -32,6 +32,19 @@ pub const QUEUED_TEXT: &str = "OnQueuedText";
 /// 0x54).
 const QUEUED_TEXT_COMPONENT_ID: u32 = 84;
 
+/// The owner's chat line at each piece its Magic Find raised, its key in the install's `ui`
+/// language ("Magic Find has triggered! Your loot is better!", FACT; OBSERVED: the line in the
+/// new-account capture, and 29 lines of its length, each right before a raised piece's cube, in
+/// aw).
+pub const MAGIC_FIND_LINE: &str = "$MagicFind_Triggered";
+
+/// The top-level `CHAT_MESSAGE {0: -65536, 7: "$MagicFind_Triggered", 9: "#INFO"}` a world sends
+/// the owner of a piece Magic Find raised, in the frame of its cube, right before it ([`MAGIC_FIND_LINE`]).
+#[must_use]
+pub fn magic_find_line() -> RawMessage {
+    super::world_line(MAGIC_FIND_LINE)
+}
+
 /// Section 1 field 1 of a cube: 1.1, as the client sets on a cube it makes (FACT, `FUN_14076aff0`;
 /// OBSERVED on every official cube); its meaning is UNKNOWN.
 const CUBE_F1: f32 = 1.1;
@@ -60,7 +73,8 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 /// official cube (OBSERVED, gear-inventory.md sections 5.2 and 5.5): kind 46, its own section and
 /// its transform with its toss, the constructor adding the rest (FACT, `0x14076a570`). The own
 /// section carries the collector, the owner, the count, the item's prefab and its own values (FACT
-/// section 5.1), whether it collects itself, its flight time and a drop's sound (OBSERVED), every
+/// section 5.1), whether it collects itself, its flight time, a drop's sound and a Magic Find
+/// piece's particles and sound (f9, f10; OBSERVED), every
 /// field the official cube carried (OBSERVED).
 ///
 /// # Errors
@@ -95,7 +109,7 @@ pub fn loot_cube_spawn(
                 field(6, Value::Pointer(item)),
                 field(7, int(i64::from(cube.collects_itself))),
                 field(8, Value::Fixed64(0.0f64.to_bits())),
-                field(9, Value::Bytes(b"")),
+                field(9, Value::Bytes(cube.particles.as_bytes())),
                 field(10, Value::Bytes(cube.sound.as_bytes())),
                 field(11, int(0)),
                 field(12, Value::Fixed32(1.0f32.to_bits())),
@@ -208,6 +222,7 @@ mod tests {
             at: libretrv_world::Position::new(20.5, 33.5, -4.5),
             toss: [7.0, 7.0, 0.0],
             flight: 0.0,
+            particles: String::new(),
             sound: String::new(),
         }
     }

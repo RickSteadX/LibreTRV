@@ -357,10 +357,11 @@ WORLD_MARKET_LISTINGS:
       notes: the GetListingsInternal request id echoed, left out when 0 (FACT, its handler FUN_140203740 reads an Int64; OBSERVED
         7 of 7 non-zero ones match)
     - num: 1
-      name: unknown_1
+      name: account_id
       kind: int
       int: i64
       optional: true
+      sensitive: account_id
       notes: the account id, which the client checks against its player's +0x530 and drops the message on a mismatch (FACT,
         FUN_140203740 reads an Int64; OBSERVED one value per account in all 10 answers)
     - num: 2

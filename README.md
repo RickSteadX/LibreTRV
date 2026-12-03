@@ -68,3 +68,10 @@ the tests, a release build and `tools/ops-selftest.sh`. Tests that need a game i
 
 [docs/](docs/README.md) describes the protocol flows, world generation and the research behind them.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists the code and format knowledge ported from other projects.
+
+## License
+
+LibreTRV is free software under the GNU Affero General Public License, version 3 or (at your option) any later
+version: see [LICENSE](LICENSE). If you change it and run it as a server for others, you must offer them the
+source of your version. Code ported from other projects keeps its own notice in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

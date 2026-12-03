@@ -1,0 +1,43 @@
+# Build profile of STABLE-103-473-A-340151 (Steam/Glyph live client, patched in by Steam on 2026-11-24).
+# Derived from the STABLE-103-467-A-340101 profile by the static checks below.
+# Offsets and SHA-256 digests only; key and IV bytes never appear in this repository.
+build: STABLE-103-473-A-340151
+manifest_version: STABLE-103-473-A-340151
+status: provisional
+schema_set: exe-103-457
+executables:
+  Trove_x64.exe: 06e4e82c9fa6c9c1674ae3e3ca2ba9ef796e470e50c29fcc96a3bbb21d11d7f3
+version_check:
+  value: STABLE-103-473
+  status: inferred
+  rule: >-
+    the first three dash-separated parts of the manifest version, upper-cased, as for 103-455 to 103-467.
+    Not yet seen in a handshake of this build.
+framing:
+  cipher: aes-128-cfb128
+  padding: x923-16
+  compression: zlib-per-direction-sync-flush
+  key:
+    source: exe
+    file: Trove_x64.exe
+    offset: "0x0115D390"
+    len: 16
+    sha256: f61a6c5e0f2aec78d799b485fd78b39d4ddd02a78ec295fa89523aa66f437be2
+  iv:
+    source: exe
+    file: Trove_x64.exe
+    offset: "0x0115D3A0"
+    len: 16
+    sha256: 93a22d7bb9980e4de88b429434e5651d1096c9deaaa71070bdade60c82d1147e
+  status: inferred
+  notes: >-
+    The 103-473 exe holds the same key and IV bytes as 103-467 (same digests) at the same offsets, the IV
+    directly after the key; troved's check-config found both by digest there (2026-11-24). Not yet used on
+    traffic of this build.
+exe_registry:
+  source: >-
+    The registry of schema set exe-103-457, not re-derived for 103-473. Every one of the 411 type ids of its
+    types.yaml occurs in the 103-473 Trove_x64.exe (2026-11-24). Two little-endian hit counts differ from
+    103-457, by one each: 0x00234EE2 3 to 2, 0x0083A32F 3 to 2.
+  total: 429
+  unnamed: {}

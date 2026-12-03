@@ -42,6 +42,7 @@
 //! | `craftingComplete` | 0 (stations; f1 the recipes) | 3 | — | — |
 //! | `itemconsumed` | 0 | 1 | 3 | — |
 //! | `professionRank` | 1 (professions; f0 the rank, its count) | 0 | — | — |
+//! | `statTotal` | — (f1 the stats, zigzag; f0 the total to reach, its count) | 0 | — | — |
 //! | `equipped` | — (f0 the slot types, f1 the `KCollectionType`s chosen, zigzag) | — | — | — |
 //! | `starterclass`, `cornerstoneClaimed`, `mounttype` | — | — | — | — |
 //!
@@ -139,6 +140,9 @@ pub struct Objective {
     pub categories: Vec<i64>,
     /// An `objectivesetany`'s objectives, by name.
     pub any: Vec<(String, Objective)>,
+    /// A `statTotal`'s stats, the client's stat types (`golden_thread_hidden_power_rank` names 25,
+    /// the power rank).
+    pub stats: Vec<i64>,
 }
 
 impl Objective {
@@ -180,6 +184,7 @@ impl Objective {
             "itemconsumed" => (Some(0), Some(1), Some(3), None),
             "adventurecompleted" => (Some(0), Some(1), None, None),
             "professionrank" => (Some(1), Some(0), None, None),
+            "stattotal" => (None, Some(0), None, None),
             "metric" => (None, Some(1), None, None),
             _ => (None, None, None, None),
         };
@@ -210,6 +215,7 @@ impl Objective {
             "activeui" => objective.ui = section.str(0).map(str::to_owned),
             "craftingcomplete" => objective.recipes = strings(&section, 1),
             "equipped" => (objective.slots, objective.collections) = (ints(0), ints(1)),
+            "stattotal" => objective.stats = ints(1),
             "adventurecompleted" => {
                 let items = section.items(3).unwrap_or_default();
                 objective.categories = items.iter().filter_map(Value::as_zigzag).collect();

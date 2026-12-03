@@ -37,8 +37,10 @@ rows:
   # Common to Legendary (OBSERVED (na): the f8 and f9 of 31 pieces dropped in the new-account capture, client 103-473:
   # 4 tutorial and 5 zone-0 pieces, 13 zone 1, 9 zone 2; f9 of 0x62 the rarity). In zones 0 to 2 one rarity, class and
   # stat carried one range whatever the zone (a zone-0 Rare equal to the zone-1 ones, a zone-1 Epic to the zone-2
-  # ones), and the goldens' Legendary weapons of zones 3 and 12 held the same 155..214. Primaries double a rarity. The
-  # goldens also show higher Legendary ranges (up to 506..612) from sources UNKNOWN; this ladder is what drops give.
+  # ones), and the goldens' Legendary weapons of zones 3 and 12 held the same 155..214. Primaries double a rarity up to
+  # Epic. Legendary to Shadow 2 (OBSERVED (aw): 108 pieces dropped at zones 1 to 13, client 103-473): again one range a
+  # rarity, class and stat at every zone, whatever Magic Find raised; the goldens' 506..612 is Shadow 2's. This ladder is
+  # what drops give; the goldens' other ranges at Relic and up come from sources UNKNOWN.
   # rarity 0
   - {rarity: 0, slots: weapon, stat: 0, op: 1, low: 10, source: "INFERRED: half the Uncommon row, as each rarity up to Legendary doubles"}
   - {rarity: 0, slots: weapon, stat: 1, op: 1, low: 10, source: "INFERRED: half the Uncommon row, as each rarity up to Legendary doubles"}
@@ -82,11 +84,87 @@ rows:
   - {rarity: 3, slots: hat_face, stat: 15, op: 1, low: 4, high: 4, source: "OBSERVED (na), 1 piece"}
   - {rarity: 3, slots: hat_face, stat: 22, op: 1, low: 7, high: 7, source: "OBSERVED (na), 2 pieces"}
   # rarity 4
-  - {rarity: 4, slots: weapon, stat: 0, op: 1, low: 155, high: 214, source: "OBSERVED (na), 1 piece; the goldens' zones 3 and 12 alike"}
+  - {rarity: 4, slots: weapon, stat: 0, op: 1, low: 155, high: 214, source: "OBSERVED (aw), 17 pieces"}
   - {rarity: 4, slots: weapon, stat: 1, op: 1, low: 155, high: 214, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
-  - {rarity: 4, slots: weapon, stat: 7, op: 1, low: 9, high: 9, source: "OBSERVED (na), 1 piece"}
-  - {rarity: 4, slots: weapon, stat: 15, op: 1, low: 5, high: 5, source: "OBSERVED (na), 1 piece"}
-  - {rarity: 4, slots: hat_face, stat: 2, op: 1, low: 362, source: "INFERRED: the doubling of the rarities below (46, 91, 181)"}
+  - {rarity: 4, slots: weapon, stat: 2, op: 1, low: 208.56, high: 283.14, source: "OBSERVED (aw), 8 pieces"}
+  - {rarity: 4, slots: weapon, stat: 4, op: 1, low: 44, high: 76, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 4, slots: weapon, stat: 5, op: 1, low: 17, high: 22, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 4, slots: weapon, stat: 6, op: 1, low: 61, high: 75, source: "OBSERVED (aw), 3 pieces"}
+  - {rarity: 4, slots: weapon, stat: 7, op: 1, low: 9, high: 9, source: "OBSERVED (aw), 5 pieces"}
+  - {rarity: 4, slots: weapon, stat: 8, op: 1, low: 3, high: 3, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 4, slots: weapon, stat: 9, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 5 pieces"}
+  - {rarity: 4, slots: weapon, stat: 15, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 3 pieces"}
+  - {rarity: 4, slots: weapon, stat: 22, op: 1, low: 9, high: 9, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 4, slots: hat_face, stat: 0, op: 1, low: 51.15, high: 70.62, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 4, slots: hat_face, stat: 1, op: 1, low: 51.15, high: 70.62, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 4, slots: hat_face, stat: 2, op: 0, low: 0.07, high: 0.1, source: "OBSERVED (aw), 7 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 2, op: 1, low: 316, high: 429, source: "OBSERVED (aw), 26 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 4, op: 1, low: 44, high: 76, source: "OBSERVED (aw), 5 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 6, op: 1, low: 61, high: 75, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 8, op: 1, low: 3, high: 3, source: "OBSERVED (aw), 11 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 9, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 6 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 13, op: 1, low: 11, high: 14, source: "OBSERVED (aw), 5 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 14, op: 1, low: 36, high: 46, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 15, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 6 pieces"}
+  - {rarity: 4, slots: hat_face, stat: 22, op: 1, low: 9, high: 9, source: "OBSERVED (aw), 4 pieces"}
+  # rarity 5
+  - {rarity: 5, slots: weapon, stat: 0, op: 1, low: 232, high: 291, source: "OBSERVED (aw), 6 pieces"}
+  - {rarity: 5, slots: weapon, stat: 1, op: 1, low: 232, high: 291, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 5, slots: weapon, stat: 2, op: 1, low: 297, high: 404.58, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 5, slots: weapon, stat: 4, op: 1, low: 77, high: 133, source: "OBSERVED (aw), 3 pieces"}
+  - {rarity: 5, slots: weapon, stat: 5, op: 1, low: 23, high: 28, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 5, slots: weapon, stat: 6, op: 1, low: 76, high: 90, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 5, slots: weapon, stat: 7, op: 1, low: 11, high: 11, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: weapon, stat: 8, op: 1, low: 4, high: 4, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: weapon, stat: 22, op: 1, low: 11, high: 11, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: hat_face, stat: 0, op: 1, low: 76.56, high: 96.03, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: hat_face, stat: 1, op: 1, low: 76.56, high: 96.03, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 5, slots: hat_face, stat: 2, op: 0, low: 0.08, high: 0.11, source: "OBSERVED (aw), 3 pieces"}
+  - {rarity: 5, slots: hat_face, stat: 2, op: 1, low: 450, high: 613, source: "OBSERVED (aw), 11 pieces"}
+  - {rarity: 5, slots: hat_face, stat: 4, op: 1, low: 77, high: 133, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: hat_face, stat: 6, op: 1, low: 76, high: 90, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 5, slots: hat_face, stat: 8, op: 1, low: 4, high: 4, source: "OBSERVED (aw), 7 pieces"}
+  - {rarity: 5, slots: hat_face, stat: 9, op: 1, low: 6, high: 6, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: hat_face, stat: 13, op: 1, low: 15, high: 18, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 5, slots: hat_face, stat: 15, op: 1, low: 6, high: 6, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 5, slots: hat_face, stat: 22, op: 1, low: 11, high: 11, source: "OBSERVED (aw), 2 pieces"}
+  # rarity 6
+  - {rarity: 6, slots: weapon, stat: 0, op: 1, low: 309, high: 368, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 6, slots: weapon, stat: 1, op: 1, low: 309, high: 368, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 6, slots: weapon, stat: 2, op: 1, low: 421.08, high: 525.36, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: weapon, stat: 4, op: 1, low: 138, high: 238, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 6, slots: weapon, stat: 6, op: 1, low: 91, high: 105, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: weapon, stat: 8, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: weapon, stat: 9, op: 1, low: 7, high: 7, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: weapon, stat: 15, op: 1, low: 8, high: 8, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: weapon, stat: 22, op: 1, low: 13, high: 13, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 2, op: 0, low: 0.09, high: 0.12, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 2, op: 1, low: 638, high: 796, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 6, slots: hat_face, stat: 4, op: 1, low: 138, high: 238, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 6, op: 1, low: 91, high: 105, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 8, op: 1, low: 5, high: 5, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 9, op: 1, low: 7, high: 7, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 14, op: 1, low: 60, high: 70, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 6, slots: hat_face, stat: 15, op: 1, low: 8, high: 8, source: "OBSERVED (aw), 2 pieces"}
+  # rarity 7
+  - {rarity: 7, slots: weapon, stat: 0, op: 1, low: 386, high: 471, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 7, slots: weapon, stat: 1, op: 1, low: 386, high: 471, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 7, slots: weapon, stat: 2, op: 1, low: 545.16, high: 743.16, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: weapon, stat: 4, op: 1, low: 300, high: 490, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: weapon, stat: 6, op: 1, low: 106, high: 130, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: weapon, stat: 15, op: 1, low: 10, high: 10, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: hat_face, stat: 2, op: 1, low: 826, high: 1126, source: "OBSERVED (aw), 4 pieces"}
+  - {rarity: 7, slots: hat_face, stat: 6, op: 1, low: 106, high: 130, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: hat_face, stat: 8, op: 1, low: 6, high: 6, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: hat_face, stat: 9, op: 1, low: 8, high: 8, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 7, slots: hat_face, stat: 14, op: 1, low: 72, high: 88, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 7, slots: hat_face, stat: 15, op: 1, low: 10, high: 10, source: "OBSERVED (aw), 2 pieces"}
+  - {rarity: 7, slots: hat_face, stat: 22, op: 1, low: 15, high: 15, source: "OBSERVED (aw), 1 piece"}
+  # rarity 8
+  - {rarity: 8, slots: weapon, stat: 0, op: 1, low: 506, high: 612, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 8, slots: weapon, stat: 1, op: 1, low: 506, high: 612, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 8, slots: weapon, stat: 4, op: 1, low: 526, high: 745, source: "OBSERVED (aw), 1 piece"}
+  - {rarity: 8, slots: weapon, stat: 5, op: 1, low: 45, high: 54, source: "OBSERVED (aw), 1 piece"}
 
   # Every other stat at Radiant and up: the primary (a weapon's physical or magic
   # damage, a hat's and a face's maximum health, a ring's damage or lasermancy) and the secondaries, wherever the
@@ -96,8 +174,8 @@ rows:
   # taken as Mystic 1's (INFERRED: each upper range's high over its low is forge.yaml's star_gain 27). INFERRED rows
   # fill a ladder whose neighbours are seen; Radiant hats, faces and rings, which no golden shows, take the Stellar
   # row of the same step times that step's Radiant-over-Stellar weapon ratio. A stat with no row here (most
-  # secondaries of Radiant 1, 4 and 5 and Stellar 2 and 5, a health ring, Mystic 2 to 5) and Relic to Shadow 5, where
-  # the goldens show several ranges a rarity and what picks one is UNKNOWN, keep tuning's ours ranges.
+  # secondaries of Radiant 1, 4 and 5 and Stellar 2 and 5, a health ring, Mystic 2 to 5, what aw did not show at Relic to
+  # Shadow 2) and Shadow 3 to 5 keep tuning's ours ranges.
   # rarity 12
   - {rarity: 12, slots: weapon, stat: 0, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
   - {rarity: 12, slots: weapon, stat: 1, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}

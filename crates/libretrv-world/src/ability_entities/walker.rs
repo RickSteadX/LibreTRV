@@ -33,11 +33,13 @@
 //!   nearer than f0 (FACT `FUN_14061b2b0`) is left out (ours, a 10 s life). Its states are a
 //!   mob's (FACT `FUN_14074f380` its `throwattack`; OBSERVED the Titans' throwers' births), none
 //!   a follow, so it does not follow its owner (INFERRED).
-//! - A `minionShooter`, the Tomb Raiser's pet3, is a `minionMelee`
-//!   that holds within its 0xDE f1 and shoots there, as a thrower: its map is `minionMelee`'s but
-//!   for state 2, a `shooterBasic`'s `shootattack`, which goes back to chasing past f1 (FACT
-//!   `FUN_14074ed20`, `FUN_14061e670`). Its back-away chance f3 is left out as the thrower's
-//!   (ours; pet3's is 0), and so is the attack's circling of its target (ours).
+//! - A `minionShooter`, the Tomb Raiser's pet3, is a `minionMelee` that shoots within its 0xDE
+//!   f1: its map is `minionMelee`'s but for state 2, a `shooterBasic`'s `shootattack` (FACT
+//!   `FUN_14074ed20`), so it moves there as the firefly does ([`crate::mobs`]'s tactics): every
+//!   6 s it stands or circles its target at its 0x56 f13 of its speed, the circling's weight
+//!   falling by 0.7 at each pick of it, backs away from one nearer than f0 by its f3 chance
+//!   (pet3's 0), and goes back to chasing past f1 (FACT `FUN_14061e670`, `FUN_14061e570`,
+//!   `FUN_14061e770`; docs/research/s8-mob-attacks.md section 8.2).
 //! - An `AreaPhysics` 0x11E gate draws its sequence only while its shape meets the target
 //!   (`Sim::gate`; FACT `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick),
 //!   and a 0x6C whose state its set lacks never (FACT `FUN_14076dda0` plays nothing for it).
@@ -68,7 +70,7 @@ use crate::effects::mods_source;
 use crate::events::{EntityId, EntityIds, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MOVEMENT_SPEED, MobModifier, MobSheet};
-use crate::mobs::{Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, settle};
+use crate::mobs::{Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, Tactics, settle};
 use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
@@ -78,6 +80,10 @@ pub(crate) const SEARCH_MARGIN: f32 = 10.0;
 /// The share of the gap between reach² and near² inside reach where a melee brain holds (FACT
 /// `FUN_140613750`).
 pub(crate) const HOLD_SHARE: f32 = 0.3;
+
+/// 0x56 f13's default, the share of its speed a brain walks at in a fight (FACT, the field's
+/// default; [`Prefab::back_pace`]).
+const DEFAULT_BACK_PACE: f32 = 0.4;
 
 /// The share of a walker's action time after which a refused `finder`-gated use is tried again
 /// (FACT `FUN_14077a410`).
@@ -223,9 +229,23 @@ impl Walker {
             )
         };
         let period = Duration::try_from_secs_f64(period).unwrap_or_default();
+        let brain = Brain::new(id, stands, spawn.yaw.unwrap_or(0.0), &seed, now)
+            .thrown(spawn.position, spawn.velocity);
+        // A minion shooter stands or circles within its f1, and backs away by its f3 (module
+        // docs), walking at its 0x56 f13 as a `shooterBasic` does.
+        let shooter = behaviour.filter(|behaviour| behaviour.is(Behaviour::MINION_SHOOTER));
+        let brain = match shooter {
+            Some(shooter) => brain.shooting(Tactics {
+                range: shooter.reach,
+                keep_away: shooter.near,
+                back_away: shooter.back_away,
+                walk_slow: prefab.back_pace.unwrap_or(DEFAULT_BACK_PACE),
+                cast_slow: 1.0,
+            }),
+            None => brain,
+        };
         Self {
-            brain: Brain::new(id, stands, spawn.yaw.unwrap_or(0.0), &seed, now)
-                .thrown(spawn.position, spawn.velocity),
+            brain,
             search,
             period,
             picks: now + period,

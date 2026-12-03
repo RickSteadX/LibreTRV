@@ -9,7 +9,7 @@
 //! between stages: nothing of a later stage is sent before it is asked for. Every protocol rule
 //! comes from [`crate::choices`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use libretrv_codec::{FieldsError, Message, RawMessage, RawValue, Secret, TypedError};
@@ -111,6 +111,11 @@ pub(crate) struct Machine {
     world_data: Option<RawMessage>,
     /// The origins the first `MAPDATA_COLUMN_MANIFEST` listed, in order.
     manifest: Option<Vec<(i32, i32)>>,
+    /// Those of them no `WORLD_MAP_DATA` with its column has brought yet: `WORLD_READY` waits until
+    /// none is left, as the real client's loading does (FACT: its manifest's pending set loses each
+    /// column as it arrives, docs/research/protocol-map/world.md section 2.4; OBSERVED: with two of
+    /// 64 missing it stayed at "Entering World: 96%").
+    pending_columns: BTreeSet<(i32, i32)>,
     ready_at: Option<Instant>,
     ready_due: bool,
     joins_sent: bool,
@@ -183,6 +188,7 @@ impl Machine {
             world_data_seen: false,
             world_data: None,
             manifest: None,
+            pending_columns: BTreeSet::new(),
             ready_at: None,
             ready_due: false,
             joins_sent: false,
@@ -312,6 +318,9 @@ impl Machine {
             Stage::MapData if !self.mapdata_up => "the map-data TCP connection",
             Stage::MapData => "WORLD_POST_LOGIN_ACK_ACK",
             Stage::JoinWorld if !self.world_data_seen => "WORLD_DATA",
+            Stage::JoinWorld if self.manifest.is_some() => {
+                "a WORLD_MAP_DATA of each column MAPDATA_COLUMN_MANIFEST lists"
+            }
             Stage::JoinWorld => "WORLD_MAP_DATA or the WORLD_READY delay after WORLD_DATA",
             Stage::LoadPlayer => "WORLD_LOCAL_PLAYER_LOADED",
             Stage::InGame => "an event",
@@ -398,7 +407,15 @@ impl Machine {
             && !self.ready_due
         {
             self.ready_due = true;
-            self.note("no WORLD_MAP_DATA before the ready delay ran out: WORLD_READY on the timer");
+            if self.manifest.is_none() {
+                self.note(
+                    "no WORLD_MAP_DATA before the ready delay ran out: WORLD_READY on the timer",
+                );
+            } else {
+                self.note(
+                    "the ready delay ran out: WORLD_READY still waits for the manifest's columns",
+                );
+            }
         }
         self.progress(now);
     }
@@ -941,6 +958,7 @@ impl Machine {
         self.world_data_seen = false;
         self.world_data = None;
         self.manifest = None;
+        self.pending_columns.clear();
         self.ready_at = None;
         self.ready_due = false;
         self.joins_sent = false;
@@ -978,6 +996,15 @@ impl Machine {
             self.ack_ack = true;
         } else if id == msgs::WorldMapData::TYPE_ID {
             self.map_data_seen = true;
+            if raw.field(2).is_some() {
+                let at = |n| {
+                    let value = raw.field(n).and_then(|field| field.value.as_int());
+                    value
+                        .and_then(|value| i32::try_from(value).ok())
+                        .unwrap_or(0)
+                };
+                self.pending_columns.remove(&(at(0), at(1)));
+            }
             self.map_message(raw, len);
         } else if id == msgs::MapdataColumnNotice::TYPE_ID
             || id == msgs::MapdataBlockChange::TYPE_ID
@@ -987,13 +1014,11 @@ impl Machine {
             if self.manifest.is_none() {
                 match msgs::MapdataColumnManifest::from_raw(raw) {
                     Ok(manifest) => {
-                        self.manifest = Some(
-                            manifest
-                                .columns
-                                .iter()
-                                .map(|column| (column.x.unwrap_or(0), column.z.unwrap_or(0)))
-                                .collect(),
-                        );
+                        let listed: Vec<(i32, i32)> = (manifest.columns.iter())
+                            .map(|column| (column.x.unwrap_or(0), column.z.unwrap_or(0)))
+                            .collect();
+                        self.pending_columns = listed.iter().copied().collect();
+                        self.manifest = Some(listed);
                     }
                     Err(_) => self.note("a MAPDATA_COLUMN_MANIFEST did not read as its struct"),
                 }
@@ -1265,13 +1290,18 @@ impl Machine {
                 now,
             );
         }
-        // WORLD_READY needs WORLD_DATA, then map data or the timer it started: in S1 it always
-        // followed both (login §4.1).
+        // WORLD_READY needs WORLD_DATA, then the map data: every column its manifest lists, as
+        // the real client waits for them, or without a manifest any map data or the timer
+        // WORLD_DATA started. In S1 it always followed both (login §4.1).
+        let map_ready = match self.manifest {
+            Some(_) => self.pending_columns.is_empty(),
+            None => self.map_data_seen || self.ready_due,
+        };
         if allowed >= Stage::JoinWorld
             && self.joins_sent
             && !self.ready_sent
             && self.world_data_seen
-            && (self.map_data_seen || self.ready_due)
+            && map_ready
         {
             self.ready_sent = true;
             self.send(Outgoing::WorldReady, choices::world_ready(), now);
@@ -1668,7 +1698,7 @@ mod tests {
     }
 
     #[test]
-    fn the_world_data_and_the_column_manifest_are_kept() {
+    fn the_manifest_is_kept_and_world_ready_waits_for_its_columns() {
         let mut m = machine();
         through_world_login(&mut m);
         m.connected(Conn::MapData, Instant::now());
@@ -1702,6 +1732,30 @@ mod tests {
         // A second one changes neither.
         feed(&mut m, Conn::World, msgs::WorldData::TYPE_ID, vec![]).expect("world data");
         assert_eq!(m.world_data(), Some(&data));
+
+        // WORLD_READY waits for every column the manifest lists, as the real client does: an
+        // empty WORLD_MAP_DATA, the ready timer or a column it does not list lets none go.
+        let ready =
+            |m: &mut Machine| (sent(m).iter()).any(|&(_, _, id)| id == msgs::WorldReady::TYPE_ID);
+        let map_data = |x: i64, z: i64| RawMessage {
+            type_id: msgs::WorldMapData::TYPE_ID,
+            fields: vec![
+                RawField::int(0, x),
+                RawField::int(1, z),
+                RawField::bytes(2, vec![0x78]),
+            ],
+        };
+        feed(&mut m, Conn::MapData, msgs::WorldMapData::TYPE_ID, vec![]).expect("empty");
+        m.timer(Instant::now() + Duration::from_secs(60));
+        feed_raw(&mut m, Conn::MapData, map_data(-16, 32)).expect("listed");
+        feed_raw(&mut m, Conn::MapData, map_data(16, 16)).expect("not listed");
+        assert!(!ready(&mut m));
+        assert_eq!(
+            m.waiting_for(),
+            "a WORLD_MAP_DATA of each column MAPDATA_COLUMN_MANIFEST lists"
+        );
+        feed_raw(&mut m, Conn::MapData, map_data(0, 0)).expect("the last");
+        assert!(ready(&mut m));
     }
 
     #[test]

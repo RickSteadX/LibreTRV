@@ -16,14 +16,16 @@
 //!   INFERRED), any hit of at least 1 it lives through (f0, FACT the same), with f8 one whose
 //!   attacker has a brain (FACT the same and `FUN_1408d9450`), with f35 one that leaves it at or
 //!   below f7 × its most, each such hit while it stays low (FACT the same, +0x4C8; a death save's
-//!   too, INFERRED, as f3).
+//!   too, OBSERVED aw: the one death save with the Knight subclass started its shield's
+//!   cooldown).
 //! - Its begin of an item at the slot type f14 (FACT `FUN_140654f20`), none at f14's −1 (FACT: no
 //!   listener on the combat input then); its death (f2; FACT `FUN_14066c0c0`); a hostile mob's
-//!   death within [`NEAR_DEATH_REACH`] (f9, FACT `FUN_140655a20`); its own kill of a mob (f17,
-//!   FACT the same: the killer is the holder itself; `Sim::dealer_of` names a bullet's, a
-//!   blast's and a damage over time's owner, so those kills are its, and a minion's own swing
-//!   names the minion, so that kill is no one's, INFERRED from `FUN_14076e410`); a set of its
-//!   player holder's energy across f33 or f34 (FACT `FUN_140655980`, `FUN_1408c2030`).
+//!   death within [`NEAR_DEATH_REACH`] (f9, FACT `FUN_140655a20`); its own kill of a mob or of a
+//!   minion, a PvP kill of another player's pet among them (f17, FACT the same: the killer is the
+//!   holder itself and the dead holds a brain, 0x56, as every minion does; `Sim::dealer_of` names
+//!   a bullet's, a blast's and a damage over time's owner, so those kills are its, and a minion's
+//!   own swing names the minion, so that kill is no one's, INFERRED from `FUN_14076e410`); a set
+//!   of its player holder's energy across f33 or f34 (FACT `FUN_140655980`, `FUN_1408c2030`).
 //! - f22 gates every hit and death event on the tag its entity holds as it is heard: a dealt
 //!   hit's victim, a taken or crossing hit's holder, the dead (FACT `FUN_1406551e0`,
 //!   `FUN_140655a20`, `FUN_1407a2350`); f16 and f30 gate the hits alone, never a death (FACT:

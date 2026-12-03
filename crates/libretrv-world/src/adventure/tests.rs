@@ -913,6 +913,8 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 
 #[test]
 fn caves_and_ore_lie_where_they_belong() {
+    // The Novice's ground keeps no legacy caves since its peaceful and highlands zones took their
+    // own shapes (its spires' cover under 0.1 % of their ground): its ore only.
     for (tier, seed) in [(3, 77), (0, 5)] {
         let g = ground(tier, seed);
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
@@ -927,13 +929,17 @@ fn caves_and_ore_lie_where_they_belong() {
                     for lz in 0..16usize {
                         let (x, z) = (origin[0] + lx as i32, origin[1] + lz as i32);
                         let height = g.height(x, z);
-                        let zone = &g.recipe().zones[g.zone_at(x, z).unwrap()];
+                        let index = g.zone_at(x, z).unwrap();
+                        let zone = &g.recipe().zones[index];
                         let (biome, caves) = (zone.biome, zone.row().caves);
+                        // The legacy caves' rules: a redone zone's voids are its shape's bands,
+                        // which its family's tests check.
+                        let legacy = g.shapes[index].legacy.is_some();
                         let water = g.water_top(x, z);
                         let at = |y: i32| column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                         // The floor stays whole.
                         assert!((0..4).all(|y| at(y).kind != 0 && at(y).kind != ORE_KIND));
-                        if caves > 0.0 && height > water + 3 {
+                        if legacy && caves > 0.0 && height > water + 3 {
                             land += 1;
                             ground_cells += (height - 3) as u64;
                         }
@@ -941,7 +947,7 @@ fn caves_and_ore_lie_where_they_belong() {
                         openings += u32::from(open);
                         for y in 4..=height + g.ore_rise() {
                             let cell = at(y);
-                            if cell.kind == 0 && y <= height {
+                            if cell.kind == 0 && y <= height && legacy {
                                 // A cave: in a biome with caves, above its floor, away from the
                                 // shore and the spawn, on high enough ground, within its depth;
                                 // under a lintel's ground at least, or open to the sky up from a
@@ -1014,11 +1020,6 @@ fn caves_and_ore_lie_where_they_belong() {
         let share = covered as f64 / ground_cells as f64;
         let ores: u32 = places.iter().sum();
         let per_column = f64::from(ores) / (12.0 * 12.0 * 256.0);
-        assert!(land > 10_000, "{land}");
-        assert!(
-            (0.005..=0.10).contains(&share),
-            "tier {tier}: covered {share:.4}"
-        );
         assert!(
             (0.006..=0.05).contains(&per_column),
             "tier {tier}: ore {per_column:.4}"
@@ -1029,21 +1030,42 @@ fn caves_and_ore_lie_where_they_belong() {
             places[0] * 40 > ores,
             "tier {tier}: on the ground {places:?}"
         );
-        assert!(
-            places[1] * 10 > ores,
-            "tier {tier}: beside caves {places:?}"
-        );
-        // Openings: a long way under a hundredth of the land.
-        assert!(openings * 50 < land, "tier {tier}: {openings} of {land}");
+        if tier > 0 {
+            assert!(land > 10_000, "{land}");
+            assert!(
+                (0.005..=0.10).contains(&share),
+                "tier {tier}: covered {share:.4}"
+            );
+            assert!(
+                places[1] * 10 > ores,
+                "tier {tier}: beside caves {places:?}"
+            );
+            // Openings: a long way under a hundredth of the land.
+            assert!(openings * 50 < land, "tier {tier}: {openings} of {land}");
+        }
         let common = values[&0];
         assert!(values.values().all(|&n| n <= common), "{values:?}");
         if tier == 0 {
             // A novice world's ore: common, and the spires' cinnabar; no soul (OBSERVED).
             assert!(values.keys().all(|&v| v == 0 || v == 9), "{values:?}");
         } else {
-            // The layers' mixes: uncommon and rare nodes, fire nodes.
+            // The layers' mixes: uncommon and fire nodes, and more.
             assert!(values.len() >= 4, "{values:?}");
-            assert!((1..=3).all(|v| values.contains_key(&v)), "{values:?}");
+            assert!([1, 3].iter().all(|v| values.contains_key(v)), "{values:?}");
+            // Rare nodes (value 2): 2 to 10 % of the big nodes of the layers that hold them
+            // (data/ore_layers.yaml), none in the other layers'. Too few to be sure of among the
+            // sample's cells since the Lost Isles took their own shape, so counted over the nodes
+            // of the sample's box (about 3 % here).
+            let (mut big, mut rare) = (0u32, 0u32);
+            for node in g.ore_nodes_near([-1_152, -1_312], [1_151, 991]) {
+                big += u32::from(node.value <= 2);
+                rare += u32::from(node.value == 2);
+            }
+            assert!(big > 300, "{big}");
+            assert!(
+                (big / 100..=big / 10).contains(&rare),
+                "{rare} rare of {big}"
+            );
         }
     }
 }
@@ -1164,7 +1186,9 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 
 #[test]
 fn a_cave_opens_only_a_hillside_and_leads_in() {
-    for (tier, seed) in [(0, 9), (3, 11)] {
+    // Two early worlds with legacy caves (the Novice's zones keep almost none since its peaceful
+    // and highlands took their own shapes).
+    for (tier, seed) in [(1, 9), (3, 11)] {
         let g = ground(tier, seed);
         let mut found = 0;
         'search: for x in (-1_000..1_000).step_by(3) {
@@ -1249,13 +1273,35 @@ fn a_cave_opens_only_a_hillside_and_leads_in() {
     }
 }
 
+/// The origin of a window of 5 x 5 map columns around a hex of `g` whose zone keeps the legacy
+/// shape with tunnels, where they open the ground: the legacy caves' (a redone zone has none).
+fn legacy_cave_window(g: &AdventureGround) -> Option<[i32; 2]> {
+    let tunnelled = |zone: usize| g.shapes[zone].legacy.is_some() && g.shapes[zone].tunnels > 0.0;
+    (1..20)
+        .flat_map(|ring| Hex::ORIGIN.ring(ring))
+        .filter(|&hex| g.layout().zone_of(hex).is_some_and(tunnelled))
+        .map(|hex| g.layout().site(hex).map(|v| v as i32))
+        // In a cave region: a quarter of the land.
+        .filter(|&[sx, sz]| g.cave_region(sx, sz) > 0.5)
+        .take(10)
+        .map(|[sx, sz]| column_origin(sx - 40, sz - 40))
+        .find(|origin| {
+            (origin[0]..origin[0] + 80).any(|x| (origin[1]..origin[1] + 80).any(|z| g.open(x, z)))
+        })
+}
+
 #[test]
 fn nothing_floats_over_the_caves() {
     // Every solid cell within a few blocks of the surface over a cave, around a world's
     // openings, joins the ground: a fill through solid cells from it reaches 200 cells or the
-    // edge of the columns read.
-    for (tier, seed, origin) in [(0, 9, [-800, -1_600]), (0, 5, [-480, -160])] {
+    // edge of the columns read. The legacy caves' rule, in a window of a legacy zone's.
+    let mut windows = 0;
+    for (tier, seed) in [(0, 9), (0, 5), (3, 77), (3, 7)] {
         let g = ground(tier, seed);
+        let Some(origin) = legacy_cave_window(&g) else {
+            continue;
+        };
+        windows += 1;
         let edge = 5;
         let columns: BTreeMap<(i32, i32), ColumnData> = (0..edge)
             .flat_map(|i| (0..edge).map(move |j| (i, j)))
@@ -1317,6 +1363,7 @@ fn nothing_floats_over_the_caves() {
         }
         assert!(openings > 0 && checked > 1_000, "{openings} {checked}");
     }
+    assert!(windows >= 2, "{windows} windows over legacy caves");
 }
 
 /// A world's nodes are its zones' layers' kinds: a seed only in a zone listing its layer, its
@@ -1376,10 +1423,20 @@ fn a_node_is_one_of_its_zones_kinds() {
     assert!((0.06..=0.15).contains(&share), "{golden:?}");
 }
 
+/// The biomes' names the made-up kits are named by, one kit each.
+const MADE_UP_KIT_NAMES: [&str; 9] = [
+    "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "treefort",
+];
+
 /// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on
 /// a floor, its plug at the floor's corner, a pillar of stone under dirt in each inner corner, the
 /// boss's tag inside, a carve under the floor.
 pub(super) fn made_up_kits() -> crate::dungeons::Kits {
+    made_up_kits_named(&MADE_UP_KIT_NAMES)
+}
+
+/// [`made_up_kits`]' room as a lair kit of each of `names`, a biome's name or word.
+pub(super) fn made_up_kits_named(names: &[&str]) -> crate::dungeons::Kits {
     let mut cells = Vec::new();
     for x in 0..9 {
         for z in 0..9 {
@@ -1395,16 +1452,18 @@ pub(super) fn made_up_kits() -> crate::dungeons::Kits {
     }
     // The plug's cell is not one of its own: the floor starts beside it.
     cells.retain(|cell| cell.pos != [0, 0, 0]);
-    made_up_lairs(cells, vec![[4, -1, 4]], [4, 1, 4], [[0, -1, 0], [8, 3, 8]])
+    let bounds = [[0, -1, 0], [8, 3, 8]];
+    made_up_lairs(names, cells, vec![[4, -1, 4]], [4, 1, 4], bounds)
 }
 
 fn made_up_cell(pos: [i32; 3], kind: u16, data: u32) -> libretrv_content::dungeon::PieceCell {
     libretrv_content::dungeon::PieceCell { pos, kind, data }
 }
 
-/// A made-up lair kit of every biome's name it stands in, of one piece `room` with these cells and
-/// carves, its plug at [0, 0, 0], the boss's tag at `boss` and its box from `min` to `max`.
+/// A made-up lair kit of each of `names`, of one piece `room` with these cells and carves, its plug
+/// at [0, 0, 0], the boss's tag at `boss` and its box from `min` to `max`.
 fn made_up_lairs(
+    names: &[&str],
     cells: Vec<libretrv_content::dungeon::PieceCell>,
     carves: Vec<[i32; 3]>,
     boss: [i32; 3],
@@ -1415,9 +1474,7 @@ fn made_up_lairs(
     use std::path::PathBuf;
     let mut source = crate::dungeons::MemoryPieces::new();
     let mut kits = Vec::new();
-    for name in [
-        "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "treefort",
-    ] {
+    for &name in names {
         let path = PathBuf::from(format!("{name}/room.blueprint"));
         source.insert(
             path.clone(),
@@ -1624,7 +1681,14 @@ fn cellar_kits() -> (crate::dungeons::Kits, usize) {
     cells.push(made_up_cell([8, -6, 4], 3, 0));
     // The piece writes its cells, its carve and its boss's tag.
     let written = cells.len() + 2;
-    let kits = made_up_lairs(cells, vec![[8, 0, 4]], [4, -5, 4], [[0, -6, 0], [8, 0, 8]]);
+    let bounds = [[0, -6, 0], [8, 0, 8]];
+    let kits = made_up_lairs(
+        &MADE_UP_KIT_NAMES,
+        cells,
+        vec![[8, 0, 4]],
+        [4, -5, 4],
+        bounds,
+    );
     (kits, written)
 }
 
@@ -2000,8 +2064,10 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
             }
         }
     }
-    // Where the tuning allows any rise and fall, some lair stands over ground steeper than that.
-    let (loose, anywhere) = world(1, 0, i32::MAX);
+    // Where the tuning allows any rise and fall, some lair stands over ground steeper than that:
+    // in tier 2, whose highlands hexes are the fjord's stepped hex columns (tier 1's rolling
+    // highlands hold no lair site that steep).
+    let (loose, anywhere) = world(2, 0, i32::MAX);
     let mut lairs = anywhere.iter().flat_map(|(_, dungeons)| dungeons.iter());
     assert!(lairs.any(|d| !is_hall(d) && spread(&loose, d) > tuning.site_spread));
     // The map lists every dungeon.
@@ -3172,7 +3238,7 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
             g.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5),
             shrine.hex
         );
-        assert_eq!(g.height(x + 9, z - 9), shrine.dungeon.floor());
+        assert_eq!(g.height(x + 6, z - 6), shrine.dungeon.floor());
     }
     // The ground flat at the floor under its footprint; its steps and walking floor protected
     // structure over it, nothing growing beside them.
@@ -3265,13 +3331,15 @@ fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
                     plant.layer
                 );
                 assert!(layer.plants().any(|p| p.path == plant.plant.path));
-                // On its spot: the canopy in the Primal Preserve, a cave's floor, else the ground.
+                // On its spot: the canopy in the Primal Preserve, a cave's floor, else the ground
+                // or a two-level ground's upper level.
+                let upper = g.levels(px, pz).upper;
                 if zone.row().ground.canopy.is_some() {
-                    assert_eq!(Some(py - 1), g.canopy_top(px, pz), "{}", plant.plant.path);
+                    assert_eq!(Some(py - 1), upper, "{}", plant.plant.path);
                 } else if plant.cave {
                     assert!(g.solid(px, py - 1, pz) && py <= g.height(px, pz));
                     cave += 1;
-                } else {
+                } else if upper != Some(py - 1) {
                     assert_eq!(py, g.height(px, pz) + 1, "{}", plant.plant.path);
                 }
                 // No two of one layer within its spacing, its groups aside.
@@ -3535,7 +3603,7 @@ fn reads_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
                 height,
                 g.water_top(x, z),
                 g.top_solid(x, z),
-                g.canopy_top(x, z).unwrap_or(-1),
+                g.levels(x, z).upper.unwrap_or(-1),
                 i32::from(g.open(x, z)),
                 i32::from(surface.kind),
             ];

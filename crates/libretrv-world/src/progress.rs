@@ -15,7 +15,12 @@
 //! fill them at that rate), shown modulo 1,000 (FACT, `FUN_14035e840`). TRV mastery ([`Mastery`])
 //! follows [`libretrv_content::tables::MasteryTable`].
 
-use libretrv_content::tables::MasteryTable;
+use libretrv_content::tables::{ExperienceCoin, MasteryTable};
+
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::inventory::InventoryRefusal;
+use crate::moves::{InventoryError, inventory_events};
+use crate::registry::Registry;
 
 /// The highest class level (FACT: the table's last entry is 0xFFFFFFFF there).
 pub const MAX_LEVEL: u32 = 30;
@@ -164,8 +169,8 @@ impl Progress {
 
 /// A player's TRV mastery ([`MasteryTable`], the install's track):
 /// its level, the experience into it and the experience gathered in all (0x1C4 fields 1, 3 and 5,
-/// OBSERVED forms). Level 0 is a player without mastery, trvd's default: the client's
-/// constructor default, no 0x1C4 values and no mastery power rank.
+/// OBSERVED forms). Level 0 is a player without mastery: the client's constructor default, no
+/// 0x1C4 values and no mastery power rank. A world entry raises it to 1 ([`Mastery::entered`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mastery {
     /// 0 to the track's highest level.
@@ -193,6 +198,18 @@ impl Mastery {
         let held = table.total_to(level) + u64::from(xp);
         let total = u64::try_from(total.max(0)).unwrap_or(0).max(held);
         Self { level, xp, total }
+    }
+
+    /// This mastery as a world entry leaves it against `table`: level 0 becomes 1 (FACT
+    /// `FUN_1406f7120`, the authority's entry, so every official player has mastery 1 at least),
+    /// with what it gathered kept; any other level, and a track without a level 1, stay.
+    #[must_use]
+    pub fn entered(self, table: &MasteryTable) -> Self {
+        if self.level > 0 || table.max_level() == 0 {
+            return self;
+        }
+        let total = i64::try_from(self.total).unwrap_or(i64::MAX);
+        Self::new(1, 0, total, table)
     }
 
     /// This mastery after an admin's `change` against `table` (ours): experience fills the levels
@@ -238,6 +255,94 @@ impl Mastery {
                 (after, u32::try_from(gained).unwrap_or(u32::MAX))
             }
         }
+    }
+}
+
+/// Whether an experience coin may be used on a class at `level`: its f4 0 or less, or the class
+/// below f4 and the top level at it or above (FACT, the coin's use test `FUN_1406765c0`).
+#[must_use]
+pub fn coin_usable(coin: ExperienceCoin, level: u32) -> bool {
+    coin.below_level <= 0
+        || (i64::from(level) < coin.below_level && i64::from(MAX_LEVEL) >= coin.below_level)
+}
+
+/// An experience coin used ([`Registry::use_experience_coin`]).
+#[derive(Debug)]
+pub struct CoinUsed {
+    /// The registry index of the container that held it.
+    pub container: u32,
+    /// The slots it changed and the experience it gave, as a kill's
+    /// ([`WorldEvent::ExperienceGained`]), with a level up's new stats.
+    pub events: Vec<Outgoing>,
+}
+
+impl Registry {
+    /// The experience coin (0x2E0) `item` that `session`'s player holds where a use may take it;
+    /// `None` for another item.
+    #[must_use]
+    pub fn experience_coin_of(&self, session: SessionId, item: i64) -> Option<ExperienceCoin> {
+        self.kept_item_def(session, item)?.experience_coin
+    }
+
+    /// `session`'s player uses its experience coin `item`: one taken, and its f0 experience given
+    /// to the active class as a kill's is, not boosted nor slowed (FACT text: "When consumed,
+    /// immediately grants 10,000 Experience Points to your currently active class"; the Minor
+    /// Experience Coin's 10,000 takes a class from level 1 to 10, as its text says).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoItem`] for an item that is no coin it holds, or one its active
+    /// class's level may not use ([`coin_usable`], which the client tests before it sends);
+    /// [`InventoryError::NotInWorld`].
+    pub fn use_experience_coin(
+        &mut self,
+        session: SessionId,
+        item: i64,
+    ) -> Result<CoinUsed, InventoryError> {
+        let coin = (self.experience_coin_of(session, item)).ok_or(InventoryRefusal::NoItem)?;
+        let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
+        let level = player
+            .progress
+            .get(&player.class)
+            .copied()
+            .unwrap_or_default();
+        if !coin_usable(coin, level.level) {
+            return Err(InventoryRefusal::NoItem.into());
+        }
+        let used = EntityId(u64::try_from(item).unwrap_or_default());
+        let (bag, at, _) = (player.inventory.usable(used)).ok_or(InventoryRefusal::NoItem)?;
+        let mut tried = player.inventory.clone();
+        let mut update = tried.take(bag, at, 1)?;
+        update.merge(tried.clear_quick_slots(bag, at));
+        let (entity, account) = (player.entity, player.account);
+        let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
+        let others = instance.sessions().filter(|&to| to != session).collect();
+        let player = instance
+            .player_mut(session)
+            .ok_or(InventoryError::NotInWorld)?;
+        player.inventory = tried;
+        let class = player.class;
+        let amount = u32::try_from(coin.experience.max(0)).unwrap_or(u32::MAX);
+        let (progress, levels) = level.gain(amount);
+        player.progress.insert(class, progress);
+        let gained = WorldEvent::ExperienceGained {
+            player: entity,
+            class,
+            amount,
+            progress,
+            levels,
+            kills: 0,
+        };
+        let mut events = inventory_events(session, entity, update.clone(), others);
+        events.extend(instance.to_all(&gained));
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        let restat = self.restat_level_ups(&events);
+        events.extend(restat);
+        Ok(CoinUsed {
+            container: bag.index(),
+            events,
+        })
     }
 }
 
@@ -416,6 +521,25 @@ mod tests {
             }
         );
         assert_eq!(Mastery::new(-1, -1, -1, &table), Mastery::default());
+    }
+
+    #[test]
+    fn an_experience_coins_level_gate_follows_the_exe() {
+        // The Minor Experience Coin: 10,000, any level (FACT, its 0x2E0 s1 f0 and f4).
+        let coin = ExperienceCoin {
+            experience: 10_000,
+            below_level: 0,
+        };
+        assert!(coin_usable(coin, 1) && coin_usable(coin, MAX_LEVEL));
+        let (after, levels) = Progress::START.gain(10_000);
+        // Levels 1 to 10 take 9,685; 315 is left into level 10.
+        assert_eq!((after, levels), (Progress::at(10, 315), 9));
+        // A coin for classes below level 10 only.
+        let capped = ExperienceCoin {
+            below_level: 10,
+            ..coin
+        };
+        assert!(coin_usable(capped, 9) && !coin_usable(capped, 10));
     }
 
     #[test]

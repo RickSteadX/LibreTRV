@@ -5,8 +5,9 @@
 //! The form is the client's (FACT, docs/research/w2-zone-layout-and-map.md section 6): f0 a map
 //! from a cell key `(r << 16) | (q & 0xFFFF)` to an object whose f0 holds the cell's dungeon
 //! records, each its `KWorldMapDungeonType` (f0) and its block position (f1). trvd writes each
-//! by its kit's class ([`map_type`]) where `PlacedDungeon::record_spot` says, and leaves the other
-//! fields at their defaults, as S1's records hold them (OBSERVED).
+//! by its kit's class ([`map_type`]) where `PlacedDungeon::record_spot` says, f6 set where it
+//! stands on its ground's upper level ([`MapRecord::upper`]), and leaves the other fields at their
+//! defaults, as S1's records hold them (OBSERVED).
 
 use libretrv_entity::{Body, ObjectBuilder, Val};
 use libretrv_world::AdventureGround;
@@ -51,6 +52,11 @@ pub struct MapRecord {
     pub at: [i32; 3],
     /// The dungeon's origin, which its run and so its cleared mark go by.
     pub origin: [i32; 3],
+    /// Whether it stands on its ground's upper level (`PlacedDungeon::upper`, the Sundered
+    /// Uplands' plates): the record's f6, which picks the map's upper-level marker in a zone of
+    /// two levels (FACT, `FUN_14052cf50`; OBSERVED, the aw capture: the 11 of the Uplands' 21
+    /// records that set it stood over y 100, the other 10 under it).
+    pub upper: bool,
 }
 
 impl MapRecord {
@@ -62,6 +68,7 @@ impl MapRecord {
             class: dungeon.class,
             at: dungeon.record_spot(),
             origin: dungeon.origin,
+            upper: dungeon.upper(),
         }
     }
 }
@@ -78,12 +85,14 @@ pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
         class: KitClass::Outpost,
         at: sky.arrival_record(),
         origin: libretrv_world::adventure::sky::ARRIVAL_ORIGIN,
+        upper: false,
     });
     let shrines = ground.shrines().iter().map(|shrine| MapRecord {
         hex: shrine.hex,
         class: KitClass::Outpost,
         at: shrine.record_spot(),
         origin: shrine.dungeon.origin,
+        upper: shrine.dungeon.upper(),
     });
     arrival
         .into_iter()
@@ -131,6 +140,9 @@ pub fn dungeon_map_body_with(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Ve
             .expect("the record's fields");
         if cleared.contains(&dungeon.origin) {
             record.set(2, Val::Bool(true)).expect("the record's f2");
+        }
+        if dungeon.upper {
+            record.set(6, Val::Bool(true)).expect("the record's f6");
         }
         let key = cell_key(dungeon.hex);
         match cells.iter_mut().find(|(k, _)| *k == key) {
@@ -190,7 +202,38 @@ mod tests {
             class,
             at,
             origin,
+            upper: false,
         }
+    }
+
+    /// Each record's f6, in the first cell of `body`'s map.
+    fn upper_flags(body: &[u8]) -> Vec<Option<Val>> {
+        let view = ComponentView::parse(DUNGEON_MAP, body).unwrap();
+        let Some(Val::Map(map)) = view.field(0) else {
+            panic!("{:?}", view.field(0))
+        };
+        let Val::Obj(cell) = &map[0].1 else { panic!() };
+        let Some(Val::List(records)) = cell.get(0, 0) else {
+            panic!()
+        };
+        let flag = |record: &Val| match record {
+            Val::Obj(record) => record.get(0, 6).cloned(),
+            _ => None,
+        };
+        records.iter().map(flag).collect()
+    }
+
+    #[test]
+    fn a_dungeon_on_the_upper_level_sets_its_records_f6() {
+        let on_plate = MapRecord {
+            upper: true,
+            ..record(Hex::new(1, 0), KitClass::Lair, [10, 131, -5])
+        };
+        let body = dungeon_map_body(&[
+            on_plate,
+            record(Hex::new(1, 0), KitClass::Outpost, [30, 61, 5]),
+        ]);
+        assert_eq!(upper_flags(&body), [Some(Val::Bool(true)), None]);
     }
 
     #[test]

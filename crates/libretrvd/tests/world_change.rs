@@ -532,7 +532,16 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
     let mut player = login(&harness, glyph).await;
     let sky = i32::try_from(libretrvd::world::content::SKY_ITEM_ID).unwrap();
     let level = i32::from(libretrv_world::worlds::SKY_LEVEL.get());
-    // Below Uber 1's power rank of 250 the join is refused, and no world is made for it.
+    // Below Uber 1's power rank of 250 the join is refused, and no world is made for it: an
+    // admin's mastery 0, which lasts until the next entry (every entry is at mastery 1 at least).
+    let mut admin = harness.admin().await;
+    let mastery = |level| {
+        Request::MasterySet(MasterySetParams {
+            account: AccountRef::Id(libretrv_admin::AccountId(account)),
+            level,
+        })
+    };
+    admin.call(&mastery(0)).await.unwrap();
     player.join_atlas(sky, level, true).await.unwrap();
     let refused = player.wait_for_event(CHANGE, |event| {
         matches!(
@@ -552,12 +561,7 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
 
     // At it, the join goes as the official one did: WORLD_TRANSFER 10 to 12 with the key
     // `skyrealm`, then a kind-12 assignment of field 6 4.
-    let mut admin = harness.admin().await;
-    let mastery = Request::MasterySet(MasterySetParams {
-        account: AccountRef::Id(libretrv_admin::AccountId(account)),
-        level: 1,
-    });
-    admin.call(&mastery).await.unwrap();
+    admin.call(&mastery(1)).await.unwrap();
     player.join_atlas(sky, level, true).await.unwrap();
     let transfer =
         player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldTransfer { .. }));

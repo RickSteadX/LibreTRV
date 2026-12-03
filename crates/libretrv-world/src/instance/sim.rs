@@ -103,6 +103,9 @@ pub(crate) struct Sim {
     pub(crate) mob_deaths: Vec<super::MobDeath>,
     /// The thrown sponges' asks, which the instance takes up after its tick ([`super::Soak`]).
     pub(crate) soaks: Vec<super::Soak>,
+    /// The town portals' spawns born since the last tick, whose portals open at the next
+    /// ([`crate::town_portal`]).
+    pub(crate) town_portals: Vec<crate::town_portal::PortalDue>,
     /// The pole explosions' asks, which the fishing takes up at its tick
     /// ([`crate::fishing::Lure`]).
     pub(crate) lures: Vec<crate::fishing::Lure>,
@@ -170,6 +173,7 @@ impl Sim {
             mob_deaths: Vec::new(),
             soaks: Vec::new(),
             lures: Vec::new(),
+            town_portals: Vec::new(),
             catches: Vec::new(),
             pools: BTreeMap::new(),
             fuel: crate::fuel::Fuel::default(),

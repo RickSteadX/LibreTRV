@@ -60,10 +60,10 @@ use bytes::Bytes;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
 use libretrv_codec::{ParseLimits, RawMessage};
-use libretrv_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
+use libretrv_content::kiwi::{self, Cell, KiwiColumn};
 use libretrv_world::{
-    BaseColumn, BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain,
-    EncodedColumn, GenSettings, PlazaSummary, WorldError, column_origin, provisional,
+    BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain, EncodedColumn,
+    GenSettings, PlazaSummary, WorldError, column_origin, provisional,
 };
 pub use libretrv_world::{HARD_PLAZA_KIND, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, open_cell};
 use serde::Deserialize;
@@ -182,12 +182,6 @@ pub enum ColumnsError {
         /// Why.
         reason: String,
     },
-    /// No captured chunk to copy a fixed part from.
-    #[error("no captured chunk {what} to copy a fixed part from")]
-    NoTemplate {
-        /// Which sort was missing.
-        what: &'static str,
-    },
     /// The flat column does not encode.
     #[error("the flat column does not encode: {0}")]
     Encode(String),
@@ -245,7 +239,7 @@ pub struct ColumnsSummary {
     pub flat_full_chunks: usize,
     /// Bytes of the flat column's blob.
     pub flat_bytes: usize,
-    /// Captured columns past the entry's (`HubColumns::add_captured`), streamed instead of the
+    /// Captured columns past the entry's (`HubModel::add_captured`), streamed instead of the
     /// flat column.
     pub captured_columns: usize,
     /// Captured columns at an origin of the entry's, left out.
@@ -320,8 +314,7 @@ pub struct ProtectionSummary {
     pub owned_columns: usize,
     /// Columns that carry field 4 without field 5: an owner the client does not apply.
     pub unapplied_owners: usize,
-    /// Cells whose data word has wire bit 30: the base cells for the older path, the model's
-    /// cells (the field-3 overrides applied) for the model.
+    /// Cells whose data word has wire bit 30, the field-3 overrides applied.
     pub protected_cells: usize,
     /// Cells of kind 23, counted as [`ProtectionSummary::protected_cells`] are.
     pub hard_cells: usize,
@@ -366,15 +359,6 @@ pub(crate) const OWNER_FIELD: u32 = 4;
 /// `WORLD_MAP_DATA` field 5: the client sets the column's owner to field 4, 0 without it (FACT,
 /// mining.md section 2.3).
 pub(crate) const SET_OWNER_FIELD: u32 = 5;
-
-/// [`HARD_PLAZA_KIND`] as the open variant holds it ([`open_cell`]).
-fn open_kind(kind: u16) -> u16 {
-    if kind == HARD_PLAZA_KIND {
-        OPEN_PLAZA_KIND
-    } else {
-        kind
-    }
-}
 
 /// Whether the client applies an owner other than 0 to the column `message` carries, and whether
 /// it carries field 4 at all: `(owned, has field 4)`.
@@ -538,61 +522,6 @@ fn model_column(
     Ok((column, protection, counts))
 }
 
-/// The open variant of the `WORLD_MAP_DATA` `message`, whose field 2 decodes to `column` (module
-/// docs), and what it changes. The column's blob is built again only when a base cell changes.
-///
-/// # Errors
-///
-/// When the message is no `WORLD_MAP_DATA` trvd reads or the opened column does not encode
-/// (kiwi and codec errors, no values).
-pub fn open_column(
-    message: &RawMessage,
-    column: &KiwiColumn,
-) -> Result<(RawMessage, ProtectionSummary), String> {
-    let mut data = typed_column(message)?;
-    let (owned, has_owner) = owner_of(message);
-    let mut summary = ProtectionSummary {
-        owned_columns: usize::from(owned),
-        unapplied_owners: usize::from(has_owner && !owned),
-        ..ProtectionSummary::default()
-    };
-    for chunk in &column.chunks {
-        let Some(cells) = &chunk.cells else {
-            continue;
-        };
-        summary.protected_cells += cells
-            .data
-            .iter()
-            .filter(|&&word| word & PROTECTED_CELL_BIT != 0)
-            .count();
-        summary.hard_cells += cells
-            .kind
-            .iter()
-            .filter(|&&kind| kind == HARD_PLAZA_KIND)
-            .count();
-    }
-    if summary.protected_cells + summary.hard_cells > 0 {
-        let mut opened = column.clone();
-        for cells in opened.chunks.iter_mut().filter_map(|c| c.cells.as_mut()) {
-            for kind in cells.kind.iter_mut() {
-                *kind = open_kind(*kind);
-            }
-            for word in cells.data.iter_mut() {
-                *word &= !PROTECTED_CELL_BIT;
-            }
-        }
-        let encoded = opened.encode().map_err(|error| error.to_string())?;
-        data.column =
-            Bytes::from(kiwi::deflate_column(&encoded).map_err(|error| error.to_string())?);
-    }
-    for overrides in data.overrides.iter_mut().flatten() {
-        summary.override_cells += open_overrides(overrides);
-    }
-    data.entry_column = None;
-    data.unknown_5 = Some(true);
-    Ok((data.to_raw(), summary))
-}
-
 /// Opens one chunk's override cells as [`open_cell`] opens a cell, in a column's field 3 or in a
 /// `MAPDATA_BLOCK_CHANGE` of the entry's map data; returns how many it changed.
 pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
@@ -615,36 +544,6 @@ pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
         *word &= !PROTECTED_CELL_BIT;
     }
     opened
-}
-
-/// One column as trvd sent it on the older path, in both variants.
-#[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-struct Variants {
-    /// As captured, its owner included.
-    protected: RawMessage,
-    /// [`open_column`]'s.
-    open: RawMessage,
-}
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-impl Variants {
-    /// The variant `open` names.
-    fn get(&self, open: bool) -> &RawMessage {
-        if open { &self.open } else { &self.protected }
-    }
 }
 
 /// The format of a captured map-column file, written by `trvcap map-columns`.
@@ -1404,360 +1303,6 @@ pub(crate) fn warm(terrain: &ColumnTerrain, radius: Option<u32>) -> Result<usize
     Ok(encoded)
 }
 
-/// The hub's columns for streaming on the older path (module docs).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-pub(crate) struct HubColumns {
-    /// The entry's columns by origin, in both variants: the protected one as captured, its owner
-    /// included, which is also how streaming sends one again after an unload.
-    entry: HashMap<(i32, i32), Variants>,
-    /// Captured columns past the entry's by origin, in both variants, as streaming sends them
-    /// ([`HubColumns::add_captured`]).
-    captured: HashMap<(i32, i32), Variants>,
-    /// The flat column's field 2.
-    flat: Bytes,
-    /// The flat column's field 2 in the open variant: the same bytes when opening changes no cell.
-    flat_open: Bytes,
-    /// The entry's and the captured columns as libretrv-world's terrain sees them.
-    base: Vec<BaseColumn>,
-    /// The flat column's layers, solid or not, from y 0.
-    beyond: Vec<bool>,
-    /// The flat column's cells, from y 0 (`None` in a chunk without cells).
-    profile: Vec<Option<Cell>>,
-    summary: ColumnsSummary,
-    /// What the open variants change, over the entry's and the captured columns.
-    protection: ProtectionSummary,
-}
-
-impl fmt::Debug for HubColumns {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HubColumns")
-            .field("summary", &self.summary)
-            .finish_non_exhaustive()
-    }
-}
-
-/// One cell column (fixed `x`, `z`) of a map column: 256 cells from y 0, `None` in a chunk
-/// without cells.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-type CellColumn = Vec<Option<Cell>>;
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-impl HubColumns {
-    /// Reads the entry's columns (`WORLD_MAP_DATA` messages), builds their open variants and the
-    /// flat column (module docs). When the entry sends a column twice, the later one counts, as
-    /// for the client.
-    pub(crate) fn from_entry(columns: &[RawMessage]) -> Result<Self, ColumnsError> {
-        type Decoded = (KiwiColumn, Variants, ProtectionSummary, BaseColumn);
-        let mut decoded: HashMap<(i32, i32), Decoded> = HashMap::new();
-        for (index, message) in columns.iter().enumerate() {
-            let bad = |reason: String| ColumnsError::Undecodable { index, reason };
-            let data = typed_column(message).map_err(bad)?;
-            let (x, z) = (data.x.unwrap_or(0), data.z.unwrap_or(0));
-            if x.rem_euclid(COLUMN_EDGE) != 0 || z.rem_euclid(COLUMN_EDGE) != 0 {
-                return Err(bad(format!(
-                    "its position is not a multiple of {COLUMN_EDGE}"
-                )));
-            }
-            let inflated = kiwi::inflate_column(&data.column).map_err(|e| bad(e.to_string()))?;
-            let column = KiwiColumn::decode(&inflated).map_err(|e| bad(e.to_string()))?;
-            let base = BaseColumn::from_kiwi([x, z], &column).map_err(|e| bad(e.to_string()))?;
-            let (open, protection) = open_column(message, &column)
-                .map_err(|e| bad(format!("its open variant does not encode: {e}")))?;
-            let variants = Variants {
-                protected: message.clone(),
-                open,
-            };
-            decoded.insert((x, z), (column, variants, protection, base));
-        }
-        if decoded.is_empty() {
-            return Err(ColumnsError::NoColumns);
-        }
-        let mut origins: Vec<(i32, i32)> = decoded.keys().copied().collect();
-        origins.sort_unstable();
-        let step = COLUMN_EDGE;
-        let covered = |x: i32, z: i32| decoded.contains_key(&(x, z));
-        let edges: Vec<(i32, i32)> = origins
-            .iter()
-            .copied()
-            .filter(|&(x, z)| {
-                [(step, 0), (-step, 0), (0, step), (0, -step)]
-                    .iter()
-                    .any(|&(dx, dz)| {
-                        !(x.checked_add(dx).zip(z.checked_add(dz)))
-                            .is_some_and(|(nx, nz)| covered(nx, nz))
-                    })
-            })
-            .collect();
-        // The most common cell column of the edge, the first seen on a tie.
-        let mut counts: HashMap<CellColumn, (usize, usize, (i32, i32))> = HashMap::new();
-        let mut seen = 0usize;
-        for origin in &edges {
-            let column = &decoded[origin].0;
-            for z in 0..kiwi::CHUNK_EDGE {
-                for x in 0..kiwi::CHUNK_EDGE {
-                    let entry = counts
-                        .entry(cell_column(column, x, z))
-                        .or_insert((0, seen, *origin));
-                    entry.0 += 1;
-                    seen += 1;
-                }
-            }
-        }
-        let (profile, (count, _, source)) = counts
-            .into_iter()
-            .max_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
-            .ok_or(ColumnsError::NoColumns)?;
-        // Fixed parts: the profile's own column first, then the edge, then the rest.
-        let mut preference: Vec<&KiwiColumn> = vec![&decoded[&source].0];
-        preference.extend(
-            edges
-                .iter()
-                .chain(origins.iter())
-                .filter(|origin| **origin != source)
-                .map(|origin| &decoded[origin].0),
-        );
-        let flat = flat_column(&profile, &preference)?;
-        let full = flat.chunks.iter().filter(|c| c.cells.is_some()).count();
-        let blob = Bytes::from(encode_flat(&flat)?);
-        let open_profile: Vec<Option<Cell>> = profile.iter().map(|c| c.map(open_cell)).collect();
-        let flat_open = if open_profile == profile {
-            blob.clone()
-        } else {
-            Bytes::from(encode_flat(&flat_column(&open_profile, &preference)?)?)
-        };
-        let beyond: Vec<bool> = profile
-            .iter()
-            .map(|cell| cell.is_some_and(|cell| cell.is_solid()))
-            .collect();
-        let base = origins
-            .iter()
-            .map(|origin| decoded[origin].3.clone())
-            .collect();
-        let mut protection = ProtectionSummary::default();
-        for (_, _, opened, _) in decoded.values() {
-            protection.add(*opened);
-        }
-        let summary = ColumnsSummary {
-            entry_columns: origins.len(),
-            edge_columns: edges.len(),
-            profile_count: count,
-            profile_of: seen,
-            flat_top: beyond
-                .iter()
-                .rposition(|&solid| solid)
-                .and_then(|y| i32::try_from(y).ok()),
-            flat_full_chunks: full,
-            flat_bytes: blob.len(),
-            captured_columns: 0,
-            captured_at_entry: 0,
-            overrides_left_out: 0,
-            plaza: None,
-            block_entities_left_out: 0,
-        };
-        let entry = decoded
-            .into_iter()
-            .map(|(origin, (_, variants, _, _))| (origin, variants))
-            .collect();
-        Ok(Self {
-            entry,
-            captured: HashMap::new(),
-            flat: blob,
-            flat_open,
-            base,
-            beyond,
-            profile,
-            summary,
-            protection,
-        })
-    }
-
-    /// Adds the captured columns past the entry's (module docs): streamed instead of the flat
-    /// column, and in the terrain and the native cells. A captured column at an origin of the
-    /// entry's is left out, and counted in the summary.
-    pub(crate) fn add_captured(&mut self, columns: &CapturedColumns) {
-        for column in &columns.columns {
-            if self.entry.contains_key(&column.origin) || self.captured.contains_key(&column.origin)
-            {
-                self.summary.captured_at_entry += 1;
-                continue;
-            }
-            // Every captured column decoded once at load, so none fails here in practice.
-            let Some(kiwi) = typed_column(&column.message)
-                .ok()
-                .and_then(|data| kiwi::inflate_column(&data.column).ok())
-                .and_then(|inflated| KiwiColumn::decode(&inflated).ok())
-            else {
-                continue;
-            };
-            let (Ok((open, protection)), Ok(base)) = (
-                open_column(&column.message, &kiwi),
-                BaseColumn::from_kiwi([column.origin.0, column.origin.1], &kiwi),
-            ) else {
-                continue;
-            };
-            self.captured.insert(
-                column.origin,
-                Variants {
-                    protected: column.message.clone(),
-                    open,
-                },
-            );
-            self.base.push(base);
-            self.protection.add(protection);
-        }
-        self.summary.captured_columns = self.captured.len();
-    }
-
-    /// The column the client is sent at `origin`, in both variants, when it is not the flat one.
-    fn sent_column(&self, origin: (i32, i32)) -> Option<&Variants> {
-        self.entry
-            .get(&origin)
-            .or_else(|| self.captured.get(&origin))
-    }
-
-    /// The cells the client was given at `positions` (block coordinates) in the variant `open`
-    /// names, for block edits that put a cell back; a cell in a chunk without cells is air with sky
-    /// light (INFERRED, s9 section 3).
-    pub(crate) fn native_cells(
-        &self,
-        positions: &[[i32; 3]],
-        open: bool,
-    ) -> HashMap<[i32; 3], Cell> {
-        let air = Cell {
-            kind: 0,
-            data: 0,
-            light: SKY_LIGHT,
-        };
-        let mut decoded: HashMap<(i32, i32), Option<KiwiColumn>> = HashMap::new();
-        let mut cells = HashMap::new();
-        for &pos in positions {
-            let [x, y, z] = pos;
-            let Ok(height) = usize::try_from(y) else {
-                continue;
-            };
-            if height >= kiwi::COLUMN_HEIGHT {
-                continue;
-            }
-            let [ox, oz] = libretrv_world::column_origin(x, z);
-            let origin = (ox, oz);
-            let cell = match self.sent_column(origin) {
-                Some(variants) => {
-                    let column = decoded
-                        .entry(origin)
-                        .or_insert_with(|| decode_column(&variants.protected));
-                    let Some(column) = column else {
-                        continue;
-                    };
-                    // Within the column: 0 to 15.
-                    let (lx, lz) = ((x - ox) as usize, (z - oz) as usize);
-                    column.cell(lx, height, lz).unwrap_or(air)
-                }
-                None => self.profile.get(height).copied().flatten().unwrap_or(air),
-            };
-            // The open variant is the protected one with every cell opened.
-            cells.insert(pos, if open { open_cell(cell) } else { cell });
-        }
-        cells
-    }
-
-    /// What the open variants change, over the entry's and the captured columns.
-    pub(crate) fn protection(&self) -> ProtectionSummary {
-        self.protection
-    }
-
-    /// What the columns hold, by counts.
-    pub(crate) fn summary(&self) -> ColumnsSummary {
-        self.summary
-    }
-
-    /// The origins of the entry's columns.
-    pub(crate) fn entry_origins(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.entry.keys().copied()
-    }
-
-    /// The flat column's field 2.
-    #[cfg(test)]
-    pub(crate) fn flat_blob(&self) -> &Bytes {
-        &self.flat
-    }
-
-    /// The `WORLD_MAP_DATA` that streams the column at `origin` in the variant `open` names: the
-    /// entry's own column there, else a captured one, else the flat one (without an owner either
-    /// way).
-    pub(crate) fn column(&self, origin: (i32, i32), open: bool) -> RawMessage {
-        match self.sent_column(origin) {
-            Some(variants) => variants.get(open).clone(),
-            None => {
-                let flat = if open { &self.flat_open } else { &self.flat };
-                protocol::map_column(origin.0, origin.1, flat.clone(), None, false)
-            }
-        }
-    }
-
-    /// `messages`, the entry's map data, in the variant `open` names: when `open`, each of the
-    /// entry's own `WORLD_MAP_DATA` replaced by its open variant, by origin, and the cells of each
-    /// `MAPDATA_BLOCK_CHANGE` opened the same way (the hub capture's entry has 5); every other
-    /// message as it is.
-    pub(crate) fn entry_map_data(
-        &self,
-        mut messages: Vec<RawMessage>,
-        open: bool,
-    ) -> Vec<RawMessage> {
-        if !open {
-            return messages;
-        }
-        for message in &mut messages {
-            if message.type_id == wire::MapdataBlockChange::TYPE_ID {
-                if let Ok(mut change) = wire::MapdataBlockChange::from_raw(message)
-                    && open_overrides(&mut change.overrides) > 0
-                {
-                    *message = change.to_raw();
-                }
-                continue;
-            }
-            if message.type_id != wire::WorldMapData::TYPE_ID || message.field(2).is_none() {
-                continue;
-            }
-            let Ok(data) = typed_column(message) else {
-                continue;
-            };
-            if let Some(variants) = self.entry.get(&(data.x.unwrap_or(0), data.z.unwrap_or(0))) {
-                *message = variants.open.clone();
-            }
-        }
-        messages
-    }
-
-    /// The hub's terrain for libretrv-world: the entry's and the captured columns, the flat layers
-    /// beyond, the spawn on the hub's spawn column ([`provisional::HUB_SPAWN_COLUMN`]).
-    pub(crate) fn terrain(&self, blocks: &BlockCatalog) -> Result<ColumnTerrain, WorldError> {
-        ColumnTerrain::new(
-            self.base.iter().cloned(),
-            &self.beyond,
-            blocks,
-            provisional::HUB_SPAWN_COLUMN,
-        )
-    }
-}
-
 /// The block-entity updates every message of the column at `origin` carries, if it has any
 /// ([`block_entity_overrides`]).
 pub(crate) fn block_entities_at(
@@ -1773,9 +1318,11 @@ pub(crate) fn block_entities_at(
 /// `WORLD_MAP_DATA` replaced by its column as `encode` gives it from `terrain` (e.g.
 /// [`libretrv_world::Instance::entry_column`]), with its `block_entities` and without the world's
 /// edits, which follow at the join; each `MAPDATA_BLOCK_CHANGE` opened in the open variant; the
-/// rest as it is. With generated ground every entry origin, stubs ([`map_stub`]) included, comes
-/// from the model and a block change in generated ground is left out; otherwise an origin the
-/// model lacks, or a column that does not encode, goes out as captured.
+/// rest as it is. A stub ([`map_stub`]) always comes from the model, whatever its ground: the
+/// entry lists its origin for the model to fill (a club's world's flat ground among them). With
+/// generated ground every captured entry column comes from the model too and a block change in
+/// generated ground is left out; otherwise a captured column the model lacks, or one that does
+/// not encode, goes out as captured.
 pub(crate) fn entry_map_data(
     terrain: &ColumnTerrain,
     encode: impl Fn([i32; 2]) -> Option<Result<EncodedColumn, WorldError>>,
@@ -1816,14 +1363,11 @@ pub(crate) fn entry_map_data(
             typed_column(&message)
                 .ok()
                 .map(|data| [data.x.unwrap_or(0), data.z.unwrap_or(0)])
-        } else if generated {
-            stub_origin(&message)
+                .filter(|&origin| generated || terrain.has_column(origin))
         } else {
-            None
+            stub_origin(&message)
         };
-        if let Some(origin) = origin
-            && (generated || terrain.has_column(origin))
-        {
+        if let Some(origin) = origin {
             match encode(origin) {
                 Some(Ok(column)) => {
                     let updates = block_entities_at(block_entities, origin);
@@ -1899,160 +1443,6 @@ pub(crate) fn drop_stubs(messages: &mut Vec<RawMessage>) -> usize {
     dropped
 }
 
-/// The light of open air: sky light 15 (OBSERVED in most air cells, s9 section 3).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-const SKY_LIGHT: u16 = 0x0F;
-
-/// The zlib blob of the flat column `flat`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-fn encode_flat(flat: &KiwiColumn) -> Result<Vec<u8>, ColumnsError> {
-    let encoded = flat
-        .encode()
-        .map_err(|error| ColumnsError::Encode(error.to_string()))?;
-    kiwi::deflate_column(&encoded).map_err(|error| ColumnsError::Encode(error.to_string()))
-}
-
-/// The column a `WORLD_MAP_DATA` carries, decoded; `None` when it does not decode (it did once at
-/// startup, so never in practice).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-fn decode_column(message: &RawMessage) -> Option<KiwiColumn> {
-    let data = wire::WorldMapData::from_raw(message).ok()?;
-    let inflated = kiwi::inflate_column(&data.column).ok()?;
-    KiwiColumn::decode(&inflated).ok()
-}
-
-/// The cell column at local `x`, `z` of `column`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-fn cell_column(column: &KiwiColumn, x: usize, z: usize) -> CellColumn {
-    column
-        .chunks
-        .iter()
-        .flat_map(|chunk| {
-            (0..kiwi::CHUNK_EDGE).map(move |y| {
-                let index = ChunkCells::index(x, y, z)?;
-                chunk.cells.as_ref()?.get(index)
-            })
-        })
-        .collect()
-}
-
-/// The flat column of `profile`'s layers, with fixed parts copied from `preference` (module docs).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-fn flat_column(
-    profile: &[Option<Cell>],
-    preference: &[&KiwiColumn],
-) -> Result<KiwiColumn, ColumnsError> {
-    let mut chunks = Vec::with_capacity(kiwi::COLUMN_CHUNKS);
-    for k in 0..kiwi::COLUMN_CHUNKS {
-        let layers: Vec<Cell> = (0..kiwi::CHUNK_EDGE)
-            .map(|y| {
-                profile
-                    .get(k * kiwi::CHUNK_EDGE + y)
-                    .copied()
-                    .flatten()
-                    .unwrap_or_default()
-            })
-            .collect();
-        let solid_layers = layers.iter().filter(|cell| cell.is_solid()).count();
-        if solid_layers == 0 {
-            let fixed = template_fixed(preference, k, false).ok_or(ColumnsError::NoTemplate {
-                what: "without cells",
-            })?;
-            chunks.push(KiwiChunk::empty(fixed));
-            continue;
-        }
-        let mut fixed = template_fixed(preference, k, true)
-            .ok_or(ColumnsError::NoTemplate { what: "with cells" })?;
-        let per_layer = kiwi::CHUNK_EDGE * kiwi::CHUNK_EDGE;
-        let solid = u32::try_from(solid_layers * per_layer).unwrap_or(u32::MAX);
-        let word = kiwi::FIXED_CELLS_WORD;
-        fixed[word..word + 4].copy_from_slice(&solid.to_le_bytes());
-        let mut cells = ChunkCells::filled(Cell::default());
-        for (y, cell) in layers.iter().enumerate() {
-            for z in 0..kiwi::CHUNK_EDGE {
-                for x in 0..kiwi::CHUNK_EDGE {
-                    if let Some(index) = ChunkCells::index(x, y, z) {
-                        cells.set(index, *cell);
-                    }
-                }
-            }
-        }
-        chunks.push(KiwiChunk {
-            version: kiwi::KIWI_VERSION,
-            fixed,
-            cells: Some(cells),
-            tail: kiwi::NO_RECORDS.to_vec(),
-        });
-    }
-    Ok(KiwiColumn {
-        version: kiwi::KIWI_VERSION,
-        stamp: 0,
-        reserved: 0,
-        anchors: Vec::new(),
-        anchor_pad: [0; 4],
-        chunks,
-    })
-}
-
-/// The fixed part of a captured chunk `k` with or without cells, from the first column of
-/// `preference` that has one, a chunk without records first; any height when none has one at `k`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the older path, kept compiled until the open plaza is checked in the real client"
-    )
-)]
-fn template_fixed(
-    preference: &[&KiwiColumn],
-    k: usize,
-    with_cells: bool,
-) -> Option<[u8; kiwi::CHUNK_FIXED_LEN]> {
-    let fits = |chunk: &&KiwiChunk| chunk.cells.is_some() == with_cells;
-    let at_k = || preference.iter().filter_map(|column| column.chunks.get(k));
-    at_k()
-        .filter(fits)
-        .find(|chunk| chunk.has_no_records())
-        .or_else(|| at_k().find(fits))
-        .or_else(|| {
-            preference
-                .iter()
-                .flat_map(|column| column.chunks.iter())
-                .find(fits)
-        })
-        .map(|chunk| chunk.fixed)
-}
-
 /// The column offsets (in columns) within `radius` blocks, nearest first, as `(dx, dz)` pairs:
 /// libretrv-world's ([`libretrv_world::stream::stream_offsets`]), in the form of the tests.
 #[cfg(test)]
@@ -2072,7 +1462,9 @@ pub(crate) fn column_distance(a: (i32, i32), b: (i32, i32)) -> u64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use base64ct::Encoding;
     use libretrv_codec::RawField;
+    use libretrv_content::kiwi::{ChunkCells, KiwiChunk};
 
     use super::*;
 
@@ -2221,133 +1613,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn the_flat_column_copies_the_edge() {
-        let columns = HubColumns::from_entry(&sample_entry()).unwrap();
-        let summary = columns.summary();
-        assert_eq!(summary.entry_columns, 4);
-        assert_eq!(summary.edge_columns, 4);
-        assert_eq!(summary.profile_of, 4 * 256);
-        // Every cell column but the two bumped ones.
-        assert_eq!(summary.profile_count, 4 * 256 - 2);
-        assert_eq!(summary.flat_top, Some(40));
-        assert_eq!(summary.flat_full_chunks, 3);
-        let text = summary.to_string();
-        assert!(text.contains("flat top 40"), "{text}");
-
-        let flat = KiwiColumn::decode(&kiwi::inflate_column(columns.flat_blob()).unwrap()).unwrap();
-        assert_eq!((flat.stamp, flat.anchors.len()), (0, 0));
-        for x in [0, 7, 15] {
-            for z in [0, 9, 15] {
-                assert_eq!(flat.top_solid_y(x, z), Some(40));
-                assert_eq!(flat.cell(x, 40, z).unwrap().kind, 2);
-                assert_eq!(flat.cell(x, 39, z).unwrap().kind, 3);
-                assert_eq!(flat.cell(x, 41, z).unwrap().light & 0x0F, 15);
-                assert_eq!(flat.cell(x, 39, z).unwrap().light & 0x0F, 0);
-            }
-        }
-        for (k, chunk) in flat.chunks.iter().enumerate() {
-            assert!(chunk.has_no_records());
-            let parts = chunk.fixed_parts();
-            assert_eq!(parts.word, 11, "chunk {k}: copied from a captured chunk");
-            match &chunk.cells {
-                Some(cells) => assert_eq!(parts.cell_count, cells.solid_count() as u32),
-                None => assert_eq!(parts.cell_count, 0),
-            }
-            // The floats are a captured chunk's of the same height.
-            assert_eq!(chunk.fixed[..64], fixed(k as u32, false)[..64], "chunk {k}");
-        }
-
-        // Streaming: the entry's own columns as captured, their owner included, the rest flat.
-        let mut origins: Vec<(i32, i32)> = columns.entry_origins().collect();
-        origins.sort_unstable();
-        assert_eq!(origins, [(48, 48), (48, 64), (64, 48), (64, 64)]);
-        assert_eq!(columns.column((64, 48), false), sample_entry()[1]);
-        let generated = wire::WorldMapData::from_raw(&columns.column((-32, 1024), false)).unwrap();
-        assert_eq!((generated.x, generated.z), (Some(-32), Some(1024)));
-        assert_eq!(&generated.column, columns.flat_blob());
-        assert_eq!(
-            (
-                generated.overrides,
-                generated.entry_column,
-                generated.unknown_5
-            ),
-            (None, None, None)
-        );
-        // Nothing to open in this ground: the open flat column is the same.
-        assert_eq!(
-            columns.column((-32, 1024), true),
-            columns.column((-32, 1024), false)
-        );
-    }
-
-    #[test]
-    fn the_terrain_follows_the_columns_and_the_flat_layers() {
-        let columns = HubColumns::from_entry(&sample_entry()).unwrap();
-        let content = crate::world::tables::placeholder();
-        let terrain = columns.terrain(&content.blocks).unwrap();
-        assert_eq!(terrain.column_count(), 4);
-        assert_eq!(terrain.beyond_top(), Some(40));
-        assert_eq!(
-            terrain.top_solid_y(69, 69),
-            Some(46),
-            "the bump in (64, 64)"
-        );
-        assert_eq!(terrain.top_solid_y(500, -500), Some(40));
-        // The spawn column (63, 64) is plain ground in (48, 64).
-        use libretrv_world::TerrainGenerator;
-        assert_eq!(
-            terrain.spawn(),
-            libretrv_world::Position::new(63.5, 41.0, 64.5)
-        );
-    }
-
-    #[test]
-    fn native_cells_are_the_entrys_and_the_flat_layers() {
-        let columns = HubColumns::from_entry(&sample_entry()).unwrap();
-        let positions = [
-            [63, 40, 64],
-            [63, 41, 64],
-            [62, 38, 64],
-            [69, 46, 69],
-            [5000, 40, -7],
-            [5000, 41, -7],
-            [0, 200, 0],
-            [0, -1, 0],
-            [0, 256, 0],
-        ];
-        let cells = columns.native_cells(&positions, false);
-        let kind = |pos: [i32; 3]| cells.get(&pos).map(|cell| (cell.kind, cell.light & 0xF));
-        // The entry's grass, the air above it, the stone below, the bumped column's top.
-        assert_eq!(kind([63, 40, 64]), Some((2, 0)));
-        assert_eq!(kind([63, 41, 64]), Some((0, SKY)));
-        assert_eq!(cells[&[62, 38, 64]].data, 0x0001_0203);
-        assert_eq!(kind([69, 46, 69]), Some((2, 0)));
-        // Beyond the entry, the flat layers; air in a chunk without cells.
-        assert_eq!(kind([5000, 40, -7]), Some((2, 0)));
-        assert_eq!(kind([5000, 41, -7]), Some((0, SKY)));
-        assert_eq!(kind([0, 200, 0]), Some((0, SKY)));
-        // Outside the column's height: nothing.
-        assert_eq!(cells.len(), positions.len() - 2);
-    }
-
-    #[test]
-    fn entries_without_usable_columns_are_refused() {
-        assert_eq!(
-            HubColumns::from_entry(&[]).unwrap_err(),
-            ColumnsError::NoColumns
-        );
-        let broken = RawMessage {
-            type_id: wire::WorldMapData::TYPE_ID,
-            fields: vec![RawField::uint(0, 16), RawField::bytes(2, vec![0x78, 0x01])],
-        };
-        let error = HubColumns::from_entry(&[broken]).unwrap_err();
-        assert!(
-            matches!(error, ColumnsError::Undecodable { index: 0, .. }),
-            "{error}"
-        );
-    }
-
     /// The meta line of a synthetic captured-column file.
     const CAPTURED_META: &str = r#"{"type":"meta","format":"trv-map-columns/1","counts":{"columns":3,"undecodable":1,"block_changes":2}}"#;
 
@@ -2355,7 +1620,7 @@ pub(crate) mod tests {
     fn column_line(x: i32, z: i32, message: &RawMessage) -> String {
         format!(
             r#"{{"type":"column","x":{x},"z":{z},"bytes":"{}"}}"#,
-            crate::world::content::spawns::testing::base64(&message.encode().unwrap())
+            base64ct::Base64::encode_string(&message.encode().unwrap())
         )
     }
 
@@ -2406,83 +1671,6 @@ pub(crate) mod tests {
             text.contains("1 undecodable; 2 later block changes not applied"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn captured_columns_stream_instead_of_flat_ones() {
-        let mut columns = HubColumns::from_entry(&sample_entry()).unwrap();
-        let flat = columns.flat_blob().clone();
-        columns.add_captured(&load_captured(&sample_captured()).unwrap());
-        let summary = columns.summary();
-        assert_eq!(
-            (summary.captured_columns, summary.captured_at_entry),
-            (2, 1)
-        );
-        assert!(
-            summary.to_string().ends_with(
-                "; 2 captured columns past the entry's (1 at the entry's origins left out)"
-            ),
-            "{summary}"
-        );
-        // The flat layers stay the entry edge's.
-        assert_eq!(summary.flat_top, Some(40));
-        assert_eq!(columns.flat_blob(), &flat);
-
-        // A captured column goes out as the file holds it.
-        assert_eq!(columns.column((80, 48), false), captured(80, 48, 50));
-        assert_eq!(columns.column((-16, 0), false), captured(-16, 0, 30));
-        // The entry's own column keeps its origin.
-        assert_eq!(columns.column((64, 64), false), sample_entry()[3]);
-        // Elsewhere the flat column.
-        let generated = wire::WorldMapData::from_raw(&columns.column((96, 48), false)).unwrap();
-        assert_eq!(&generated.column, &flat);
-        // Only the entry's columns count as sent at entry.
-        assert_eq!(columns.entry_origins().count(), 4);
-    }
-
-    #[test]
-    fn the_terrain_and_the_native_cells_see_captured_columns() {
-        let mut columns = HubColumns::from_entry(&sample_entry()).unwrap();
-        columns.add_captured(&load_captured(&sample_captured()).unwrap());
-        let content = crate::world::tables::placeholder();
-        let terrain = columns.terrain(&content.blocks).unwrap();
-        assert_eq!(terrain.column_count(), 6);
-        assert_eq!(
-            terrain.top_solid_y(85, 50),
-            Some(50),
-            "captured at (80, 48)"
-        );
-        assert_eq!(terrain.top_solid_y(-9, 3), Some(30), "captured at (-16, 0)");
-        assert_eq!(
-            terrain.top_solid_y(69, 69),
-            Some(46),
-            "the entry's (64, 64)"
-        );
-        assert_eq!(terrain.top_solid_y(500, -500), Some(40), "flat beyond");
-        assert_eq!(terrain.beyond_top(), Some(40));
-
-        let cells = columns.native_cells(
-            &[
-                [85, 50, 50],
-                [85, 49, 50],
-                [85, 51, 50],
-                [-9, 30, 3],
-                [69, 70, 69],
-                [96, 40, 48],
-            ],
-            false,
-        );
-        let kind = |pos: [i32; 3]| cells.get(&pos).map(|cell| (cell.kind, cell.light & 0xF));
-        assert_eq!(kind([85, 50, 50]), Some((2, 0)), "captured grass");
-        assert_eq!(kind([85, 49, 50]), Some((3, 0)), "captured stone");
-        assert_eq!(kind([85, 51, 50]), Some((0, SKY)), "captured air");
-        assert_eq!(kind([-9, 30, 3]), Some((2, 0)));
-        assert_eq!(
-            kind([69, 70, 69]),
-            Some((0, SKY)),
-            "the entry's, not the file's"
-        );
-        assert_eq!(kind([96, 40, 48]), Some((2, 0)), "the flat layers");
     }
 
     #[test]
@@ -2844,239 +2032,6 @@ pub(crate) mod tests {
         protocol::map_column(x, z, Bytes::from(blob), Some(plaza_overrides()), true)
     }
 
-    #[test]
-    fn the_open_variant_clears_bit_30_turns_23_into_24_and_releases_the_owner() {
-        use crate::protocol::CellOverride;
-        use crate::reading::parse_override_lists;
-        let message = plaza_message(48, 64);
-        let column = plaza_column(40);
-        assert_eq!(
-            message.field(SET_OWNER_FIELD).unwrap().value.as_int(),
-            Some(1)
-        );
-        let (open, summary) = open_column(&message, &column).unwrap();
-        assert_eq!(
-            summary,
-            ProtectionSummary {
-                owned_columns: 1,
-                unapplied_owners: 0,
-                protected_cells: 256,
-                hard_cells: 128,
-                override_cells: 1,
-            }
-        );
-        // The owner goes and field 5 stays set: the client sets the column's owner to 0.
-        assert!(open.field(OWNER_FIELD).is_none());
-        assert_eq!(open.field(SET_OWNER_FIELD).unwrap().value.as_int(), Some(1));
-        let data = wire::WorldMapData::from_raw(&open).unwrap();
-        assert_eq!((data.x, data.z), (Some(48), Some(64)));
-        let opened = KiwiColumn::decode(&kiwi::inflate_column(&data.column).unwrap()).unwrap();
-        // The plaza: kind 24 with its colour, bit 30 gone and the other bits kept.
-        assert_eq!(
-            opened.cell(3, 40, 7),
-            Some(Cell {
-                kind: OPEN_PLAZA_KIND,
-                data: 0x2012_3456,
-                light: 0
-            })
-        );
-        assert_eq!(
-            opened.cell(12, 40, 7),
-            Some(Cell {
-                kind: 2,
-                data: 0x2000_0001,
-                light: 0
-            })
-        );
-        // Everything else as it was.
-        assert_eq!(opened.cell(3, 39, 7), column.cell(3, 39, 7));
-        assert_eq!(opened.cell(3, 41, 7), column.cell(3, 41, 7));
-        assert_eq!(
-            (opened.stamp, &opened.anchors),
-            (column.stamp, &column.anchors)
-        );
-        for (got, was) in opened.chunks.iter().zip(&column.chunks) {
-            assert_eq!((got.fixed, &got.tail), (was.fixed, &was.tail));
-        }
-        // The overrides the same way, the other chunks' as they were.
-        let overrides = data.overrides.unwrap();
-        assert_eq!(overrides.len(), 16);
-        assert_eq!(
-            parse_override_lists(&overrides[2]).unwrap(),
-            [
-                CellOverride {
-                    cell: 5,
-                    kind: OPEN_PLAZA_KIND,
-                    data: 0xFF,
-                    light: 0
-                },
-                CellOverride {
-                    cell: 6,
-                    kind: 3,
-                    data: 0x0001_0203,
-                    light: 0
-                },
-            ]
-        );
-        assert_eq!(overrides[0], plaza_overrides()[0]);
-        assert_eq!(
-            open_cell(Cell {
-                kind: 23,
-                data: 0xE0FF_FFFF,
-                light: 7
-            }),
-            Cell {
-                kind: 24,
-                data: 0xA0FF_FFFF,
-                light: 7
-            }
-        );
-
-        // A column with nothing to open keeps its blob; its owner without field 5 goes too.
-        let plain = sample_entry().remove(0);
-        let (open, summary) = open_column(&plain, &synthetic_column(40, 0)).unwrap();
-        assert_eq!(
-            summary,
-            ProtectionSummary {
-                unapplied_owners: 1,
-                ..ProtectionSummary::default()
-            }
-        );
-        assert_eq!(open.field(2), plain.field(2), "the blob as it was");
-        assert!(open.field(OWNER_FIELD).is_none());
-        assert_eq!(open.field(SET_OWNER_FIELD).unwrap().value.as_int(), Some(1));
-    }
-
-    #[test]
-    fn hub_columns_serve_both_variants() {
-        let mut entry = sample_entry();
-        entry[2] = plaza_message(48, 64);
-        let mut columns = HubColumns::from_entry(&entry).unwrap();
-        let summary = columns.protection();
-        assert_eq!((summary.owned_columns, summary.unapplied_owners), (1, 3));
-        assert_eq!(
-            (
-                summary.protected_cells,
-                summary.hard_cells,
-                summary.override_cells
-            ),
-            (256, 128, 1)
-        );
-        // Protected: as captured, the owner included; open: the open variant.
-        assert_eq!(columns.column((48, 64), false), entry[2]);
-        let open = columns.column((48, 64), true);
-        assert_eq!(open, open_column(&entry[2], &plaza_column(40)).unwrap().0);
-        assert!(columns.column((48, 48), true).field(OWNER_FIELD).is_none());
-
-        // The entry's map data: its own columns replaced by origin when open, its block changes
-        // opened, the rest as it is.
-        let manifest = protocol::column_manifest(&[(48, 64), (48, 48)]);
-        let plaza_cell = |cell, data| protocol::CellOverride {
-            cell,
-            kind: HARD_PLAZA_KIND,
-            data,
-            light: 0,
-        };
-        let protected_change = protocol::block_change([48, 32, 64], &[plaza_cell(5, 0x4012_3456)]);
-        let plain_change = protocol::block_change(
-            [48, 32, 48],
-            &[protocol::CellOverride {
-                cell: 6,
-                kind: 3,
-                data: 0x0001_0203,
-                light: 0,
-            }],
-        );
-        let phase = vec![
-            manifest.clone(),
-            entry[2].clone(),
-            entry[0].clone(),
-            protected_change,
-            plain_change.clone(),
-        ];
-        assert_eq!(columns.entry_map_data(phase.clone(), false), phase);
-        let opened_change = protocol::block_change(
-            [48, 32, 64],
-            &[protocol::CellOverride {
-                kind: OPEN_PLAZA_KIND,
-                ..plaza_cell(5, 0x0012_3456)
-            }],
-        );
-        assert_eq!(
-            columns.entry_map_data(phase, true),
-            [
-                manifest,
-                open,
-                columns.column((48, 48), true),
-                opened_change,
-                plain_change
-            ]
-        );
-
-        // The cells a refused edit puts back follow the variant.
-        let positions = [[50, 40, 70], [60, 40, 70], [50, 39, 70]];
-        let protected = columns.native_cells(&positions, false);
-        let opened = columns.native_cells(&positions, true);
-        assert_eq!(
-            (protected[&[50, 40, 70]].kind, protected[&[50, 40, 70]].data),
-            (23, 0x6012_3456)
-        );
-        assert_eq!(
-            (opened[&[50, 40, 70]].kind, opened[&[50, 40, 70]].data),
-            (24, 0x2012_3456)
-        );
-        assert_eq!(opened[&[60, 40, 70]].data, 0x2000_0001);
-        assert_eq!(opened[&[50, 39, 70]], protected[&[50, 39, 70]]);
-
-        // Captured columns past the entry's get their open variant too.
-        let mut owned = captured(80, 48, 40);
-        owned
-            .fields
-            .push(libretrv_codec::RawField::uint(4, 1 << 40));
-        owned.fields.push(libretrv_codec::RawField::uint(5, 1));
-        let file = load_captured(&[
-            CAPTURED_META.to_owned(),
-            column_line(80, 48, &owned),
-            r#"{"type":"end","columns":1,"bytes":0}"#.to_owned(),
-        ])
-        .unwrap();
-        columns.add_captured(&file);
-        assert_eq!(columns.protection().owned_columns, 2);
-        assert_eq!(columns.column((80, 48), false), owned);
-        let open = columns.column((80, 48), true);
-        assert!(open.field(OWNER_FIELD).is_none());
-        assert_eq!(open.field(2), owned.field(2), "nothing else to open");
-    }
-
-    #[test]
-    fn a_flat_column_of_protected_ground_opens_too() {
-        // An entry of plaza columns only: the flat layers are a plaza cell column.
-        let entry: Vec<RawMessage> = [(48, 48), (64, 48), (48, 64), (64, 64)]
-            .iter()
-            .map(|&(x, z)| plaza_message(x, z))
-            .collect();
-        let columns = HubColumns::from_entry(&entry).unwrap();
-        let cells_of = |message: &RawMessage| {
-            let data = wire::WorldMapData::from_raw(message).unwrap();
-            let column = KiwiColumn::decode(&kiwi::inflate_column(&data.column).unwrap()).unwrap();
-            assert!(
-                data.entry_column.is_none() && data.unknown_5.is_none(),
-                "no owner"
-            );
-            column.cell(0, 40, 0).unwrap()
-        };
-        let protected = cells_of(&columns.column((1024, -512), false));
-        let opened = cells_of(&columns.column((1024, -512), true));
-        assert!(protected.data & PROTECTED_CELL_BIT != 0, "{protected:?}");
-        assert_eq!(opened, open_cell(protected));
-        // libretrv-world's terrain keeps which cells are solid: the same in both variants.
-        let content = crate::world::tables::placeholder();
-        assert_eq!(
-            columns.terrain(&content.blocks).unwrap().beyond_top(),
-            Some(40)
-        );
-    }
-
     /// [`HubModel`]'s terrain of `entry`, the placeholder content's ground block.
     fn model_terrain(entry: &[RawMessage]) -> ColumnTerrain {
         let blocks = crate::world::tables::placeholder();
@@ -3236,62 +2191,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_model_reads_the_entry_as_the_older_path_did() {
+    fn a_hub_column_streams_from_the_encoded_store_alone() {
+        // The hub's model of the entry: every column streamed, in either variant, and every cell a
+        // refused edit puts back come from its decoded columns; the captured messages are gone.
         let mut entry = sample_entry();
         entry[2] = plaza_message(48, 64);
+        let plain = entry[0].clone();
         let model = HubModel::from_entry(&entry).unwrap();
-        let older = HubColumns::from_entry(&entry).unwrap();
-        // The same summary, flat bytes included, and the same protection but for the plaza's
-        // override cells, which the model holds in its cells.
-        assert_eq!(model.summary(), older.summary());
-        let (new, old) = (model.protection(), older.protection());
+        drop(entry);
+        let summary = model.summary();
         assert_eq!(
-            (new.owned_columns, new.unapplied_owners, new.override_cells),
-            (old.owned_columns, old.unapplied_owners, old.override_cells)
+            (
+                summary.entry_columns,
+                summary.edge_columns,
+                summary.flat_top
+            ),
+            (4, 4, Some(40))
+        );
+        let protection = model.protection();
+        assert_eq!(
+            (protection.owned_columns, protection.unapplied_owners),
+            (1, 3)
         );
         assert_eq!(
-            (new.protected_cells, new.hard_cells),
-            (old.protected_cells + 1, old.hard_cells + 1),
-            "the override of a stone cell with a kind-23 one"
+            (
+                protection.protected_cells,
+                protection.hard_cells,
+                protection.override_cells
+            ),
+            (257, 129, 1),
+            "the plaza's cells and its kind-23 override"
         );
         let blocks = crate::world::tables::placeholder();
-        let old_terrain = older.terrain(&blocks.blocks).unwrap();
         let terrain = model.terrain(&blocks.blocks).unwrap();
-        use libretrv_world::TerrainGenerator;
-        assert_eq!(terrain.spawn(), old_terrain.spawn());
-        assert_eq!(terrain.beyond_top(), old_terrain.beyond_top());
-        // Byte for byte as the older path where field 3 changes nothing: the plain columns in
-        // both variants, and the flat column at any origin.
-        for (i, &origin) in [(48, 48), (64, 48), (64, 64)].iter().enumerate() {
-            let at = [origin.0, origin.1];
-            for open in [false, true] {
-                let column =
-                    protocol::encoded_column(&terrain.encode_column(at, open, &[]).unwrap());
-                assert_eq!(
-                    inflated(&column),
-                    inflated(&older.column(origin, open)),
-                    "{origin:?} {open} ({i})"
-                );
-            }
-        }
+        let stream = |origin: [i32; 2], open| {
+            protocol::encoded_column(&terrain.encode_column(origin, open, &[]).unwrap())
+        };
+        let int = |message: &RawMessage, n| message.field(n).and_then(|f| f.value.as_int());
+        // A plain entry column: as captured when protected; its owner released when open.
+        assert_eq!(inflated(&stream([48, 48], false)), inflated(&plain));
+        assert_eq!(
+            inflated(&stream([48, 48], true)),
+            inflated(&open_message(&plain))
+        );
+        // The plaza: owner 1 applied when protected; no owner, field 5 set and its cells opened
+        // when open.
+        let protected = stream([48, 64], false);
+        let open = stream([48, 64], true);
+        assert_eq!(
+            [OWNER_FIELD, SET_OWNER_FIELD].map(|n| int(&protected, n)),
+            [Some(1), Some(1)]
+        );
+        assert_eq!(
+            [OWNER_FIELD, SET_OWNER_FIELD].map(|n| int(&open, n)),
+            [None, Some(1)]
+        );
+        let plaza = plaza_cell_of(0x6012_3456);
+        assert_eq!(column_of(&protected).cell(3, 40, 7), Some(plaza));
+        assert_eq!(column_of(&open).cell(3, 40, 7), Some(open_cell(plaza)));
+        // Past the entry, the flat column of the edge's layers, with no owner either way.
         for open in [false, true] {
-            let flat = terrain.encode_column([-32, 1024], open, &[]).unwrap();
-            assert_eq!(
-                inflated(&protocol::encoded_column(&flat)),
-                inflated(&older.column((-32, 1024), open))
-            );
+            let flat = stream([-32, 1024], open);
+            assert!(flat.field(OWNER_FIELD).is_none(), "{open}");
+            assert_eq!(column_of(&flat).top_solid_y(9, 9), Some(40), "{open}");
         }
-        // The refused edit's cell: the older path's native cells where field 3 set none.
-        let positions = [[50, 40, 70], [60, 40, 70], [50, 39, 70], [500, 40, -7]];
-        for open in [false, true] {
-            let native = older.native_cells(&positions, open);
-            for pos in positions {
-                let cell = terrain
-                    .cell_at(libretrv_world::BlockPos::from(pos))
-                    .map(|cell| if open { open_cell(cell) } else { cell });
-                assert_eq!(cell.as_ref(), native.get(&pos), "{pos:?} {open}");
-            }
-        }
+        // The spawn and the cells a refused edit puts back, from the same store.
+        use libretrv_world::{BlockPos, TerrainGenerator};
+        assert_eq!(
+            terrain.spawn(),
+            libretrv_world::Position::new(63.5, 41.0, 64.5)
+        );
+        let cell = |pos: [i32; 3]| terrain.cell_at(BlockPos::from(pos));
+        assert_eq!(cell([50, 40, 70]), Some(plaza));
+        assert_eq!(cell([5000, 40, -7]).map(|cell| cell.kind), Some(2));
         assert!(
             warm(&terrain, None).unwrap() >= 2 * 5,
             "four columns and the flat one"

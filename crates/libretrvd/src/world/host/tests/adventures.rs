@@ -209,6 +209,106 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
     assert_eq!(today[6].as_zigzag(), Some(1));
 }
 
+/// The Friday challenge's crystal: its use from the bag accepts its 24-hour adventure at once, the
+/// crystal its giver, and takes the crystal; a second use, the crystal gone, is cancelled. A
+/// challenge level reached (the coin game's tier) completes the adventure at the next tick.
+#[test]
+fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
+    const CRYSTAL: &str = "item/consumable/adventurecrystal/auto_24h_challenge_01";
+    const CHALLENGE: &str = "adv_auto_24hour_challenge_01";
+    let mut content = content();
+    let crystal = ItemDef {
+        category: "Items".into(),
+        adventure: Some(AdventureSource {
+            pool: vec![(CHALLENGE.into(), 1.0)],
+            ..AdventureSource::default()
+        }),
+        ..ItemDef::new(CRYSTAL)
+    };
+    let mut items = content.items.items.clone();
+    items.push(crystal);
+    content = content.with_items(ItemCatalog::from_items(items));
+    let metric = libretrv_content::tables::player_metric("ChallengesCompleted").unwrap();
+    let mut book = Activities::clone(&content.activities);
+    let challenge = Activity {
+        id: CHALLENGE.into(),
+        category: libretrv_content::tables::activity_category::AUTO,
+        claim: CLAIM.into(),
+        duration: 86_400.0,
+        objective: Objective {
+            kind: "metric".into(),
+            metric: Some(metric),
+            count: 1,
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(CHALLENGE.into(), challenge);
+    content.activities = Arc::new(book);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let held = libretrv_store::ItemRow {
+        container: ContainerKind::Adventure.index(),
+        slot: 0,
+        prefab: CRYSTAL.into(),
+        count: 1,
+        data: None,
+    };
+    f.store.items().write(alice, &[held], &[]).unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let session = SessionId(1);
+    let inventory = f.host.registry().inventory(session).unwrap();
+    let found = (inventory.items()).find(|(.., slot)| slot.item.prefab == CRYSTAL);
+    let item = i64::try_from(found.unwrap().2.item.id.0).unwrap();
+    assert_eq!(
+        f.host.registry().adventure_item(session, item).as_deref(),
+        Some(CHALLENGE)
+    );
+
+    // The use: the accept, its giver the crystal, then the crystal taken.
+    f.host.use_box(&mut f.store, session, item, 7);
+    let told = drain(&mut to_alice);
+    let accepted = deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    let [accept] = &accepted[..] else {
+        panic!("{} 0x23A deltas", accepted.len());
+    };
+    assert!(
+        accept
+            .windows(CHALLENGE.len())
+            .any(|w| w == CHALLENGE.as_bytes())
+    );
+    assert!(accept.windows(8).any(|w| w == item.to_le_bytes()));
+    let left = f.host.registry().inventory(session).unwrap();
+    assert_eq!(left.count_of(CRYSTAL), 0);
+    f.host.use_box(&mut f.store, session, item, 8);
+    assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 8)]);
+
+    // A coin game's tier reached: the adventure completes at the tick.
+    f.host.follow_adventures(&mut f.store);
+    assert!(drain(&mut to_alice).is_empty());
+    f.host.count_challenge(session);
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    let completed = frames
+        .iter()
+        .find(|frame| names(frame).contains(&"OnCompletedObjective".to_owned()));
+    assert!(completed.is_some(), "{frames:?}");
+    let record = f
+        .host
+        .members
+        .get(&session)
+        .unwrap()
+        .adventurer
+        .as_ref()
+        .unwrap();
+    assert!(record.reached(CHALLENGE));
+}
+
 /// A made-up spawn pad: a floor of stone under its walking floor, its plug, and the outpost's
 /// adventure giver and Adventurine merchant on the floor, as the archive's pads hold them, with a
 /// store trvd has no catalog for.
@@ -520,4 +620,69 @@ fn a_spawn_shrines_merchant_sells_its_catalog_for_adventurine() {
     let refused = protocol::purchase_completed(41, 0, false);
     assert_eq!(drain(&mut to_alice), [refused]);
     assert_eq!(held(&f), (100, 1));
+}
+
+/// A Novice world's Good Karma monkeys stand in its highlands hexes as their prefab's givers
+/// (`libretrv_world::npcs::good_karma`): a monkey's begin stands for the client's dialog, and its
+/// `RequestAdventure` takes its adventure with the monkey as the giver.
+#[test]
+fn a_good_karma_monkey_gives_its_adventure() {
+    use libretrv_world::worlds::ZoneLevel;
+    const MONKEY: &str = "npc/goodkarma/monkey_martialarts_ore_common";
+    const KARMA: &str = "adv_good_karma_ore_common";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let karma = Activity {
+        id: KARMA.into(),
+        category: libretrv_content::tables::activity_category::QUESTS,
+        claim: CLAIM.into(),
+        objective: Objective {
+            kind: "itemacquired".into(),
+            targets: vec!["item/crafting/ore_common".into()],
+            count: 250,
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(KARMA.into(), karma);
+    let pool = AdventureSource {
+        pool: vec![(KARMA.into(), 1.0)],
+        ..AdventureSource::default()
+    };
+    book.sources.insert(MONKEY.into(), pool);
+    content.activities = Arc::new(book);
+    let brains = [(MONKEY, "wanderer")];
+    content.npc_brains = Arc::new(libretrv_content::tables::NpcBrains::from_brains(brains));
+    let (entry, content) = (synthetic(), Arc::new(content));
+    let grounds = AdventureGrounds::blank();
+    let mut f = Fixture::start_with_grounds(None, entry, None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let world = f
+        .host
+        .create_tier_world(&mut f.store, admin, ZoneLevel::NOVICE, Some(42));
+    f.hub = world.unwrap().world.id;
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    let monkeys: Vec<_> = (instance.objects())
+        .filter(|object| object.path == MONKEY)
+        .map(|object| object.id)
+        .collect();
+    assert!(!monkeys.is_empty(), "no monkey in the Novice world");
+    let monkey = f.host.registry.object_entity(f.hub, monkeys[0]).unwrap();
+    let subject = i64::try_from(monkey.0).unwrap();
+
+    let session = SessionId(1);
+    f.host.world_interaction(&mut f.store, session, subject, 5);
+    assert!(drain(&mut to_alice).is_empty(), "the begin stands");
+    f.host
+        .request_adventure(&mut f.store, session, KARMA, subject);
+    let told = drain(&mut to_alice);
+    let accepted = deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    let [accept] = &accepted[..] else {
+        panic!("{} 0x23A deltas", accepted.len());
+    };
+    assert!(accept.windows(KARMA.len()).any(|w| w == KARMA.as_bytes()));
+    assert!(accept.windows(8).any(|w| w == monkey.0.to_le_bytes()));
 }

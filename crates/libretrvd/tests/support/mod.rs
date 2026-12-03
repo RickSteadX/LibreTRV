@@ -132,9 +132,6 @@ pub struct Options {
     /// The mobs `!spawn` brings into being (`libretrvd::world::content::MobCatalog::synthetic` for
     /// the observed births without an install); none by default, as on the placeholder content.
     pub mobs: Option<Arc<libretrvd::world::content::MobCatalog>>,
-    /// The mob births `!spawn` once copied ([`spawn_templates`]),
-    /// loaded but not used; none by default.
-    pub spawn_templates: Option<Arc<libretrvd::SpawnTemplates>>,
     /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
     pub map_stream: Option<libretrvd::MapStreamSettings>,
     /// How far an adventure world's columns stream; trvd's default radius when `None`.
@@ -148,8 +145,6 @@ pub struct Options {
     /// What lies past the hub's plaza (`world.map_beyond`, `world.map_seed`); trvd's default,
     /// ground generated with seed 0, when `None`.
     pub map_beyond: Option<libretrvd::MapBeyond>,
-    /// The store's product books (`world.product_books`); none by default.
-    pub product_books: Option<Arc<libretrvd::world::content::ProductBooks>>,
     /// The store's rows in place of data/store.yaml's; none by default.
     pub store_data: Option<Arc<libretrvd::world::content::StoreData>>,
     /// The blueprints `!stamp` places; none by default.
@@ -182,13 +177,11 @@ impl Default for Options {
             class_numbering: None,
             chat_accounts: Vec::new(),
             mobs: None,
-            spawn_templates: None,
             map_stream: None,
             adventure_stream: None,
             stream_pacing: libretrvd::StreamPacing::IMMEDIATE,
             map_columns: None,
             map_beyond: None,
-            product_books: None,
             store_data: None,
             blueprints: None,
             world_content: None,
@@ -210,13 +203,11 @@ struct Settings {
     class_numbering: Option<libretrvd::ClassNumbering>,
     chat_accounts: Vec<i64>,
     mobs: Option<Arc<libretrvd::world::content::MobCatalog>>,
-    spawn_templates: Option<Arc<libretrvd::SpawnTemplates>>,
     map_stream: Option<libretrvd::MapStreamSettings>,
     adventure_stream: Option<libretrvd::MapStreamSettings>,
     stream_pacing: libretrvd::StreamPacing,
     map_columns: Option<Arc<libretrvd::CapturedColumns>>,
     map_beyond: Option<libretrvd::MapBeyond>,
-    product_books: Option<Arc<libretrvd::world::content::ProductBooks>>,
     store_data: Option<Arc<libretrvd::world::content::StoreData>>,
     blueprints: Option<Arc<libretrvd::Blueprints>>,
     world_content: Option<Arc<libretrv_world::WorldContent>>,
@@ -287,13 +278,11 @@ impl Harness {
                 class_numbering: options.class_numbering,
                 chat_accounts: options.chat_accounts,
                 mobs: options.mobs,
-                spawn_templates: options.spawn_templates,
                 map_stream: options.map_stream,
                 adventure_stream: options.adventure_stream,
                 stream_pacing: options.stream_pacing,
                 map_columns: options.map_columns,
                 map_beyond: options.map_beyond,
-                product_books: options.product_books,
                 store_data: options.store_data,
                 blueprints: options.blueprints,
                 world_content: options.world_content,
@@ -335,9 +324,6 @@ impl Harness {
         if let Some(mobs) = &settings.mobs {
             builder = builder.mobs(Arc::clone(mobs));
         }
-        if let Some(templates) = &settings.spawn_templates {
-            builder = builder.spawn_templates(Arc::clone(templates));
-        }
         if let Some(stream) = settings.map_stream {
             builder = builder.map_stream(stream);
         }
@@ -349,9 +335,6 @@ impl Harness {
         }
         if let Some(beyond) = settings.map_beyond {
             builder = builder.map_beyond(beyond);
-        }
-        if let Some(books) = &settings.product_books {
-            builder = builder.product_books(Arc::clone(books));
         }
         if let Some(data) = &settings.store_data {
             builder = builder.store_data(Arc::clone(data));
@@ -646,93 +629,8 @@ pub fn global_join(name: &str) -> RawMessage {
 
 /// Standard base64 with padding, as trvcap writes it.
 pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut word = [0u8; 3];
-        word[..chunk.len()].copy_from_slice(chunk);
-        let n = u32::from(word[0]) << 16 | u32::from(word[1]) << 8 | u32::from(word[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-/// `[uleb type][uleb length][body]`.
-pub fn component(kind: u64, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    libretrv_codec::wire::put_varint(&mut out, kind);
-    libretrv_codec::wire::put_varint(&mut out, body.len() as u64);
-    out.extend_from_slice(body);
-    out
-}
-
-/// A made-up override list in the official framing (never captured bytes): a transform, ability
-/// slots with one pointer to entity 501, a home block with a yaw, and two components trvd leaves
-/// alone.
-fn template_overrides() -> Vec<u8> {
-    let mut transform = vec![0x0c, 0x34];
-    for value in [1.0f32, 2.0, 3.0] {
-        transform.extend(value.to_le_bytes());
-    }
-    transform.push(0x1e);
-    let mut pointer = vec![0x00];
-    let path = b"abilities/npc/made_up_swipe";
-    libretrv_codec::wire::put_varint(&mut pointer, path.len() as u64);
-    pointer.extend_from_slice(path);
-    libretrv_codec::wire::put_varint(&mut pointer, libretrv_codec::wire::zigzag_encode(501));
-    pointer.extend_from_slice(&[0x71, 0x02, 0x1e]);
-    let mut slots = vec![0x3e, 0x04, 0x5e];
-    libretrv_codec::wire::put_varint(&mut slots, pointer.len() as u64);
-    slots.extend(pointer);
-    slots.extend_from_slice(&[0x08, 0x1e]);
-    let mut home = vec![0xfc, 0x01, 0x30, 0x02, 0x04, 0x06, 0xa4, 0x03];
-    home.extend(0.5f32.to_le_bytes());
-    home.push(0x1e);
-    [
-        component(0x2E, &transform),
-        component(0x16, &slots),
-        component(0x56, &home),
-        component(0xD4, b"\x13\x1e"),
-        component(0x76, b"\x1e\x0bmeleeattack\x1e"),
-    ]
-    .concat()
-}
-
-/// A made-up activation with the four components of the official one.
-fn template_activation() -> Vec<u8> {
-    [
-        component(0x58, b"\x00\x12\x1e"),
-        component(0x26, b"\x10\x02\x1e"),
-        component(0x0E, b"\x08\x1e"),
-        component(0x76, b"\x00\x04\x1e"),
-    ]
-    .concat()
-}
-
-/// A made-up `trv-spawn-templates/1` file holding one template per asset path of `paths`,
-/// loaded as trvd loads it.
-pub fn spawn_templates(paths: &[&str]) -> Arc<libretrvd::SpawnTemplates> {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("mobs.jsonl");
-    let mut text = String::from("{\"type\":\"meta\",\"format\":\"trv-spawn-templates/1\"}\n");
-    for path in paths {
-        text += &format!(
-            "{{\"type\":\"template\",\"asset_path\":\"{path}\",\"world_kind\":10,\
-             \"entity\":500,\"abilities\":[501],\"components\":[46,22,86,212,118],\
-             \"hostile\":true,\"overrides\":\"{}\",\"activation\":\"{}\"}}\n",
-            base64(&template_overrides()),
-            base64(&template_activation())
-        );
-    }
-    text += &format!("{{\"type\":\"end\",\"templates\":{}}}\n", paths.len());
-    std::fs::write(&file, text).unwrap();
-    Arc::new(libretrvd::SpawnTemplates::load(&file).unwrap())
+    use base64ct::Encoding;
+    base64ct::Base64::encode_string(bytes)
 }
 
 /// The login follow-up as the real client sends it: `{0: account, 1: AUTH_RESP2 field 1,

@@ -145,18 +145,19 @@ fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
 
 #[test]
 fn a_roll_values_the_stats_by_rarity_and_level() {
-    // Maximum health: 100 a tier; a Shadow1 piece (tier 8) has a 0-star value of 720 to 800, and
-    // a 5-star value its star gain times that (forge.yaml's, else tuning's 1.5).
+    // Maximum health: 105 a tier where data/gear_values.yaml has no row; a Shadow2 hat (tier 9)
+    // has a 0-star value of 850.5 to 945, and a 5-star value its star gain times that
+    // (forge.yaml's, else tuning's 1.5).
     let def = hat(0);
     let gains = &crate::forge::ForgeData::builtin().star_gain;
-    let gain = gains.of(stat_kind::MAXIMUM_HEALTH, item_rarity::SHADOW1);
-    let rolled = roll(&def, item_rarity::SHADOW1, 2, 7, gear()).unwrap();
-    assert_eq!((rolled.rarity, rolled.level), (item_rarity::SHADOW1, 2));
+    let gain = gains.of(stat_kind::MAXIMUM_HEALTH, item_rarity::SHADOW2);
+    let rolled = roll(&def, item_rarity::SHADOW2, 2, 7, gear()).unwrap();
+    assert_eq!((rolled.rarity, rolled.level), (item_rarity::SHADOW2, 2));
     // The primary and the two secondaries a Shadow piece drops with, 0x100 field 3 counting them.
     assert_eq!((rolled.rolls.len(), rolled.secondaries), (3, 2));
     let first = &rolled.rolls[0];
     assert_eq!((first.stat, first.op, first.boosts), (2, 1, 0));
-    assert!((720.0..=800.0).contains(&first.value), "{}", first.value);
+    assert!((850.5..=945.0).contains(&first.value), "{}", first.value);
     let ratio = f64::from(first.top / first.value);
     assert!((ratio - gain.unwrap_or(1.5)).abs() < 1e-5, "{ratio}");
     // Each roll's modifier adds its amount at the piece's level, or its percent.
@@ -169,10 +170,10 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
     }
     // The same seed rolls the same piece; another seed another; a level past 5 is 5.
     assert_eq!(
-        roll(&def, item_rarity::SHADOW1, 2, 7, gear()),
+        roll(&def, item_rarity::SHADOW2, 2, 7, gear()),
         Some(rolled.clone())
     );
-    assert_ne!(roll(&def, item_rarity::SHADOW1, 2, 8, gear()), Some(rolled));
+    assert_ne!(roll(&def, item_rarity::SHADOW2, 2, 8, gear()), Some(rolled));
     assert_eq!(roll(&def, 0, 9, 1, gear()).unwrap().level, 5);
     // An item that is no gear has nothing to roll.
     assert_eq!(roll(&ItemDef::new("item/zq_potion"), 0, 0, 1, gear()), None);
@@ -202,21 +203,36 @@ fn a_dropped_piece_below_radiant_rolls_the_official_values() {
         assert_eq!((epic.rolls[0].value, epic.rolls[0].top), (78.0, 137.0));
         assert_eq!(epic.secondaries, 2);
     }
-    // The Legendary hat's 362 (INFERRED) has no 5-star value: forge.yaml's star gain gives it.
-    let gains = &crate::forge::ForgeData::builtin().star_gain;
-    let gain = gains.of(MAXIMUM_HEALTH, item_rarity::LEGENDARY).unwrap();
-    let legendary = roll(&hat(0), item_rarity::LEGENDARY, 0, 1, gear()).unwrap();
-    assert_eq!(legendary.rolls[0].value, 362.0);
-    assert!((f64::from(legendary.rolls[0].top) - 362.0 * gain).abs() < 0.01);
-    // A Relic weapon, trvd's own range, stays above the Legendary one.
-    let relic = range(
-        PHYSICAL_DAMAGE,
-        sword.item_type,
+}
+
+/// A zone-9 drop's Legendary hat and weapon roll aw's values (OBSERVED, 26 hats and faces and 17
+/// weapons at zones 2 to 13, one range whatever the zone), and so do Relic to Shadow 2's
+/// primaries, a ladder that tuning's own Shadow 3 still tops.
+#[test]
+fn a_zone_9_legendary_rolls_in_the_aw_range() {
+    use stat_kind::{MAXIMUM_HEALTH, PHYSICAL_DAMAGE};
+    let mut sword = sword();
+    sword.gear.as_mut().unwrap().rolls[0].stat = PHYSICAL_DAMAGE.stat;
+    for seed in 0..20 {
+        let hat = roll(&hat(0), item_rarity::LEGENDARY, 0, seed, gear()).unwrap();
+        assert_eq!(kinds(&hat)[0], MAXIMUM_HEALTH);
+        assert_eq!((hat.rolls[0].value, hat.rolls[0].top), (316.0, 429.0));
+        let weapon = roll(&sword, item_rarity::LEGENDARY, 0, seed, gear()).unwrap();
+        assert_eq!((weapon.rolls[0].value, weapon.rolls[0].top), (155.0, 214.0));
+    }
+    let primary = |rarity| range(PHYSICAL_DAMAGE, sword.item_type, rarity, 0, gear()).0;
+    let ladder = [
         item_rarity::RELIC,
-        0,
-        gear(),
-    );
-    assert!(relic.0 > 214.0, "{relic:?}");
+        item_rarity::RESPLENDENT,
+        item_rarity::SHADOW1,
+        item_rarity::SHADOW2,
+    ]
+    .map(primary);
+    assert_eq!(ladder, [232.0, 309.0, 386.0, 506.0]);
+    assert!(primary(item_rarity::SHADOW3) > 506.0);
+    let health = |rarity| range(MAXIMUM_HEALTH, item_type::HAT, rarity, 0, gear()).0;
+    assert_eq!(health(item_rarity::SHADOW1), 826.0);
+    assert!(health(item_rarity::SHADOW2) > 826.0);
 }
 
 #[test]
@@ -644,4 +660,71 @@ fn a_new_stellar3_weapon_rolls_the_official_values_and_a_stored_one_keeps_its_ow
         .data
         .settle(&libretrv_content::tables::GemTiers::default());
     assert_eq!(loaded.data, ItemData::Gear(stored));
+}
+
+/// The admin's restat (D10): a Radiant hat stored with trvd's old health is raised to its row,
+/// 5,266.2 at 0 stars and 5,290.8 at 5, in the store, its level and boosts kept. A dry run first
+/// finds it and writes nothing, and a second run finds nothing more.
+#[test]
+fn restat_rescales_a_stored_radiant_hat_and_a_dry_run_changes_nothing() {
+    use libretrv_content::tables::{GemTiers, ItemCatalog};
+    use libretrv_store::{Actor, ItemHolder, ItemRow, Store};
+
+    use super::restat::restat_stored;
+    use crate::inventory::{Item, ItemData, row_data};
+
+    let def = hat(item_rarity::RADIANT1);
+    let mut old = roll(&def, item_rarity::RADIANT1, 3, 1, gear()).unwrap();
+    old.rolls[0].value = 1_300.0;
+    old.rolls[0].top = 1_430.0;
+    old.restat();
+    let item = Item {
+        id: crate::EntityId(7),
+        prefab: def.path.clone(),
+        data: ItemData::Gear(old.clone()),
+        locked: None,
+        decay: Vec::new(),
+    };
+    let mut store = Store::open_in_memory().unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let account = store.accounts().allow(admin, "zq-hat", None).unwrap().id;
+    let row = ItemRow {
+        container: 203,
+        slot: 4,
+        prefab: def.path.clone(),
+        count: 1,
+        data: row_data(&item, None).unwrap(),
+    };
+    store.items().write(account, &[row], &[]).unwrap();
+    let catalog = ItemCatalog::from_items(vec![def.clone()]);
+    let with = (&catalog, &GemTiers::default(), gear());
+    let stored = |store: &mut Store| store.items().load(account).unwrap()[0].data.clone();
+    let before = stored(&mut store);
+
+    let found = restat_stored(&mut store, with, admin, false).unwrap();
+    assert_eq!(found.len(), 1);
+    let holder = ItemHolder::Account {
+        account,
+        container: 203,
+    };
+    assert_eq!((found[0].holder, found[0].slot), (holder, 4));
+    // At 3 stars, three fifths of the way from the row's 0-star value to its 5-star one.
+    let (stat, op, was, now) = found[0].stats[0];
+    assert_eq!((stat, op, was), (2, 1, old.stats[0].amount));
+    assert!(
+        (now - (5266.2 + 0.6 * (5290.8 - 5266.2))).abs() < 0.05,
+        "{now}"
+    );
+    assert_eq!(stored(&mut store), before, "a dry run writes nothing");
+
+    restat_stored(&mut store, with, admin, true).unwrap();
+    let after = stored(&mut store).unwrap();
+    let ItemData::Gear(raised) = serde_json::from_value(after).unwrap() else {
+        panic!("not gear");
+    };
+    let roll = &raised.rolls[0];
+    assert!((roll.value - 5266.2).abs() < 0.01 && (roll.top - 5290.8).abs() < 0.05);
+    assert_eq!((raised.level, raised.stats[0].amount), (3, now));
+    let again = restat_stored(&mut store, with, admin, false).unwrap();
+    assert!(again.is_empty(), "raised once");
 }

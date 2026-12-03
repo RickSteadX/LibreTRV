@@ -5,7 +5,7 @@
 //! (`WorldHost::pay_mastery`, `WorldHost::chest_rewards`); and its Patron, which lasts as long as
 //! the days given ([`WorldHost::expire_patrons`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,6 +19,7 @@ use libretrv_store::{
     RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
 };
 use libretrv_world::inventory::InventoryUpdate;
+use libretrv_world::market::BOUGHT_SLOTS_KEY;
 use libretrv_world::new_start;
 use libretrv_world::stats::Granted;
 use libretrv_world::{
@@ -31,8 +32,8 @@ use super::doublers::Doubled;
 use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
-    Catalog, Cost, GRANT_EXPANSION, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product,
-    PurchaseRefusal, granted_collectable,
+    Catalog, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_PLAYER_CLASS,
+    GRANT_RECIPE, Product, PurchaseRefusal, granted_collectable,
 };
 
 /// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
@@ -48,6 +49,9 @@ pub(crate) struct Given {
     pub(crate) online: bool,
     /// A purchase's own update of the buyer's items and wallet, which its answer carries.
     pub(crate) update: Option<RawMessage>,
+    /// A purchase's own update that settles the buy-once key its answer's update held pending,
+    /// for the frame after the answer's.
+    pub(crate) settled: Option<RawMessage>,
     /// What the Dragon Coin Boosts its player holds added to a claim's give, for the end of the
     /// frame that tells it ([`WorldHost::deliver_doubled`]).
     pub(super) doubled: Option<Doubled>,
@@ -215,7 +219,7 @@ impl WorldHost {
         let mut given: Vec<(i64, &str)> = (product.collectables.iter())
             .map(|(kind, key)| (*kind, key.as_str()))
             .collect();
-        let mut expansions = 0_u32;
+        let (mut expansions, mut slots) = (0_u32, 0_u32);
         for (kind, target, count) in &product.grants {
             let recipe = content.recipes.get(target);
             let lacked = recipe.filter(|r| r.needs_unlock && !known.contains(&r.id));
@@ -224,6 +228,7 @@ impl WorldHost {
                 GRANT_ITEM => *items.entry(target).or_default() += count,
                 GRANT_RECIPE if lacked.is_some() => unlocks.push(entry(RECIPE_COLLECTION, target)),
                 GRANT_EXPANSION => expansions = expansions.saturating_add(*count),
+                GRANT_AUCTION_SLOT => slots = slots.saturating_add(*count),
                 GRANT_PLAYER_CLASS if !owned.contains(&class) => {
                     unlocks.push(entry(CLASS_COLLECTION, &class));
                     let id = content.classes.by_key(&class).map(|class| class.id);
@@ -255,8 +260,19 @@ impl WorldHost {
         let bags = bags.map_err(|_| Refused(NotAllowed))?;
         let bag_mark = bags.map(|size| serde_json::json!(size));
         let bag_marks = bag_mark.iter().map(|size| (new_start::BAG_SLOTS_KEY, size));
+        // Listing slots bought, their total kept with the purchase; none past the client's 36.
+        let slot_total = (slots > 0)
+            .then(|| {
+                let had: u32 = self.stored_extra(store, account, BOUGHT_SLOTS_KEY);
+                let most = content.trading.market.buyable_slots();
+                (had < most).then(|| had.saturating_add(slots).min(most))
+            })
+            .flatten();
+        let slot_mark = slot_total.map(|total| serde_json::json!(total));
+        let slot_marks = slot_mark.iter().map(|total| (BOUGHT_SLOTS_KEY, total));
         let marks: Vec<(&str, &serde_json::Value)> = (marks.iter().copied())
             .chain(bag_marks)
+            .chain(slot_marks)
             .chain(doubled_marks.map(|(key, value)| (*key, value)))
             .collect();
         // A boost bought while one of its kind runs (FACT reason 12).
@@ -274,7 +290,8 @@ impl WorldHost {
         let timed = patron.filter(|_| days > 0);
         let timed = timed.map(|(key, _)| Timed { key, days, now_ms });
         let gives_money = product.gives_credits > 0 || product.gives_cubits > 0;
-        let nothing = items.is_empty() && unlocks.is_empty() && bags.is_none();
+        let nothing =
+            items.is_empty() && unlocks.is_empty() && bags.is_none() && slot_total.is_none();
         if nothing && !gives_money && timed.is_none() {
             return Err(Refused(PurchaseRefusal::AlreadyOwn));
         }
@@ -298,8 +315,17 @@ impl WorldHost {
             .into_iter()
             .map(|(p, n)| ItemStack::new(p, n))
             .collect();
+        // A purchase's buy-once key passes a pending stage: 0xA6 f12 in its answer's frame, then f8
+        // in the next, f12 emptied (OBSERVED, na's free class coin deal). The unlocks' update
+        // leaves it out.
+        let pending: BTreeSet<String> = (product.once.clone())
+            .filter(|_| matches!(cost, Cost::Paid(..)))
+            .into_iter()
+            .collect();
         let before = shown.and_then(|(session, entity)| {
-            Some((self.player_profile(store, session)?, self.own_ids(entity)))
+            let mut before = self.player_profile(store, session)?;
+            before.entitlements.extend(pending.iter().cloned());
+            Some((before, self.own_ids(entity)))
         });
         let starter = self.entry.starter_items();
         let commit = |store: &mut Store, filled: &[_], emptied: &[_]| {
@@ -343,10 +369,14 @@ impl WorldHost {
             self.count_purchase(session);
         }
         let began = timed.is_some_and(|timed| self.lengthened(store, account, timed.key));
+        if let Some(total) = slot_total {
+            self.slots_bought(store, account, total);
+        }
         let Some((session, entity)) = shown else {
             return Ok(Given {
                 online: false,
                 update: None,
+                settled: None,
                 doubled,
             });
         };
@@ -357,7 +387,8 @@ impl WorldHost {
         self.route(others, None);
         let build = |wallet: &Wallet, claims: Option<&Delta>| {
             let items = &content.items;
-            let update = protocol::bought_update(entity.0, &change.update, wallet, items, claims);
+            let shown = (wallet, &pending);
+            let update = protocol::bought_update(entity.0, &change.update, shown, items, claims);
             update
                 .inspect_err(|error| error!(%error, "a purchase's own update did not build"))
                 .ok()
@@ -380,6 +411,9 @@ impl WorldHost {
             let earned = (&learnt[..], &collected[..]);
             self.show_unlocked(store, session, (&before, &ids), earned, play);
         }
+        if unlocks.iter().any(|unlock| unlock.kind == CLASS_COLLECTION) {
+            self.class_badges_due(session);
+        }
         if let Some((_, level)) = patron.filter(|_| began) {
             self.tell_patron(session, level);
         }
@@ -387,9 +421,19 @@ impl WorldHost {
         let wallet = store.wallets().get(account).unwrap_or(wallet);
         // Listed after any claims the unlocks gave, which their own updates told.
         let receipt = receipt.and_then(|receipt| self.list_new(store, account, vec![receipt]));
+        let held = (!pending.is_empty())
+            .then(|| self.player_profile(store, session))
+            .flatten();
+        let settled = held.and_then(|profile| {
+            let settled = protocol::entitlements_settled(entity.0, &profile.entitlements);
+            settled
+                .inspect_err(|error| error!(%error, "a purchase's entitlements did not settle"))
+                .ok()
+        });
         Ok(Given {
             online: true,
             update: build(&wallet, receipt.as_ref()).filter(|_| !told),
+            settled,
             doubled,
         })
     }

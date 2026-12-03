@@ -413,8 +413,9 @@ pub struct WorldConfig {
     /// ([`crate::world::content::BaseStats::of`]).
     #[serde(default)]
     pub base_stats: Option<PathBuf>,
-    /// A spawn template file written by `trvcap spawn-templates` ([`crate::SpawnTemplates`]):
-    /// read and checked, but no longer used.
+    /// Read but no longer used: the mob births `trvcap spawn-templates` once cut from a capture.
+    /// `!spawn` builds its mobs from the install's prefabs. The key can go
+    /// ([`Config::warnings`]).
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
     /// A folder of dungeon kits (docs/research/w11-dungeons.md): its subfolders, each a
@@ -446,8 +447,9 @@ pub struct WorldConfig {
     /// force, only while it is listed. Empty (the default), none is.
     #[serde(default)]
     pub live_events: Vec<String>,
-    /// A product-book file written by `trvcap product-books`
-    /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used.
+    /// Read but no longer used: the store's books `trvcap product-books` once cut from a capture.
+    /// The store answers from its class table and data/store.yaml. The key can go
+    /// ([`Config::warnings`]).
     #[serde(default)]
     pub product_books: Option<PathBuf>,
     /// A store file of data/store.yaml's form (`crate::world::content::StoreData::with_file`),
@@ -1193,6 +1195,19 @@ impl Config {
                 "no longer used: each account's own ownership decides its badges; the key can go",
             );
         }
+        if self.world.spawn_templates.is_some() {
+            warnings.push(
+                "world.spawn_templates",
+                "no longer used: !spawn builds its mobs from the install's prefabs; the key can go",
+            );
+        }
+        if self.world.product_books.is_some() {
+            warnings.push(
+                "world.product_books",
+                "no longer used: the store answers from its class table and data/store.yaml; the \
+                 key can go",
+            );
+        }
         if !self.relay.upstream_as.is_empty() {
             warnings.push(
                 "relay.upstream_as",
@@ -1378,11 +1393,6 @@ impl Config {
                 "a file written by trvcap cornerstone",
             ),
             (
-                "world.spawn_templates",
-                &world.spawn_templates,
-                "a file written by trvcap spawn-templates",
-            ),
-            (
                 "world.dungeons",
                 &world.dungeons,
                 "a folder of dungeon kits",
@@ -1419,18 +1429,11 @@ impl Config {
                 );
             }
         }
-        issues.empty_paths(&[
-            (
-                "world.product_books",
-                &world.product_books,
-                "a file written by trvcap product-books",
-            ),
-            (
-                "world.store",
-                &world.store,
-                "a file of data/store.yaml's form",
-            ),
-        ]);
+        issues.empty_paths(&[(
+            "world.store",
+            &world.store,
+            "a file of data/store.yaml's form",
+        )]);
         let stem = &world.starter_class;
         if !crate::world::classes::CLASS_NUMBERS
             .iter()
@@ -2036,11 +2039,9 @@ admin:
                 ],
             ),
             (world("base_stats: ''"), &["world.base_stats"]),
-            (world("spawn_templates: ''"), &["world.spawn_templates"]),
             (world("dungeons: ''"), &["world.dungeons"]),
             (world("dungeon_archive: ''"), &["world.dungeon_archive"]),
             (world("live_events: [christmas]"), &["world.live_events"]),
-            (world("product_books: ''"), &["world.product_books"]),
             (
                 MINIMAL.replace("/srv/trv/content/hub.world-shared.jsonl", "''"),
                 &["world.entry_content"],
@@ -2213,21 +2214,6 @@ admin:
     }
 
     #[test]
-    fn spawn_templates_name_a_file() {
-        let text = MINIMAL.replace(
-            "world:\n",
-            "world:\n  spawn_templates: /srv/trv/content/s1.spawn-templates.jsonl\n",
-        );
-        assert_eq!(
-            parse(&text).unwrap().world.spawn_templates,
-            Some(PathBuf::from("/srv/trv/content/s1.spawn-templates.jsonl"))
-        );
-        // Not tied to loopback: the file holds mob births, no player's data.
-        let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
-        assert!(parse(&lan).is_ok());
-    }
-
-    #[test]
     fn dungeons_name_a_folder() {
         assert_eq!(parse(MINIMAL).unwrap().world.dungeons, None);
         let text = MINIMAL.replace("world:\n", "world:\n  dungeons: /srv/trv/dungeons\n");
@@ -2240,19 +2226,25 @@ admin:
     }
 
     #[test]
-    fn product_books_name_a_file() {
-        let text = MINIMAL.replace(
-            "world:\n",
-            "world:\n  product_books: /srv/trv/content/s1.product-books.jsonl\n",
-        );
-        assert_eq!(
-            parse(&text).unwrap().world.product_books,
-            Some(PathBuf::from("/srv/trv/content/s1.product-books.jsonl"))
-        );
-        assert_eq!(parse(MINIMAL).unwrap().world.product_books, None);
-        // Not tied to loopback: the books are the store's catalogue.
-        let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
-        assert!(parse(&lan).is_ok());
+    fn an_old_product_books_key_loads_with_a_warning() {
+        // The owner's s4 and the rig's configs, and ./libretrv until now, name both retired files:
+        // such a config still loads, the keys only warned of, whatever they name.
+        for path in ["/srv/trv/content/s1.product-books.jsonl", "''"] {
+            let text = MINIMAL.replace(
+                "world:\n",
+                &format!(
+                    "world:\n  product_books: {path}\n  spawn_templates: /srv/trv/s1.spawn-templates.jsonl\n"
+                ),
+            );
+            let config = parse(&text).unwrap();
+            let keys: Vec<String> = config.warnings().into_iter().map(|w| w.key).collect();
+            assert_eq!(
+                keys,
+                ["world.spawn_templates", "world.product_books"],
+                "{path}"
+            );
+        }
+        assert!(parse(MINIMAL).unwrap().warnings().is_empty());
     }
 
     #[test]

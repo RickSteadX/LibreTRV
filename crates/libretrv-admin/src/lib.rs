@@ -41,17 +41,17 @@ pub use request::{
     AccountPrivilegeParams, AccountResetProfileParams, AllowPendingParams, AuditTailParams,
     CLASS_LEVEL_MAX, CollectionListParams, CollectionParams, CollectionsMode,
     CornerstoneImportParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GIVEN_STATS_MAX,
-    GRANT_MAX, GearGrantParams, GemGrantParams, ITEM_SEARCH_MAX, ImportApplyParams,
-    ImportSkipParams, InventoryGrantParams, InventoryRemoveParams, ItemSearchKind,
-    ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX, METHODS,
-    MOB_SPAWN_MAX, MasteryGrantParams, MasterySetParams, MobSpawnParams, MobTitanParams,
-    PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
-    PUPPET_WANDER_MAX, PrivilegeName, ProgressionAction, ProgressionSetParams, PuppetActParams,
-    PuppetAction, PuppetAddParams, PuppetParams, RARITY_MAX, Request, SubclassSetParams,
-    WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams, WorldParams,
-    WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldRegenParams, WorldResetParams, WorldTpParams, WorldUnprotectParams, WorldZoneParams,
-    XP_GRANT_MAX, XpGrantParams,
+    GRANT_MAX, GearGrantParams, GearRestatParams, GemGrantParams, ITEM_SEARCH_MAX,
+    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
+    ItemSearchKind, ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX,
+    MASTERY_LEVEL_MAX, METHODS, MOB_SPAWN_MAX, MasteryGrantParams, MasterySetParams,
+    MobSpawnParams, MobTitanParams, PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS,
+    PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX, PrivilegeName, ProgressionAction,
+    ProgressionSetParams, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, RARITY_MAX,
+    Request, SubclassSetParams, WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams,
+    WorldDungeonPlaceParams, WorldParams, WorldPlaceObjectParams, WorldProtectParams,
+    WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
+    WorldUnprotectParams, WorldZoneParams, XP_GRANT_MAX, XpGrantParams,
 };
 pub use request::{
     AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams,
@@ -62,7 +62,10 @@ pub use request::{
     InviteCreateParams, InviteRevokeParams, SetupCodeParams, SignupMode,
 };
 pub use request::{CHALLENGE_MINUTES_MAX, ChallengeStartParams, GoldenThreadParams};
-pub use request::{ClubParams, CraftingSkillParams, GARDEN_AGE_MAX, GardenAgeParams};
+pub use request::{
+    ClubIdParams, ClubParams, ClubRestoreParams, CraftingSkillParams, GARDEN_AGE_MAX,
+    GardenAgeParams,
+};
 pub use request::{
     DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, TOME_CHARGE_MAX, TomeSetParams,
 };

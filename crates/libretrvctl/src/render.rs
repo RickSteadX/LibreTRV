@@ -18,7 +18,9 @@ use libretrv_admin::results::{
     WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport, WorldSummary,
     WorldTravel, ZoneReport,
 };
-use libretrv_admin::results::{ListingCancelled, ListingReport, TradePostReport};
+use libretrv_admin::results::{
+    DetachedClub, GearRestatReport, ListingCancelled, ListingReport, PurgedClub, TradePostReport,
+};
 
 /// Message names `puppet status` lists, most received first.
 const TOP_RECEIVED: usize = 15;
@@ -982,6 +984,98 @@ pub(crate) fn club_disbanded(out: &mut dyn Write, club: &ClubSummary) -> io::Res
     )
 }
 
+/// `gear restat`: each stat of each piece, its amount before and after.
+pub(crate) fn gear_restat(out: &mut dyn Write, report: &GearRestatReport) -> io::Result<()> {
+    let verb = if report.applied {
+        "raised"
+    } else {
+        "would raise (dry run; --apply writes)"
+    };
+    writeln!(out, "{verb} {} pieces", report.pieces.len())?;
+    if report.pieces.is_empty() {
+        return Ok(());
+    }
+    let mut table = Table::new([
+        "HOLDER",
+        "CONTAINER",
+        "SLOT",
+        "PREFAB",
+        "RARITY",
+        "STAT",
+        "OP",
+        "BEFORE",
+        "AFTER",
+    ])
+    .right_aligned(&[1, 2, 4, 5, 6, 7, 8]);
+    for piece in &report.pieces {
+        for stat in &piece.stats {
+            table.row([
+                piece.holder.clone(),
+                piece
+                    .container
+                    .map_or_else(|| "-".to_owned(), |c| c.to_string()),
+                piece.slot.to_string(),
+                clean(&piece.prefab),
+                piece.rarity.to_string(),
+                stat.stat.to_string(),
+                stat.op.to_string(),
+                format!("{:.1}", stat.before),
+                format!("{:.1}", stat.after),
+            ]);
+        }
+    }
+    table.write(out)
+}
+
+/// `club detached`.
+pub(crate) fn detached_clubs(out: &mut dyn Write, clubs: &[DetachedClub]) -> io::Result<()> {
+    if clubs.is_empty() {
+        return writeln!(out, "no detached clubs");
+    }
+    let mut table = Table::new([
+        "ID",
+        "NAME",
+        "KIND",
+        "WORLD",
+        "DISBANDED",
+        "CHEST SLOTS",
+        "PLACED SLOTS",
+    ])
+    .right_aligned(&[5, 6]);
+    for club in clubs {
+        table.row([
+            club.id.to_string(),
+            club.name.clone(),
+            if club.vault { "vault" } else { "world" }.to_owned(),
+            club.world.to_string(),
+            club.disbanded_at.to_string(),
+            club.chest_slots.to_string(),
+            club.placed_slots.to_string(),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `club restore`.
+pub(crate) fn club_restored(out: &mut dyn Write, club: &ClubSummary) -> io::Result<()> {
+    writeln!(
+        out,
+        "restored club {} {} (its world {}; its Master told)",
+        club.id,
+        clean(&club.name),
+        club.world
+    )
+}
+
+/// `club purge`.
+pub(crate) fn club_purged(out: &mut dyn Write, purged: &PurgedClub) -> io::Result<()> {
+    writeln!(
+        out,
+        "purged club {} and its world {} ({} block edits, {} objects)",
+        purged.id, purged.world, purged.edits, purged.objects
+    )
+}
+
 /// `world create`.
 pub(crate) fn world_created(out: &mut dyn Write, world: &WorldSummary) -> io::Result<()> {
     match world.tier {
@@ -1156,10 +1250,10 @@ pub(crate) fn privilege(
         "account {}: privilege {} ({}); {}",
         clean(&report.account.to_string()),
         report.privilege,
-        if report.privilege >= 400 {
-            "staff"
-        } else {
-            "player"
+        match report.privilege {
+            1000.. => "developer",
+            400.. => "staff",
+            _ => "player",
         },
         if report.online {
             "its player has it now"

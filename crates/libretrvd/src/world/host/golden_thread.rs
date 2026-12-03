@@ -16,6 +16,7 @@
 //! | `cornerstoneClaimed` | a plot claimed (`plots`) |
 //! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`) |
 //! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
+//! | `statTotal` | the player's power rank at each change (`tally`), the one stat a step names |
 //!
 //! The begin on a `scriptable` NPC (a Qubesly), the Rally Blade or a hub board stands unanswered,
 //! as the official server left it (OBSERVED, 3 of 3 Qubesly begins, the Rally Blade's and the
@@ -92,12 +93,14 @@ pub(super) fn completed(member: &super::Member, id: &str) -> bool {
 pub(super) struct Standing {
     metrics: Vec<i64>,
     skills: Option<[u32; libretrv_world::crafting::PROFESSIONS]>,
+    /// Its stats' totals by stat type, while it is in a world.
+    stats: Vec<i64>,
     content: Arc<libretrv_world::WorldContent>,
 }
 
 impl Standing {
-    /// A `metric`'s counter, a `professionRank`'s rank in the first profession it names, 0 for
-    /// any other objective.
+    /// A `metric`'s counter, a `professionRank`'s rank in the first profession it names, a
+    /// `statTotal`'s first stat, 0 for any other objective.
     pub(super) fn of(&self, objective: &Objective) -> i64 {
         match objective.kind_folded().as_str() {
             "metric" => {
@@ -119,6 +122,13 @@ impl Standing {
                     let level = self.content.professions.level(value, skill);
                     i64::try_from(level).unwrap_or(i64::MAX)
                 })
+            }
+            "stattotal" => {
+                let stat = objective
+                    .stats
+                    .first()
+                    .and_then(|at| usize::try_from(*at).ok());
+                stat.and_then(|at| self.stats.get(at).copied()).unwrap_or(0)
             }
             _ => 0,
         }
@@ -205,6 +215,7 @@ impl WorldHost {
                 .map(|tally| tally.values().to_vec())
                 .unwrap_or_default(),
             skills: Some(self.stored_crafting(store, account).skills()),
+            stats: Vec::new(),
             content: Arc::clone(self.registry.content()),
         }
     }
@@ -221,6 +232,11 @@ impl WorldHost {
                 .registry
                 .crafting(session)
                 .map(|crafting| crafting.skills()),
+            stats: self.registry.stats(session).map_or_else(Vec::new, |stats| {
+                (0..libretrv_world::stats::STAT_COUNT)
+                    .map(|stat| stats.integer(stat))
+                    .collect()
+            }),
             content: Arc::clone(self.registry.content()),
         }
     }

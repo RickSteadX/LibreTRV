@@ -767,6 +767,46 @@ impl Profiles<'_> {
         Ok(true)
     }
 
+    /// Gameplay grants of `granted` (each a collection kind and key, as
+    /// [`Profiles::grant_collection_local`] writes one) with a gameplay write of `account`'s
+    /// slots ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or
+    /// none: what a used item unlocks, stored with the item's take. Returns, for each of
+    /// `granted`, whether the account did not have it before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Profiles::grant_collection_local`] and [`crate::Items::write`]; nothing is written
+    /// then.
+    pub fn grant_collections_with_items(
+        &mut self,
+        account: AccountId,
+        granted: &[(&str, &str)],
+        (filled, emptied): (&[ItemRow], &[(u32, u32)]),
+    ) -> Result<Vec<bool>> {
+        let now = ts::now();
+        let tx = self.store.conn.transaction()?;
+        accounts::ensure_exists(&tx, account)?;
+        let mut new = Vec::with_capacity(granted.len());
+        for &(kind, key) in granted {
+            let entry = CollectionEntry {
+                kind: kind.to_owned(),
+                key: key.to_owned(),
+                unlocked_at: Some(now),
+            };
+            validate_collection(&entry)?;
+            let added = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO collections (account_id, kind, key, unlocked_at, modified_locally)
+                     VALUES (?1, ?2, ?3, ?4, 1)",
+                )?
+                .execute(params![account, kind, key, Ts(now)])?;
+            new.push(added > 0);
+        }
+        items::write(&tx, account, filled, emptied)?;
+        tx.commit()?;
+        Ok(new)
+    }
+
     /// Gameplay removal of `key` of collection kind `kind`. Returns whether the account had it.
     pub fn remove_collection_local(
         &mut self,

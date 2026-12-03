@@ -109,6 +109,8 @@ pub struct Drawn {
     pub items: Vec<ItemStack>,
     /// The finds' effects.
     pub found: Vec<Found>,
+    /// The places in `items` of the gear pieces Magic Find raised ([`crate::drops`]), rising.
+    pub raised: Vec<usize>,
 }
 
 fn always() -> f32 {

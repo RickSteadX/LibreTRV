@@ -646,6 +646,7 @@ fn the_login_notices_follow_the_official_order() {
         name: "Tester",
         named: false,
         world: &world,
+        clubs: &[],
     });
     let inner: Vec<Vec<u32>> = frames
         .iter()
@@ -2271,6 +2272,35 @@ fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
 }
 
 // The world change
+
+#[test]
+fn leaving_the_geode_hub_sends_world_transfer_f1_1() {
+    // Out of the geode hub to the hub: {0: 3, 1: 1, 3: 10, 4: 10, 6: "hub"} (OBSERVED, the
+    // new-account capture); into it field 2 instead, and neither between other worlds.
+    let out =
+        wire::WorldTransfer::from_raw(&world_transfer(WorldKind::GeodeHub, WorldKind::Hub, "hub"))
+            .unwrap();
+    assert_eq!(
+        (out.unknown_0, out.unknown_1, out.unknown_2),
+        (Some(TRANSFER_KIND), Some(TRANSFER_FROM_GEODE_HUB), None)
+    );
+    assert_eq!(
+        (out.from_world_kind, out.to_world_kind),
+        (Some(10), Some(10))
+    );
+    let into = wire::WorldTransfer::from_raw(&world_transfer(
+        WorldKind::Adventure,
+        WorldKind::GeodeHub,
+        GEODE_PORTAL_KEY,
+    ))
+    .unwrap();
+    assert_eq!(
+        (into.unknown_1, into.unknown_2),
+        (None, Some(TRANSFER_GEODE_HUB))
+    );
+    let plain = world_transfer(WorldKind::Hub, WorldKind::Adventure, "");
+    assert!(plain.field(1).is_none() && plain.field(2).is_none());
+}
 
 #[test]
 fn a_world_change_takes_the_official_forms() {

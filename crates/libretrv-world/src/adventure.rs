@@ -62,6 +62,7 @@ pub mod underground;
 
 pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
 pub use lots::{LOT_BASE, LOT_DEPTH};
+pub(crate) use seats::{Top, chosen};
 pub(crate) use shapes::LiquidKind;
 pub use underground::ORE_KIND;
 pub(crate) use underground::{CAVE_AIR, ore_cell, ore_name};
@@ -77,10 +78,10 @@ use underground::{
     CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CaveField, narrowing,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/21`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/22`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes. A
 /// shape family's own change bumps its own version, which the id also holds (`shapes`).
-pub const ADVENTURE_VERSION: u32 = 21;
+pub const ADVENTURE_VERSION: u32 = 22;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -1053,10 +1054,7 @@ impl<'a> Heights<'a> {
             return both;
         }
         let natural = self.natural(x, z);
-        let both = (
-            self.ground.padded(x, z, &natural).base(&natural),
-            natural.wet,
-        );
+        let both = (self.ground.padded(x, z, &natural).floor, natural.wet);
         self.at.insert((x, z), both);
         both
     }
@@ -1943,7 +1941,7 @@ impl AdventureGround {
             return self.sky_made(sky, x, z).top_solid();
         }
         let natural = self.natural_at(x, z);
-        self.padded(x, z, &natural).base(&natural)
+        self.padded(x, z, &natural).floor
     }
 
     /// The top of the water over the block column `(x, z)`: a lake's ([`Lakes`]), the sea's,
@@ -2055,7 +2053,7 @@ impl AdventureGround {
         let zone = natural.zone;
         let shape = self.shape_of(zone);
         let pad = self.padded(x, z, &natural);
-        let height = pad.base(&natural);
+        let height = pad.floor;
         heights.at.insert((x, z), (height, natural.wet));
         let water = self.water_of(zone, natural.wet);
         let floor = mix(self.seed ^ mix((x as u64) ^ mix(z as u64)));
@@ -2952,16 +2950,6 @@ impl AdventureGround {
         layers.top.unwrap_or(layers.surface)
     }
 
-    /// The highest `y` of the canopy over the block column `(x, z)` ([`Canopy`]), where one covers
-    /// it: the top of its upper level's run (`AdventureGround::levels`); never in the Sky Realm.
-    #[must_use]
-    pub fn canopy_top(&self, x: i32, z: i32) -> Option<i32> {
-        if self.sky.is_some() {
-            return None;
-        }
-        self.levels(x, z).upper
-    }
-
     /// Whether a cave opens the surface of the block column `(x, z)`: never in the Sky Realm.
     #[must_use]
     pub fn open(&self, x: i32, z: i32) -> bool {
@@ -3412,19 +3400,16 @@ impl OreGround for AdventureGround {
                     return None;
                 }
                 let profile = self.profile_alone(x, z);
-                // On an upper level by a draw where the column has one (design wg2 3.6).
-                if let Some(top) = profile.upper().filter(|_| draw & 1 == 1) {
-                    let fits = kind
+                // On one of its levels within the kind's heights, by the draw where both are
+                // (design wg2 3.5): the ground's top where no cave opens it, or the upper level's.
+                let fits = |top: &Top| {
+                    let within = kind
                         .heights
-                        .is_none_or(|[low, high]| (low..high).contains(&top));
-                    return (top > profile.water + 1 && fits).then_some(top);
-                }
-                let open = profile.shaft <= profile.height;
-                let height = profile.height;
-                let fits = kind
-                    .heights
-                    .is_none_or(|[low, high]| (low..high).contains(&height));
-                (height > profile.water + 1 && !open && fits).then_some(height)
+                        .is_none_or(|[low, high]| (low..high).contains(&top.y));
+                    let open = top.open_ground() && profile.shaft <= profile.height;
+                    top.y > profile.water + 1 && within && !open
+                };
+                chosen(profile.levels().tops(), draw, fits).map(|top| top.y)
             }
             Place::Floor => self.floor_seat(kind, draw, x, z),
         }
@@ -3451,10 +3436,17 @@ impl HarvestGround for AdventureGround {
     }
 
     /// Off the spawn's plateau, a lot and a dungeon's ground: on the top a land column's cell over
-    /// its ground (off the shore, the water and a cave's opening), or its canopy's where its
+    /// its ground (off the shore, the water and a cave's opening) or its upper level's, the one
+    /// within `heights`, by the draw where both are (design wg2 3.5); its canopy's where its
     /// zone's ground has a canopy; on the canopy only there; on a cave's covered floor; or the
     /// sea's top cell over the water.
-    fn seat(&self, spot: Spot, draw: u64, x: i32, z: i32) -> Option<Seat> {
+    fn seat(
+        &self,
+        spot: Spot,
+        draw: u64,
+        [x, z]: [i32; 2],
+        heights: Option<[i32; 2]>,
+    ) -> Option<Seat> {
         let (dx, dz) = (
             f64::from(x) + 0.5 - self.spawn[0],
             f64::from(z) + 0.5 - self.spawn[1],
@@ -3484,8 +3476,14 @@ impl HarvestGround for AdventureGround {
                 // Dry ground, a hollow below the sea's level too (INFERRED: the official rates
                 // are per land column, the spires' dry hollows among them); no liquid over the
                 // top nor in its cell ([`AdventureGround::liquid_top`]).
-                let dry = height >= profile.water && !profile.layers.flush() && height + 1 < 256;
-                (dry && !shore && profile.shaft > height && !profile.bare).then(|| open(height + 1))
+                let dry = height >= profile.water && !profile.layers.flush();
+                let ground = dry && !shore && profile.shaft > height && !profile.bare;
+                let fits = |top: &Top| {
+                    let cell = top.y + 1;
+                    let within = heights.is_none_or(|[low, high]| (low..high).contains(&cell));
+                    within && cell < 256 && (ground || !top.open_ground())
+                };
+                chosen(profile.levels().tops(), draw, fits).map(|top| open(top.y + 1))
             }
             Spot::Sea => {
                 let sea = profile.water == SEA_LEVEL && profile.layers.liquid == LiquidKind::Water;

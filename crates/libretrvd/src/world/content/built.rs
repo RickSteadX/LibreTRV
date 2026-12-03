@@ -10,6 +10,7 @@
 //! | Component | Fields | Source |
 //! |---|---|---|
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
+//! | 0xA2 mount state | 0 mounted, 1 slot, 2 kind, in the others' view of a player only | [`PlayerProfile::mount`], what its client last told ([`protocol::MountState`]: a copy toggles f0 itself, FACT); the own entity keeps the client's defaults |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
 //! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then the passive of its active class's subclass at slot type 34 (the subclass class's file's subclass item), then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`libretrv_content::tables::ClassLook::abilities_at`]) |
 //!
@@ -2271,6 +2272,14 @@ impl PlayerBuilder {
                 FLASK_USER => {
                     entity.push(&self.flask_user(profile)?);
                 }
+                protocol::CONVEYANCE_COMPONENT => match &profile.mount {
+                    Some(mount) => {
+                        entity.push(&mount.body());
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
                 protocol::CRAFTING_COMPONENT => {
                     entity.push_raw(wire, protocol::crafting_body(&profile.crafting)?);
                 }
@@ -2842,17 +2851,22 @@ impl PlayerBuilder {
     }
 
     /// The attachments 0x178 of `profile`'s player: the worn skin's parts, head scale and effect
-    /// mappings (`super::costume`), in a polymorph dressed with another body than its rig's the
-    /// parts, head scale and mappings of that body (FACT `FUN_14073ee90`; the Lunar Lancer's); the
-    /// other forms keep the class's (ours); `None` without a skin.
+    /// mappings (`super::costume`); in a polymorph the parts, head scale and mappings of the skin's
+    /// body for the form's costume key (f15, else its skeleton f2: the Lunar Lancer's transform
+    /// body, the Dracolyte's dragon, the Dino Tamer's dino), as the form's start dresses it again
+    /// (FACT `FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`; a form with
+    /// parts of its own, f18, is not run); the class's when the skin has no such body (ours: the
+    /// exe takes the player prefab's, `FUN_14073eb80`); `None` without a skin.
     fn attachments(&self, profile: &PlayerProfile) -> Result<Option<Body>, BuildError> {
         let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
             return Ok(None);
         };
-        let form = (profile.form.as_ref()).filter(|form| form.costume != form.skeleton);
+        let form = profile.form.as_ref();
         let (parts, head_scale, effects) = match form.and_then(|form| skin.creature(&form.costume))
         {
-            Some(body) => (&body.parts, body.head_scale, &body.effects),
+            // A body without a head scale draws its head at 0x178's own 1.0, which a form's
+            // whole 0x178 then says, so that the class's scale is not kept.
+            Some(body) => (&body.parts, body.head_scale.or(Some(1.0)), &body.effects),
             None => (&skin.parts, skin.head_scale, &skin.effects),
         };
         let parts: Vec<Part> = parts.iter().map(skin_part).collect();

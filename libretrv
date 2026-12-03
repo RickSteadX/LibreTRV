@@ -208,10 +208,8 @@ scan_file() {
 		[[ ${f##*/} == *starter* ]] && key=1
 		cand starter_cornerstone "$key $created" "$f"
 		;;
-	product-books/1) cand product_books "$created" "$f" ;;
-	spawn-templates/1) cand spawn_templates "$created" "$f" ;;
 	world-entry/1) SKIPPED+=("$f: an older cut; trvd reads the world-entry/2 file (trvcap world-entry --without-own-entity)") ;;
-	profile-template/1 | component-stubs/1 | class-templates/1) SKIPPED+=("$f: trvd no longer reads ${fmt%/*} files") ;;
+	profile-template/1 | component-stubs/1 | class-templates/1 | product-books/1 | spawn-templates/1) SKIPPED+=("$f: trvd no longer reads ${fmt%/*} files") ;;
 	'') SKIPPED+=("$f: not a content file (no trvcap header)") ;;
 	*) SKIPPED+=("$f: unknown content ($fmt)") ;;
 	esac
@@ -368,7 +366,7 @@ cmd_import() {
 	done
 
 	say "importing into $(show "$DATA"):"
-	for slot in install dungeon_archive dungeons lairs props entry geode_entry base_stats starter_cornerstone product_books spawn_templates; do
+	for slot in install dungeon_archive dungeons lairs props entry geode_entry base_stats starter_cornerstone; do
 		best=$(pick "$slot")
 		[[ -n $best ]] || continue
 		place "$slot" "$best"
@@ -600,11 +598,6 @@ EOF
 		if [[ -n $path && $(pair_key "$path") == "$(pair_key "$(state_path geode_entry)")" ]]; then
 			opt map_columns geode_map_columns '    '
 		fi
-	fi
-	if [[ -n $(state_get product_books)$(state_get spawn_templates) ]]; then
-		printf '  # Read and checked at start, no longer used (deploy/trvd.example.yaml).\n'
-		opt product_books product_books
-		opt spawn_templates spawn_templates
 	fi
 	cat <<EOF
 

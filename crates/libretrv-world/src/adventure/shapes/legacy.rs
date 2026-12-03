@@ -7,14 +7,13 @@ use libretrv_content::kiwi::Cell;
 
 use super::{Add, ComposeAt, Layers, Seeds, Shape};
 use crate::adventure::{
-    BLEND, BiomeGround, Canopy, SEA_LEVEL, SHORE_BLEND, SOIL_DEPTH, SOIL_SPREAD, SOIL_WAVELENGTH,
-    fractal,
+    BiomeGround, Canopy, SEA_LEVEL, SHORE_BLEND, SOIL_DEPTH, SOIL_SPREAD, SOIL_WAVELENGTH, fractal,
 };
 use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, BiomeGen};
 
 /// Its version in the profile id.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// How sharply a sub-biome's ground meets its biome's: the noise steps over which the one turns
 /// into the other (ours).
@@ -188,11 +187,14 @@ impl Shape for Legacy {
         layers
     }
 
+    /// Read only where a world holds a redone zone (design wg2 3.12): there a land row reaches
+    /// [`super::DEFAULT_REACH`] as the redone rows do (owner question 2, its recommended answer),
+    /// a sea's [`SHORE_BLEND`]. A world of legacy rows alone keeps the blend before the shapes.
     fn reach(&self) -> f64 {
         if self.row.ground.shore.is_some() {
             SHORE_BLEND
         } else {
-            BLEND
+            super::DEFAULT_REACH
         }
     }
 

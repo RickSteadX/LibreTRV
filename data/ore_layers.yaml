@@ -69,11 +69,11 @@ layers:
   ore_fire_cryptic:          # OBSERVED: Neon City; no cryptic ore (value 10) at all, no cave node
     - {shape: mound20, place: surface, rate: 0.165, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}  # 0.17; golden in 11 %
     - {shape: small5, place: surface, rate: 0.2, values: {3: 1}}           # fire 0.21
-  ore_giantlands:            # OBSERVED: Irradium (29) on the upper level, the other ores on the lower one; trvd's lower level is open, the official under an overhang
+  ore_giantlands:            # OBSERVED: Irradium (29) on the upper level (the plates), the other ores on the lower one (the floor, most under the plates); rates per 1,000 land columns of either level, tuned on the two-level ground
     - {shape: mound12, place: surface, rate: 0.45, values: {29: 1}, heights: [100, 256]}     # 0.34 per 1,000 land columns
-    - {shape: mound20, place: surface, rate: 0.41, values: {0: 72, 1: 18, 2: 10}, heights: [0, 100], mix: [{value: 7, chance: 0.13}, {value: 4, chance: 0.08, from: 1}]}   # 0.12; somber in 13 to 25 %, golden in 8 %
-    - {shape: small5, place: surface, rate: 4.35, values: {30: 1}, heights: [0, 100]}         # Emberslag 1.22
-    - {shape: small5, place: surface, rate: 0.165, values: {3: 1}, heights: [0, 100]}         # fire 0.045
+    - {shape: mound20, place: surface, rate: 0.13, values: {0: 72, 1: 18, 2: 10}, heights: [0, 100], mix: [{value: 7, chance: 0.13}, {value: 4, chance: 0.08, from: 1}]}   # 0.12; somber in 13 to 25 %, golden in 8 %
+    - {shape: small5, place: surface, rate: 1.35, values: {30: 1}, heights: [0, 100]}         # Emberslag 1.22
+    - {shape: small5, place: surface, rate: 0.066, values: {3: 1}, heights: [0, 100]}         # fire 0.045
   dinosaur_forest_lower01:   # INFERRED: the Primal Preserve's ore comes from one of its own layers (it lists no ore_ layer); OBSERVED its nodes, no cave node
     - {shape: mound20, place: surface, rate: 0.61, values: {0: 66, 1: 26, 2: 8}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.65 (the cinnabar beside it left out, a spill); golden in 5 to 15 %
     - {shape: small5, place: surface, rate: 0.15, values: {3: 1}}          # fire 0.145

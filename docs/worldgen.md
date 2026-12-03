@@ -303,7 +303,9 @@ their shapes. The client's alternate biomes (zone f20) stay unused, as in the of
 layers its template lists (WORLD_DATA f9), not from its biome family: each layer row holds a density of points per
 16 × 16 column and its prefabs' weights (OBSERVED, the aw capture's spawn points plus births, levels 0 to 13), where
 they stand (the ground's top; `sea_floor` for the Lost Isles' layer; a y band for the dino forest's canopy layer and
-the giantlands' two levels) and nothing else. A column is laid once, from the seed, when it enters a player's stream
+the giantlands' two levels) and nothing else. On a column of two levels (a slab or a canopy over the floor, a cavern
+floor its shape names under a crust) a point stands on the level its band holds, and a point of no band (the
+invasion's, a biome rule's) on either, by a draw of the column; a pack stands on its point's level. A column is laid once, from the seed, when it enters a player's stream
 circle: single mobs, 6 or more blocks apart, none within 32 of the spawn or its mob's search. A point wakes with a
 living player within 64 blocks in 3D (the nearest first, up to 24 a player and 128 a world, ours) and carries its
 zone's tags; a killed one stays dead until the world is reset. From Elite, 1.7 % (3.5 % from Uber) of the layer
@@ -315,8 +317,8 @@ through `world.live_events` (Turkeytopia OBSERVED; the Shadows' Eve layers take 
 Measured against the table on four seeds (levels 2, 4, 7 and 10, every third column of ±2,880 blocks): fae 0.11 to
 0.13 points a column (0.134), candy 0.22 to 0.26 (0.27), dino forest 0.41 to 0.47 (0.49, the upper layer at y about
 104), the isles 0.071 to 0.077 (0.082) on the sea floor at y 18 to 35, peaceful 0.02 to 0.04 (0.026). The giantlands
-hold 0.21 to 0.24 against the official 0.42: trvd's lower level covers about a quarter of the zone and no upper level
-overhangs it, so most lower-layer points find no ground. Not made: the Good Karma NPCs' layers, the Lost Isles'
+(levels 10 and 13, 4 seeds, 3,200 map columns) hold 0.21 on the floor and 0.18 on the plates (0.224 and 0.196),
+0.39 a column in all. Not made: the Good Karma NPCs' layers, the Lost Isles'
 `oceanspawns_lesser` sharks (never born in view), the Uber-12 `levelbanded` layers and the invasion's three tags
 (masked in the capture).
 
@@ -348,8 +350,10 @@ INFERRED one shrine a starting zone, the world spawn one of them. The install sh
   stands one cell over its floor.
 - **Its ground and cells**: flat at its floor under its footprint, easing back around it; no plant, decoration, cave
   mouth, surface ore, lot or wild mob beside it. Its cells take the place of the ground, colours as structure, every
-  block protected and with the no-item bit as the Sky Realm's arrival's (OBSERVED there, UNKNOWN on a land shrine);
-  an upward updraft source lifts its air current as in the Sky Realm (section 11). The world map lists it as an
+  block protected and with the no-item bit but the ore (kind 27), which breaks and gives its ore (OBSERVED, the
+  tutorial's mining pits: within 8 blocks of the 35 signs and carts 124 ore cells carry neither bit and 4,464 rock
+  cells both; no ore cell of aw's carries either); an upward updraft source lifts its air current as in the Sky Realm
+  (section 11). The world map lists it as an
   outpost (type 6) at its beam (ours). The profile id names the shrines (`shrines=<digest>`); version 17 brought
   them, so a stored world of version 16 is made anew.
 - **The arrival**: the spawn's column tops out at the beam, which stops no player, so a player arrives on it and
@@ -357,8 +361,11 @@ INFERRED one shrine a starting zone, the world spawn one of them. The install sh
   its beam, falling; INFERRED that the official arrival began on the beam. The respawn and the void's rescue go to
   the same spawn.
 - **Its objects** stand as the world's (form A), turned with the pad, each NPC creature running its brain as the
-  official server bore them (docs/flows.md, Spawn shrines); one anchored under the walking floor (the
-  Qubesly) stands on it (ours). The sign record and event NPCs are left out. trvd serves the giver, born with its offer in its 0x336 s1.0
+  official server bore them (docs/flows.md, Spawn shrines). Each stands where the official server's do: a station or
+  a sign in its anchor's cell; an NPC born there, or in the cell over a kind-76 anchor, risen out of the blocks it is
+  born in, else dropped onto the first under it short of another object's cell (OBSERVED: the tutorial village's and
+  the Highlands outposts' objects at their anchors' heights, the Qubesly over their anchors on the floor, the mining
+  signs on their rocks). The sign record and event NPCs are left out. trvd serves the giver, born with its offer in its 0x336 s1.0
   as the client's prompt needs (FACT; docs/flows.md, Adventures), the workbench and the donation bench, the Loot Collector, the Rejuvenation Station and the personal
   chest, and the Outpost Merchant, the pentapod and the armor forge as stores, born with the official catalogs
   data/merchants.yaml holds (docs/flows.md, Merchants). The Rally Blade, the how-to sign and the Qubesly stand as
@@ -437,7 +444,9 @@ harvest layers an official zone lists (WORLD_DATA f9), one pass a layer, by the 
 - **Measured** (OBSERVED, the adventure worlds' capture, natural plants only; research aw/plants): rates per
   10,000 land columns of the biome path do not depend on the zone level; within a layer no two plants stand
   closer than 6 blocks, plants of two layers overlap; cave plants (`caves01_harvesting`) are not spaced, 1.2 to 2.3
-  per 1,000 covered floors. The Primal Preserve's plants all stand on its canopy. Wild Trovian Mana is
+  per 1,000 covered floors. The Primal Preserve's plants all stand on its canopy. On a ground of two levels a top
+  plant stands on the floor or the upper level, the one its `heights` hold, by a draw where both do (the Uplands'
+  ferns on both, its powercells on the plates). Wild Trovian Mana is
   `mana_active`, a live event's swap of a biome's `mana_*_inactive` layer (data/adventure_worlds.yaml
   `wild_mana_*`, config `world.live_events`): the rotation is the config's. The Lost Isles' buoys
   (`harvesting/buoy_*`) are entities at the sea's top, 0.46 per 10,000 water columns.
@@ -538,7 +547,8 @@ A zone's layers are its official template's that have a row (a zone of trvd's ow
   nodes per 1,000 eligible columns stay once a candidate within the kind's spacing of one of higher priority is
   dropped. A layer's candidates are the same in every zone that lists it. A surface seed stands on a land top (off
   the shore, a cave's mouth, the spawn's plateau, a lot and a dungeon's ground, within the kind's heights: the
-  giantlands' upper level from 100); a floor seed on one of the column's covered floors.
+  giantlands' upper level from 100, its floor under it; where a column's two levels both suit, one by the seed's
+  draw); a floor seed on one of the column's covered floors.
 - **Cells**: a node's cells under its seed's layer replace the ground; above the ground (or a floor) they fill air
   only standing on the ground or on more of the node; grass under a surface node's ore shows its soil (OBSERVED:
   dirt under 76 % of the official nodes' lowest cells). Each node takes one value by weight, then each mix-in by
@@ -579,8 +589,8 @@ capture.
 ### What stays ours
 
 The carving and every cave shape: trvd's caves are fewer and larger (0.1 to 3.2 a 10,000 columns, against 2.5 to 22),
-none under ground lower than 72 (Neon City, the swamp, the spires, the Primal Preserve hold 0.3 to 3.4 % officially),
-and the two-level biome has no overhang, so its Emberslag lies on the open lower level. Not made: the recipe ore,
+none under ground lower than 72 (Neon City, the swamp, the spires, the Primal Preserve hold 0.3 to 3.4 % officially).
+Not made: the recipe ore,
 the somber and cinnabar nodes lying past their own biomes (about 0.3 % of the nodes), the Long Shade ores (no
 capture), and the Iridescent and Wrathflame egg fragments from mining (no rate seen).
 
@@ -607,6 +617,13 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   blocks or more from the large dungeon's plug, and the natural ground under it and around it rises and falls by 16
   blocks at most (tuning.yaml `dungeons`). Each one's root's plug lies one cell above the median natural ground
   around its footprint, read 2 and 4 blocks out (OBSERVED: within 1 block for 22 of 34 matched official records).
+- In a zone of two levels (the Sundered Uplands, map flag f29), half the lair sites stand on the upper level, the
+  plates, and half on the floor (INFERRED from its two lair layers, `lair_giantlands_topside` and `_underside`;
+  OBSERVED 8 of its 17 lairs and recipe lairs over y 100, the rest under). An upper one needs a plate under 3 in 4 of
+  the points around it and stands at their median top; the plate is levelled to its floor over its footprint and
+  eased back over its ramp, and the floor under it stays. A shrine or a large dungeon stands on the plates where
+  that holds (OBSERVED 3 of 4 outposts). The map record of a dungeon on the upper level sets f6, the client's
+  upper-level marker (FACT, `FUN_14052cf50`; OBSERVED, all 11 records over y 100 set it, none under).
 - With `world.dungeon_archive`, the dungeon archive's `lair` and `shrine` kits load too, each named by its path
   (`lair/candy/cookie`), in its land folder's biome, with its path's class (data/kits.yaml). A kit stays out of every
   draw, placeable by name only, without a biome or boss spot, with the five-star tag 77, as an archive kit with a
@@ -624,7 +641,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   them from the configured folder and never redistributes them.
 - It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each stands
   in its zone. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
-  (below) reaches the spawn's plateau, or one past the world's height holds none.
+  (below) reaches the spawn's plateau, or one past the world's height holds none. A redone ground's dry land under
+  the sea's level is no shore: the Uplands' floor holds lairs there.
 - Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground is
   cut down to it and lower ground raised, and eases back to the natural ground over 8 to 24 blocks around them: the
   ramp is half the largest step from the floor to that ground. Where two dungeons' ramps meet, the ground blends
@@ -638,7 +656,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   world gets no such fill: its air there is already its carves (ours). So the flat floor is the ground's, and the
   rooms under it are dug out by this rule; under some surface plates (sandworm, faetemple) it opens a large cavern
   walled by natural ground. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire
-  bit 29, as in the official dungeons, so only a blast breaks a wall and it gives nothing
+  bit 29, as in the official dungeons, so only a blast breaks a wall and it gives nothing (the ore excepted, as in
+  every structure: section 6)
   ([research/drops.md](research/drops.md) section 1). A kit's dirt and stone stand as hard dirt and hard stone (kinds
   50 and 51, 500 hardness where theirs is 200, so the block tool cannot break them), as 78 % and 99.3 % of those
   voxels do in the official lairs (OBSERVED); a Shadow Tower room keeps them, the official tower's being UNKNOWN.
@@ -965,7 +984,8 @@ its plug at local (0, 12, −23) facing 2), placed as the spawn's shrine (sectio
 unturned, so that each of its anchors stands where the capture's object stood (OBSERVED: Qubesly at (64.5, −40.5), the
 feed trough at (53.5, −35.5), the horseshoe forge, the class changer, the hub portal, the barbershop, the novice bench, the
 chest, the Loot Collector, the refiller, the two signs, Sebastian and his two idle copies, the rooster, chickens and bees,
-each of the 14 checked at its captured column), its floor the spawn's plateau. The peaceful tutorial zone's list
+16 of them checked at their captured cells, height included; the rooster stands a cell lower, the official one on its
+kind-76 anchor, a cell trvd leaves out), its floor the spawn's plateau. The peaceful tutorial zone's list
 `target_peaceful_tutorial_sebastian` gives each of its hexes within six rings of the spawn the archive's
 `tutorial/peaceful_sebastian` (Sebastian and his horse), on the hex's site as another starting hex's shrine, and three of
 each of the archive's `tutorial/mining_pit` pads (the pit with its mining cart and sign, the rock and the small rock, their

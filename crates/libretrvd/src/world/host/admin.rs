@@ -471,6 +471,12 @@ impl WorldHost {
         report
     }
 
+    /// Reads this thread's chests from the store again, after the admin's restat of stored gear
+    /// changed its rows (`Registry::reload_chests`).
+    pub(crate) fn reload_chests(&mut self, store: &mut Store) -> Result<(), WorldError> {
+        self.registry.reload_chests(store)
+    }
+
     // admin
 
     /// `world.create`: creates the world (audited with the admin), then loads it.
@@ -506,7 +512,8 @@ impl WorldHost {
     }
 
     /// `world.tp` within a world: `account`'s player gets `TeleportTo (at)`, as the recall's in the
-    /// hub, and its client moves it there. `false` when it is in no world.
+    /// hub, and its client moves it there; the columns there follow at once
+    /// ([`WorldHost::send_burst`]). `false` when it is in no world.
     pub(crate) fn teleport(&mut self, account: AccountId, at: [f32; 3]) -> bool {
         let Some(session) = self.session_of_account(account) else {
             return false;
@@ -519,6 +526,7 @@ impl WorldHost {
             vec![crate::protocol::teleport_to(entity, at)],
             Delivery::Reliable,
         );
+        self.send_burst(session, at);
         true
     }
 

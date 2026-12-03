@@ -640,6 +640,47 @@ fn columns_that_leave_the_circle_go_again_as_the_model_has_them() {
 }
 
 #[test]
+fn a_teleport_sends_the_destinations_entry_set_in_one_frame() {
+    // An admin's world.tp far out while streaming is held after the join: the columns nearest the
+    // destination in the official spiral, TELEPORT_BURST of them, queued at once.
+    let mut f = Fixture::streaming(MapStreamSettings::default());
+    f.host.set_stream_pacing(StreamPacing::OFFICIAL);
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let mut map = f.maps.remove(&1).unwrap();
+    f.step(1, [0.0, 0.0, 0.0]);
+    assert!(
+        streamed(drain_frames(&mut map)).is_empty(),
+        "held after the join"
+    );
+    let to = [2_000.5, 41.0, -300.5];
+    assert!(f.host.teleport(alice, to));
+    let frames = drain_frames(&mut map);
+    assert_eq!(frames.len(), 1, "one frame");
+    let burst = streamed(
+        frames[0]
+            .iter()
+            .map(|column| vec![column.clone()])
+            .collect(),
+    );
+    let here = libretrv_world::column_origin(2_000, -301);
+    let spiral: Vec<(i32, i32)> = (libretrv_world::stream::spiral_offsets(192).iter())
+        .take(libretrv_world::stream::TELEPORT_BURST)
+        .map(|&[dx, dz]| (here[0] + 16 * dx, here[1] + 16 * dz))
+        .collect();
+    assert_eq!(burst, spiral);
+    // A position the client sent before it took the TeleportTo forgets none of them, and nothing
+    // more streams there until the pacing allows.
+    f.step(1, [-20.0, 0.0, 0.0]);
+    assert!(streamed(drain_frames(&mut map)).is_empty());
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    for &(x, z) in &burst {
+        let cell = BlockPos::new(x, 41, z);
+        assert!(instance.has_column(SessionId(1), cell), "{x} {z}");
+    }
+}
+
+#[test]
 fn a_kept_facing_rides_once_in_the_next_movement_update() {
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
@@ -889,6 +930,12 @@ fn shown_blob(message: &RawMessage) -> Vec<u8> {
 }
 
 /// The components of an entity update, in order.
+/// `drained`, what a player's outbox held after `switch`, after the switch's own update, which its
+/// connection sends first (`crate::world::game`).
+fn with_own(switch: &ClassSwitch, drained: Vec<RawMessage>) -> Vec<RawMessage> {
+    switch.own_update().into_iter().chain(drained).collect()
+}
+
 fn update_components(message: &RawMessage) -> Vec<(u64, Vec<u8>)> {
     let run = message.field(1).unwrap().value.as_bytes().unwrap();
     // Framed as an entity, the run parses as one.
@@ -960,7 +1007,8 @@ fn players_see_each_others_built_entity() {
     let profile = PlayerProfile::new("Alice", 0, f.spawn)
         .with_health(Some(1000.0))
         .with_inventory(held)
-        .with_stats(f.host.registry().stats(SessionId(1)).cloned());
+        .with_stats(f.host.registry().stats(SessionId(1)).cloned())
+        .with_mount(protocol::MountState::ON_FOOT);
     let ids = OwnIds {
         entity: 41,
         embedded: (1..=content.embedded_entities() as u64)
@@ -1265,6 +1313,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         at: Position::new(20.5, 33.5, -4.5),
         toss: [7.0, 7.0, 0.0],
         flight: 0.25,
+        particles: String::new(),
         sound: String::new(),
     };
     // One frame: the spawn, the toss and the collection.
@@ -1319,6 +1368,39 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     assert_eq!(spawned[0].0.len(), 2);
     let form = spawned[0].0[0].field(1).unwrap().value.as_bytes().unwrap();
     assert!(form.windows(3).any(|bytes| bytes == b"$ZQ"));
+    // A piece Magic Find raised: its owner's `$MagicFind_Triggered` line, then its cube with the
+    // find's particles and sound (f9, f10); another player gets no line.
+    let raised = LootCube {
+        particles: libretrv_world::drops::MAGIC_FIND_PARTICLES.to_owned(),
+        sound: libretrv_world::drops::MAGIC_FIND_SOUND.to_owned(),
+        ..waiting.clone()
+    };
+    let line = WorldEvent::MagicFindTriggered {
+        player: EntityId(41),
+    };
+    let said = f
+        .host
+        .encode(&line, SessionId(1), &Default::default(), None);
+    assert_eq!(said[0].0, [protocol::magic_find_line()]);
+    let elsewhere = WorldEvent::MagicFindTriggered {
+        player: EntityId(42),
+    };
+    let none = f
+        .host
+        .encode(&elsewhere, SessionId(1), &Default::default(), None);
+    assert!(none.is_empty());
+    let spawned = f.host.encode(
+        &WorldEvent::LootSpawned(raised),
+        SessionId(1),
+        &Default::default(),
+        None,
+    );
+    let form = spawned[0].0[0].field(1).unwrap().value.as_bytes().unwrap();
+    let holds = |text: &str| {
+        form.windows(text.len())
+            .any(|bytes| bytes == text.as_bytes())
+    };
+    assert!(holds("Particles/item_treasureChest_spawn_01.pkfx") && holds("Play_ui_magic_find"));
     let picked = f.host.encode(
         &WorldEvent::LootPickedUp {
             cube: EntityId(70_000),
@@ -4006,6 +4088,101 @@ fn a_recipe_item_teaches_its_recipe_and_a_known_one_stays() {
         (1, Some(false), Some("recipe_zq_lamp"))
     );
     assert_eq!(held(&f, ZQ_LESSON), 1);
+}
+
+/// A used recipe stash and a used Club Card are stored with what they pay for in one commit: with
+/// no flush after the use, the store holds the recipe and no stash, the club and no card; a club
+/// whose name is taken keeps the card, in the bag and in the store.
+#[test]
+fn a_recipe_stash_and_a_club_card_write_with_what_they_pay_for_in_one_commit() {
+    use libretrv_content::tables::{ClubType, ItemCatalog, ItemDef, RandomUnlock, collection_type};
+    use libretrv_store::{NewClub, RECIPE_COLLECTION};
+
+    const STASH: &str = "item/unlocker/zq_stash";
+    const CARD: &str = "item/zq_clubcard";
+    let content = crafting_content(bench(&[]), Vec::new());
+    let stash = ItemDef {
+        category: "Items".into(),
+        random_unlock: Some(RandomUnlock {
+            groups: vec!["Zq Lamps".into()],
+            kinds: vec![collection_type::RECIPE],
+        }),
+        ..ItemDef::new(STASH)
+    };
+    let card = ItemDef {
+        category: "Items".into(),
+        club_card: Some(ClubType::World),
+        ..ItemDef::new(CARD)
+    };
+    let items: Vec<ItemDef> = content
+        .items
+        .items
+        .iter()
+        .cloned()
+        .chain([stash, card])
+        .collect();
+    let mut content = content.with_items(ItemCatalog::from_items(items));
+    content.recipes = (content.recipes.clone()).with_group("Zq Lamps", ["recipe_zq_lamp".into()]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let (_rx, _) = f.join(1, alice, 42);
+    let give = |f: &mut Fixture, prefab: &str| {
+        let stack = [libretrv_world::ItemStack::new(prefab, 1)];
+        (f.host)
+            .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+            .unwrap();
+        f.host.flush_all(&mut f.store).unwrap();
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        let held = inventory
+            .items()
+            .find(|(.., slot)| slot.item.prefab == prefab);
+        held.unwrap().2.item.id.0 as i64
+    };
+    let stored = |f: &mut Fixture, prefab: &str| {
+        let rows = f.store.items().load(alice).unwrap();
+        rows.iter().filter(|row| row.prefab == prefab).count()
+    };
+
+    let item = give(&mut f, STASH);
+    f.host.consume_item(&mut f.store, SessionId(1), item);
+    let known = f.store.profile().collection_keys(alice, RECIPE_COLLECTION);
+    assert_eq!(known.unwrap(), ["recipe_zq_lamp"]);
+    assert_eq!(
+        stored(&mut f, STASH),
+        0,
+        "the stash's take went with the recipe"
+    );
+
+    let new = |name: &str| NewClub {
+        name: name.into(),
+        kind: 0,
+        creator: alice,
+        primary: true,
+        position: 0,
+        joined_at: 1_000,
+        template: 1,
+    };
+    let item = give(&mut f, CARD);
+    let made = f
+        .host
+        .create_with_club_card(&mut f.store, alice, item, &new("Zq Crew"));
+    assert!(matches!(made, CardTake::Made(_)));
+    assert_eq!(f.store.clubs().list().unwrap().len(), 1);
+    assert_eq!(
+        stored(&mut f, CARD),
+        0,
+        "the card's take went with the club"
+    );
+
+    let item = give(&mut f, CARD);
+    let taken = f
+        .host
+        .create_with_club_card(&mut f.store, alice, item, &new("zq crew"));
+    assert!(matches!(taken, CardTake::NameTaken));
+    assert_eq!(f.store.clubs().list().unwrap().len(), 1);
+    assert_eq!(stored(&mut f, CARD), 1, "a refused club keeps its card");
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(CARD), 1);
 }
 
 /// A crafted recipe, class or collectable is granted once, and one no player may own (a fish key
@@ -7777,8 +7954,8 @@ fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
         .unwrap();
     assert!(drain(&mut to_alice).is_empty());
     assert_eq!(light_of(&f), 0.0);
-    // The answer: the subclass named, then 0x14 with f8; the stats follow, 5 + 10 Light and 30
-    // power rank under `subclassmods`.
+    // The answer: the subclass named, then 0x14 with f8 and the stats in one update, 5 + 10 Light
+    // and 30 power rank under `subclassmods`.
     let frame = f
         .host
         .set_subclass(&mut f.store, alice_s, (0, 17), now)
@@ -7788,13 +7965,8 @@ fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
         .iter()
         .map(|(wire, _)| *wire)
         .collect();
-    assert_eq!(own, [0x14]);
+    assert_eq!(own, [0x14, 0x0e]);
     assert_eq!(f8(&mut f)[0], Val::Int(17));
-    let told = drain(&mut to_alice);
-    assert!(
-        told.iter()
-            .any(|m| update_components(m).iter().any(|(wire, _)| *wire == 0x0e))
-    );
     assert_eq!(light_of(&f), 15.0);
     assert_eq!(f.host.registry().power_rank(alice_s), Some(power_rank + 30));
 
@@ -7829,8 +8001,9 @@ fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
 }
 
 /// The subclass's passive on the bar: at its own slot, bound at slot type 34, worn to every player
-/// of the world; a `SetSubclass` replaces that slot alone, and the passive's tier follows the
-/// subclass's own power rank.
+/// of the world; a switch tells its cooldowns apart from its update and none for the passive; a
+/// `SetSubclass` replaces that slot alone, answered in one update in the official order, and the
+/// passive's tier follows the subclass's own power rank.
 #[test]
 fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
     use crate::world::content::PlayerBuilder;
@@ -7993,7 +8166,10 @@ fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
     assert!(worn.contains(&prefab_key(GS_CHOOSER)) && worn.contains(&prefab_key(GS_TIER1)));
     assert!(!worn.contains(&prefab_key(GS_TIER2)), "{worn:?}");
 
-    // A switch to the solarion of the same subclass keeps the passive and its id.
+    // A switch to the solarion of the same subclass keeps the passive and its id. Its cooldowns
+    // come apart from the switch's update and none is the passive's (OBSERVED aw: a switch with a
+    // subclass told 0x112 0.85 s later in an update of its own, the class's abilities and the
+    // flask in it, not the slot-34 item).
     let switch = f.host.switch_class(&mut f.store, alice_s, 17).unwrap();
     assert_eq!(switch.subclass, 1);
     let switched = bar(&f);
@@ -8001,7 +8177,15 @@ fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
         switched[slot_of(&switched, GUNSLINGER).unwrap()],
         joined[at]
     );
-    drain(&mut to_alice);
+    let own = update_components(&switch.own_update().unwrap());
+    assert!(own.iter().all(|(wire, _)| *wire != 0x112));
+    let told = with_own(&switch, drain(&mut to_alice));
+    let started = cooldowns_started(&told, 41);
+    assert!(
+        started
+            .iter()
+            .all(|(path, _)| *path != prefab_key(GUNSLINGER))
+    );
 
     // The knight as its subclass: that slot alone takes the knight's passive under a fresh id,
     // and Bob is told of its effects.
@@ -8010,9 +8194,18 @@ fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
     f.host
         .check_subclass(&mut f.store, alice_s, (17, 0), now)
         .unwrap();
-    f.host
+    let frame = f
+        .host
         .set_subclass(&mut f.store, alice_s, (17, 0), now)
         .unwrap();
+    // One update after the reply, in the official answer's order (OBSERVED aw); neither subclass
+    // has stat rows here, so no 0x0E follows the effects.
+    let mut own: Vec<u64> = update_components(&frame[1])
+        .iter()
+        .map(|(w, _)| *w)
+        .collect();
+    own.dedup();
+    assert_eq!((frame.len(), own), (2, vec![0x194, 0x84, 0x14, 0x102]));
     let (added, _) = f1_patches(&drain(&mut to_bob), 41);
     let added: Vec<&str> = added.iter().map(|(_, path, _)| path.as_str()).collect();
     assert_eq!(added, [prefab_key(KN_TIER1)]);
@@ -8161,6 +8354,7 @@ fn the_star_chart_unlocks_upgrades_and_refunds_through_its_requests() {
             .collect(),
         unlock_cap: -1,
         upgrade_cap: -1,
+        downgrade: false,
         reset_mode: 0,
         reset_cost: cost(KEY, 1),
         nodes,
@@ -10410,8 +10604,9 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
     // moves, for both.
     let crash = prefab_key(&crash);
     let bought = f.host.purchase_class(&mut f.store, SessionId(1), "knight");
-    assert!(bought.unwrap().is_some_and(|switch| switch.changed));
-    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let bought = bought.unwrap().unwrap();
+    assert!(bought.changed);
+    let (told, seen) = (with_own(&bought, drain(&mut to_alice)), drain(&mut to_bob));
     let complete = protocol::cooldown_complete(41, bytes::Bytes::from(crash.clone()), "", "");
     assert!(told.contains(&complete));
     assert_eq!(cooldowns_started(&told, 41), [(crash.clone(), 4.0)]);
@@ -10421,8 +10616,8 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
     assert_ne!(bare(&added), worn);
     // Back to the ice mage: the summon's switch cooldown alone, at 4 s (the self-casts are
     // locked), and the passive again.
-    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
-    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let back = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let (told, seen) = (with_own(&back, drain(&mut to_alice)), drain(&mut to_bob));
     assert_eq!(cooldowns_started(&told, 41), [(crash, 4.0)]);
     let again = bare(&f1_changes(&told, 41).0);
     assert_eq!(bare(&f1_changes(&seen, 41).0), again);
@@ -15116,16 +15311,15 @@ fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
     let worn = [prefab_key(C), prefab_key(A)];
     assert_eq!(held(&f), worn);
     // A switch out: A ends, as the class's other worn effects do.
-    f.host
-        .purchase_class(&mut f.store, alice, "knight")
-        .unwrap();
-    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let out = f.host.purchase_class(&mut f.store, alice, "knight");
+    let out = out.unwrap().unwrap();
+    let (told, seen) = (with_own(&out, drain(&mut to_alice)), drain(&mut to_bob));
     let ended = |told: &[RawMessage]| f1_changes(told, 41).1.len();
     assert_eq!((ended(&told), ended(&seen)), (1, 1));
     assert!(held(&f).is_empty(), "{:?}", held(&f));
     // The switch back: A alone is told, s0 {f0 Alice, f1 0}, and 0x0C names her its caster.
-    f.host.switch_class(&mut f.store, alice, 16).unwrap();
-    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let back = f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    let (told, seen) = (with_own(&back, drain(&mut to_alice)), drain(&mut to_bob));
     for messages in [&told, &seen] {
         let (added, _) = f1_patches(messages, 41);
         let [(_, path, overrides)] = &added[..] else {
@@ -15240,8 +15434,8 @@ fn a_switch_cools_a_fuel_pickers_tiers_and_a_tiers_stats_are_told_as_their_mods_
         .purchase_class(&mut f.store, alice, "knight")
         .unwrap();
     drain(&mut to_alice);
-    f.host.switch_class(&mut f.store, alice, 16).unwrap();
-    let told = drain(&mut to_alice);
+    let back = f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    let told = with_own(&back, drain(&mut to_alice));
     let instance = f.host.registry().instance(f.hub).unwrap();
     let held = |path: &str| {
         let on = instance.effects().on(libretrv_world::EntityId(41));
@@ -15687,7 +15881,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     use libretrv_content::tables::{
         ClassChannels, EffectDetail, POLYMORPH_COMPONENT, Polymorph, SLOT_SWAP_COMPONENT, SlotSwap,
     };
-    use libretrv_entity::{Change, ComponentView, Val};
+    use libretrv_entity::{ComponentView, Val};
     const AVATAR: &str = "abilities/zq/avatar";
     const BUFFED: &str = "abilities/zq/buffed_flame";
     const FORM: &str = "abilities/zq/avatar_form";
@@ -15819,8 +16013,18 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     let seen = drain(&mut to_bob);
     assert_eq!(deltas(&seen, 41, 0x50).len(), 1, "no second rig");
     assert_eq!(deltas(&seen, 41, 0xb8).len(), 1);
-    // The Lunar Lancer's huge head: a form dressed with another body keeps
-    // the class's rig and draws the head at that body's scale, with 0x178; the Dracolyte's tells none.
+}
+
+/// A form's start tells 0x178 whole with the skin's body for its costume key, as the start dresses
+/// the player again (FACT `FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`), and
+/// its end the class's: the Lunar Lancer's transform body on the class's rig with its small head,
+/// the Dracolyte's dragon (f15 empty, its skeleton the key) on the dragon's rig.
+#[test]
+fn a_dracolyte_form_sends_its_body_in_0x178_and_its_end_restores_the_class_body() {
+    use libretrv_content::tables::{EffectDetail, POLYMORPH_COMPONENT, Polymorph};
+    use libretrv_entity::{Change, ComponentView, Val};
+    // The Lunar Lancer's huge head: a form dressed with another body keeps the class's rig and
+    // draws the head at that body's scale, with 0x178.
     let (moon, dragon) = ("abilities/zq/moonform", "abilities/zq/dragonform");
     let form = |path: &str, skeleton: &str, costume: &str| {
         let form = EffectDetail::Polymorph(Polymorph {
@@ -15891,15 +16095,21 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     assert!(parts.iter().any(|(part, _)| *part == str("C_P_zq_torso")));
     let (parts, scale) = body.expect("the class's 0x178");
     assert!(parts.contains(&str("C_P_zq_torso")) && scale == Some(Val::F32(0.5)));
-    // The dragon's: its rig, no 0x178, at its start and its end.
+    drain(&mut to_alice);
+    // The dragon's: its rig, and 0x178 its body, the pet's wing at the default head scale; at
+    // its end the class's again.
     client.late = ms(3_000);
     client.begin(&mut f, dragon_id, 2, dragon);
-    let started = drain(&mut to_bob);
-    f.host.think(&mut f.store, base + ms(5_200));
-    for told in [started, drain(&mut to_bob)] {
+    for told in [drain(&mut to_alice), drain(&mut to_bob)] {
         let (skeleton, _, body) = look(&told);
-        assert!(skeleton && body.is_none());
+        assert!(skeleton, "the dragon's rig");
+        let wing = vec![str("C_P_zq_pet_wing")];
+        assert_eq!(body, Some((wing, Some(Val::F32(1.0)))));
     }
+    f.host.think(&mut f.store, base + ms(5_200));
+    let (skeleton, _, body) = look(&drain(&mut to_bob));
+    let (parts, scale) = body.expect("the class's 0x178");
+    assert!(skeleton && parts.contains(&str("C_P_zq_torso")) && scale == Some(Val::F32(0.5)));
 }
 
 /// The ids of the items on the bar of player 41, in slot order, as a newcomer sees them.
@@ -15995,8 +16205,13 @@ fn a_bought_patron_shows_at_once_and_ends_with_its_days() {
     let (currency, paid) = pass.cost(b"TWC").unwrap();
     let cost = Cost::Paid(SessionId(1), currency, paid);
     let given = f.host.grant_product(&mut f.store, alice, pass, cost);
-    let update = given.unwrap().update;
-    let bought = Bought::Paid { paid, update };
+    let given = given.unwrap();
+    let (update, settled) = (given.update, given.settled);
+    let bought = Bought::Paid {
+        paid,
+        update,
+        settled,
+    };
     let frames = shop::purchase_frames(41, PASS, b"TWC", &bought);
     let purchased = names(&frames[0]).remove(0);
     assert_eq!((purchased.as_str(), paid), ("HandlePurchaseUpdate", 1675));
@@ -20528,7 +20743,8 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
     assert!(badge_frames(&mut f, &mut to_alice, WATER).is_empty());
     assert_eq!(rows(&mut f).len(), 4);
     let row = f.store.claims().list(alice).unwrap().swap_remove(2);
-    f.host.claim(&mut f.store, SessionId(2), &row.id);
+    f.host
+        .claim(&mut f.store, SessionId(2), &row.id, Instant::now());
     assert!(drain(&mut to_alice).iter().any(|m| holds(m, WATER)));
 
     // An admin's removal of an earned badge deletes its row; under the all-collections switch a
@@ -23064,6 +23280,77 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
     assert!(rows.iter().all(|row| row.container != escrow));
 }
 
+/// A trading post the hub entry spawns as a whole entity (form B, the October hub's, OBSERVED),
+/// its prefab in its own 0x0 f0 with the capture's `!`, is a post: its use lists the player.
+#[test]
+fn a_whole_entity_post_of_the_entry_lists_its_user() {
+    use libretrv_entity::{Body, EntityBuilder, Val};
+    use libretrv_world::trade::TRADING_POST;
+
+    const POST: u64 = 900_077;
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str(format!("!{TRADING_POST}")))
+        .unwrap();
+    let mut entity = EntityBuilder::new(0x36, i64::try_from(POST).unwrap());
+    entity.push(&own);
+    let post = wire::WorldSpawnEntity {
+        entity_id: Some(POST),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(post);
+    let mut f = Fixture::with_hub_entry(Arc::new(entry), None, FIRST_ID);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let subject = i64::try_from(POST).unwrap();
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), subject, 7);
+    let report = f.host.trades_report(Instant::now());
+    let listed: Vec<(u64, u32)> = report.iter().map(|p| (p.post, p.pending)).collect();
+    assert_eq!(listed, [(POST, 1)]);
+    assert!(!names(&drain(&mut to_alice)).contains(&"CancelInteractionRPC".to_owned()));
+}
+
+/// The entry's own 0x290 says f2 true beside the listing slots for a player of the Marketplace's
+/// mastery (OBSERVED: the official server sent f2 at every entry); below it, where no slot can
+/// hold a sale for f2's notice, the own 0x290 keeps the client's defaults.
+#[test]
+fn the_entry_own_0x290_says_f2_true() {
+    use libretrv_entity::{ComponentView, Val};
+
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    content.mastery = libretrv_content::tables::MasteryTable {
+        deltas: vec![10; 21],
+        level_rewards: vec![Vec::new(); 21],
+        ..Default::default()
+    };
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    master(&mut f, alice, 20);
+    let own_market = |direct: &[RawMessage], own: u64| -> Vec<(Vec<u64>, Option<Val>)> {
+        let updates = direct.iter().filter(|m| {
+            m.type_id == wire::WorldEntityUpdate::TYPE_ID
+                && m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(own))
+        });
+        let bodies = updates
+            .flat_map(update_components)
+            .filter(|(w, _)| *w == 0x290);
+        let read = |(_, body): (u64, Vec<u8>)| {
+            let view = ComponentView::parse_delta(0x290, &body).unwrap();
+            (view.fields(0), view.get(0, 2))
+        };
+        bodies.map(read).collect()
+    };
+    let (_, direct) = f.join(1, alice, 41);
+    assert_eq!(
+        own_market(&direct, 41),
+        [(vec![0, 2], Some(Val::Bool(true)))]
+    );
+    let (_, direct) = f.join(2, bob, 42);
+    assert!(own_market(&direct, 42).is_empty());
+}
+
 /// A listing on the Marketplace: its fee taken and its slot told to its seller; another player's
 /// search finds it only once it has stood a minute, not under an Item Type it is not of, and under
 /// its own with no item named; each answer names the asker's account value, as its entry's
@@ -23195,7 +23482,10 @@ fn a_listing_shows_to_others_after_a_minute() {
         let [answer] = &answers[..] else {
             panic!("one answer: {answers:?}");
         };
-        assert_eq!((answer.unknown_0, answer.unknown_1), (Some(9), Some(bob.0)));
+        assert_eq!(
+            (answer.unknown_0, answer.account_id),
+            (Some(9), Some(bob.0))
+        );
         let blob: &[u8] = &answer.listings;
         let count = u32::from_le_bytes(blob[..4].try_into().unwrap());
         let found = blob.windows(id.len()).any(|w| w == id.as_bytes());
@@ -23268,6 +23558,12 @@ fn a_sale_moves_the_flux_and_the_item_once() {
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     master(&mut f, alice, 20);
     master(&mut f, bob, 20);
+    // A second listing slot, bought.
+    let bought = serde_json::json!(1);
+    let key = libretrv_world::market::BOUGHT_SLOTS_KEY;
+    f.host
+        .store_extra(&mut f.store, alice, key, &bought)
+        .unwrap();
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     let gifts = [
@@ -23507,9 +23803,151 @@ fn a_leave_takes_out_a_player_whose_join_stopped_half_way() {
     assert_eq!(f.host.player_count(f.hub), 0);
 }
 
+/// A host whose content holds one stackable item, `item/zq_stone`, with Alice in the hub; her
+/// outbox; and an admin's ad-hoc gift of one stone to her, which her window lists at once.
+fn gifting() -> (
+    Fixture,
+    AccountId,
+    OutboxReader,
+    impl Fn(&mut Fixture, AccountId),
+) {
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+
+    use super::claims::{AdHoc, Gift};
+
+    const STONE: &str = "item/zq_stone";
+    let stone = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(STONE)
+    };
+    let items = ItemCatalog::from_items(vec![stone]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let gift = |f: &mut Fixture, account: AccountId| {
+        let adhoc = AdHoc {
+            items: vec![(STONE.to_owned(), 1)],
+            text: "$AdHocClaim_Enjoy".to_owned(),
+        };
+        let given = f
+            .host
+            .give_gift(&mut f.store, Actor::server(), account, Gift::AdHoc(adhoc));
+        assert!(given.unwrap());
+    };
+    (f, alice, to_alice, gift)
+}
+
+/// The claims' answers in `messages`: each event's name and its id.
+fn claim_answers(messages: &[RawMessage]) -> Vec<(String, Vec<Param>)> {
+    let events = messages
+        .iter()
+        .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+    let answers = events.filter(|e| e.event_name.starts_with("Claim"));
+    let answers = answers.map(|e| {
+        (
+            e.event_name,
+            net_event::parse_params(&e.params.bytes).unwrap(),
+        )
+    });
+    answers.collect()
+}
+
+/// A CLAIM 50 ms after the last is refused, `ClaimFailed (id, 0)`, its claim left waiting;
+/// 100 ms after it, the client's own spacing, it is paid.
+#[test]
+fn presses_50_ms_apart_refuse_the_second() {
+    use libretrv_store::claims::{CLAIMED, UNCLAIMED};
+
+    let (mut f, alice, mut to_alice, gift) = gifting();
+    gift(&mut f, alice);
+    gift(&mut f, alice);
+    drain(&mut to_alice);
+    let ids = f.store.claims().list(alice).unwrap();
+    let ids: Vec<String> = ids.into_iter().map(|row| row.id).collect();
+    let text = |id: &str| Param::text(id.as_bytes().to_vec());
+    let t0 = Instant::now();
+    let presses = [
+        (&ids[0], t0, net_event::CLAIM_SUCCEEDED),
+        (
+            &ids[1],
+            t0 + Duration::from_millis(50),
+            net_event::CLAIM_FAILED,
+        ),
+        (
+            &ids[1],
+            t0 + Duration::from_millis(150),
+            net_event::CLAIM_SUCCEEDED,
+        ),
+    ];
+    let mut states = Vec::new();
+    for (id, at, answer) in presses {
+        f.host.claim(&mut f.store, SessionId(1), id, at);
+        let answers = claim_answers(&drain(&mut to_alice));
+        let [(name, params)] = &answers[..] else {
+            panic!("not one answer: {answers:?}");
+        };
+        assert_eq!((name.as_str(), &params[0]), (answer, &text(id)));
+        let rows = f.store.claims().list(alice).unwrap();
+        states.push(rows.iter().map(|row| row.state).collect::<Vec<_>>());
+    }
+    let expected = [
+        vec![CLAIMED, UNCLAIMED],
+        vec![CLAIMED, UNCLAIMED],
+        vec![CLAIMED, CLAIMED],
+    ];
+    assert_eq!(states, expected);
+}
+
+/// The window lists at most 350 claims (FACT): the 351st gift's update adds it, removes the
+/// oldest and gives the map's count as 350.
+#[test]
+fn the_351st_claim_removes_the_oldest() {
+    use libretrv_entity::ComponentView;
+
+    let (mut f, alice, mut to_alice, gift) = gifting();
+    for _ in 0..350 {
+        gift(&mut f, alice);
+        drain(&mut to_alice);
+    }
+    gift(&mut f, alice);
+    let told = drain(&mut to_alice);
+    let bodies = told
+        .iter()
+        .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .flat_map(update_components)
+        .filter(|(wire, _)| *wire == protocol::CLAIMS_COMPONENT);
+    let patches: Vec<_> = bodies
+        .map(|(wire, body)| {
+            ComponentView::parse_delta(wire, &body)
+                .unwrap()
+                .patch(0, 0)
+                .unwrap()
+        })
+        .collect();
+    let [patch] = &patches[..] else {
+        panic!("not one claims delta: {patches:?}");
+    };
+    let added: Vec<u64> = patch.entries.iter().map(|(key, _)| *key).collect();
+    assert_eq!(
+        (added, &patch.removed[..], patch.count),
+        (vec![351], &[1][..], 350)
+    );
+    // The next entry lists the 350 the store keeps waiting, the oldest first.
+    let listed = f.host.listed_claims(&mut f.store, alice, None);
+    let keys: Vec<u64> = listed.iter().map(|claim| claim.key).collect();
+    assert_eq!((keys.len(), keys[0]), (350, 1));
+}
+
 mod adventures;
+mod barbershop;
 mod clubs;
 mod fishing;
 mod golden_thread;
 mod new_start;
+mod progression;
+mod riding;
+mod store;
 mod unsaved;

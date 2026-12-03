@@ -1,4 +1,51 @@
 # The peaceful family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-rows: {}
+rows:
+  # The Peaceful Hills (biome/peacefulhills_falltrees_caves, the Novice outpost's too): gentle hills at y 76 to 90 over
+  # one flat cave lens, open to the sky as dells, no water of its own. Fitted to the capture of 2026-11-26 (eight
+  # worlds, 1.16 M natural block columns; survey-peaceful sections 1 and 4) with the wg2 toolkit, OBSERVED unless
+  # marked. The noises are the exe's 2D simplex; the fits are statistical, not the official node trees.
+  peacefulhills_falltrees_caves: &peaceful
+    shape: simplex_lens
+    # The interior's surface comes back 16 blocks in (q10/50/90 63/80/92 at 0-8 blocks, 77/82/87 from 16).
+    blend: 16
+    # 3:0 as the first stone under the soil by distance to another path: 99 / 97 / 49 / 14 / 3 % at 0-7 / 8-15 / 16-19 /
+    # 20-31 / 32+ blocks, its bottom a median 31 / 17 / 9 blocks under the top. A law of 38 - 1.85 e with no floor, so
+    # it ends where it meets the soil (the design's max(12, 30 - 1.3 e) at 0.2 reached 94 % at 16-19 and 8.7 % at 32+).
+    wedge: {depth: [38, 1.85], same_zone: 0.1}
+    params:
+      # One octave at scale 100 mapped to 75..90.5 and floored: each level 78 to 86 holds 8.2 to 9.0 % of the
+      # interior, the correlation 0.91 / 0.73 / 0.25 / -0.15 at 8 / 16 / 32 / 64 blocks. A world's own offset (ours).
+      surface: {scale: 100, low: 75, high: 90.5}
+      # The lens, seed-free at absolute positions (survey 4.2): where the region field m runs over `level`, a void of
+      # half height half * min(1, (m - level) / ramp)^power plus a wobble, centred at 64.5 + lift + 0.6 (top - 82), its
+      # floor clamped at 59 (58 on about 15 %). On 18.3 % of the natural columns, in regions stretched east-west (x / z
+      # correlation at 32 blocks 0.61 / 0.36), walls near vertical (median thickness 6 / 11 / 13 at 1 / 4 / 8 in).
+      lens:
+        field:
+          - {scale: [320, 160], offset: [7000, -5000]}
+          - {scale: [1280, 640], offset: [-2900, 3700], amp: 0.5}
+          - {scale: [120, 24], offset: [9100, -1300], amp: 0.3}
+        # The survey's 0.45 covers 14.9 % of a world, not 18 % (its model's windows held more); and the official lens
+        # lies under 10 % of the tops at 76 but 22 % at 81-88, so the level falls a little with the top (ours).
+        level: 0.38
+        rise: 0.02
+        ramp: 0.30
+        power: 0.6
+        # Gaps of 8-15 blocks on 63 % of the cave columns, 16-31 on 14 %, q50 / q90 / q99 12 / 16 / 22.
+        half: 7.5
+        jitter: {scale: [32, 32], offset: [111, 222], amp: 4}
+        centre: 64.5
+        mid: 82
+        follow: 0.6
+        # Dells: 4.7 % of the interior tops under 76 (q10/50/90 64/70/75), about 9 basins a 100 k columns, fat ones
+        # (edge 0.18 a column) rimmed by cave mouths (0.5 % of the columns). A void opens where its ceiling reaches the
+        # surface, or where the lift passes 5 and the lens has grown to 0.6 of its height; the lift field at twice the
+        # survey's scale and the gate are ours, fitted to those counts.
+        lift: {amp: 50, octave: {scale: [350, 175], offset: [-3300, 4100]}, level: 0.22, open: 5, gate: 0.6}
+        floor: {base: 59, lead: 0.3, octave: {scale: [24, 24], offset: [-777, 555], amp: 0.6}}
+      # Dells reach their full depth 8 blocks from another zone's warped outline (ours, design wg2 3.11).
+      dell_fade: 8
+  # trvd's own recipes' peaceful zones.
+  peaceful: *peaceful

@@ -168,7 +168,8 @@ pub use auth::{
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use claims::{ClaimRow, ClaimWrite, Claims};
 pub use clubs::{
-    CLUB_NAME_MAX, ClubChange, ClubRecord, ClubRow, Clubs, MemberRow, NewClub, RankRow, ZoneRow,
+    CLUB_NAME_MAX, ClubChange, ClubRecord, ClubRow, Clubs, DetachedClub, MemberRow, NewClub,
+    Purged, RankRow, ZoneRow,
 };
 pub use cornerstones::{
     Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
@@ -179,7 +180,9 @@ pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
     ProfileTable, StagedRow, TableCounts,
 };
-pub use items::{ChestItems, ChestRow, ClubChestItems, ItemRow, Items, MAX_ITEM_PREFAB};
+pub use items::{
+    ChestItems, ChestRow, ClubChestItems, ItemHolder, ItemRow, Items, MAX_ITEM_PREFAB, StoredData,
+};
 pub use market::{
     Expect, LISTING_SLOTS, ListFilter, Listing, ListingState, MARKET_CANCEL_ACTION, MARKET_REASON,
     MAX_LISTING_COUNT, MAX_LISTING_PRICE, Market, MarketError, Query, Reclaim,

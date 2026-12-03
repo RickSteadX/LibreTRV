@@ -10,7 +10,7 @@
 //! written whole (encoding.md section 3.1).
 
 use libretrv_content::binfab::{self, DeltaEntry, Element, Field, Object, Pointer, Value};
-use libretrv_content::varint::{write_uleb, zigzag};
+use libretrv_content::varint::{unzigzag, write_uleb, zigzag};
 
 use crate::schema::{
     ElementDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
@@ -19,7 +19,8 @@ use crate::schema::{
 /// A field value, owned.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
-    /// `int`, `enum` and `uint` fields: a zigzag varint.
+    /// `int`, `enum` and `uint` fields: a zigzag varint (a uint element of an array a plain one,
+    /// on wire 1).
     Int(i64),
     /// `bool` fields.
     Bool(bool),
@@ -703,7 +704,7 @@ pub(crate) fn tree<'a>(
         Val::List(items) => Value::Vector {
             items: items
                 .iter()
-                .map(|item| tree(item, element, payloads))
+                .map(|item| element_tree(item, element, payloads))
                 .collect(),
             element: element_tag(items.first(), expect, payloads),
             header_extra: 0,
@@ -712,7 +713,7 @@ pub(crate) fn tree<'a>(
             count: *count,
             entries: items
                 .iter()
-                .map(|(index, item)| (*index, tree(item, element, payloads)))
+                .map(|(index, item)| (*index, element_tree(item, element, payloads)))
                 .collect(),
             element: element_tag(items.first().map(|(_, v)| v), expect, payloads),
         },
@@ -788,15 +789,33 @@ fn element_object<'a>(
     }
 }
 
-/// The element tag of a container: from its first element, or, when it is empty, the tag the
-/// client's reader takes for the field ([`container_element`]).
+/// An element of an array or its delta, as `element` has it: a uint on wire 1, a plain varint,
+/// the wire the client's array reader takes for uint elements and no other (FACT `FUN_14091d010`
+/// against `FUN_14091c4e0`, encoding.md section 3.1); any other element as [`tree`] makes it.
+/// A uint field alone stays a zigzag varint on wire 0, which the client also takes.
+pub(crate) fn element_tree<'a>(
+    item: &'a Val,
+    element: Expect<'_>,
+    payloads: &'a Payloads<'_>,
+) -> Value<'a> {
+    match item {
+        // The tree writes a `Signed` as the zigzag of its value: the plain varint of the uint.
+        Val::Int(v) if element.kind == Some(FieldType::Uint) => Value::Signed(unzigzag(*v as u64)),
+        _ => tree(item, element, payloads),
+    }
+}
+
+/// The element tag of a container: from its first element as the container's element type has it
+/// ([`element_tree`]), or, when it is empty, the tag the client's reader takes for the field
+/// ([`container_element`]).
 pub(crate) fn element_tag(
     first: Option<&Val>,
     expect: Expect<'_>,
     payloads: &Payloads<'_>,
 ) -> Element {
     if let Some(value) = first {
-        return tree(value, Expect::default(), payloads).element();
+        let element = Expect::element(expect.element);
+        return element_tree(value, element, payloads).element();
     }
     container_element(expect.kind, expect.element).unwrap_or(Element::Scalar(0x0))
 }

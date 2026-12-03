@@ -44,7 +44,7 @@ use libretrv_store::{WorldId, mask_glyph_id};
 use libretrv_world::EntityId;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, trace};
+use tracing::{debug, info, trace, warn};
 use zeroize::Zeroize;
 
 use super::columns;
@@ -146,14 +146,16 @@ pub(super) async fn serve(
             }
         };
     }
-    // A stub the hub's model did not fill (the hub has no model) is no column the client could
-    // take: it goes, and the client waits for that column as before world generation
-    // (crate::world::columns, "The ground behind the plaza").
+    // A stub the world's model did not fill (the world has no map columns, or the column does not
+    // encode) is no column the client could take: it goes, and the client, whose manifest lists
+    // it, waits for it at "Entering World".
     let unfilled = columns::drop_stubs(&mut map_data);
     if unfilled > 0 {
-        debug!(
+        warn!(
+            world = %instance.world.id,
             columns = unfilled,
-            "map columns the entry's manifest lists went without their generated ground"
+            "map columns the entry's manifest lists went without their ground: the client waits \
+             for them at \"Entering World\""
         );
     }
     if let Err(error) = conn.send_all(&map_data).await {

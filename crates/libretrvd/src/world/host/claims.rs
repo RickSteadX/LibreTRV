@@ -100,12 +100,35 @@ struct Taken {
 }
 
 /// A claim a player's window lists: its key in 0x2E8 f0 (its `seq`), its class, whether it was
-/// seen, and its element.
+/// seen, whether it waits, and its element.
 pub(super) struct Listed {
     pub(super) key: u64,
     class: &'static str,
     seen: bool,
+    waiting: bool,
     pub(super) element: Val,
+}
+
+/// Trims `listed`, a window's claims, to the [`CLAIMS_KEPT`] the window lists (FACT 0x15e,
+/// `FUN_1401910d0`) after an addition: the oldest receipt (a claim claimed or expired) goes first,
+/// the oldest waiting claim only when every one waits, which the store keeps for the next entry to
+/// list. Returns the keys removed, for the delta that removes them.
+fn trim_window(listed: &mut Vec<Listed>) -> Vec<u64> {
+    let mut removed = Vec::new();
+    while listed.len() > CLAIMS_KEPT {
+        let oldest = |waiting: bool| {
+            let found = listed
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.waiting == waiting);
+            found.min_by_key(|(_, claim)| claim.key).map(|(at, _)| at)
+        };
+        let Some(at) = oldest(false).or_else(|| oldest(true)) else {
+            break;
+        };
+        removed.push(listed.remove(at).key);
+    }
+    removed
 }
 
 impl WorldHost {
@@ -211,6 +234,7 @@ impl WorldHost {
             key: u64::try_from(row.seq).ok()?,
             class,
             seen: row.seen,
+            waiting: row.state == UNCLAIMED,
             element,
         })
     }
@@ -379,8 +403,11 @@ impl WorldHost {
             added.push((listed.key, listed.element.clone()));
             self.members.get_mut(&session)?.claims.push(listed);
         }
-        let count = u64::try_from(self.members.get(&session)?.claims.len()).unwrap_or_default();
-        let delta = protocol::claims_delta(&added, &[], count);
+        let shown = &mut self.members.get_mut(&session)?.claims;
+        let removed = trim_window(shown);
+        added.retain(|(key, _)| !removed.contains(key));
+        let count = u64::try_from(shown.len()).unwrap_or_default();
+        let delta = protocol::claims_delta((&added, &[], &removed), count);
         let delta = delta.inspect_err(|error| warn!(%error, "new claims could not be told"));
         delta.ok().filter(|_| !added.is_empty())
     }
@@ -507,22 +534,35 @@ impl WorldHost {
         };
         let added = [(listed.key, listed.element.clone())];
         member.claims.push(listed);
+        let removed = trim_window(&mut member.claims);
         let count = u64::try_from(member.claims.len()).unwrap_or_default();
-        match protocol::claims_update(member.entity.0, &added, &[], count) {
+        let told = (&added[..], &[][..], &removed[..]);
+        match protocol::claims_update(member.entity.0, told, count) {
             Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
             Err(error) => warn!(%error, "a gift's claim could not be told"),
         }
         Ok(true)
     }
 
-    /// `session`'s player's CLAIM of its claim `id`, answered in one frame:
+    /// `session`'s player's CLAIM of its claim `id` at `at`, answered in one frame:
     /// a waiting claim its window lists is paid, a repeat succeeds again, and any other gets
-    /// `ClaimFailed`.
-    pub(crate) fn claim(&mut self, store: &mut Store, session: SessionId, id: &str) {
-        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+    /// `ClaimFailed`. A press within `claims.claim_every_ms` of its last gets `ClaimFailed (id, 0)`
+    /// and touches no row: the client keeps that much between presses itself (FACT), so only a
+    /// modified one presses faster.
+    pub(crate) fn claim(&mut self, store: &mut Store, session: SessionId, id: &str, at: Instant) {
+        let every = Duration::from_millis(RewardsData::builtin().claims.claim_every_ms);
+        let Some(member) = self.members.get_mut(&session) else {
             return;
         };
-        let now = self.registry.wall_ms(Instant::now());
+        let (account, own, last) = (member.account, member.entity.0, member.claimed);
+        member.claimed = Some(at);
+        if last.is_some_and(|last| at < last + every) {
+            debug!(session = %session, "a CLAIM pressed too soon; refused");
+            let failed = protocol::claim_answer(own, id, Some(0));
+            self.deliver_frame(session, vec![failed], Delivery::Reliable);
+            return;
+        }
+        let now = self.registry.wall_ms(at);
         let mut taken = Taken::default();
         expire_claims(store, account, now, &mut taken);
         let failed = match store.claims().get(account, id) {
@@ -665,7 +705,7 @@ impl WorldHost {
             let (Some(shown), Some(listed)) = (shown, listed) else {
                 continue;
             };
-            shown.element = listed.element;
+            (shown.element, shown.waiting) = (listed.element, listed.waiting);
             let Val::Obj(element) = &shown.element else {
                 continue;
             };
@@ -688,7 +728,7 @@ impl WorldHost {
         let count = u64::try_from(member.claims.len()).unwrap_or_default();
         let mut frame = taken.goods;
         if !changes.is_empty() {
-            match protocol::claims_update(member.entity.0, &[], &changes, count) {
+            match protocol::claims_update(member.entity.0, (&[], &changes, &[]), count) {
                 Ok(update) => frame.push(update),
                 Err(error) => warn!(%error, "a claim's change could not be told"),
             }

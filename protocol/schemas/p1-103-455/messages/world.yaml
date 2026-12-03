@@ -247,7 +247,14 @@ WORLD_LOGIN_FINISHED:
 WORLD_MARKET_LISTINGS:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: u32, optional: true}
-    - {num: 1, name: unknown_1, kind: int, int: u32, optional: true}
+    - num: 1
+      name: account_id
+      kind: int
+      int: u32
+      optional: true
+      sensitive: account_id
+      notes: the account id, which the client checks against its own (FACT, FUN_140203740, as exe-103-457 says); OBSERVED one
+        value per account in all 10 golden answers
     - {num: 2, name: listings, kind: bytes, notes: perhaps P1's MarketRecords (blobs.yaml); not checked}
   examples: [{hex: 0e 00 00 00 59 12 00 0d 01 0b 05 16 04 01 00 00 00 0f, note: fake values}]
   notes: 'S1: the answer to a client GetListingsInternal event (OBSERVED). P1 prints every field with its generic decoder.'

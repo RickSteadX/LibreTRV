@@ -1,0 +1,50 @@
+# Acceptance statistics of the Peaceful Hills (design wg2 section 6.3; the peaceful unit). OBSERVED values of the capture
+# of 2026-11-26 (biome/peacefulhills_falltrees_caves, eight worlds; survey-peaceful sections 1 and 5, and pk_check.py
+# beside the survey's model), metric names as the wg2 toolkit's or the family's own (adventure::shapes::peaceful::tests).
+# Statistics only: no column, map or position. "Interior" is 24 blocks or more from another zone's warped outline.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). The official ones hold lots and props on about
+# 4 % of the columns; the sample has none.
+peacefulhills_falltrees_caves:
+  status: active
+  tiers: [0, 1, 2, 4, 5, 6, 7, 8]   # the official columns' tiers
+  official_pure: 4904               # the official pure map columns: the full sample's size
+  exclude: [spawn_plateau]
+  quick:
+    soil_tree_pct:           {official: 98.9, min: 97}           # grass and dirt to the soil tree's depth (survey 1.1)
+    gaps_in_band_pct:        {official: 99.8, min: 99}           # every gap in y 45-95: one lens, no tunnels (1.3)
+    two_gaps_pct:            {official: 0.53, max: 1.5}          # columns with two gaps or more (layers_all 3+)
+    interior_tops_57_90_pct: {official: 99.9, min: 99.5, within: 24}   # hills under 91, dells from 57 (1.2, 1.4)
+    liquid_interior_pct:     {official: 0.02, max: 0.1}          # no water of its own (1.5)
+  full:
+    surface_q_5_10_50_90:  {official: [74, 77, 82, 87], tol: 1}
+    interior_top_q:        {official: [66, 76, 77, 79, 82, 85, 87, 88, 89], tol: [3, 1, 1, 1, 1, 1, 1, 1, 1], note: "q1 5 10 25 50 75 90 95 99"}
+    surface_sd:            {official: 4.83, tol: 1.0}
+    slope_bins_0_1_9up:    {official: [83.55, 15.15, 0.30], tol: [3, 3, "<= 0.5"]}
+    autocorr_16_32_64:     {official: [0.56, 0.23, -0.02], tol: [0.08, 0.08, 0.1]}
+    corr_length:           {official: 25.1, tol: 4}
+    multi_run_pct:         {official: 19.5, tol: 5}
+    covered_pct:           {official: 10.7, tol: 3}
+    gap_q_50_90_99:        {official: [12, 16, 22], tol: [2, 2, 5]}
+    gap_bins_8_16:         {official: [63.0, 13.7], tol: [8, 6], note: "gaps of 8-15 and 16-31"}
+    major_2_1_top_q:       {official: [57, 58, 62], tol: [1, 1, 3], note: "the cave floor"}
+    major_2_0_bottom_q:    {official: [71, 73, 81], tol: [2, 2, 5], note: "the cave ceiling"}
+    overhang_edge_pct:     {official: 0.52, tol: 0.3}
+    mat_surface.2:2:       {official: 94.1, min: 94}
+    mat_soil.1:2:          {official: 93.5, min: 93}
+    mat_deep.3:2:          {official: 76.3, tol: 6}
+    mat_deep.0:0:          {official: 12.4, tol: 4}
+    mat_deep.3:0:          {official: 7.1, range: [4, 10], note: "the wedge"}
+    soil_hist_4_11:        {official: [3.2, 13.1, 17.0, 16.7, 16.8, 16.8, 13.2, 2.8], tol: 1.5, note: "dry natural columns"}
+    dells_pct:             {official: 4.8, range: [3, 7], note: "interior tops under 76"}
+    dell_tops_q:           {official: [64, 70, 75], tol: 2}
+    caves_under_dells_pct: {official: 0.23, max: 3}
+    lens_floor_t11_q:      {official: [57, 58, 60], tol: 1, note: "floors of gaps 11 or more thick"}
+    lens_edge_thickness:   {official: [6, 11, 13], tol: 2, note: "median thickness 1, 4 and 8 columns into the lens"}
+    lens_aniso:            {official: 0.25, range: [0.10, 0.40], note: "lens correlation at 32 blocks, x less z"}
+    deep_ceiling_slope:    {official: 0.57, range: [0.40, 0.75], note: "ceiling on top, 8 or more columns in"}
+    # 3:0 under the soil within 8 blocks of another zone and 32 or more from one (official: by distance to another path's
+    # block columns, so other peaceful zones' borders count as far; 96.9 / 48.6 / 14.1 % at 8-15 / 16-19 / 20-31, which
+    # the toolkit checks, as the warped outline's distance and that one part ways there).
+    trench_3_0_pct:        {official: [99.3, 3.2], tol: [">= 90", "<= 10"], note: "within 8 of a zone, 32 or more from one"}

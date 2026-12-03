@@ -309,17 +309,7 @@ impl WorldHost {
         given: impl IntoIterator<Item = (i64, &'a str)>,
     ) -> Result<Vec<(i64, String)>, StoreError> {
         let mut new = Vec::new();
-        // What its account owns already, a stand-in among it, is no grant
-        // (`PlayerBuilder::is_stand_in`).
-        let earned = self.stored_collected(store, account);
-        let players = self.entry.players();
-        for (kind, key) in players.collectables_given(given) {
-            let Some(name) = CollectionKindName::of(kind) else {
-                continue;
-            };
-            if players.earned_of(&earned, kind, &key) {
-                continue;
-            }
+        for (kind, key, name) in self.collectable_rows(store, account, given) {
             if store
                 .profile()
                 .grant_collection_local(account, name.as_str(), &key)?
@@ -328,6 +318,24 @@ impl WorldHost {
             }
         }
         Ok(new)
+    }
+
+    /// The rows [`WorldHost::collect`] writes for `given`: each collectable `account` has not
+    /// earned, with what each brings, its `KCollectionType`, key and kind's name.
+    pub(super) fn collectable_rows<'a>(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        given: impl IntoIterator<Item = (i64, &'a str)>,
+    ) -> Vec<(i64, String, CollectionKindName)> {
+        // What its account owns already, a stand-in among it, is no grant
+        // (`PlayerBuilder::is_stand_in`).
+        let earned = self.stored_collected(store, account);
+        let players = self.entry.players();
+        let rows = players.collectables_given(given).into_iter();
+        let rows = rows.filter(|(kind, key)| !players.earned_of(&earned, *kind, key));
+        rows.filter_map(|(kind, key)| Some((kind, key, CollectionKindName::of(kind)?)))
+            .collect()
     }
 
     /// Gives `account` the collectables `keys` (`grant`), with what they bring, as rows

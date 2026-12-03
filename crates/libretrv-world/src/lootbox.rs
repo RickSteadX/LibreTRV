@@ -1239,6 +1239,7 @@ impl Registry {
             at: born,
             toss: crate::loot::toss(id),
             flight: crate::loot::flight(standing, born),
+            particles: String::new(),
             sound: String::new(),
         };
         let player = self.player_mut(session).ok_or(InventoryError::NotInWorld)?;

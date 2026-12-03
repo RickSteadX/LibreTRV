@@ -85,6 +85,8 @@ const GLOW: &str = "abilities/test/glow";
 const GLOW_TIMER: &str = "abilities/test/glow_timer";
 const GLOW_SPAWNER: &str = "abilities/test/glow_spawner";
 const GLOW_VFX: &str = "abilities/test/glow_vfx";
+const ROOMY: &str = "abilities/test/roomy";
+const ROOMY_STATS: &str = "abilities/test/roomy_stats";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -113,6 +115,7 @@ const LEAP_ITEM: u64 = 9_024;
 const SOFT_LEAP_ITEM: u64 = 9_025;
 const KEEN_ITEM: u64 = 9_026;
 const GLOW_ITEM: u64 = 9_027;
+const ROOMY_ITEM: u64 = 9_028;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -521,6 +524,16 @@ fn effects() -> Prefabs {
             dusk.cooldown = 3.0;
         }),
         trigger(NOON, NOON_MARK, |noon| noon.energy_at_least = Some(0.5)),
+        effect(
+            ROOMY_STATS,
+            0x110,
+            f32::MIN,
+            false,
+            EffectDetail::Stats(StatEffect {
+                modifiers: vec![modifier(3, op::ADD, 50.0, "testroomy")],
+                holder_is_source: false,
+            }),
+        ),
         // An energy set of 0 at its start and its end.
         effect(
             MOON_SET,
@@ -714,6 +727,17 @@ fn content() -> (AbilityUses, Prefabs) {
         }),
         ..AbilityUse::default()
     };
+    // A worn item raising MaxEnergy by 50, as a class's level mods do, its ModData f5 the
+    // default 3.
+    let roomy = AbilityUse {
+        path: prefab_key(ROOMY),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(ROOMY_STATS)],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
     // A picker asking for 99 % energy, and a worn item of the timer.
     let keen = AbilityUse {
         path: prefab_key(KEEN),
@@ -744,6 +768,7 @@ fn content() -> (AbilityUses, Prefabs) {
         leap(LEAP, true),
         leap(SOFT_LEAP, false),
         moon,
+        roomy,
         crash(),
         hold(),
         shards(),
@@ -1747,6 +1772,38 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
     assert!(leap(&mut rig, 400, 10, (SOFT_LEAP_ITEM, SOFT_LEAP)).is_empty());
     let now = rig.at(500);
     assert_eq!(rig.player().energy(now).integer(), 10);
+}
+
+/// EV22: a class switch that lowers MaxEnergy, its worn mods' f5 the default 3, keeps the
+/// energy and tells nothing: the rescale (`FUN_1408c25c0`) runs only for a modifier whose f5 holds
+/// bit 2, which no MaxEnergy modifier of the install does (FACT; OBSERVED goldens and aw: no
+/// `SetCombatEnergyLocal` at 4 of 4 switches). A rescale would have made 120 of 150 into 80.
+#[test]
+fn a_switch_that_changes_max_energy_sends_energy_as_the_listener_bit_says() {
+    let mut rig = Rig::new(100.0);
+    let sets = |events: &[Outgoing]| -> Vec<i32> {
+        (to(events, OWNER).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    let roomy = vec![(ROOMY_ITEM, ROOMY.to_owned())];
+    let worn = rig.registry.wear(OWNER, roomy, Vec::new(), rig.at(10));
+    assert!(sets(&worn).is_empty());
+    assert_eq!(rig.player().energy_stats().max_integer(), 150);
+    set_energy(&mut rig, 20, 120);
+    let mut switch = switch_to_mage(&mut rig);
+    switch.extend(
+        rig.registry
+            .switch_wear(OWNER, Vec::new(), Vec::new(), rig.at(30)),
+    );
+    assert_eq!(rig.player().energy_stats().max_integer(), 100);
+    assert!(sets(&switch).is_empty(), "{switch:?}");
+    // Its regeneration's clamp brings it to the new most, as the client's does.
+    let now = rig.at(40);
+    assert_eq!(rig.player().energy(now).integer(), 100);
 }
 
 /// An item's own 0x1DE holds its begin, and the quick-slot mode gates what was applied.

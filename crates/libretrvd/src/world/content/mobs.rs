@@ -11,12 +11,12 @@
 //! checked against the component schema: the eight components of S1's two births of these mobs,
 //! the hub fae's and a spider's, in their order ([`BIRTH_COMPONENTS`]; OBSERVED,
 //! docs/research/s7-mob-assets.md section 5.4), with their values (s7-spawn-and-chat.md section
-//! 3.2): the position (0x2E f0, f1 a thrown one's launch, and f6 the facing of a Titan's summon
-//! not facing 0); the prefab's 16 slots (0x16 f0, a delta) its brain's abilities
+//! 3.2): the position (0x2E f0, f1 a thrown one's launch, and f6 the facing of one that tells
+//! its level, where not 0); the prefab's 16 slots (0x16 f0, a delta) its brain's abilities
 //! ([`MobPrefab::abilities`]; slot 0 the mob's attack, [`Mob::ability`], for a brain of none),
 //! each under the id given with the override 0x62 {f22 1}, and f1 1; the home block and yaw (0x56
 //! f15, f26), the name where the birth gives one (f4), the level where it tells one (f10, a
-//! Titan's and its summons') and its AI flags where they are not 0 (f17, a
+//! tiered mob's zone level, a Titan's and its summons') and its AI flags where they are not 0 (f17, a
 //! `norotate` prefab's 8; OBSERVED in the Hydrakken's spawn); the biome tag and
 //! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats under the
 //! mob's own told ones ([`libretrv_world::MobView::told`]: a tiered mob's physical, spell, stability,
@@ -313,9 +313,10 @@ impl MobPrefab {
         let mob = data.mob(mob);
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(view.position.to_vec()))?;
-        // A Titan or its summon, one that tells its level, tells its facing here too where it is
-        // not 0 (OBSERVED 103-463 capture: eyes 14 of 14, snakes 9 of 17, the
-        // Hydrakken's yaw π; the Spikebots and the other Titans at 0 without it).
+        // A birth that tells its level, a tiered mob's or a Titan's and its summons', tells its
+        // facing here too where it is not 0, as its 0x56 f26 (OBSERVED: aw 226 of 226 and na 14
+        // of 14 tiered form-A births, none at 0; the 103-463 capture's Titans and summons alike).
+        // A Novice one does not (ours: 10 of 309 official ones did).
         if view.level.is_some() && view.yaw != 0.0 {
             transform.set(6, Val::Floats(protocol::yaw_quaternion(view.yaw).to_vec()))?;
         }
@@ -1041,7 +1042,7 @@ fn build_activation(slow: Slow, states: u64) -> Result<Vec<u8>, BuildError> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use libretrv_content::Install;
     use libretrv_content::binfab::{self, Value};
@@ -1051,7 +1052,6 @@ mod tests {
 
     use super::*;
     use crate::reading;
-    use crate::world::content::spawns::SpawnTemplates;
 
     impl MobPrefab {
         /// [`MobPrefab::of`] the prefab `data`, read as the table reads it.
@@ -1257,6 +1257,36 @@ mod tests {
             .collect();
         assert!(named.contains(&(2, Some(Val::Str("shootattack".into())))));
         assert!(named.contains(&(5, Some(Val::Str("follow".into())))));
+    }
+
+    /// A roster mob's birth in a tiered world tells its zone level in 0x56 f10, a merchant's and a
+    /// Novice one's none, the prefab's 0 (OBSERVED: aw and na, every tiered world's npc births).
+    #[test]
+    fn a_roster_mobs_birth_carries_its_zone_level_in_f10() {
+        use libretrv_world::mobs::MobRole;
+        let data = Arc::clone(Data::builtin());
+        let mob = data.find("fae").unwrap();
+        let f10 = |level: u8, prefab: Option<&Prefab>| {
+            let seed =
+                libretrv_world::MobSeed::of_tier("fae", &data, level, MobRole::Normal, prefab);
+            let plain = plain_view(&data, mob, 900_001, [0.5, 85.0, 0.5], [0, 85, 0], 0.0);
+            let view = MobView {
+                level: seed.level,
+                ..plain
+            };
+            let birth = MobPrefab::OBSERVED.birth(&data, mob, &view, "highlands");
+            let run = UpdateView::parse(&birth).unwrap();
+            run.component(wires::AI).unwrap().field(10)
+        };
+        for level in [4, 9, 13] {
+            assert_eq!(f10(level, None), Some(Val::Int(level.into())));
+        }
+        assert_eq!(f10(0, None), None);
+        let merchant = Prefab {
+            path: "npc/hub/merchant_zq".into(),
+            ..Prefab::default()
+        };
+        assert_eq!(f10(9, Some(&merchant)), None);
     }
 
     /// An affixed Radiant Giant is drawn 1.5 times its prefab's 0.82 with its box 1.5 times its
@@ -2001,201 +2031,11 @@ mod tests {
         );
     }
 
-    /// How a component of a built birth compares with a captured one's.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    enum Compared {
-        Identical,
-        /// The fields, by section and number, whose values differ or that one side alone holds.
-        Fields(Vec<(usize, u64)>),
-        OnlyCaptured,
-        OnlyBuilt,
-    }
-
-    /// Every component of two component runs compared, in the captured run's order and then the
-    /// built one's.
-    fn compare(captured: &[u8], built: &[u8]) -> Vec<(u64, Compared)> {
-        let captured = UpdateView::parse(captured).expect("the captured run reads");
-        let built = UpdateView::parse(built).expect("the built run reads");
-        let mut out = Vec::new();
-        for theirs in captured.components() {
-            let compared = match built.component(theirs.wire()) {
-                None => Compared::OnlyCaptured,
-                Some(ours) if ours.body() == theirs.body() => Compared::Identical,
-                Some(ours) => {
-                    let sections = theirs.sections().len().max(ours.sections().len());
-                    let mut fields = Vec::new();
-                    for section in 0..sections {
-                        let (a, b) = (theirs.sections().get(section), ours.sections().get(section));
-                        let mut numbers: Vec<u64> = a
-                            .into_iter()
-                            .chain(b)
-                            .flat_map(|object| object.fields.iter().map(|f| f.number))
-                            .collect();
-                        numbers.sort_unstable();
-                        numbers.dedup();
-                        for num in numbers {
-                            if a.and_then(|a| a.get(num)) != b.and_then(|b| b.get(num)) {
-                                fields.push((section, num));
-                            }
-                        }
-                    }
-                    Compared::Fields(fields)
-                }
-            };
-            out.push((theirs.wire(), compared));
-        }
-        for ours in built.components() {
-            if captured.component(ours.wire()).is_none() {
-                out.push((ours.wire(), Compared::OnlyBuilt));
-            }
-        }
-        out
-    }
-
-    /// The comparison as lines: component types, field numbers and counts, never bytes or values.
-    fn described(compared: &[(u64, Compared)]) -> Vec<String> {
-        compared
-            .iter()
-            .map(|(wire, compared)| match compared {
-                Compared::Identical => format!("{wire:#04x}: identical"),
-                Compared::Fields(fields) => {
-                    let named: Vec<String> = fields
-                        .iter()
-                        .map(|(section, num)| format!("s{section} f{num}"))
-                        .collect();
-                    format!("{wire:#04x}: differs in {}", named.join(", "))
-                }
-                Compared::OnlyCaptured => format!("{wire:#04x}: only in the captured birth"),
-                Compared::OnlyBuilt => format!("{wire:#04x}: only in the built birth"),
-            })
-            .collect()
-    }
-
-    /// Where both births are compared: an entity and ability id of the template's varint width,
-    /// a block centre and its home block.
-    const ENTITY: u64 = 70_000;
+    /// Where a birth is made: an ability id, a block centre and its home block, and a yaw.
     const ABILITY: u64 = 70_001;
     const POSITION: [f32; 3] = [66.5, 87.0, 3.5];
     const HOME: [i32; 3] = [66, 87, 3];
     const YAW: f32 = 1.25;
-
-    /// What the built births of `names` are against the templates' rendered with the same ids,
-    /// place and yaw: per mob, its lines and whether it matched (every component and the
-    /// activation identical; for the spider, 0xD4 may differ in f1 alone, the biome tag).
-    fn against(templates: &SpawnTemplates, catalog: &MobCatalog) -> Vec<(String, bool)> {
-        let mut out = Vec::new();
-        for name in ["fae", "spider"] {
-            let mut lines = vec![format!("{name}:")];
-            let Some(template) = templates.get(&entry(name).prefab) else {
-                lines.push("  no template for its asset path".into());
-                out.push((lines.join("\n"), false));
-                continue;
-            };
-            let captured = template.render(&[ABILITY], POSITION, HOME, YAW);
-            let built = catalog
-                .birth(mob(name), ABILITY, POSITION, HOME, YAW, HUB_TAG)
-                .expect("the catalog holds the mob");
-            let compared = compare(&captured, &built);
-            let order =
-                |run: &[u8]| -> Vec<u64> { UpdateView::parse(run).unwrap().wires().collect() };
-            let same_order = order(&captured) == order(&built);
-            lines.push(format!(
-                "  components: {} captured, {} built, the same in the same order: {}",
-                order(&captured).len(),
-                order(&built).len(),
-                if same_order { "yes" } else { "no" }
-            ));
-            let mut matched = same_order;
-            for ((wire, how), line) in compared.iter().zip(described(&compared)) {
-                let tag_only = *how == Compared::Fields(vec![(0, 1)]);
-                if *wire == wires::TAGS && name == "spider" && tag_only {
-                    lines.push(format!(
-                        "  {line} (expected: a spider born in the hub gets the hub's tag, and the \
-                         captured spider was born in another world)"
-                    ));
-                } else {
-                    matched &= *how == Compared::Identical;
-                    lines.push(format!("  {line}"));
-                }
-            }
-            let message = |overrides| {
-                protocol::object_spawn(ENTITY, &entry(name).prefab, overrides, POSITION)
-            };
-            let (theirs, ours) = (
-                message(captured).encode().unwrap(),
-                message(built).encode().unwrap(),
-            );
-            lines.push(format!(
-                "  the spawn message: {} ({} bytes captured, {} built)",
-                if theirs == ours {
-                    "identical"
-                } else {
-                    "differs"
-                },
-                theirs.len(),
-                ours.len()
-            ));
-            match template.activation() {
-                None => {
-                    lines.push("  activation: the template has none".into());
-                    matched = false;
-                }
-                Some(activation) => {
-                    let ours = MobCatalog::activation(Data::builtin());
-                    let identical = activation == ours.as_slice();
-                    lines.push(format!(
-                        "  activation: {} ({} bytes captured, {} built)",
-                        if identical { "identical" } else { "differs" },
-                        activation.len(),
-                        ours.len()
-                    ));
-                    if !identical {
-                        for line in described(&compare(activation, &ours)) {
-                            lines.push(format!("    {line}"));
-                        }
-                    }
-                    matched &= identical;
-                }
-            }
-            out.push((lines.join("\n"), matched));
-        }
-        out
-    }
-
-    /// The built births match S1's captured ones (`TRV_PRIVATE_SPAWN_TEMPLATES`, by hand);
-    /// component types, field numbers and counts only.
-    #[test]
-    fn the_built_births_match_the_captured_ones() {
-        let Some(path) = std::env::var_os("TRV_PRIVATE_SPAWN_TEMPLATES") else {
-            eprintln!("TRV_PRIVATE_SPAWN_TEMPLATES is not set; skipped");
-            return;
-        };
-        let templates = SpawnTemplates::load(Path::new(&path)).expect("the template file loads");
-        eprintln!("spawn templates: {}", templates.summary());
-        let catalog = match install() {
-            Some(install) => {
-                let (catalog, _) = catalog(&install);
-                eprintln!(
-                    "mob catalog: from the install, {} of {} mobs",
-                    catalog.spawnable().count(),
-                    Data::builtin().roster().count()
-                );
-                catalog
-            }
-            None => {
-                eprintln!("mob catalog: the synthetic one");
-                MobCatalog::synthetic()
-            }
-        };
-        let compared = against(&templates, &catalog);
-        for (lines, _) in &compared {
-            eprintln!("{lines}");
-        }
-        assert!(
-            compared.iter().all(|(_, matched)| *matched),
-            "a built birth differs from the captured one (above)"
-        );
-    }
 }
 
 #[cfg(test)]

@@ -88,6 +88,7 @@ impl Sim {
                     at,
                     toss: self.pickup_toss(loot.pickup_toss_out),
                     flight: 0.0,
+                    particles: String::new(),
                     sound: drop.sound.clone(),
                 };
                 events.extend(self.to_all(&WorldEvent::LootSpawned(cube.clone())));

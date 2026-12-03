@@ -1169,6 +1169,59 @@ fn an_impact_rests_off_the_face_and_a_spawners_turn_stands_the_spear_up() {
     }
 }
 
+/// EV33: an impact of a projectile of 0xAE f24 is born turned whole so that its +z faces the
+/// contact's normal, its spawner's turn given up; one of f15 takes the projectile's own facing;
+/// one of neither keeps the facing and the turn (FACT `FUN_140784670`).
+#[test]
+fn an_f24_impact_is_born_facing_the_hit() {
+    let turn = [90.0, 0.0, 0.0];
+    let shot = |flags: (bool, bool)| {
+        let mut shot = bullet(0.25, "");
+        shot.spawner = Some(Box::new(Spawner {
+            prefab: prefab_key(IMPACT),
+            turn,
+            ..Spawner::default()
+        }));
+        if let Some(projectile) = shot.projectile.as_mut() {
+            (
+                projectile.impact_copies_facing,
+                projectile.impact_faces_normal,
+            ) = flags;
+        }
+        shot
+    };
+    // Each born of a shot along +x into the wall's face at x 5, whose normal is −x.
+    let impact_of = |flags| {
+        let mut rig = Rig::new(
+            vec![shooter(30.0, 1.0)],
+            vec![shot(flags), impact(1.0, None)],
+        );
+        let alice = rig.join(1);
+        rig.wall(&[[5, 33, 0]]);
+        let mut told = rig.fire(alice, [0.5, 33.5, 0.5], [1.0, 0.0, 0.0], 1, 0);
+        for ms in (40..=320).step_by(40) {
+            told.extend(rig.tick(ms));
+        }
+        let [view] = born(&told)[..] else {
+            panic!("{told:?}");
+        };
+        view.clone()
+    };
+    let ahead = |view: &AbilityEntityView| rotate(view.rotation().unwrap(), [0.0, 0.0, 1.0]);
+    let faced = impact_of((false, true));
+    let normal = ahead(&faced);
+    assert!(
+        near(normal[0], -1.0) && near(normal[1], 0.0) && near(normal[2], 0.0),
+        "{faced:?}"
+    );
+    // f15 wins over f24, and neither gives up the spawner's turn.
+    let copied = impact_of((true, true));
+    assert_eq!(copied.rotation(), spawn_rotation(copied.yaw, [0.0; 3]));
+    let kept = impact_of((false, false));
+    assert_eq!(kept.whole, None);
+    assert_eq!(kept.rotation(), spawn_rotation(kept.yaw, turn));
+}
+
 // explosions
 
 /// Whether `events` tell session 1 of a player hurt.
@@ -1479,6 +1532,101 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
     assert!(
         !went.contains(&timed) && !went.contains(&players),
         "{went:?}"
+    );
+}
+
+/// NW12 (critic W4): a minion's held 0x5C puts a stat buff on its owner; the owner dies, and in
+/// that same tick the minion goes (its 0x210 check, `Sim::owner_fails`) before the effects' tick.
+/// The buff's end on the dead owner is told, so her client drops its stats.
+#[test]
+fn a_childs_end_on_an_owner_killed_in_the_same_tick_is_told() {
+    let path = |name: &str| prefab_key(&format!("abilities/test/w4_{name}"));
+    let keeps = EffectDetail::Apply(ApplyEffects {
+        effects: vec![path("buff")],
+        held: true,
+        ends_children: true,
+        to_owner: true,
+        ..ApplyEffects::default()
+    });
+    let buff = EffectDetail::Stats(StatEffect {
+        modifiers: vec![modifier(12, 1, 1.0, "w4buff")],
+        holder_is_source: false,
+    });
+    let pet = Prefab {
+        path: path("pet"),
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: vec![path("keeps")],
+        }),
+        ..chicken()
+    };
+    let prefabs = vec![
+        effect(&path("keeps"), 0x5C, -1.0, &[], keeps),
+        effect(&path("buff"), 0x110, -1.0, &[], buff),
+        pet,
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    let born = rig.spawn(EntitySpawn::new(&path("pet"), [4.5, GROUND, 4.5], alice), 0);
+    let pet = sown(&born)[0].entity;
+    // Her stat changes told, by effect.
+    let changed = |events: &[Outgoing]| -> Vec<EntityId> {
+        let changes = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectStatsChanged { player, effect, .. } if *player == alice => {
+                Some(*effect)
+            }
+            _ => None,
+        });
+        changes.collect()
+    };
+    let [buff] = changed(&born)[..] else {
+        panic!("{born:?}");
+    };
+    // Two spikes past the hit window: the first saved, the second her death; in that instant the
+    // pet goes, as its owner check takes it at the tick's flights.
+    rig.outside(300, |instance, now| instance.sim.spiked(alice, 100.0, now));
+    let mut ended = rig.outside(700, |instance, now| {
+        let mut events = instance.sim.spiked(alice, 100.0, now);
+        assert!(instance.sim.ents.dead(alice));
+        events.extend(instance.sim.despawn(pet));
+        events
+    });
+    ended.extend(rig.tick(720));
+    assert_eq!(changed(&ended), [buff], "{ended:?}");
+}
+
+/// NW14: a minion with a lifetime that a mob cast goes at the tick after its mob's removal, so it
+/// never turns on the mobs; a player's of the same prefab lives on.
+#[test]
+fn a_mobs_lifetime_minion_goes_with_its_mob() {
+    const PET: &str = "abilities/test/lifetime_pet";
+    let pet = Prefab {
+        path: prefab_key(PET),
+        lifetime: Some(20.0),
+        ..chicken()
+    };
+    let mut rig = Rig::new(vec![], vec![pet]);
+    let alice = rig.join(1);
+    let mob = rig.mobs(1, standing_mob(), 1)[0];
+    let at = [4.5, GROUND, 4.5];
+    let raised = |rig: &mut Rig, caster| {
+        let events = rig.spawn(EntitySpawn::new(PET, at, caster), 0);
+        sown(&events).first().map(|view| view.entity).unwrap()
+    };
+    let (mobs, hers) = (raised(&mut rig, mob), raised(&mut rig, alice));
+    let mut went = Vec::new();
+    for ms in [40, 80] {
+        went.extend(gone(&rig.tick(ms)).into_iter().map(|(entity, _)| entity));
+    }
+    assert!(went.is_empty(), "both live while the mob does: {went:?}");
+    rig.outside(100, |instance, now| instance.sim.remove_mob(mob, now));
+    for ms in [120, 160] {
+        went.extend(gone(&rig.tick(ms)).into_iter().map(|(entity, _)| entity));
+    }
+    assert_eq!(
+        went,
+        [mobs],
+        "the mob's goes at the next tick, hers ({hers}) stays"
     );
 }
 
@@ -7699,6 +7847,73 @@ fn a_walker_too_near_its_target_backs_away_and_stands_within_its_hold() {
     assert!((1.5..=3.475f32.sqrt()).contains(&away), "{away}");
 }
 
+/// EV14: a `minionShooter` (the Tomb Raiser's pet3, f0 3, f1 6, f3 0) runs into its f1 and there
+/// stands or circles its target as a `shootattack` does, never running off past it.
+#[test]
+fn pet3_circles_its_target_within_f1() {
+    let creature = Prefab {
+        behaviour: Some(Behaviour {
+            class: Behaviour::MINION_SHOOTER.into(),
+            near: 3.0,
+            reach: 6.0,
+            give_up: 5.0,
+            back_away: 0.0,
+            follow: 1.0,
+        }),
+        ..chicken()
+    };
+    let (mut rig, alice) = wearing_ring_in(
+        (still_ring(1.0), 1),
+        (creature, 60.0),
+        (&[], Vec::new()),
+        (&[], |content: WorldContent| content),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let view = sown(&told)[0].clone();
+    let mob = rig.mob_at(
+        unhurt_standing_mob(),
+        view.position[0] + 12.0,
+        view.position[2],
+    );
+    let now = rig.at(0);
+    let foe = rig.instance().sim.at(mob, now).unwrap();
+    let (mut within, mut sideways, mut farthest) = (false, 0, 0.0f32);
+    for tick in 1..1_000u64 {
+        for event in to(&rig.tick(10 + tick * 40), 1) {
+            let WorldEvent::MobMoved {
+                mob: moved,
+                position,
+                velocity,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if *moved != view.entity {
+                continue;
+            }
+            let away = crate::mobs::distance(*position, foe);
+            within |= away <= 6.0;
+            if !within {
+                continue;
+            }
+            farthest = farthest.max(away);
+            // Moving at a right angle to the line to its target: circling.
+            let speed = velocity[0].hypot(velocity[2]);
+            let (dx, dz) = (foe[0] - position[0], foe[2] - position[2]);
+            let along = (velocity[0] * dx + velocity[2] * dz) / (speed * dx.hypot(dz));
+            if speed > 0.0 && along.abs() < 0.3 {
+                sideways += 1;
+            }
+        }
+    }
+    assert!(within, "it runs into its f1");
+    assert!(sideways > 0, "it circles its target");
+    assert!(farthest <= 6.5, "it keeps within its f1: {farthest}");
+}
+
 /// A chicken's use hits each mob in its shape once per use, with its stats under its spawn's mod.
 #[test]
 fn a_chicken_hits_what_its_use_reaches_once_a_use_with_its_stats_under_its_spawns_mod() {
@@ -9235,11 +9450,10 @@ fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
     assert_eq!(seen[first + 1].2, [(0.0, 1.0)], "{seen:?}");
 }
 
-/// The Pirate Lord's passive: a dealt hit's trigger puts a `Basic` spawner on the victim whose
-/// f15.f1.f0 is its shell's start velocity (FACT `FUN_14086bfc0`), the shell falls from 5 above,
-/// its own contact deals nothing and its blast is its caster's hit.
-#[test]
-fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_blasts() {
+/// The Pirate Lord's passive on Alice, a mob 4 blocks along +x, Bob far off: a dealt hit's
+/// trigger (f4 30 s) puts a `Basic` spawner on the victim, f9 0 and f12 1, whose shell falls from
+/// 5 above at 15 and blasts as her hit. The rig, Alice, the mob and the paths' maker.
+fn pirate_lord_rig() -> (Rig, EntityId, EntityId) {
     use libretrv_content::tables::BoneLaunch;
     let path = |name: &str| prefab_key(&format!("abilities/test/pl_{name}"));
     let hears = EffectDetail::Trigger(Trigger {
@@ -9286,15 +9500,37 @@ fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_bl
     let mut rig = Rig::preferring(vec![shooter(30.0, 1.0)], prefabs, Some(0));
     let alice = rig.join_seeded(1, |mut seed| {
         seed.base_stats[PHYSICAL_DAMAGE] = PHYSICAL;
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
         seed
     });
     rig.join(2);
-    let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
+    let mob = rig.mob_at(unhurt_standing_mob(), 4.5, 0.5);
     rig.place(1, 0.5, 0.5);
     rig.place(2, -40.5, 0.5);
     rig.outside(0, |instance, now| {
         instance.apply_effect((alice, alice, None), &path("hears"), Via::Hit, now)
     });
+    (rig, alice, mob)
+}
+
+/// The shells `ticks` told session 1 of, by [`pirate_lord_rig`]'s path.
+fn shells_of(ticks: &[Vec<Outgoing>]) -> Vec<&AbilityEntityView> {
+    let shell = prefab_key("abilities/test/pl_shell");
+    let all = ticks.iter().flatten();
+    all.filter_map(|out| match &out.event {
+        WorldEvent::AbilityEntitySpawned(view) if out.to == SessionId(1) => Some(view),
+        _ => None,
+    })
+    .filter(|view| view.prefab == shell)
+    .collect()
+}
+
+/// The Pirate Lord's passive: a dealt hit's trigger puts a `Basic` spawner on the victim whose
+/// f15.f1.f0 is its shell's start velocity (FACT `FUN_14086bfc0`), the shell falls from 5 above,
+/// its own contact deals nothing and its blast is its caster's hit.
+#[test]
+fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_blasts() {
+    let (mut rig, alice, mob) = pirate_lord_rig();
     let feet = rig.view().sim.at(mob, rig.at(0)).expect("born");
     let mut ticks = Vec::new();
     for ms in (0..=2_000).step_by(40) {
@@ -9304,14 +9540,7 @@ fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_bl
         ticks.push(rig.tick(ms + 40));
     }
     let all: Vec<&Outgoing> = ticks.iter().flatten().collect();
-    let shells: Vec<&AbilityEntityView> = all
-        .iter()
-        .filter_map(|out| match &out.event {
-            WorldEvent::AbilityEntitySpawned(view) if out.to == SessionId(1) => Some(view),
-            _ => None,
-        })
-        .filter(|view| view.prefab == path("shell"))
-        .collect();
+    let shells = shells_of(&ticks);
     // One shell, 5 above the mob, falling at 15, for both bullets' hits and the blast's.
     let [shell] = shells[..] else {
         panic!("{shells:?}");
@@ -9342,6 +9571,38 @@ fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_bl
         landed,
         [(mob, alice, 1.0), (mob, alice, blast), (mob, alice, 1.0)],
         "{landed:?}"
+    );
+}
+
+/// EV11: the trigger's 30 s cooldown, started at its instant 0x11A's add (INFERRED: the exe
+/// removes the 0x11A only at the next world update, FACT `FUN_14092e000`, after the fire's look-up
+/// of it, `FUN_1406bf230`), lets one shell fall in 30 s: a hit 1 s after the first drops none, one
+/// past 30 s the second. Each shell is born on its player's team by the spawner's f12 (FACT
+/// `FUN_1407954b0`), not its victim's.
+#[test]
+fn a_second_pirate_lord_shell_waits_out_its_cooldown() {
+    let (mut rig, alice, mob) = pirate_lord_rig();
+    let mut ticks = Vec::new();
+    for ms in (0..=32_000).step_by(40) {
+        if [0, 1_000, 29_000, 31_000].contains(&ms) {
+            ticks.push(rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, ms));
+        }
+        ticks.push(rig.tick(ms + 40));
+    }
+    let born: Vec<u64> = shells_of(&ticks)
+        .iter()
+        .map(|view| view.start.duration_since(rig.at(0)).as_millis() as u64)
+        .collect();
+    assert_eq!(born.len(), 2, "{born:?}");
+    assert!(born[0] < 1_000 && born[1] >= 31_000, "{born:?}");
+    let teams = rig.outside(0, |instance, _| {
+        [alice, mob].map(|entity| instance.sim.ents.team(entity))
+    });
+    assert_ne!(teams[0], teams[1]);
+    let shells = shells_of(&ticks);
+    assert!(
+        shells.iter().all(|shell| shell.team == teams[0]),
+        "{shells:?}"
     );
 }
 
@@ -9744,6 +10005,106 @@ fn a_kill_fires_its_killers_f17_trigger_unless_a_minion_made_it_and_f22_gates_th
         sim.apply((w, alice, None), &path("gain"), Via::Applier, now)
     });
     assert_eq!(gone.outcome(), Some(&Outcome::Refused(Refusal::NoHolder)));
+}
+
+/// EV9: in a PvP world a player's bullet lands on another player's pet of 0x02 f6 as a mob's hit
+/// would, and the kill fires the killer's f17, since the pet holds a brain (FACT
+/// `FUN_140655a20`); out of PvP the bullet passes it.
+#[test]
+fn killing_another_players_pet_in_pvp_fires_f17() {
+    use libretrv_content::tables::{FuelDef, FuelDefs, FuelMode};
+    let path = |name: &str| prefab_key(&format!("abilities/test/ev9_{name}"));
+    let kills = EffectDetail::Trigger(Trigger {
+        on_kill: true,
+        ..hearing(by_holder(&path("gain")))
+    });
+    let gain = EffectDetail::Fuel {
+        kind: 9,
+        amount: 1.0,
+    };
+    let lethal = hit(1_000_000_000, "");
+    // Of 1 health, which takes a hit whole.
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let prefabs = vec![
+        projectile(
+            BULLET,
+            0x40F,
+            Some(MeleeShape::Sphere { radius: 0.25 }),
+            lethal,
+            0.0,
+        ),
+        effect(&path("kills"), 0x12C, -1.0, &[], kills),
+        effect(&path("gain"), 0x20C, 0.0, &[], gain),
+        spawner(&path("born"), &path("pet"), &[]),
+        Prefab {
+            path: path("pet"),
+            hittable: true,
+            stats: Some(stats),
+            at_spawn: None,
+            lifetime: None,
+            rigid_body: Some(RigidBody {
+                mask: 208,
+                group: 4,
+                aabb: None,
+                capsule: Some(BodyCapsule {
+                    radius: 0.5,
+                    height: 0.5,
+                }),
+                parts: Vec::new(),
+            }),
+            ..decoy()
+        },
+    ];
+    let pool = FuelDef {
+        max: 9.0,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags: Vec::new(),
+    };
+    let fuels = FuelDefs::from_defs([(9, pool)]);
+    let mut rig = Rig::with_content(vec![shooter(30.0, 1.0)], prefabs, |content| {
+        content.with_fuels(fuels)
+    });
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 4.5, 0.5);
+    let apply = |rig: &mut Rig, (holder, caster), name: &str, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect((holder, caster, None), &path(name), Via::Applier, now)
+        })
+    };
+    apply(&mut rig, (alice, alice), "kills", 0);
+    let pet = sown(&apply(&mut rig, (bob, bob), "born", 0))[0].entity;
+    rig.place(2, -40.5, 0.5);
+    let gained = |events: &[Outgoing]| {
+        to(events, 1).into_iter().any(|event| {
+            matches!(event, WorldEvent::FuelChanged { entity, kind: 9, .. } if *entity == alice)
+        })
+    };
+    // Her bullet along +x through the pet at `ms`, and the ticks of the 0.4 s after.
+    let shoot = |rig: &mut Rig, ms: u64| {
+        let mut events = rig.fire(alice, [0.5, 32.5, 0.5], [1.0, 0.0, 0.0], 1, ms);
+        for at in (ms + 40..ms + 400).step_by(40) {
+            events.extend(rig.tick(at));
+        }
+        events
+    };
+    let alive = |rig: &mut Rig| {
+        rig.outside(0, |instance, _| {
+            let vitals = instance.sim.ents.vitals.get(&pet);
+            vitals.is_some_and(Vitals::alive)
+        })
+    };
+    // Out of PvP her bullet passes Bob's pet.
+    let passed = shoot(&mut rig, 100);
+    assert!(alive(&mut rig) && !gained(&passed), "{passed:?}");
+    // In PvP it kills the pet, and her f17 fires.
+    rig.pvp();
+    let killed = shoot(&mut rig, 1_000);
+    assert!(!alive(&mut rig), "{killed:?}");
+    assert!(gained(&killed), "{killed:?}");
 }
 
 // a minion's live stats, its pools and the absorb
@@ -16931,13 +17292,13 @@ fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_e
         seen_near.extend(states(&events, near).into_iter().map(|state| (ms, state)));
         seen_far.extend(states(&events, far).into_iter().map(|state| (ms, state)));
     }
-    // The decoy goes at 1 s; the near mob gives up then and stands home, taking no one until the
-    // stealth ends 2.5 s after the flip.
+    // The decoy goes at 1 s; the near mob gives up then and stands home, healed there, taking no
+    // one until the stealth ends 2.5 s after the flip.
     let near_states: Vec<MobState> = seen_near.iter().map(|&(_, state)| state).collect();
-    let after = [MobState::GiveUp, MobState::Idle, chase(alice)];
+    let after = [MobState::GiveUp, chase(alice)];
     assert_eq!(near_states, after);
     assert!((1_320..=1_400).contains(&seen_near[0].0), "{seen_near:?}");
-    assert!((2_820..=2_880).contains(&seen_near[2].0), "{seen_near:?}");
+    assert!((2_820..=2_880).contains(&seen_near[1].0), "{seen_near:?}");
     // The far mob drops her at once and never turns to the decoy.
     assert_eq!(seen_far.first(), Some(&(360, MobState::GiveUp)));
     assert!(!seen_far.iter().any(|(_, state)| *state == chase(decoy)));
@@ -20193,4 +20554,109 @@ fn a_death_tag_gate_hears_a_netted_mobs_death_alone_and_its_meat_drops_while_the
         let picked = dropped + 527..dropped + 527 + 40;
         assert!(holder == alice && picked.contains(&ms), "{fed:?} {cubes:?}");
     }
+}
+
+/// EV20, OT11: the bee's `nova_stinger`, a 0x246 ring of five stingers, spawns them once at its
+/// state's `interruptible` (its `instant_spin` holds no `hit_begin`, FACT the install), each 1
+/// block out from the bee's feet, 0.5 up, 72° apart from its facing on, flying straight out at
+/// 10 blocks/s (FACT `FUN_1407966b0`, `FUN_14086c630`), and its use ends there.
+#[test]
+fn the_bees_nova_spawns_five_stingers() {
+    use libretrv_content::tables::{PatternShape, SpawnPattern};
+    const BEE: &str = "npc/test_bee";
+    const NOVA: &str = "abilities/test/nova_stinger";
+    let nova = Prefab {
+        path: prefab_key(NOVA),
+        pattern: Some(Box::new(SpawnPattern {
+            state: "instant_spin".into(),
+            spawns: vec![prefab_key(BULLET); 5],
+            cooldown: 8.0,
+            shape: PatternShape::Ring {
+                radius: 1.0,
+                velocity: [0.0, 0.0, 10.0],
+                offset: [0.0, 0.5, 0.0],
+            },
+        })),
+        ..Prefab::default()
+    };
+    let bee = Prefab {
+        path: prefab_key(BEE),
+        sequences: ["abilities/test/basic".to_owned(), NOVA.to_owned()]
+            .map(|ability| Sequence {
+                abilities: vec![ability],
+                weight: 1,
+                condition: None,
+            })
+            .into(),
+        ..Prefab::default()
+    };
+    let spin = Clip {
+        duration: 1.333,
+        keys: vec![(0.933, "interruptible".to_owned())],
+        ..Clip::default()
+    };
+    let prefabs = vec![nova, bee.clone(), bullet(0.2, "")];
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |mut content| {
+        let state = (
+            (prefab_key(BEE), "instant_spin".to_owned()),
+            KeyTimes { clips: vec![spin] },
+        );
+        content.keys = [state].into_iter().collect();
+        content
+    });
+    let (_, _) = (rig.join(1), rig.join(2));
+    let seed = MobSeed {
+        prefab: Some(Arc::new(bee)),
+        ..standing_mob()
+    };
+    let mob = rig.mob_at(seed, 10.5, 0.5);
+    let (feet, yaw) = {
+        let view = rig.view();
+        (
+            view.sim.at(mob, rig.t0).unwrap(),
+            view.sim.yaw(mob).unwrap(),
+        )
+    };
+    let mut told = rig.outside(0, |instance, now| {
+        let prefabs = Arc::clone(&instance.sim.content);
+        let mind = instance.sim.ents.brain.get_mut(&mob).unwrap();
+        mind.begin_use(1, now, &prefabs.prefabs);
+        Vec::new()
+    });
+    let mut stingers = Vec::new();
+    for ms in (40..=2_000).step_by(40) {
+        let events = rig.tick(ms);
+        for event in to(&events, 1) {
+            if let WorldEvent::BulletFired {
+                owner,
+                prefab,
+                origin,
+                velocity,
+                ..
+            } = event
+                && *owner == mob
+                && *prefab == prefab_key(BULLET)
+            {
+                stingers.push((ms, *origin, *velocity));
+            }
+        }
+        told.extend(events);
+    }
+    assert_eq!(stingers.len(), 5, "{told:?}");
+    for (k, (ms, origin, velocity)) in stingers.iter().enumerate() {
+        // At the first tick past its `interruptible`.
+        assert_eq!(*ms, 960);
+        let angle = yaw + k as f32 * std::f32::consts::TAU / 5.0;
+        let out = [angle.sin(), 0.0, angle.cos()];
+        let want = [feet[0] + out[0], feet[1] + 0.5, feet[2] + out[2]];
+        assert!(
+            (0..3).all(|i| (origin[i] - want[i]).abs() < 1e-3),
+            "{origin:?} {want:?}"
+        );
+        assert!(
+            (0..3).all(|i| (velocity[i] - 10.0 * out[i]).abs() < 1e-3),
+            "{velocity:?}"
+        );
+    }
+    assert!(!rig.view().sim.ents.brain[&mob].uses.busy());
 }

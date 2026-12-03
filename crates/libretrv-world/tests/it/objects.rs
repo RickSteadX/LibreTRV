@@ -444,18 +444,21 @@ fn a_worlds_initial_objects_stand_again_after_a_reset() {
 }
 
 /// A world's initial object whose content now faces another way is turned in place at the next
-/// load, its id kept (a kit object's facing, `libretrv_content::blueprint::anchor_object_turns`).
+/// load, its id kept (a kit object's facing, `libretrv_content::blueprint::anchor_object_turns`);
+/// one whose content now stands lower in its column moves there, not left standing twice (a
+/// shrine's stations, once raised over their floor).
 #[test]
-fn an_initial_object_turns_in_place_when_its_content_turns() {
+fn an_initial_object_turns_and_moves_in_its_column_with_its_content() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
-    let open = |rotation: u8| {
+    let open = |rotation: u8, lower: i32| {
         let content = content();
         let flat = flat_worlds(&content.blocks);
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
             let mut setup = flat.setup(spec)?;
             let path = STATION.to_owned();
             let cell = spot(40, 40);
+            let cell = BlockPos::new(cell.x, cell.y + 1 - lower, cell.z);
             setup.initial_objects = vec![ObjectSpec {
                 path,
                 cell,
@@ -466,10 +469,91 @@ fn an_initial_object_turns_in_place_when_its_content_turns() {
         Harness::with_factory(Store::open(&path).unwrap(), content, factory)
     };
     let stored = |t: &mut Harness| t.store.objects().list(t.hub).unwrap();
-    let first = stored(&mut open(0));
-    let mut t = open(2);
+    let first = stored(&mut open(0, 0));
+    let mut t = open(2, 0);
     let now = stored(&mut t);
     assert_eq!(now.len(), 1);
     assert_eq!((now[0].id, now[0].rotation), (first[0].id, 2));
     assert_eq!(t.hub().objects().next().unwrap().rotation, 2);
+    drop(t);
+    let mut t = open(2, 1);
+    let now = stored(&mut t);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].pos, spot(40, 40).to_array());
+    assert_eq!(t.hub().objects().count(), 1);
+}
+
+/// The tutorial village's NPCs as placed objects: the chicken, a `wanderer`, walks about where it
+/// was placed, told as a mob's starts and stops to the player who holds its column, never farther
+/// than the brain's radius; the rooster, `immobile`, stands and is told nothing.
+#[test]
+fn the_tutorial_villages_wanderers_walk_and_idlers_stand() {
+    use libretrv_content::tables::NpcBrains;
+    use libretrv_world::mobs::WANDER_RADIUS;
+    const CHICKEN: &str = "npc/tutorial/chicken_wanderer_01";
+    const ROOSTER: &str = "npc/tutorial/rooster_immobile_01";
+    let mut content = std::sync::Arc::unwrap_or_clone(content());
+    let brains = [(CHICKEN, "wanderer"), (ROOSTER, "immobile")];
+    content.npc_brains = std::sync::Arc::new(NpcBrains::from_brains(brains));
+    let content = std::sync::Arc::new(content);
+    let flat = flat_worlds(&content.blocks);
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        setup.initial_objects = vec![spec_of(CHICKEN, 40), spec_of(ROOSTER, 44)];
+        Ok(setup)
+    });
+    fn spec_of(path: &str, x: i32) -> ObjectSpec {
+        spec(path, spot(x, 40), 0)
+    }
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let entity_of = |t: &Harness, path: &str| {
+        let object = t.hub().objects().find(|object| object.path == path);
+        object.and_then(|object| object.entity).unwrap()
+    };
+    let shown = t.registry.show_objects(SessionId(1)).unwrap();
+    assert_eq!(
+        to(&shown, 1).len(),
+        2,
+        "the two NPCs at home, no walk told yet"
+    );
+    let (chicken, rooster) = (entity_of(&t, CHICKEN), entity_of(&t, ROOSTER));
+
+    let start = Instant::now();
+    let mut told = Vec::new();
+    for tick in 1..=1500 {
+        let now = start + std::time::Duration::from_millis(40 * tick);
+        told.extend(to(&t.registry.tick(now), 1));
+    }
+    let moved = |of: EntityId| {
+        let mut starts = 0;
+        let mut stops = Vec::new();
+        for event in &told {
+            match event {
+                WorldEvent::MobSteered { mob, velocity, .. } if *mob == of => {
+                    assert!(velocity[0].hypot(velocity[2]) > 2.0);
+                    starts += 1;
+                }
+                WorldEvent::MobMoved { mob, position, .. } if *mob == of => stops.push(*position),
+                WorldEvent::MobTurned { mob, .. } if *mob == of => {}
+                _ => {}
+            }
+        }
+        (starts, stops)
+    };
+    let (starts, stops) = moved(chicken);
+    assert!(starts >= 2, "the chicken walked {starts} times in 60 s");
+    assert!(stops.len() + 1 >= starts);
+    let home = [40.5, (SURFACE + 1) as f32, 40.5];
+    for at in &stops {
+        let away = (at[0] - home[0]).hypot(at[2] - home[2]);
+        assert!(away <= WANDER_RADIUS + 1e-3, "{at:?} is {away} from home");
+        assert_eq!(at[1], home[1]);
+    }
+    let rooster_told = told.iter().any(|event| {
+        matches!(event, WorldEvent::MobSteered { mob, .. } | WorldEvent::MobMoved { mob, .. }
+            | WorldEvent::MobTurned { mob, .. } if *mob == rooster)
+    });
+    assert!(!rooster_told);
 }

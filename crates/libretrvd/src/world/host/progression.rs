@@ -2,7 +2,9 @@
 //! [`libretrv_world::progression`] keeps the rules.
 //!
 //! The Grand Orrery and the other benches carry 0x7EC (`Station::progression`); their interaction
-//! stays unanswered and the client opens the window (INFERRED, the call site not traced). The
+//! stays unanswered and the client opens the window: 0x7EC's slot 27 (`FUN_140146000`) has the
+//! acting player's 0x7E8 send `TouchProgressionSystem (system)` with the bench's f1 and open UI
+//! 0x399 (FACT `FUN_140145a80`; INFERRED that slot 27 is the interaction's callback). The
 //! window sends its requests on the own 0x7E8 (field 4 = 1012, [`ProgressionAsk`]); trvd answers
 //! those of the systems data/progression.yaml names ([`served`]) and gives any other the
 //! window's refresh alone, changing nothing (a `TouchProgressionSystem` of one gets nothing).
@@ -17,21 +19,24 @@
 //!   effects put on or ended (worn under [`libretrv_world::abilities::PROGRESSION_WORN`], to every
 //!   player of the world), and `ClientRefreshProgressionUI`. The claims it pays follow as a
 //!   reward of play's (`claims`), once each.
-//! - A refused request, one trvd cannot read (a touch excepted), any `Downgrade` and any
-//!   `ResetSystem` get the refresh alone (ours: the client hid its action button at the send,
-//!   FACT `FUN_1401b2eb0`, and the refresh brings it back), with the 0x7E8 update first when the
-//!   request made the status.
+//! - A refused request and one trvd cannot read (a touch excepted) get the refresh alone (ours:
+//!   the client hid its action button at the send, FACT `FUN_1401b2eb0`, and the refresh brings
+//!   it back), with the 0x7E8 update first when the request made the status. A `ResetSystem` of a
+//!   system of reset mode 1 (gearcrafting) is taken as an `UnlockNode` is, its key taken and the
+//!   upgrades' effects ended (libretrv-world's rules).
+//! - The tags of a held upgrade (`upgradeTags`) are what a `tags` requirement tests
+//!   ([`holds_tag`]): gearcrafting's tier upgrades open the Crystal recipes of their tier.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use libretrv_admin::ProgressionAction;
 use libretrv_codec::RawMessage;
-use libretrv_content::tables::RecipeItem;
+use libretrv_content::tables::{Grant, RecipeItem};
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use libretrv_world::GrantError;
 use libretrv_world::progression::{Change, InWorld, Refusal, Status};
-use libretrv_world::{ItemStack, SessionId};
+use libretrv_world::{ItemStack, SessionId, WorldContent};
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 
@@ -129,10 +134,12 @@ impl WorldHost {
         };
         let content = self.registry.content();
         let lacks = |_: &RecipeItem| None;
+        let tagged = |tag: &str| holds_tag(content, member, tag);
         let holder = InWorld {
             registry: &self.registry,
             session,
             lacks: &lacks,
+            tagged: &tagged,
             mastery: member.mastery.level,
         };
         let shown = member.progression.iter().filter_map(|(name, status)| {
@@ -258,10 +265,12 @@ impl WorldHost {
             .unwrap_or_default();
         let (content, players) = (self.registry.content(), self.entry.players());
         let lacks = |result: &RecipeItem| unlocks::lacks(content, players, member, &owned, result);
+        let tagged = |tag: &str| holds_tag(content, member, tag);
         let holder = InWorld {
             registry: &self.registry,
             session,
             lacks: &lacks,
+            tagged: &tagged,
             mastery: member.mastery.level,
         };
         match ask {
@@ -274,7 +283,7 @@ impl WorldHost {
             ProgressionAsk::Upgrade(node) => status.upgrade(system, node, &holder),
             ProgressionAsk::Downgrade(node) => status.client_downgrade(system, node),
             ProgressionAsk::Refund => status.refund(system, &holder),
-            ProgressionAsk::Reset => status.reset(system),
+            ProgressionAsk::Reset => status.reset(system, &holder),
         }
     }
 
@@ -411,6 +420,24 @@ impl WorldHost {
             }
         }
     }
+}
+
+/// Whether `member`'s player holds `tag`: an upgrade it holds in a system trvd serves gives it
+/// (`upgradeTags`, [`Grant::Tags`]; module docs).
+pub(super) fn holds_tag(content: &WorldContent, member: &super::Member, tag: &str) -> bool {
+    let systems = (member.progression.iter())
+        .filter(|(name, _)| served().iter().any(|served| served == *name))
+        .filter_map(|(name, status)| Some((content.progression.get(name)?, status)));
+    systems.into_iter().any(|(system, status)| {
+        let held = status
+            .upgrades
+            .iter()
+            .filter_map(|id| system.upgrades.get(id));
+        held.into_iter().any(|upgrade| match &upgrade.grant {
+            Grant::Tags(tags) => tags.iter().any(|held| held.eq_ignore_ascii_case(tag)),
+            _ => false,
+        })
+    })
 }
 
 /// `status` with an admin's `action` on `node` of `system` (`progression.set`): no gate, no cost

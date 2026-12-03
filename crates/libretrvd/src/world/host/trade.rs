@@ -2,8 +2,8 @@
 //! request to libretrv-world (`libretrv_world::trade`) and tells the players what changed, in the
 //! order the client reads it.
 //!
-//! - **A post** is a hub entry's spawn of [`TRADING_POST`] (`!` before its path, OBSERVED; none in
-//!   an adventure world's entry) or a placed object of that prefab, which a placed
+//! - **A post** is a hub entry's spawn of [`TRADING_POST`] (`!` before its path, OBSERVED; a whole
+//!   entity in the October hub, OBSERVED; none in an adventure world's entry) or a placed object of that prefab, which a placed
 //!   `placeable/tradingpost` spawns ([`WorldHost::trading_post_at`]). Its use lists the player
 //!   (`Registry::use_post`); the interaction stands, as a chest's does, and a refusal cancels it.
 //! - **The post's 0x3C** (FACT) changes only by map deltas, never whole: s1.0 the listed
@@ -45,6 +45,7 @@ use super::WorldHost;
 use super::encode::Via;
 use crate::admin::{admin_account, admin_world};
 use crate::protocol;
+use crate::world::content::spawn_prefab;
 use crate::world::inventory::EscrowMove;
 use crate::world::net_event::{self, Param};
 
@@ -59,8 +60,8 @@ const TRADES: u64 = 1;
 
 impl WorldHost {
     /// The post `subject` names for `session`'s player: a placed object of [`TRADING_POST`] in
-    /// its world, or a spawn of it in its world's entry ([`WorldHost::entry_spawn`], the
-    /// `merchants` pattern); `None` for anything else.
+    /// its world, or a spawn of it in its world's entry of either form ([`WorldHost::entry_spawn`],
+    /// [`spawn_prefab`], the `merchants` pattern); `None` for anything else.
     pub(super) fn trading_post_at(&self, session: SessionId, subject: i64) -> Option<EntityId> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         let subject = EntityId(u64::try_from(subject).ok()?);
@@ -71,8 +72,10 @@ impl WorldHost {
         if let Some(object) = (instance.objects()).find(|object| object.entity == Some(subject)) {
             return is_post(&object.path).then_some(subject);
         }
+        // Form A names the prefab in its asset path, a whole entity (form B, the October hub's
+        // posts, OBSERVED) in its own 0x0 f0.
         let spawn = self.entry_spawn(session, subject.0)?;
-        spawn.asset_path.as_deref().filter(|path| is_post(path))?;
+        spawn_prefab(spawn).filter(|path| is_post(path))?;
         Some(subject)
     }
 

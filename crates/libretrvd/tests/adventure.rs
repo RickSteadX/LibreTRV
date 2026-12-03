@@ -149,10 +149,9 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
         .map(|[x, z]| (x, z))
         .collect();
     assert_eq!(player.column_manifest(), Some(&entry[..]));
-    // Those that came before the player loaded are in the login's trace, the others came as
-    // events.
+    // The client waits for them all, as the real one does: they are in the login's trace.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
-    let late = columns(&drain_until(&mut player, deadline).await);
+    assert!(columns(&drain_until(&mut player, deadline).await).is_empty());
     let trace = player.trace();
     assert!(trace.stages.iter().all(|stage| stage.omitted == 0));
     let map_data = trace
@@ -161,17 +160,11 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
         .flat_map(|stage| stage.received_labels())
         .filter(|label| label == "WORLD_MAP_DATA")
         .count();
-    assert_eq!(map_data + late.len(), entry.len());
-    // As the world's ground makes them: those that came late, and some asked for again, which
-    // trvd sends as it sent them.
+    assert_eq!(map_data, entry.len());
+    // As the world's ground makes them: some asked for again, which trvd sends as it sent them.
     let ground = AdventureGround::new(world, ShellTemplate::blank())
         .unwrap()
         .with_lots(libretrv_world::data::Data::builtin());
-    for (_, (x, z), column) in &late {
-        assert!(entry.contains(&(*x, *z)));
-        let made = ground.column([*x, *z]).unwrap().to_kiwi(false, &[]);
-        assert_eq!(column, &made, "({x}, {z})");
-    }
     let asked = [entry[0], entry[9], entry[63]];
     for &(x, z) in &asked {
         player.request_column(x, z).await.unwrap();

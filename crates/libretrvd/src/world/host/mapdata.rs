@@ -19,6 +19,15 @@
 //! column trvd sends, protected or open, and a change sends every column each player holds again
 //! ([`Registry::resend_due`]).
 //!
+//! # Teleports
+//!
+//! Every `TeleportTo` the host sends a player's own client (an admin's `world.tp`, a dungeon's
+//! portal, the hub's recall, a respawn, a knockout, a void rescue, a coin game's spawn) is
+//! followed at once by the destination's columns the player lacks, at most
+//! [`libretrv_world::stream::TELEPORT_BURST`], whatever the pacing, as the official server
+//! sent them ([`WorldHost::send_burst`], [`Registry::teleport_burst`]). Columns the ground pool
+//! has not made yet go at the thinks after, as it makes them, for [`BURST_WAIT`].
+//!
 //! # A column the client lacks
 //!
 //! The client asks for a column within its view that it does not hold while it holds the four
@@ -63,6 +72,21 @@ pub(crate) struct MapStream {
     pub(crate) settings: Option<MapStreamSettings>,
 }
 
+/// How long a teleport's columns the ground pool had not made yet still go at once, as it makes
+/// them ([`WorldHost::send_burst`]); ours. Past it the stream sends the rest at its pace.
+pub(crate) const BURST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A teleport's columns still to go at once ([`WorldHost::send_burst`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Burst {
+    /// Where the player was sent.
+    to: [f32; 3],
+    /// How many more columns go at once.
+    left: usize,
+    /// Until when.
+    until: Instant,
+}
+
 /// Whether map streaming may send a player columns now ([`WorldHost::stream_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -99,6 +123,26 @@ fn columns_in(events: &[Outgoing]) -> Option<(usize, bool)> {
         }
     }
     (sent.0 > 0).then_some(sent)
+}
+
+/// Where `event` sends the player whose entity is `own` by a `TeleportTo` to its own client, when
+/// it does: the encode table's `Knockout`, `PlayerRespawned` (not a raise) and `PlayerTaken` rows.
+pub(super) fn teleport_of(event: &WorldEvent, own: EntityId) -> Option<[f32; 3]> {
+    match event {
+        WorldEvent::Knockout { victim, spawn, .. } if *victim == own => Some(spawn.to_array()),
+        WorldEvent::PlayerRespawned {
+            entity,
+            spawn,
+            raised: false,
+            ..
+        }
+        | WorldEvent::PlayerTaken { entity, spawn }
+            if *entity == own =>
+        {
+            Some(spawn.to_array())
+        }
+        _ => None,
+    }
 }
 
 /// The `WORLD_MAP_DATA` of the column at `origin` as `instance` sends it now, in the variant
@@ -246,6 +290,72 @@ impl WorldHost {
         let (columns, shown): (Vec<Outgoing>, Vec<Outgoing>) = (events.into_iter())
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::ColumnsDue { .. }));
         self.route(columns, None);
+        self.route_joined(shown);
+    }
+
+    /// The player of `session` was sent `TeleportTo (to)` (module docs, "Teleports"): the
+    /// columns around `to` it lacks go to it at once, in one frame, whatever the pacing, and
+    /// those the ground pool has not made yet at the thinks after, as it makes them, for
+    /// [`BURST_WAIT`] ([`WorldHost::send_bursts`]).
+    pub(crate) fn send_burst(&mut self, session: SessionId, to: [f32; 3]) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        member.burst = Some(Burst {
+            to,
+            left: libretrv_world::stream::TELEPORT_BURST,
+            until: Instant::now() + BURST_WAIT,
+        });
+        self.burst_due(session, Instant::now());
+    }
+
+    /// At a think, the columns of the teleports still waiting for the ground pool
+    /// ([`WorldHost::send_burst`]).
+    pub(super) fn send_bursts(&mut self) {
+        let now = Instant::now();
+        let mut waiting: Vec<SessionId> = (self.members.iter())
+            .filter(|(_, member)| member.burst.is_some())
+            .map(|(&session, _)| session)
+            .collect();
+        waiting.sort_unstable();
+        for session in waiting {
+            self.burst_due(session, now);
+        }
+    }
+
+    /// What of `session`'s player's teleport burst goes at `now`: the ready columns of what it
+    /// still lacks of the burst, in one frame; none while its map-data outbox is past the
+    /// streaming low-water marks. The burst ends once the pool is making none of it, or past its
+    /// time. The stream's next batch waits its period after them.
+    fn burst_due(&mut self, session: SessionId, now: Instant) {
+        let Some(burst) = self.members.get(&session).and_then(|member| member.burst) else {
+            return;
+        };
+        if now >= burst.until {
+            if let Some(member) = self.members.get_mut(&session) {
+                member.burst = None;
+            }
+            return;
+        }
+        if self.map_budget(session) == 0 {
+            return;
+        }
+        let to = libretrv_world::Position::new(burst.to[0], burst.to[1], burst.to[2]);
+        let (events, making) = self.registry.teleport_burst(session, to, burst.left);
+        let sent = columns_in(&events).map_or(0, |(columns, _)| columns);
+        if let Some(member) = self.members.get_mut(&session) {
+            let left = burst.left.saturating_sub(sent);
+            member.burst = (making && left > 0).then_some(Burst { left, ..burst });
+            if sent > 0 {
+                debug!(session = %session, columns = sent, left, "a teleport's map columns sent at once");
+                member.streamed_at = Some(now);
+                member.streamed += sent as u64;
+            }
+        }
+        // The columns in one frame, as the official burst came; then what stands in them.
+        let (columns, shown): (Vec<Outgoing>, Vec<Outgoing>) = (events.into_iter())
+            .partition(|outgoing| matches!(outgoing.event, WorldEvent::ColumnsDue { .. }));
+        self.route_joined(columns);
         self.route_joined(shown);
     }
 

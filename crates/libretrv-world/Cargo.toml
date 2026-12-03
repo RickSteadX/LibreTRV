@@ -4,6 +4,7 @@ description = "World instances: hub and adventure worlds, protected areas, block
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true
@@ -23,3 +24,5 @@ rustix.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 proptest.workspace = true
+# The flush test makes the store refuse one write through a second connection.
+rusqlite.workspace = true

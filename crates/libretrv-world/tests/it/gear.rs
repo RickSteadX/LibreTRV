@@ -657,6 +657,93 @@ fn the_loot_collector_gives_what_the_install_says() {
     }
 }
 
+/// The New Player day-4 gift, the Starter Greater Dragon Cache: each tier of its own three tags
+/// draws the Greater Dragon Cache's table (D24, INFERRED), so its OPEN gives Dragon Coins, where
+/// before it opened nothing.
+#[test]
+fn the_day_4_starter_dragon_cache_opens() {
+    use libretrv_content::tables::{Lockbox, UnlockRule, lockbox_rule};
+    use libretrv_world::lootbox::{Karma, LootboxBook, LootboxData};
+    const CACHE: &str = "item/lootbox/dragon/generic_greater_starter_notrade";
+    const COIN: &str = "item/crafting/dragoncoin";
+    let base = content();
+    // Its 0x1E2 as the install's: a free rule over the three tiers, and its own three tags.
+    let free = UnlockRule {
+        kind: lockbox_rule::FREE,
+        tiers: (0, 2),
+        costs: Vec::new(),
+        step: 0,
+        patron: 0,
+    };
+    let tiers = ["common", "uncommon", "rare"]
+        .map(|tier| format!("lockbox_generic_dragon_greater_starter_{tier}"));
+    let cache = ItemDef {
+        category: "Items".into(),
+        lockbox: Some(Lockbox {
+            rules: vec![free],
+            tiers: tiers.clone(),
+        }),
+        ..ItemDef::new(CACHE)
+    };
+    // Every item the Greater's tables name, as materials.
+    let data = LootboxData::builtin();
+    let mut named: Vec<&String> = Vec::new();
+    let mut tables = tiers.to_vec();
+    while let Some(table) = tables.pop() {
+        for row in &data.tables[&table].rows {
+            named.extend(&row.item);
+            tables.extend(row.table.clone());
+        }
+    }
+    let material = |path: &str| ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = named.into_iter().map(|path| material(path)).chain([cache]);
+    let items = ItemCatalog::from_items(items.collect());
+    let book = LootboxBook::load(&items, &base.gem_tiers, data);
+    let starter = items
+        .get(CACHE)
+        .and_then(|def| def.lockbox.as_ref())
+        .unwrap();
+    assert!(book.opens(starter));
+    let content = Arc::unwrap_or_clone(base)
+        .with_items(items)
+        .with_lootboxes(book);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let (account, at) = (t.account("Newcomer"), SessionId(1));
+    t.registry
+        .join_hub(&mut t.store, at, PlayerSeed::new(account))
+        .unwrap();
+    let gift = [ItemStack::new(CACHE, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &gift, &[])
+        .unwrap();
+    let inventory = t.registry.inventory(at).unwrap();
+    let (bag, _, slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == CACHE)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    let karma = &mut Karma::new();
+    let opened = t
+        .registry
+        .open_box(at, item, bag.index(), lockbox_rule::FREE, (karma, false), 7)
+        .unwrap();
+    assert!(
+        opened
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LockboxOpened { .. }))
+    );
+    let inventory = t.registry.inventory(at).unwrap();
+    assert_eq!(inventory.count_of(CACHE), 0);
+    assert!(inventory.count_of(COIN) >= 10);
+}
+
 /// Every row of data/lootboxes.yaml resolves on 103-457, and the listed boxes open.
 #[test]
 fn the_built_in_lootbox_tables_resolve_in_the_install() {
@@ -700,6 +787,7 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         "dragon/dragondiamondpouch",
         "dragon/generic_greater",
         "dragon/generic_greater_notrade",
+        "dragon/generic_greater_starter_notrade",
         "gems/booster",
         "gems/foci",
         "geode/crystal_greater",
@@ -781,7 +869,7 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
     boxes.sort();
     assert_eq!(open, boxes.iter().collect::<Vec<_>>());
     // The New Player days' items: each opens, is thrown as a piñata, conveys a store product or is
-    // a material; only the starter dragon cache opens nothing, its rare tier unsourced.
+    // a material.
     let schedule = libretrv_content::tables::LoginSchedule::load(&install);
     let schedule = schedule.unwrap().unwrap();
     let claims = libretrv_content::tables::Claims::load(&install).unwrap();
@@ -799,8 +887,5 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         .map(|(path, _)| path)
         .filter(|path| !does(path))
         .collect();
-    assert_eq!(
-        duds,
-        ["item/lootbox/dragon/generic_greater_starter_notrade"]
-    );
+    assert!(duds.is_empty(), "{duds:?}");
 }

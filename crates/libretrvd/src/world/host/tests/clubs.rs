@@ -137,6 +137,47 @@ fn solid(f: &Fixture, world: WorldId, pos: BlockPos) -> bool {
         .is_some_and(|cell| cell.is_solid())
 }
 
+/// A club's and a vault club's world entry send every column their manifest lists, each the
+/// world's own ground. The real client waits at "Entering World" for every listed column (FACT,
+/// docs/research/protocol-map/world.md section 2.4); it stayed at 1 % when all 64 went out as
+/// stubs nothing filled (the rig, 2026-12-03).
+#[test]
+fn a_club_worlds_entry_sends_every_column_its_manifest_lists() {
+    use crate::world::content::EntryContext;
+
+    let (mut f, [master, ..], _, world, vault) = clubs_fixture();
+    for world in [world, vault] {
+        // The entry trvd serves the world with (`crate::world::adventure_entry`): the manifest of
+        // the columns around its spawn, then a stub of each, which the world host fills.
+        let instance = f.host.registry().instance(world).unwrap();
+        let kind = instance.kind();
+        let spawn = instance.spawn();
+        let [x, y, z] = [spawn.x, spawn.y, spawn.z].map(|v| v.floor() as i32);
+        let origins = columns::adventure_entry([x, z]);
+        let entry = f.host.entry.adventure(wire::WorldData::default(), &origins);
+        let at = EntryContext::new(world.0, "club", kind, master.0, 9, 41, [x, y, z]);
+        // As the map-data connection sends it (`crate::world::mapdata::serve`).
+        let messages = entry.map_data_messages(&at);
+        let mut sent = f.host.entry_map_data(world, EntityId(41), messages);
+        assert_eq!(columns::drop_stubs(&mut sent), 0, "{kind}");
+        let instance = f.host.registry().instance(world).unwrap();
+        let ground = |&origin: &[i32; 2]| {
+            let column = instance.entry_column(origin, false).unwrap().unwrap();
+            protocol::encoded_column(&column)
+        };
+        let sent: Vec<&RawMessage> = (sent.iter())
+            .filter(|message| message.type_id == wire::WorldMapData::TYPE_ID)
+            .collect();
+        let made: Vec<RawMessage> = origins.iter().map(ground).collect();
+        assert_eq!(sent, made.iter().collect::<Vec<_>>(), "{kind}");
+        // The columns libretrv-world counts as held at the join are those.
+        let set = instance.column_terrain().and_then(|terrain| terrain.set());
+        let mut listed = origins.clone();
+        listed.sort_unstable();
+        assert_eq!(set.unwrap().entry_origins(), listed, "{kind}");
+    }
+}
+
 #[test]
 fn a_club_world_lets_its_ranks_build() {
     let (mut f, [master, member, _], club, world, vault) = clubs_fixture();
@@ -219,6 +260,73 @@ fn a_restricted_zone_keeps_lower_ranks_out() {
         record(&shown, zone),
         [Some(Val::Int(1)), Some(Val::Int(nobody))]
     );
+}
+
+/// A zone restricted by account (`SetZoneRestrictType` 0) takes the builds of the accounts its
+/// club named (`SetZoneRestrictPlayer` Modify) whatever their rank, and refuses the others, a
+/// Captain whose rank would build there by rank among them (FACT `FUN_1407ce160`). The world's
+/// `worldpermissions` shows the zone ByAccount with its builder's record, bit 0 set.
+#[test]
+fn a_by_account_zone_lets_a_build_and_refuses_b() {
+    let (mut f, [master, member, captain], club, world, _) = clubs_fixture();
+    join_in(&mut f, world, MEMBER, member);
+    join_in(&mut f, world, CAPTAIN, captain);
+    let (at, _) = beside_spawn(&f, world, 3);
+    let data = f.host.registry().content().data.clubs().clone();
+    let grid = ClubTemplate::of(&data, 1).unwrap().zone_grid(club);
+    let zone = grid.cell_at(at.x as f32 + 0.5, at.z as f32 + 0.5).key();
+    let by_account = Command::SetZoneRestrictType {
+        club,
+        zone,
+        by_account: true,
+    };
+    ask(&mut f, master, by_account);
+    let builder = Command::SetZoneBuilder {
+        club,
+        zone,
+        target: member,
+        on: true,
+    };
+    ask(&mut f, master, builder);
+    assert_eq!(place(&mut f, CAPTAIN, at), Err(RejectReason::Club));
+    assert_eq!(place(&mut f, MEMBER, at), Ok(()));
+    // A non-member is no builder the client could name.
+    let stranger = f.account("Zqstranger");
+    let refused = Command::SetZoneBuilder {
+        club,
+        zone,
+        target: stranger,
+        on: true,
+    };
+    let book = f.host.clubs.as_ref().unwrap().read().unwrap();
+    let plan = book.plan(master, refused, 2_000);
+    assert_eq!(
+        plan,
+        Err(libretrv_world::clubs::ClubRefusal::TargetNotMember)
+    );
+    drop(book);
+
+    let shown = f.host.world_permissions(SessionId(MEMBER)).unwrap();
+    let view = ComponentView::parse(0xE4, &shown).unwrap();
+    let Some(Val::Map(zones)) = view.get(0, 4) else {
+        panic!("no zone records");
+    };
+    let (_, Val::Obj(record)) = zones
+        .iter()
+        .find(|(key, _)| *key == u64::from(zone))
+        .unwrap()
+    else {
+        panic!("not a record");
+    };
+    assert_eq!(record.get(0, 0), Some(&Val::Int(0)), "ByAccount");
+    let Some(Val::Map(builders)) = record.get(0, 2) else {
+        panic!("no builders");
+    };
+    let (key, Val::Obj(builder)) = &builders[0] else {
+        panic!("not a builder record");
+    };
+    assert_eq!((builders.len(), *key), (1, member.0 as u64));
+    assert_eq!(builder.get(0, 1), Some(&Val::Int(1)), "bit 0, Modify");
 }
 
 #[test]

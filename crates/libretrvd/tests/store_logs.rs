@@ -1,17 +1,14 @@
 //! What trvd logs of the store, at trace level: the product ids (the class page's and made-up
 //! ones), the keys of the page, the currency and the categories asked for never reach a log line,
 //! nor the client's output, while the store answers, a purchase grants its class and classes
-//! switch; nor does anything of the synthetic product books trvd is given and no longer
-//! answers from.
+//! switch.
 //!
 //! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
 
 mod support;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use libretrvd::world::content::ProductBooks;
 use libretrvd::world::net_event::Param;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -45,15 +42,7 @@ async fn store_values_never_reach_the_logs() {
         )
         .init();
 
-    // The harness's synthetic entry, with the synthetic product books given.
-    let dir = tempfile::tempdir().unwrap();
-    let mut harness = Harness::start_with(Options {
-        product_books: Some(Arc::new(
-            ProductBooks::load(&write_product_books(dir.path())).unwrap(),
-        )),
-        ..Options::default()
-    })
-    .await;
+    let mut harness = Harness::start_with(Options::default()).await;
     let account = harness.allow_and_skip(GLYPH, NAME).await;
     harness.give_credits(account, 500).await;
     let tap = Tap::start(&harness, untouched()).await;
@@ -115,10 +104,6 @@ async fn store_values_never_reach_the_logs() {
         log.contains("RequestProductList"),
         "the event names are logged"
     );
-    assert!(
-        log.contains("not used for answers"),
-        "the product books are said to be unused"
-    );
     for marker in [
         "PLAYERCLASS_",
         "$StoreProduct_playerclass",
@@ -130,11 +115,8 @@ async fn store_values_never_reach_the_logs() {
         BUNDLE_PRODUCT,
         "ZQ_NOWHEREMARK",
         CATEGORY_MARKER,
-        "ZQICEMARK",
-        "ZQKNIGHTMARK",
         "BUNDLEMARK",
         "CURMARK",
-        "$StoreProduct_zq",
     ] {
         assert!(!log.contains(marker), "{marker} reached the log");
         assert!(

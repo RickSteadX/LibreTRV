@@ -57,6 +57,7 @@ use crate::gear::GEAR_TYPES;
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, Item, ItemData, class_slot};
 use crate::progress::Progress;
 use crate::registry::Registry;
+use libretrv_store::{WorldId, WorldKind};
 
 /// The stats of the base array, 0x0E field 0 (FACT, `FUN_1408f5c90` resizes it to 47).
 pub const STAT_COUNT: usize = 47;
@@ -1163,18 +1164,35 @@ impl Registry {
     }
 
     /// The modifiers of the subclass of `class` among `subclasses`, at that class's level in
-    /// `progress` ([`subclass_modifiers`]); none without one.
+    /// `progress` ([`subclass_modifiers`]); none without one, and none in the PvP state `pvp`
+    /// ([`Registry::pvp_state`]), as the authority skips them there (FACT `FUN_140645dc0`).
     fn subclass_source(
         &self,
         class: ClassId,
         subclasses: &BTreeMap<ClassId, ClassId>,
         progress: &BTreeMap<ClassId, Progress>,
+        pvp: bool,
     ) -> Vec<Modifier> {
-        let Some(&subclass) = subclasses.get(&class) else {
+        let Some(&subclass) = subclasses.get(&class).filter(|_| !pvp) else {
             return Vec::new();
         };
         let level = progress.get(&subclass).copied().unwrap_or_default().level;
         (self.class_gear(subclass)).map_or_else(Vec::new, |gear| subclass_modifiers(gear, level))
+    }
+
+    /// Whether a player who enters `world` is in the PvP state, the byte +0x190 of its 0x248 the
+    /// subclass's rows test (FACT `FUN_140645dc0`): the exe sets it at a world's entry from the
+    /// world's combat mode and clears it at the leave (FACT `FUN_14072f840` → `FUN_14072f0f0`,
+    /// `FUN_14092d550`: the world's +0x610, the test that also gives a world's stats the PvP
+    /// context bit, `FUN_1408f5f70`). In trvd: a world whose PvP switch is on, and a coin game's
+    /// (INFERRED: its PvP teams and the minigame stat rescaler, OBSERVED aw). A switch turned in a
+    /// world counts from its players' next restat (ours). Off for a world not loaded.
+    #[must_use]
+    pub fn pvp_state(&self, world: WorldId) -> bool {
+        self.instance(world).is_some_and(|instance| {
+            let world = instance.world();
+            world.pvp || world.kind == WorldKind::Minigame
+        })
     }
 
     /// The gear table of `class`.
@@ -1279,7 +1297,7 @@ impl Registry {
         &self,
         base: &[f32; STAT_COUNT],
         (bonuses, chosen): (Vec<Modifier>, Vec<Modifier>),
-        (class, subclasses): (ClassId, &BTreeMap<ClassId, ClassId>),
+        (class, subclasses, pvp): (ClassId, &BTreeMap<ClassId, ClassId>, bool),
         progress: &BTreeMap<ClassId, Progress>,
         (inventory, unbound): (&Inventory, &BTreeSet<i64>),
     ) -> StatSheet {
@@ -1287,7 +1305,7 @@ impl Registry {
         sheet.set(Source::Bonuses, bonuses);
         sheet.set(Source::Chosen, chosen);
         sheet.set(Source::Class, self.class_source(class, progress));
-        let subclass = self.subclass_source(class, subclasses, progress);
+        let subclass = self.subclass_source(class, subclasses, progress, pvp);
         sheet.set(Source::Subclass, subclass);
         for (source, modifiers) in self.equipment_sources(class, inventory, unbound) {
             sheet.set(source, modifiers);
@@ -1333,7 +1351,11 @@ impl Registry {
                 Source::Class,
                 self.class_source(player.class, &player.progress),
             ));
-            let subclass = self.subclass_source(player.class, &player.subclasses, &player.progress);
+            let pvp = self
+                .world_of(session)
+                .is_some_and(|world| self.pvp_state(world));
+            let subclass =
+                self.subclass_source(player.class, &player.subclasses, &player.progress, pvp);
             sources.push((Source::Subclass, subclass));
         }
         if what.equipment {

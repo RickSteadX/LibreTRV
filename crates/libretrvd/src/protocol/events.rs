@@ -395,6 +395,24 @@ pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
     )
 }
 
+/// The registry index of an experience coin's component 0x2E0 (FACT, the registry).
+const EXPERIENCE_COIN_COMPONENT_ID: u32 = 368;
+
+/// `ReceiveItemRPC (coin, "OnConsumed", 368, ())` on the container that held an experience coin
+/// ([`super::store::item_rpc_reply`]): its 0x2E0 handles `OnConsumed` (FACT `FUN_140676670`); the
+/// form is the ring box's (INFERRED, no capture used a coin).
+#[must_use]
+pub fn experience_coin_consumed(own: u64, container: u32, item: u64) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        i64::try_from(item).unwrap_or(i64::MAX),
+        net_event::ON_CONSUMED,
+        EXPERIENCE_COIN_COMPONENT_ID.into(),
+        &[],
+    )
+}
+
 /// `ReceiveItemRPC (item, "OnBlocked", 398, (uint 0, ""))` on the container that holds a 0x31C
 /// item ([`super::store::item_rpc_reply`]): its use refused, kept, which the client shows as "You
 /// cannot use this item at this time." for the false and the empty reason (FACT, `FUN_140674630`,

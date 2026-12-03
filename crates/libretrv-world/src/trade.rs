@@ -59,6 +59,7 @@ use crate::grants::GrantError;
 use crate::inventory::{
     ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, Slot, decay_runs, row_data,
 };
+use crate::item_limits;
 use crate::loot::ItemStack;
 use crate::market::MarketRules;
 use crate::objects::ObjectView;
@@ -277,6 +278,9 @@ pub enum TradeRefusal {
     /// A stack does not fit in its owner's or its taker's containers.
     #[error("no room for a stack")]
     NoRoom,
+    /// The taker would hold more of an item than its carry limit ([`crate::item_limits`]).
+    #[error("past an item's carry limit")]
+    OverLimit,
     /// ACCEPT before this side, or the partner's, locked in.
     #[error("not locked in")]
     NotLocked,
@@ -740,9 +744,9 @@ impl Registry {
     /// at least locked in, and the offers unchanged for `trade.accept_after_s`. When both have
     /// accepted, the two Escrows swap in one commit with the trade's log and audit rows
     /// ([`libretrv_store::Trades::commit`]), and the trade ends with reason 0; a stack no
-    /// longer tradable, a bag without room for the other's offer, or a store failure ends it with
-    /// reason 2, nothing moved and each offer poured back. An accepted side's repeat changes
-    /// nothing.
+    /// longer tradable, a side past an item's carry limit ([`crate::item_limits`]), a bag
+    /// without room for the other's offer, or a store failure ends it with reason 2, nothing
+    /// moved and each offer poured back. An accepted side's repeat changes nothing.
     ///
     /// # Errors
     ///
@@ -962,6 +966,7 @@ impl Registry {
         };
         let cause = match accounts {
             _ if !offers.iter().flatten().all(may_trade) => TradeRefusal::NotTradable,
+            _ if self.over_limit(store, &traders, &offers) => TradeRefusal::OverLimit,
             [Some(a), Some(b)] => {
                 let gave = offers.each_ref().map(|slots| {
                     let moved = |slot: &Slot| MovedStack {
@@ -1012,6 +1017,42 @@ impl Registry {
             _ => TradeRefusal::Store,
         };
         self.end_trade(world, post, key, (Reason::Failed, None, Some(cause)), now)
+    }
+
+    /// Whether either side of `traders` would hold more of an item the other offers than its
+    /// carry limit once their Escrows, `offers`, swap ([`crate::item_limits`]): its count less its
+    /// own offer of the item, and the other's. A store failure counts as past it.
+    fn over_limit(
+        &self,
+        store: &mut Store,
+        traders: &[Trader; 2],
+        offers: &[Vec<Slot>; 2],
+    ) -> bool {
+        let limits = self.item_limits();
+        let of = |slots: &[Slot], prefab: &str| -> u64 {
+            let same = slots
+                .iter()
+                .filter(|s| s.item.prefab.eq_ignore_ascii_case(prefab));
+            same.map(|slot| u64::from(slot.count)).sum()
+        };
+        for (to, from) in [(0, 1), (1, 0)] {
+            let Some(taker) = self.player(traders[to].session) else {
+                continue;
+            };
+            let limited = offers[from].iter().map(|slot| &slot.item.prefab);
+            for prefab in limited.filter(|prefab| limits.limit(prefab).is_some()) {
+                let held = item_limits::held(store, taker.account, &taker.inventory, prefab);
+                let Ok(held) = held else {
+                    return true;
+                };
+                let kept = held.saturating_sub(of(&offers[to], prefab));
+                if !limits.admits(prefab, kept, of(&offers[from], prefab)) {
+                    debug!(prefab = %prefab, "a trade past a carry limit; refused");
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Ends the trade `key` at `post` at `now` for `(reason, by, cause)`:

@@ -6,9 +6,18 @@
 //! its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
 //! dungeon chest, FACT; OBSERVED 21 of 21 small-chest rolls held 2), each its rarity drawn from
 //! data/loot.yaml's row of the world's kind (the Sky Realm's) or else of the zone level, at
-//! least its 0x4E f8 (FACT, the least rarity of its pieces), its stars from `gear.stars`, and a
+//! least its 0x4E f8 (FACT, the least rarity of its pieces), then raised by the looter's Magic
+//! Find (`magic_find`), its stars from `gear.stars`, and a
 //! hat, a face or one of the looter's class's weapon types, evenly (OBSERVED: the weapons that
 //! fell were the looter's class's; ours the even pick), made by [`piece`].
+//!
+//! Magic Find (stat 13, "Chance to increase the rarity of dropped equipment", FACT; read by no
+//! client function, FACT) raises a dropped piece one rarity at a chance of the looter's
+//! MagicFind times tuning.yaml's `loot.magic_find.per_point` (INFERRED), and each raise may be
+//! followed by another (WIKI: "several triggers can stack"), up to the zone row's `most`. A
+//! raised piece is told: its owner's `$MagicFind_Triggered` line right before its cube, which
+//! carries the find's particles and sound ([`MAGIC_FIND_PARTICLES`], [`MAGIC_FIND_SOUND`];
+//! OBSERVED, 29 of 29 aw triggers, one line however many steps).
 //!
 //! A made piece, a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its rarity and stars,
 //! no pearls, and a look drawn from its item type's loot pool (FACT the pools, ours that a made
@@ -54,6 +63,17 @@ use crate::inventory::ItemData;
 use crate::loot::ItemStack;
 use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec};
 
+/// The MagicFind stat, the looter's chance of a raise (FACT, the stat names of `FUN_140873600`).
+pub const MAGIC_FIND_STAT: usize = 13;
+
+/// The particles a piece Magic Find raised carries on its cube, the cube's own section f9
+/// (OBSERVED: the goldens c1 and hub-world, 7 of 7 such cubes; aw's 29 of the same length).
+pub const MAGIC_FIND_PARTICLES: &str = "Particles/item_treasureChest_spawn_01.pkfx";
+
+/// The sound a piece Magic Find raised carries on its cube, the cube's own section f10 (OBSERVED,
+/// as [`MAGIC_FIND_PARTICLES`]).
+pub const MAGIC_FIND_SOUND: &str = "Play_ui_magic_find";
+
 /// The somber soul ore's item (FACT, module docs).
 const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
 
@@ -86,25 +106,41 @@ pub(crate) struct PiecesAt {
     pub(crate) floor: i64,
 }
 
-/// What a chest gives a looter who wears by `wearer`, its pieces drawn `at`, from `seed`
-/// (module docs): `count` loot pieces, fewer when the install has none it wears.
+/// What a chest gives a looter who wears by `wearer` and whose MagicFind is `magic_find`, its
+/// pieces drawn `at`, from `seed` (module docs): `count` loot pieces, fewer when the install has
+/// none it wears, each with whether Magic Find raised it.
 pub(crate) fn of_chest(
     content: &WorldContent,
     at: PiecesAt,
-    wearer: &Wearer,
+    (wearer, magic_find): (&Wearer, f32),
     count: u32,
     seed: u64,
-) -> Vec<ItemStack> {
+) -> Vec<(ItemStack, bool)> {
     let rules = &content.data.loot().gear;
+    let rule = &content.data.tuning().loot.magic_find;
     let made = (0..count).filter_map(|turn| {
         let seed = crate::worldgen::mix(seed.wrapping_add(u64::from(turn) + 1));
         let mut dice = Dice(seed);
-        let rarity = rules.rarity_at(at.kind, at.level, &mut dice)?.max(at.floor);
+        let drawn = rules.rarity_at(at.kind, at.level, &mut dice)?.max(at.floor);
+        let most = rules.most_at(at.level);
+        let rarity = self::magic_find(drawn, rule.chance(magic_find), most, &mut dice);
         let stars = rules.stars.draw(&mut dice)?.0;
         let def = content.pick_piece_of(wears(wearer), seed.rotate_left(29))?;
-        piece(content, def, rarity, stars, seed.rotate_left(17))
+        let piece = piece(content, def, rarity, stars, seed.rotate_left(17))?;
+        Some((piece, rarity > drawn))
     });
     made.collect()
+}
+
+/// A piece drawn at `rarity` once Magic Find is done with it (module docs): each step at
+/// `chance` raises it one rarity and the next may follow, never past `most`, nor a piece already
+/// at or past it (WIKI: Crystal gear is never raised).
+pub(crate) fn magic_find(rarity: i64, chance: f32, most: i64, dice: &mut Dice) -> i64 {
+    let mut raised = rarity;
+    while raised < most && chance > 0.0 && dice.unit() < chance {
+        raised += 1;
+    }
+    raised
 }
 
 /// Whether `wearer`'s active class may wear an item, its level aside: a hat, a face or one of

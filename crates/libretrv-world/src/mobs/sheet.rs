@@ -38,6 +38,14 @@ pub const WALK_SLOW_KEY: u64 = 0;
 /// later shots take it again (ours: the official server's took fresh keys).
 pub const CAST_SLOW_KEY: u64 = 1;
 
+/// A heal's key: 1, the walking slow's next (OBSERVED: aw and na, 115 of 176 heals at keys 0 and
+/// 1, the others one key on as their sheets held more); a shot's slow, which shares it, is off
+/// by then, as the give-up took it off.
+pub const HEAL_KEY: u64 = 1;
+
+/// A heal's label (OBSERVED, docs/research/s8-mob-motion.md section 6.3).
+pub(crate) const HEAL_LABEL: &str = "HealingState";
+
 /// The first key an effect's mod takes; each takes a fresh one above it (ours: the keys name the
 /// entries, and the slows hold theirs).
 pub(crate) const FIRST_EFFECT_KEY: u64 = 2;
@@ -324,6 +332,34 @@ impl MobSheet {
                 ..
             } => {
                 self.cast(*slow, *ability);
+                *size = self.len();
+            }
+            WorldEvent::MobHealing { mob, regen, size } => {
+                match regen {
+                    Some(regen) => {
+                        self.walk(Some(0.0));
+                        let heal = Modifier {
+                            stat: crate::stats::HEALTH_REGEN as i64,
+                            op: crate::stats::op::ADD,
+                            ..slow(*regen, HEAL_LABEL, WALK_SLOW_FLAGS)
+                        };
+                        // The mob's id's eight bytes as they are (OBSERVED: f4 the mob's own).
+                        let source = mob.0 as i64;
+                        let entry = MobModifier {
+                            modifier: heal,
+                            source,
+                        };
+                        self.entries.insert(HEAL_KEY, entry);
+                    }
+                    None => {
+                        self.entries.remove(&HEAL_KEY);
+                    }
+                }
+                *size = self.len();
+            }
+            WorldEvent::MobHealed { size, .. } => {
+                self.walk(Some(self.walk_slow));
+                self.entries.remove(&HEAL_KEY);
                 *size = self.len();
             }
             _ => {}

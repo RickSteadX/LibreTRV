@@ -5,10 +5,17 @@
 //!
 //! - **The own 0x290 f0**, the seller's 36 listing slots, goes to a player of the Marketplace's
 //!   TRV mastery (20; the client keeps the window shut below it, FACT `FUN_1405ff210`): at the
-//!   join ([`WorldHost::market_at_join`]) or once its mastery reaches it
-//!   ([`WorldHost::market_opened`]), after each of its own listings, and when its earliest open
-//!   listing ends, so that the slot shows expired ([`WorldHost::follow_listings`]). The first
-//!   `market.free_slots + market.granted_slots` are unlocked.
+//!   join, with f2 true so that the client tells a sale its slots hold once
+//!   ([`protocol::market_at_entry`]; ours: the official server sent f2 at every entry, OBSERVED,
+//!   but below the mastery no slot can hold a sale), or once its mastery reaches it
+//!   ([`WorldHost::market_opened`]), after each of its own listings, after a slot bought, and
+//!   when its earliest open listing ends, so that the slot shows expired
+//!   ([`WorldHost::follow_listings`]). The first `market.free_slots + market.granted_slots` and
+//!   those its account bought (`BOUGHT_SLOTS_KEY`) are unlocked.
+//! - **A slot bought**: a locked slot's buy button buys the store's `MARKETPLACE_SLOT` of the
+//!   UNLOCKS book through the store's own purchase (FACT `FUN_1402e8d30` → `FUN_14040f390`; the
+//!   window asks for that book and shows its prices, `FUN_1402e5eb0`), which grants AuctionSlot 24
+//!   ([`WorldHost::slots_bought`]).
 //! - **A search** answers `WORLD_MARKET_LISTINGS` with the others' open listings shown for
 //!   `market.shows_after_s` and not ended, of the filter's items (f8) and currency (f2), narrowed
 //!   by its Item Type (f1) when that names one of the install's categories, grouped by
@@ -41,10 +48,11 @@ use std::time::Instant;
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{Auction, ItemDef, StoreItem, collection_type, item_category};
+use libretrv_entity::Val;
 use libretrv_store::market::{ListingState, Query};
 use libretrv_store::{AccountId, Currency, Store};
 use libretrv_world::SessionId;
-use libretrv_world::market::{ListingAsk, MarketRefusal, PurchaseAsk};
+use libretrv_world::market::{BOUGHT_SLOTS_KEY, ListingAsk, MarketRefusal, PurchaseAsk};
 use tracing::{debug, info, trace, warn};
 
 use super::{Delivery, WorldHost};
@@ -63,6 +71,8 @@ pub(crate) struct Sold {
 /// What a member's own listing slots were told ([`WorldHost::market_at_join`]).
 #[derive(Debug, Default)]
 pub(super) struct MarketView {
+    /// The listing slots its account bought, as the store kept them at its join and its buys since.
+    bought: u32,
     /// The earliest end of its open listings still up when they were told, Unix milliseconds: at
     /// it they are told again, so that the listing shows expired ([`WorldHost::follow_listings`]).
     next_end: Option<i64>,
@@ -118,16 +128,24 @@ impl Category {
 }
 
 impl WorldHost {
-    /// The own 0x290 f0 of `session`'s player at `now` (module docs), its next end kept; `None`,
-    /// logged, when the store fails, and no end kept then (the next listing or join tells them).
+    /// The own 0x290 f0 update of `session`'s player at `now` ([`WorldHost::own_slots`]).
     fn own_listings_update(
         &mut self,
         store: &mut Store,
         session: SessionId,
         now: Instant,
     ) -> Option<RawMessage> {
-        let member = self.members.get(&session)?;
-        let (account, own) = (member.account, member.entity.0);
+        let own = self.members.get(&session)?.entity.0;
+        let slots = self.own_slots(store, session, now)?;
+        protocol::market_update(own, 0, slots)
+            .inspect_err(|error| warn!(%error, "the own listing slots could not be built"))
+            .ok()
+    }
+
+    /// The own 0x290 f0 of `session`'s player at `now` (module docs), its next end kept; `None`,
+    /// logged, when the store fails, and no end kept then (the next listing or join tells them).
+    fn own_slots(&mut self, store: &mut Store, session: SessionId, now: Instant) -> Option<Val> {
+        let account = self.members.get(&session)?.account;
         let wall = self.registry.wall_ms(now);
         let listings = match store.market().of_seller(account) {
             Ok(listings) => listings,
@@ -144,15 +162,16 @@ impl WorldHost {
         if let Some(member) = self.members.get_mut(&session) {
             member.market.next_end = next_end;
         }
-        let open = self.registry.content().trading.market.open_slots();
-        let slots = protocol::own_listings(open, &listings, wall);
-        protocol::market_update(own, 0, slots)
-            .inspect_err(|error| warn!(%error, "the own listing slots could not be built"))
-            .ok()
+        let bought = self
+            .members
+            .get(&session)
+            .map_or(0, |member| member.market.bought);
+        let open = self.registry.content().trading.market.open_slots(bought);
+        Some(protocol::own_listings(open, &listings, wall))
     }
 
-    /// The own 0x290 f0 of `session`'s player at its join, when it has the Marketplace's TRV
-    /// mastery (module docs); below it the own entity keeps the client's defaults.
+    /// The own 0x290 of `session`'s player at its join, when it has the Marketplace's TRV mastery:
+    /// f0 and f2 true (module docs); below it the own entity keeps the client's defaults.
     pub(super) fn market_at_join(
         &mut self,
         store: &mut Store,
@@ -160,16 +179,40 @@ impl WorldHost {
         now: Instant,
     ) -> Vec<RawMessage> {
         let need = self.registry.content().trading.market.min_mastery;
-        let level = self
-            .members
-            .get(&session)
-            .map(|member| member.mastery.level);
-        if level.is_none_or(|level| level < need) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return Vec::new();
+        };
+        let bought: u32 = self.stored_extra(store, account, BOUGHT_SLOTS_KEY);
+        let Some(member) = self.members.get_mut(&session) else {
+            return Vec::new();
+        };
+        member.market.bought = bought;
+        let (own, level) = (member.entity.0, member.mastery.level);
+        if level < need {
             return Vec::new();
         }
-        self.own_listings_update(store, session, now)
+        let Some(slots) = self.own_slots(store, session, now) else {
+            return Vec::new();
+        };
+        protocol::market_at_entry(own, slots)
+            .inspect_err(
+                |error| warn!(%error, "the own Marketplace at the entry could not be built"),
+            )
             .into_iter()
             .collect()
+    }
+
+    /// `account` bought listing slots, `bought` in all now: its player in this world, with the
+    /// Marketplace's TRV mastery, is told its slots again, the new ones unlocked (the client
+    /// shows each with `setSellSlotUnlocked`, FACT `FUN_1402ec320`).
+    pub(super) fn slots_bought(&mut self, store: &mut Store, account: AccountId, bought: u32) {
+        let Some(session) = self.session_of_account(account) else {
+            return;
+        };
+        if let Some(member) = self.members.get_mut(&session) {
+            member.market.bought = bought;
+        }
+        self.listings_changed(store, account);
     }
 
     /// `session`'s player's TRV mastery went from `before` to `after` levels: reaching the
@@ -215,7 +258,7 @@ impl WorldHost {
         let Some(member) = self.members.get(&session) else {
             return Ok(());
         };
-        let (own, mastery) = (member.entity.0, member.mastery.level);
+        let (own, mastery, bought) = (member.entity.0, member.mastery.level, member.market.bought);
         let ask = ListingAsk {
             slot: u32::try_from(asked.slot).unwrap_or(u32::MAX),
             item: item_place(asked.container, asked.item_slot),
@@ -224,7 +267,7 @@ impl WorldHost {
             price: asked.price,
         };
         let id = protocol::claim_id(self.registry.wall_ms(now));
-        match (self.registry).list_item(store, session, &ask, mastery, id, now) {
+        match (self.registry).list_item(store, session, &ask, (mastery, bought), id, now) {
             Ok((listing, events)) => {
                 debug!(session = %session, slot = listing.slot, "an item listed");
                 self.route(events, None);

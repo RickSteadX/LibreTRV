@@ -39,7 +39,7 @@ use libretrv_store::{AccountId, ClaimRow, Store};
 use libretrv_world::lootbox::{LootboxBook, LootboxData};
 use libretrvd::protocol::STORE_COMPONENT;
 use libretrvd::reading;
-use libretrvd::world::content::{CREDITS, CUBITS, ProductBooks, StoreData};
+use libretrvd::world::content::{CREDITS, CUBITS, StoreData};
 use libretrvd::world::net_event::{Param, encode_params};
 
 use support::e2e::*;
@@ -50,17 +50,6 @@ const GLYPH_A: u64 = 900_000_000_000_721;
 const GLYPH_B: u64 = 900_000_000_000_722;
 /// The wire number of the icemage, a class the page sells.
 const ICEMAGE: i64 = 6;
-
-/// The harness's synthetic entry, with the synthetic product books given: trvd loads them and
-/// answers from the class page it builds.
-fn store_options(dir: &std::path::Path) -> Options {
-    Options {
-        product_books: Some(Arc::new(
-            ProductBooks::load(&write_product_books(dir)).unwrap(),
-        )),
-        ..Options::default()
-    }
-}
 
 /// The server's world messages to the client so far.
 fn received(tap: &Tap) -> Vec<RawMessage> {
@@ -136,8 +125,7 @@ fn own_switches(events: &[Event]) -> Vec<Option<i64>> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_class_page_sells_classes_for_credits_and_a_bought_class_switches() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut harness = Harness::start_with(store_options(dir.path())).await;
+    let mut harness = Harness::start_with(Options::default()).await;
     let account_a = harness.allow_and_skip(GLYPH_A, "Zq Buyer").await;
     harness.allow_and_skip(GLYPH_B, "Zq Watcher").await;
     // The buyer holds the price in credits.
@@ -579,7 +567,7 @@ fn given(messages: &[RawMessage], entity: u64) -> Given {
 }
 
 /// Whether 0xA6 `store` holds the icemage's product in f8, as once the class is owned: keyed by
-/// its id's djb2, the entry naming the id.
+/// its id's TRV checksum, the entry naming the id.
 fn held(store: &ComponentView<'_>) -> bool {
     let key = libretrvd::protocol::entitlement_key(ICEMAGE_HELD);
     let Some(Val::Obj(set)) = store.get(0, 8) else {

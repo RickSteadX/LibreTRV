@@ -1758,11 +1758,9 @@ fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_no
     assert!(blow(&mut rig, (mob, None, own), 0, 4_400).is_empty());
 }
 
-/// The Knight's f35: a hit leaving its holder at or below f7 of its
-/// most fires, each such hit while it stays low, f4 spacing them and keyed by the effect's path; a
-/// death save's too (INFERRED, as f3), a lethal one never.
-#[test]
-fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive() {
+/// A rig whose player, Alice, holds the Knight's f35 trigger (f7 0.15, f4 30 s) putting a mark on
+/// her, at a CooldownSpeed of 100, with a mob far off: the trigger, the mark, Alice and the mob.
+fn low_health_rig() -> (Rig, &'static str, EntityId, EntityId) {
     let (low, mark) = ("abilities/test/low", "abilities/test/low_mark");
     let low = trigger(low, mark, |trigger| {
         trigger.on_low = true;
@@ -1779,67 +1777,103 @@ fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive()
     let here = rig.view().player(SessionId(1)).unwrap().position;
     rig.place(1, here.x + 60.0, here.z);
     rig.apply(alice, alice, "abilities/test/low", Via::Applier, 0);
-    // From `from` of her most, the mob's hit of `share` of it at `ms`: the ticks in the 80 ms after
-    // at which a mark goes on Alice.
-    let mut clock = 0;
-    let mut blow = |rig: &mut Rig, from: f64, share: f32, ms: u64| {
-        rig.run(clock, ms);
-        clock = ms + 80;
-        let now = rig.at(ms);
-        let sim = &mut rig.instance().sim;
-        let vitals = sim.ents.vitals.get_mut(&alice).unwrap();
-        *vitals = crate::instance::Vitals::born(from * vitals.max, vitals.max).unwrap();
-        let damage = DamageInfo {
-            health_share: share,
-            damage_type: -1,
-            flags: crate::combat::NO_DAMAGE_FACTORS,
-            ..DamageInfo::DEFAULT
-        };
-        let hit = Hit {
-            dealer: sim.dealer_of(mob, None, now).unwrap(),
-            damage,
-            form: HitForm::Direct,
-            tags: &[],
-            spike: false,
-        };
-        sim.land(alice, &hit, now, Rolls::Never);
-        let events = rig.run(ms, ms + 80);
-        let marks = timed(&events, 1)
-            .into_iter()
-            .filter_map(|(ms, event)| match event {
-                WorldEvent::EffectAdded { holder, .. } if *holder == alice => Some(ms),
-                _ => None,
-            });
-        marks.collect::<Vec<_>>()
+    (rig, mark, alice, mob)
+}
+
+/// From `from` of Alice's most, the mob's hit of `share` of it at `ms`, after the ticks since
+/// `since`: the ticks in the 80 ms after at which a mark goes on her ([`low_health_rig`]).
+fn low_blow(
+    rig: &mut Rig,
+    (alice, mob): (EntityId, EntityId),
+    (from, share): (f64, f32),
+    (since, ms): (u64, u64),
+) -> Vec<u64> {
+    rig.run(since, ms);
+    let now = rig.at(ms);
+    let sim = &mut rig.instance().sim;
+    let vitals = sim.ents.vitals.get_mut(&alice).unwrap();
+    *vitals = crate::instance::Vitals::born(from * vitals.max, vitals.max).unwrap();
+    let damage = DamageInfo {
+        health_share: share,
+        damage_type: -1,
+        flags: crate::combat::NO_DAMAGE_FACTORS,
+        ..DamageInfo::DEFAULT
+    };
+    let hit = Hit {
+        dealer: sim.dealer_of(mob, None, now).unwrap(),
+        damage,
+        form: HitForm::Direct,
+        tags: &[],
+        spike: false,
+    };
+    sim.land(alice, &hit, now, Rolls::Never);
+    let events = rig.run(ms, ms + 80);
+    let marks = timed(&events, 1)
+        .into_iter()
+        .filter_map(|(ms, event)| match event {
+            WorldEvent::EffectAdded { holder, .. } if *holder == alice => Some(ms),
+            _ => None,
+        });
+    marks.collect()
+}
+
+/// The Knight's f35: a hit leaving its holder at or below f7 of its most fires, each such hit
+/// while it stays low, f4 spacing them and keyed by the effect's path; a lethal one never.
+#[test]
+fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive() {
+    let (mut rig, mark, alice, mob) = low_health_rig();
+    let blow = |rig: &mut Rig, from: f64, share: f32, (since, ms): (u64, u64)| {
+        low_blow(rig, (alice, mob), (from, share), (since, ms))
     };
     let cooling = |rig: &Rig| {
         let player = rig.registry.player(SessionId(1)).unwrap();
         player.cooldowns().remaining(&prefab_key(mark))
     };
-    assert!(blow(&mut rig, 1.0, 0.5, 0).is_empty(), "left at half");
-    assert_eq!(blow(&mut rig, 0.5, 0.4, 1_000), [1_040], "left at a tenth");
+    assert!(blow(&mut rig, 1.0, 0.5, (0, 0)).is_empty(), "left at half");
+    assert_eq!(
+        blow(&mut rig, 0.5, 0.4, (80, 1_000)),
+        [1_040],
+        "left at a tenth"
+    );
     assert!(
         cooling(&rig) > 29.0,
         "its cooldown keyed by the effect's path"
     );
     assert!(
-        blow(&mut rig, 0.1, 0.02, 2_000).is_empty(),
+        blow(&mut rig, 0.1, 0.02, (1_080, 2_000)).is_empty(),
         "within its cooldown"
     );
     assert_eq!(
-        blow(&mut rig, 0.1, 0.02, 31_200),
+        blow(&mut rig, 0.1, 0.02, (2_080, 31_200)),
         [31_240],
         "low again, cooled"
     );
-    // A death save leaves her at 1, low, so it fires once cooled (INFERRED, as f3); a lethal hit
-    // within the save's 10 s kills, and a dead holder hears nothing.
+    // A lethal hit within the last save's 10 s kills, and a dead holder hears nothing.
     assert!(
-        blow(&mut rig, 0.05, 0.1, 61_000).is_empty(),
+        blow(&mut rig, 0.05, 0.1, (31_280, 32_000)).is_empty(),
         "saved, cooling"
     );
-    assert_eq!(blow(&mut rig, 0.05, 0.1, 72_000), [72_040], "saved, cooled");
-    assert!(blow(&mut rig, 0.05, 0.1, 73_000).is_empty(), "a lethal hit");
+    assert!(
+        blow(&mut rig, 0.05, 0.1, (32_080, 33_000)).is_empty(),
+        "a lethal hit"
+    );
     assert!(rig.registry.is_dead(SessionId(1)));
+}
+
+/// EV12: a lethal hit the death save leaves at 1 fires the Knight's shield, as it leaves its
+/// holder low (OBSERVED aw: the one death save with the Knight subclass started the shield's
+/// 30 s cooldown, `knight_defense_effect_statmod_tier4`, in that hit's second).
+#[test]
+fn a_saved_lethal_hit_fires_the_knight_shield() {
+    let (mut rig, mark, alice, mob) = low_health_rig();
+    let cooling = |rig: &Rig| {
+        let player = rig.registry.player(SessionId(1)).unwrap();
+        player.cooldowns().remaining(&prefab_key(mark))
+    };
+    let saved = low_blow(&mut rig, (alice, mob), (0.05, 0.1), (0, 1_000));
+    assert_eq!(saved, [1_040], "saved at 1, the shield on");
+    assert!(!rig.registry.is_dead(SessionId(1)));
+    assert!(cooling(&rig) > 29.0, "its cooldown runs");
 }
 
 /// The Dracolyte's f26: a hit its holder deals of f27's damage type

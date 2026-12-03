@@ -406,10 +406,10 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
             .await;
         players.push((account, login(&harness, 900_000_000_000_000 + glyph).await));
     }
-    let mastery = |account| {
+    let mastery = |account, level| {
         Request::MasterySet(MasterySetParams {
             account: AccountRef::Id(libretrv_admin::AccountId(account)),
-            level: 1,
+            level,
         })
     };
     let grant = |account, count: i64| {
@@ -423,11 +423,13 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
         unreachable!()
     };
 
-    // Below the lobby's power rank the atlas's join is refused; at it, all three go in.
+    // Below the lobby's power rank the atlas's join is refused (an admin's mastery 0, which lasts
+    // until the next entry: every entry is at mastery 1 at least); at it, all three go in.
+    admin.call(&mastery(*carol, 0)).await.unwrap();
     join_lobby(third).await;
     refused(third, WORLD_REQUIREMENTS_NOT_MET).await;
     for account in [*alice, *bob, *carol] {
-        admin.call(&mastery(account)).await.unwrap();
+        admin.call(&mastery(account, 1)).await.unwrap();
     }
     let lobby = to_lobby(first).await;
     shown(first, CLOSED[1], 1).await;

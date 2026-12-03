@@ -61,12 +61,11 @@ products:
   - {tab: MORE, id: ITEM_CONSUMABLE_GEARCRAFTING_ENHANCER, items: {item/consumable/gearcrafting_enhancer: 1}, key: item_consumable_gearcrafting_enhancer_1, credits: 200, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x1.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/gearcrafting_enhancer: 5}, credits: 750, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x5.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/gearcrafting_enhancer: 30}, credits: 3250, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x30.dds, src: OBSERVED}
-  - {tab: MORE, id: ITEM_CONSUMABLE_GEARCRAFTING_DROPBOOSTER, items: {item/consumable/gearcrafting_dropbooster: 1}, key: item_consumable_gearcrafting_dropbooster_1, credits: 150, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x1.dds, src: OBSERVED}
-  - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 5}, credits: 650, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x5.dds, src: OBSERVED}
-  - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 30}, credits: 3500, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x30.dds, src: OBSERVED}
+  # The Gearcrafting Drop Booster (OBSERVED: 150, 650 and 3,500 credits for 1, 5 and 30) is off sale until its effect is
+  # known: it adds LootTable_Gearcrafting_Dropbooster to dungeon and lair chests (FACT), whose contents no file holds.
   - {tab: MORE, id: ITEM_CURRENCY_PROGRESSION_PROGRESSION_BRANCH_UNLOCK, items: {item/currency/progression/progression_branch_unlock: 1}, credits: 130, cubits: 1300, image: ui/store/2022_store/ui_store_item_currency_progression_key.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_FISHING_NET, items: {item/fishing/nets/all_liquids_all_pools/net_notrade: 1}, credits: 50, image: ui/store/2022_store/ui_store_item_fishing_net.dds, src: OBSERVED}
-  - {tab: MORE, items: {item/fishing/lure: 1}, name: $prefabs_item_fishing_lure_item_name, description: $prefabs_item_fishing_lure_item_description, credits: 10, cubits: 100, src: "ours: Saltwater Sam sells it for 40 Flux in the hub (OBSERVED, INFERRED zigzag), whose store trvd does not serve; cubits at the store's 1:10"}
+  - {tab: MORE, items: {item/fishing/lure: 1}, name: $prefabs_item_fishing_lure_item_name, description: $prefabs_item_fishing_lure_item_description, credits: 10, cubits: 100, src: "ours: Saltwater Sam sells it for 40 Flux in the hub (OBSERVED; data/merchants.yaml serves him); cubits at the store's 1:10"}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 1}, credits: 200, image: ui/store/2022_store/ui_store_magicFindPotion_x01.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 5}, credits: 750, image: ui/store/2022_store/ui_store_magicFindPotion_x05.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 30}, credits: 3250, image: ui/store/2022_store/ui_store_magicFindPotion_x30.dds, src: OBSERVED}
@@ -81,13 +80,14 @@ products:
   - {tab: MORE, id: ITEM_BROADCAST_FRIEND, items: {item/broadcast_friend_notrade: 1}, credits: 250, image: ui/store/ui_store_heartophone.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_RANDOM_STYLE_10PACK, items: {item/unlocker/style_omni: 10}, credits: 500, cubits: 5000, image: ui/store/ui_store_omni_style_10.dds, src: OBSERVED}
   - {tab: UNLOCKS, id: INVENTORY_EXPANSION, grants: {22: ""}, credits: 500, description: "", src: OBSERVED}
+  - {tab: UNLOCKS, id: MARKETPLACE_SLOT, grants: {24: ""}, credits: 200, cubits: 2500, description: "", src: "FACT id, the Marketplace window's lookup in the UNLOCKS book (FUN_1402e5eb0), and grant AuctionSlot 24; WIKI-x Player_Marketplace prices"}
 # Deals, each player its own list (deals, below): the free deals, the flash deal of a flash
 # turn, the daily deal of the player's day and the weekly deal of the week, each group's rows taking its turns in file
 # order. A deal claimed leaves the player's list until its group's next turn, a recurring one until the player's next
 # day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
 # name; prices from the id unless given; images ours, by name. A row of an item trvd serves no use of drops out.
-  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: OBSERVED item and price 0}
-  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_MOUNT_BALL_BUNDT, deal: once, grants: {3: collections/mount/ball_bundt}, credits: 0, image: ui/store/ui_store_mount_bundt.dds, src: "OBSERVED id (its djb2 key), mount, price 0 and a new account's buy (the new-account capture of 2026-11-28); FACT image"}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, once: DEAL_FREE_CLASS_COIN, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: "OBSERVED item, price 0 and its key, held pending in 0xA6 f12 then in f8 (na)"}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_MOUNT_BALL_BUNDT, deal: once, grants: {3: collections/mount/ball_bundt}, once: MOUNT_BALL_BUNDT, credits: 0, image: ui/store/ui_store_mount_bundt.dds, src: "OBSERVED id, mount, price 0, a new account's buy and its key MOUNT_BALL_BUNDT, held pending in 0xA6 f12 (the new-account capture of 2026-11-28); FACT image"}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_ONETIME, deal: once, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_ONETIME, deal: once, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_RECURRING, deal: recurring, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}

@@ -225,6 +225,9 @@ pub struct LoginNotices<'a> {
     pub named: bool,
     /// The world the client goes to.
     pub world: &'a WorldInfo,
+    /// The account's clubs as `CLUB_STATE`s (`crate::clubs::login_states`), a frame of their own
+    /// before `NM_ACCOUNT_ID`'s; none, no frame.
+    pub clubs: &'a [RawMessage],
 }
 
 /// The `NET_NM` messages of an AS login, grouped by the frame they share, in the official order
@@ -233,8 +236,9 @@ pub struct LoginNotices<'a> {
 /// ```text
 /// frame 1: NM_REQUEST_NAME {0: 3}, NM_LOGIN_QUEUE {0: 1, 2: -1}, NM_RECV_LOGIN {2: cluster name}
 /// frame 2: NM_USERNAME {0: name, 5: true after a name prompt}, NM_ACK {}
-/// frame 3: NM_ACCOUNT_ID {0: account id}
-/// frame 4: CHANNEL_JOIN $Channel_World#<id>, CHANNEL_JOIN $Channel_Say#<id>, NM_WORLD_INFO
+/// frame 3: CLUB_STATE of each of the account's clubs, when it is in any
+/// frame 4: NM_ACCOUNT_ID {0: account id}
+/// frame 5: CHANNEL_JOIN $Channel_World#<id>, CHANNEL_JOIN $Channel_Say#<id>, NM_WORLD_INFO
 /// ```
 ///
 /// OBSERVED forms and order. Left out, since trvd has nothing to put in them: `NM_USERNAME`'s
@@ -251,8 +255,10 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
         name,
         named,
         world,
+        clubs,
     } = *notices;
-    vec![
+    let clubs = (!clubs.is_empty()).then(|| clubs.to_vec());
+    let mut frames = vec![
         login_queue(connection),
         vec![
             net_nm(
@@ -265,6 +271,10 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
             ),
             net_nm(connection, wire::NmAck::default()),
         ],
+    ];
+    // The clubs come before NM_ACCOUNT_ID (OBSERVED, aw's login).
+    frames.extend(clubs);
+    frames.extend([
         vec![net_nm(
             connection,
             wire::NmAccountId {
@@ -277,7 +287,8 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
             channel_joined(connection, SAY_CHANNEL, world.world_id),
             net_nm(connection, world_info(world)),
         ],
-    ]
+    ]);
+    frames
 }
 
 /// The first frame of [`login_notices`]: `NM_REQUEST_NAME {0: 3}`, `NM_LOGIN_QUEUE {0: 1, 2: -1}`,

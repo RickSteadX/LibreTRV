@@ -100,7 +100,7 @@ use libretrv_world::{
     PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId, ShellTemplate,
     StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
 };
-use libretrv_world::{InitialArea, InstanceSetup, Rest};
+use libretrv_world::{InitialArea, InstanceSetup, Rest, npcs};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 
@@ -120,12 +120,15 @@ use crate::world::walker::Walker;
 mod admin;
 mod adventures;
 mod badges;
+mod barbershop;
 mod boards;
 mod challenges;
+pub(crate) use barbershop::HeadEdit;
 pub(crate) use challenges::ChallengeRefusal;
 mod claims;
 mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
+pub(crate) use clubs::CardTake;
 mod contests;
 pub(crate) use contests::Contests;
 pub(crate) use golden_thread::{GoldenThreadChange, begins_in_tutorial};
@@ -175,13 +178,15 @@ use encode::Via;
 pub(crate) use encode::class_switch_update;
 pub(crate) use forge::UpgradeItem;
 pub(crate) use mapdata::MapStream;
+use mapdata::teleport_of;
 pub(crate) use market::Sold;
 pub(crate) use outbox::{
     Delivery, FRAME_BYTES, FRAME_MESSAGES, Lane, LaneSettings, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES,
     Outbox, OutboxReader, Pushed, map_outbox, outbox,
 };
 pub(crate) use progress::{
-    MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
+    DEVELOPER_PRIVILEGE, MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal,
+    STAFF_PRIVILEGE,
 };
 pub(crate) use tally::{DRAGONS, SOULS_ROW, row_name};
 pub(crate) use wallet::ClassBought;
@@ -617,6 +622,7 @@ impl HostRecipe {
         host.set_player_health(self.player_health);
         host.set_player_death(self.player_death);
         host.registry.set_void_rescue(self.void_rescue);
+        host.registry.set_item_limits(self.entry.item_limits());
         host.shed_on_rest = self.shed_on_rest;
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
@@ -902,6 +908,9 @@ struct Member {
     joined: Instant,
     /// When map streaming last sent it columns ([`StreamPacing::period`]).
     streamed_at: Option<Instant>,
+    /// A teleport's columns still to go at once, as the ground pool makes them
+    /// ([`WorldHost::send_burst`]).
+    burst: Option<mapdata::Burst>,
     /// The ids of the entities its own entity embeds ([`Join::embedded`]): a class switch renews
     /// those of the class abilities it replaces ([`ClassSwitch::ids`]), a level up those of the
     /// abilities it unlocks, and a newly chosen collectable its own alone ([`WorldHost::equip`]).
@@ -937,11 +946,20 @@ struct Member {
     emblems: [String; 2],
     /// The styles it put over its gear, as the store keeps them ([`STYLES_KEY`]).
     styles: Styles,
+    /// Its classes' barbershop heads, as the store keeps them (`barbershop`'s
+    /// [`barbershop::HEADS_KEY`]), and the head its open preview has chosen so far.
+    heads: (
+        crate::world::content::CustomHeads,
+        Option<crate::world::content::CustomHead>,
+    ),
     /// Its weapon slot's hide mask, as its client last set it ([`WorldHost::hide_weapon`]).
     weapon_hidden: i64,
     /// The slot of the conveyance it rides, through a glide the one it rode before, as its client
     /// last told it ([`WorldHost::ride`]).
     riding: Option<i64>,
+    /// What it rides as a newcomer's copy of it is spawned with it ([`WorldHost::ride`],
+    /// [`WorldHost::shown_profile`]).
+    mount: protocol::MountState,
     /// While it rides: the kind and key of each collectable it rides (the conveyance, the wings
     /// through a glide), which its bar keeps showing and owns until the ride ends, whatever its
     /// account's ownership says (`collections`).
@@ -1010,6 +1028,8 @@ struct Member {
     karma: Option<libretrv_world::lootbox::Karma>,
     /// The claims its Claims window lists, as its client was told them ([`WorldHost::listed_claims`]).
     claims: Vec<claims::Listed>,
+    /// When its last CLAIM was paid or refused ([`WorldHost::claim`]).
+    claimed: Option<Instant>,
     /// When its last CLAIM ALL was answered ([`WorldHost::claim_all`]).
     claimed_all: Option<Instant>,
     /// Its counters (`tally`); `None` when the stored ones did not read, its play then counting
@@ -1565,18 +1585,22 @@ impl WorldHost {
             // The Sky Realm's arrival places its stations, an adventure world's spawn shrines
             // their NPCs and stations.
             let ground = (terrain.set()).and_then(ColumnSet::adventure_ground);
-            let initial_objects = ground
-                .map(|ground| match ground.sky() {
-                    Some(sky) => sky.objects().to_vec(),
-                    None => ground.shrine_objects().to_vec(),
-                })
-                .unwrap_or_default();
             let mut config = tiered.adventure.config.clone();
             let (min, max) = match world.realm {
                 Realm::Adventure | Realm::Tutorial => columns::ADVENTURE_STREAM_BOUNDS,
                 Realm::Sky => columns::SKY_STREAM_BOUNDS,
             };
             config.bounds = Aabb::from_corners(min, max);
+            // The Good Karma NPCs stand beside the shrines' (libretrv_world::npcs).
+            let initial_objects = ground
+                .map(|ground| match ground.sky() {
+                    Some(sky) => sky.objects().to_vec(),
+                    None => {
+                        let karma = npcs::good_karma(ground, &config.bounds, &content.data);
+                        [ground.shrine_objects(), &karma].concat()
+                    }
+                })
+                .unwrap_or_default();
             config.column_views = true;
             config.stream = Some(adventure.stream);
             Ok(InstanceSetup {
@@ -1976,6 +2000,7 @@ impl WorldHost {
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
+        let heads = self.stored_extra(store, join.account, barbershop::HEADS_KEY);
         let costumes = self.stored_extra(store, join.account, COSTUMES_KEY);
         let secondary = self.stored_extra(store, join.account, SECONDARY_SKINS_KEY);
         let loot_rarity = self.stored_extra(store, join.account, LOOT_RARITY_KEY);
@@ -2029,6 +2054,7 @@ impl WorldHost {
                 map: join.map.map(Lane::new),
                 joined: Instant::now(),
                 streamed_at: None,
+                burst: None,
                 embedded: join.embedded,
                 level_up_ids: None,
                 swaps,
@@ -2042,8 +2068,10 @@ impl WorldHost {
                 selected,
                 emblems,
                 styles,
+                heads: (heads, None),
                 weapon_hidden: 0,
                 riding: None,
+                mount: protocol::MountState::ON_FOOT,
                 ride_pin: Vec::new(),
                 launcher: None,
                 converters: Vec::new(),
@@ -2070,6 +2098,7 @@ impl WorldHost {
                 new_player,
                 hidden,
                 claims,
+                claimed: None,
                 claimed_all: None,
                 tally,
                 asks: boards::Asks::default(),
@@ -2262,6 +2291,11 @@ impl WorldHost {
                         .map(|member| member.styles.clone())
                         .unwrap_or_default(),
                 )
+                .with_heads(
+                    member
+                        .map(|member| member.heads.0.clone())
+                        .unwrap_or_default(),
+                )
                 .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
                 .with_costumes(
                     member
@@ -2352,7 +2386,8 @@ impl WorldHost {
     /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
     /// plot's is a claim (the `plots` module), a ready
     /// garden plant's upkeep entity's in its own lot its harvest (`garden`), a placed portal's
-    /// leading to a world trvd serves a world change there (`crate::travel`), and anything else
+    /// leading to a world trvd serves a world change there (`crate::travel`), an Origin Portal
+    /// Potion's portal the teleport to its world's starting point, and anything else
     /// trvd does not serve is cancelled, for the player and those shown it
     /// (`CancelInteractionRPC (counter)`).
     pub(crate) fn world_interaction(
@@ -2378,6 +2413,14 @@ impl WorldHost {
             return;
         }
         if named.is_some_and(|item| self.begin_hold(session, item, counter, now)) {
+            return;
+        }
+        // An Origin Portal Potion's portal: the teleport to the world's starting point, which
+        // answers the begin (libretrv_world::town_portal).
+        if let Some(to) = self.registry.town_portal_to(session, subject) {
+            let teleport = protocol::teleport_to(entity.0, to);
+            self.deliver_frame(session, vec![teleport], Delivery::Reliable);
+            self.send_burst(session, to);
             return;
         }
         let registry = &mut self.registry;
@@ -2901,6 +2944,7 @@ impl WorldHost {
             vec![protocol::teleport_to(entity, to)],
             Delivery::Reliable,
         );
+        self.send_burst(session, to);
     }
 
     /// `session`'s player's loot-all rarity (`SetMinLootAllRarity`): kept for its `Loot (0)` and
@@ -4461,6 +4505,11 @@ impl WorldHost {
         }
         self.keep_look(session);
         self.keep_swaps(session, swaps.unwrap_or_default());
+        // A switch that changed the class tells its own stats and effects in its own update
+        // (`WorldHost::end_fold`), as the official switch did (OBSERVED aw, 1 switch).
+        if changed {
+            self.begin_fold();
+        }
         self.route(events, None);
         self.follow_class(session);
         let key = self
@@ -4493,6 +4542,7 @@ impl WorldHost {
             // 0x322 starting the flask's 5 s (FACT `FUN_14064e6f0`, `libretrv_world::flask`).
             let refit = self.registry.refit_flask(session, Instant::now());
             self.route(refit, None);
+            own.extend(self.end_fold(session, entity.0));
         }
         self.follow_swaps(store, session);
         Ok(ClassSwitch {
@@ -4536,7 +4586,8 @@ impl WorldHost {
     /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
     /// ([`WorldHost::follow_challenges`]), the items that decayed go ([`Registry::decay`]), and a
     /// flash deal's start or end and a change of the store's books are told
-    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]), and the players whose map columns
+    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]), a teleport's columns the ground
+    /// pool made since go at once ([`WorldHost::send_bursts`]), and the players whose map columns
     /// still wait are streamed them ([`WorldHost::stream_waiting`]). Its events go out as the encode
     /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
     /// lost stop would leave it walking on in that client), the positions on the way may be. A
@@ -4580,6 +4631,7 @@ impl WorldHost {
         self.tell_flash(now);
         self.tell_store(now);
         self.tell_tallies(now);
+        self.send_bursts();
         self.stream_waiting();
         let routed = Instant::now();
         for member in self.members.values_mut() {
@@ -5585,7 +5637,8 @@ impl WorldHost {
     }
 
     /// `session`'s player rides as its client told it (`crate::world::actions`): the conveyance's
-    /// slot is kept for its launcher's begins ([`WorldHost::rides`]), and while it moves as the
+    /// slot is kept for its launcher's begins ([`WorldHost::rides`]) and the ride for a newcomer's
+    /// copy of the player ([`protocol::MountState`]), and while it moves as the
     /// kind the launcher works in (its f4, −1 any), the engine-ready launcher the conveyance
     /// attaches (0xA0 f4) stands on its bar with a fresh id (OBSERVED: the dragons' cannon, kind
     /// 2, 8 of 8 take-offs). What it passes wears by the block converters in the conveyance's 0xA0
@@ -5606,7 +5659,7 @@ impl WorldHost {
     ) -> Option<[RawMessage; 2]> {
         let member = self.members.get_mut(&session)?;
         let mounted = member.riding.is_none() && riding.slot.is_some();
-        member.riding = riding.slot;
+        (member.riding, member.mount) = (riding.slot, riding.mount_state());
         let entity = member.entity;
         // A mount summoned moves the `mounttype` objectives (`golden_thread`).
         if mounted && riding.kind == 0 {
@@ -6880,6 +6933,9 @@ impl WorldHost {
         let mut written: BTreeMap<u64, Instant> = BTreeMap::new();
         // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
         let mut looks = encode::Looks::new();
+        // The players sent `TeleportTo` by these events, and where: their columns follow
+        // (`mapdata`'s "Teleports").
+        let mut teleported: Vec<(SessionId, [f32; 3])> = Vec::new();
         // And a cast's begin's and reset's, the pole in the hand or gone (`encode`'s
         // `FishingState`).
         for out in &events {
@@ -6953,6 +7009,11 @@ impl WorldHost {
                 continue;
             }
             let told_size = self.note_told(to, &event);
+            let own = self.members.get(&to).map(|member| member.entity);
+            teleported.extend(
+                own.and_then(|own| teleport_of(&event, own))
+                    .map(|at| (to, at)),
+            );
             let frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
@@ -6994,6 +7055,9 @@ impl WorldHost {
         }
         for (session, at) in holders {
             self.follow_fuel_picks(session, at.unwrap_or_else(Instant::now));
+        }
+        for (session, at) in teleported {
+            self.send_burst(session, at);
         }
         direct
     }

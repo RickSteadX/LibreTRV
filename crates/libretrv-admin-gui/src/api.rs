@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 /// sends one, and this server refuses one that does not say `"confirmed": true`. `world.reset`,
 /// `world.regen`, `account.reset_profile` and `import.skip` also need their own `confirm`
 /// parameter, which libretrv-admin checks.
-pub const DESTRUCTIVE: [&str; 13] = [
+pub const DESTRUCTIVE: [&str; 15] = [
     "account.reset_profile",
     "account.deny",
     "import.skip",
@@ -30,6 +30,8 @@ pub const DESTRUCTIVE: [&str; 13] = [
     "mob.despawn",
     "boards.clear",
     "club.disband",
+    "club.purge",
+    "gear.restat",
 ];
 
 /// One call from the page.
@@ -69,9 +71,14 @@ pub fn build_request(body: &[u8]) -> Result<Request, AdminError> {
     Ok(request)
 }
 
-/// Whether the request changes nothing (an `import.apply` dry run).
+/// Whether the request changes nothing (an `import.apply` dry run, a `gear.restat` without
+/// `apply`).
 fn is_dry_run(request: &Request) -> bool {
-    matches!(request, Request::ImportApply(params) if params.dry_run)
+    match request {
+        Request::ImportApply(params) => params.dry_run,
+        Request::GearRestat(params) => !params.apply,
+        _ => false,
+    }
 }
 
 /// An error as the page shows it.
@@ -114,7 +121,7 @@ pub fn meta() -> Value {
         "emotes": names(Emote::ALL),
         "chat_channels": ["say", "world"],
         "item_search_kinds": ["any", "gear", "gem", "equipment", "holdable"],
-        "privileges": ["staff", "player"],
+        "privileges": ["staff", "player", "developer"],
         "collections_modes": ["earned", "all"],
         "currencies": ["credits", "cubits"],
         "world_kinds": ["hub", "adventure"],

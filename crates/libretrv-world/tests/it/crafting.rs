@@ -141,6 +141,7 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
+        tagged: &|_| false,
     };
     let held = |t: &Harness, prefab| t.registry.inventory(SessionId(1)).unwrap().count_of(prefab);
 
@@ -204,6 +205,7 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
+        tagged: &|_| false,
     };
     let now = Instant::now();
     for (refused, why) in [
@@ -331,6 +333,7 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
+        tagged: &|_| false,
     };
 
     let (veteran, once) = (craft("recipe_zq_veteran"), craft("recipe_zq_daily"));
@@ -396,6 +399,7 @@ fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
             mastery: 0,
             lacks: &|_| None,
             completed,
+            tagged: &|_| false,
         };
         t.registry
             .begin_craft(SessionId(1), &request, Instant::now())
@@ -598,6 +602,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
+        tagged: &|_| false,
     };
     for (session, rank) in [(1, 2000), (2, 100)] {
         let (account, at) = (t.account(&format!("Mage{session}")), SessionId(session));
@@ -944,7 +949,8 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
     let content = Arc::new(libretrv_world::WorldContent::from_install(&install, "en").unwrap());
     // The Pureforged Hat's use runs that splitter, the crafted Radiant hat's box its recipe's
     // three roots.
-    let hat = gearcraft::item_roots(&content.recipes, "item/consumable/gearcrafting/vault/hat");
+    let pureforged = "item/consumable/gearcrafting/vault/hat";
+    let hat = gearcraft::item_roots(&content.recipes, &content.items, pureforged);
     let hat = hat.unwrap();
     assert_eq!(hat, ["effects/gearcrafting/vault/hat_chooser_splitter"]);
     let crafted = "item/consumable/gearcrafting/crafted/hat_radiant";
@@ -952,7 +958,7 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
         .recipes
         .get("recipe_gearcrafting_hat_radiant")
         .unwrap();
-    let roots = gearcraft::item_roots(&content.recipes, crafted);
+    let roots = gearcraft::item_roots(&content.recipes, &content.items, crafted);
     assert_eq!(roots.as_ref(), Some(&recipe.completion));
     for (route, rarities) in [
         (VaultRoute::Official, RADIANT_3_TO_5),
@@ -1012,6 +1018,7 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
             mastery: 0,
             lacks: &|_| None,
             completed: &|_| false,
+            tagged: &|_| false,
         };
         assert_eq!(
             t.registry.begin_craft(SessionId(1), &request, now),
@@ -1029,4 +1036,170 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
             "{id}"
         );
     }
+}
+
+/// The Gearcrafting Enhancer used from the bag puts on its effect, as the install's: bare, unique,
+/// 180 s, with the tag `gearcrafting_enhancer`; a gearcraft made then rolls the enhancer twin's
+/// Shadow5 staff in place of the plain chooser's Radiant one.
+#[test]
+fn the_enhancer_puts_the_gearcraft_tag_on() {
+    const ITEM: &str = "item/consumable/zq_gearcrafting_enhancer";
+    const TAGGED: &str = "effects/zq/gearcrafting_enhancer";
+    let base = content();
+    let icemage = base.classes.by_key("icemage").unwrap().id;
+    let wears = ClassGear {
+        item_types: vec![item_type::WEAPON_STAFF],
+        ..ClassGear::default()
+    };
+    let stacked = |path, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let enhancer = ItemDef {
+        spawns: vec![TAGGED.into()],
+        ..stacked(ITEM, "Items")
+    };
+    let staff = equipment(STAFF, item_type::WEAPON_STAFF, slot_type::WEAPON);
+    let items = vec![
+        staff,
+        stacked(STAFF_BOX, "Items"),
+        stacked(ORE, "Crafting"),
+        enhancer,
+    ];
+    let mut tagged = effect(TAGGED, 0x1D2, EffectDetail::Bare, Vec::new());
+    tagged.tags = vec!["gearcrafting_enhancer".into()];
+    if let Some(effect) = tagged.effect.as_mut() {
+        effect.base.duration = 180.0;
+        effect.base.unique = true;
+    }
+    let recipe = Recipe {
+        id: "recipe_zq_gearcraft_staff".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(STAFF_BOX, 1)],
+        batch_max: 1,
+        completion: vec![CHOOSER.into(), ENHANCER.into()],
+        ..Recipe::default()
+    };
+    let tree = gearcraft_tree().into_iter().chain([tagged]);
+    let mut content = Arc::unwrap_or_clone(base)
+        .with_items(ItemCatalog::from_items(items))
+        .with_class_gear(BTreeMap::from([("icemage".into(), wears)]))
+        .with_prefabs(Prefabs::from_prefabs(tree));
+    content.recipes = RecipeBook::from_recipes([recipe]);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, content, Box::new(factory));
+    t.registry.set_class_blocks(BTreeMap::from([(icemage, 6)]));
+
+    let (account, at, start) = (t.account("Mage"), SessionId(1), Instant::now());
+    let seed = PlayerSeed::new(account).with_base_power_rank(2000);
+    t.registry.join_hub(&mut t.store, at, seed).unwrap();
+    t.registry.switch_class(&mut t.store, at, icemage).unwrap();
+    let given = [ItemStack::new(ORE, 1), ItemStack::new(ITEM, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &given, &[])
+        .unwrap();
+    let inventory = t.registry.inventory(at).unwrap();
+    let (.., slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == ITEM)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    assert_eq!(t.registry.boost_of(at, item).as_deref(), Some(TAGGED));
+    t.registry.use_boost(at, item, start).unwrap();
+
+    let unlocked = BTreeSet::new();
+    let craft = CraftRequest {
+        recipe: "recipe_zq_gearcraft_staff",
+        count: 1,
+        station: None,
+        unlocked: &unlocked,
+        mastery: 0,
+        lacks: &|_| None,
+        completed: &|_| false,
+        tagged: &|_| false,
+    };
+    assert_eq!(t.registry.begin_craft(at, &craft, start), Ok(1));
+    t.registry.tick(start + ms(40));
+    let inventory = t.registry.inventory(at).unwrap();
+    assert_eq!(inventory.count_of(ITEM), 0);
+    let (.., made) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == STAFF)
+        .unwrap();
+    let ItemData::Gear(piece) = &made.item.data else {
+        panic!("no rolled staff: {made:?}");
+    };
+    assert_eq!(piece.rarity, item_rarity::SHADOW5);
+}
+
+/// A mysticism potion drunk from the bag: one of the stack taken and its use's effect put on its
+/// player, cast by itself; an item not tagged a potion is none. Its recipe's completion, the
+/// crafting payout as in the install, does not make it a gearcraft item, which the bag would
+/// answer `OnBlocked` (the real client's "You cannot use this item at this time").
+#[test]
+fn a_mysticism_potion_drunk_from_the_bag_puts_its_effect_on() {
+    const POTION: &str = "item/consumable/mysticism/potion/zq_brew";
+    const BREW: &str = "effects/mysticism/potion/zq_brew_apply";
+    let potion = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        tags: vec![libretrv_world::boosts::POTION_TAG.into()],
+        spawns: vec![BREW.into()],
+        ..ItemDef::new(POTION)
+    };
+    assert!(!libretrv_world::boosts::potion(&ItemDef::new(POTION)));
+    // A 4-hour stat effect, as a potion's own.
+    let stats = libretrv_content::tables::StatEffect {
+        modifiers: vec![libretrv_content::tables::Modifier {
+            stat: 0,
+            op: 0,
+            amount: 0.01,
+            label: "zq_brew".into(),
+            flags: 1,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    };
+    let mut brew = effect(BREW, 0x110, EffectDetail::Stats(stats), Vec::new());
+    if let Some(effect) = brew.effect.as_mut() {
+        (effect.base.duration, effect.base.unique) = (14_400.0, true);
+    }
+    let mut content = Arc::unwrap_or_clone(content())
+        .with_items(ItemCatalog::from_items(vec![potion]))
+        .with_prefabs(Prefabs::from_prefabs([brew]));
+    content.recipes = RecipeBook::from_recipes([Recipe {
+        id: "recipe_zq_brew".into(),
+        results: vec![row(POTION, 1)],
+        completion: vec!["effects/mysticism/system/recipe_random_payout".into()],
+        ..Recipe::default()
+    }]);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let (account, at, start) = (t.account("Mystic"), SessionId(1), Instant::now());
+    t.registry
+        .join_hub(&mut t.store, at, PlayerSeed::new(account))
+        .unwrap();
+    t.registry
+        .grant_items(&mut t.store, account, &[ItemStack::new(POTION, 3)], &[])
+        .unwrap();
+    let inventory = t.registry.inventory(at).unwrap();
+    let (.., slot) = (inventory.items())
+        .find(|(.., slot)| slot.item.prefab == POTION)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    assert!(t.registry.potion_of(at, item));
+    assert_eq!(t.registry.gearcraft_of(at, item), None);
+
+    let events = t.registry.use_potion(at, item, start).unwrap();
+    let brewed = events
+        .iter()
+        .any(|out| matches!(&out.event, WorldEvent::EffectAdded { prefab, .. } if prefab == BREW));
+    assert!(brewed, "{events:?}");
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(POTION), 2);
 }

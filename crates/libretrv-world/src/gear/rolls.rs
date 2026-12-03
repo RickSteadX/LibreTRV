@@ -10,11 +10,12 @@
 //! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
 //!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
 //!
-//! The values are the official ones where data/gear_values.yaml has a row (Common to Legendary as
-//! the new-account capture's drops show them, from Radiant up as the goldens do; [`GearValues`]),
-//! else trvd's (Relic to Shadow 5 and a stat without a row, data/tuning.yaml's `gear`), a roll
-//! landing in the top tenth; within a group the stats are drawn alike (INFERRED). What the admin gives is checked against these rules ([`PieceRefusal`]); a
-//! roll's amount follows the client's formula ([`GearData::restat`]).
+//! The values are the official ones where data/gear_values.yaml has a row (Common to Shadow 2 as
+//! the new-account and adventure captures' drops show them, from Radiant up as the goldens do;
+//! [`GearValues`]), else trvd's (Shadow 3 to 5 and a stat without a row, data/tuning.yaml's
+//! `gear`), a roll landing in the top tenth; within a group the stats are drawn alike (INFERRED).
+//! What the admin gives is checked against these rules ([`PieceRefusal`]); a roll's amount
+//! follows the client's formula ([`GearData::restat`]).
 
 use std::fmt;
 
@@ -675,6 +676,41 @@ impl GearData {
             .iter()
             .map(|roll| modifier(roll, amount(roll, level)))
             .collect();
+    }
+
+    /// Raises each roll of this piece, of `item_type`, that lies below its official row
+    /// (data/gear_values.yaml) to it, from Radiant up: its 0-star value the row's, its 5-star value
+    /// a new roll's ([`top_of`]), its boosts and level kept and its stats written again
+    /// ([`GearData::restat`]). A roll without a row stays, and so does one at or above its row (a
+    /// new piece's, or one a forge's rarity step carried up). Returns whether a roll changed: the
+    /// admin's restat of gear stored with trvd's old values (`gear.restat`, the owner's D10).
+    pub fn raise_to_rows(&mut self, item_type: i64, tuning: &Gear) -> bool {
+        if self.rarity < item_rarity::RADIANT1 {
+            return false;
+        }
+        let values = GearValues::builtin();
+        let mut changed = false;
+        for roll in &mut self.rolls {
+            let kind = StatKind {
+                stat: roll.stat,
+                op: roll.op,
+            };
+            let Some(row) = values.row(kind, item_type, self.rarity) else {
+                continue;
+            };
+            let low = row.low as f32;
+            // A thousandth of the row for the f32s' noise.
+            if roll.value >= low - 1e-3 * low {
+                continue;
+            }
+            roll.value = low;
+            roll.top = top_of(low, kind, item_type, self.rarity, tuning);
+            changed = true;
+        }
+        if changed {
+            self.restat();
+        }
+        changed
     }
 
     /// How many rolls lead it, those 0x100 field 8 marks in field 4: its primary and, from Crystal

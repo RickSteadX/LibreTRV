@@ -59,6 +59,10 @@ pub const INTERRUPTIBLE: &str = "interruptible";
 /// `FUN_1407aa970`, `LAB_1407aa750`: events 8 and 3; [`super::BrainThrow`]).
 pub const THROW_EVENTS: [&str; 2] = ["throw", INTERRUPTIBLE];
 
+/// The events of a spawn pattern's state at which it spawns, the second where the first never
+/// came (FACT `FUN_1407966b0`: events 0 and 3; [`super::SpawnPattern`]).
+pub const PATTERN_EVENTS: [&str; 2] = ["hit_begin", INTERRUPTIBLE];
+
 /// How many animations one state's chain holds at most (ours; the install's longest holds two).
 const MAX_CLIPS: usize = 8;
 
@@ -290,6 +294,9 @@ impl CreatureKeys {
             let throws: BTreeSet<&str> = (used.iter())
                 .filter_map(|used| Some(used.thrower.as_deref()?.state.as_str()))
                 .collect();
+            let patterns: BTreeSet<&str> = (used.iter())
+                .filter_map(|used| Some(used.pattern.as_deref()?.state.as_str()))
+                .collect();
             // Its own's skeleton, the bones it follows and their rest pose.
             let skeleton = (creature.rig.as_ref().filter(|_| own))
                 .and_then(|(skeleton, _)| install.read(&format!("models/{skeleton}")).ok())
@@ -317,6 +324,7 @@ impl CreatureKeys {
                     (false, true) => &[INTERRUPTIBLE],
                     (false, false) if leaps.contains(state) => &LEAP_EVENTS,
                     (false, false) if throws.contains(state) => &THROW_EVENTS,
+                    (false, false) if patterns.contains(state) => &PATTERN_EVENTS,
                     (false, false) => &[],
                 };
                 // Only a creature of its own reads its control events.

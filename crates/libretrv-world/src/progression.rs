@@ -22,15 +22,20 @@
 //!   the root), its tree parent held, its cost held. It takes the cost, puts its grant on and pays
 //!   its node's upgrade claims not yet paid.
 //! - **Downgrade** (FACT `FUN_1405e4ea0`, `FUN_1405e3c10`): a held upgrade ends with every held one
-//!   under it, children first, each one's cost given back. A client's `Downgrade` comes with force
-//!   false and is refused: the system's downgrade flag (sysdef +0x218) is unread and no file sets
-//!   one. Only the refund downgrades.
-//! - **Refund** (FACT `FUN_1405e4c40`; holding the cost INFERRED, its gate unread): every root
-//!   downgraded, the reset cost taken, then the creation roots held again; the unlocks and the
-//!   claim records stay. A root held before and after is neither ended nor put on again. One with
-//!   the creation roots alone held is refused, so that it takes no cost for nothing (ours).
-//! - **Reset**: the exe allows it only in reset mode 1 (FACT `FUN_1405e3430`), which no system
-//!   trvd serves has (`standard` 0); it is refused on every system (no plain reset is built).
+//!   under it, children first, each one's cost given back. A client's `Downgrade` is taken only
+//!   when the system's f7 allows it (sysdef +0x218, FACT `FUN_140817780`), which no file of the
+//!   install sets: the refund downgrades, the client does not.
+//! - **Refund and reset gate** (FACT `FUN_1405e3430`, a refund asking it through
+//!   `FUN_1405e35f0`): the status holds an upgrade, and the system's reset mode (f8) is the
+//!   request's (0 a refund, 1 a reset) and the player holds the reset cost. The Star Chart refunds
+//!   and never resets; gearcrafting and runecrafting reset and never refund; fishing (2) does
+//!   neither. A status with its creation roots alone passes, and the refund then takes its cost.
+//! - **Refund** (FACT `FUN_1405e4c40`): every root downgraded, the reset cost taken, then the
+//!   creation roots held again; the unlocks and the claim records stay. A root held before and
+//!   after is neither ended nor put on again.
+//! - **Reset** (FACT `FUN_1405e5350`): the reset cost taken, every held upgrade cleared with
+//!   nothing given back, then the creation roots held again; the unlocks and the claim records
+//!   stay.
 //!
 //! A held upgrade's effects are worn under [`crate::abilities::PROGRESSION_WORN`] and its
 //! [`worn_path`], each kept on until its upgrade ends (`Registry::wear`).
@@ -39,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use libretrv_content::tables::{
     Grant, Material, Param, ProgressionSystem, ProgressionSystems, RecipeItem, Requirement,
+    reset_mode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +89,8 @@ pub struct InWorld<'a> {
     pub session: SessionId,
     /// What of the collectables it lacks, as [`crate::CraftRequest::lacks`] says.
     pub lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    /// Which tags it holds, as [`crate::CraftRequest::tagged`] says.
+    pub tagged: &'a dyn Fn(&str) -> bool,
     /// Its TRV mastery level.
     pub mastery: u32,
 }
@@ -99,7 +107,7 @@ impl Holder for InWorld<'_> {
         // No objective of the host's record is known here: a node asking one stays shut, as
         // before.
         let completed = |_: &str| false;
-        let tests = (self.lacks, &completed as &dyn Fn(&str) -> bool);
+        let tests = (self.lacks, &completed as &dyn Fn(&str) -> bool, self.tagged);
         (self.registry).meets(self.session, requirements, tests, self.mastery)
     }
 }
@@ -145,11 +153,11 @@ pub enum Refusal {
     Parent,
     /// A downgrade of an upgrade not held.
     NotHeld,
-    /// A client's `Downgrade`.
+    /// A client's `Downgrade` the system does not allow (its f7).
     Downgrade,
-    /// A `ResetSystem`.
+    /// A `RefundSystem` or `ResetSystem` the system's reset mode (its f8) does not allow.
     Reset,
-    /// A refund that would change nothing: the creation roots alone held (ours).
+    /// A refund or a reset of a status that holds no upgrade.
     Nothing,
 }
 
@@ -342,47 +350,71 @@ impl Status {
         Ok(change)
     }
 
-    /// A client's `Downgrade`, always refused.
+    /// A client's `Downgrade` of `id`: the authority's ([`Status::downgrade`]) when the system's
+    /// f7 allows it (module docs).
     ///
     /// # Errors
     ///
-    /// [`Refusal::Downgrade`].
+    /// [`Refusal::Downgrade`] when the system does not allow it, else as [`Status::downgrade`].
     pub fn client_downgrade(
         &self,
-        _system: &ProgressionSystem,
-        _id: &str,
+        system: &ProgressionSystem,
+        id: &str,
     ) -> Result<Change, Refusal> {
-        Err(Refusal::Downgrade)
+        if !system.downgrade {
+            return Err(Refusal::Downgrade);
+        }
+        self.downgrade(system, id)
     }
 
-    /// A `ResetSystem`, always refused.
+    /// A `ResetSystem` (module docs): the held upgrades cleared with nothing given back, the
+    /// creation roots held again.
     ///
     /// # Errors
     ///
-    /// [`Refusal::Reset`].
-    pub fn reset(&self, _system: &ProgressionSystem) -> Result<Change, Refusal> {
-        Err(Refusal::Reset)
+    /// [`Refusal::Reset`] when the system's reset mode is not [`reset_mode::RESET`],
+    /// [`Refusal::Nothing`] when the status holds no upgrade, [`Refusal::Cost`] when the player
+    /// lacks the reset cost.
+    pub fn reset(
+        &self,
+        system: &ProgressionSystem,
+        holder: &dyn Holder,
+    ) -> Result<Change, Refusal> {
+        self.gate(system, reset_mode::RESET, holder)?;
+        let roots: Vec<String> = system.creation_roots().map(str::to_owned).collect();
+        let mut status = self.clone();
+        let ended = self
+            .upgrades
+            .iter()
+            .rev()
+            .filter(|held| !roots.contains(held));
+        let change = Change {
+            end: ended.cloned().collect(),
+            wear: roots
+                .iter()
+                .filter(|root| !self.holds(root))
+                .cloned()
+                .collect(),
+            take: system.reset_cost.clone(),
+            ..Change::default()
+        };
+        status.upgrades = roots;
+        Ok(Change { status, ..change })
     }
 
-    /// A `RefundSystem`; the request's `free` flag is not the client's to set.
+    /// A `RefundSystem` (module docs); the request's `free` flag is not the client's to set.
     ///
     /// # Errors
     ///
-    /// [`Refusal::Nothing`] when it holds the creation roots alone, [`Refusal::Cost`] when the
-    /// player lacks the reset cost.
+    /// [`Refusal::Reset`] when the system's reset mode is not [`reset_mode::REFUND`],
+    /// [`Refusal::Nothing`] when the status holds no upgrade, [`Refusal::Cost`] when the player
+    /// lacks the reset cost.
     pub fn refund(
         &self,
         system: &ProgressionSystem,
         holder: &dyn Holder,
     ) -> Result<Change, Refusal> {
-        let roots: BTreeSet<&str> = system.creation_roots().collect();
-        let held: BTreeSet<&str> = self.upgrades.iter().map(String::as_str).collect();
-        if held == roots {
-            return Err(Refusal::Nothing);
-        }
-        if !affords(holder, &system.reset_cost) {
-            return Err(Refusal::Cost);
-        }
+        self.gate(system, reset_mode::REFUND, holder)?;
         let mut change = Change::default();
         let mut status = self.clone();
         for root in &system.roots {
@@ -401,6 +433,30 @@ impl Status {
         change.take = system.reset_cost.clone();
         change.status = status;
         Ok(change)
+    }
+
+    /// The gate of a refund or a reset, `mode` the request's (module docs; FACT `FUN_1405e3430`).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Reset`] when the system's reset mode is another, [`Refusal::Nothing`] when the
+    /// status holds no upgrade, [`Refusal::Cost`] when the player lacks the reset cost.
+    fn gate(
+        &self,
+        system: &ProgressionSystem,
+        mode: i64,
+        holder: &dyn Holder,
+    ) -> Result<(), Refusal> {
+        if system.reset_mode != mode {
+            return Err(Refusal::Reset);
+        }
+        if self.upgrades.is_empty() {
+            return Err(Refusal::Nothing);
+        }
+        if !affords(holder, &system.reset_cost) {
+            return Err(Refusal::Cost);
+        }
+        Ok(())
     }
 
     /// Drops the ids `system` does not hold (a stored status of an older install); how many went.

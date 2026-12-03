@@ -34,6 +34,7 @@ use crate::grants::GrantError;
 use crate::inventory::{
     ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, row_data, row_item,
 };
+use crate::item_limits;
 use crate::loot::ItemStack;
 use crate::registry::Registry;
 use crate::trade::transferable;
@@ -123,16 +124,29 @@ pub struct MarketRules {
     pub max_results: usize,
 }
 
+/// The profile `extra` key of the listing slots an account bought (the store's `MARKETPLACE_SLOT`,
+/// `KGrantType` AuctionSlot 24), written in the purchase's commit.
+pub const BOUGHT_SLOTS_KEY: &str = "market_slots";
+
 impl MarketRules {
     /// The listing slots of the own 0x290's field 0 (FACT).
     pub const LISTING_SLOTS: usize = 36;
 
-    /// The listing slots every seller may use: the files' free ones and trvd's (ours: 12 in
-    /// 103-457, slot purchase not served), at most the client's 36.
+    /// The listing slots a seller that bought `bought` may use: the files' free ones, trvd's and
+    /// its own, at most the client's 36.
     #[must_use]
-    pub fn open_slots(&self) -> u32 {
-        let open = self.free_slots.saturating_add(self.granted_slots);
+    pub fn open_slots(&self, bought: u32) -> u32 {
+        let bought = usize::try_from(bought).unwrap_or(usize::MAX);
+        let open = (self.free_slots.saturating_add(self.granted_slots)).saturating_add(bought);
         u32::try_from(open.min(Self::LISTING_SLOTS)).unwrap_or_default()
+    }
+
+    /// The most listing slots a seller may buy: those the client's 36 hold beyond the free and
+    /// trvd's.
+    #[must_use]
+    pub fn buyable_slots(&self) -> u32 {
+        let all = u32::try_from(Self::LISTING_SLOTS).unwrap_or(u32::MAX);
+        all.saturating_sub(self.open_slots(0))
     }
 
     /// How long a listing stays up, in milliseconds.
@@ -183,6 +197,10 @@ pub enum MarketRefusal {
     /// No room for what the request gives (code 4).
     #[error("no room")]
     NoRoom,
+    /// The buyer would hold more of the item than its carry limit ([`crate::item_limits`];
+    /// code 4, the client's own refusal of it, FACT `FUN_1402e7dd0`).
+    #[error("past the item's carry limit")]
+    OverLimit,
     /// The listing is gone, not shown yet, ended or the buyer's own (code 6).
     #[error("the listing is unavailable")]
     Unavailable,
@@ -208,7 +226,7 @@ impl MarketRefusal {
             Self::LowMastery => 1,
             Self::BadSlot | Self::NoItem | Self::Unlistable(_) | Self::NotExpired => 2,
             Self::CannotAfford => 3,
-            Self::NoRoom => 4,
+            Self::NoRoom | Self::OverLimit => 4,
             Self::Unavailable => 6,
             Self::NotSold => 7,
             Self::Taken => 8,
@@ -254,9 +272,9 @@ fn take_listed(
 }
 
 impl Registry {
-    /// `session`'s player, at TRV mastery `mastery`, lists what `ask` names under the id `id`
-    /// at `now`. The checks, in order: the mastery; a listing slot open
-    /// to all and free; the item there, not in the Escrow or the Deleted list, and a count
+    /// `session`'s player, at TRV mastery `mastery` with `bought` listing slots bought, lists what
+    /// `ask` names under the id `id` at `now`. The checks, in order: the mastery; a listing slot
+    /// open to it ([`MarketRules::open_slots`]) and free; the item there, not in the Escrow or the Deleted list, and a count
     /// within it and `market.max_quantity`; [`listable`]; a currency of the install's auction
     /// files, not the item; a price from 1 to `market.max_price`; and the fee of the client's
     /// curve for it held in the crafting containers. Then one commit: the stack and the fee
@@ -274,7 +292,7 @@ impl Registry {
         store: &mut Store,
         session: SessionId,
         ask: &ListingAsk<'_>,
-        mastery: u32,
+        (mastery, bought): (u32, u32),
         id: String,
         now: Instant,
     ) -> Result<(Listing, Vec<Outgoing>), MarketRefusal> {
@@ -286,7 +304,7 @@ impl Registry {
         }
         let player = self.player(session).ok_or(MarketRefusal::NoItem)?;
         let seller = player.account;
-        if ask.slot >= rules.open_slots() {
+        if ask.slot >= rules.open_slots(bought) {
             return Err(MarketRefusal::BadSlot);
         }
         let listed = store.market().of_seller(seller);
@@ -387,6 +405,10 @@ pub struct PurchaseAsk<'a> {
     pub count: u32,
 }
 
+/// The tag of the items one of which a Marketplace buy uses at once (FACT, 27 mysticism potions
+/// of 103-457; `$Marketplace_PurchaseConfirmAutoConsumeTagged`, `FUN_1402e7dd0`).
+pub const AUTO_CONSUME: &str = "auctionautoconsume";
+
 /// The stack a listing holds, as it was listed: its data and decay clocks kept;
 /// `None` when its stored data does not read.
 fn listed_stack(listing: &Listing, ids: &crate::events::EntityIds) -> Option<ItemStack> {
@@ -453,13 +475,15 @@ impl Registry {
     /// with its data and decay clocks, and the listing sold in the store (its seller owed the
     /// price less the install's cut plus the fee back, ours), with its `sold` log row. With
     /// `credit` (the Credit Pouch, which the host finds in its catalog) the stack is
-    /// not added and the wallet gains the credit in the same transaction instead. The buy feeds
-    /// no `item_gained`. Returns the listing as sold and what the players present are told.
+    /// not added and the wallet gains the credit in the same transaction instead. A stack of an
+    /// [`AUTO_CONSUME`] item is added less one, which is used at once: its use's effects go on the
+    /// buyer, as a boost's use puts its effect on. The buy feeds no `item_gained`. Returns the
+    /// listing as sold and what the players present are told.
     ///
     /// # Errors
     ///
-    /// The [`MarketRefusal`] of the first check that fails, [`MarketRefusal::NoRoom`] when the
-    /// stack does not fit, [`MarketRefusal::Taken`] when another buyer took it first,
+    /// The [`MarketRefusal`] of the first check that fails, [`MarketRefusal::OverLimit`] past the
+    /// item's carry limit, [`MarketRefusal::NoRoom`] when the stack does not fit, [`MarketRefusal::Taken`] when another buyer took it first,
     /// [`MarketRefusal::Store`] when the store fails or the credit would pass the wallet's top;
     /// nothing changes then.
     pub fn buy_listing(
@@ -497,8 +521,21 @@ impl Registry {
         if player.inventory.crafting_count(&listing.currency) < price {
             return Err(MarketRefusal::CannotAfford);
         }
+        if credit.is_none() {
+            let held = item_limits::held(store, buyer, &player.inventory, &listing.prefab);
+            let held = held.map_err(|_| MarketRefusal::Store)?;
+            let limits = self.item_limits();
+            if !limits.admits(&listing.prefab, held, u64::from(listing.count)) {
+                return Err(MarketRefusal::OverLimit);
+            }
+        }
+        let def = content.items.get(&listing.prefab);
+        let tagged = def.is_some_and(|def| def.tags.iter().any(|tag| tag == AUTO_CONSUME));
+        let used = (credit.is_none() && tagged).then(|| def.map(|def| def.spawns.clone()));
+        let used = used.flatten();
         let ids = self.entity_ids().clone();
-        let stack = listed_stack(&listing, &ids).ok_or(MarketRefusal::Unavailable)?;
+        let mut stack = listed_stack(&listing, &ids).ok_or(MarketRefusal::Unavailable)?;
+        stack.count -= u32::from(used.is_some());
         let cut = content
             .auction
             .tax
@@ -508,7 +545,7 @@ impl Registry {
             let mut updates = Vec::with_capacity(1);
             for side in sides.iter_mut() {
                 let mut update = side.take_prefab(&listing.currency, price, &content.items)?;
-                if credit.is_none() {
+                if credit.is_none() && stack.count > 0 {
                     update.merge(side.add(&stack, &content.items, &ids, wall)?);
                 }
                 updates.push(update);
@@ -531,7 +568,11 @@ impl Registry {
         match self.commit_held(store, &[session], change, commit) {
             Ok((changes, sold)) => {
                 let events = changes.into_iter().flat_map(|change| change.events);
-                Ok((sold, events.collect()))
+                let mut events: Vec<Outgoing> = events.collect();
+                if let Some(spawns) = used {
+                    events.extend(self.use_effects(session, &spawns, now));
+                }
+                Ok((sold, events))
             }
             Err(error) => Err(commit_refusal(
                 &error,

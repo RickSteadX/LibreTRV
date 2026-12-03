@@ -275,7 +275,7 @@ The install is read-only throughout. Run the commands against the `Live` folder 
    sha256sum "$LIVE/Trove_x64.exe" "$LIVE/xldr_Trove_GL_loader_x64.exe"
    ```
 
-2. Add a profile. Copy the newest profile, `profiles/STABLE-103-457-A-339204.yaml`, to `profiles/<BUILD>.yaml` and update `build`, `manifest_version`, `executables` and `version_check.value`. Keep `status: provisional`, and set the `status` of `version_check` and `framing` to `inferred` until a client or a capture of the build confirms them.
+2. Add a profile. Copy the newest profile, `profiles/STABLE-103-473-A-340151.yaml`, to `profiles/<BUILD>.yaml` and update `build`, `manifest_version`, `executables` and `version_check.value`. Keep `status: provisional`, and set the `status` of `version_check` and `framing` to `inferred` until a client or a capture of the build confirms them. Then raise the profile count in `catalog_loads` (`crates/libretrv-schema/tests/protocol.rs`) by one and name the build in its comment, and commit the profile with it: a clone without the profile falls back to an older one. A running trvd reads the profiles at start, so restart it.
 
 3. Check the key and IV. `cargo test -p libretrv-codec --test keys` picks the profile whose `manifest_version` matches the install's `manifest.txt` and verifies both digests at the profile's offsets. It never prints key bytes.
 

@@ -26,10 +26,8 @@ mod look;
 mod minigames;
 mod mobs;
 mod player;
-pub(crate) mod products;
 mod rewards;
 mod sales;
-pub(crate) mod spawns;
 mod store;
 
 use std::fmt;
@@ -53,8 +51,8 @@ pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
 pub(crate) use self::catalog::{
-    Claiming, Cost, GRANT_EXPANSION, GRANT_ITEM, GRANT_RECIPE, Product, granted_collectable,
-    item_refusal,
+    Claiming, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_RECIPE, Product,
+    granted_collectable, item_refusal,
 };
 pub(crate) use self::challenges::splitmix64;
 pub use self::challenges::{ChallengesData, Override, Run, Schedule};
@@ -73,9 +71,11 @@ pub use self::lines::FileError;
 pub(crate) use self::lines::write_lines;
 pub(crate) use self::lines::{JsonLines, open};
 pub use self::look::{
-    GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON, POLE_POINT, Part,
-    Restyle, STYLE_SLOTS, Style, Worn, default_appearance_type,
+    CustomHead, CustomHeads, GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON,
+    POLE_POINT, Part, Restyle, STYLE_SLOTS, Style, Worn, applied_head, default_appearance_type,
 };
+/// The head component, 0xDC (`CustomHeadComponent`).
+pub(crate) const HEAD_COMPONENT: u64 = look::HEAD;
 pub use self::minigames::{Game, Minigames, MinigamesData, levels_reached};
 #[cfg(test)]
 pub(crate) use self::mobs::plain_view;
@@ -85,10 +85,8 @@ pub use self::mobs::{
     minion_states_wire, placed_npc_behaviour,
 };
 pub use self::player::{Collected, MasteryShown, OwnIds, PlayerProfile};
-pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
 pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
 pub use self::sales::Sales;
-pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
     CLASS_PAGE, ClassOffer, ClassOrder, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES,
     PAYMENT_METHODS, PRODUCT_NAMES, PurchaseRefusal, class_of_entitlement, class_of_grant,

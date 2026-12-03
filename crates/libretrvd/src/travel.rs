@@ -1092,10 +1092,17 @@ mod tests {
     fn the_atlas_names_a_tier_by_its_items_id() {
         use crate::world::content::tier_item_id;
 
-        // The Novice item (level 0, field 3 left out) and Uber 1's, as the client sends them.
+        // The Novice item (level 0, field 3 left out) and Uber 1's, as the client sends them:
+        // field 8 -1, field 9 four zero bytes and field 10 true, which name no world (OBSERVED,
+        // the new-account capture's three atlas joins).
         let novice = tier_item_id(ZoneLevel::NOVICE);
+        let observed = [
+            int(8, -1),
+            RawField::bytes(9, vec![0; 4]),
+            RawField::uint(10, 1),
+        ];
         assert_eq!(
-            atlas_destination(&[int(0, novice), int(8, -1)]),
+            atlas_destination(&[&[int(0, novice)][..], &observed].concat()),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
         let uber = ZoneLevel::new(4).unwrap();

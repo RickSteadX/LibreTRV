@@ -550,6 +550,49 @@ mod tests {
         assert_eq!(catalog.expects("NoSuchCall"), Expects::Unknown);
     }
 
+    /// The slowest delay in ms a row's `src` names ("OBSERVED 96-134 ms" gives 134).
+    fn slowest_ms(src: &str) -> Option<u64> {
+        let words: Vec<&str> = src.split([' ', ',', ';', '(', ')']).collect();
+        let at = words.iter().rposition(|word| *word == "ms")?;
+        let range = words[..at].iter().rev().find(|word| !word.is_empty())?;
+        range.rsplit('-').next()?.parse().ok()
+    }
+
+    /// The rows the aw and na captures timed are OBSERVED, and every OBSERVED row calls an answer
+    /// late only past twice the slowest official one, so an answer as quick as the official
+    /// server's never counts late. The key exchange starts every connection.
+    #[test]
+    fn observed_rows_count_late_only_past_twice_the_official_delay() {
+        let (catalog, _) = Catalog::load(TELEMETRY_YAML).unwrap();
+        let timed = [
+            ("ClientClaimed", 134),
+            ("ClaimExpiredListingInternal", 124),
+            ("GetLeaderboardRadiusInternal", 319),
+            ("SetClass", 196),
+            ("SetSubclass", 99),
+            ("ReceiveItemRPCFromClient/Grant", 162),
+        ];
+        for (ask, slowest) in timed {
+            let rule = catalog.reply(ask).unwrap();
+            assert!(rule.src.starts_with("OBSERVED"), "{ask}");
+            assert_eq!(slowest_ms(&rule.src), Some(slowest), "{ask}");
+        }
+        let mut checked = 0;
+        for rule in &catalog.replies {
+            if let Some(slowest) = slowest_ms(&rule.src)
+                && rule.src.starts_with("OBSERVED")
+            {
+                assert!(rule.late_ms >= 2 * slowest, "{}: {}", rule.ask, rule.src);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 12, "{checked}");
+        for name in ["KEY_EXCHANGE", "KEY_EXCHANGE_DATA"] {
+            let conn = catalog.client_messages.iter().find(|(n, _)| n == name);
+            assert_eq!(conn.map(|(_, conn)| conn.as_str()), Some("every"), "{name}");
+        }
+    }
+
     /// The module `book::refusal_key` names a type of `path` by: the module the
     /// file is, its folder's for a `mod.rs`.
     fn module_of(path: &std::path::Path) -> String {

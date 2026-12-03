@@ -1006,6 +1006,7 @@ dependencies = [
  "libretrv-content",
  "libretrv-store",
  "proptest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

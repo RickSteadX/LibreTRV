@@ -12,4 +12,5 @@ caps:    # what a group's chests give each player, in a game day from 11:00 UTC;
 claims:
   claim_all: 50              # a press claims at most this many; the rest fail with code 2
   claim_all_every_ms: 1000   # at most one press a second per session, server side
+  claim_every_ms: 100        # one CLAIM in this window per session: FACT the client's own 0.1 s between presses
   src: ours; FACT that a limit exists ($Claims_TooManyToClaimAllAtOnce), its value UNKNOWN

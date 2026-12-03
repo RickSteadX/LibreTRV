@@ -10,8 +10,8 @@
 //! set), the souls of a dragon, Paragon levels across classes, classes at a level and power rank
 //! (the subclass badge), a class owned for its entitlement, or a tier of no counter met as
 //! data/metrics.yaml's `badges` says. Those of no counter are checked at the join and when what
-//! they read changes: a Paragon level, a level up or a subclass chosen, a soul or a recipe item
-//! consumed. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
+//! they read changes: a Paragon level, a level up or a subclass chosen, a class given (a store
+//! purchase, a coin, a claim or an admin's grant), a soul or a recipe item consumed. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
 //! Year dragon's tier is met by earning the mount (data/metrics.yaml), whose child rule writes the
 //! bronze badge's row beside it, outside the tier's mark (`super::collections`); the tier then pays
 //! at the next check, and both writes hold once.
@@ -149,6 +149,17 @@ impl WorldHost {
     /// Marks `session`'s player's badges due, after a change of what the subclass badge counts
     /// (a subclass chosen, a level up): its tier is met by no counter.
     pub(super) fn subclass_badges_due(&mut self, session: SessionId) {
+        self.badges_due(session);
+    }
+
+    /// Marks `session`'s player's badges due, after a class it was given: an entitlement's tier
+    /// (the Vanguardian's `hero_unlocked_badge`) is met by no counter, so it pays at the next think
+    /// and not at the next join.
+    pub(super) fn class_badges_due(&mut self, session: SessionId) {
+        self.badges_due(session);
+    }
+
+    fn badges_due(&mut self, session: SessionId) {
         let tally = self
             .members
             .get_mut(&session)

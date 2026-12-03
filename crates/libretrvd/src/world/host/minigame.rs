@@ -347,6 +347,7 @@ impl WorldHost {
             own.push(wire::waiting(entity, short, starts_clock));
         }
         self.deliver_frame(session, own, Delivery::Reliable);
+        self.send_burst(session, spawn);
         match row.update(board) {
             Ok(Some(update)) => self.tell_game(world, &[update]),
             Ok(None) => {}
@@ -610,6 +611,8 @@ impl WorldHost {
         let state = |state: State| wire::game_state(service, state).ok();
         let mut all = Vec::new();
         let mut own: Vec<(SessionId, RawMessage)> = Vec::new();
+        // The players sent to a spawn, whose columns follow ([`WorldHost::send_burst`]).
+        let mut sent: Vec<(SessionId, [f32; 3])> = Vec::new();
         match beat {
             Beat::Close => {
                 game.state = State::Closed;
@@ -648,6 +651,7 @@ impl WorldHost {
                         player.last = None;
                     }
                     own.push((session, protocol::teleport_to(entity, spawn)));
+                    sent.push((session, spawn));
                     own.push((session, wire::update_countdown(entity, data.countdown_s)));
                 }
             }
@@ -687,6 +691,9 @@ impl WorldHost {
         }
         for (session, message) in own {
             self.deliver_frame(session, vec![message], Delivery::Reliable);
+        }
+        for (session, spawn) in sent {
+            self.send_burst(session, spawn);
         }
     }
 

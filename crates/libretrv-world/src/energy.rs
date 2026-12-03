@@ -16,7 +16,12 @@
 //! - A set ([`Energy::set`], `FUN_1408c2030`) clamps to [−75, the integer maximum] and reports a
 //!   changed whole number; a refill ([`Energy::refill`], `FUN_1408c1af0`) sets the integer
 //!   maximum; a rescale ([`Energy::rescale`], `FUN_1408c25c0`), when stat 3 changes from a maximum
-//!   above 0 while energy is above 0, scales the whole number to the new maximum, at least 1.
+//!   above 0 while energy is above 0, scales the whole number to the new maximum, at least 1, but
+//!   only for a change by a modifier whose `ModData` f5 holds bit 2: the stats notifier passes the
+//!   changed modifier's f5 as the listener's flag (`FUN_1408f33e0`, `FUN_1408f17e0`,
+//!   `FUN_1408f4ae0`). No MaxEnergy modifier of 103-457 holds it (113 of 113 at 1, 3 or 51, an
+//!   install scan), so trvd never rescales: a class switch keeps the energy and tells nothing
+//!   (OBSERVED: no `SetCombatEnergyLocal` at 4 of 4 switches, 3 in the goldens and 1 in aw).
 //! - The costs: 0x16E's f4 a float, 0xBA's f3 a whole number, 0x72's f11 through the item's
 //!   `useCost` modifier, 0x10E's f7 through it truncated (`FUN_14079ec80`, `FUN_14078d640`,
 //!   `FUN_1407a98b0`; `FUN_1407423e0` → `FUN_1407b7620`).
@@ -30,10 +35,9 @@
 //!   `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50`, 0xC8 `FUN_14061f6c0`). A
 //!   spend goes into debt down to −75 (OBSERVED: 5 of the 32 `SetCombatEnergyLocal` the official
 //!   server sent the hub-world golden's ice mage were below 0).
-//! - Not modelled: the cap by health +0x594 (FACT, `FUN_1408c0f00`; UNKNOWN what sets it), hotbar
-//!   mode 3's N-charge, which takes the energy's place (FACT, `FUN_1408c0d20`) and regenerates by
-//!   stat 43 up to stat 42 (FACT, `FUN_1408c2810`), and the rescale's flag bit 2 (FACT,
-//!   `FUN_1408c25c0`; UNKNOWN what it marks; INFERRED a host rescales at every change).
+//! - Not modelled: the cap by health +0x594 (FACT, `FUN_1408c0f00`; UNKNOWN what sets it) and
+//!   hotbar mode 3's N-charge, which takes the energy's place (FACT, `FUN_1408c0d20`) and regenerates by
+//!   stat 43 up to stat 42 (FACT, `FUN_1408c2810`).
 //!
 //! The values here are the player's and never go to a log.
 
@@ -236,9 +240,10 @@ impl Energy {
         self.set(stats.max_integer(), stats)
     }
 
-    /// Stat 3 changed from `old_max` to `stats.max` (FACT, `FUN_1408c25c0`): with an old maximum
-    /// above 0 and a value above 0, the whole number over the old maximum times the new one, at
-    /// least 1, truncated, is set. The new whole number when it changed; nothing otherwise.
+    /// Stat 3 changed from `old_max` to `stats.max` by a modifier whose f5 holds bit 2 (FACT,
+    /// `FUN_1408c25c0`; module docs: no install modifier does): with an old maximum above 0 and a
+    /// value above 0, the whole number over the old maximum times the new one, at least 1,
+    /// truncated, is set. The new whole number when it changed; nothing otherwise.
     #[must_use = "a changed whole number goes to the owner as SetCombatEnergyLocal"]
     pub fn rescale(&mut self, old_max: f32, stats: EnergyStats) -> Option<i32> {
         if !(old_max > 0.0 && self.value > 0.0) {

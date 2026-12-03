@@ -328,15 +328,40 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_five_fae_stand_apart_without_templates() {
+    // Five fae from the catalog's prefab alone, each born on its own block around the admin, at
+    // data/tuning.yaml's admin_spawn offsets (R0 saw five separate bodies on the rig).
+    let harness = chat_harness().await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut watcher = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    let (_, admin_at, _) = expect_arrival(&mut watcher.world).await;
+    expect_arrival(&mut admin.world).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn fae 5").await,
+        "Spawned 5 fae near you, shown to 2 player(s) here."
+    );
+    let births = expect_births(&mut watcher.world, 5).await;
+    let offsets = &Data::builtin().tuning().admin_spawn.offsets;
+    assert_eq!(offsets.len(), 5);
+    for (birth, offset) in births.iter().zip(offsets) {
+        assert_eq!(birth.asset_path, mob_named("fae").prefab);
+        check_birth(birth, mob_named("fae"), &mob_named("fae").ability);
+        assert_eq!(birth.position, placed(admin_at, *offset));
+    }
+    let blocks: std::collections::BTreeSet<[i64; 3]> = (births.iter())
+        .map(|birth| birth.position.map(|v| v.floor() as i64))
+        .collect();
+    assert_eq!(blocks.len(), 5, "each on a block of its own");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawning_needs_the_installs_prefab_of_the_mob() {
     // Without a mob catalog, as on the placeholder content, `!spawn` says so and nothing reaches
-    // the world, spawn templates or not: they are loaded, not used.
+    // the world.
     let bare = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        spawn_templates: Some(spawn_templates(&[
-            &mob_named("fae").prefab,
-            &mob_named("spider").prefab,
-        ])),
         ..Options::default()
     })
     .await;

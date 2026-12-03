@@ -353,7 +353,7 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
 }
 
 #[test]
-fn a_hurt_mob_that_gave_up_is_whole_again_at_home() {
+fn a_mob_that_gives_up_walks_home_with_healingstate_and_arrives_whole() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -373,29 +373,66 @@ fn a_hurt_mob_that_gave_up_is_whole_again_at_home() {
         .registry
         .strike(SessionId(1), Strike::Ability, None, start, &|_| true)
         .unwrap();
-    assert!(matches!(
-        to(&hit.events, 2)[..],
-        [WorldEvent::MobHit { mob: id, died: false, .. }] if id == mob.entity
-    ));
+    let hurt_by = match to(&hit.events, 2)[..] {
+        [
+            WorldEvent::MobHit {
+                mob: id,
+                died: false,
+                health_after,
+                ..
+            },
+        ] if id == mob.entity => mob.max_health - health_after,
+        ref other => panic!("{other:?}"),
+    };
     t.registry.leave(&mut t.store, SessionId(1)).unwrap();
     let mut told = Vec::new();
     let mut now = start;
     while now < start + Duration::from_secs(20) {
         now += TICK;
-        told.extend(to(&t.registry.tick(now), 2));
+        told.extend(
+            to(&t.registry.tick(now), 2)
+                .into_iter()
+                .map(|event| (now, event)),
+        );
     }
-    let home = WorldEvent::MobState {
-        mob: mob.entity,
-        state: MobState::Idle,
+    // Home, it heals: twice its most on HealthRegen in its `HealingState`, its walking slow at 0
+    // and its key the walking slow's next (OBSERVED aw and na, 176 of 176 arrivals).
+    let heal = |event: &WorldEvent| match *event {
+        WorldEvent::MobHealing {
+            mob: id,
+            regen,
+            size,
+        } if id == mob.entity => Some((regen, size)),
+        _ => None,
     };
-    let idle = told.iter().position(|event| *event == home).expect("home");
-    assert_eq!(
-        told.get(idle + 1),
-        Some(&WorldEvent::MobHealed {
-            mob: mob.entity,
-            health: mob.max_health,
-        })
+    let (at, healing) = told
+        .iter()
+        .enumerate()
+        .find_map(|(at, (_, event))| Some((at, heal(event)?)))
+        .expect("home");
+    assert_eq!(healing, (Some((2.0 * mob.max_health) as f32), 2));
+    // It is whole again a tenth of that a second on (FACT `FUN_1408c2810`), then idle, its heal
+    // off and its walking slow back.
+    let healed = told[at..].iter().find_map(|(when, event)| match *event {
+        WorldEvent::MobHealed {
+            mob: id,
+            health,
+            size,
+        } if id == mob.entity => Some((*when, health, size)),
+        _ => None,
+    });
+    let (whole_at, health, size) = healed.expect("whole");
+    assert_eq!((health, size), (mob.max_health, 1));
+    let lost = hurt_by / mob.max_health;
+    let took = (whole_at - told[at].0).as_secs_f64();
+    assert!(
+        (took - lost / 0.2).abs() <= 2.0 * TICK.as_secs_f64(),
+        "{took} {lost}"
     );
+    assert!(!told.iter().any(|(_, event)| matches!(
+        event,
+        WorldEvent::MobState { mob: id, state: MobState::Idle } if *id == mob.entity
+    )));
 }
 
 #[test]

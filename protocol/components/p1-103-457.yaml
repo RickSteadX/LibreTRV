@@ -9210,10 +9210,11 @@ classes:
       - - {num: 0, type: "int64", flags: 0x0, default: -1}
         - {num: 1, type: "enum", flags: 0x0, default: 0}
   # Hand-written, like Club above: Club f11's element, one rank's permissions (FACT, the exe's name).
-  # Constructor 0x14058da50, vtable 0x1410f8870, visitor 0x1407cd5d0.
+  # Constructor 0x14058da50, vtable 0x1410f8870, visitor 0x1407cd5d0. The array's element type is uint:
+  # the constructor passes type tag 0x12 to FUN_140100740 (FACT), so it travels on wire 1.
   "RankPermissions":
     sections:
-      - - {num: 0, type: "array", flags: 0x0, element: {type: "int"}, meaning: "the rank's `KClubRankPermissions` ids (FACT `0x141361E00`)"}
+      - - {num: 0, type: "array", flags: 0x0, element: {type: "uint"}, meaning: "the rank's `KClubRankPermissions` ids (FACT `0x141361E00`); uint elements (FACT, constructor `0x14058da50`)"}
   "RewardCrate.RewardWithQuantity":
     sections:
       - - {num: 0, type: "string", flags: 0x0}
@@ -9543,6 +9544,13 @@ classes:
       - - {num: 0, type: "coordinate", flags: 0x0}
         - {num: 1, type: "enum", flags: 0x0, default: 0}
         - {num: 2, type: "int", flags: 0x0, default: 0}
+  # Hand-written: the extraction took the bigmap's vtable 0x141142138 for this class's. Constructor
+  # FUN_1407cd9e0 (0xA0 bytes, vtable 0x1411420a8), visitor FUN_14053ace0: f0 at +0x40 tag 3, f1 at +0x70
+  # tag 18 (FACT, read 2026-12-03).
+  "ZoneAccountPermissionRecord":
+    sections:
+      - - {num: 0, type: "int64", flags: 0x0, default: 0, meaning: "INFERRED the account, as the map's key"}
+        - {num: 1, type: "uint", flags: 0x0, default: 0, meaning: "bit 0: the account may build in the zone when it restricts by account (FACT `FUN_1407ce160`); an account without a record reads 2, refused (FACT `DAT_14135ca44`)"}
   "ZoneEffectInfo":
     sections:
       - - {num: 0, type: "string", flags: 0x0}
@@ -9551,7 +9559,7 @@ classes:
     sections:
       - - {num: 0, type: "enum", flags: 0x0, default: 1}
         - {num: 1, type: "int", flags: 0x0, default: 0}
-        - {num: 2, type: "bigmap", flags: 0x0, element: {type: "object", vtable: "0x141142138", name: "ZoneAccountPermissionRecord"}}
+        - {num: 2, type: "bigmap", flags: 0x0, element: {type: "object", class: "ZoneAccountPermissionRecord"}, meaning: "per-account records by account, read in a ByAccount (f0 0) zone (FACT `FUN_1407ce7f0`)"}
         - {num: 3, type: "bool", flags: 0x0, default: true}
   # Hand-written, like class_14094d980 below: an atlas requirement, the class a polymorphicobject's f0
   # names (OBSERVED in AtlasPortalService, docs/research/w1-world-change-and-atlas.md section 5). Its

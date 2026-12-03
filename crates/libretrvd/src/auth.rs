@@ -553,12 +553,14 @@ async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Resu
         name = choose_name(shared, conn, session).await?;
     }
     let named = login.naming != Naming::No;
+    let clubs = crate::clubs::login_states(shared, session);
     let notices = protocol::login_notices(&protocol::LoginNotices {
         connection: session.id,
         glyph: login.glyph,
         name: &name,
         named,
         world: &login.world,
+        clubs: &clubs,
     });
     for frame in notices.iter().skip(1) {
         conn.send_frame(frame).await?;

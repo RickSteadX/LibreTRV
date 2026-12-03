@@ -147,7 +147,12 @@ impl WorldHost {
         let requirements = Requirement::list(&station.requirement);
         let mastery = member.mastery.level;
         let completed = |id: &str| super::golden_thread::completed(member, id);
-        self.registry
-            .meets(session, &requirements, (&lacks, &completed), mastery)
+        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
+        self.registry.meets(
+            session,
+            &requirements,
+            (&lacks, &completed, &tagged),
+            mastery,
+        )
     }
 }
