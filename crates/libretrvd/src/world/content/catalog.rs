@@ -8,7 +8,9 @@
 //! also lists them in f11, where the client's active-boost test reads them (FACT). Any other lists
 //! its grants in f11, drawn Owned once every collectable or recipe it grants is in the player's
 //! 0x1BC; a buy-once key goes in f14 and makes it owned once the account holds the key (FACT, the
-//! ownership steps). Other fields are the class products' ([`super::store`]). Name and description
+//! ownership steps). A pack, a row's `pack` or a Deals row, carries f26 [`PACK_KIND`], so that the
+//! store window draws it on a pack's tile, as its art is (FACT). Other fields are the class
+//! products' ([`super::store`]). Name and description
 //! keys are `$StoreProduct_`, the id in small letters or the row's key, then `_name` or
 //! `_description` (OBSERVED).
 //!
@@ -43,8 +45,8 @@ use tracing::{info, warn};
 use super::deals::{DEALS, DealBook, DealView, Deals, DealsRow, Group, open, unix_ms};
 use super::sales::{SaleRow, Sales};
 use super::store::{
-    CLASS_PAGE, ClassOffer, GRANT_PLAYER_CLASS, PurchaseRefusal, book_of, class_of_grant,
-    conveyance, entitlement, grant, listed, prices_of,
+    CLASS_PAGE, ClassOffer, GRANT_PLAYER_CLASS, PACK_KIND, PurchaseRefusal, book_of,
+    class_of_grant, conveyance, entitlement, grant, listed, prices_of,
 };
 use super::{ClassPage, PlayerBuilder};
 use crate::telemetry::lists::List::ProductBook;
@@ -279,6 +281,9 @@ pub struct ProductRow {
     pub until: Option<String>,
     /// Its sticker's "[Nx] Value!", f24.
     pub value: Option<u32>,
+    /// Whether it is a pack, drawn on a pack's tile, as its art is (f26; [`PACK_KIND`]).
+    #[serde(default)]
+    pub pack: bool,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
@@ -436,6 +441,7 @@ impl StoreData {
                 deal: row.deal,
                 window: window.map(Option::flatten),
                 value: row.value,
+                pack: row.pack || row.tab.as_deref() == Some(DEALS),
                 ..Product::default()
             });
         }
@@ -601,6 +607,9 @@ pub struct Product {
     /// What buying it for trade gives: its items' tradable copies, each with its count; empty for
     /// a product not bought for trade ([`Uses::tradable_copies`]).
     pub tradable: Vec<(String, u32)>,
+    /// Whether it is a pack: its row's say, or a row of the Deals tab, whose official products
+    /// carry the mark too (OBSERVED, 39 of S1's 45).
+    pub pack: bool,
 }
 
 /// What [`Catalog::claimed`] gives of a claim's items.
@@ -696,6 +705,9 @@ impl Product {
         }
         if let Some(value) = self.value {
             product.set(24, Val::Int(value.into()))?;
+        }
+        if self.pack {
+            product.set_read(26, Val::Str(PACK_KIND.to_owned()))?;
         }
         if !self.tradable.is_empty() {
             let copies = self.tradable.iter();
@@ -1433,6 +1445,96 @@ mod tests {
         object.get(field).and_then(Value::as_zigzag).unwrap()
     }
 
+    /// A pack sold on a tab of products carries the pack's kind, so that the store window draws it
+    /// on a pack's tile, as its art is (FACT, `FUN_1403818c0`); another product on that tab is
+    /// drawn on a product's tile.
+    #[test]
+    fn a_pack_on_a_tab_of_products_is_drawn_on_a_packs_tile() {
+        let product = |pack| Product {
+            id: "ZQ_PACK".to_owned(),
+            keys: ["$zq_name".to_owned(), "$zq_description".to_owned()],
+            tab: Some("MORE".to_owned()),
+            home: "MORE".to_owned(),
+            grants: vec![(GRANT_ITEM, "item/zq".to_owned(), 5)],
+            prices: [Some(750), None],
+            image: "ui/store/zq_pack.dds".to_owned(),
+            pack,
+            ..Product::default()
+        };
+        for pack in [true, false] {
+            let (listed, granted) = product(pack).objects(false).unwrap();
+            let book = book_of("MORE", vec![listed], granted.into_iter().collect()).unwrap();
+            let doc = binfab::parse_sections(&book);
+            let listed = doc.root().unwrap().items(1).unwrap()[0]
+                .as_object()
+                .unwrap();
+            let (home, kind) = (listed.str(20).unwrap(), listed.str(26).unwrap_or_default());
+            assert_eq!(super::super::store::drawn_as_pack("MORE", home, kind), pack);
+        }
+    }
+
+    /// Every product the install's tabs list has art of the size of the tile the store window
+    /// draws it on: 262 by 469 pixels on a pack's, 189 by 164 to 167 on a product's (FACT, the
+    /// tiles' rule `FUN_1403818c0` and the install's images).
+    #[test]
+    fn every_listed_product_s_art_fits_the_tile_it_is_drawn_on() {
+        let Some((.., catalog)) = install_catalog() else {
+            return;
+        };
+        let root = std::path::PathBuf::from(std::env::var_os("TRV_INSTALL").unwrap());
+        let install = libretrv_content::Install::open(&root).unwrap();
+        // A DDS's height and width follow its magic and its header's size and flags; a PNG's width
+        // and height are its IHDR's.
+        let size = |path: &str| {
+            let bytes = install.read(path).ok()?;
+            let word = |at: usize, big: bool| {
+                let b: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+                Some(if big {
+                    u32::from_be_bytes(b)
+                } else {
+                    u32::from_le_bytes(b)
+                })
+            };
+            match bytes.get(..4)? {
+                b"DDS " => Some([word(16, false)?, word(12, false)?]),
+                [0x89, b'P', b'N', b'G'] => Some([word(16, true)?, word(20, true)?]),
+                _ => None,
+            }
+        };
+        let tabs = [
+            "DAILY_DEALS",
+            "MORE",
+            "GEMS",
+            "CRYSTAL",
+            "DRAGONS",
+            "STYLE",
+            "PATRONPASS",
+        ];
+        let mut misfits = Vec::new();
+        for tab in tabs {
+            let book = book_of_tab(&catalog, tab);
+            let doc = binfab::parse_sections(&book);
+            for listed in objects(doc.root().unwrap(), 1) {
+                let Some(image) = listed.items(3).and_then(|images| images.first()) else {
+                    continue;
+                };
+                let image = image.as_str().unwrap();
+                let (home, kind) = (listed.str(20).unwrap(), listed.str(26).unwrap_or_default());
+                let pack = super::super::store::drawn_as_pack(tab, home, kind);
+                let fits = match size(image) {
+                    Some([262, 469]) => pack,
+                    Some([189, 164..=167]) => !pack,
+                    _ => false,
+                };
+                if !fits {
+                    let id = listed.str(0).unwrap().to_owned();
+                    misfits.push((tab, id, image.to_owned(), size(image), pack));
+                }
+            }
+        }
+        assert!(misfits.is_empty(), "{misfits:#?}");
+    }
+
     /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use.
     #[test]
     fn the_dragons_book_sells_the_dragon_coin_boosts() {
@@ -1586,10 +1688,12 @@ mod tests {
             }
         }
         assert_eq!(hidden, 28);
-        let unsold = unsold.iter().map(|id| id.strip_prefix("DEAL_WEEKLY_"));
-        // The dragon deal's Golden Dragon Effigy is used from the bag, so that deal is sold.
-        let weekly = "GEODIAN XP_750 BOOSTED";
-        assert!(unsold.eq(weekly.split(' ').map(Some)));
+        let unsold = unsold
+            .iter()
+            .map(|id| id.strip_prefix("DEAL_WEEKLY_").unwrap_or(id));
+        // The dragon deal's Golden Dragon Effigy and the XP_750 deal's Minor Experience Coin are
+        // used from the bag, so those deals are sold.
+        assert_eq!(unsold.collect::<Vec<_>>(), ["GEODIAN", "BOOSTED"]);
         let patron = book_of_tab(&catalog, "PATRONPASS");
         let patron = binfab::parse_sections(&patron);
         let passes = by_id(patron.root().unwrap().items(1).unwrap());

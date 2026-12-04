@@ -453,6 +453,88 @@ fn an_own_lair_stands_on_its_lowest_layer_with_its_spots_around_it() {
 }
 
 #[test]
+fn a_kit_no_layout_can_be_assembled_from_stands_in_no_draw() {
+    // Frontier kits by name: one whole, one whose root holds a socket no plug answers, one whose
+    // root leaves the dungeon's bounds.
+    let mut source = MemoryPieces::new();
+    let boss = || vec![joint(4, 0, [1, 1, 0])];
+    let mut root = |name: &str, length: i32, sockets: Vec<Joint>| {
+        let shape = piece(
+            name,
+            joint(0, 0, [0, 0, 0]),
+            length,
+            sockets,
+            boss(),
+            &mut source,
+        );
+        Kit {
+            name: name.into(),
+            ..kit(KitKind::Dungeon, vec![(shape, 1, 1.0)])
+        }
+    };
+    let kits = vec![
+        root("cactus", 2, vec![]),
+        root("desert", 2, vec![joint(16, 0, [0, 1, 0])]),
+        root("gulch", 70, vec![]),
+    ];
+    let kits = Kits::new(kits, Arc::new(source), &[]);
+    let drawn: Vec<&str> = (kits.in_draw(Biome::Frontier, KitClass::Large))
+        .map(|kit| kit.name.as_str())
+        .collect();
+    assert_eq!(drawn, ["cactus"]);
+    for (kit, draw) in kits.draws() {
+        let none = kit.name != "cactus";
+        assert_eq!(draw.out == Some(OutOfDraw::NoLayout), none, "{}", kit.name);
+    }
+}
+
+#[test]
+fn a_kit_takes_the_pieces_kits_yaml_adds_to_its_manifest_and_assembles_with_them() {
+    use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};
+    use libretrv_content::dungeon::{CARVE, PLUG, SOCKET, TAG, load_kits};
+    // darktemple's manifest names its root, whose socket 16 takes only the fake roof, a piece it
+    // leaves out (data/kits.yaml `pieces_added`).
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("DarkTemple");
+    std::fs::create_dir(&folder).unwrap();
+    let voxel = |pos, block_type, b| Voxel {
+        pos,
+        block_type,
+        colour: Colour { r: 0, g: 0, b },
+        flags: 0,
+    };
+    let write = |name: &str, voxels: Vec<Voxel>| {
+        let bytes = blueprint::encode(&Blueprint::from_voxels(voxels, Vec::new())).unwrap();
+        std::fs::write(folder.join(format!("{name}.blueprint")), bytes).unwrap();
+    };
+    let root = vec![
+        voxel([0, 0, 0], PLUG, 0),
+        voxel([1, 0, 0], 21, 30),
+        voxel([2, 0, 0], 21, 30),
+        voxel([2, 1, 0], TAG, 4),
+        voxel([1, 3, 0], SOCKET, 16),
+    ];
+    write("Opened", root);
+    write(
+        "darktemple_fakeroof",
+        vec![voxel([0, 0, 0], PLUG, 16), voxel([0, 1, 0], CARVE, 0)],
+    );
+    let manifest = "[Dungeon]\nType = Dungeon\n[Piece0]\nBlueprint = Opened\nQuantity = 1\n";
+    std::fs::write(folder.join("muradin.dungeon"), manifest).unwrap();
+    let (found, failed) = load_kits(dir.path(), &KitLimits::DEFAULT).unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+    let kits = Kits::new(found, Arc::new(FilePieces::new(KitLimits::DEFAULT)), &[]);
+    let (kit, draw) = kits.draws().next().unwrap();
+    let pieces: Vec<&str> = kit.pieces.iter().map(|p| p.shape.name.as_str()).collect();
+    assert_eq!(pieces, ["opened", "darktemple_fakeroof"]);
+    assert!(kit.skipped.is_empty(), "{:?}", kit.skipped);
+    // In the Fae Wilds' draw, where the official stands it, and assembled with its roof.
+    assert_eq!(draw.biomes, [Biome::Fae]);
+    assert_eq!(draw.out, None);
+    assert_eq!(assemble(kit, 1).unwrap().placed.len(), 2);
+}
+
+#[test]
 fn a_kit_the_shadow_tower_places_stands_in_no_draw_and_stays_listed() {
     let tower = [
         "shadowdungeon_frozencavern",

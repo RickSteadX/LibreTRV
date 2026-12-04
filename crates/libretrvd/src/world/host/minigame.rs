@@ -53,7 +53,8 @@ const LABEL: &str = "minigame";
 /// fall, which takes only the coins where it ends).
 const LONGEST_SWEEP: f32 = 8.0;
 
-/// How far the hub's portal rises over its data's cell to stand on the ground there (ours).
+/// How far the hub's portal rises over or sinks under its data's cell to stand on the ground there
+/// (ours).
 const PORTAL_RISE: i32 = 8;
 
 /// A coin game's player.
@@ -519,13 +520,20 @@ impl WorldHost {
             .take_objects(store, hub, |path| minigames.is_portal(path));
         if let Some(portal) = &wanted {
             let [x, y, z] = minigames.data.portal_at;
-            // On the ground there: a hub whose ground stands higher lifts it (ours).
+            // On the ground there: a hub whose ground stands higher lifts it, one whose ground
+            // stands lower, as the plaza blueprint's, lowers it (ours).
             let solid = |y: i32| {
                 let instance = self.registry.instance(hub);
                 let cell = instance.and_then(|at| at.cell_at(BlockPos::new(x, y, z), false));
                 cell.is_some_and(|cell| cell.is_solid())
             };
             let y = (y..y + PORTAL_RISE).find(|&y| !solid(y)).unwrap_or(y);
+            let y = (y - PORTAL_RISE..=y)
+                .rev()
+                .take_while(|&y| !solid(y))
+                .last()
+                .filter(|&y| solid(y - 1))
+                .unwrap_or(y);
             let spec = ObjectSpec {
                 path: portal.clone(),
                 cell: BlockPos::new(x, y, z),

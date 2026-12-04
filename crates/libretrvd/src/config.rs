@@ -492,6 +492,11 @@ pub struct WorldConfig {
     /// world's stored edits behind the plaza then sit on other ground.
     #[serde(default)]
     pub map_seed: u64,
+    /// The hub's plaza ([`HubPlazaKind`]): `blueprint`, the default, the dungeon archive's
+    /// `e_g_start_cs` written over the plaza's columns (`libretrv_world::hub_plaza`), with
+    /// `world.dungeon_archive` and `map_beyond: generated`; `captured` the captured plaza.
+    #[serde(default)]
+    pub hub_plaza: HubPlazaKind,
     /// The geode hub trvd serves from the atlas and its portals (`crate::travel`). Absent, the
     /// default, their joins are refused.
     #[serde(default)]
@@ -533,6 +538,17 @@ pub enum PlayerDeath {
     Experimental,
     /// A hit to 0 is a knockout.
     Off,
+}
+
+/// `world.hub_plaza`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HubPlazaKind {
+    /// The archive's plaza blueprint, where the archive holds it; the captured plaza otherwise.
+    #[default]
+    Blueprint,
+    /// The plaza as captured.
+    Captured,
 }
 
 /// `world.map_beyond`.

@@ -68,6 +68,7 @@ impl Fixture {
             terrain,
             block_entities,
             settings,
+            objects: Vec::new(),
         }))
     }
 
@@ -75,15 +76,15 @@ impl Fixture {
     /// behind it (`world.map_beyond: generated`, seed 0), streamed past them with `settings`.
     fn generated(entry: &[RawMessage], settings: Option<MapStreamSettings>) -> Self {
         let blocks = tables::placeholder();
-        let model =
-            columns::HubModel::with_plaza(entry, &[], None, libretrv_world::GenSettings::default())
-                .unwrap();
+        let ground = libretrv_world::GenSettings::default();
+        let model = columns::HubModel::with_plaza(entry, &[], None, ground, None).unwrap();
         let block_entities = model.block_entities();
         let terrain = model.terrain(&blocks.blocks).unwrap();
         Self::start(Some(MapStream {
             terrain,
             block_entities,
             settings,
+            objects: Vec::new(),
         }))
     }
 
@@ -7746,6 +7747,7 @@ fn attacks_wear_blocks_with_their_abilitys_power_and_damage() {
         block_entities: model.block_entities(),
         terrain: model.terrain(&blocks.blocks).unwrap(),
         settings: None,
+        objects: Vec::new(),
     };
     let mut f = Fixture::start_with(Some(map), entry, None, FIRST_ID);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
@@ -17495,6 +17497,7 @@ fn garden_fixture_with(
         terrain,
         block_entities,
         settings,
+        objects: Vec::new(),
     });
     Fixture::start_with_content(map, Arc::new(entry), None, FIRST_ID, Arc::new(content))
 }
@@ -21585,12 +21588,16 @@ fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
 
 // the flask
 
-/// Q drinks the chosen flask, quick presses each drink, the count is kept over a rejoin and a
-/// station fills it; another vial's choice greys Q for its 5 s, and so does a class switch. The
-/// two vials are made up as the install's: a consuming self-cast at slot type 7 beside its charges
-/// (fuel 3, MaxFlasks) and a worn 0x322 of 5 s, `vial_basic` giving MaxFlasks +8.
-#[test]
-fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
+/// The vials of the flask tests, made up as the install's: a consuming self-cast at slot type 7
+/// beside its charges (fuel 3, MaxFlasks) and a worn 0x322 of 5 s, `vial_basic` giving MaxFlasks
+/// +8 and `vial_balanced` +5.
+const VIAL_BASIC: &str = "collections/flask/vial_basic";
+const VIAL_BALANCED: &str = "collections/flask/vial_balanced";
+const FLASK_FIVE: &str = "abilities/equipment/equip_flask_cooldown_5";
+
+/// A host whose content holds the two vials ([`VIAL_BASIC`]) and a Rejuvenation Station at
+/// [`STATION`].
+fn flask_fixture() -> Fixture {
     use crate::world::content::{COLLECTION_KINDS, Equippable, PlayerBuilder};
     use libretrv_content::tables::{
         AbilityUses, EffectDetail, Equip, FuelDef, FuelDefs, FuelMode, HealingParameters,
@@ -21598,13 +21605,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
         Modifier, Prefabs, Refiller, SELF_CAST_USE, SlotCooldown, Station, StationBook, UseKind,
         prefab_key,
     };
-    use libretrv_entity::{Body, Change, ComponentView, Val};
-    use libretrv_world::abilities::AbilityInput;
-
-    const BASIC: &str = "collections/flask/vial_basic";
-    const BALANCED: &str = "collections/flask/vial_balanced";
     const DRINK: &str = "abilities/equipment/use_flask_health_40";
-    const FIVE: &str = "abilities/equipment/equip_flask_cooldown_5";
     let vial = |path: &str| {
         let mut vial = free_cast(path, Some(7), &[DRINK]);
         vial.components = vec![SELF_CAST_USE, ITEM_CHARGES_COMPONENT, ITEM_EFFECTS_USE];
@@ -21620,7 +21621,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
             fuel: 3,
         });
         vial.worn_list = Some(ItemEffects {
-            effects: vec![prefab_key(FIVE)],
+            effects: vec![prefab_key(FLASK_FIVE)],
             casts: false,
         });
         vial
@@ -21639,12 +21640,12 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
     });
     let added = [
         effect_prefab(DRINK, vec![0x1D6], f32::MIN, heal),
-        effect_prefab(FIVE, vec![0x322], f32::MIN, five),
+        effect_prefab(FLASK_FIVE, vec![0x322], f32::MIN, five),
     ];
     content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(added));
-    content.abilities =
-        AbilityUses::from_uses([vial(BASIC), vial(BALANCED)]).with_readiness(&content.prefabs);
-    assert!(content.abilities.drinkable(BASIC) && content.abilities.drinkable(BALANCED));
+    content.abilities = AbilityUses::from_uses([vial(VIAL_BASIC), vial(VIAL_BALANCED)])
+        .with_readiness(&content.prefabs);
+    assert!(content.abilities.drinkable(VIAL_BASIC) && content.abilities.drinkable(VIAL_BALANCED));
     let flask = FuelDef {
         max: 1e5,
         mode: FuelMode::Keep,
@@ -21672,7 +21673,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
         ..ItemDef::new(path)
     };
     let mut items: Vec<ItemDef> = content.items.items.clone();
-    items.extend([def(BASIC, 8.0), def(BALANCED, 5.0)]);
+    items.extend([def(VIAL_BASIC, 8.0), def(VIAL_BALANCED, 5.0)]);
     content.items = Arc::new(ItemCatalog::from_items(items));
     let station = Station {
         refiller: Some(Refiller {
@@ -21683,7 +21684,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
         ..Station::default()
     };
     content.stations = StationBook::from_stations([(STATION.to_owned(), station)]);
-    let vials = [BASIC, BALANCED].map(|path| Equippable {
+    let vials = [VIAL_BASIC, VIAL_BALANCED].map(|path| Equippable {
         path: path.to_owned(),
         slot_type: Some(7),
     });
@@ -21701,17 +21702,49 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
         .with_collections(collections)
         .with_charges(&content.abilities);
     let hub = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
-    let mut f = Fixture::start_with_content(None, hub, None, FIRST_ID, Arc::new(content));
+    Fixture::start_with_content(None, hub, None, FIRST_ID, Arc::new(content))
+}
+
+/// `session`'s player's Q on its basic vial at `at`, as the client sends a drink: the begin and the
+/// end of `counter`, drained.
+fn drink(f: &mut Fixture, session: u64, counter: i64, at: Instant) {
+    use libretrv_world::abilities::AbilityInput;
+    let bar = f.host.usable_bar(SessionId(session)).unwrap();
+    let item = bar
+        .into_iter()
+        .find(|(held, _)| held == VIAL_BASIC)
+        .unwrap()
+        .1;
+    push(f, begin(item, counter, VIAL_BASIC), at);
+    let (path, until) = (VIAL_BASIC.to_owned(), None);
+    push(
+        f,
+        AbilityInput::End {
+            counter,
+            path,
+            until,
+        },
+        at,
+    );
+    f.host.drain_inbox(&mut f.store, SessionId(session));
+}
+
+/// Q drinks the chosen flask, quick presses each drink, the count is kept over a rejoin and a
+/// station fills it; another vial's choice greys Q for its 5 s, and so does a class switch
+/// ([`flask_fixture`]).
+#[test]
+fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
+    use libretrv_content::tables::ITEM_CHARGES_COMPONENT;
+    use libretrv_entity::{Body, Change, ComponentView, Val};
+
+    const BALANCED: &str = VIAL_BALANCED;
+    let mut f = flask_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     f.own_all(alice);
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     drain(&mut to_alice);
     drain(&mut to_bob);
-    let vial_id = |f: &Fixture, path: &str| {
-        let bar = f.host.usable_bar(SessionId(1)).unwrap();
-        bar.into_iter().find(|(held, _)| held == path).unwrap().1
-    };
     let pool = |f: &Fixture| {
         let pools = f.host.registry().fuel(SessionId(1));
         pools
@@ -21730,22 +21763,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
     };
     let cancelled =
         |messages: &[RawMessage]| names(messages).contains(&"CancelInteractionRPC".into());
-    let q = |f: &mut Fixture, counter: i64, at: Instant| {
-        let item = vial_id(f, BASIC);
-        push(f, begin(item, counter, BASIC), at);
-        let path = BASIC.to_owned();
-        let until = None;
-        push(
-            f,
-            AbilityInput::End {
-                counter,
-                path,
-                until,
-            },
-            at,
-        );
-        f.host.drain_inbox(&mut f.store, SessionId(1));
-    };
+    let q = |f: &mut Fixture, counter: i64, at: Instant| drink(f, 1, counter, at);
 
     // Q: one charge, told to everyone with the bottle's count in the same update; not cancelled.
     let t0 = Instant::now();
@@ -21832,6 +21850,65 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
         told.contains(&(BALANCED.to_owned(), five, String::new())),
         "{told:?}"
     );
+}
+
+/// A world change keeps the flask's charges: the leave stores the count, and the next entry's own
+/// entity shows it, its pool 3 in 0x1CC and its vial's 0x174 f0, as every official own entry
+/// did (OBSERVED, na 10 of 10 and aw 16 of 16 entries equal to the count before them).
+#[test]
+fn a_world_change_keeps_the_flasks_charges_in_the_store_and_on_the_own_entity() {
+    use crate::world::content::OwnIds;
+    use libretrv_content::tables::ITEM_CHARGES_COMPONENT;
+    use libretrv_entity::{Body, EntityView, Val};
+
+    let mut f = flask_fixture();
+    let alice = f.account("Alice");
+    f.own_all(alice);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    // Two drinks: 8 to 6.
+    let t0 = Instant::now();
+    drink(&mut f, 1, 1, t0);
+    drink(&mut f, 1, 2, t0 + Duration::from_millis(400));
+    assert_eq!(fuel_told(&drain(&mut to_alice)).len(), 2);
+
+    // It leaves its world: the store keeps 6.
+    f.host.leave(&mut f.store, SessionId(1));
+    let profile = f.store.profile().load(alice).unwrap();
+    let extra = profile.meta.and_then(|row| row.value.extra).unwrap();
+    assert_eq!(extra[super::flask::FLASK_KEY]["charges"], 6);
+
+    // It enters the next: its own entity, as the connection builds it, shows 6 in its pool and
+    // on its vial.
+    f.join(2, alice, 43);
+    let own = f.host.own_profile(&mut f.store, SessionId(2)).unwrap();
+    let ids = OwnIds {
+        entity: 43,
+        embedded: f.host.own_ids(EntityId(43)).embedded,
+    };
+    let blob = f.host.entry.players().own(&own, &ids, 7).unwrap();
+    let entity = EntityView::parse(&blob).unwrap();
+    let Some(Val::Obj(pools)) = entity.component(0x1CC).and_then(|c| c.field(1)) else {
+        panic!("the own entity holds no pools");
+    };
+    let flask = [0, 1].into_iter().find_map(|map| match pools.get(0, map) {
+        Some(Val::Map(held)) => held.iter().find(|(kind, _)| *kind == 3).cloned(),
+        _ => None,
+    });
+    let Some((_, Val::Obj(pool))) = flask else {
+        panic!("no flask pool in {pools:?}");
+    };
+    assert_eq!(pool.get(0, 0), Some(&Val::F32(6.0)));
+    // The vial's override as a prefab's carries it: its wire, its length, its body.
+    let mut charges = Body::new(ITEM_CHARGES_COMPONENT).unwrap();
+    charges.set(0, Val::Int(6)).unwrap();
+    let charges = charges.encode();
+    let mut shown = Vec::new();
+    libretrv_content::varint::write_uleb(ITEM_CHARGES_COMPONENT, &mut shown);
+    libretrv_content::varint::write_uleb(charges.len() as u64, &mut shown);
+    shown.extend(charges);
+    let bar = entity.component(0x194).unwrap().body();
+    assert!(bar.windows(shown.len()).any(|w| w == shown));
 }
 
 // the emblems in the flask

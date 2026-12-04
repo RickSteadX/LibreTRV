@@ -2734,6 +2734,8 @@ impl Registry {
             let update = crate::grants::put_empty(&mut inventory, &weapons, &self.ids);
             self.note_inventory(seed.account, &update, None);
         }
+        // In its world an item that comes into a slot fills the hotbar's current mode.
+        (inventory.quick_slots_mut()).fill_from(Arc::clone(&self.content.items));
         let now = self.wall_ms(Instant::now());
         let swept = inventory.decay(&self.content.items, &self.ids, now, Sweep::Join);
         let quick_slots = (!swept.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
@@ -2741,7 +2743,12 @@ impl Registry {
         // An offer a crash or a full bag left goes back first; a stack that does not fit stays in
         // the Escrow, harmless while no trade is open.
         let (poured, _) = inventory.pour_escrow(&self.content.items, &self.ids, now);
-        self.note_inventory(seed.account, &poured, None);
+        let quick_slots = (!poured.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
+        self.note_inventory(seed.account, &poured, quick_slots);
+        // The entry checks the quick slots as the authority's does.
+        let checked = inventory.check_quick_slots(&self.content.items);
+        let quick_slots = (!checked.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
+        self.note_inventory(seed.account, &checked, quick_slots);
         let mut base = seed.base_stats;
         let health = &mut base[crate::stats::MAX_HEALTH];
         let named = seed.max_health.map(|max| max as f32);
@@ -3591,7 +3598,8 @@ impl Registry {
     /// ([`Instance::chest_looters`], within its prefab's 0x4E f19, loot.yaml's `near`) gets its
     /// own pieces ([`crate::drops::of_chest`]) and its own roll
     /// of the prefab's tags at its run's difficulty or Normal's ([`crate::loot_tags`]), both at
-    /// the world's zone level or a run's room's floor's, falling where the chest stood; then the
+    /// the world's zone level or a run's room's floor's, in its dungeon's biome, falling where the
+    /// chest stood; then the
     /// player whose chain broke it is told it broke one.
     pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
@@ -3616,6 +3624,7 @@ impl Registry {
                     loot,
                     at,
                     roll_at: (difficulty, zone_at(instance, at)),
+                    biome: prop.chest_biome(),
                 };
                 (by, prop, fell, looters)
             })
@@ -3671,6 +3680,7 @@ impl Registry {
                 pieces.unwrap_or_default().into_iter().unzip();
             let at_level = RollAt {
                 wearer: wearer.as_ref(),
+                biome: fell.biome,
                 ..RollAt::new(difficulty, level)
             };
             let tables = &content.loot_tags;
@@ -3747,6 +3757,7 @@ impl Registry {
                 loot: Some(loot),
                 at: death.at,
                 roll_at: (0, zone_at(instance, death.at)),
+                biome: None,
             };
             drops.push((fell, sharers));
         }
@@ -5450,7 +5461,8 @@ impl Registry {
 
     /// Notes `update`, a change of `account`'s inventory, for the next write
     /// ([`Registry::flush_due`]); `quick_slots` is the inventory's quick slots as the store keeps
-    /// them ([`Inventory::quick_slots_json`]) when the update changed them.
+    /// them ([`Inventory::quick_slots_json`]) when the update changed them, else, for an update
+    /// that changed them, those of its player's inventory in its world.
     pub(crate) fn note_inventory(
         &mut self,
         account: AccountId,
@@ -5460,6 +5472,13 @@ impl Registry {
         if update.is_empty() {
             return;
         }
+        let quick_slots = quick_slots.or_else(|| {
+            let session = self.session_of(account)?;
+            let inventory = self
+                .inventory(session)
+                .filter(|_| !update.quick_slots.is_empty());
+            inventory.map(Inventory::quick_slots_json)
+        });
         let unsaved = self.unsaved_items.entry(account).or_default();
         let (filled, emptied) = update.rows();
         for row in filled {
@@ -5958,12 +5977,13 @@ impl Registry {
 }
 
 /// What drops loot where it broke or fell ([`Registry::drop_each`]): its prefab's tags and 0x4E,
-/// where, and the difficulty and zone level its tags roll at.
+/// where, the difficulty and zone level its tags roll at, and a dungeon chest's biome.
 struct Fell<'a> {
     tags: &'a [String],
     loot: Option<libretrv_content::tables::LootSpec>,
     at: [f32; 3],
     roll_at: (usize, u8),
+    biome: Option<crate::worlds::Biome>,
 }
 
 /// The biome of the block `pos` of `instance`, an adventure world's or the Sky Realm's.
@@ -6192,18 +6212,30 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut registry = registry(&mut store);
+        // A block in the block bag's first slot (global 200), which the Build mode takes.
+        let block = libretrv_content::tables::ItemDef {
+            category: "Blocks".into(),
+            stackable: true,
+            components: vec![0x00, 0x62, 0x68, 0x64],
+            ..libretrv_content::tables::ItemDef::new("placeable/block/textured/stone_01")
+        };
+        let items = libretrv_content::tables::ItemCatalog::from_items(vec![block]);
+        let mut registry = registry_with(&mut store, |content| content.with_items(items));
         registry
             .join_hub(&mut store, SessionId(1), PlayerSeed::new(account))
             .unwrap();
+        let stone = [ItemStack::new("placeable/block/textured/stone_01", 1)];
+        registry
+            .grant_items(&mut store, account, &stone, &[])
+            .unwrap();
         let mut changed = Inventory::new();
-        changed.quick_slots_mut().set(QuickSlotMode::Build, 2, 201);
+        changed.quick_slots_mut().set(QuickSlotMode::Build, 2, 200);
         let update = InventoryUpdate {
             changes: Vec::new(),
             quick_slots: vec![QuickSlotChange {
                 mode: QuickSlotMode::Build,
                 index: 2,
-                global: 201,
+                global: 200,
             }],
         };
         registry.note_inventory(account, &update, Some(changed.quick_slots_json()));
@@ -6217,7 +6249,7 @@ mod tests {
             .value
             .extra
             .unwrap();
-        assert_eq!(extra[QUICK_SLOTS_KEY]["1"][2], json!(201));
+        assert_eq!(extra[QUICK_SLOTS_KEY]["1"][2], json!(200));
         assert_eq!(
             extra["collections"]["2"],
             json!("zq_mount"),
@@ -6229,7 +6261,7 @@ mod tests {
             .join_hub(&mut store, SessionId(2), PlayerSeed::new(account))
             .unwrap();
         let inventory = registry.inventory(SessionId(2)).unwrap();
-        assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[2], 201);
+        assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[2], 200);
     }
 
     /// An allowed account named `name`, with a made-up Glyph id.

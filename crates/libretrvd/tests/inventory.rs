@@ -63,10 +63,17 @@ fn content() -> Arc<WorldContent> {
         .starter_items(None)
         .into_iter()
         .map(|(kind, _, stack)| {
+            // A block carries the install's 0x62, 0x68 and placement tool 0x64, so that the build
+            // mode's quick slots take it.
             let block = kind == ContainerKind::Build;
             ItemDef {
                 category: if block { "Blocks" } else { "Equipment" }.into(),
                 stackable: block,
+                components: if block {
+                    vec![0x00, 0x62, 0x68, 0x64]
+                } else {
+                    vec![0x00]
+                },
                 ..ItemDef::new(&stack.prefab)
             }
         })

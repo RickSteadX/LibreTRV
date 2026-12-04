@@ -163,8 +163,8 @@ pub struct PlayerProfile {
     /// Its progression statuses by system, 0x7E8 f1; none for the client's defaults (an empty
     /// map).
     pub progression: Vec<(String, crate::protocol::ProgressionShown)>,
-    /// Its fuel pools as its 0x1CC holds them (`libretrv_world::fuel`), which the others' view of it
-    /// shows.
+    /// Its fuel pools as its 0x1CC holds them (`libretrv_world::fuel`), on its own entity and the
+    /// others' view of it alike; a bar item they feed shows its count from them.
     pub fuel: Vec<crate::protocol::FuelEntry>,
     /// The polymorph it wears (`libretrv_world::Registry::polymorph`): its rig, animation set,
     /// footsteps and hidden slots while held.

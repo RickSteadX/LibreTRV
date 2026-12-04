@@ -62,9 +62,11 @@ spawner:
 # Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
 # (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
 dungeons:
-  site_tries: 8               # the points a lair site tries before it holds none; ours
-  site_gap: 6                 # the blocks between a lair's footprint and another dungeon's of its hex; ours
-  large_gap: 92               # the blocks from a lair's boss spot to its hex's large dungeon's plug; OBSERVED: the least from a large dungeon's map record to another's
+  site_tries: 64              # the points a lair site on the ground tries before it holds none; ours: enough that the lairs fill the room the gap leaves
+  gap: 50                     # the least blocks between two dungeons' footprints on the ground, along the line between their nearest cells, their hexes' or not; ours (the owner, 2026-12-04)
+  air_tries: 8                # the points a lair site in the air (the Sky Realm's) tries before it holds none; ours
+  air_gap: 6                  # the blocks between a lair's footprint in the air and another's of its hex; ours
+  large_gap: 92               # the blocks from a lair's boss spot to a large dungeon's plug, its hex's or a neighbour's; OBSERVED: the least from a large dungeon's map record to another's
   site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
   recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours

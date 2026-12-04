@@ -29,8 +29,8 @@ pub use item::{FishData, GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub(crate) use rows::{row_data, row_item};
 pub use slots::{
-    CLASS_COUNT, CLASS_SLOTS, GEM_SLOTS, QuickSlotChange, QuickSlotMode, QuickSlots, class_offset,
-    class_slot, gem_slot, gem_slot_id, global_slot, resolve_global,
+    CLASS_COUNT, CLASS_SLOTS, GEM_SLOTS, Hotbar, QuickSlotChange, QuickSlotMode, QuickSlots,
+    class_offset, class_slot, gem_slot, gem_slot_id, global_slot, resolve_global,
 };
 
 use crate::events::{EntityId, EntityIds};
@@ -89,6 +89,10 @@ pub enum InventoryRefusal {
     /// A sort range outside the container or empty (`FUN_140746080`).
     #[error("a sort range outside the container")]
     InvalidRange,
+    /// A quick slot of a mode that does not take the item ([`QuickSlotMode::takes`]): the
+    /// authority leaves the index as it was and answers nothing (FACT, `FUN_1407896f0`).
+    #[error("the quick slot does not take the item")]
+    NotForQuickSlot,
 }
 
 impl InventoryRefusal {
@@ -269,7 +273,8 @@ impl InventoryUpdate {
 }
 
 /// The slots an operation touched, read back into an [`InventoryUpdate`] once it is done, and the
-/// entity each filled slot held when it began.
+/// entity each filled slot held when it began. When it is done, the quick slots follow the touched
+/// slots' items ([`Touched::settle_quick_slots`]).
 struct Touched {
     slots: BTreeMap<ContainerKind, BTreeSet<usize>>,
     quick: BTreeSet<(QuickSlotMode, usize)>,
@@ -292,11 +297,54 @@ impl Touched {
         }
     }
 
+    /// The quick slots after the touched slots' items changed, as the authority's 0x5E hears of
+    /// each slot whose entity changed (FACT: every container's `FUN_14074ca90` tells the 0x10
+    /// PlayerInventory's listeners, which tell its own with the global slot, `FUN_1408d5900`,
+    /// `FUN_1408d59c0`): the item that left clears every index of every mode naming the slot
+    /// (`FUN_140789050`, `FUN_140788960`); the item that came fills the current mode's first
+    /// empty index that takes it (`FUN_140789010`, `FUN_1407887e0`, [`QuickSlots::fill`]). A
+    /// count change of the same entity does nothing (its listener's +0x18 does nothing), nor do a
+    /// swap's own notices: a swap is its two slots' changes. trvd clears every slot's indices
+    /// before it fills any, in slot order (ours: the authority takes one slot at a time).
+    fn settle_quick_slots(&mut self, inventory: &mut Inventory) {
+        let mut changed = Vec::new();
+        for (&kind, slots) in &self.slots {
+            for &at in slots {
+                let Some(global) = global_slot(kind, at) else {
+                    continue;
+                };
+                let was = self.before.get(&(kind, at)).copied();
+                let now = inventory.container(kind).and_then(|held| held.get(at));
+                let now = now.map(|slot| (slot.item.id, slot.item.prefab.clone()));
+                if was != now.as_ref().map(|(id, _)| *id) {
+                    changed.push((global, was.is_some(), now.map(|(_, prefab)| prefab)));
+                }
+            }
+        }
+        let left: Vec<i64> = (changed.iter())
+            .filter(|(_, left, _)| *left)
+            .map(|(global, ..)| *global)
+            .collect();
+        for mode in QuickSlotMode::ALL {
+            for (index, named) in inventory.quick_slots.of_mut(mode).iter_mut().enumerate() {
+                if left.contains(named) {
+                    *named = -1;
+                    self.quick.insert((mode, index));
+                }
+            }
+        }
+        for (global, _, came) in changed {
+            let filled = came.and_then(|prefab| inventory.quick_slots.fill(global, &prefab));
+            self.quick.extend(filled);
+        }
+    }
+
     fn slot(&mut self, kind: ContainerKind, at: usize) {
         self.slots.entry(kind).or_default().insert(at);
     }
 
-    fn finish(self, inventory: &Inventory) -> InventoryUpdate {
+    fn finish(mut self, inventory: &mut Inventory) -> InventoryUpdate {
+        self.settle_quick_slots(inventory);
         let (before, patched) = (&self.before, &self.patched);
         let changes = self
             .slots
@@ -515,9 +563,9 @@ impl Inventory {
             .ok_or(InventoryRefusal::NoContainer)
     }
 
-    /// Swaps two slots of `kind` and points the quick slots that name either at the other (the
-    /// swap's listeners, `FUN_1407468c0`; OBSERVED: a quick slot followed a stack moved to an empty
-    /// slot, docs/research/gear-inventory.md section 2.6).
+    /// Swaps two slots of `kind` (FACT, `FUN_1407468c0`): each slot's item changes, which the quick
+    /// slots follow when the operation is done ([`Touched::settle_quick_slots`]; OBSERVED: a quick
+    /// slot pointed at a stack moved to an empty slot, docs/research/gear-inventory.md section 2.6).
     fn swap_slots(&mut self, kind: ContainerKind, a: usize, b: usize, touched: &mut Touched) {
         if a == b {
             return;
@@ -528,20 +576,6 @@ impl Inventory {
         container.swap(a, b);
         touched.slot(kind, a);
         touched.slot(kind, b);
-        let (Some(global_a), Some(global_b)) = (global_slot(kind, a), global_slot(kind, b)) else {
-            return;
-        };
-        for mode in QuickSlotMode::ALL {
-            for (index, global) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
-                if *global == global_a {
-                    *global = global_b;
-                    touched.quick.insert((mode, index));
-                } else if *global == global_b {
-                    *global = global_a;
-                    touched.quick.insert((mode, index));
-                }
-            }
-        }
     }
 
     /// `SwapItemsWithinInventory` on `kind` (FACT, `FUN_1408d0c20`): the count moves to `to` where
@@ -966,32 +1000,12 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
-    /// Clears every quick slot that names slot `at` of `kind` when that slot holds nothing: what an
-    /// open that empties a lockbox's slot does (OBSERVED).
-    pub fn clear_quick_slots(&mut self, kind: ContainerKind, at: usize) -> InventoryUpdate {
-        let mut touched = Touched::of(self);
-        let empty = self
-            .container(kind)
-            .is_some_and(|held| held.get(at).is_none());
-        if let Some(global) = global_slot(kind, at).filter(|_| empty) {
-            for mode in QuickSlotMode::ALL {
-                for (index, named) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
-                    if *named == global {
-                        *named = -1;
-                        touched.quick.insert((mode, index));
-                    }
-                }
-            }
-        }
-        touched.finish(self)
-    }
-
     /// Moves the item in slot `from` into slot `to` of another container, and what `to` held, if
     /// anything, back into `from`: an equip's move (FACT, the PlayerInventory's vtable +0x138 from
     /// `FUN_1407c2400`, docs/research/gear-items.md section 2.4). Each item moved becomes a new
     /// entity under an id from `ids`, as every move between containers does (OBSERVED, section
-    /// 3.4), and the quick slots that name either slot follow its item. Of a stack, `count` goes
-    /// alone into an empty `to`, the rest staying.
+    /// 3.4), the quick slots following the two slots' items, as every operation's do.
+    /// Of a stack, `count` goes alone into an empty `to`, the rest staying.
     ///
     /// # Errors
     ///
@@ -1030,7 +1044,6 @@ impl Inventory {
         }
         let mut touched = Touched::of(self);
         let moved = held.item.clone_as(ids.next());
-        let swapped = back.is_some();
         if let Some(source) = self.containers.get_mut(&from.0) {
             source.remove(from.1, count);
         }
@@ -1046,19 +1059,6 @@ impl Inventory {
         }
         touched.slot(from.0, from.1);
         touched.slot(to.0, to.1);
-        if let (Some(a), Some(b)) = (global_slot(from.0, from.1), global_slot(to.0, to.1)) {
-            for mode in QuickSlotMode::ALL {
-                for (index, global) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
-                    if *global == a && count == held.count {
-                        *global = b;
-                        touched.quick.insert((mode, index));
-                    } else if *global == b && swapped {
-                        *global = a;
-                        touched.quick.insert((mode, index));
-                    }
-                }
-            }
-        }
         Ok(touched.finish(self))
     }
 
@@ -1468,24 +1468,33 @@ impl Inventory {
     }
 
     /// `SetQuickSlot (mode, index, global slot)` (FACT, `FUN_1407896f0`): −1 clears the index, else
-    /// the mode's other indices naming that slot clear; the client's item check (`FUN_140788f10`)
-    /// is not modelled.
+    /// the mode's other indices naming that slot clear and the index takes it, when the mode takes
+    /// the item there (`FUN_140788f10`, [`QuickSlotMode::takes`]). The authority clears the other
+    /// indices before its check; trvd checks first, so that a refusal changes nothing (ours: they
+    /// differ only where a quick slot already names an item the check refuses, which every world
+    /// entry clears, [`Inventory::check_quick_slots`]).
     ///
     /// # Errors
     ///
     /// [`InventoryRefusal::InvalidSlot`] for an index the mode lacks, [`InventoryRefusal::NoItem`]
-    /// for a global slot that holds nothing.
+    /// for a global slot that holds nothing, [`InventoryRefusal::NotForQuickSlot`] for an item the
+    /// mode does not take.
     pub fn set_quick_slot(
         &mut self,
         mode: QuickSlotMode,
         index: usize,
         global: i64,
+        items: &ItemCatalog,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
         if index >= mode.slot_count() {
             return Err(InventoryRefusal::InvalidSlot);
         }
-        if global != -1 && self.at_global(global).is_none() {
-            return Err(InventoryRefusal::NoItem);
+        if global != -1 {
+            let held = self.at_global(global).ok_or(InventoryRefusal::NoItem)?;
+            let def = items.get(&held.item.prefab);
+            if !def.is_some_and(|def| mode.takes(def)) {
+                return Err(InventoryRefusal::NotForQuickSlot);
+            }
         }
         let mut touched = Touched::of(self);
         let slots = self.quick_slots.of_mut(mode);
@@ -1502,6 +1511,25 @@ impl Inventory {
             touched.quick.insert((mode, index));
         }
         Ok(touched.finish(self))
+    }
+
+    /// The quick slots checked as the authority checks them when its player enters a world (FACT,
+    /// `FUN_140789b50`, the 0x5E component's slot 17): each index that names a slot holding
+    /// nothing, or an item its mode does not take ([`QuickSlotMode::takes`]), clears.
+    pub fn check_quick_slots(&mut self, items: &ItemCatalog) -> InventoryUpdate {
+        let mut touched = Touched::of(self);
+        for mode in QuickSlotMode::ALL {
+            for index in 0..mode.slot_count() {
+                let global = self.quick_slots.of(mode)[index];
+                let held = (global != -1).then(|| self.at_global(global)).flatten();
+                let def = held.and_then(|held| items.get(&held.item.prefab));
+                if global != -1 && !def.is_some_and(|def| mode.takes(def)) {
+                    self.quick_slots.of_mut(mode)[index] = -1;
+                    touched.quick.insert((mode, index));
+                }
+            }
+        }
+        touched.finish(self)
     }
 }
 

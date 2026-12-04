@@ -130,6 +130,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(arrival) = prepared.sky_arrival {
             builder = builder.sky_arrival(arrival);
         }
+        if let Some(plaza) = prepared.hub_plaza {
+            builder = builder.hub_plaza(plaza);
+        }
         if let Some(marker) = prepared.sky_marker {
             builder = builder.sky_marker(marker);
         }

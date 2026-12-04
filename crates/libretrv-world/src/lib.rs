@@ -111,6 +111,7 @@ mod grants;
 pub mod ground_pool;
 mod grow;
 mod guard;
+pub mod hub_plaza;
 mod instance;
 pub mod inventory;
 pub mod item_limits;

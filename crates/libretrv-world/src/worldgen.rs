@@ -1215,11 +1215,27 @@ pub struct PlazaSummary {
     pub seam: [i32; 2],
     /// The edge cells the recipe was taken over; 0 for the default.
     pub recipe_sources: usize,
+    /// The plaza's columns the hub's plaza blueprint was written over
+    /// ([`crate::ColumnSet::with_stamped_plaza`]); 0 for the captured plaza.
+    pub stamped: usize,
+    /// Of those, the ones no captured column held, made of the generated ground first.
+    pub stamp_generated: usize,
 }
 
 impl fmt::Display for PlazaSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.around_spawn {
+        if self.stamped > 0 {
+            write!(
+                f,
+                "plaza of {} columns ({} by {} columns), the plaza blueprint written over {} of \
+                 them ({} made of generated ground first)",
+                self.plaza_columns,
+                self.box_columns[0],
+                self.box_columns[1],
+                self.stamped,
+                self.stamp_generated
+            )?;
+        } else if self.around_spawn {
             write!(
                 f,
                 "plaza of {} columns around the spawn ({} by {} columns, {} holes kept)",

@@ -240,9 +240,11 @@ mod tests {
 
     #[test]
     fn the_installs_badges_and_boards_when_one_is_named() {
-        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
             return;
         };
+        let manifest = root.join("manifest.txt");
+        let version = crate::fingerprint::read_manifest_version(&manifest).unwrap();
         let install = Install::open(root).unwrap();
         let catalog = ItemCatalog::load(&install).unwrap();
         let table = BadgeTable::load(&install, &catalog).unwrap();
@@ -286,12 +288,19 @@ mod tests {
         assert_eq!(days, Some("collections/badge/days_silver"));
         let soul = catalog.get("item/dragon/soul_neon").unwrap();
         assert_eq!(soul.dragon_soul, Some((4, 1)));
-        // 183 boards (1100, Club Power Rank, is of one section), 57 of one metric; 10003 is
-        // Enemies Killed's weekly contest of the kills gained.
+        // 183 boards (1100, Club Power Rank, is of one section), 57 of one metric; 103-475 has
+        // 192 and 65 (FACT). 10003 is Enemies Killed's weekly contest of the kills gained.
         let boards = LeaderboardTable::load(&install).unwrap().boards;
         let of_metric = |b: &&Board| matches!(b.source, BoardSource::PlayerMetric { .. });
         let metric_boards = boards.values().filter(of_metric).count();
-        assert_eq!((boards.len(), metric_boards), (183, 57));
+        let counted = match version.split('-').nth(2) {
+            Some("457") => Some((183, 57)),
+            Some("475") => Some((192, 65)),
+            _ => None,
+        };
+        if let Some(counted) = counted {
+            assert_eq!((boards.len(), metric_boards), counted, "{version}");
+        }
         let weekly = &boards[&10_003];
         let flags = (weekly.reset, weekly.contest_only, weekly.tracking);
         let kills = BoardSource::PlayerMetric { metric: 1 };

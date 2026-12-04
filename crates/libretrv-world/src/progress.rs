@@ -312,8 +312,7 @@ impl Registry {
         let used = EntityId(u64::try_from(item).unwrap_or_default());
         let (bag, at, _) = (player.inventory.usable(used)).ok_or(InventoryRefusal::NoItem)?;
         let mut tried = player.inventory.clone();
-        let mut update = tried.take(bag, at, 1)?;
-        update.merge(tried.clear_quick_slots(bag, at));
+        let update = tried.take(bag, at, 1)?;
         let (entity, account) = (player.entity, player.account);
         let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
         let others = instance.sessions().filter(|&to| to != session).collect();

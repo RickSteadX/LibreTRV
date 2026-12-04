@@ -63,7 +63,8 @@ pub use self::dungeon_map::{
     dungeon_map_body, dungeon_map_body_with, map_records, map_type,
 };
 pub use self::entry::{
-    CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity,
+    CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, PlazaPlacement,
+    ServiceEntity,
 };
 pub(crate) use self::entry::{captured_plot, spawn_components, spawn_prefab};
 pub use self::lines::FileError;

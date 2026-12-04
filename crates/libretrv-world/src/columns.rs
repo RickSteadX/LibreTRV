@@ -990,6 +990,82 @@ impl ColumnData {
         }
     }
 
+    /// Writes `stamp`'s cells over the column's own where it writes them
+    /// ([`crate::hub_plaza::PlazaStamp::cell`]), each block column's open air the air at its top
+    /// (sky air when that holds a block), and gives each chunk it wrote the stamp's block entities
+    /// in place of its own on the cells it wrote. A chunk keeps its fixed part, as for an empty lot.
+    pub(crate) fn stamp_plaza(&mut self, stamp: &crate::hub_plaza::PlazaStamp) {
+        let edge = kiwi::CHUNK_EDGE;
+        let [ox, oz] = self.origin;
+        let sky = Cell {
+            light: SKY_LIGHT,
+            ..AIR_CELL
+        };
+        let mut unpacked: Vec<Option<ChunkCells>> = vec![None; CHUNKS];
+        let mut written: Vec<HashSet<[i32; 3]>> = vec![HashSet::new(); CHUNKS];
+        let mut added: Vec<Vec<kiwi::BlockEntityRecord>> = vec![Vec::new(); CHUNKS];
+        for z in 0..edge {
+            for x in 0..edge {
+                // Column-local: the conversions are exact.
+                let (wx, wz) = (ox + x as i32, oz + z as i32);
+                let top = self.cell(x, CHUNKS * edge - 1, z).unwrap_or(sky);
+                let open = if top.kind == AIR_CELL.kind { top } else { sky };
+                for y in stamp.bottom(wx, wz).max(0)..COLUMN_HEIGHT {
+                    let Some(cell) = stamp.cell(wx, y, wz, open) else {
+                        continue;
+                    };
+                    // Within the column: the conversions are exact.
+                    let (k, local_y) = (y as usize / edge, y as usize % edge);
+                    let Some(index) = ChunkCells::index(x, local_y, z) else {
+                        continue;
+                    };
+                    if unpacked[k].is_none() {
+                        if self.cells[k].is_none() && cell.kind == AIR_CELL.kind {
+                            continue;
+                        }
+                        unpacked[k] = Some(
+                            self.cells[k]
+                                .as_ref()
+                                .map_or_else(|| ChunkCells::filled(AIR_CELL), ChunkStore::unpack),
+                        );
+                    }
+                    if let Some(cells) = unpacked[k].as_mut() {
+                        cells.set(index, cell);
+                        written[k].insert([x as i32, local_y as i32, z as i32]);
+                    }
+                }
+                for (y, body) in stamp.records(wx, wz) {
+                    let (Ok(y), Ok(z), Ok(x)) =
+                        (usize::try_from(*y), i32::try_from(z), i32::try_from(x))
+                    else {
+                        continue;
+                    };
+                    if let Some(list) = added.get_mut(y / edge) {
+                        list.push(kiwi::BlockEntityRecord {
+                            pos: [x, (y % edge) as i32, z],
+                            body: body.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        for (k, cells) in unpacked.into_iter().enumerate() {
+            let Some(cells) = cells else {
+                continue;
+            };
+            self.cells[k] = Some(ChunkStore::pack(&cells));
+            let gone = &written[k];
+            let mut records = self.records(k).unwrap_or_default();
+            records.block_entities.retain(|r| !gone.contains(&r.pos));
+            records.block_entities.append(&mut added[k]);
+            records
+                .block_entities
+                .sort_by_key(|r| [r.pos[1], r.pos[2], r.pos[0]]);
+            // The chunk is the column's own: it exists.
+            let _ = self.set_records(k, &records);
+        }
+    }
+
     /// Its cells' classes ([`CellClass`]); a chunk without cells is free.
     pub(crate) fn classes(&self) -> ColumnClasses {
         let chunks = self.cells.iter().map(|chunk| match chunk {
@@ -1608,6 +1684,37 @@ impl ColumnSet {
         spawn: [i32; 2],
         settings: GenSettings,
     ) -> Result<Self, WorldError> {
+        Self::plaza_set(entry, stubs, captured, spawn, settings, None)
+    }
+
+    /// [`ColumnSet::with_plaza`] whose plaza is `stamp`, the hub's plaza blueprint
+    /// ([`crate::hub_plaza`]): the columns its box covers, the entry's or `captured`'s, each with
+    /// the blueprint written over it, and a covered origin no captured column holds made of the
+    /// generated ground first; the generated ground behind meets the captured columns' edge.
+    ///
+    /// # Errors
+    ///
+    /// As [`ColumnSet::with_plaza`].
+    pub fn with_stamped_plaza(
+        entry: impl IntoIterator<Item = ColumnData>,
+        stubs: impl IntoIterator<Item = [i32; 2]>,
+        captured: impl IntoIterator<Item = Arc<ColumnData>>,
+        spawn: [i32; 2],
+        settings: GenSettings,
+        stamp: &crate::hub_plaza::PlazaStamp,
+    ) -> Result<Self, WorldError> {
+        Self::plaza_set(entry, stubs, captured, spawn, settings, Some(stamp))
+    }
+
+    /// [`ColumnSet::with_plaza`], its plaza `stamp`'s when given.
+    fn plaza_set(
+        entry: impl IntoIterator<Item = ColumnData>,
+        stubs: impl IntoIterator<Item = [i32; 2]>,
+        captured: impl IntoIterator<Item = Arc<ColumnData>>,
+        spawn: [i32; 2],
+        settings: GenSettings,
+        stamp: Option<&crate::hub_plaza::PlazaStamp>,
+    ) -> Result<Self, WorldError> {
         let mut map: HashMap<[i32; 2], Arc<ColumnData>> = HashMap::new();
         for column in entry {
             map.insert(column.origin, Arc::new(column));
@@ -1638,12 +1745,14 @@ impl ColumnSet {
             .collect();
         let cut = plaza(&flags, column_origin(spawn[0], spawn[1]));
         let around_spawn = cut.around_spawn();
-        let kept: BTreeSet<[i32; 2]> = if around_spawn {
-            cut.kept.clone()
-        } else {
-            map.keys().copied().collect()
+        let kept: BTreeSet<[i32; 2]> = match stamp {
+            Some(stamp) => (stamp.origins().into_iter())
+                .filter(|origin| map.contains_key(origin) || file.contains_key(origin))
+                .collect(),
+            None if around_spawn => cut.kept.clone(),
+            None => map.keys().copied().collect(),
         };
-        let columns: HashMap<[i32; 2], Arc<ColumnData>> = kept
+        let mut columns: HashMap<[i32; 2], Arc<ColumnData>> = kept
             .iter()
             .filter_map(|origin| {
                 let column = map.get(origin).or_else(|| file.get(origin))?;
@@ -1651,6 +1760,17 @@ impl ColumnSet {
             })
             .collect();
         let generator = Generator::new(settings, &columns, flat.top())?;
+        let (mut stamped, mut stamp_generated) = (0, 0);
+        for origin in stamp.map(|stamp| stamp.origins()).unwrap_or_default() {
+            if let std::collections::hash_map::Entry::Vacant(vacant) = columns.entry(origin) {
+                vacant.insert(Arc::new(generator.column(origin)?));
+                stamp_generated += 1;
+            }
+            if let (Some(stamp), Some(column)) = (stamp, columns.get_mut(&origin)) {
+                Arc::make_mut(column).stamp_plaza(stamp);
+                stamped += 1;
+            }
+        }
         let edges = generator.seam().edges();
         let seam = |pick: fn(i32, i32) -> i32| {
             edges
@@ -1661,7 +1781,7 @@ impl ColumnSet {
                 .unwrap_or(generator.ground())
         };
         let span = |axis: usize| {
-            let values = kept.iter().map(|origin| i64::from(origin[axis]));
+            let values = columns.keys().map(|origin| i64::from(origin[axis]));
             let (low, high) = (values.clone().min(), values.max());
             low.zip(high).map_or(0, |(low, high)| {
                 usize::try_from((high - low) / i64::from(COLUMN_EDGE) + 1).unwrap_or(0)
@@ -1699,6 +1819,8 @@ impl ColumnSet {
             ground_from_edge: generator.ground_from_edge(),
             seam: [seam(i32::min), seam(i32::max)],
             recipe_sources: generator.recipe().sources,
+            stamped,
+            stamp_generated,
         };
         let template = generator.template().clone();
         Ok(Self {
@@ -3620,6 +3742,120 @@ mod tests {
         assert_eq!(terrain.beyond_top(), None);
     }
 
+    #[test]
+    fn the_hub_s_ground_at_the_plaza_is_the_blueprint_s_cells() {
+        use std::path::PathBuf;
+
+        use libretrv_content::blueprint::BoundingBox;
+        use libretrv_content::dungeon::{
+            Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceObject, PieceShape,
+        };
+
+        use crate::dungeons::MemoryPieces;
+        use crate::hub_plaza::PlazaStamp;
+        use crate::worldgen::tests::{captured, plaza_floor};
+
+        // A captured plaza of 2 x 2 columns, x 48 to 79 and z 64 to 95, its floor at 40.
+        let entry: Vec<ColumnData> = [[48, 64], [64, 64], [48, 80], [64, 80]]
+            .into_iter()
+            .map(|origin| captured(origin, Some(1), true, plaza_floor(40)))
+            .collect();
+        // A blueprint of x -2 to 20, y -3 to 4 and z -2 to 3 about its origin: a colour voxel at
+        // the origin, a trim voxel 3 east, grass over the origin, and a merchant's marker.
+        let path = PathBuf::from("zq_plaza.blueprint");
+        let mut source = MemoryPieces::new();
+        let cell = |pos, kind| PieceCell {
+            pos,
+            kind,
+            data: 0x0011_2233,
+        };
+        source.insert(
+            path.clone(),
+            PieceCells {
+                cells: vec![cell([0, 0, 0], 21), cell([3, 0, 0], 24), cell([0, 1, 0], 2)],
+                objects: vec![PieceObject {
+                    pos: [2, 1, 1],
+                    prefab: "npc/zq_merchant".into(),
+                    turns: 0,
+                }],
+                ..PieceCells::default()
+            },
+        );
+        let shape = PieceShape {
+            name: "zq_plaza".into(),
+            path,
+            plug: Joint {
+                number: 0,
+                turns: 0,
+                pos: [0, 0, 0],
+            },
+            sockets: Vec::new(),
+            tags: Vec::new(),
+            bounds: BoundingBox {
+                min: [-2, -3, -2],
+                max: [20, 4, 3],
+            },
+            collisions: Vec::new(),
+            cells: 3,
+        };
+        let kit = Arc::new(Kit {
+            name: "zq_plaza".into(),
+            kind: KitKind::Lair,
+            pieces: vec![KitPiece {
+                shape: Arc::new(shape),
+                quantity: 1,
+                weight: 1.0,
+            }],
+            bounds: None,
+            skipped: Vec::new(),
+            folder: String::new(),
+            captured: false,
+        });
+        // At (55, 40, 70) its box is x 53 to 75, y 37 to 44 and z 68 to 73: the columns (48, 64)
+        // and (64, 64).
+        let stamp = PlazaStamp::new(kit, &source, [55, 40, 70]).unwrap();
+        assert_eq!(stamp.origins(), vec![[48, 64], [64, 64]]);
+        let set =
+            ColumnSet::with_stamped_plaza(entry, [], [], [55, 70], GenSettings::default(), &stamp)
+                .unwrap();
+        let cell = |x: i32, y: i32, z: i32| {
+            let [ox, oz] = column_origin(x, z);
+            let column = set.column([ox, oz]).expect("a plaza column");
+            column
+                .cell((x - ox) as usize, y as usize, (z - oz) as usize)
+                .unwrap()
+        };
+        let marks = PROTECTED_CELL_BIT | NO_ITEM_CELL_BIT;
+        // Its voxels, colour and trim as the plaza's kind, its grass as grass, each protected.
+        for (at, kind) in [
+            ([55, 40, 70], HARD_PLAZA_KIND),
+            ([58, 40, 70], HARD_PLAZA_KIND),
+            ([55, 41, 70], 2),
+        ] {
+            let got = cell(at[0], at[1], at[2]);
+            assert_eq!(got.kind, kind, "{at:?}");
+            assert_eq!(got.data & marks, marks, "{at:?}");
+        }
+        // Air in its box where it holds nothing, the captured floor gone; the captured ground
+        // under its box kept; outside its box in a column it covers, air over the ground and the
+        // captured floor at it.
+        assert_eq!(cell(56, 40, 70).kind, 0);
+        assert_eq!(cell(70, 40, 72).kind, 0);
+        assert_eq!(cell(55, 36, 70).kind, 3);
+        assert_eq!(cell(55, 41, 75).kind, 0);
+        assert_eq!(cell(55, 40, 75).kind, HARD_PLAZA_KIND);
+        // The plaza is the columns its box covers; the other captured columns are generated over.
+        assert!(set.column([48, 80]).is_none());
+        let summary = set.plaza().unwrap();
+        assert_eq!((summary.stamped, summary.plaza_columns), (2, 2));
+        // Its marker stands where it marks.
+        let marker = &stamp.objects()[0];
+        assert_eq!(
+            (marker.path.as_str(), marker.cell),
+            ("npc/zq_merchant", BlockPos::new(57, 41, 71))
+        );
+    }
+
     /// The set of the plaza tests (docs/worldgen.md section 4): an entry of 3 x 3 columns around
     /// the spawn's column (48, 64), ground at 40, of which (48, 64) and (48, 80) have plaza floors
     /// (kind 23 with bit 30) and (64, 64) an owner; the others carry an owner not applied. Past
@@ -3870,6 +4106,11 @@ mod tests {
 
     /// The terrain of the world of `tier` and `seed`.
     fn adventure_terrain_of(tier: u8, seed: u32) -> (ColumnTerrain, crate::AdventureGround) {
+        terrain_over(adventure_ground_of(tier, seed))
+    }
+
+    /// The ground of the world of `tier` and `seed`.
+    fn adventure_ground_of(tier: u8, seed: u32) -> crate::AdventureGround {
         use crate::worlds::{TierWorld, ZoneLevel};
         let column = crate::worldgen::tests::captured(
             [0, 0],
@@ -3879,7 +4120,11 @@ mod tests {
         );
         let template = ShellTemplate::from_shells(&[column.shell()]);
         let world = TierWorld::new(ZoneLevel::new(tier).unwrap(), seed);
-        let ground = crate::AdventureGround::new(world, template).unwrap();
+        crate::AdventureGround::new(world, template).unwrap()
+    }
+
+    /// The streamed terrain of `ground`, and the ground.
+    fn terrain_over(ground: crate::AdventureGround) -> (ColumnTerrain, crate::AdventureGround) {
         let set = ColumnSet::adventure(ground.clone(), [[0, 0], [-16, 0]]).unwrap();
         assert!(set.is_empty());
         assert_eq!(set.entry_origins(), [[-16, 0], [0, 0]]);
@@ -3945,9 +4190,9 @@ mod tests {
 
     #[test]
     fn an_adventure_worlds_caves_are_air_and_its_ore_a_block() {
-        // A world whose caves open some hillsides near the spawn: tier 8's dragon and neon zones
-        // keep the legacy caves (tier 3's took their own shapes).
-        let (terrain, ground) = adventure_terrain_of(8, 9);
+        // A world whose caves open some hillsides near the spawn: tier 8's, its dragon and neon
+        // zones on the legacy caves' shape ([`crate::AdventureGround::with_legacy_tunnels`]).
+        let (terrain, ground) = terrain_over(adventure_ground_of(8, 9).with_legacy_tunnels());
         let block = Block::Palette(BlockId(1));
         let (mut cave, mut ore, mut opening) = (None, None, None);
         for i in 0..400 {

@@ -366,12 +366,16 @@ impl WorldHost {
         let count = adventurer.held.len();
         let kind = |id: &str| book.get(id).map_or("", |a| a.objective.kind.as_str());
         // A one-shot met (an interaction, a window, a world) is told by its completion alone, at
-        // the next tick (OBSERVED: no step before a golden-thread step's completion).
+        // the next tick (OBSERVED: no step before a golden-thread step's completion); a type
+        // without a progress field is counted by the client itself, or not at all.
         let one_shot = |id: &str| book.get(id).is_some_and(|a| a.objective.count <= 1);
         let frame: Vec<RawMessage> = moved
             .iter()
             .filter(|(id, progress)| !(one_shot(id) && *progress >= 1))
-            .map(|(id, progress)| objectives::stepped(own, id, kind(id), *progress, count))
+            .filter_map(|(id, progress)| {
+                let at = objectives::progress_field(kind(id))?;
+                Some(objectives::stepped(own, id, at, *progress, count))
+            })
             .collect();
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
@@ -481,6 +485,7 @@ impl WorldHost {
         let Some(mut adventurer) = member.adventurer.clone() else {
             return false;
         };
+        let tracked_before = adventurer.tracked.clone();
         let Some(done) = adventurer.complete(book, id, now) else {
             return false;
         };
@@ -538,16 +543,17 @@ impl WorldHost {
         };
         info!(account = %account, adventure = done.id, paid = done.paid, "an adventure completed");
         self.step_experience(store, session, &done.id);
-        // The next step tracked with it is told in the same delta (OBSERVED, module docs).
-        let tracked = (next.as_ref())
-            .filter(|held| held.id == adventurer.tracked)
-            .map(|held| held.id.as_str());
+        // The tracked one after it, when it changed: the next step tracked with it, or none for
+        // a tracked one that nothing replaces, in the same delta (OBSERVED, module docs).
+        let tracked = (adventurer.tracked != tracked_before).then_some(adventurer.tracked.as_str());
         let next = next
             .as_ref()
             .and_then(|held| Some((held, definition(book, held)?)));
+        let goal = book.get(&done.id).map_or(1, |a| a.objective.count.max(1));
         let delta = objectives::completed_delta(&objectives::Completed {
             id: &done.id,
             kind,
+            goal,
             ms: now,
             held_count: adventurer.held.len(),
             done_count: done_count(&adventurer),

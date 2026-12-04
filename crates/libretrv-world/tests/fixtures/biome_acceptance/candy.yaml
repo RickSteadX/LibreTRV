@@ -7,8 +7,9 @@
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
-# Rows `pending: D` wait for the decorations (metrics.py over every official column counts candy decorations in the
-# strata's colours, and the lots' 50:6 and 6:0, as ground: their steps, overhangs and tops).
+# `pending: lots` rows wait for lots in the sample: metrics.py over every official column counts the candy decorations
+# (kind 21) and the lots' 50:6 and 6:0 as ground, 6.7 % of candy02's surface; with the decorations alone (TRV_INSTALL) the
+# sample's 2:7 stays at 74 to 96 % against 64 to 89 (wg2 D).
 candy01:
   status: active
   tiers: [5, 10]
@@ -30,9 +31,9 @@ candy01:
     peaks_ge140_per_100k: {official: 2.3, max: 6}
     covered_pct:          {official: 23.9, tol: 6, note: "the cave band"}
     corr_length:          {official: 34.5, range: [24, 48]}
-    slope_mean:           {official: 0.94, tol: 0.25, pending: D}
-    overhang_edge_pct:    {official: 3.19, tol: 1.5, pending: D}
-    mat_surface.2:7:      {official: 89.5, tol: 6, pending: D}
+    slope_mean:           {official: 0.94, tol: 0.25, pending: lots}
+    overhang_edge_pct:    {official: 3.19, tol: 1.5, pending: lots}
+    mat_surface.2:7:      {official: 89.5, tol: 6, pending: lots}
 candy02:
   status: active
   tiers: [9, 13]
@@ -54,9 +55,9 @@ candy02:
     peaks_ge140_per_100k: {official: 0.0, max: 1}
     covered_pct:          {official: 16.4, tol: 6, note: "the cave band; metrics.py 17.5 with the lots"}
     corr_length:          {official: 18.6, range: [13, 26]}
-    slope_mean:           {official: 0.84, tol: 0.25, pending: D}
-    overhang_edge_pct:    {official: 3.32, tol: 1.5, pending: D}
-    mat_surface.2:7:      {official: 84.2, tol: 6, pending: D}
+    slope_mean:           {official: 0.84, tol: 0.25, pending: lots}
+    overhang_edge_pct:    {official: 3.32, tol: 1.5, pending: lots}
+    mat_surface.2:7:      {official: 84.2, tol: 6, pending: lots}
 candy03:
   status: active
   tiers: [5, 10]
@@ -84,7 +85,7 @@ candy03:
     frost_h118_top_pct:   {official: [75.7, 10.7], tol: [10, 4]}
     liquid_kinds.80:      {official: 97.5, min: 90}
     corr_length:          {official: 40.6, range: [28, 57]}
-    covered_pct:          {official: 5.18, tol: 2, pending: D, note: "the lakes' roofs leave gaps of 9-16, most under 12: the rest is decorations"}
-    slope_mean:           {official: 0.72, tol: 0.25, pending: D}
-    overhang_edge_pct:    {official: 2.57, tol: 1.5, pending: D}
-    mat_surface.2:7:      {official: 63.7, tol: 6, pending: D}
+    covered_pct:          {official: 5.18, tol: 2, pending: lots, note: "the lakes' roofs leave gaps of 9-16, most under 12: the rest is decorations"}
+    slope_mean:           {official: 0.72, tol: 0.25, pending: lots}
+    overhang_edge_pct:    {official: 2.57, tol: 1.5, pending: lots}
+    mat_surface.2:7:      {official: 63.7, tol: 6, pending: lots}

@@ -71,9 +71,7 @@ impl Inventory {
             escrow.add_at(target, item.clone_as(ids.next()), count);
         }
         touched.slot(ESCROW, target);
-        let mut update = touched.finish(self);
-        update.merge(self.clear_quick_slots(from, at));
-        Ok(update)
+        Ok(touched.finish(self))
     }
 
     /// Moves `count` of the Escrow's slot `at` back into the container its category names, as

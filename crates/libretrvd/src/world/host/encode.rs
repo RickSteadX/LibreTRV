@@ -1773,8 +1773,9 @@ impl WorldHost {
         self.entry.players().owned_view(profile, pin)
     }
 
-    /// The pools of `session`'s player as its spawn shows them, their times in its world's clock.
-    fn fuel_shown(&self, session: SessionId) -> Vec<protocol::FuelEntry> {
+    /// The pools of `session`'s player as its own entity and the others' spawn of it show them,
+    /// their times in its world's clock.
+    pub(super) fn fuel_shown(&self, session: SessionId) -> Vec<protocol::FuelEntry> {
         let pools = self.registry.fuel(session).into_iter();
         let shown = |(kind, pool): (u32, libretrv_world::fuel::Pool)| protocol::FuelEntry {
             amount: Some(pool.amount),

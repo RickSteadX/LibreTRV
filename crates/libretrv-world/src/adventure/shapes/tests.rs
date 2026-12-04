@@ -577,7 +577,12 @@ fn a_cell_read_alone_matches_its_column_with_bands_and_overlays() {
         .collect();
     let plot = made.plots().first().expect("a lot").origin;
     let dungeons = made.mapped_dungeons();
-    let (_, dungeon) = dungeons.first().expect("a dungeon");
+    let lowers = |d: &crate::dungeons::PlacedDungeon| {
+        d.floor() < made.natural_at(d.origin[0], d.origin[2]).height - 1
+    };
+    let (_, dungeon) = (dungeons.iter())
+        .find(|(_, d)| lowers(d))
+        .expect("a dungeon lowering its floor");
     let mut origins: Vec<[i32; 2]> = (plants.iter().take(2).chain(ore.iter().take(2)))
         .map(|&[x, _, z]| crate::columns::column_origin(x, z))
         .collect();

@@ -445,7 +445,6 @@ fn swapped(
     (items, ids, wall): (&ItemCatalog, &EntityIds, i64),
 ) -> Result<InventoryUpdate, InventoryRefusal> {
     let mut update = inventory.take(bag, at, 1)?;
-    update.merge(inventory.clear_quick_slots(bag, at));
     for piece in pieces {
         update.merge(inventory.add(piece, items, ids, wall)?);
     }

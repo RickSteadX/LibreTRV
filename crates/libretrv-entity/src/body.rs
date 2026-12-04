@@ -270,8 +270,9 @@ pub enum BuildError {
         /// What is wrong.
         why: &'static str,
     },
-    /// [`crate::Delta::set_observed`] on a field it does not take: one the client writes, which
-    /// goes through `set`, or a never-sent one the official server was not seen sending.
+    /// [`crate::Delta::set_observed`] or [`crate::ObjectBuilder::set_read`] on a field it does
+    /// not take: one the client writes, which goes through `set`, or a never-sent one the
+    /// official server was not seen sending.
     #[error("{at}: field {num} of section {section} {why}")]
     NotObserved {
         /// Where.
@@ -541,6 +542,12 @@ fn scalar_fits(kind: FieldType, value: &Val) -> bool {
     }
 }
 
+/// The never-sent fields (flag 0x1) an object takes all the same, by class and number
+/// ([`crate::ObjectBuilder::set_read`]): an `MTXProduct`'s f26, its kind, whose "Bundle / Pack"
+/// the store window draws on a pack's tile (FACT, `FUN_1403818c0`; OBSERVED in every official
+/// book).
+pub(crate) const READ_UNSENT: [(&str, u64); 1] = [("MTXProduct", 26)];
+
 /// Checks an object's fields against its class, when the class is known; a polymorphicobject's
 /// f1 against the class its f0 names in `category`, when the schema has that class
 /// ([`POLYMORPHIC`]).
@@ -562,7 +569,12 @@ fn check_obj(
                     section,
                     num: *num,
                 })?;
-            check(field, value, at)?;
+            match class {
+                Some(class) if READ_UNSENT.contains(&(class, *num)) => {
+                    check_value(field, value, at)?;
+                }
+                _ => check(field, value, at)?,
+            }
         }
     }
     if class == Some(POLYMORPHIC)

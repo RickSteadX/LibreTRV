@@ -22,17 +22,19 @@ folders:                             # a land word (an archive path's second par
   luminopolis: neoncity              # OBSERVED: a Neon City sub-zone
   ncn: neoncity                      # as neoncity; INFERRED a Luminopolis cut
   spires: spires                     # INFERRED by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, OBSERVED)
-name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome
+name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are OBSERVED (aw: their official places, all in the Lost Isles; none in peaceful)
   [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
   [alligator, dino], [tarpit, dino], [fae, fae], [thorvian, fae], [natura, fae], [frog, fae], [dragon, dragon],
   [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, spires], [frigid, tundra],
   [ice, tundra], [frozen, tundra], [lich, undead], [catacomb, undead], [bone, undead], [haunted, undead],
-  [darktemple, undead], [nighttemple, undead], [ziggurat, undead], [thorn, undead],
+  [darktemple, fae], [nighttemple, undead], [ziggurat, undead], [thorn, undead],
   [cactus, frontier], [desert, frontier], [gulch, frontier], [pueblo, frontier], [wildwest, frontier],
   [sandworm, frontier], [ancient, frontier], [cityofstone, frontier], [kingtomb, frontier], [castle, highlands],
   [highlands, highlands], [regal, highlands], [mansion, highlands], [hedgemaze, highlands], [bathhouse, highlands],
   [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [treefort, peaceful], [rainbow, peaceful],
-  [cloud, peaceful], [skystones, peaceful], [lighthouse, peaceful], [cove, peaceful], [pirate, pirate],
+  [cloud, peaceful], [skystones, peaceful], [crescentisle, pirate], [krakenepic, pirate],
+  [jellyfish, pirate], [floatingdock, pirate], [warship, pirate], [piratecove, pirate], [lighthouseisland, pirate],
+  [lighthouse, peaceful], [cove, peaceful], [pirate, pirate],
   [luminopolis, neoncity], [luminsquare, neoncity], [arcanium, neoncity], [cybercore, neoncity], [giantlands, giantlands]]
 lair_words: []                      # a captured lair's first word that names no biome of trvd's, with the biome it stands in (ours); none today
 classes:                             # an archive path: its class
@@ -68,6 +70,8 @@ event_biomes:                        # an event's kit, by its exact name: where 
   lair/holiday/snowfest: tundra          # ours
   lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
   shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it
+pieces_added:                        # the pieces a kit's .dungeon file leaves out, by the kit's name: each read from its folder as a section of the file, of weight 1
+  darktemple: [{blueprint: darktemple_fakeroof, quantity: 1, src: "OBSERVED: the official stands darktemple twice (aw, Fae Wilds, tier 4); its root's socket 16 takes no piece but this one, which muradin.dungeon leaves out, and the client's solver takes out a piece whose socket finds no child (FACT, FUN_1407e5890)"}]
 cut_lairs:                           # how a lair of world.lairs finds the kit it was cut from, by its cells
   share: 0.9                         # OBSERVED: each cut lair holds a piece of its kit at 90 % or more of the piece's cells
   piece_cells: [200, 60000]          # ours: the pieces compared, by the cells they write

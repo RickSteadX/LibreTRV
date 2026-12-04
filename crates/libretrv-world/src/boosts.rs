@@ -156,8 +156,7 @@ impl Registry {
             .ok_or(InventoryRefusal::NoItem)?;
         let path = slot.item.prefab.clone();
         let mut tried = player.inventory.clone();
-        let mut update = tried.take(bag, at, 1)?;
-        update.merge(tried.clear_quick_slots(bag, at));
+        let update = tried.take(bag, at, 1)?;
         let (entity, account) = (player.entity, player.account);
         let instance = self
             .located_mut(session)
@@ -220,8 +219,7 @@ impl Registry {
         let (bag, at, slot) = (player.inventory.usable(used)).ok_or(InventoryRefusal::NoItem)?;
         let path = slot.item.prefab.clone();
         let mut tried = player.inventory.clone();
-        let mut update = tried.take(bag, at, 1)?;
-        update.merge(tried.clear_quick_slots(bag, at));
+        let update = tried.take(bag, at, 1)?;
         let (entity, account) = (player.entity, player.account);
         let effect_events = self.use_effects(session, &spawns, now);
         let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;

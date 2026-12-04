@@ -209,6 +209,227 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
     assert_eq!(today[6].as_zigzag(), Some(1));
 }
 
+/// A host over [`content`] whose hub holds the pebble's giver `giver`, its claims payable, and
+/// Alice joined as session 1, entity 41.
+fn pebble_host(giver: u64, content: libretrv_world::WorldContent) -> (Fixture, OutboxReader) {
+    let entry = HubEntry::synthetic(None)
+        .unwrap()
+        .with_spawn(giver_spawn(giver));
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    (f, to_alice)
+}
+
+/// An f6 entry of a 0x23A delta: its key, its op and its own int fields, `(field, value)`.
+type ObjectiveEntry = (String, u8, Vec<(u64, i64)>);
+
+/// The 0x23A deltas among `frames` and each of their f6 entries ([`ObjectiveEntry`]): an entry's
+/// own fields are those of its first section after its base, f1.
+fn objective_entries(frames: &[RawMessage]) -> Vec<ObjectiveEntry> {
+    use libretrv_content::binfab::{self, Value};
+    let mut found = Vec::new();
+    for body in deltas(frames, 41, protocol::objectives::OBJECTIVES_COMPONENT) {
+        let doc = binfab::parse_sections_delta(&body);
+        assert!(doc.is_complete(), "{doc}");
+        let Some(Value::StringMapDelta { entries, .. }) = doc.root().unwrap().get(6) else {
+            continue;
+        };
+        for (key, entry) in entries {
+            let section = match &entry {
+                libretrv_content::binfab::DeltaEntry::Replace(value)
+                | libretrv_content::binfab::DeltaEntry::Update(value) => match value {
+                    Value::Sections(sections) => sections.first().cloned(),
+                    Value::Object(object) => Some(object.clone()),
+                    _ => None,
+                },
+                libretrv_content::binfab::DeltaEntry::Remove => None,
+            };
+            let own = section.map_or_else(Vec::new, |object| {
+                let after = object.fields.iter().skip_while(|field| field.number != 1);
+                let own = after
+                    .skip(1)
+                    .filter_map(|f| Some((f.number, f.value.as_zigzag()?)));
+                own.collect()
+            });
+            found.push((String::from_utf8_lossy(key).into_owned(), entry.op(), own));
+        }
+    }
+    found
+}
+
+/// The tracked adventure completes with nothing in its place: its completion's 0x23A delta says
+/// the tracker is empty (f9 ""), as the official's did, for the client to pick the next one
+/// itself; an op 2 alone leaves the client tracking a done adventure, its tracker empty until
+/// its next entry (FACT `FUN_140896f70`, `FUN_1403c2df0`, `FUN_1403c24f0`). A completion of one
+/// it does not track leaves f9 alone.
+#[test]
+fn a_tracked_adventure_completed_empties_the_tracker_in_its_completion() {
+    use libretrv_content::binfab::{self, Value};
+    let giver = 900_010_u64;
+    let (mut f, mut to_alice) = pebble_host(giver, content());
+    let session = SessionId(1);
+    let subject = i64::try_from(giver).unwrap();
+    f.host.request_adventure(&mut f.store, session, ID, subject);
+    f.host.track_objective(&mut f.store, session, ID);
+    drain(&mut to_alice);
+    let tags = ["cavecritter".to_owned()];
+    let kill = Event::Killed {
+        prefab: "npc/critter",
+        tags: &tags,
+    };
+    f.host.adventure_event(session, &kill);
+    f.host.adventure_event(session, &kill);
+    drain(&mut to_alice);
+
+    f.host.follow_adventures(&mut f.store);
+    let told = drain(&mut to_alice);
+    let tracked: Vec<Option<String>> =
+        deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT)
+            .iter()
+            .map(|body| {
+                let doc = binfab::parse_sections_delta(body);
+                let root = doc.root().unwrap();
+                match root.get(9) {
+                    Some(Value::Bytes(id)) => Some(String::from_utf8_lossy(id).into_owned()),
+                    _ => None,
+                }
+            })
+            .collect();
+    assert_eq!(tracked, [Some(String::new())]);
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.tracked.is_empty() && record.reached(ID));
+
+    // Untracked, the next day's run of it completes without a word of the tracker.
+    let member = f.host.members.get_mut(&session).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    record.completed.clear();
+    record.held.clear();
+    record.today = vec![0; record.today.len()];
+    f.host.request_adventure(&mut f.store, session, ID, subject);
+    f.host.adventure_event(session, &kill);
+    f.host.adventure_event(session, &kill);
+    drain(&mut to_alice);
+    f.host.follow_adventures(&mut f.store);
+    let told = drain(&mut to_alice);
+    let bodies = deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    let doc = binfab::parse_sections_delta(&bodies[0]);
+    assert!(doc.root().unwrap().get(9).is_none());
+}
+
+/// What the client counts from: a completion carries the progress at the goal in the type's
+/// progress field (OBSERVED, every official completion of such a type), a one-shot's too, which
+/// no step told; a `metric` held at a counter of 0 says its 0, since the client's metric state
+/// starts at -1 and counts nothing below 0 (FACT `FUN_14070c900`, `FUN_140714040`); a type
+/// without a progress field gets no step.
+#[test]
+fn a_completion_says_its_progress_and_a_metric_its_counter_at_the_hold() {
+    const ONCE: &str = "adv_neon_lumin_kill_rampage_01";
+    const DUNGEONS: &str = "adv_delves_unique_01";
+    const RANK: &str = "expertise_gearcrafting_02_maxskill";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let once = Activity {
+        id: ONCE.into(),
+        category: 5,
+        claim: CLAIM.into(),
+        objective: Objective {
+            kind: "npckilled".into(),
+            count: 1,
+            tags: vec!["cavecritter".into()],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    let metric = libretrv_content::tables::player_metric("QuestsCompleted").unwrap();
+    let dungeons = Activity {
+        id: DUNGEONS.into(),
+        category: 2,
+        objective: Objective {
+            kind: "metric".into(),
+            metric: Some(metric),
+            count: 3,
+            own: vec![
+                (0, vec![0x00, 0x0e]),
+                (1, vec![0x10, 0x06]),
+                (2, vec![0x20, 0x01]),
+            ],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    let rank = Activity {
+        id: RANK.into(),
+        category: 1,
+        objective: Objective {
+            kind: "professionRank".into(),
+            count: 250,
+            targets: vec!["Gearcrafting".into()],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    for activity in [once, dungeons, rank] {
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    book.active_limits.clear();
+    content.activities = Arc::new(book);
+    let giver = 900_010_u64;
+    let (mut f, mut to_alice) = pebble_host(giver, content);
+    let session = SessionId(1);
+    for id in [ID, ONCE, DUNGEONS, RANK] {
+        f.host
+            .accept_adventure(&mut f.store, session, id, (0, true))
+            .unwrap();
+    }
+    let accepted = objective_entries(&drain(&mut to_alice));
+    let baseline = accepted.iter().find(|(key, ..)| key == DUNGEONS).unwrap();
+    // The counter at the hold, 0, in place of the file's -1.
+    assert_eq!(baseline.2, [(0, 7), (1, 3), (2, 0)]);
+
+    // Kills: the pebble's two are steps; the one-shot's is not; a rank moves no field.
+    let tags = ["cavecritter".to_owned()];
+    let kill = Event::Killed {
+        prefab: "npc/critter",
+        tags: &tags,
+    };
+    f.host.adventure_event(session, &kill);
+    f.host.adventure_event(session, &kill);
+    let rank_event = Event::ProfessionRank {
+        profession: "Gearcrafting",
+        rank: 3,
+    };
+    f.host.adventure_event(session, &rank_event);
+    let steps = objective_entries(&drain(&mut to_alice));
+    let stepped: Vec<(&str, Vec<(u64, i64)>)> = (steps.iter())
+        .map(|(key, _, own)| (key.as_str(), own.clone()))
+        .collect();
+    assert_eq!(stepped, [(ID, vec![(2, 1)]), (ID, vec![(2, 2)])]);
+
+    // The tick completes both kills' adventures, each with its progress at its goal.
+    f.host.follow_adventures(&mut f.store);
+    let completed = objective_entries(&drain(&mut to_alice));
+    let mut completed: Vec<(String, Vec<(u64, i64)>)> = completed
+        .into_iter()
+        .filter(|(_, op, _)| *op == 2)
+        .map(|(key, _, own)| (key, own))
+        .collect();
+    completed.sort();
+    assert_eq!(
+        completed,
+        [
+            (ID.to_owned(), vec![(2, 2)]),
+            (ONCE.to_owned(), vec![(2, 1)])
+        ]
+    );
+}
+
 /// The Friday challenge's crystal: its use from the bag gets no answer, as the client asks the
 /// player; a NO sends nothing and leaves no adventure held. The YES, `RequestAdventure` with the
 /// crystal as giver, accepts its 24-hour adventure and takes the crystal; a second use, the crystal

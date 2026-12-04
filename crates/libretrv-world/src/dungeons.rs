@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::dungeon::{
-    COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, KitPiece, PieceCell, PieceCells, PieceShape,
-    PieceSwitch, TRAP_KINDS, load_piece_cells,
+    COLLISION_HEIGHT, Joint, Kit, KitEntry, KitKind, KitLimits, KitPiece, PieceCell, PieceCells,
+    PieceShape, PieceSwitch, TRAP_KINDS, load_piece_cells, with_pieces,
 };
 use libretrv_content::kiwi::Cell;
 
@@ -498,6 +498,47 @@ impl Assembly<'_> {
     }
 }
 
+/// The bounds `kit`'s layouts keep inside: its own, else its kind's ([`Bounds::of`]).
+fn bounds_of(kit: &Kit) -> Bounds {
+    kit.bounds.map_or(Bounds::of(kit.kind), |own| Bounds {
+        min: own.min,
+        max: own.max,
+    })
+}
+
+/// Whether a layout of `kit` may be assembled: one of its roots (a plug-0 piece), turned some way,
+/// lies inside its bounds, and a piece's plug answers each of that root's sockets (FACT, the
+/// client's solver: a piece outside the bounds does not fit, and one whose socket finds no child
+/// is taken out again, w11-dungeons.md section 2). OBSERVED, the archive: `darktemple`'s root
+/// holds a socket 16 only a piece its manifest leaves out answers (data/kits.yaml `pieces_added`
+/// adds it), and `lair/ncn/conquest/bsodtower`'s one piece rises 86 cells over its plug, the
+/// lair's bounds 64.
+#[must_use]
+pub fn may_assemble(kit: &Kit) -> bool {
+    let bounds = bounds_of(kit);
+    let answered = |number: u8| {
+        kit.pieces
+            .iter()
+            .any(|piece| piece.shape.plug.number == number)
+    };
+    (kit.pieces.iter().enumerate())
+        .filter(|(_, piece)| piece.shape.plug.number == 0)
+        .any(|(index, piece)| {
+            let shape = &piece.shape;
+            let inside = (0..4).any(|turns| {
+                let p = turn(shape.plug.pos, turns);
+                let placed = Placed {
+                    piece: index,
+                    turns,
+                    offset: [-p[0], -p[1], -p[2]],
+                };
+                let (low, high) = placed.bounds(shape);
+                bounds.holds(low, high)
+            });
+            inside && shape.sockets.iter().all(|socket| answered(socket.number))
+        })
+}
+
 /// Assembles `kit` with the draws of `seed` (module docs); `None` when no layout was found within
 /// [`MAX_QUERIES`] fit tests.
 #[must_use]
@@ -510,10 +551,7 @@ pub fn assemble(kit: &Kit, seed: u64) -> Option<Layout> {
 pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblyStats) {
     let mut assembly = Assembly {
         kit,
-        bounds: kit.bounds.map_or(Bounds::of(kit.kind), |own| Bounds {
-            min: own.min,
-            max: own.max,
-        }),
+        bounds: bounds_of(kit),
         draws: Draws { state: mix(seed) },
         used: vec![0; kit.pieces.len()],
         placed: Vec::new(),
@@ -577,6 +615,9 @@ pub enum OutOfDraw {
     /// lobby), none of which stands in an adventure world. Tested first, listed last
     /// so that the other reasons keep their bytes in [`Kits::digest`].
     Tower,
+    /// No layout can be assembled from it ([`may_assemble`]). Listed last for
+    /// [`Kits::digest`]'s bytes.
+    NoLayout,
 }
 
 /// The master quest's tag, which marks a five-star kit (FACT, the exe's tag names).
@@ -619,6 +660,8 @@ impl KitDraw {
             Some(OutOfDraw::PieceMissing)
         } else if tags().any(|tag| tag.number == MASTER_QUEST) {
             Some(OutOfDraw::FiveStar)
+        } else if !may_assemble(kit) {
+            Some(OutOfDraw::NoLayout)
         } else {
             Self::chosen(&kit.name, live)
         };
@@ -717,11 +760,11 @@ impl Kits {
 
     /// `kits`, those of `world.dungeons`, whose cells `source` gives, each in the biome its name
     /// says ([`kit_biome`]) or else its parent folder's word (data/kits.yaml `folders`), `live`
-    /// the events on.
+    /// the events on, with the pieces data/kits.yaml's `pieces_added` names for it.
     #[must_use]
     pub fn new(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
         let folders = &KitData::builtin().folders;
-        let kits = kits.into_iter().map(|kit| {
+        let kits = kits.into_iter().map(with_added_pieces).map(|kit| {
             let parent = kit.folder.rsplit_once('/').map(|(parent, _)| parent);
             let word = parent.and_then(|parent| parent.rsplit('/').next());
             let by_folder = word.and_then(|word| folders.get(word));
@@ -749,11 +792,12 @@ impl Kits {
 
     /// `kits`, the dungeon archive's (`libretrv_content::dungeon::load_archive`), whose cells
     /// `source` gives, each in the biome of its path's land word and of its path's class
-    /// (data/kits.yaml `folders`, `classes`), `live` the events on.
+    /// (data/kits.yaml `folders`, `classes`), `live` the events on, with the pieces
+    /// data/kits.yaml's `pieces_added` names for it.
     #[must_use]
     pub fn archive(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
         let data = KitData::builtin();
-        let kits = kits.into_iter().map(|kit| {
+        let kits = kits.into_iter().map(with_added_pieces).map(|kit| {
             let word = kit.name.split('/').nth(1).unwrap_or_default();
             let biomes = data
                 .folders
@@ -937,6 +981,23 @@ impl Kits {
     }
 }
 
+/// `kit` with the pieces data/kits.yaml's `pieces_added` names for it, read from its folder
+/// ([`with_pieces`]), each of weight 1 (ours, as a section without one).
+fn with_added_pieces(kit: Kit) -> Kit {
+    let Some(added) = KitData::builtin().pieces_added.get(&kit.name) else {
+        return kit;
+    };
+    let entries: Vec<KitEntry> = (added.iter())
+        .map(|piece| KitEntry {
+            section: format!("pieces_added {}", piece.blueprint),
+            blueprint: piece.blueprint.clone(),
+            quantity: Some(piece.quantity),
+            weight: 1.0,
+        })
+        .collect();
+    with_pieces(kit, &entries, &KitLimits::DEFAULT)
+}
+
 /// A captured lair's link ([`Kits::linked`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
@@ -1068,6 +1129,8 @@ pub struct PlacedDungeon {
     ramp: i32,
     /// Whether it stands in the air ([`PlacedDungeon::at_height`]).
     in_air: bool,
+    /// Whether it stands on the sea ([`PlacedDungeon::afloat`]).
+    afloat: bool,
     /// Whether its floor lies on its ground's upper level ([`PlacedDungeon::upper`]).
     upper: bool,
 }
@@ -1096,6 +1159,7 @@ impl PlacedDungeon {
             extent,
             ramp: 0,
             in_air: false,
+            afloat: false,
             upper: false,
         }
     }
@@ -1129,6 +1193,29 @@ impl PlacedDungeon {
             in_air: true,
             ..self
         }
+    }
+
+    /// This dungeon standing on the sea, whose top cell lies at `top`: its floor there, its root's
+    /// plug one cell above it, and no ramp. The ground under it stays its own, under the sea, but
+    /// where its cells and the air between them stand ([`PlacedDungeon::cells`]; OBSERVED, the aw
+    /// capture: the plugs of the 8 matched roots of the Lost Isles' large dungeons at y 61; under
+    /// crescentisle's floor, 2,650 and 2,637 cells of air between its cells and 3 and 16 of
+    /// water). Its footprints, in x and z only, stay.
+    #[must_use]
+    pub(crate) fn on_sea(self, top: i32) -> Self {
+        let [x, _, z] = self.origin;
+        Self {
+            origin: [x, top + 1, z],
+            ramp: 0,
+            afloat: true,
+            ..self
+        }
+    }
+
+    /// Whether it stands on the sea (`PlacedDungeon::on_sea`): no ground is flattened under it.
+    #[must_use]
+    pub fn afloat(&self) -> bool {
+        self.afloat
     }
 
     /// The box its pieces fill in the world, its lowest cell and its highest, both inclusive.

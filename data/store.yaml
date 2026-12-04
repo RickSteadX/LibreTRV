@@ -6,8 +6,10 @@
 # A product: its tab, its home category (f20) when not the tab, the items it gives (prefab: count) or its other grants
 # (KGrantType, FACT: target), the credits and Patron days it gives, its buy-once key (once, f14), its price in credits
 # and in cubits, its image (none when left out), the times between which it is listed (from, until, RFC 3339), on the
-# Deals tab its group (deal, below), and its "[Nx] Value!" sticker (value, f24, FACT). A product of no tab is in no
-# book: only an admin grants it. Without an id it is an item stack, ITEM_ and its one item's path after item/
+# Deals tab its group (deal, below), its "[Nx] Value!" sticker (value, f24, FACT), and whether it is a pack (pack, f26
+# "Bundle / Pack"): the store window draws a pack, a product of the Deals tab or of a home such as STARTERPACK on a
+# pack's tile, its art 262 x 469, and any other on a product's tile, its art 189 x 164 (FACT); give each its tile's
+# art. A product of no tab is in no book: only an admin grants it. Without an id it is an item stack, ITEM_ and its one item's path after item/
 # in capitals, / as _, then _ and the count (OBSERVED). Its name and description keys are $StoreProduct_, its key (else
 # its id in small letters), then _name, _description; or the name or description key as given. A product of items only
 # names its entitlement, which holds them (f8); any other lists its grants (f11).
@@ -42,8 +44,8 @@ products:
   - {tab: GEMS, items: {item/gem/booster/booster2: 1}, credits: 25, image: ui/store/ui_store_booster_horseshoe.dds, src: OBSERVED}
   - {tab: GEMS, items: {item/gem/booster/booster2: 10}, credits: 250, image: ui/store/ui_store_booster_horseshoe_10.dds, src: OBSERVED}
   - {tab: GEMS, items: {item/gem/booster/booster2: 50}, credits: 1250, image: ui/store/ui_store_booster_horseshoe_50.dds, src: OBSERVED}
-  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_SMALL, items: {item/lootbox/prestige_prime: 5, item/pinata_prestige: 25, item/crafting/prestige_collection: 1}, credits: 3750, image: ui/store/ui_store_pack_primal_paragon.dds, src: OBSERVED}
-  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_LARGE, items: {item/lootbox/prestige_prime: 25, item/pinata_prestige: 125, item/crafting/prestige_collection: 6}, credits: 18500, image: ui/store/ui_store_pack_powerful_paragon.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_SMALL, items: {item/lootbox/prestige_prime: 5, item/pinata_prestige: 25, item/crafting/prestige_collection: 1}, credits: 3750, image: ui/store/ui_store_pack_primal_paragon.dds, pack: true, src: OBSERVED}
+  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_LARGE, items: {item/lootbox/prestige_prime: 25, item/pinata_prestige: 125, item/crafting/prestige_collection: 6}, credits: 18500, image: ui/store/ui_store_pack_powerful_paragon.dds, pack: true, src: OBSERVED}
   - {tab: CRYSTAL, items: {item/lootbox/prestige_prime: 5}, key: item_lootbox_prestige_prime_5pack, credits: 1600, image: ui/store/ui_store_prestige_prime_5.dds, src: OBSERVED}
   - {tab: CRYSTAL, id: ITEM_PINATA_PRESTIGE, items: {item/pinata_prestige: 1}, credits: 200, image: ui/store/ui_store_pinata_prestige_01.dds, src: OBSERVED}
   - {tab: CRYSTAL, items: {item/pinata_prestige: 5}, key: item_pinata_prestige_5pack, credits: 750, image: ui/store/ui_store_pinata_prestige_05.dds, src: OBSERVED}
@@ -69,8 +71,8 @@ products:
   - {tab: MORE, items: {item/consumable/magicfind_1000: 1}, credits: 200, image: ui/store/2022_store/ui_store_magicFindPotion_x01.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 5}, credits: 750, image: ui/store/2022_store/ui_store_magicFindPotion_x05.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 30}, credits: 3250, image: ui/store/2022_store/ui_store_magicFindPotion_x30.dds, src: OBSERVED}
-  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_5, items: {item/consumable/xp_double: 5}, credits: 750, image: ui/store/ui_store_pack_double_experience_5_small.dds, src: FACT keys and image; ours the id from its keys and the price as the magic find potions' five}
-  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_30, items: {item/consumable/xp_double: 30}, credits: 3250, image: ui/store/ui_store_pack_double_experience_30_small.dds, src: FACT keys and image; ours the id from its keys and the price as the magic find potions' thirty}
+  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_5, items: {item/consumable/xp_double: 5}, credits: 750, image: ui/store/ui_store_pack_double_experience_5_small.dds, pack: true, src: "FACT keys and image; OBSERVED pack (the image's product, TROVE_XP_DOUBLE_5); ours the id from its keys and the price as the magic find potions' five"}
+  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_30, items: {item/consumable/xp_double: 30}, credits: 3250, image: ui/store/ui_store_pack_double_experience_30_small.dds, pack: true, src: "FACT keys and image; OBSERVED pack (the image's product, TROVE_XP_DOUBLE_30); ours the id from its keys and the price as the magic find potions' thirty"}
   - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_1, items: {item/lootbox/chaoschest_notrade: 1}, credits: 50, image: ui/store/ui_store_chaos_box_01.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_10, items: {item/lootbox/chaoschest_notrade: 11}, credits: 500, image: ui/store/ui_store_chaos_box_10.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_100, items: {item/lootbox/chaoschest_notrade: 110, item/lootbox/chaoschest_gold_notrade: 1}, credits: 5000, image: ui/store/ui_store_chaos_box_100_golden_1.dds, src: OBSERVED}
@@ -85,7 +87,8 @@ products:
 # turn, the daily deal of the player's day and the weekly deal of the week, each group's rows taking its turns in file
 # order. A deal claimed leaves the player's list until its group's next turn, a recurring one until the player's next
 # day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
-# name; prices from the id unless given; images ours, by name. A row of an item trvd serves no use of drops out.
+# name; prices from the id unless given; images ours, by name, each a pack's art. A row of an item trvd serves no use
+# of drops out.
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, once: DEAL_FREE_CLASS_COIN, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: "OBSERVED item, price 0 and its key, held pending in 0xA6 f12 then in f8 (na)"}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_MOUNT_BALL_BUNDT, deal: once, grants: {3: collections/mount/ball_bundt}, once: MOUNT_BALL_BUNDT, credits: 0, image: ui/store/ui_store_mount_bundt.dds, src: "OBSERVED id, mount, price 0, a new account's buy and its key MOUNT_BALL_BUNDT, held pending in 0xA6 f12 (the new-account capture of 2026-11-28); FACT image"}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_ONETIME, deal: once, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
@@ -94,7 +97,7 @@ products:
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_RECURRING, deal: recurring, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_LOOTBOX_GEM_BOOSTER_RECURRING, deal: recurring, items: {item/lootbox/gems/booster: 1}, credits: 0, image: ui/store/deals/deal_store_gem_booster_box.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_CHAOS_01, deal: flash, items: {item/lootbox/chaoschest_notrade: 25}, value: 5, credits: 250, image: ui/store/ui_store_chaos_chest_25.dds, src: FACT; WIKI-x Deals 5x value; ours price}
-  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_DRAGON_01, deal: flash, items: {item/crafting/dragoncoin: 85}, value: 5, credits: 250, image: ui/store/ui_store_dragoncoin_5.dds, src: FACT; WIKI-x Deals 5x value; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_DRAGON_01, deal: flash, items: {item/crafting/dragoncoin: 85}, value: 5, credits: 250, image: ui/store/ui_store_dragon_coin_085.dds, src: FACT; WIKI-x Deals 5x value; ours price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_GEM_01, deal: flash, items: {item/lootbox/gems/booster: 25}, value: 5, credits: 250, image: ui/store/ui_store_gem_booster_025.dds, src: FACT; WIKI-x Deals 5x value; ours price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_BLUE_1, deal: daily, items: {item/lootbox/gems/empowered_blue: 1}, credits: 250, image: ui/store/ui_store_daily_deal_bluegembox.dds, src: FACT; ours price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_RED_1, deal: daily, items: {item/lootbox/gems/empowered_red: 1}, credits: 250, image: ui/store/ui_store_daily_deal_redgembox.dds, src: FACT; ours price}
@@ -102,7 +105,7 @@ products:
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_COSMIC_1, deal: daily, items: {item/lootbox/gems/empowered_cosmic: 1}, credits: 250, image: ui/store/deals/deal_store_gem_empower_box_2.dds, src: FACT; ours price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_MASTERY_3000, deal: weekly, items: {item/lootbox/chaoschest_notrade: 75, item/lootbox/chaoschest_gold_notrade: 2, item/crafting/chaoscore: 10}, credits: 3000, image: ui/store/deals/deal_box_goldenchaos_01.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_POWERRANK_3000, deal: weekly, items: {item/lootbox/gems/booster: 20, item/lootbox/gems/empowered: 8, item/crafting/dragondiamond: 50}, credits: 3000, image: ui/store/deals/deal_store_gem_empower_box_10.dds, src: FACT}
-  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_DRAGON_7500, deal: weekly, items: {item/lootbox/dragon/generic_greater_notrade: 15, item/lootbox/dragon/dragondiamondpouch: 2, item/unlocker/dragon: 1}, credits: 7500, image: ui/store/ui_store_box_dragon_generic_11.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_DRAGON_7500, deal: weekly, items: {item/lootbox/dragon/generic_greater_notrade: 15, item/lootbox/dragon/dragondiamondpouch: 2, item/unlocker/dragon: 1}, credits: 7500, image: ui/store/ui_store_great_dragon_cache_12.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_GEODIAN, deal: weekly, items: {item/lootbox/geode/crystal_greater: 75, item/lootbox/geode/crystal_greater_gold: 2, item/egg/silver: 1}, credits: 7500, image: ui/store/ui_store_pack_geode_weekly.dds, src: FACT; WIKI-x Deals price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_01, deal: weekly, items: {item/consumable/xp_double: 5, item/crafting/goldenkey_gem_notrade: 25}, credits: 1500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_02, deal: weekly, items: {item/crafting/boundbrilliance: 20, item/consumable/xp_double: 10, item/crafting/goldenkey_gem_notrade: 25}, credits: 7500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}

@@ -2276,6 +2276,88 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
     }
 }
 
+/// The biomes whose recipe lairs [`recipe_kits`] holds, each with its land word and its Recipe
+/// (FACT, the install's `item/unlocker/recipe_<word>`).
+const RECIPES: [(Biome, &str, &str); 8] = [
+    (
+        Biome::Highlands,
+        "highlands",
+        "item/unlocker/recipe_highlands",
+    ),
+    (Biome::Undead, "undead", "item/unlocker/recipe_undead"),
+    (Biome::Fae, "fae", "item/unlocker/recipe_fae"),
+    (Biome::Frontier, "frontier", "item/unlocker/recipe_frontier"),
+    (Biome::Tundra, "tundra", "item/unlocker/recipe_tundra"),
+    (Biome::Candy, "candy", "item/unlocker/recipe_candy"),
+    (Biome::Dragon, "dragon", "item/unlocker/recipe_dragon"),
+    (Biome::Dino, "dino", "item/unlocker/recipe_dino"),
+];
+
+/// [`kits`]' room as the dungeon archive's recipe lair (`shrine/<land>/recipe*`) of each of
+/// [`RECIPES`]' lands.
+fn recipe_kits() -> Kits {
+    let rooms = kits();
+    let lairs = RECIPES.map(|(_, land, _)| {
+        let mut kit = libretrv_content::dungeon::Kit::clone(&rooms.list()[0]);
+        kit.name = format!("shrine/{land}/recipe_room");
+        kit
+    });
+    Kits::archive(lairs.to_vec(), Arc::clone(rooms.source()), &[])
+}
+
+/// A recipe lair's chest gives each looter its biome's Recipe, which teaches one of the biome's
+/// recipes, and no pieces (WIKI; the install's chest carries the tags `recipe` and
+/// `recipe_event` alone and 0x4E f7 0, FACT), where before its tags gave nothing.
+#[test]
+fn a_recipe_lairs_chest_gives_its_biomes_recipe() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs, prefab_key};
+    const LED: &str = "item/unlocker/recipe_block_led";
+    let data = libretrv_world::data::Data::builtin();
+    let chest = Prefab {
+        path: prefab_key(data.prop_prefab(Prop::Chest(Biome::Highlands, KitClass::Recipe))),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        tags: vec!["recipe".into(), "recipe_event".into()],
+        loot: Some(LootSpec {
+            count: 0.0,
+            ..LAIR_LOOT
+        }),
+        ..Default::default()
+    };
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let recipes = RECIPES.map(|(.., recipe)| stack(recipe));
+    let items = ItemCatalog::from_items(recipes.into_iter().chain([stack(LED)]).collect());
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs([chest]));
+    let content = Arc::new(content.with_items(items));
+    let (mut t, _, _, (_, at), now) = chest_world_of(content, 1, recipe_kits);
+    step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+    let mut told = Vec::new();
+    for hit in 1..=3 {
+        let at = now + Duration::from_millis(500 * hit);
+        let swing = Strike::Swing { yaw: None };
+        let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+        told.extend(to(&struck.unwrap().events, 1));
+    }
+    let mut given = Vec::new();
+    let mut broken = None;
+    for event in &told {
+        match event {
+            WorldEvent::LootSpawned(cube) => panic!("a piece: {cube:?}"),
+            WorldEvent::LootCollected(cube) => given.push((cube.prefab.as_str(), cube.count)),
+            WorldEvent::ChestBroken { biome, .. } => broken = *biome,
+            _ => {}
+        }
+    }
+    let biome = broken.expect("a recipe lair's chest of a biome");
+    let (.., recipe) = RECIPES.iter().find(|(of, ..)| *of == biome).unwrap();
+    assert!(given.contains(&(recipe, 1)), "{biome:?}: {given:?}");
+    let others = given.iter().filter(|&&(item, _)| item != *recipe);
+    assert!(others.clone().all(|&(item, _)| item == LED), "{given:?}");
+}
+
 /// A zone-9 lair chest gives Astral Echoes one time in about 20, one stack of 20 to 35, as a zone-2
 /// one does (OBSERVED: 1 of 24 aw chests at zones 4 to 13, a stack of 35; 1 of 13 at zones 0 to
 /// 2, of 20), with its three Glim and, nearly always, 2 to 4 Delve Key Fragments (27 of 27 aw).

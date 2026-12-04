@@ -546,6 +546,16 @@ fn renamed_path(body: &[u8], end: &str, kind: &str) -> Option<Vec<u8>> {
     Some([&body[..*at], &[path_len], &path, &body[at + 1 + len..]].concat())
 }
 
+/// The block columns `reach` steps from `(x, z)` on the square around it, the column itself
+/// for 0.
+fn ring(x: i32, z: i32, reach: i32) -> impl Iterator<Item = (i32, i32)> {
+    let side = -reach..=reach;
+    side.clone()
+        .flat_map(move |dx| side.clone().map(move |dz| (dx, dz)))
+        .filter(move |(dx, dz)| dx.abs().max(dz.abs()) == reach)
+        .map(move |(dx, dz)| (x + dx, z + dz))
+}
+
 /// The map column a spawn of the spawn burst stands in: that of its cell, fields 3 and 5, each 0
 /// when left out ([`HubEntry::without_spawns_outside`]).
 fn spawn_column(spawn: &wire::WorldSpawnEntity) -> [i32; 2] {
@@ -589,6 +599,165 @@ pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
     match own.get(0, 0) {
         Some(Val::Str(prefab)) => Some(prefab),
         _ => None,
+    }
+}
+
+/// Where in a spawn's field 1 its transform (0x2E) keeps its position, f0's three floats, and its
+/// facing, f6's four, when it has one: their byte offsets. Field 1 is a component list in form A
+/// and an entity in form B, each component `[kind][length][body]`; a transform body is read as
+/// far as its fixed arrays and bare values go (OBSERVED: every captured transform starts with f0
+/// as `0C 34` and its 12 bytes). `None` without such a position.
+fn transform_offsets(blob: &[u8], form_b: bool) -> Option<(usize, Option<usize>)> {
+    let uleb = |blob: &[u8], at: &mut usize| {
+        let (value, len) = libretrv_content::varint::read_uleb(blob.get(*at..)?).ok()?;
+        *at += len;
+        Some(value)
+    };
+    let mut at = 0;
+    if form_b {
+        at = 1;
+        uleb(blob, &mut at)?;
+        uleb(blob, &mut at)?;
+    }
+    let body = loop {
+        let kind = uleb(blob, &mut at)?;
+        let len = usize::try_from(uleb(blob, &mut at)?).ok()?;
+        let end = at.checked_add(len).filter(|end| *end <= blob.len())?;
+        if kind == crate::protocol::TRANSFORM_COMPONENT {
+            break at..end;
+        }
+        at = end;
+    };
+    let (mut position, mut facing) = (None, None);
+    let mut at = body.start;
+    while at < body.end {
+        let token = uleb(blob, &mut at)?;
+        let (number, wire) = (token >> 4, token & 0xF);
+        match wire {
+            0 | 2 => {
+                uleb(blob, &mut at)?;
+            }
+            4 => at += 4,
+            6 => at += 8,
+            8 => at += usize::try_from(uleb(blob, &mut at)?).ok()?,
+            0xC => {
+                let tag = uleb(blob, &mut at)?;
+                let size = match tag & 0xF {
+                    4 => 4,
+                    6 => 8,
+                    _ => return position.map(|p| (p, facing)),
+                };
+                let count = usize::try_from(tag >> 4).ok()?;
+                match (number, tag) {
+                    (0, 0x34) => position = Some(at),
+                    (6, 0x44) => facing = Some(at),
+                    _ => {}
+                }
+                at += size * count;
+            }
+            // An object or the end: nothing further is read.
+            _ => break,
+        }
+    }
+    (at <= body.end).then_some(())?;
+    position.map(|p| (p, facing))
+}
+
+/// Where `spawn` stands: its transform's position, else none.
+fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]> {
+    let (at, _) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
+    let floats = spawn.entity.get(at..at + 12)?;
+    Some(std::array::from_fn(|i| {
+        f32::from_le_bytes([
+            floats[i * 4],
+            floats[i * 4 + 1],
+            floats[i * 4 + 2],
+            floats[i * 4 + 3],
+        ])
+    }))
+}
+
+/// `spawn` standing at `position`, facing `yaw` when given and its transform holds a facing:
+/// the transform's floats written in place, so that no byte moves (a captured entity id at an
+/// offset of field 1 stays where it is), and its cell fields that of the position. `None` when
+/// its transform has no position to write.
+fn spawn_moved(
+    spawn: &wire::WorldSpawnEntity,
+    position: [f32; 3],
+    yaw: Option<f32>,
+) -> Option<wire::WorldSpawnEntity> {
+    let (at, facing) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
+    let mut blob = spawn.entity.to_vec();
+    for (i, value) in position.iter().enumerate() {
+        blob[at + i * 4..at + i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    if let (Some(at), Some(yaw)) = (facing, yaw) {
+        for (i, value) in crate::protocol::yaw_quaternion(yaw).iter().enumerate() {
+            blob[at + i * 4..at + i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    let [x, y, z] = crate::protocol::cell_origin(position).map(|v| (v != 0).then_some(v));
+    Some(wire::WorldSpawnEntity {
+        entity: blob.into(),
+        cell_x: x,
+        cell_y: y,
+        cell_z: z,
+        ..spawn.clone()
+    })
+}
+
+/// The prefabs of the old plaza's own look, which no NPC or station is: its signs, decorations,
+/// banners and guide arrows. A spawn of one with no marker of the plaza blueprint is left out
+/// ([`HubEntry::on_plaza`]; ours).
+const PLAZA_DECOR: [&str; 4] = [
+    "placeable/sign/",
+    "placeable/deco/",
+    "placeable/block/",
+    "npc/hub/arrow_",
+];
+
+/// How far from where it stood a spawn of the entry is put on the plaza's floor, in blocks
+/// ([`HubEntry::on_plaza`]; ours).
+const FLOOR_REACH: i32 = 24;
+
+/// What [`HubEntry::on_plaza`] did with the entry's spawns, by counts, and the markers of the
+/// plaza blueprint no spawn took.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlazaPlacement {
+    /// Spawns stood on a marker of their prefab.
+    pub on_markers: usize,
+    /// Spawns in the plaza put on its floor.
+    pub on_floor: usize,
+    /// Spawns in the plaza left out: the old plaza's look, or no floor within reach.
+    pub left_out: usize,
+    /// The markers no spawn took, which the hub places as its objects.
+    pub objects: Vec<libretrv_world::ObjectSpec>,
+    /// Markers left out: their prefab is no prefab of the install's.
+    pub unknown_markers: usize,
+    /// The entry's spawn point, when it has one.
+    pub spawn: Option<[f32; 3]>,
+    /// Whether it stands on the plaza's floor.
+    pub spawn_stands: bool,
+}
+
+impl fmt::Display for PlazaPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} spawns of the entry on the blueprint's markers of their prefab, {} put on its \
+             floor, {} left out; {} markers placed as the hub's objects, {} of unknown prefabs \
+             left out; the spawn point {} stands on its floor: {}",
+            self.on_markers,
+            self.on_floor,
+            self.left_out,
+            self.objects.len(),
+            self.unknown_markers,
+            self.spawn.map_or_else(
+                || "(none)".to_owned(),
+                |[x, y, z]| format!("({x}, {y}, {z})")
+            ),
+            if self.spawn_stands { "yes" } else { "no" }
+        )
     }
 }
 
@@ -1096,6 +1265,114 @@ impl HubEntry {
             spawn.asset_path.as_deref().is_some_and(&upkeep) || holds(spawn)
         };
         self.without_spawns_where(|spawn| lots.contains(&spawn_column(spawn)) && tends(spawn))
+    }
+
+    /// The entry with its spawns stood on the hub's plaza blueprint (`libretrv_world::hub_plaza`)
+    /// and what it did ([`PlazaPlacement`]). `markers` are the blueprint's objects, `covers`
+    /// whether a block column is the plaza's, `stands` whether a body stands in a cell (air there
+    /// and over it, a block under it), `ground` the plaza's ground height and `known` whether a
+    /// prefab is the install's. Each spawn of the burst with a position:
+    ///
+    /// - stands on a marker of its prefab no other spawn took, facing the marker's way (ours: the
+    ///   blueprint marks the official station and NPC spots; the spawn keeps its captured parts,
+    ///   such as a merchant's catalogs);
+    /// - else, in the plaza, one of the old plaza's look (its signs, decorations, banners and
+    ///   guide arrows) is left out, and any other stands on the nearest cell of the floor within
+    ///   24 blocks, one or two cells over the ground, that no marker or other spawn holds (ours),
+    ///   or is left out;
+    /// - else it stays where it is.
+    ///
+    /// The markers no spawn took are the hub's objects to place, those of a prefab the install
+    /// lacks left out. Every other message stays as it is.
+    #[must_use]
+    pub fn on_plaza(
+        &self,
+        markers: &[libretrv_world::ObjectSpec],
+        covers: impl Fn(i32, i32) -> bool,
+        stands: impl Fn([i32; 3]) -> bool,
+        ground: i32,
+        known: impl Fn(&str) -> bool,
+    ) -> (Self, PlazaPlacement) {
+        let mut placement = PlazaPlacement::default();
+        let mut free: Vec<Option<&libretrv_world::ObjectSpec>> = markers.iter().map(Some).collect();
+        let mut taken: HashSet<[i32; 3]> = markers
+            .iter()
+            .map(|marker| marker.cell.to_array())
+            .collect();
+        let mut entry = self.clone();
+        let mut gone: HashSet<usize> = HashSet::new();
+        for (index, part) in entry.spawn_burst.iter_mut().enumerate() {
+            let spawn = &part.part;
+            let Some(position) = spawn_position(spawn) else {
+                continue;
+            };
+            let prefab = spawn_prefab(spawn).unwrap_or_default();
+            let marker = free.iter_mut().find(|marker| {
+                marker.is_some_and(|marker| marker.path.eq_ignore_ascii_case(&prefab))
+            });
+            if let Some(marker) = marker.and_then(Option::take) {
+                let at = crate::protocol::placed_object_position(marker.cell.to_array());
+                let yaw = crate::protocol::placed_object_yaw(marker.rotation);
+                if let Some(moved) = spawn_moved(spawn, at, Some(yaw)) {
+                    part.part = moved;
+                    placement.on_markers += 1;
+                    continue;
+                }
+            }
+            let cell = position.map(|v| v.floor() as i32);
+            if !covers(cell[0], cell[2]) {
+                continue;
+            }
+            let lower = prefab.to_ascii_lowercase();
+            let floor = (!PLAZA_DECOR.iter().any(|decor| lower.starts_with(decor)))
+                .then(|| {
+                    (0..=FLOOR_REACH).find_map(|reach| {
+                        ring(cell[0], cell[2], reach).find_map(|(x, z)| {
+                            let heights = [ground + 1, ground + 2];
+                            heights.into_iter().map(|y| [x, y, z]).find(|at| {
+                                covers(at[0], at[2]) && !taken.contains(at) && stands(*at)
+                            })
+                        })
+                    })
+                })
+                .flatten();
+            let moved = floor.and_then(|at| {
+                let position = [at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 0.5];
+                Some((at, spawn_moved(spawn, position, None)?))
+            });
+            match moved {
+                Some((at, moved)) => {
+                    taken.insert(at);
+                    part.part = moved;
+                    placement.on_floor += 1;
+                }
+                None => {
+                    gone.insert(index);
+                    placement.left_out += 1;
+                }
+            }
+        }
+        for phase in &mut entry.script {
+            phase.retain(|slot| !matches!(slot, Slot::Spawn(at) if gone.contains(at)));
+        }
+        for marker in free.into_iter().flatten() {
+            if known(&marker.path) {
+                placement.objects.push(marker.clone());
+            } else {
+                placement.unknown_markers += 1;
+            }
+        }
+        // A height under the world's is the top of its block column (OBSERVED: the hub's rule
+        // holds (63, -1, 64), and trvd puts a joining player on that column's top block).
+        placement.spawn = entry.respawn_point();
+        placement.spawn_stands = placement.spawn.is_some_and(|at| {
+            let [x, y, z] = at.map(|v| v.floor() as i32);
+            if y >= 0 {
+                return stands([x, y, z]);
+            }
+            (1..libretrv_world::COLUMN_HEIGHT).any(|y| stands([x, y, z]))
+        });
+        (entry, placement)
     }
 
     /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab and a

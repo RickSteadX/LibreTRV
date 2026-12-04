@@ -6,8 +6,9 @@
 //! chest's pieces), its items, each a count between its two (going up by its `step`), and its
 //! gem boxes, a count between its two of data/loot.yaml's `gem_boxes` box for the zone level. A
 //! roll may hold at one Shadow Tower difficulty alone, the loot item's, since the vault's three
-//! items share their `shadowchest` tag (FACT), and at some zone levels alone (`zones`; any when
-//! left out, as gardening's rows). A Shadow Tower wave's loot rolls the same way
+//! items share their `shadowchest` tag (FACT), at some zone levels alone (`zones`; any when
+//! left out, as gardening's rows), and in some biomes alone (`biomes`: a dungeon chest's biome,
+//! as a recipe lair's recipe is its biome's). A Shadow Tower wave's loot rolls the same way
 //! ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]), and a dungeon chest's prefab's
 //! tags too. A roll that names its find's effect tells its finder when it hits ([`Found`]).
 
@@ -21,7 +22,7 @@ use crate::data::DataError;
 use crate::gear::Wearer;
 use crate::loot::ItemStack;
 use crate::worldgen::mix;
-use crate::worlds::ZoneLevel;
+use crate::worlds::{Biome, ZoneLevel};
 
 /// One roll of a tag.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -33,6 +34,9 @@ pub struct Roll {
     /// The lowest and highest zone level it holds at; any when left out.
     #[serde(default)]
     pub zones: Option<[u8; 2]>,
+    /// The biomes it holds in alone, a dungeon chest's ([`RollAt::biome`]); any when left out.
+    #[serde(default)]
+    pub biomes: Vec<Biome>,
     /// Its chance in percent.
     #[serde(default = "always")]
     pub chance: f32,
@@ -121,14 +125,17 @@ fn one() -> u32 {
     1
 }
 
-/// Where rolls are drawn: the loot item's difficulty, the zone level, how many
-/// loot pieces a roll's gear gives, and who wears them.
+/// Where rolls are drawn: the loot item's difficulty, the zone level, the biome of a dungeon
+/// chest, how many loot pieces a roll's gear gives, and who wears them.
 #[derive(Clone, Copy)]
 pub struct RollAt<'a> {
     /// The Shadow Tower difficulty's index, Normal's (0) outside a run.
     pub difficulty: usize,
     /// The zone level.
     pub zone: u8,
+    /// The biome of the dungeon whose chest broke; `None` for any other loot, where a roll of
+    /// `biomes` holds nowhere.
+    pub biome: Option<Biome>,
     /// The pieces a roll's gear gives: one, or a Shadow Tower vault's loot item's 0x4E f7.
     pub pieces: u32,
     /// What the owner's active class wears, its pieces' types ([`crate::drops::wears`]); any
@@ -143,6 +150,7 @@ impl RollAt<'_> {
         Self {
             difficulty,
             zone,
+            biome: None,
             pieces: 1,
             wearer: None,
         }
@@ -229,6 +237,8 @@ impl LootTags {
                 && roll
                     .zones
                     .is_none_or(|[low, high]| (low..=high).contains(&at.zone))
+                && (roll.biomes.is_empty()
+                    || at.biome.is_some_and(|biome| roll.biomes.contains(&biome)))
         };
         let rolls = rolls.filter(holds);
         let mut drawn = Drawn::default();

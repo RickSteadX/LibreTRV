@@ -1070,7 +1070,6 @@ fn open(
 ) -> Option<(InventoryUpdate, Reward)> {
     let (items, book) = (&content.items, &content.lootboxes);
     let mut update = inventory.take(bag, at, 1).ok()?;
-    update.merge(inventory.clear_quick_slots(bag, at));
     for cost in &rule.costs {
         let count = u64::try_from(cost.count).ok()?;
         update.merge(inventory.take_prefab(&cost.prefab, count, items).ok()?);
@@ -1221,7 +1220,6 @@ impl Registry {
         let ring = ring.ok_or(InventoryRefusal::NoItem)?;
         let mut tried = player.inventory.clone();
         let mut update = tried.take(bag, at, 1)?;
-        update.merge(tried.clear_quick_slots(bag, at));
         update.merge(tried.add(&ring, &content.items, &ids, self.wall_ms(now))?);
         let (entity, account, standing) = (player.entity, player.account, player.position);
         let (used, path) = (slot.item.id, slot.item.prefab.clone());

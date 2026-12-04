@@ -1,9 +1,10 @@
 //! Liquid flow: water let in by a broken bank falls, then runs sideways down to level 1, and
 //! drains when the bank is mended; water and lava step at the aw capture's times; a flow runs
 //! over a plant and leaves it when it recedes; a pressed source turns off and on; a flow runs to
-//! rest at once; a breached lake keeps to the flow's budget; a sponge takes a flowed cell, and its
-//! source; a cornerstone picked up takes its lot's. On the made-up hub columns of
-//! [`crate::columns`], stone up to y 20, except the last test on plotted flat ground.
+//! rest at once; a lava sheet seeks the nearest drop; a breached lake keeps to the flow's budget;
+//! a sponge takes a flowed cell, and its source; a cornerstone picked up takes its lot's. On the
+//! made-up hub columns of [`crate::columns`], stone up to y 20, except the last test on plotted
+//! flat ground.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -302,6 +303,41 @@ fn a_flow_run_to_rest_at_once_lays_what_its_ticks_lay() {
     assert_eq!(levels, sheet);
     assert_eq!(changed, run[..8].to_vec());
     assert!(t.hub().flow_counts().queued == 0);
+}
+
+/// A lava sheet runs toward the nearest drop within four blocks and no other way, and fans out
+/// every way where none lies so near (OBSERVED aw, data/liquids.yaml's `seeks`).
+#[test]
+fn a_lava_sheet_seeks_the_nearest_drop_and_fans_out_where_none_lies_near() {
+    let at = |x, y| BlockPos::new(x, y, 40);
+    let lava = at(34, 21);
+    // The ground beside the lava but east, and beside the cells east of it.
+    let others = [
+        at(33, 21),
+        BlockPos::new(34, 21, 39),
+        BlockPos::new(34, 21, 41),
+        BlockPos::new(35, 21, 39),
+        BlockPos::new(36, 21, 41),
+    ];
+    // A pit two deep three blocks east of the lava, then six.
+    for pit in [37, 40] {
+        let mut t = harness(None);
+        for y in [19, 20] {
+            t.edit(1, at(pit, y), Block::Air).unwrap();
+        }
+        t.edit(1, lava, LAVA).unwrap();
+        t.registry.flow_to_rest(t.hub, &[lava]);
+        let dry: Vec<bool> = others.iter().map(|&pos| shown(&t, pos).0 == 0).collect();
+        if pit == 37 {
+            let run: Vec<(u16, u32)> = (35..=37).map(|x| shown(&t, at(x, 21))).collect();
+            assert_eq!(run, [(69, 8), (69, 7), (69, 6)], "toward the drop");
+            assert_eq!(shown(&t, at(37, 19)), (69, 0x18), "into it");
+            assert_eq!(dry, [true; 5], "no other way");
+        } else {
+            assert_eq!(dry, [false; 5], "every way");
+            assert_eq!(shown(&t, at(33, 21)), (69, 8));
+        }
+    }
 }
 
 /// The flow's budget for [`a_breached_lake_keeps_to_its_flow_budget`], small enough to reach, with

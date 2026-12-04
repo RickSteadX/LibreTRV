@@ -26,6 +26,21 @@ trvd's rule (`libretrv_world::worldgen::plaza`), at startup, over the entry's co
    columns, as today, with a warning.
 4. Protected components away from the spawn's are generated over, and counted.
 
+**The plaza blueprint** (`libretrv_world::hub_plaza`, `world.hub_plaza: blueprint`, the default; the owner's pick,
+2026-12-04). With `world.dungeon_archive`, the plaza is the archive's `poi/e_g_start_cs` (127 × 39 × 128 cells, 203
+station and NPC markers), read in place and written over the 8 × 8 columns its box covers, origin (63, 83, 64),
+unturned: its slab's top at 83, the ground height `H0`, and its raised square at 84 under the spawn (63, −1, 64)
+(INFERRED from the October and November entries: the box fills their plaza's columns, x 0 to 127, z 0 to 127). Colour
+voxels become kind 23, every cell protected with bits 29 and 30, as the captured plaza's; air fills its box where it
+holds nothing; the rest of a covered column keeps its ground under 84. The other protected columns are generated over.
+The entry's spawns: one of a marker's prefab stands on that marker, facing its way, keeping its captured parts; one of
+the old plaza's look (signs, decorations, banners, arrows) is left out; any other NPC or station stands on the nearest
+free floor cell within 24 blocks (ours). The markers no spawn took are the hub's objects, those of a prefab the install
+lacks left out. `trvd check-config` prints the counts and whether the spawn stands (OBSERVED on both entries: 126 and
+121 spawns on markers, 129 on the floor, 38 and 39 left out, 82 and 87 markers placed, the spawn standing). Without
+the archive, or with `world.hub_plaza: captured` or `map_beyond: captured`, the plaza is the captured one, with a log
+line.
+
 The seam runs along column edges. The plaza's records stop with its columns; the entry's captured block changes,
 block-entity updates and spawn-burst entities in generated columns are left out (M9 counts them), and a manifest
 origin that no source holds gets a generated column; an origin next to the plaza that the capture lacks is
@@ -385,9 +400,10 @@ the map columns as their voxels' cells, as the official worlds write their trees
 
 A blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0; glass and
 glow carry wire bit 29, which gives no item, as every official one has it ([research/drops.md](research/drops.md)
-section 1). Two more types stand in the Radiant Ruins' blueprints alone (FACT, the install): an updraft source
-(158) keeps its colour, which is its strength, its flags and bits 29 and 30, and still water (19) its turn, both
-turned with their decoration (section 11).
+section 1). An updraft source (158: the Radiant Ruins', the dino air trees', the giantlands top devices') keeps its
+colour, which is its strength, its flags and bits 29 and 30, and lifts air currents over it through whatever runs
+there (a canopy); still water (19) keeps its turn, both turned with their decoration (section 11). The dragon
+pools' lava (67) is kept as it is.
 
 ### What the official worlds hold
 
@@ -410,6 +426,14 @@ OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/l
   `e_a2_u_` trees (9.5). The tundra's objects are mostly of kinds 23, 6 and 18 (5 of 106 matched, an ice plume),
   and no blueprint matched the two-level biome's.
 - A blueprint's origin is its attachment point: the `e_f_` trees reach 6 to 9 blocks below it, their roots.
+- The wg2 capture stores (OBSERVED, objects matched to their blueprints per path, which set the growth rows): the
+  cells under the origin stand in the ground, written over it, the ground kept where the blueprint holds no cell;
+  the spires stand 3 blocks lower than the trees around them; the Prehistoric Forest grows on its floor, on its
+  canopy and (stalactites) under it, and a tree on its floor leaves no canopy in a column where its cells span the
+  canopy's (1.5 % of such columns hold some), so the air trees stand in holes of their footprint's size; the
+  giantlands rocks on its floor and trees and updraft devices on its plates (their blueprints in
+  `blueprints/2022/giantlands/environment/`). A growth denser than one a grid square draws as many candidates a
+  square as its mean, rounded up, those of a square at least 5 blocks apart (ours).
 
 ### Plants
 
@@ -609,18 +633,29 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   lairs too, 14 in the 12 aw arrival hexes; ours to keep them clear), holds dungeons by its biome's row
   (data/biomes.yaml `dungeons`): from the row's first tier on, a large dungeon at the row's chance, then 0 to 5 lair
   sites by the row's weights, each a recipe lair at the row's share (two a hex at most, while a recipe design is
-  left) or else a lair. A value is the biome's own where its captures reach the line, else today's (0.5, one site
-  at 0.5, recipe lairs drawn among the lairs): Frontier, Candy and Dragon (but its empty share) have their own,
+  left) or else a lair. The row's `density` multiplies all of it (ours, the owner's: about 2.5 times the dungeons,
+  50 blocks apart): the hex draws its sites that many times by the weights, the last draw at the factor's fraction,
+  and its large dungeon's chance and its most recipe lairs are that many times the row's. Each biome's density is
+  tuned so that its count over the dungeon sweep's 16 tier worlds is about 2.5 times the count at factor 1 with
+  the 6-block gap before; Candy (2.1) and Frontier (1.75) reach less at the cap of 10, the gap leaving no room,
+  and the Sky Realm keeps the official count (1). A value is the biome's own where its captures reach the line, else the top row's (a large
+  dungeon at 0.18, OBSERVED: 50 of the aw capture's 274 well-covered biome hexes hold one, a lower bound; today's
+  one site at 0.5 and recipe lairs drawn among the lairs): Frontier, Candy and Dragon (but its empty share) have their own,
   from the Shadows Eve weeks, Highlands its lairs, mostly from Novice, and its recipe share, from those weeks,
   the Lost Isles theirs, Peaceful the isles' (a stand-in), Tundra its recipe share, and Novice Highlands has no large dungeon. The kit is
   one of its biome's: those of the folder `world.dungeons` names, each in the biome its name says, and of the
   dungeon archive, or trvd's own lairs from the install's blueprints without either, and the captured lairs of
   `world.lairs`, each in the biome its name's first word says (outposts in none), held by its own box. A hex draws its
   designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up
-  to three tries): the large dungeon at the hex's site; a lair at the first of up to 8 points drawn evenly in the
-  hexagon about the site where its footprint stays 6 blocks clear of the hex's other dungeons, its boss spot 92
-  blocks or more from the large dungeon's plug, and the natural ground under it and around it rises and falls by 16
-  blocks at most (tuning.yaml `dungeons`). Each one's root's plug lies one cell above the median natural ground
+  to three tries): the large dungeon in the hex's square, the world-aligned square of 128 blocks (128 i to 128 i +
+  127) whose middle lies in the hex's cell nearest its site, within 128 blocks of it, its root's plug over the
+  middle and the first of its layouts that stays inside the square (FACT: the client's dungeon box is 128 × 256 ×
+  128 with the plug at (64, 100, 64); OBSERVED, the aw capture: 36 of 36 matched kits' root plugs at (64, 64) mod 128,
+  each of 43 quest boxes inside one square, 42 of them in the square this rule picks, 36 of them reaching past
+  their hex's cell and 22 past their zone); a lair at the first of up to 64 points drawn evenly in the hexagon about
+  the site where its footprint stays 50 blocks clear of the hex's other dungeons and of every large dungeon near,
+  its boss spot 92 blocks or more from those large dungeons' plugs, and the natural ground under it and around it
+  rises and falls by 16 blocks at most (tuning.yaml `dungeons`). Each one's root's plug lies one cell above the median natural ground
   around its footprint, read 2 and 4 blocks out (OBSERVED: within 1 block for 22 of 34 matched official records).
 - In a zone of two levels (the Sundered Uplands, map flag f29), half the lair sites stand on the upper level, the
   plates, and half on the floor (INFERRED from its two lair layers, `lair_giantlands_topside` and `_underside`;
@@ -632,7 +667,10 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
 - With `world.dungeon_archive`, the dungeon archive's `lair` and `shrine` kits load too, each named by its path
   (`lair/candy/cookie`), in its land folder's biome, with its path's class (data/kits.yaml). A kit stays out of every
   draw, placeable by name only, without a biome or boss spot, with the five-star tag 77, as an archive kit with a
-  piece that did not load, as a copy of an earlier source's kit, as a room, Pinnacle or lobby of the Shadow Tower
+  piece that did not load, as one no layout can be assembled from (none of its roots fits its bounds with a plug
+  answering each socket: the archive's `lair/ncn/conquest/bsodtower`; data/kits.yaml `pieces_added` gives `darktemple`
+  the one piece answering its root's socket 16, which its manifest leaves out), as a copy of an earlier
+  source's kit, as a room, Pinnacle or lobby of the Shadow Tower
   (data/shadow_tower.yaml), which places them itself, or where data/kits.yaml leaves it out (the owner's, `*_test`,
   `*_debug`). An event's kits (data/kits.yaml `events`: the Shadows Eve pumpkin lairs, the Snowfest trees
   and present lair, the Sunfest and Bunfest kits) are drawn only while `world.live_events` names the event, none by
@@ -644,10 +682,18 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   design, of its class, and left out or an event's as that kit is, and the log names each match. The kits are the
   work of the game's developers and of the players and builders the archive's CONTRIBUTORS.md credits; trvd reads
   them from the configured folder and never redistributes them.
-- It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each stands
-  in its zone. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
+- A lair stands only inside its hex's cell, 3 blocks around its pieces included; a large dungeon only in its square,
+  off the spawn shrines by 3 blocks. No two dungeons on the ground stand nearer than 50 blocks (tuning.yaml
+  `dungeons.gap`; ours, the owner's), counted along the straight line between their footprints' nearest cells,
+  their hexes' or not: a lair keeps the gap from its hex's dungeons and from every large dungeon that stands; each
+  dungeon a hex draws has a rank, a draw of its hex's, and of two large dungeons, or two lairs of two hexes, drawn
+  nearer than that, the lower gives way (an admin's placed kit always stands). A Sky Realm lair in the air keeps 6
+  blocks from its hex's others and tries 8 points (`air_gap`, `air_tries`), as before. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
   (below) reaches the spawn's plateau, or one past the world's height holds none. A redone ground's dry land under
-  the sea's level is no shore: the Uplands' floor holds lairs there.
+  the sea's level is no shore: the Uplands' floor holds lairs there. But a large dungeon whose ring (below) lies
+  under the sea at half its points or more stands on the sea: its root's plug at y 61, the sea's top plus 1, with no
+  floor or ramp, the ground and the sea under it as they were but for its cells and the air between them (OBSERVED,
+  the aw capture: the plugs of all 8 matched roots of the Lost Isles' large dungeons, five kits, at y 61).
 - Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground is
   cut down to it and lower ground raised, and eases back to the natural ground over 8 to 24 blocks around them: the
   ramp is half the largest step from the floor to that ground. Where two dungeons' ramps meet, the ground blends
@@ -733,8 +779,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
   stands at the quest chest's cell), a large dungeon's at its root's plug. A boss leaves its class's chest
-  (biomes.yaml `props.chests`): a recipe lair's `chest_quest_recipe`, whose loot tags have no rows yet, so it gives
-  trvd's one gear piece.
+  (biomes.yaml `props.chests`): a recipe lair's `chest_quest_recipe`, whose `recipe` tag gives each looter its
+  biome's Recipe (data/loot_tags.yaml, a roll's `biomes`) and no piece.
 
 With the private kits, 170 of the 173 kits that read assemble. With the three private folders, all 37 cut lairs of a
 biome match a kit (OBSERVED: each the kit it was cut from), 3 of them recipe lairs, 4 Shadows Eve pumpkins and one
@@ -763,9 +809,10 @@ lair (`a_dungeons_rooms_under_its_floor_are_air_and_the_ground_stays_around_them
 natural ground around it, and a lair's ground under and around it rising and falling by 16 blocks at most
 (`a_dungeons_floor_lies_at_the_median_ground_around_it`); a dungeon's edges easing back to the natural ground, and
 two dungeons' edges blending in bounded steps (`a_dungeons_edges_ease_back_to_the_ground_around_it`); a
-hex's large dungeon, its recipe lair and a lair once no recipe design is left, each inside its cell, apart and on its
-own floor, the lairs alone in Novice, fewer beside the large dungeon with the gap, and none over steep ground but
-where the tuning allows it (`a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row`); a wall, a kit's stone
+hex's large dungeon in its square, wider than its cell holds, its recipe lair and a lair once no recipe design is
+left, each lair inside its cell, all apart and on their own floors, the lairs alone in Novice, fewer beside the large
+dungeons with the gap, and none over steep ground but where the tuning allows it
+(`a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row`); a wall, a kit's stone
 and dirt, hard, and a tree's cells as the client is sent them
 (`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`), and a tower room's stone kept
 (`a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand`); a lair's traps turned and its

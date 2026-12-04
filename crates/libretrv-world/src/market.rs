@@ -263,7 +263,6 @@ fn take_listed(
     items: &libretrv_content::tables::ItemCatalog,
 ) -> Result<InventoryUpdate, GrantError> {
     let mut update = inventory.take(from, at, count)?;
-    update.merge(inventory.clear_quick_slots(from, at));
     let fee = u64::try_from(fee).unwrap_or_default();
     if fee > 0 {
         update.merge(inventory.take_prefab(currency, fee, items)?);

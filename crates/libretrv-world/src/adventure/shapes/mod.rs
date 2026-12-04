@@ -693,6 +693,28 @@ impl Layers {
             .map(|add| (i32::from(add.low), i32::from(add.high)))
     }
 
+    /// Takes away its `level` runs that meet `low..=high`, and its upper level's plant with the
+    /// highest of them: a decoration standing on the floor clears them in its block columns
+    /// ([`crate::adventure`]). Whether it took one.
+    pub(crate) fn clear_levels(&mut self, low: i32, high: i32) -> bool {
+        let top = self.upper_top();
+        let mut cleared = false;
+        for slot in &mut self.adds {
+            if let Some(add) = slot
+                && add.level
+                && i32::from(add.low) <= high
+                && i32::from(add.high) >= low
+            {
+                *slot = None;
+                cleared = true;
+            }
+        }
+        if self.upper_top() != top {
+            self.upper_plant = None;
+        }
+        cleared
+    }
+
     /// The highest `y` any run reaches.
     pub(crate) fn highest_add(&self) -> Option<i32> {
         (self.adds.iter().flatten())

@@ -298,6 +298,9 @@ refusals:
   host::ClassRefusal::UnknownKey: data_miss
   claims::GiftRefusal: ownership
   inventory::InventoryRefusal: ownership
+  # A quick slot asked for an item its mode does not take, which the client's own hotbar never asks
+  # (FACT, its drop handler checks first).
+  inventory::InventoryRefusal::NotForQuickSlot: misuse
   rows::RowRefusal: ownership
   error::RejectReason: misuse
   error::RejectReason::Club: ownership

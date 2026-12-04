@@ -45,8 +45,8 @@ use crate::traffic::Traffic;
 pub use crate::traffic::{Budget, BudgetPeriod};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{
-    self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, MapBeyond, MapStreamSettings,
-    STREAM_RADIUS_RANGE, StreamPacing,
+    self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, HubPlaza, MapBeyond,
+    MapStreamSettings, STREAM_RADIUS_RANGE, StreamPacing,
 };
 use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, StoreData};
 use crate::world::host::{
@@ -336,6 +336,7 @@ pub struct ServerBuilder {
     decorations: Option<Arc<Decorations>>,
     dungeons: Option<Kits>,
     sky_arrival: Option<Arc<libretrv_content::dungeon::Kit>>,
+    hub_plaza: Option<crate::world::columns::HubPlaza>,
     sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
     spawn_shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
     tower: Option<Arc<Tower>>,
@@ -427,6 +428,7 @@ impl ServerBuilder {
             decorations: None,
             dungeons: None,
             sky_arrival: None,
+            hub_plaza: None,
             sky_marker: None,
             spawn_shrines: None,
             tower: None,
@@ -698,6 +700,15 @@ impl ServerBuilder {
     #[must_use]
     pub fn sky_arrival(mut self, kit: Arc<libretrv_content::dungeon::Kit>) -> Self {
         self.sky_arrival = Some(kit);
+        self
+    }
+
+    /// The hub's plaza blueprint (for the binary, `crate::startup::load_hub_plaza`), written over
+    /// the plaza's columns with generated ground behind them (`libretrv_world::hub_plaza`); none by
+    /// default, and the plaza is the captured one.
+    #[must_use]
+    pub fn hub_plaza(mut self, plaza: crate::world::columns::HubPlaza) -> Self {
+        self.hub_plaza = Some(plaza);
         self
     }
 
@@ -1009,6 +1020,7 @@ impl ServerBuilder {
         let entry = Arc::new(with);
         let plots = entry.plots().to_vec();
         let mut hub_protection = None;
+        let mut plaza_stamp: Option<libretrv_world::hub_plaza::PlazaStamp> = None;
         let map = if messages.is_empty() && self.map_stream.is_none() {
             None
         } else {
@@ -1016,7 +1028,9 @@ impl ServerBuilder {
             let blocks = Arc::clone(&content);
             let beyond = self.map_beyond;
             let radius = self.map_stream.map(|settings| settings.radius);
+            let plaza = self.hub_plaza.clone();
             let model = tokio::task::spawn_blocking(move || {
+                let mut stamp = None;
                 let mut model = match beyond {
                     MapBeyond::Captured => {
                         let mut model = HubModel::from_entry(&messages)?;
@@ -1026,7 +1040,14 @@ impl ServerBuilder {
                         model
                     }
                     MapBeyond::Generated(settings) => {
-                        HubModel::with_plaza(&messages, &stubs, captured.as_deref(), settings)?
+                        stamp = plaza.as_ref().and_then(HubPlaza::stamp);
+                        HubModel::with_plaza(
+                            &messages,
+                            &stubs,
+                            captured.as_deref(),
+                            settings,
+                            stamp.as_ref(),
+                        )?
                     }
                 };
                 let released = model.clear_lots(&plots);
@@ -1042,10 +1063,23 @@ impl ServerBuilder {
                     .terrain(&blocks.blocks)
                     .map_err(|error| ColumnsError::Terrain(error.to_string()))?;
                 let encoded = columns::warm(&terrain, radius)?;
-                Ok::<_, ColumnsError>((terrain, block_entities, summary, protection, encoded))
+                Ok::<_, ColumnsError>((
+                    terrain,
+                    block_entities,
+                    summary,
+                    protection,
+                    encoded,
+                    stamp,
+                ))
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))?;
+            let model = model.map(
+                |(terrain, block_entities, summary, protection, encoded, stamp)| {
+                    plaza_stamp = stamp;
+                    (terrain, block_entities, summary, protection, encoded)
+                },
+            );
             if let Ok((_, _, summary, _, _)) = &model {
                 plaza_warnings(summary);
             }
@@ -1073,6 +1107,7 @@ impl ServerBuilder {
                         terrain,
                         block_entities,
                         settings: Some(settings),
+                        objects: Vec::new(),
                     })
                 }
                 (Err(error), Some(_)) => return Err(error.into()),
@@ -1096,6 +1131,7 @@ impl ServerBuilder {
                         terrain,
                         block_entities,
                         settings: None,
+                        objects: Vec::new(),
                     })
                 }
                 (Err(error), None) => {
@@ -1127,6 +1163,28 @@ impl ServerBuilder {
         // The mobs' births are built with the catalog `!spawn` checks (crate::world::host).
         let host_mobs = self.mobs.clone();
         // The players see each other as the hub entry builds them (crate::world::host).
+        // On the plaza blueprint the entry's spawns stand on its markers or its floor, and the
+        // markers no spawn took are the hub's objects (libretrv_world::hub_plaza).
+        let mut map = map;
+        let entry = match (map.as_mut(), &plaza_stamp, &self.hub_plaza) {
+            (Some(map), Some(stamp), Some(plaza)) => {
+                let (on, placement) =
+                    columns::stand_on_plaza(&entry, stamp, &map.terrain, &plaza.known);
+                info!(
+                    blueprint = stamp.name(),
+                    %placement,
+                    "the hub's plaza is the blueprint: the entry's spawns stand on it"
+                );
+                if !placement.spawn_stands {
+                    warn!(
+                        "the hub entry's spawn point does not stand on the plaza blueprint's floor"
+                    );
+                }
+                map.objects = placement.objects;
+                Arc::new(on)
+            }
+            _ => entry,
+        };
         // Generated ground behind the plaza replaces the captured ground there, so the entry's
         // entities standing on it are left out (docs/worldgen.md section 1).
         let entry = match map.as_ref().and_then(|map| plaza_origins(&map.terrain)) {
@@ -1565,6 +1623,7 @@ async fn geode_ground(
         terrain,
         block_entities,
         settings: stream,
+        objects: Vec::new(),
     };
     Ok(GeodeGround { entry, map, bounds })
 }

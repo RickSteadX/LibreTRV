@@ -157,8 +157,9 @@ static KINDS: LazyLock<Vec<Is>> = LazyLock::new(|| {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    use libretrv_store::Store;
+    use libretrv_store::{Store, WorldId};
 
     use super::super::shapes::{
         ComposeAt, DEFAULT_REACH, Layers, LiquidKind, SettleAt, Settled, Shape,
@@ -168,7 +169,7 @@ mod tests {
     use crate::geom::BlockPos;
     use crate::test_rig::{flat_hub, palette, registry};
     use crate::worlds::{Biome, ZoneLevel};
-    use crate::{BlockCatalog, ClassCatalog, WorldContent, WorldFactory, WorldSpec};
+    use crate::{BlockCatalog, ClassCatalog, Registry, WorldContent, WorldFactory, WorldSpec};
 
     /// A made-up shape of flat ground at 100 in map columns, on every fourth row of them a sheet
     /// of still lava flush with its top, beside a pit two deep east of it, and four columns on one
@@ -241,14 +242,22 @@ mod tests {
         }
     }
 
-    /// Made-up still lava and plasma beside lower ground spill as their columns first go out
-    /// (what the send's looks leave, the ticks finish): level 8 over the pit's edge, a fall into
-    /// it, then a level less a block, the spills at rest: a flow woken over them changes nothing.
-    #[test]
-    fn still_lava_and_plasma_beside_lower_ground_spill_as_their_columns_go_out() {
+    /// A world of [`Pits`] ground, and the origins of its first lava map column past the
+    /// spawn's plateau.
+    fn pits_world() -> (Registry, WorldId, [i32; 2]) {
+        pits_world_with(None)
+    }
+
+    /// [`pits_world`] whose flow reads `liquids` for data/liquids.yaml where given.
+    fn pits_world_with(liquids: Option<&str>) -> (Registry, WorldId, [i32; 2]) {
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[crate::test_rig::class("knight")]).unwrap();
-        let content = Arc::new(WorldContent::new(blocks, classes));
+        let mut content = WorldContent::new(blocks, classes);
+        if let Some(text) = liquids {
+            let data = crate::data::Data::clone(crate::data::Data::builtin());
+            content.data = Arc::new(data.with_liquids(text).unwrap());
+        }
+        let content = Arc::new(content);
         let flat = flat_hub(&content.blocks);
         let blocks = content.blocks.clone();
         let factory = move |spec: &WorldSpec<'_>| {
@@ -267,12 +276,25 @@ mod tests {
         let world = registry
             .tier_world(&mut store, ZoneLevel::NOVICE, 0, 1)
             .unwrap();
-        let instance = registry.instance_mut(world).unwrap();
-        let ground = instance.adventure_ground().unwrap();
+        let ground = registry
+            .instance_mut(world)
+            .unwrap()
+            .adventure_ground()
+            .unwrap();
         let [sx, sz] = ground.spawn_column();
-        // The lava's and the plasma's map columns, past the spawn's plateau.
         let x = (sx + 64).div_euclid(128) * 128 + 128;
         let z = (sz + 64).div_euclid(64) * 64 + 80;
+        (registry, world, [x, z])
+    }
+
+    /// Made-up still lava and plasma beside lower ground spill as their columns first go out
+    /// (what the send's looks leave, the ticks finish): level 8 over the pit's edge, a fall into
+    /// it, then a level less a block, the spills at rest: a flow woken over them changes nothing.
+    #[test]
+    fn still_lava_and_plasma_beside_lower_ground_spill_as_their_columns_go_out() {
+        // The lava's and the plasma's map columns, past the spawn's plateau.
+        let (mut registry, world, [x, z]) = pits_world();
+        let instance = registry.instance_mut(world).unwrap();
         instance.settle_loaded(&[[x, z], [x + 64, z]]);
         instance.flow_to_rest(&[]);
 
@@ -299,5 +321,73 @@ mod tests {
             "the spills' cells and none else"
         );
         assert_eq!(instance.flow_to_rest(&spilled), [], "at rest");
+    }
+
+    /// Lava columns sent once a send's load looks ran out settle at the next ticks, oldest
+    /// first, while other flows hold the queue at its cap: a full queue drops none of their
+    /// settles, which nothing would wake again.
+    #[test]
+    fn columns_sent_past_the_load_looks_settle_at_the_ticks_though_the_queue_is_full() {
+        let (mut registry, world, [x, z]) = pits_world();
+        let instance = registry.instance_mut(world).unwrap();
+        // Lava sheets east of the sent ones, woken a cell at a time until the queue drops one.
+        let sheets = (1..6).flat_map(|a| (0..5).map(move |b| [x + 128 * a, z + 64 * b]));
+        let cells = sheets.flat_map(|[ox, oz]| {
+            (0..256).map(move |i| BlockPos::new(ox + i / 16, 100, oz + i % 16))
+        });
+        for cell in cells {
+            instance.wake_changes(&[cell], &[]);
+            if instance.flow_counts().dropped > 0 {
+                break;
+            }
+        }
+        assert!(instance.flow_counts().dropped > 0, "the queue at its cap");
+
+        let sent: Vec<[i32; 2]> = (0..9).map(|b| [x, z + 64 * b]).collect();
+        instance.settle_loaded(&sent);
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            now += Duration::from_millis(50);
+            instance.tick_liquids(now);
+        }
+        for [ox, oz] in sent {
+            // Level 8 over each pit's edge.
+            let edge = instance
+                .cell_at(BlockPos::new(ox + 16, 100, oz), false)
+                .unwrap();
+            assert_eq!(
+                (edge.kind, edge.data),
+                (69, 8),
+                "the column at ({ox}, {oz})"
+            );
+        }
+    }
+
+    /// The spills a world's columns settle as they first go out are its own, as its ground is:
+    /// past the layer's `layer_most` they still spill whole, and the flow of a change after them
+    /// still lays its cells.
+    #[test]
+    fn spills_settled_at_load_leave_the_layers_cap_to_the_flows_of_changes() {
+        let text = include_str!("../../../../data/liquids.yaml");
+        let small = text.replace("layer_most: 65536", "layer_most: 100");
+        assert_ne!(small, text, "liquids.yaml's layer_most");
+        let (mut registry, world, [x, z]) = pits_world_with(Some(&small));
+        let instance = registry.instance_mut(world).unwrap();
+        // The lava's and the plasma's spills: 9 cells a row of 16 each, past the cap of 100.
+        instance.settle_loaded(&[[x, z], [x + 64, z]]);
+        instance.flow_to_rest(&[]);
+        assert_eq!(
+            instance.flow_counts().layer,
+            2 * 16 * 9,
+            "both spills whole"
+        );
+
+        // A change at the east edge of another lava sheet, never sent: its flow over the pit's
+        // edge.
+        let edge = BlockPos::new(x + 16, 100, z + 64);
+        instance.wake_changes(&[BlockPos::new(x + 15, 100, z + 64)], &[]);
+        instance.flow_to_rest(&[]);
+        let cell = instance.cell_at(edge, false).unwrap();
+        assert_eq!((cell.kind, cell.data), (69, 8), "the change's flow");
     }
 }

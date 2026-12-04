@@ -298,6 +298,11 @@ tables:
       - {p: 25, table: chaos_featured_current}              # "Current Item of the Week"
       - {p: 65, table: chaos_featured_previous}             # "A Previous Item of the Week"
       - {p: 10, table: chaos_chaotic}
+  # The Starter Chaos Chest (chaoschest_starter_notrade) has its own three tags (FACT) and no source for them; each
+  # draws the Chaos Chest's table at the same odds (the owner's choice, 2026-12-04). The box stays its own and bound.
+  chaoschest_commonitems_starter: {src: ours, rows: [{p: 1, table: chaoschest_commonitems}]}
+  chaoschest_uncommonitems_starter: {src: ours, rows: [{p: 1, table: chaoschest_uncommonitems}]}
+  chaoschest_rareitems_starter: {src: ours, rows: [{p: 1, table: chaoschest_rareitems}]}
   # The weekly item, fixed: the Chaos Mega-Core, featured for weeks in 2026.
   chaos_featured_current:
     src: DOC-COMMUNITY

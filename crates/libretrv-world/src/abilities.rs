@@ -106,6 +106,7 @@ use crate::energy::{EnergyRule, Spend};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::instance::{Instance, Player};
+use crate::inventory::QuickSlotMode;
 use crate::mobs::leap::{CHARGE_LABEL, NO_JUMP};
 use crate::motion::{FALL_LIMIT, PLAYER_BOUNDS, PLAYER_GRAVITY, Terrain, body_box, sweep};
 use crate::registry::Registry;
@@ -3420,6 +3421,11 @@ impl Instance {
             return events;
         }
         if let AbilityInput::Mode(mode) = input {
+            let hotbar = QuickSlotMode::from_number(mode);
+            let player = self.player_mut(session);
+            if let (Some(player), Some(hotbar)) = (player, hotbar) {
+                player.inventory.quick_slots_mut().set_mode(hotbar);
+            }
             return self.sim.set_mode(session, mode, now);
         }
         if let AbilityInput::Fish(fish) = input {

@@ -17,18 +17,31 @@ use libretrv_world::{
 use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
 
 const POTION: &str = "item/zq_potion";
+/// A scroll, another item the adventure mode's quick slots take.
+const SCROLL: &str = "item/zq_scroll";
 const BLOCK: &str = "placeable/zq_block";
 /// A Shadow hat: equipment above Resplendent, which a trash keeps in the Deleted list.
 const HAT: &str = "equipment/zq_hat";
+/// A sword, equipment of no 0x68 as the install's.
+const SWORD: &str = "equipment/zq_sword";
+/// A mysticism potion, drunk from the bag.
+const DRINK: &str = "item/consumable/mysticism/potion/zq_drink";
 /// Gear that waits for its owner's `Loot`: a common ring and an epic one.
 const RING: &str = "equipment/zq_ring";
 const EPIC_RING: &str = "equipment/zq_epic_ring";
 
+/// The items, their components as the install's: 0x62 and 0x68 on the potion and the block, the
+/// placement tool 0x64 on the block, neither 0x68 nor 0x64 on equipment.
 fn items() -> ItemCatalog {
     let item = |path: &str, category: &str| ItemDef {
         category: category.into(),
         stackable: true,
         name_key: format!("{}_name", path.rsplit('/').next().unwrap_or(path)),
+        components: if category == "Blocks" {
+            vec![0x00, 0x62, 0x68, 0x64]
+        } else {
+            vec![0x00, 0x62, 0x68]
+        },
         ..ItemDef::new(path)
     };
     let hat = ItemDef {
@@ -58,10 +71,29 @@ fn items() -> ItemCatalog {
         name_key: format!("{}_name", path.rsplit('/').next().unwrap_or(path)),
         ..ItemDef::new(path)
     };
+    let sword = ItemDef {
+        category: "Equipment".into(),
+        item_type: item_type::WEAPON_MELEE,
+        equip: Some(Equip {
+            slot_type: slot_type::WEAPON,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new(SWORD)
+    };
+    let drink = ItemDef {
+        tags: vec![libretrv_world::boosts::POTION_TAG.into()],
+        spawns: vec!["effects/mysticism/potion/zq_drink_apply".into()],
+        ..item(DRINK, "Items")
+    };
     ItemCatalog::from_items(vec![
         item(POTION, "Items"),
+        item(SCROLL, "Items"),
         item(BLOCK, "Blocks"),
         hat,
+        sword,
+        drink,
         gear(RING, item_rarity::COMMON),
         gear(EPIC_RING, item_rarity::EPIC),
     ])
@@ -1034,6 +1066,236 @@ fn a_players_moves_tell_it_every_slot_and_the_others_the_bags() {
     );
 }
 
+/// A quick slot takes only what its mode takes (FACT, `FUN_140788f10`): the adventure mode's the
+/// potion, never the hat, which the authority refuses with nothing changed and no answer (FACT,
+/// `FUN_1407896f0`), nor the build mode the potion; and a quick slot a store kept naming the hat
+/// clears at the next world entry, as the authority's entry check clears it (FACT,
+/// `FUN_140789b50`).
+#[test]
+fn a_quick_slot_refuses_equipment_and_a_world_entry_clears_one_naming_it() {
+    use libretrv_world::inventory::QUICK_SLOTS_KEY;
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let loot = vec![ItemStack::new(POTION, 2), ItemStack::new(HAT, 1)];
+    t.registry
+        .drop_loot(world, drop_for(1, loot), Instant::now())
+        .unwrap();
+    // The potion in the bag's slot 0, the hat in its slot 1: globals 0 and 1.
+    let quick = |mode, global| InventoryRequest::QuickSlot {
+        mode,
+        index: 0,
+        global,
+    };
+    let before = t.registry.inventory(SessionId(1)).cloned();
+    for (mode, global) in [(QuickSlotMode::Adventure, 1), (QuickSlotMode::Build, 0)] {
+        let asked =
+            t.registry
+                .inventory_request(SessionId(1), quick(mode, global), Instant::now(), 0);
+        let refused = InventoryError::Refused(InventoryRefusal::NotForQuickSlot);
+        assert_eq!(asked, Err(refused), "{mode:?}");
+    }
+    assert_eq!(t.registry.inventory(SessionId(1)).cloned(), before);
+    // The potion took the first adventure index as it came; the second
+    // takes it too.
+    let adventure = before
+        .unwrap()
+        .quick_slots()
+        .of(QuickSlotMode::Adventure)
+        .to_vec();
+    assert_eq!(adventure, [0, -1]);
+    let second = InventoryRequest::QuickSlot {
+        mode: QuickSlotMode::Adventure,
+        index: 1,
+        global: 0,
+    };
+    let events = (t.registry).inventory_request(SessionId(1), second, Instant::now(), 0);
+    assert_eq!(recipients(&events.unwrap()), [1].into());
+    // A store written before the rule: the adventure mode's second index names the hat.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let mut meta = t.store.profile().load(alice).unwrap().meta.unwrap().value;
+    let extra = meta.extra.get_or_insert_with(|| serde_json::json!({}));
+    extra[QUICK_SLOTS_KEY]["0"] = serde_json::json!([0, 1]);
+    t.store
+        .profile()
+        .upsert_profile_meta_local(alice, &meta)
+        .unwrap();
+    t.join(2, alice);
+    let after = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!(after.quick_slots().of(QuickSlotMode::Adventure), [0, -1]);
+}
+
+/// An item that comes into a bag slot fills the current mode's first empty quick slot when the
+/// mode takes it (FACT: the authority's 0x5E hears it, `FUN_140789010`, and fills the index,
+/// `FUN_1407887e0`), told to its player in the same update as the bag's change: a potion picked
+/// up takes the adventure mode's first index; a sword none; more potions onto the stack, a count
+/// change alone, nothing; a drink the second index; a scroll, with both taken, none.
+#[test]
+fn a_potion_picked_up_fills_the_first_empty_adventure_slot_and_a_sword_or_a_full_bar_none() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let mut pick_up = |prefab, count| {
+        let loot = drop_for(1, vec![ItemStack::new(prefab, count)]);
+        let outcome = t.registry.drop_loot(world, loot, Instant::now()).unwrap();
+        let told = to(&outcome.events, 1)
+            .into_iter()
+            .find_map(|event| match event {
+                WorldEvent::InventoryChanged { update, .. } => Some(update.quick_slots),
+                _ => None,
+            });
+        let inventory = t.registry.inventory(SessionId(1)).unwrap();
+        let adventure = inventory
+            .quick_slots()
+            .of(QuickSlotMode::Adventure)
+            .to_vec();
+        (told.unwrap_or_default(), adventure)
+    };
+    let filled = |index, global| {
+        vec![libretrv_world::inventory::QuickSlotChange {
+            mode: QuickSlotMode::Adventure,
+            index,
+            global,
+        }]
+    };
+    assert_eq!(pick_up(POTION, 1), (filled(0, 0), vec![0, -1]));
+    assert_eq!(pick_up(SWORD, 1), (Vec::new(), vec![0, -1]));
+    assert_eq!(pick_up(POTION, 4), (Vec::new(), vec![0, -1]));
+    assert_eq!(pick_up(DRINK, 1), (filled(1, 2), vec![0, 2]));
+    assert_eq!(pick_up(SCROLL, 1), (Vec::new(), vec![0, 2]));
+}
+
+/// The current mode is the one the player's last `SetMode` named, the adventure mode at its join
+/// (FACT, `FUN_140789550`; 0x5E field 1's default 0): in the build mode a block picked up fills
+/// the build mode's first quick slot and a potion none.
+#[test]
+fn in_the_build_mode_a_block_picked_up_fills_the_build_bar_and_a_potion_none() {
+    use libretrv_world::abilities::AbilityInput;
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let mode = |t: &Harness| {
+        let inventory = t.registry.inventory(SessionId(1)).unwrap();
+        inventory.quick_slots().mode()
+    };
+    assert_eq!(mode(&t), QuickSlotMode::Adventure);
+    (t.registry).ability_input(SessionId(1), AbilityInput::Mode(1), Instant::now());
+    assert_eq!(mode(&t), QuickSlotMode::Build);
+    let loot = vec![ItemStack::new(BLOCK, 5), ItemStack::new(POTION, 1)];
+    t.registry
+        .drop_loot(world, drop_for(1, loot), Instant::now())
+        .unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let quick = inventory.quick_slots();
+    assert_eq!(quick.of(QuickSlotMode::Build)[..2], [200, -1]);
+    assert_eq!(quick.of(QuickSlotMode::Adventure), [-1, -1]);
+}
+
+/// A quick slot names a bag slot, not an item: when its item leaves the slot the quick slot
+/// clears, as the authority's (FACT: `FUN_14074ca90` tells the PlayerInventory's listeners an item
+/// left a slot, and the 0x5E's clears every index naming it, `FUN_140789050`, `FUN_140788960`), so
+/// a sword that drops into the slot of a potion drunk to its last, or of one trashed, is in no
+/// quick slot.
+#[test]
+fn a_quick_slot_clears_when_its_potion_is_used_up_or_trashed_and_names_no_sword_dropped_there() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let bag = ContainerKind::Adventure;
+    let drop = |t: &mut Harness, prefab| {
+        let loot = drop_for(1, vec![ItemStack::new(prefab, 1)]);
+        t.registry.drop_loot(world, loot, Instant::now()).unwrap();
+    };
+    let request = |t: &mut Harness, request| {
+        (t.registry)
+            .inventory_request(SessionId(1), request, Instant::now(), 0)
+            .unwrap();
+    };
+    let quick = |index, global| InventoryRequest::QuickSlot {
+        mode: QuickSlotMode::Adventure,
+        index,
+        global,
+    };
+    let adventure = |t: &Harness| {
+        let inventory = t.registry.inventory(SessionId(1)).unwrap();
+        inventory
+            .quick_slots()
+            .of(QuickSlotMode::Adventure)
+            .to_vec()
+    };
+    // Drunk to its last.
+    drop(&mut t, DRINK);
+    request(&mut t, quick(0, 0));
+    assert_eq!(adventure(&t), [0, -1]);
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let drink = inventory.container(bag).unwrap().get(0).unwrap().item.id;
+    let drink = i64::try_from(drink.0).unwrap();
+    (t.registry)
+        .use_potion(SessionId(1), drink, Instant::now())
+        .unwrap();
+    assert_eq!(adventure(&t), [-1, -1]);
+    drop(&mut t, SWORD);
+    assert_eq!(held(&t.registry, 1, bag, 0), Some((SWORD.into(), 1)));
+    assert_eq!(adventure(&t), [-1, -1]);
+    // Trashed.
+    drop(&mut t, POTION);
+    request(&mut t, quick(1, 1));
+    let trash = InventoryRequest::Trash {
+        container: bag,
+        at: 1,
+        count: 1,
+    };
+    request(&mut t, trash);
+    assert_eq!(adventure(&t), [-1, -1]);
+    drop(&mut t, SWORD);
+    assert_eq!(held(&t.registry, 1, bag, 1), Some((SWORD.into(), 1)));
+    assert_eq!(adventure(&t), [-1, -1]);
+}
+
+/// A swap of a potion with a sword: the potion leaves its slot, so the quick slot naming it
+/// clears, and the authority puts the potion, come into the sword's slot, in its mode's first
+/// empty index that takes it (FACT, `FUN_140789010`, `FUN_1407887e0`): the quick slot goes with
+/// the potion and never names the sword.
+#[test]
+fn a_potions_quick_slot_goes_with_it_in_a_swap_and_never_names_the_sword() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let loot = vec![ItemStack::new(POTION, 2), ItemStack::new(SWORD, 1)];
+    t.registry
+        .drop_loot(world, drop_for(1, loot), Instant::now())
+        .unwrap();
+    let bag = ContainerKind::Adventure;
+    let mut request = |request| {
+        t.registry
+            .inventory_request(SessionId(1), request, Instant::now(), 0)
+            .unwrap()
+    };
+    request(InventoryRequest::QuickSlot {
+        mode: QuickSlotMode::Adventure,
+        index: 0,
+        global: 0,
+    });
+    request(InventoryRequest::Swap {
+        container: bag,
+        from: 0,
+        to: 1,
+        count: 2,
+    });
+    assert_eq!(held(&t.registry, 1, bag, 0), Some((SWORD.into(), 1)));
+    assert_eq!(held(&t.registry, 1, bag, 1), Some((POTION.into(), 2)));
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(
+        inventory.quick_slots().of(QuickSlotMode::Adventure),
+        [1, -1]
+    );
+}
+
 #[test]
 fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
     let mut t = harness();
@@ -1075,7 +1337,8 @@ fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
         at: 1,
         count: 1,
     });
-    // The quick slot of adventure mode 1 names the bag's slot 0.
+    // The quick slot of adventure mode 1 names the bag's slot 0, which the potions took the
+    // first index of as they came: that one clears.
     let events = request(InventoryRequest::QuickSlot {
         mode: QuickSlotMode::Adventure,
         index: 1,
@@ -1084,7 +1347,7 @@ fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
     match &to(&events, 1)[0] {
         WorldEvent::InventoryChanged { update, .. } => {
             assert!(update.changes.is_empty());
-            assert_eq!(update.quick_slots.len(), 1);
+            assert_eq!(update.quick_slots.len(), 2);
         }
         other => panic!("{other:?}"),
     }

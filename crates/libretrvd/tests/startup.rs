@@ -776,7 +776,8 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The binary serves on a 103-457 install `TRV_INSTALL` names and stops cleanly on SIGTERM.
+/// The binary serves on the install `TRV_INSTALL` names, with that build's profile, and stops
+/// cleanly on SIGTERM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_binary_serves_and_stops_on_sigterm() {
     let Some(install) = std::env::var_os("TRV_INSTALL").map(PathBuf::from) else {
@@ -877,8 +878,9 @@ protocol:
         .unwrap();
     let pid = child.id();
 
-    // Ready once the admin socket answers.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    // Ready once the admin socket answers. A debug build loads the install's content in about
+    // 30 s alone (2026-12-04), longer beside the other tests.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     let mut admin = loop {
         if let Ok(client) = libretrv_admin::AdminClient::connect(&socket).await {
             break client;
@@ -893,8 +895,9 @@ protocol:
         .call_as(&libretrv_admin::Request::Status)
         .await
         .unwrap();
-    let build = status.build_profile.unwrap_or_default();
-    assert!(build.starts_with("STABLE-103-457"), "{build}");
+    let manifest = install.join("manifest.txt");
+    let version = libretrv_content::fingerprint::read_manifest_version(&manifest).unwrap();
+    assert_eq!(status.build_profile, Some(version));
     let telemetry: libretrv_admin::results::TelemetryReport = admin
         .call_as(&libretrv_admin::Request::TelemetryReport(
             libretrv_admin::TelemetryReportParams::default(),

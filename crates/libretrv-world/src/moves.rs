@@ -152,7 +152,7 @@ impl Registry {
                     mode,
                     index,
                     global,
-                } => inventory.set_quick_slot(mode, index, global)?,
+                } => inventory.set_quick_slot(mode, index, global, items)?,
             };
             let quick_slots =
                 (!update.quick_slots.is_empty()).then(|| inventory.quick_slots_json());

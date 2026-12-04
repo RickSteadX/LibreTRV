@@ -42,6 +42,8 @@ struct Col {
     water: Option<(i32, Vec<(u16, u32)>)>,
     /// Whether ground stands over air over its floor, the canopy aside: a cave.
     cave: bool,
+    /// Whether an air current rises in it.
+    updraft: bool,
     /// Whether its soil (grass and dirt) reaches the soil tree's depth exactly.
     soil_tree: bool,
     /// The distance to another zone's warped outline.
@@ -81,16 +83,42 @@ impl Col {
         let cave = over
             .iter()
             .any(|run| block_kinds::collides(run.cell.kind) && GROUND.contains(&run.cell.kind));
+        let updraft = (over.iter()).any(|run| run.cell.kind == crate::adventure::sky::AIR_CURRENT);
         Some(Self {
             floor,
             top,
             canopy,
             water,
             cave,
+            updraft,
             soil_tree,
             border,
         })
     }
+}
+
+/// The sizes of the 4-connected clusters of the block columns of `cols` that are `held`
+/// (dino_accept.py's `comps`).
+fn clusters(cols: &HashMap<[i32; 2], Col>, held: impl Fn(&Col) -> bool) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let mut sizes = Vec::new();
+    for (&at, col) in cols {
+        if !held(col) || !seen.insert(at) {
+            continue;
+        }
+        let (mut queue, mut size) = (VecDeque::from([at]), 0);
+        while let Some([x, z]) = queue.pop_front() {
+            size += 1;
+            for [dx, dz] in AROUND {
+                let next = [x + dx, z + dz];
+                if cols.get(&next).is_some_and(&held) && seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    sizes
 }
 
 /// The counted block columns of each world, by position.
@@ -264,6 +292,14 @@ impl Extra for Jungle {
         m.set("water_top_60_pct", [pct(at_60.count(), wet.len(), 100.0)]);
         m.set("wet_pct", [pct(wet.len(), n, 0.0)]);
         m.set("canopy_columns_pct", [pct(covered.len(), n, 0.0)]);
+        // The canopy's holes of 4 columns or more and the updrafts' clusters (dino_accept.py).
+        let per_10k = |count: usize| 1e4 * count as f64 / n.max(1) as f64;
+        let holes = (worlds.iter())
+            .flat_map(|cols| clusters(cols, |c| c.canopy.is_empty()))
+            .filter(|&size| size >= 4);
+        m.set("canopy_holes_per_10k", [per_10k(holes.count())]);
+        let updrafts = (worlds.iter()).flat_map(|cols| clusters(cols, |c| c.updraft));
+        m.set("updrafts_per_10k", [per_10k(updrafts.count())]);
         let slab = |c: &Col| -> [i32; 2] {
             let (low, high) = (c.floor + 31, c.floor + 40);
             let inside = |&[a, b]: &[i32; 2]| (b.min(high) - a.max(low) + 1).max(0);

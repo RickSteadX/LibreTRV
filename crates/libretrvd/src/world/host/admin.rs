@@ -602,7 +602,7 @@ impl WorldHost {
                 if !fits(hex) {
                     return Err(WorldError::InvalidConfig(format!(
                         "{kit} does not fit in the hex at {x}, {z}: it lies in no biome's land, \
-                         by the spawn, or the kit leaves its hex"
+                         by the spawn, or the kit leaves its square or the world's height"
                     )));
                 }
                 hex

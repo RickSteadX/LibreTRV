@@ -660,8 +660,8 @@ fn a_voxel_writes_its_type_and_colour() {
             Some(kind)
         );
     }
-    // Anchors, markers, flowing water and lava stay out.
-    for kind in [4, 5, 8, 34, 38, 39, 65, 67] {
+    // Anchors, markers, flowing water and fake air stay out.
+    for kind in [4, 5, 8, 34, 38, 39, 65] {
         assert_eq!(decorations::voxel_cell(&voxel(kind)), None, "{kind}");
     }
     let blueprint = libretrv_content::Blueprint {
@@ -704,9 +704,15 @@ fn decorations_grow_inside_their_zones() {
         let zone = g.zone_at(x, z).unwrap();
         let biome = g.recipe().zones[zone].biome;
         *per_biome.entry(biome).or_default() += 1;
-        // On the ground above the shore and the water, by its zone's growth, away from the spawn.
+        // On the ground above the shore and the water (a sunk blueprint lower), by its zone's
+        // growth, away from the spawn.
         let height = g.height(x, z);
-        assert_eq!(y, height + 1, "{decoration:?}");
+        let sunk = g.recipe().zones[zone]
+            .row()
+            .growth
+            .sunk
+            .get(&decoration.name);
+        assert_eq!(y, height + 1 - sunk.copied().unwrap_or(0), "{decoration:?}");
         assert!(height > g.water_top(x, z) + 1);
         assert!(
             g.recipe().zones[zone]
@@ -726,28 +732,38 @@ fn decorations_grow_inside_their_zones() {
             assert_eq!(g.zone_at(x + tx, z + tz), Some(zone), "{decoration:?}");
         }
     }
-    // Two spots never share a square or crowd each other.
+    // Two spots never crowd each other: those of a square stand apart, and those of two squares
+    // farther.
     for (i, a) in placed.iter().enumerate() {
         for b in &placed[i + 1..] {
             let apart = (a.origin[0] - b.origin[0])
                 .abs()
                 .max((a.origin[2] - b.origin[2]).abs());
-            assert!(apart > 2 * DECOR_MARGIN, "{a:?} {b:?}");
+            let square =
+                |at: [i32; 3]| (at[0].div_euclid(DECOR_GRID), at[2].div_euclid(DECOR_GRID));
+            let least = if square(a.origin) == square(b.origin) {
+                DECOR_MARGIN
+            } else {
+                2 * DECOR_MARGIN
+            };
+            assert!(apart > least, "{a:?} {b:?}");
         }
     }
-    // The biomes grow about as densely as their growth says, per column of dry land.
-    let mut columns: BTreeMap<Biome, u32> = BTreeMap::new();
+    // The biomes grow about as densely as their zones' growth says, per column of dry land.
+    let mut expected: BTreeMap<Biome, f64> = BTreeMap::new();
     for x in (box_.0[0]..=box_.1[0]).step_by(8) {
         for z in (box_.0[1]..=box_.1[1]).step_by(8) {
             if let Some(zone) = g.zone_at(x, z)
                 && g.height(x, z) > g.water_top(x, z) + 1
             {
-                *columns.entry(g.recipe().zones[zone].biome).or_default() += 64;
+                let zone = &g.recipe().zones[zone];
+                let stands = zone.row().growth.density * 64.0 / 10_000.0;
+                *expected.entry(zone.biome).or_default() += stands;
             }
         }
     }
     for (biome, count) in per_biome {
-        let expected = biome.row().growth.density * f64::from(columns[&biome]) / 10_000.0;
+        let expected = expected[&biome];
         if expected >= 30.0 {
             let ratio = f64::from(count) / expected;
             assert!(
@@ -764,7 +780,7 @@ fn decorations_fill_the_air_of_their_columns() {
     let g = decorated(3, 77);
     assert_ne!(bare.profile(), g.profile());
     let placed = g.decorations_in([-900, -900], [900, 900]);
-    let mut checked = 0;
+    let (mut checked, mut roots) = (0, 0);
     for decoration in placed.iter().take(12) {
         let [x, y, z] = decoration.origin;
         let origin = column_origin(x, z);
@@ -778,9 +794,10 @@ fn decorations_fill_the_air_of_their_columns() {
                         with.cell(lx, wy as usize, lz),
                         without.cell(lx, wy as usize, lz),
                     );
-                    if wy <= floor {
-                        // The ground and the water stay as they are.
-                        assert_eq!(a, b, "({wx}, {wy}, {wz})");
+                    if wy <= floor && a != b {
+                        // The ground and the water stay as they are, but for the roots.
+                        assert_eq!(a.map(|cell| cell.kind), Some(21), "({wx}, {wy}, {wz})");
+                        roots += 1;
                     } else if a != b {
                         assert_eq!(a.map(|cell| cell.kind), Some(21));
                         checked += 1;
@@ -801,10 +818,202 @@ fn decorations_fill_the_air_of_their_columns() {
         );
         assert!(g.solid(x, y, z) && !bare.solid(x, y, z));
         assert!(g.top_solid(x, z) > g.height(x, z));
-        // The root underground keeps the ground's cell.
-        assert_eq!(g.cell(x, y - 2, z), bare.cell(x, y - 2, z));
+        // The root stands in the ground, read alone as its column holds it.
+        let root = g.cell(x, y - 2, z);
+        assert_eq!(root.kind, 21, "{decoration:?}");
+        let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        assert_eq!(with.cell(lx, (y - 2) as usize, lz), Some(root));
     }
-    assert!(checked > 0);
+    assert!(checked > 0 && roots > 0);
+}
+
+/// Every name the biomes' growth lists as `decoration`.
+fn grown_as(decoration: impl Fn(&str) -> Decoration) -> Arc<Decorations> {
+    Arc::new(Decorations::new(
+        (decorations::growth_names().into_iter()).map(decoration),
+    ))
+}
+
+#[test]
+fn an_updraft_source_lifts_air_through_whatever_runs_over_it() {
+    use crate::columns::{NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT};
+    let wood = Cell {
+        kind: 21,
+        data: 0x40_2010,
+        light: 0,
+    };
+    let source = Cell {
+        kind: sky::UPDRAFT_SOURCE,
+        data: 20 | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
+        light: 0,
+    };
+    // A source three over the origin, a lid at 12 and another tree's trunk beside.
+    let tree = |name: &str| {
+        let cells = [([0, 3, 0], source), ([0, 12, 0], wood), ([1, 0, 0], wood)];
+        Decoration::new(name, cells)
+    };
+    let g = ground(3, 77).with_decorations(grown_as(tree));
+    let placed = g.decorations_in([-900, -900], [900, 900]);
+    assert!(placed.len() > 10);
+    for decoration in placed.iter().take(10) {
+        let [x, y, z] = decoration.origin;
+        let origin = column_origin(x, z);
+        let column = g.column(origin).unwrap();
+        let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        // The current rises from the source to the lid, losing one a block, read alone as in
+        // its column; none rises over the lid.
+        for dy in 4..12 {
+            // Its value the strength less the blocks over the source, with the source's turn.
+            let current = Cell {
+                kind: sky::AIR_CURRENT,
+                data: (20 - (dy - 3)) as u32 | u32::from(decoration.turns) << 27,
+                light: crate::columns::SKY_LIGHT,
+            };
+            assert_eq!(g.cell(x, y + dy, z), current, "{decoration:?} {dy}");
+            assert_eq!(column.cell(lx, (y + dy) as usize, lz), Some(current));
+        }
+        assert_ne!(g.cell(x, y + 13, z).kind, sky::AIR_CURRENT);
+        assert!(!g.solid(x, y + 5, z));
+    }
+}
+
+#[test]
+fn a_cell_read_alone_matches_its_column_among_decorations() {
+    // The Prehistoric Forest (tier 7): crowns over lower ground, roots, a cleared canopy and its
+    // plants, every cell of map columns holding decorations, read alone on a ground of its own.
+    let (made, alone) = (decorated(7, 5), decorated(7, 5));
+    let placed = made.decorations_in([-1_500, -1_500], [1_500, 1_500]);
+    let mut origins: Vec<[i32; 2]> = (placed.iter())
+        .map(|placed| column_origin(placed.origin[0], placed.origin[2]))
+        .collect();
+    origins.dedup();
+    assert!(origins.len() >= 8);
+    for origin in origins.into_iter().step_by(4).take(8) {
+        let column = made.column(origin).unwrap();
+        for (lx, lz) in (0..16).flat_map(|lx| (0..16).map(move |lz| (lx, lz))) {
+            let (x, z) = (origin[0] + lx, origin[1] + lz);
+            for y in 1..220 {
+                let held = column.cell(lx as usize, y as usize, lz as usize);
+                let held = held.unwrap_or(crate::columns::AIR_CELL);
+                assert_eq!(alone.cell(x, y, z), held, "({x}, {y}, {z})");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_decoration_on_the_floor_clears_the_canopy_its_cells_span() {
+    let wood = Cell {
+        kind: 21,
+        data: 0x40_2010,
+        light: 0,
+    };
+    // A cell on the floor and one 50 over it, and four stubs about them on the floor alone.
+    let pole = |name: &str| {
+        let mut cells = vec![([0, 0, 0], wood), ([0, 50, 0], wood)];
+        cells.extend([[3, 0, 0], [-3, 0, 0], [0, 0, 3], [0, 0, -3]].map(|at| (at, wood)));
+        Decoration::new(name, cells)
+    };
+    // The Prehistoric Forest's canopy (tier 7): its run that `y..=y + 50` meets.
+    let g = ground(7, 5).with_decorations(grown_as(pole));
+    let canopy = |x: i32, z: i32, y: i32| {
+        let profile = g.profile_alone(x, z);
+        let mut levels = profile.layers.levels();
+        let (low, high) = levels.find(|&(low, high)| low <= y + 50 && high >= y)?;
+        Some((low, high, profile.layers.add_cell(low)?))
+    };
+    let (mut cleared, mut kept) = (0, 0);
+    for decoration in g.decorations_in([-2_000, -2_000], [2_000, 2_000]) {
+        let [x, y, z] = decoration.origin;
+        let Some((low, high, cell)) = canopy(x, z, y) else {
+            continue;
+        };
+        if y != g.height(x, z) + 1 || cleared == 12 {
+            continue;
+        }
+        // None of the canopy over the pole, read alone and in its column.
+        let origin = column_origin(x, z);
+        let column = g.column(origin).unwrap();
+        let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        for at in low..=high {
+            assert_ne!(g.cell(x, at, z), cell, "{decoration:?} {at}");
+            assert_ne!(column.cell(lx, at as usize, lz), Some(cell));
+        }
+        cleared += 1;
+        // A stub's column keeps its canopy, unless another decoration's reach covers it.
+        let (sx, sz) = (x + 3, z);
+        let stub = canopy(sx, sz, y);
+        kept += usize::from(stub.is_some_and(|(low, _, cell)| g.cell(sx, low, sz) == cell));
+    }
+    assert!(cleared >= 5 && kept >= 1, "{cleared} {kept}");
+}
+
+#[test]
+fn a_growth_stands_on_its_upper_level_and_hangs_under_it() {
+    let rows = |key: &str| {
+        BiomeGen::paths()
+            .find(|(at, ..)| *at == key)
+            .map(|(_, _, row)| row)
+    };
+    let names = |layer: Option<&decorations::GrowthLayer>| -> Vec<String> {
+        (layer.into_iter())
+            .flat_map(|layer| layer.kinds.iter().map(|(name, _)| name.clone()))
+            .collect()
+    };
+    // The giantlands' plates (tier 10) and the Prehistoric Forest's canopy (tier 7).
+    let upper = names(Biome::Giantlands.row().growth.upper.as_ref());
+    let hanging = names(rows("dinosaur_forest_01").and_then(|row| row.growth.hanging.as_ref()));
+    assert!(!upper.is_empty() && !hanging.is_empty());
+    for (tier, names, hangs) in [(10, upper, false), (7, hanging, true)] {
+        let g = decorated(tier, 5);
+        let placed = g.decorations_in([-2_000, -2_000], [2_000, 2_000]);
+        let on: Vec<_> = placed.iter().filter(|p| names.contains(&p.name)).collect();
+        assert!(on.len() >= 5, "tier {tier}: {}", on.len());
+        for decoration in on {
+            let [x, y, z] = decoration.origin;
+            let profile = g.profile_alone(x, z);
+            let decoration_top = g.decorations().get(&decoration.name).unwrap().top();
+            let (low, high) = (profile.layers.levels())
+                .max_by_key(|&(_, high)| high)
+                .unwrap();
+            if hangs {
+                // Its top layer right under the run, over the ground.
+                assert_eq!(y + decoration_top, low - 1, "{decoration:?}");
+                assert!(y > profile.height + 1);
+            } else {
+                assert_eq!(y, high + 1, "{decoration:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_growth_denser_than_its_grid_stands_more_than_one_a_square() {
+    // spires02 asks for over three a grid square (tier 2).
+    let (_, _, row) = BiomeGen::paths()
+        .find(|(key, ..)| *key == "spires02")
+        .unwrap();
+    assert!(row.growth.density * f64::from(DECOR_GRID * DECOR_GRID) / 10_000.0 > 3.0);
+    let g = decorated(2, 5);
+    let box_ = ([-2_000, -2_000], [2_000, 2_000]);
+    let names: Vec<&str> = row.growth.names().collect();
+    let mut squares: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    for decoration in g.decorations_in(box_.0, box_.1) {
+        let [x, _, z] = decoration.origin;
+        let zone = g.zone_at(x, z).unwrap();
+        if g.recipe().zones[zone].biome_path().ends_with("spires02") {
+            assert!(names.contains(&decoration.name.as_str()), "{decoration:?}");
+            let square = (x.div_euclid(DECOR_GRID), z.div_euclid(DECOR_GRID));
+            *squares.entry(square).or_default() += 1;
+        }
+    }
+    let most = squares.values().max().copied().unwrap_or(0);
+    let mean = f64::from(squares.values().sum::<u32>()) / squares.len().max(1) as f64;
+    assert!(
+        most >= 4 && mean >= 2.0,
+        "{most} {mean:.2} over {}",
+        squares.len()
+    );
 }
 
 #[test]
@@ -916,10 +1125,15 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 fn caves_and_ore_lie_where_they_belong() {
     // The Novice's ground keeps no legacy caves since its zones took their own shapes: its ore
     // only. Tier 5's zones all have their own shapes too: the layers' ore mixes are read there.
-    // The legacy tunnels are measured in a tier-8 world, whose Dragonfire Peaks and Neon City
-    // keep them; its zones with caverns are left out, their voids have their own rules.
+    // The legacy tunnels are measured in a tier-8 world whose Dragonfire Peaks and Neon City
+    // keep their legacy shapes ([`AdventureGround::with_legacy_tunnels`]); its zones with caverns are left
+    // out, their voids have their own rules.
     for (tier, seed, tunnels) in [(5, 7, false), (8, 8, true), (0, 5, false)] {
-        let g = ground(tier, seed);
+        let g = if tunnels {
+            ground(tier, seed).with_legacy_tunnels()
+        } else {
+            ground(tier, seed)
+        };
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
         let (mut land, mut ground_cells, mut covered, mut openings) = (0u32, 0u64, 0u64, 0u32);
         // Ore on the ground, beside a cave, and under the ground.
@@ -1044,9 +1258,8 @@ fn caves_and_ore_lie_where_they_belong() {
             );
         }
         if tunnels {
-            // Enough legacy tunnels to measure (they go with the legacy shape once the dragon and
-            // Neon City have their own), their share of the ground, and openings a long way under
-            // a hundredth of the land.
+            // Enough legacy tunnels to measure, their share of the ground, and openings a long
+            // way under a hundredth of the land.
             assert!(
                 land > 10_000,
                 "tier {tier}: {land} columns of legacy tunnels"
@@ -1201,11 +1414,10 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 
 #[test]
 fn a_cave_opens_only_a_hillside_and_leads_in() {
-    // Two worlds with legacy caves (the Novice's, the Adept's, the Master's and tier 5's zones keep
-    // almost none since their peaceful, highlands, tundra, frontier, undead and candy took their own
-    // shapes): tier 8's, whose dragon and neon stay legacy.
+    // Two worlds with legacy caves: tier 8's, their dragon and neon zones on the legacy shape
+    // ([`AdventureGround::with_legacy_tunnels`]).
     for (tier, seed) in [(8, 7), (8, 9)] {
-        let g = ground(tier, seed);
+        let g = ground(tier, seed).with_legacy_tunnels();
         let mut found = 0;
         'search: for x in (-1_000..1_000).step_by(3) {
             for z in (-1_000..1_000).step_by(3) {
@@ -1313,7 +1525,7 @@ fn nothing_floats_over_the_caves() {
     // edge of the columns read. The legacy caves' rule, in a window of a legacy zone's.
     let mut windows = 0;
     for (tier, seed) in [(0, 9), (0, 5), (8, 7), (8, 9)] {
-        let g = ground(tier, seed);
+        let g = ground(tier, seed).with_legacy_tunnels();
         let Some(origin) = legacy_cave_window(&g) else {
             continue;
         };
@@ -1799,7 +2011,9 @@ fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
     assert!(!mapped.is_empty());
     for (_, d) in &mapped {
         // The natural ground 2 and 4 blocks out from each footprint's corners and sides' middles,
-        // but beside or inside a footprint: the floor lies within 1 of its median.
+        // but beside or inside a footprint: the floor lies within 2 of its median (the floor is
+        // the median of the whole ring, every 4 blocks; on ground rising and falling by up to the
+        // spread, the corners' and middles' median strays from it by 2).
         let mut ring: Vec<i32> = d
             .footprints()
             .iter()
@@ -1819,7 +2033,7 @@ fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
         ring.sort_unstable();
         let median = ring[ring.len() / 2];
         assert!(
-            (d.floor() - median).abs() <= 1,
+            (d.floor() - median).abs() <= 2,
             "{}: floor {}, ring's median {median}",
             d.kit.name,
             d.floor()
@@ -1961,21 +2175,32 @@ fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budg
 }
 
 #[test]
-fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
+fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row() {
     use crate::data::{Data, DungeonRow};
     use crate::dungeons::{KitClass, Kits, PlacedDungeon};
-    use dungeons::{CLEAR_MARGIN, MAP_RINGS};
-    use libretrv_content::dungeon::{Kit, KitKind};
+    use dungeons::{CLEAR_MARGIN, LARGE_SQUARE, MAP_RINGS};
+    use libretrv_content::blueprint::BoundingBox;
+    use libretrv_content::dungeon::{Kit, KitKind, PieceShape};
     use std::collections::BTreeSet;
     type Found = Vec<(Hex, Arc<[Arc<PlacedDungeon>]>)>;
     const VAULT: &str = "shrine/highlands/recipevault";
-    // Made-up Highlands kits of the made-up room: a large hall, three lairs and an archive's recipe
-    // lair, its piece weighed apart so that it is no copy of theirs.
+    // Made-up Highlands kits of the made-up room: a large hall 121 blocks across, wider than a
+    // hex's cell holds with its margin, three lairs and an archive's recipe lair, its piece
+    // weighed apart so that it is no copy of theirs.
     let rooms = made_up_kits();
     let kits = ["hall", "den", "nook", "cell"].map(|name| {
         let mut kit = Kit::clone(&rooms.list()[0]);
         kit.name = name.into();
         kit.kind = if name == "hall" {
+            let shape = &kit.pieces[0].shape;
+            let bounds = BoundingBox {
+                min: [-60, -1, -60],
+                max: [60, 3, 60],
+            };
+            kit.pieces[0].shape = Arc::new(PieceShape {
+                bounds,
+                ..PieceShape::clone(shape)
+            });
             KitKind::Dungeon
         } else {
             KitKind::Lair
@@ -1988,6 +2213,8 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
     let kits = Kits::with_biomes(kits.into(), Arc::clone(rooms.source())).join(vault);
     assert_eq!(kits.in_draw(Biome::Highlands, KitClass::Recipe).count(), 1);
     let tuning = Data::builtin().tuning().dungeons;
+    // A gap between dungeons narrow enough that a hex holds its hall and both lairs.
+    const NARROW: i32 = 6;
     // Every Highlands hex holds two lair sites and, from Adept on, its large dungeon and recipe
     // lairs while a recipe design is left.
     let world = |tier: u8, large_gap: i32, site_spread: i32| {
@@ -2002,9 +2229,11 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
                 from_tier,
                 air: None,
                 mobs: true,
+                density: 1.0,
             };
             rows.insert(Biome::Highlands, row);
             (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
+            tuning.gap = NARROW;
         });
         let rings = (2..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
         let highlands = |hex: &Hex| {
@@ -2031,7 +2260,11 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
         heights.iter().max().unwrap() - heights.iter().min().unwrap()
     };
     let (adept, found) = world(1, 0, tuning.site_spread);
+    let every_hall: Vec<&Arc<PlacedDungeon>> = (found.iter())
+        .flat_map(|(_, dungeons)| dungeons.iter().filter(|d| is_hall(d)))
+        .collect();
     let mut full = None;
+    let mut past_cell = 0;
     for (hex, dungeons) in &found {
         // The large dungeon first, then lairs, each of a design of its own.
         let names: BTreeSet<&str> = dungeons.iter().map(|d| d.kit.name.as_str()).collect();
@@ -2043,23 +2276,39 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
         let boss = crate::dungeon_runs::boss_of;
         assert!(halls.all(|d| d.record_spot() == d.origin && boss(d) != Some(d.origin)));
         for (n, dungeon) in dungeons.iter().enumerate() {
-            // Inside the hex's cell, its margin included, and apart from the hex's others.
             let ([x0, z0], [x1, z1]) = dungeon.extent();
             let m = CLEAR_MARGIN;
-            for (x, z) in [
+            let corners = [
                 (x0 - m, z0 - m),
                 (x0 - m, z1 + m),
                 (x1 + m, z0 - m),
                 (x1 + m, z1 + m),
-            ] {
-                let at = adept.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5);
-                assert_eq!(at, *hex, "{} at ({x}, {z})", dungeon.kit.name);
+            ];
+            let in_cell =
+                |(x, z): (i32, i32)| adept.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5) == *hex;
+            if is_hall(dungeon) {
+                // The hall in the hex's square, its plug over the square's middle, wherever its
+                // cell ends.
+                let low = adept.large_square(*hex).unwrap();
+                let middle = low.map(|v| v + LARGE_SQUARE / 2);
+                assert_eq!([dungeon.origin[0], dungeon.origin[2]], middle);
+                let high = low.map(|v| v + LARGE_SQUARE - 1);
+                assert!(x0 >= low[0] && z0 >= low[1] && x1 <= high[0] && z1 <= high[1]);
+                past_cell += usize::from(!corners.into_iter().all(in_cell));
+            } else {
+                // A lair inside the hex's cell, its margin included.
+                for corner in corners {
+                    assert!(in_cell(corner), "{} at {corner:?}", dungeon.kit.name);
+                }
+                // Apart from every hall, its hex's and its neighbours'.
+                assert!(
+                    every_hall
+                        .iter()
+                        .all(|hall| dungeons::far_apart(hall, dungeon, NARROW))
+                );
             }
             for other in &dungeons[n + 1..] {
-                let ([a0, c0], [a1, c1]) = other.extent();
-                let gap = tuning.site_gap;
-                let apart = x1 + gap < a0 || a1 + gap < x0 || z1 + gap < c0 || c1 + gap < z0;
-                assert!(apart, "{} and {}", dungeon.kit.name, other.kit.name);
+                assert!(dungeons::far_apart(dungeon, other, NARROW));
             }
             if !is_hall(dungeon) {
                 assert!(spread(&adept, dungeon) <= tuning.site_spread);
@@ -2069,6 +2318,7 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
             full = Some(*hex);
         }
     }
+    assert!(past_cell > 0, "some hall reaches past its hex's cell");
     // The recipe lair at the first site, a lair at the second once no recipe design is left.
     let full = full.expect("a hex holds its large dungeon and both lairs");
     assert!(adept.dungeons_of(full).iter().any(is_vault));
@@ -2112,27 +2362,88 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
             .all(|(_, dungeons)| !dungeons.iter().any(either))
     );
     assert!(novice.iter().any(|(_, dungeons)| dungeons.len() == 2));
-    // With the tuning's gap from the large dungeon, fewer lairs stand beside one, each as far.
-    let (_, far) = world(1, tuning.large_gap, tuning.site_spread);
-    let beside = |found: &Found| {
-        let with_hall = found
-            .iter()
-            .filter(|(_, dungeons)| dungeons.first().is_some_and(is_hall));
-        with_hall
-            .map(|(_, dungeons)| dungeons.len() - 1)
-            .sum::<usize>()
+    // With the tuning's gap from the large dungeons, every lair's boss stands that far from every
+    // one's plug; without it, some lair's stands nearer.
+    let near_plug = |found: &Found| {
+        let plugs: Vec<[i32; 3]> = (found.iter())
+            .flat_map(|(_, dungeons)| dungeons.iter().filter(|d| is_hall(d)).map(|d| d.origin))
+            .collect();
+        let lairs =
+            (found.iter()).flat_map(|(_, dungeons)| dungeons.iter().filter(|d| !is_hall(d)));
+        lairs
+            .filter(|lair| {
+                let [bx, _, bz] = lair.spots()[0].1;
+                let near = |[px, _, pz]: &[i32; 3]| (bx - px).pow(2) + (bz - pz).pow(2);
+                plugs
+                    .iter()
+                    .any(|plug| near(plug) < tuning.large_gap.pow(2))
+            })
+            .count()
     };
-    for (_, dungeons) in &far {
-        let Some(hall) = dungeons.first().filter(|d| is_hall(d)) else {
-            continue;
-        };
-        for lair in &dungeons[1..] {
-            let ([bx, _, bz], [px, _, pz]) = (lair.spots()[0].1, hall.origin);
-            let (dx, dz) = (bx - px, bz - pz);
-            assert!(dx * dx + dz * dz >= tuning.large_gap.pow(2));
+    let (_, far) = world(1, tuning.large_gap, tuning.site_spread);
+    assert_eq!(near_plug(&far), 0);
+    assert!(near_plug(&found) > 0);
+}
+
+#[test]
+fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_water() {
+    use crate::data::DungeonRow;
+    use crate::dungeons::Kits;
+    use dungeons::MAP_RINGS;
+    use libretrv_content::dungeon::{Kit, KitKind};
+    // made_up_kits' room as a large dungeon of the Lost Isles: its floor at its plug's level, x and
+    // z 0 to 8 from it, a carve under its middle.
+    let rooms = made_up_kits();
+    let mut ship = Kit::clone(&rooms.list()[0]);
+    (ship.name, ship.kind) = ("ship".into(), KitKind::Dungeon);
+    let kits = Kits::with_biomes(vec![(ship, vec![Biome::Isles])], Arc::clone(rooms.source()));
+    let mut afloat = 0;
+    for seed in [77, 78] {
+        let g = ground(3, seed).with_dungeons(kits.clone());
+        let g = g.with_placing(|rows, _| {
+            let row = DungeonRow {
+                lairs: vec![1.0],
+                recipe: None,
+                large: 1.0,
+                from_tier: ZoneLevel::new(0).unwrap(),
+                air: None,
+                mobs: true,
+            };
+            rows.insert(Biome::Isles, row);
+        });
+        let rings = (1..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
+        let ships = rings
+            .filter(|&hex| g.recipe().zones[g.zone_of(hex).unwrap()].biome == Biome::Isles)
+            .flat_map(|hex| g.dungeons_of(hex).to_vec());
+        for ship in ships.filter(|ship| g.on_the_sea(ship)) {
+            // On the sea: its plug one cell over the sea's top, the sea and its floor under its
+            // floor's cells as they were, no ground raised to it.
+            assert!(ship.afloat());
+            assert_eq!(ship.origin[1], SEA_LEVEL + 1);
+            let (cells, mut carved) = (g.dungeon_cells(&ship), 0);
+            let ([x0, z0], [x1, z1]) = ship.extent();
+            for (x, z) in (x0..=x1).flat_map(|x| (z0..=z1).map(move |z| (x, z))) {
+                let ground = g.natural_at(x, z).height;
+                assert_eq!(g.height(x, z), ground);
+                if ground >= SEA_LEVEL {
+                    continue;
+                }
+                let cell = g.cell(x, SEA_LEVEL, z);
+                if cells.at(x, SEA_LEVEL, z).is_some() {
+                    assert_eq!(cell.kind, 0);
+                    carved += 1;
+                } else {
+                    assert!(
+                        crate::block_kinds::liquid(cell.kind),
+                        "({x}, {z}): {cell:?}"
+                    );
+                }
+            }
+            assert!(carved <= 1);
+            afloat += 1;
         }
     }
-    assert!(beside(&far) < beside(&found));
+    assert!(afloat >= 5, "{afloat}");
 }
 
 /// A made-up lair as `trvcap lairs` packs one: its plug over a room sunk under the ground, the
@@ -2305,11 +2616,10 @@ fn a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants() {
         for record in &records {
             let [lx, ly, lz] = record.pos.map(|v| usize::try_from(v).unwrap());
             let kind = column.cell(lx, k * 16 + ly, lz).unwrap().kind;
-            assert!(
-                PLANTS.contains(&kind) || TRAP_KINDS.contains(&kind) || kind == 4,
-                "{kind}"
-            );
-            plants += usize::from(PLANTS.contains(&kind));
+            // The plants, the plant of kind 64 among them.
+            let plant = PLANTS.contains(&kind) || kind == 64;
+            assert!(plant || TRAP_KINDS.contains(&kind) || kind == 4, "{kind}");
+            plants += usize::from(plant);
         }
     }
     assert!(turns.len() > 1 && plants > 0, "{turns:?} {plants}");

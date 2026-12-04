@@ -77,6 +77,12 @@ const SOURCE_WAY: u32 = 7 << 24;
 /// A cell's quarter turn, wire bits 27 and 28.
 const TURN_BITS: u32 = 3 << 27;
 
+/// Whether `cell` is an upward source, which [`lift`] lifts air over.
+#[must_use]
+pub fn lifts(cell: Cell) -> bool {
+    cell.kind == UPDRAFT_SOURCE && cell.data & SOURCE_WAY == 0
+}
+
 /// The arrival island's blueprint in the dungeon archive's `poi` folder, without `.blueprint`
 /// (OBSERVED: the one archive blueprint that fits the capture's arrival island).
 pub const ARRIVAL_BLUEPRINT: &str = "e_g_start_adventure_radiant";
@@ -128,7 +134,7 @@ pub fn lift(cells: &mut Vec<(i32, Cell)>) {
     cells.retain(|(_, cell)| cell.kind != AIR_CURRENT);
     let mut runs = Vec::new();
     for (index, &(y, cell)) in cells.iter().enumerate() {
-        if cell.kind != UPDRAFT_SOURCE || cell.data & SOURCE_WAY != 0 {
+        if !lifts(cell) {
             continue;
         }
         // The strength runs a few hundred at most: the conversion is exact.
@@ -474,6 +480,7 @@ impl SkyGround {
             origin: [x, top + 1, z],
             turns,
             decoration: Arc::clone(chosen),
+            floor: true,
         })
     }
 

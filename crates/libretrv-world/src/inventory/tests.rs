@@ -1,6 +1,7 @@
 //! The inventory's rules, one test each (docs/research/gear-inventory.md sections 2 and 3), on
 //! made-up items.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libretrv_content::tables::{Equip, ItemCatalog, ItemDef, item_rarity, item_type, slot_type};
@@ -27,10 +28,16 @@ const ABILITY: &str = "abilities/zq_ability";
 /// (`placeable/matchmaker/events/oct2021_shadowseve_wolvesden`).
 const MATCHMAKER: &str = "placeable/zq_matchmaker";
 
+/// An item of `category`, its components as the install's: 0x62, and 0x68 but on equipment, the
+/// placement tool 0x64 on a block.
 fn def(path: &str, category: &str, stackable: bool) -> ItemDef {
+    let mut components = vec![0x00, 0x62];
+    components.extend((category != "Equipment").then_some(0x68));
+    components.extend((category == "Blocks").then_some(0x64));
     ItemDef {
         category: category.into(),
         stackable,
+        components,
         ..ItemDef::new(path)
     }
 }
@@ -226,29 +233,31 @@ fn global_slots_class_slots_and_gem_slots() {
 
 #[test]
 fn a_whole_stack_moved_to_an_empty_slot_keeps_its_entity_and_its_quick_slot() {
-    // S1's and the hub's moves: the destination is given the entity, the source emptied, and a
-    // quick slot naming the source follows it.
+    // S1's and the hub's moves: the destination is given the entity, the source emptied; the
+    // quick slot naming the source clears and the stack, come to the destination, fills the
+    // current mode's first empty index (FACT, `FUN_140788960`, `FUN_1407887e0`).
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
+    inventory
+        .quick_slots_mut()
+        .fill_from(Arc::new(items.clone()));
     let potion = put(&mut inventory, BAG, 0, POTION, 5, &ids);
     inventory
-        .set_quick_slot(QuickSlotMode::Adventure, 1, 0)
+        .set_quick_slot(QuickSlotMode::Adventure, 1, 0, &items)
         .unwrap();
     let update = inventory.swap_within(BAG, 0, 3, 5, &items, &ids).unwrap();
     assert_eq!(at(&inventory, BAG, 3), Some((potion, 5)));
     assert_eq!(at(&inventory, BAG, 0), None);
     assert_eq!(named(&update, BAG), [0, 3]);
-    assert_eq!(
-        update.quick_slots,
-        [QuickSlotChange {
-            mode: QuickSlotMode::Adventure,
-            index: 1,
-            global: 3
-        }]
-    );
+    let change = |index, global| QuickSlotChange {
+        mode: QuickSlotMode::Adventure,
+        index,
+        global,
+    };
+    assert_eq!(update.quick_slots, [change(0, 3), change(1, -1)]);
     assert_eq!(
         inventory.quick_slots().of(QuickSlotMode::Adventure),
-        [-1, 3]
+        [3, -1]
     );
 }
 
@@ -283,20 +292,24 @@ fn a_stack_onto_the_same_item_merges_into_the_targets_entity() {
 #[test]
 fn anything_else_swaps_the_two_slots() {
     let (items, ids) = (catalog(), ids());
-    // Another item: both keep their entities, and their quick slots trade places.
+    // Another item: both keep their entities, and each fills again the index its slot's item
+    // left.
     let mut inventory = small();
+    inventory
+        .quick_slots_mut()
+        .fill_from(Arc::new(items.clone()));
     let potion = put(&mut inventory, BAG, 0, POTION, 5, &ids);
     let scroll = put(&mut inventory, BAG, 1, SCROLL, 2, &ids);
     inventory
-        .set_quick_slot(QuickSlotMode::Adventure, 0, 0)
+        .set_quick_slot(QuickSlotMode::Adventure, 0, 0, &items)
         .unwrap();
     inventory
-        .set_quick_slot(QuickSlotMode::Adventure, 1, 1)
+        .set_quick_slot(QuickSlotMode::Adventure, 1, 1, &items)
         .unwrap();
     let update = inventory.swap_within(BAG, 0, 1, 1, &items, &ids).unwrap();
     assert_eq!(at(&inventory, BAG, 0), Some((scroll, 2)));
     assert_eq!(at(&inventory, BAG, 1), Some((potion, 5)));
-    assert_eq!(inventory.quick_slots().of(QuickSlotMode::Adventure), [1, 0]);
+    assert_eq!(inventory.quick_slots().of(QuickSlotMode::Adventure), [0, 1]);
     assert_eq!(update.quick_slots.len(), 2);
     // The same item without room: a swap.
     let mut inventory = small();
@@ -697,15 +710,14 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
 #[test]
 fn quick_slots_name_one_index_each() {
     let (items, ids) = (catalog(), ids());
-    let _ = items;
     let mut inventory = small();
     put(&mut inventory, BAG, 0, POTION, 1, &ids);
     put(&mut inventory, ContainerKind::Build, 0, BLOCK, 1, &ids);
     inventory
-        .set_quick_slot(QuickSlotMode::Build, 2, 200)
+        .set_quick_slot(QuickSlotMode::Build, 2, 200, &items)
         .unwrap();
     let update = inventory
-        .set_quick_slot(QuickSlotMode::Build, 5, 200)
+        .set_quick_slot(QuickSlotMode::Build, 5, 200, &items)
         .unwrap();
     // The same global slot leaves index 2.
     assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[2], -1);
@@ -713,24 +725,24 @@ fn quick_slots_name_one_index_each() {
     assert_eq!(update.quick_slots.len(), 2);
     // Other modes keep theirs.
     inventory
-        .set_quick_slot(QuickSlotMode::Adventure, 0, 200)
+        .set_quick_slot(QuickSlotMode::Adventure, 0, 0, &items)
         .unwrap();
     assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[5], 200);
     // −1 clears; an index past the mode's or an empty slot is refused.
     inventory
-        .set_quick_slot(QuickSlotMode::Build, 5, -1)
+        .set_quick_slot(QuickSlotMode::Build, 5, -1, &items)
         .unwrap();
     assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[5], -1);
     assert_eq!(
-        inventory.set_quick_slot(QuickSlotMode::Adventure, 2, 0),
+        inventory.set_quick_slot(QuickSlotMode::Adventure, 2, 0, &items),
         Err(InventoryRefusal::InvalidSlot)
     );
     assert_eq!(
-        inventory.set_quick_slot(QuickSlotMode::Pvp, 0, 0),
+        inventory.set_quick_slot(QuickSlotMode::Pvp, 0, 0, &items),
         Err(InventoryRefusal::InvalidSlot)
     );
     assert_eq!(
-        inventory.set_quick_slot(QuickSlotMode::Adventure, 0, 3),
+        inventory.set_quick_slot(QuickSlotMode::Adventure, 0, 3, &items),
         Err(InventoryRefusal::NoItem)
     );
 }

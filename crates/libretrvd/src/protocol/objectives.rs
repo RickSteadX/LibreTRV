@@ -15,11 +15,10 @@
 //! A state is its type's name, then `{1: base, own}`: the base `{0: id, 2: 1 once completed, 6:
 //! the giver's entity id (fixed64), 7: the category, 8: {0: the end, Unix ms}, 9: {0: the start}}`
 //! and the type's own section, the definition's own fields copied as the file writes them
-//! ([`libretrv_content::tables::Objective::own`]) with the progress in its field. The progress
-//! field: a `quest`'s f3 (OBSERVED), an `interacted`'s f4 (OBSERVED, 1 when done), a `metric`'s f2
-//! the counter at the accept (OBSERVED; the client counts from it), and f2 for the other types
-//! (OBSERVED on an `itemacquired` thread; INFERRED for the rest: the field their definitions leave
-//! out). A step patches the own section alone, a completion the base's f2 (OBSERVED).
+//! ([`libretrv_content::tables::Objective::own`]) with the progress in its field
+//! ([`progress_field`]; a `metric`'s f2 is the counter at the hold instead, [`METRIC_BASELINE`]).
+//! A step patches the own section alone; a completion the base's f2 and the progress at its goal
+//! (OBSERVED, every official completion of a type with a progress field: `2:2`, `3:10`, `4:2`).
 //!
 //! The completion frame (OBSERVED, the hub-world golden): `OnCompletedObjective (id)` on 285, then
 //! one own update with the bag's slots, 0x23A and the 0x2E8 claim; trvd's world host
@@ -46,14 +45,39 @@ const OP_PATCH: u8 = 2;
 /// The entry removed (op 3).
 const OP_REMOVE: u8 = 3;
 
-/// The progress field of an objective type's own section (module docs).
+/// The own field in which an objective type's state counts its progress: the one field its
+/// status class flags 0x20 (FACT, each `ObjectiveStatus` visitor after the base's
+/// `FUN_1407081c0`, e.g. `quest`'s `FUN_14071d570`, `interacted`'s `FUN_14071c850`,
+/// `itemacquired`'s `FUN_14071c9f0`). `None` for a type without one, which the client counts
+/// itself (`metric`, `statTotal`, `professionRank`) or which is met at once (`requestWorld`,
+/// `equipped`, `activeUI`, `mounttype`, ...): nothing of a progress may be written into such a
+/// state, whose own fields mean something else (`mounttype`'s f2).
 #[must_use]
-pub fn progress_field(kind: &str) -> u64 {
+pub fn progress_field(kind: &str) -> Option<u64> {
     match kind.to_ascii_lowercase().as_str() {
-        "quest" | "requestworld" => 3,
-        "interacted" => 4,
-        _ => 2,
+        "trigger" | "deconstructlocked" | "tinyquestinstacompleted" => Some(1),
+        "itemacquired" | "itemlooted" | "itemfished" | "craftingcomplete" | "npckilled"
+        | "adventurecompleted" | "itemconsumed" | "itemdeconstructed" | "upgradematerial"
+        | "tomelevel" | "itemupgrade" => Some(2),
+        "quest" | "blockplaced" | "collectionunlock" => Some(3),
+        "interacted" => Some(4),
+        _ => None,
     }
+}
+
+/// A `metric`'s own field 2, the counter when it was held, from which the client counts its
+/// progress, 0 while the field is below 0 (FACT `FUN_140714040`); the class starts it at -1 (FACT
+/// `FUN_14070c900`), so a state always says it, 0 too (OBSERVED: the official server set it at
+/// each of 5 metric holds, inline or in an op 2 after, `2:0` among them).
+pub const METRIC_BASELINE: u64 = 2;
+
+/// The own field a state of `kind` writes when held, its value and whether it is written: a
+/// `metric`'s counter at its hold always, another type's progress when there is any.
+fn held_field(held: &Held, kind: &str) -> Option<(u64, i64, bool)> {
+    if kind.eq_ignore_ascii_case("metric") {
+        return Some((METRIC_BASELINE, held.baseline, true));
+    }
+    progress_field(kind).map(|at| (at, held.progress, held.progress != 0))
 }
 
 fn uleb(value: u64, out: &mut Vec<u8>) {
@@ -104,30 +128,22 @@ pub fn state(held: &Held, kind: &str, own: &[(u64, Vec<u8>)]) -> Vec<u8> {
     }
     time_field(9, held.started, &mut out);
     out.push(END);
-    let at = progress_field(kind);
-    let value = if kind.eq_ignore_ascii_case("metric") {
-        held.baseline
-    } else {
-        held.progress
-    };
-    let mut written = false;
-    let mut progress = |out: &mut Vec<u8>| {
-        if !written && value != 0 {
-            int_field(at, value, out);
-        }
-        written = true;
-    };
+    // The held field goes in its place among the definition's, whose own value there it replaces.
+    let field = held_field(held, kind);
+    let mut pending = field.filter(|(.., written)| *written);
     for (number, bytes) in own {
-        if *number == at {
-            progress(&mut out);
-            continue;
+        if let Some((at, value, _)) = pending.filter(|(at, ..)| at <= number) {
+            int_field(at, value, &mut out);
+            pending = None;
         }
-        if *number > at {
-            progress(&mut out);
+        if field.is_some_and(|(at, ..)| at == *number) {
+            continue;
         }
         out.extend_from_slice(bytes);
     }
-    progress(&mut out);
+    if let Some((at, value, _)) = pending {
+        int_field(at, value, &mut out);
+    }
     out.push(END);
     out.push(END);
     out
@@ -287,11 +303,11 @@ pub fn tracked(own: u64, id: &str) -> RawMessage {
 }
 
 /// The own update of a step (OBSERVED, the c1 golden's quest): f6 op 2, the own section's progress
-/// field `progress`, of `held_count` states.
+/// field `at` ([`progress_field`]) at `progress`, of `held_count` states.
 #[must_use]
-pub fn stepped(own: u64, id: &str, kind: &str, progress: i64, held_count: usize) -> RawMessage {
+pub fn stepped(own: u64, id: &str, at: u64, progress: i64, held_count: usize) -> RawMessage {
     let mut field = Vec::new();
-    int_field(progress_field(kind), progress, &mut field);
+    int_field(at, progress, &mut field);
     let mut out = Vec::new();
     map_delta(
         6,
@@ -309,6 +325,8 @@ pub struct Completed<'a> {
     pub id: &'a str,
     /// Its type's name.
     pub kind: &'a str,
+    /// Its goal, the count its progress reached.
+    pub goal: i64,
     /// When, Unix ms.
     pub ms: i64,
     /// The states held after it, the next step's among them.
@@ -319,22 +337,30 @@ pub struct Completed<'a> {
     pub counted: Option<(&'a [i64], i64)>,
     /// The next step of its thread held with it, and that step's definition.
     pub next: Option<(&'a Held, Definition<'a>)>,
-    /// The tracked one after it, when it changed.
+    /// The tracked one after it, "" for none, when it changed: the next step tracked with it, or
+    /// none for a tracked one that nothing replaces.
     pub tracked: Option<&'a str>,
 }
 
 /// The 0x23A delta of a completion (OBSERVED, the hub-world golden's adventure and the new-account
-/// capture's golden-thread steps, 14 of 14): f6 op 2 the base's f2 (and an `interacted`'s own f4)
-/// to 1, then op 1 the next step's state when one is held with it, of `held_count`; f8 op 1 `{0:
-/// ms}`, of `done_count`; f9 the tracked one when it changed; f11 the category's count when it
-/// took the completion.
+/// capture's golden-thread steps, 14 of 14): f6 op 2 the base's f2 to 1 and the progress field
+/// at the goal ([`progress_field`]), then op 1 the next step's state when one is held with it, of
+/// `held_count`; f8 op 1 `{0: ms}`, of `done_count`; f9 the tracked one when it changed, ""
+/// when the tracked one completed with nothing in its place (OBSERVED aw, 1 of 1); f11 the
+/// category's count when it took the completion.
+///
+/// The f9 matters: an op 2 on an entry the client holds changes no entry of its map's change list
+/// (FACT `FUN_140896f70`), so the client's change handler (`FUN_1403c2df0`) never sees that its
+/// tracked objective completed and keeps tracking it, its tracker empty (`FUN_140723760`) and no
+/// `TrackObjective` asked (`FUN_1403c24f0`) until its next entry; a changed f9 makes it pick the
+/// next itself.
 #[must_use]
 pub fn completed_delta(completed: &Completed<'_>) -> Vec<u8> {
     let mut base = Vec::new();
     int_field(2, 1, &mut base);
     let mut own = Vec::new();
-    if completed.kind.eq_ignore_ascii_case("interacted") {
-        int_field(4, 1, &mut own);
+    if let Some(at) = progress_field(completed.kind) {
+        int_field(at, completed.goal, &mut own);
     }
     let mut out = Vec::new();
     let mut states = vec![(OP_PATCH, completed.id, patch(&base, &own))];
@@ -519,7 +545,7 @@ mod tests {
         let track = tracked(1, "adv");
         let body = track.field(1).unwrap().value.as_bytes().unwrap().to_vec();
         assert_eq!(body, hex("ba04079801036164761e"));
-        let step = stepped(1, "adv", "quest", 1, 37);
+        let step = stepped(1, "adv", 3, 1, 37);
         let body = step.field(1).unwrap().value.as_bytes().unwrap().to_vec();
         assert_eq!(body, hex("ba0413fe06ae250203616476ae011e30021e1e04001e"));
     }
@@ -532,6 +558,7 @@ mod tests {
         let delta = completed_delta(&Completed {
             id: "pebble",
             kind: "npckilled",
+            goal: 2,
             ms: 7,
             held_count: 1,
             done_count: 3,

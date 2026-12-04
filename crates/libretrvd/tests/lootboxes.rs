@@ -54,7 +54,8 @@ fn payload(values: &[NetParam]) -> NetParam {
 }
 
 /// A made-up chest in the bag's category that opens free over every tier, its tags
-/// `zq_common`, `zq_uncommon` and `zq_rare`.
+/// `zq_common`, `zq_uncommon` and `zq_rare`, its components the Chaos Chest's (0x62 and 0x68, so
+/// that the adventure mode's quick slots take it).
 fn chest() -> ItemDef {
     let free = UnlockRule {
         kind: lockbox_rule::FREE,
@@ -70,6 +71,7 @@ fn chest() -> ItemDef {
     ItemDef {
         category: "Items".into(),
         lockbox: Some(lockbox),
+        components: vec![0x00, 0x62, 0x68, 0x1E2, 0x4A],
         ..ItemDef::new(CHEST)
     }
 }

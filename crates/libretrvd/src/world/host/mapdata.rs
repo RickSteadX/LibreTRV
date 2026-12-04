@@ -70,6 +70,9 @@ pub(crate) struct MapStream {
     pub(crate) block_entities: columns::BlockEntities,
     /// The radius; `None` streams nothing past the entry's columns.
     pub(crate) settings: Option<MapStreamSettings>,
+    /// The objects the hub places: the plaza blueprint's markers no spawn of the entry took
+    /// (`crate::world::columns::stand_on_plaza`).
+    pub(crate) objects: Vec<libretrv_world::ObjectSpec>,
 }
 
 /// How long a teleport's columns the ground pool had not made yet still go at once, as it makes

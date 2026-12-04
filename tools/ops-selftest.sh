@@ -653,7 +653,8 @@ test_crash_sink() {
 		skip "crash-sink uploads (no curl)"
 		return
 	fi
-	port=$((20000 + RANDOM % 20000))
+	# Below 37001, where a trvd on the same host takes its world ports.
+	port=$((20000 + RANDOM % 17000))
 	dir=$T/crashes
 	python3 -I "$REPO/tools/crash-sink.py" --port "$port" --dir "$dir" >"$T/sink.log" 2>&1 &
 	pid=$!

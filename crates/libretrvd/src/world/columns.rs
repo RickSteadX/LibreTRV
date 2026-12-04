@@ -51,7 +51,7 @@
 //! and heights only, [`CapturedColumnsSummary`] counts, sizes and the bounds of the column
 //! origins, [`ProtectionSummary`] counts.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -61,6 +61,7 @@ use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
 use libretrv_codec::{ParseLimits, RawMessage};
 use libretrv_content::kiwi::{self, Cell, KiwiColumn};
+use libretrv_world::hub_plaza::PlazaStamp;
 use libretrv_world::{
     BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain, EncodedColumn,
     GenSettings, PlazaSummary, WorldError, column_origin, provisional,
@@ -71,7 +72,8 @@ use tracing::{trace, warn};
 
 use crate::protocol;
 use crate::world::content::{
-    CapturedPlot, FileError, JsonLines, captured_plot, decode_base64, open, parse_line,
+    CapturedPlot, FileError, HubEntry, JsonLines, PlazaPlacement, captured_plot, decode_base64,
+    open, parse_line,
 };
 
 /// How far around a player map streaming sends columns: libretrv-world's, which decides what streams
@@ -1041,12 +1043,15 @@ impl HubModel {
 
     /// Reads the entry's columns (`WORLD_MAP_DATA` messages) and the captured ones of `captured`
     /// into the model of the hub's plaza and the ground generated with `settings` behind it (module
-    /// docs, "The ground behind the plaza"); `stubs` are generated too.
+    /// docs, "The ground behind the plaza"); `stubs` are generated too. Its plaza is `stamp`'s
+    /// when given: the hub's plaza blueprint written over the columns its box covers
+    /// ([`ColumnSet::with_stamped_plaza`]).
     pub(crate) fn with_plaza(
         columns: &[RawMessage],
         stubs: &[[i32; 2]],
         captured: Option<&CapturedColumns>,
         settings: GenSettings,
+        stamp: Option<&PlazaStamp>,
     ) -> Result<Self, ColumnsError> {
         let decoded = decode_entry(columns)?;
         let mut entry = Vec::with_capacity(decoded.len());
@@ -1058,13 +1063,17 @@ impl HubModel {
         let file: Vec<&CapturedColumn> = captured
             .map(|captured| captured.columns.iter().collect())
             .unwrap_or_default();
-        let set = ColumnSet::with_plaza(
-            entry,
+        let (stubs, file_columns) = (
             stubs.iter().copied(),
             file.iter().map(|column| Arc::clone(&column.data)),
-            provisional::HUB_SPAWN_COLUMN,
-            settings,
-        )
+        );
+        let spawn = provisional::HUB_SPAWN_COLUMN;
+        let set = match stamp {
+            Some(stamp) => {
+                ColumnSet::with_stamped_plaza(entry, stubs, file_columns, spawn, settings, stamp)
+            }
+            None => ColumnSet::with_plaza(entry, stubs, file_columns, spawn, settings),
+        }
         .map_err(|error| ColumnsError::Terrain(error.to_string()))?;
         let mut protection = ProtectionSummary::default();
         let mut block_entities = BlockEntities::new();
@@ -1226,6 +1235,61 @@ pub(crate) fn extent(terrain: &ColumnTerrain) -> Option<libretrv_store::Aabb> {
         [low(0)?, 0, low(1)?],
         [high(0)?, top, high(1)?],
     ))
+}
+
+/// Still water's kind (FACT, the exe's block 19): no floor to stand on.
+const WATER_KIND: u16 = 19;
+
+/// The hub's plaza blueprint as startup reads it from the dungeon archive
+/// (`crate::startup::load_hub_plaza`, `libretrv_world::hub_plaza`): the one-piece kit and the
+/// prefabs of its markers the install holds, in small letters.
+#[derive(Clone)]
+pub struct HubPlaza {
+    /// The kit, rooted at the blueprint's origin.
+    pub kit: Arc<libretrv_content::dungeon::Kit>,
+    /// The prefabs of its markers the install holds.
+    pub known: Arc<HashSet<String>>,
+}
+
+impl HubPlaza {
+    /// Its stamp at [`libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN`], its cells read from the
+    /// archive; `None`, with a warning, when they do not read, and the plaza is the captured one.
+    #[must_use]
+    pub fn stamp(&self) -> Option<PlazaStamp> {
+        let source = libretrv_world::dungeons::FilePieces::new(
+            libretrv_content::dungeon::KitLimits::DEFAULT,
+        );
+        let origin = libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN;
+        match PlazaStamp::new(Arc::clone(&self.kit), &source, origin) {
+            Ok(stamp) => Some(stamp),
+            Err(error) => {
+                warn!(%error, "the hub's plaza blueprint does not stamp: the hub's plaza is the captured one");
+                None
+            }
+        }
+    }
+}
+
+/// `entry`'s spawns stood on the plaza `stamp` wrote over `terrain` ([`HubEntry::on_plaza`]): a
+/// body stands in a cell of air with air over it and a block other than water under it, and a
+/// marker of a prefab `known` lacks is left out.
+pub(crate) fn stand_on_plaza(
+    entry: &HubEntry,
+    stamp: &PlazaStamp,
+    terrain: &ColumnTerrain,
+    known: &HashSet<String>,
+) -> (HubEntry, PlazaPlacement) {
+    let covered: HashSet<[i32; 2]> = stamp.origins().into_iter().collect();
+    let covers = |x: i32, z: i32| covered.contains(&column_origin(x, z));
+    let kind = |x: i32, y: i32, z: i32| {
+        let at = libretrv_world::BlockPos::new(x, y, z);
+        terrain.cell_at(at).map(|cell| cell.kind)
+    };
+    let air = |x, y, z| kind(x, y, z) == Some(0);
+    let floor = |x, y, z| kind(x, y, z).is_some_and(|kind| kind != 0 && kind != WATER_KIND);
+    let stands = |[x, y, z]: [i32; 3]| air(x, y, z) && air(x, y + 1, z) && floor(x, y - 1, z);
+    let known = |path: &str| known.contains(&path.to_ascii_lowercase());
+    entry.on_plaza(stamp.objects(), covers, stands, stamp.ground(), known)
 }
 
 /// Encodes every column of `terrain` in both variants, the flat column included, without edits,
@@ -2600,6 +2664,7 @@ pub(crate) mod tests {
             &[[96, 96]],
             Some(&pinned_file()),
             GenSettings::default(),
+            None,
         )
         .unwrap();
         (entry, model)
@@ -2676,7 +2741,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert!(matches!(
-            HubModel::with_plaza(&[], &[], None, GenSettings::default()),
+            HubModel::with_plaza(&[], &[], None, GenSettings::default(), None),
             Err(ColumnsError::NoColumns)
         ));
     }

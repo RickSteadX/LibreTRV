@@ -110,7 +110,7 @@ impl Inventory {
     /// at the join a stack without its prefab's statuses (`items`) gets them, the
     /// Online stamps move to now and the LastLogin rules fire; at the leave the Online clocks bank;
     /// a stack's first due rule takes its quantity, the rest under a new id from `ids`. A slot
-    /// emptied so leaves the quick slots. Nothing without a wall clock (`now` 0), nor in the
+    /// emptied so leaves the quick slots, as every slot an item leaves. Nothing without a wall clock (`now` 0), nor in the
     /// Deleted list, nor on the tick for an inventory of no stack with statuses.
     pub fn decay(
         &mut self,
@@ -126,7 +126,6 @@ impl Inventory {
             return InventoryUpdate::default();
         }
         let mut touched = Touched::of(self);
-        let mut emptied = Vec::new();
         for (&kind, container) in &mut self.containers {
             if kind == ContainerKind::Deleted {
                 continue;
@@ -168,7 +167,6 @@ impl Inventory {
                 match fired.map(|quantity| u32::try_from(quantity).unwrap_or(count)) {
                     Some(taken) if taken >= count => {
                         container.remove(at, count);
-                        emptied.push((kind, at));
                     }
                     Some(taken) => {
                         let item = Item {
@@ -189,10 +187,6 @@ impl Inventory {
                 touched.slot(kind, at);
             }
         }
-        let mut update = touched.finish(self);
-        for (kind, at) in emptied {
-            update.merge(self.clear_quick_slots(kind, at));
-        }
-        update
+        touched.finish(self)
     }
 }

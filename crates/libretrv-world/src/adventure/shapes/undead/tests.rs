@@ -55,7 +55,14 @@ struct Col {
     under: Option<(u16, u32)>,
     /// The distance to another zone's warped outline.
     border: f64,
+    /// Whether a tree's cell (kind 21) stands over its top.
+    canopy: bool,
+    /// The tree's cells that rise right from its top.
+    trunk: i32,
 }
+
+/// The trees' kind (accept.py's `TREE`).
+const TREE: u16 = 21;
 
 impl Col {
     fn of(runs: &[Run], border: f64) -> Option<Self> {
@@ -88,6 +95,11 @@ impl Col {
             }
             at = i32::from(run.low) - 1;
         }
+        let trees = runs.iter().filter(|run| run.cell.kind == TREE);
+        let trunk = (trees.clone())
+            .filter(|run| i32::from(run.low) == top + 1)
+            .map(|run| i32::from(run.high) - i32::from(run.low) + 1)
+            .sum();
         Some(Self {
             top,
             gap,
@@ -96,6 +108,8 @@ impl Col {
             liquid,
             under: under.filter(|_| !liquid),
             border,
+            canopy: trees.clone().any(|run| i32::from(run.low) > top),
+            trunk,
         })
     }
 
@@ -105,6 +119,32 @@ impl Col {
         let [low, high] = self.gap?;
         (high - low + 1 >= CAVE).then_some([low - 1, high + 1])
     }
+}
+
+/// The trunks of `cols` (accept.py's): 8-connected clusters of block columns whose tree rises
+/// right from the ground, of 3 cells or more.
+fn trunks(cols: &HashMap<[i32; 2], Col>) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    for (&at, col) in cols {
+        if col.trunk == 0 || !seen.insert(at) {
+            continue;
+        }
+        let (mut stack, mut cells) = (vec![at], 0);
+        while let Some([x, z]) = stack.pop() {
+            cells += cols[&[x, z]].trunk;
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let next = [x + dx, z + dz];
+                    if cols.get(&next).is_some_and(|c| c.trunk > 0) && seen.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        count += usize::from(cells >= 3);
+    }
+    count
 }
 
 /// The counted block columns of a world, by position.
@@ -212,6 +252,13 @@ impl Extra for Vale {
         let caves: Vec<[i32; 2]> = all().filter_map(Col::cave).collect();
 
         let mut m = Metrics::default();
+        // The trees (on a sample with its decorations).
+        m.set(
+            "tree_cover_pct",
+            [pct(all().filter(|c| c.canopy).count(), n, 0.0)],
+        );
+        let trunks: usize = worlds.iter().map(trunks).sum();
+        m.set("trunks_per_10k", [1e4 * trunks as f64 / n.max(1) as f64]);
         // The rules every column keeps.
         let kept = interior.iter().filter(|c| (55..=122).contains(&c.top));
         m.set(

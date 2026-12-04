@@ -11,11 +11,13 @@
 # `dungeons` is how a biome's hexes hold dungeons (libretrv_world::adventure::dungeons): `lairs` the
 # weights of 0, 1, 2 and up to 5 lair sites in a hex, `recipe` the share of the sites that are
 # recipe lairs (absent: the recipe designs are drawn among the lair designs) and `large` the chance
-# of a large dungeon, these two from `from_tier` on. A value is the biome's own where its own
-# captures reach the line (docs/worldgen.md section 9); one its row leaves out is the top row's,
-# today's.
+# of a large dungeon, these two from `from_tier` on, and `density` how many times those a hex draws
+# (its lair sites as that many draws, the large dungeon's chance and the most recipe lairs that many
+# times; ours, each biome's tuned to about 2.5 times its dungeons before, docs/worldgen.md section 9).
+# A value is the biome's own where its own captures reach the line (docs/worldgen.md section 9); one
+# its row leaves out is the top row's, today's.
 starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
-dungeons: {lairs: [0.5, 0.5], large: 0.5, from_tier: 0}   # today's: trvd's setting before the rows, no finding (ours)
+dungeons: {lairs: [0.5, 0.5], large: 0.18, from_tier: 0, density: 2.5}   # today's: trvd's setting before the rows, no finding (ours); large OBSERVED: 50 of the aw capture's 274 well-covered biome hexes hold a large dungeon (a matched kit or a map record; a lower bound); density ours (the owner, 2026-12-04: about 2.5 times the dungeons, 50 blocks apart, tuning.yaml dungeons.gap)
 # How a biome's open-ground mobs live (libretrv_world::spawner): `share` the map columns that hold a group, of up
 # to `most` mobs, none within `clear` blocks of a dungeon's footprint; a killed one comes back `respawn_s` later,
 # or never without it; `zone_tags` gives each its zone's tags (WORLD_DATA f17) at birth. A biome's row may give
@@ -34,14 +36,14 @@ biomes:
     large_bosses: {mushroom_boss: 1}                 # OBSERVED aw: 1 at 5
     dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # OBSERVED aw: 65 lair residents
     lots: 0.016                                      # OBSERVED: 47 of 2,971 map columns
-    dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1}   # OBSERVED: lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice)
+    dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1, density: 6}   # OBSERVED: lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice)
   peaceful:
     open_ground: [ladybug, mushroom, bee]            # ours
     bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # ours: the highlands' (no peaceful lair seen)
     large_bosses: {mushroom_boss: 1}                 # ours: the highlands'
     dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # ours: the highlands'
     lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 6.5}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
   undead:
     open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
     bosses: {death_knight_boss: 8, mushroom_cave_boss: 4, shadow_knight: 3, wraith_boneblade_boss: 2}   # OBSERVED aw: 17 lair bosses at 2 to 10
@@ -49,14 +51,14 @@ biomes:
     mini_bosses: {skeleton_viking_king: 5}           # OBSERVED aw
     dungeon_mobs: {wraith: 57, skeleton_noble: 33, skeleton_knight: 17, skeleton: 17, viking_skeleton: 12, wraith_boneblade: 11, beetle_cave: 6, wight_king: 3}   # OBSERVED aw: 156 lair residents
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {}   # today's: no capture of its own
+    dungeons: {density: 5}   # today's: no capture of its own
   fae:
     open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
     bosses: {shadow_knight: 11, fae_darkfae_queen_boss: 10, fae_darkfae_king_boss: 7, pitcher_plant_boss: 3}   # OBSERVED aw: 31 lair bosses at 4 and 6
     large_bosses: {fae_wildfae_king_boss: 2, fae_darkfae_queen_boss: 2, fae_darkfae_king_boss: 1}   # OBSERVED aw
     dungeon_mobs: {fae_darkfae_mwarrior: 30, fae_darkfae_fwarrior: 26, fae_darkfae_mcaster: 25, wildfae: 21, wildfae_fighter: 18, fae_wildfae_mrogue: 14, fae_wildfae_fcaster: 10, fae_darkfae_frogue: 9}   # OBSERVED aw: 153 lair residents
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes)
+    dungeons: {density: 3.9}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes)
   frontier:
     open_ground: [scarab, spider]                    # ours
     bosses: {punchbot_saloonbot_boss: 8}             # OBSERVED aw: 8 lair bosses at 3 to 10
@@ -64,7 +66,7 @@ biomes:
     mini_bosses: {miner_foreman: 1, cactusking: 1, beetle_golden: 1, steambot_overseer: 1}   # OBSERVED aw
     dungeon_mobs: {steambot: 32, miner_foreman: 23, miner_drudge: 13, iguana_gila: 6, wraith_boneblade: 5, cactusman: 5, crab_desert: 4, bat_shearwing: 4}   # OBSERVED aw: 92 lair residents
     lots: 0.011                                      # OBSERVED: 11 of 1,002 map columns
-    dungeons: {lairs: [0.30, 0.40, 0.17, 0.10, 0.03, 0], recipe: 0.09, large: 0.17}   # OBSERVED in event weeks, few hexes (15 path, 24 holding, 35 lair-likes)
+    dungeons: {lairs: [0.30, 0.40, 0.17, 0.10, 0.03, 0], recipe: 0.09, large: 0.17, density: 10}   # OBSERVED in event weeks, few hexes (15 path, 24 holding, 35 lair-likes)
   tundra:
     open_ground: [frostfae, icebeetle, tundra_bee]   # ours
     bosses: {wraith_rimetalon_boss: 11, wight_king_boss: 2}   # OBSERVED aw: 13 lair bosses at 1 and 2
@@ -72,7 +74,7 @@ biomes:
     mini_bosses: {dragon_ice: 8}                     # OBSERVED aw
     dungeon_mobs: {crystal_spider: 50, caterpillar_polarworm_large: 42, wraith_strangler: 6, wraith_rimetalon: 5, wight_caster: 4, wight: 3, frostfae: 2}   # OBSERVED aw: 112 lair residents
     lots: 0.011                                      # OBSERVED: 2 of 186 map columns
-    dungeons: {recipe: 0.20}   # recipe OBSERVED (5 of 25 lair-likes, event weeks); the rest today's (2 path hexes, 12 holding)
+    dungeons: {recipe: 0.20, density: 6.3}   # recipe OBSERVED (5 of 25 lair-likes, event weeks); the rest today's (2 path hexes, 12 holding)
   candy:
     open_ground: [candy_beetle, candy_bee]           # ours
     bosses: {shadow_knight: 3, candy_icecream_priest: 1}   # OBSERVED aw: 4 lair bosses at 5 and 13
@@ -80,7 +82,7 @@ biomes:
     mini_bosses: {candy_icecream_priest: 10, candy_muffin_king: 3}   # OBSERVED aw
     dungeon_mobs: {candy_ginger_man: 34, candy_beetle: 15, bat_candy: 15, candy_ginger_cultist: 9, candy_icecream_man: 5, candy_bee: 1}   # OBSERVED aw: 79 lair residents
     lots: 0.009                                      # OBSERVED: 7 of 743 map columns
-    dungeons: {lairs: [0.41, 0.25, 0.14, 0.06, 0.11, 0.03], recipe: 0.11, large: 0.17}   # OBSERVED in event weeks, few hexes (14 path, 23 holding, 46 lair-likes)
+    dungeons: {lairs: [0.41, 0.25, 0.14, 0.06, 0.11, 0.03], recipe: 0.11, large: 0.17, density: 10}   # OBSERVED in event weeks, few hexes (14 path, 23 holding, 46 lair-likes)
   dragon:
     open_ground: [lava_skeleton, firebug]            # ours
     bosses: {lavaman_boss: 11, wraith_emberdrake_boss: 9, shadow_knight: 7, dragon_red: 1}   # OBSERVED aw: 28 lair bosses at 8 and 13
@@ -88,7 +90,7 @@ biomes:
     mini_bosses: {dragon_red: 8}                     # OBSERVED aw
     dungeon_mobs: {wraith_emberdrake: 68, skeleton_drak: 50, lavaman: 49, bee_magmito: 22}   # OBSERVED aw: 189 lair residents
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {lairs: [0.67, 0.29, 0.05], recipe: 0.08, large: 0.12}   # OBSERVED in event weeks (33 holding hexes, 25 lair-likes) but the empty share, today's (9 path hexes)
+    dungeons: {lairs: [0.67, 0.29, 0.05], recipe: 0.08, large: 0.12, density: 3.8}   # OBSERVED in event weeks (33 holding hexes, 25 lair-likes) but the empty share, today's (9 path hexes)
   radiant:
     open_ground: [radiant_fae, crystal_spider]       # ours
     bosses: {punchbot_boss: 1}                       # ours
@@ -101,14 +103,14 @@ biomes:
     mini_bosses: {trog_frogboss: 5, trog_apeboss: 4, trog_dinoboss: 3, trog_birdboss: 2}   # OBSERVED aw
     dungeon_mobs: {trog_dino: 20, trog_frog: 9, trog: 5, trog_bird: 3}   # OBSERVED aw: 37 lair residents
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {}   # today's: 5 holding hexes
+    dungeons: {density: 5.5}   # today's: 5 holding hexes
   giantlands:
     open_ground: [viking_skeleton, trog]             # ours
     bosses: {shadow_knight: 10, beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # OBSERVED aw: 13 lair bosses at 10 and 13
     large_bosses: {shadow_knight: 3}                 # OBSERVED aw
     dungeon_mobs: {golem_ashen_basic: 10, crab_ashen: 5, caterpillar_ashen_large: 5, golem_ashen_caster: 4, pentapod_radiant: 4}   # INFERRED aw: the 28 mobs within 30 blocks of a lair boss
     lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
-    dungeons: {}   # today's: 4 path hexes, 9 holding, 11 lair-likes
+    dungeons: {density: 6.5}   # today's: 4 path hexes, 9 holding, 11 lair-likes
   pirate:
     open_ground: []                                  # ours, as the sea's until a row of its own
     bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # INFERRED aw: the isles' bosses, every one seen a large dungeon's
@@ -116,7 +118,7 @@ biomes:
     mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # OBSERVED aw
     dungeon_mobs: {pirate_melee: 59, tail_shark_basic: 33, tail_shark_caster: 29, crab_blue: 28, pirate_cannoneer: 24, crab_coralshell: 12, pirate_undead_melee: 11, pirate_undead_cannoneer: 6, viking_skeleton: 5, skeleton: 2, wight_king: 2}   # OBSERVED aw: 211 residents of ships and towers, and deep
     lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones (aw)
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe)
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.24}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); large: 9 of the aw capture's 38 well-covered pirate01 hexes hold one, on the sea (a lower bound)
   spires:
     open_ground: [spider, mushroom, fae, skeleton]   # ours, as the highlands' until a row of its own
     bosses: {beetle_jade_boss: 3}                    # OBSERVED aw: 3 lair bosses at 0 and 9
@@ -124,14 +126,14 @@ biomes:
     mini_bosses: {soulthief_jade: 2}                 # OBSERVED aw
     dungeon_mobs: {terracotta: 31, jade_beetle: 25, soulthief_jade: 8}   # OBSERVED aw: 64 lair residents
     lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
-    dungeons: {}   # today's: no count of its own
+    dungeons: {density: 3.8}   # today's: no count of its own
   neoncity:
     open_ground: [radiant_fae, crystal_spider]       # ours, as the radiant ruins' until a row of its own
     bosses: {punchbot_boss: 4, shadow_knight: 2}     # OBSERVED aw: 6 lair bosses at 6 to 8
     large_bosses: {robowraith_boss: 2, quetzalcoatlus_amperium: 1, punchbot_amperium_boss: 1, shadow_knight: 1}   # OBSERVED aw
     dungeon_mobs: {robowraith: 26, robot_cannon_biped_amperium: 11, punchbot: 6, golem_ampcannon: 5, robot: 2, bee_cyberdrone: 2, amperiumbot: 2, bee_amperiumdrone: 2, robowraith_amperium: 1}   # OBSERVED aw: 57 lair residents, Data Spires' and Luminopolis'
     lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
-    dungeons: {}   # today's: no count of its own
+    dungeons: {density: 4.8}   # today's: no count of its own
   # The Sky Realm's two biomes (libretrv_world::worlds::Recipe::sky). The islands' Dark Heart lairs stand in the air
   # (`air`: their records' heights as deciles) and hold no mob (`mobs`), the Dark Heart standing at the boss spot; the
   # islands' only mob is the Radiant Giant, alone on island grass.
@@ -147,8 +149,8 @@ biomes:
     lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones
     # lairs OBSERVED: 9, 9 and 3 of the 21 islands' hexes the capture streamed whole held 0, 1 and 2 lairs; air OBSERVED,
     # the deciles of the 70 lair records' heights (54 to 181); mobs OBSERVED: no mob in any lair, the giants 44 blocks
-    # or more from every Dark Heart.
-    dungeons: {lairs: [0.43, 0.43, 0.14], large: 0, air: [54, 77, 97, 109, 122, 133, 144, 151, 156, 164, 181], mobs: false}
+    # or more from every Dark Heart; density ours: the Sky Realm keeps the official count.
+    dungeons: {lairs: [0.43, 0.43, 0.14], large: 0, air: [54, 77, 97, 109, 122, 133, 144, 151, 156, 164, 181], mobs: false, density: 1}
   radiant_bigisland:
     open_ground: []                                  # ours, for now
     bosses: {punchbot_boss: 1}                       # ours: no dungeon
@@ -259,10 +261,12 @@ worldgen:
     ground: {base: 90, relief: 12, wavelength: 96, surface: [2, 1], soil: [1, 1], stone: [3, 1],
       hills: {height: 36, dells: 10, wavelength: 144, level: 0.15, rise: 0.35, ridges: 20, terrace: 12, cliffs: 0.3}}
     plants: [[8, 1, 0.0176]]        # OBSERVED (aw, five worlds): the undead grass 1.76 %, no skulls
-    # OBSERVED (aw): 908 objects matched on 1,035,546 land columns of the cursed vale, 8.8 per 10,000.
-    growth: {density: 8.8, kinds: [[e_u_tree_01, 302], [e_a2_u_tree_04, 115], [e_u_tree_06, 80], [e_a2_u_tree_02, 77], [e_u_tree_04, 77],
-      [e_u_tree_02, 75], [e_a2_u_tree_05, 50], [e_u_tree_03, 47], [e_u_tree_05, 34], [e_a2_u_tree_06, 23], [e_a2_u_tree_03, 17],
-      [e_a2_u_tree_01, 6]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1155 objects of
+    # highlands_undead; the density tuned so that as many stand per block column.
+    growth: {density: 23, kinds: [[e_a2_u_tree_dead_04, 406], [e_u_tree_01, 134], [e_u_tree_06, 126],
+      [e_u_tree_03, 79], [e_a2_u_tree_04, 75], [e_u_tree_02, 75], [e_a2_u_tree_02, 62], [e_u_tree_04, 59],
+      [e_a2_u_tree_05, 41], [e_a2_u_tree_03, 38], [e_u_tree_05, 30], [e_a2_u_tree_06, 20], [e_a2_u_tree_01, 8],
+      [e_a2_u_tree_dead_03, 2]]}
     ore: [ore_dark]                 # OBSERVED: the cursed vale's and the viking burial grounds'
     caves: 0.25                    # OBSERVED covered air 4.5 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   fae:
@@ -271,10 +275,13 @@ worldgen:
       hills: {height: 36, dells: 0, wavelength: 128, level: 0.10, rise: 0.4, ridges: 0, terrace: 12, cliffs: 0.15}}
     # OBSERVED (aw, the three fae paths alike): the fae grasses 0.44, 0.33 and 0.26 %, bushes 0.15 and 0.10 %.
     plants: [[8, 6, 0.0044], [8, 7, 0.0033], [8, 8, 0.0026], [34, 5, 0.0015], [34, 6, 0.0010]]
-    # OBSERVED (aw): 11.9 to 13.6 matched objects per 10,000 land columns of the three fae paths.
-    growth: {density: 12.7, kinds: [[e_fae_tree_small_02, 350], [e_fae_tree_med_02, 210], [e_fae_tree_med_01, 176], [e_fae_tree_large_01, 67],
-      [e_fae_rock_02, 56], [e_fae_tree_large_02, 29], [e_a2_fae_tree_small_02, 25], [e_a2_fae_tree_small_01, 20], [e_a2_fae_tree_med_02, 14],
-      [e_a2_fae_tree_large_02, 9], [e_fae_tree_small_01, 5], [e_fae_rock_03, 5], [e_fae_rock_01, 2]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1623 objects of
+    # faewilds01, faewilds02, faewilds03; the density tuned so that as many stand per block column.
+    growth: {density: 39, kinds: [[e_fae_tree_small_01, 520], [e_fae_tree_small_02, 317],
+      [e_fae_tree_med_02, 277], [e_fae_tree_med_01, 127], [e_fae_rock_01, 115], [e_fae_rock_02, 55],
+      [e_a2_fae_tree_small_02, 44], [e_fae_tree_large_02, 44], [e_a2_fae_tree_small_01, 42], [e_fae_tree_large_01, 39],
+      [e_a2_fae_tree_med_02, 15], [e_a2_fae_tree_med_01, 10], [e_a2_fae_tree_large_02, 8], [e_fae_rock_03, 5],
+      [e_a2_fae_tree_large_01, 3], [e_fae_bush_01, 2]]}
     caves: 0.25                    # OBSERVED covered air 4.6 % of faewilds01's ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   frontier:
     look: {objective: $Objective_DesertFrontier, lighting: prefabs/zonelighting/desert, weather: prefabs/zonefx/duststorm, colour: 0xff4a24ff, sprite: 21, music: Set_State_mus_biome_02}
@@ -311,11 +318,13 @@ worldgen:
       hills: {height: 50, dells: 0, wavelength: 144, level: 0.20, rise: 0.35, ridges: 10, terrace: 12, cliffs: 0.7}}
     # OBSERVED, two candy biomes: the candy stones 0.26 to 0.32 % each, the gumdrops 0.02 to 0.04 % each.
     plants: [[34, 24, 0.003], [34, 25, 0.003], [34, 26, 0.0004], [34, 27, 0.0003], [34, 28, 0.0004], [34, 29, 0.0003]]
-    # OBSERVED (aw): 7.4 to 10.9 matched objects per 10,000 land columns of the three candy paths.
-    growth: {density: 9, kinds: [[e_candy_prop_tree_01, 137], [e_candy_prop_tree_02, 76], [e_candy_prop_mint_stick_01, 62], [e_candy_prop_tree_03, 56],
-      [e_candy_prop_lollipop_01, 45], [e_candy_prop_mint_stick_02, 44], [e_candy_prop_lollipop_02, 30], [e_candy_prop_lollipop_03, 27],
-      [e_candy_prop_gumdrop_hill_01, 15], [e_candy_prop_gumdrop_hill_02, 13], [e_candy_prop_gumdrop_hill_03, 12], [e_candy_prop_icecream_01, 18],
-      [e_candy_prop_icecream_02, 8], [e_candy_prop_creamcandy, 2]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 609 objects of
+    # candy01, candy02, candy03; the density tuned so that as many stand per block column.
+    growth: {density: 19, kinds: [[e_candy_prop_tree_01, 109], [e_candy_prop_creamcandy, 98],
+      [e_candy_prop_tree_02, 92], [e_candy_prop_mint_stick_01, 71], [e_candy_prop_tree_03, 42],
+      [e_candy_prop_lollipop_01, 40], [e_candy_prop_mint_stick_02, 40], [e_candy_prop_lollipop_03, 26],
+      [e_candy_prop_lollipop_02, 25], [e_candy_prop_icecream_01, 19], [e_candy_prop_gumdrop_hill_02, 16],
+      [e_candy_prop_gumdrop_hill_01, 14], [e_candy_prop_gumdrop_hill_03, 11], [e_candy_prop_icecream_02, 6]]}
     caves: 0.235                   # OBSERVED covered air 4.3 to 4.8 % of candy01's and candy02's ground (resources research, aw); the radius tuned to it
   dragon:
     look: {objective: $Objective_DragonfirePeaks, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26, music: Set_State_mus_biome_06}
@@ -329,11 +338,14 @@ worldgen:
       caverns: {crust: 15, height: 10, wavelength: 96, level: 0.25, rise: 0.2}}
     # OBSERVED (aw, the three dragon paths): grass and bushes 0.43 to 0.46, 0.32 to 0.36, 0.20 and 0.10 to 0.12 %.
     plants: [[34, 7, 0.0045], [34, 8, 0.0034], [34, 9, 0.0020], [34, 10, 0.0011]]
-    # OBSERVED (aw): 1.4 to 4.9 matched objects per 10,000 land columns of the dragon paths (its rock formations are
-    # terrain, not blueprints).
-    growth: {density: 3, kinds: [[e_dragon_spike_02, 123], [e_dragon_spike_01, 85], [e_dragon_pillar_01, 77], [e_dragon_pillar_02, 62],
-      [e_dragon_lava_pool_01, 10], [e_dragon_lava_pool_02, 11], [e_dragon_lava_pool_03, 10], [e_dragon_pillar_03, 6], [e_dragon_med_rock_01, 2],
-      [e_dragon_med_rock_02, 2]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 423 objects of
+    # dragon01, dragon02, dragon03. The density is each path's, tuned on its own shape's ground so that as many stand
+    # per block column (lava, pillar edges, cover and facet steps refuse a share of the candidates): dragon02's
+    # here, about 5 a 10,000 (2.7 matched, its cover's spikes join and hide about half), dragon01's and dragon03's
+    # in their rows.
+    growth: {density: 10.9, kinds: &dragon_growth [[e_dragon_spike_02, 133], [e_dragon_spike_01, 93], [e_dragon_pillar_01, 85],
+      [e_dragon_pillar_02, 42], [e_dragon_med_rock_01, 20], [e_dragon_lava_pool_03, 12], [e_dragon_lava_pool_02, 12],
+      [e_dragon_lava_pool_01, 11], [e_dragon_med_rock_02, 9], [e_dragon_pillar_03, 6]]}
     ore: [ore_fire]                 # OBSERVED: the Dragonfire Peaks'
     caves: 0.25                    # OBSERVED covered air 4.9 % of dragon02's ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   radiant:
@@ -357,10 +369,13 @@ worldgen:
       lakes: {top: 60, depth: 1, wavelength: 32, level: 0.4, banks: 0.06, edge: 0.02, rim: 1, pull: 1}}
     # OBSERVED (aw, the swamp): its plants 1.25 and 0.49 % (the lily pads on its water, 0.03 and 0.01 %, left out).
     plants: [[8, 23, 0.0125], [8, 24, 0.0049]]
-    # OBSERVED (aw): 1,146 objects matched on 359,647 land columns of the swamp, 31.9 per 10,000.
-    growth: {density: 31.9, kinds: [[e_dino_forest_tree_small_01, 390], [e_dino_forest_tree_small_02, 264], [e_dino_forest_tree_medium_01, 241],
-      [e_dino_forest_tree_medium_02, 141], [e_dino_forest_tree_small_03, 82], [e_dino_canopy_grass_02, 6], [e_dino_canopy_tree_01, 6],
-      [e_dino_canopy_grass_03, 2], [e_dino_airtree_01, 2]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1181 objects of
+    # dinosaur_swamp_01; the density tuned so that as many stand per block column.
+    growth: {density: 71, kinds: [[e_dino_forest_tree_small_01, 316], [e_dino_canopy_grass_02, 227],
+      [e_dino_forest_tree_medium_01, 201], [e_dino_forest_tree_small_02, 199], [e_dino_forest_tree_medium_02, 98],
+      [e_dino_forest_tree_small_03, 65], [e_dino_canopy_tree_01, 19], [e_dino_canopy_grass_01, 18],
+      [e_dino_canopy_grass_03, 13], [e_dino_airtree_noair_02, 10], [e_dino_canopy_tree_03, 9],
+      [e_dino_swamp_clutter_knee_01, 6]]}
     caves: 0.17
   giantlands:
     # lighting the official two-level biome's (OBSERVED in the capture of 2026-10-26).
@@ -379,8 +394,13 @@ worldgen:
     # grasses and reeds 0.25 % each (the lower), its small rocks and shrooms (`giantlands_smalldeco`) 0.16 % each.
     plants: [[8, 11, 0.0052], [8, 13, 0.0046], [8, 12, 0.0044], [8, 28, 0.0025], [8, 29, 0.0025], [106, 4, 0.0025], [34, 235, 0.0016],
       [34, 236, 0.0016], [34, 237, 0.0016]]
-    # No blueprint matched the two-level biome's objects (OBSERVED), so it stays bare until a capture names them.
-    growth: {density: 0, kinds: []}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints), on 965,925 block columns
+    # of giantlands_01: 493 rocks on its floor, 532 trees and updraft devices on its plates.
+    growth: {density: 5.8, kinds: [[e_giantlands_rock_04, 171], [e_giantlands_rock_01, 85],
+      [e_giantlands_rock_05, 77], [e_giantlands_rock_03, 72], [e_giantlands_rock_06, 58], [e_giantlands_rock_02, 30]],
+      upper: {density: 8.8, kinds: [[e_giantlands_topdevice_01, 126], [e_giantlands_tree_01, 119],
+      [e_giantlands_topdevice_03, 67], [e_giantlands_topdevice_02, 57], [e_giantlands_tree_03, 52],
+      [e_giantlands_tree_02, 44], [e_giantlands_topdevice_05, 43], [e_giantlands_topdevice_04, 24]]}}
     caves: 0
     ore: [ore_giantlands]           # OBSERVED
   pirate:
@@ -409,13 +429,30 @@ worldgen:
         {cell: [1, 12], level: 0.45, wave: 24}],
       lakes: {top: 60, depth: 6, wavelength: 128, level: 0.4, banks: 0.08, edge: 0.03, rim: 1, pull: 0.5}}
     plants: [[8, 25, 0.0074], [106, 0, 0.0069]]   # OBSERVED (aw, spires01): 0.74 and 0.69 %
-    # OBSERVED (aw): 1,951 objects matched on 1,060,638 land columns of spires01, 18.4 per 10,000.
-    growth: {density: 18.4, kinds: [[e_china_spire_small_02, 196], [e_china_spire_small_07, 181], [e_china_spire_small_03, 163],
-      [e_china_spire_small_04, 157], [e_china_large_tree_05, 154], [e_china_large_tree_06, 130], [e_china_large_tree_07, 127],
-      [e_china_spire_small_05, 124], [e_china_spire_small_06, 87], [e_china_spire_medium_03, 86], [e_china_rock_small_01, 83],
-      [e_china_small_tree_03, 66], [e_delve_stalactites_spires_rock_002, 63], [e_china_small_tree_01, 56], [e_china_small_tree_02, 56],
-      [e_china_spire_medium_02, 49], [e_china_medium_tree_01, 42], [e_china_medium_tree_02, 36], [e_china_large_tree_02, 23],
-      [e_china_spire_medium_01, 10], [e_china_spire_large_01, 6], [e_china_spire_large_03, 6], [e_china_spire_large_04, 6]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1834 objects of
+    # spires01; the density tuned so that as many stand per block column.
+    # The spires stand 3 blocks lower than the trees do (OBSERVED: the official spire_small_02 to 05 and
+    # medium_03 objects' origins 3 under trvd's against the ground around them, the trees' level).
+    growth: {density: 34, kinds: [[e_china_spire_small_02, 204], [e_china_spire_small_07, 157],
+      [e_china_spire_small_03, 144], [e_china_spire_small_04, 142], [e_china_large_tree_05, 125],
+      [e_china_large_tree_07, 124], [e_china_spire_small_05, 114], [e_china_large_tree_06, 105],
+      [e_china_small_mtncover_01, 79], [e_china_rock_small_01, 69], [e_china_small_tree_03, 63],
+      [e_delve_stalactites_spires_rock_003, 62], [e_delve_stalactites_spires_rock_002, 61],
+      [e_china_spire_medium_03, 53], [e_china_small_tree_01, 52], [e_china_small_tree_02, 49],
+      [e_china_medium_tree_01, 36], [e_china_medium_tree_02, 29], [e_china_spire_medium_02, 27],
+      [e_china_large_tree_02, 20], [e_china_spire_large_04, 16], [e_delve_stalactites_spires_branch_002, 11],
+      [e_delve_stalactites_spires_branch_001, 11], [e_china_spire_large_03, 10], [e_china_spire_small_01, 10],
+      [e_delve_stalactites_spires_branch_004, 8], [e_china_spire_large_01, 8], [e_china_spire_large_02, 7],
+      [e_china_spire_small_09, 6], [e_china_spire_medium_01, 6], [e_delve_stalactites_spires_branch_003, 5],
+      [e_china_small_tree_04, 5], [e_china_large_tree_03, 4], [e_china_spire_small_06, 3], [e_china_large_tree_01, 2],
+      [e_china_large_tree_04, 2], [e_china_large_mtncover_02, 1], [e_china_rock_large_01, 1],
+      [e_china_large_mtncover_01, 1], [e_china_medium_mtncover_02, 1], [e_china_spire_small_08, 1]],
+      sunk: {e_china_spire_large_01: 3, e_china_spire_large_02: 3,
+      e_china_spire_large_03: 3, e_china_spire_large_04: 3, e_china_spire_medium_01: 3,
+      e_china_spire_medium_02: 3, e_china_spire_medium_03: 3, e_china_spire_small_01: 3,
+      e_china_spire_small_02: 3, e_china_spire_small_03: 3, e_china_spire_small_04: 3,
+      e_china_spire_small_05: 3, e_china_spire_small_06: 3, e_china_spire_small_07: 3,
+      e_china_spire_small_08: 3, e_china_spire_small_09: 3}}
     caves: 0.04                     # ours: some 0.2 to 0.6 % covered air (OBSERVED)
     ore: [ore_spires]               # OBSERVED: the Forbidden Spires' (a Novice zone's ore_commononly or ore_spires)
   neoncity:
@@ -428,23 +465,30 @@ worldgen:
       patches: [{cell: [3, 8], steep: 4}, {cell: [1, 7], level: 0.37, wave: 24}, {cell: [3, 8], level: 0.42, wave: 48},
         {cell: [50, 7], level: 0.48, wave: 16}]}
     plants: [[34, 19, 0.0015], [34, 21, 0.0005], [34, 20, 0.0005], [34, 22, 0.0003], [34, 18, 0.0002]]   # OBSERVED (aw, four worlds)
-    # OBSERVED (aw): 940 objects matched on 988,061 land columns of Neon City, 9.5 per 10,000.
-    growth: {density: 9.5, kinds: [[e_neonsub_tree_02, 212], [e_neonsub_tree_03, 166], [e_neon_tree_05, 89], [e_neonsub_tree_04, 85],
-      [e_neon_tree_01, 51], [e_n_tower_01, 46], [e_n_tower_02, 44], [e_n_tower_04, 38], [e_neonsub_narrowbuilding_01, 31], [e_n_tower_03, 27],
-      [e_neonsub_narrowbuilding_04, 24], [e_neonsub_narrowbuilding_03, 23], [e_neonsub_tallbuilding_02, 17], [e_neonsub_narrowbuilding_05, 16],
-      [e_neonsub_narrowbuilding_02, 13], [e_neonsub_narrowbuilding_06, 11], [e_nc_comp_small_01, 9], [e_neon_tree_03, 6],
-      [e_neonsub_tallbuilding_04, 6], [e_n_towerlarge_01, 4], [e_n_towerlarge_02, 3]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1050 objects of
+    # neoncity01; the density tuned so that as many stand per block column.
+    growth: {density: 12, kinds: [[e_neonsub_tree_02, 166], [e_n_tower_02, 126], [e_neonsub_tree_03, 114],
+      [e_n_tower_01, 105], [e_neon_tree_05, 90], [e_neon_tree_02, 86], [e_neonsub_tree_04, 61], [e_neon_tree_01, 48],
+      [e_neonsub_narrowbuilding_01, 47], [e_neonsub_narrowbuilding_03, 30], [e_neonsub_narrowbuilding_05, 25],
+      [e_neonsub_narrowbuilding_02, 25], [e_neonsub_narrowbuilding_04, 21], [e_neonsub_tallbuilding_02, 19],
+      [e_neonsub_narrowbuilding_06, 18], [e_n_towerlarge_01, 17], [e_neonsub_tallbuilding_05, 9],
+      [e_neonsub_tallbuilding_04, 7], [e_neonsub_tallbuilding_07, 6], [e_n_tower_04, 6],
+      [e_neonsub_tallbuilding_01, 6], [e_neon_tree_03, 5], [e_neonsub_tallbuilding_03, 3],
+      [e_neonsub_tallbuilding_06, 3], [e_neon_tree_04, 2], [e_neonsub_narrowbuilding_07, 2], [e_n_grass_01, 1],
+      [e_nc_comp_medium_01, 1], [e_neonsub_tree_01, 1]]}
     caves: 0.05                     # ours: some 0.8 % covered air (OBSERVED)
     ore: [ore_fire_cryptic]         # OBSERVED: Data Spires' and Luminopolis'
   # The official biome paths whose ground differs from their family's (OBSERVED, the adventure worlds' capture, docs/worldgen.md
   # section 6; tuned as the rows above). Their zones show their official look (data/adventure_worlds.yaml).
   spires02:
     plants: [[8, 25, 0.0185]]       # OBSERVED (aw): 1.85 %
-    # OBSERVED (aw): 618 objects matched on 264,661 land columns, 23.4 per 10,000.
-    growth: {density: 23.4, kinds: [[e_china_small_mtncover_09, 174], [e_china_small_mtncover_03, 73], [e_china_small_mtncover_01, 72],
-      [e_china_small_mtncover_04, 65], [e_china_small_mtncover_02, 49], [e_china_medium_mtncover_01, 35], [e_china_small_mtncover_05, 31],
-      [e_china_small_mtncover_07, 27], [e_china_medium_mtncover_02, 23], [e_china_small_mtncover_08, 23], [e_china_large_mtncover_01, 18],
-      [e_china_large_mtncover_02, 6], [e_china_small_bamboo_02, 5]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1768 objects of
+    # spires02; the density tuned so that as many stand per block column.
+    growth: {density: 59, kinds: [[e_china_small_bamboo_02, 1155], [e_china_small_mtncover_09, 165],
+      [e_china_small_mtncover_04, 84], [e_china_small_mtncover_03, 69], [e_china_small_mtncover_01, 59],
+      [e_china_small_mtncover_02, 53], [e_china_medium_mtncover_01, 49], [e_china_small_mtncover_05, 43],
+      [e_china_small_mtncover_07, 32], [e_china_small_mtncover_08, 27], [e_china_large_mtncover_01, 18],
+      [e_china_large_mtncover_02, 12], [e_china_medium_mtncover_02, 2]]}
     # Restless Range (one world): high, a median of 100 (66 to 113), dirt bare on 10 % of its tops, a little water (none
     # here: no lakes at the sea's level).
     ground: {base: 99, relief: 8, lakes: null, hills: {height: 30, dells: 26, level: 0.2},
@@ -452,10 +496,20 @@ worldgen:
         {cell: [3, 0], level: 0.5, wave: 32}]}
   dinosaur_forest_01:
     plants: [[8, 23, 0.0092]]       # OBSERVED (aw): 0.92 % (half of it on the canopy, which trvd's plants do not take)
-    # OBSERVED (aw): 352 objects matched on 179,417 land columns, 19.6 per 10,000 (trvd stands them on the forest floor).
-    growth: {density: 19.6, kinds: [[e_dino_forest_tree_small_01, 102], [e_dino_forest_tree_small_02, 92], [e_dino_forest_tree_small_03, 55],
-      [e_dino_forest_tree_medium_02, 44], [e_dino_forest_tree_medium_01, 17], [e_delve_stalactites_dino_liana_001, 10], [e_dino_canopy_grass_02, 8],
-      [e_delve_stalactites_dino_branches_003, 6], [e_dino_airtree_02, 5], [e_dino_canopy_tree_01, 4], [e_dino_airtree_01, 3]]}
+    # OBSERVED (the wg2 capture stores, objects matched to their blueprints), on 109,767 block columns
+    # of dinosaur_forest_01: 322 on its floor, 54 on its canopy and 124 stalactites (here under the canopy); the air
+    # trees with sources weighted 2 times their matches, near the 68.6 sources per 10,000 seen.
+    growth: {density: 55, kinds: [[e_dino_forest_tree_small_01, 80], [e_dino_forest_tree_small_02, 73],
+      [e_dino_forest_tree_small_03, 42], [e_dino_forest_tree_medium_02, 32], [e_dino_airtree_02, 30],
+      [e_dino_airtree_noair_02, 23], [e_dino_forest_tree_medium_01, 19], [e_dino_canopy_grass_02, 15],
+      [e_dino_canopy_grass_01, 8], [e_dino_canopy_grass_03, 5], [e_dino_canopy_tree_01, 5], [e_dino_airtree_01, 3],
+      [e_dino_canopy_tree_03, 2], [e_dino_canopy_tree_02, 1], [e_dino_airtree_noair_01, 1]],
+      upper: {density: 6.5, kinds: [[e_dino_canopy_tree_01, 17], [e_dino_canopy_tree_02, 13],
+      [e_dino_forest_tree_small_01, 9], [e_dino_canopy_grass_02, 6], [e_dino_canopy_tree_03, 4],
+      [e_dino_forest_tree_small_02, 3], [e_dino_canopy_grass_03, 1], [e_dino_forest_tree_small_03, 1]]},
+      hanging: {density: 9, kinds: [[e_delve_stalactites_dino_branches_001, 61],
+      [e_delve_stalactites_dino_branches_003, 29], [e_delve_stalactites_dino_liana_001, 14],
+      [e_delve_stalactites_dino_branches_002, 13], [e_delve_stalactites_dino_liana_002, 7]]}}
     # Primal Preserve (two worlds): a floor of dirt of value 10 (75 to 95 % of the tops) at a median of 65 or 66 (63 to
     # 68), hard dirt (kind 50) on 1 to 17 % and hard stone (kind 51) of value 15 on 2 to 4 %; under a canopy (kind 30,
     # value 0) over 86 % of it, its underside a median 97 (95 to 100), its top 105 (103 to 107), 10 cells thick (6 at the
@@ -470,6 +524,7 @@ worldgen:
       patches: [{cell: [3, 0], steep: 4}, {cell: [1, 4], steep: 2}, {cell: [1, 4], level: 0.38, wave: 24},
         {cell: [3, 4], level: 0.4, wave: 48}, {cell: [3, 0], level: 0.38, wave: 32}],
       caverns: null}
+    growth: {density: 8, kinds: *dragon_growth}   # OBSERVED 5.1 objects a 10,000 block columns; tuned
     caves: 0.25                    # OBSERVED covered air 2.0 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   dragon03:
     # Volcanic Fields (one world): a median of 85 (55 to 99), dirt bare on 17 % of its tops, stone on 12 %, hard stone of
@@ -478,6 +533,7 @@ worldgen:
       patches: [{cell: [3, 4], steep: 4}, {cell: [1, 4], steep: 2}, {cell: [1, 4], level: 0.3, wave: 24},
         {cell: [3, 4], level: 0.38, wave: 64}, {cell: [51, 4], level: 0.5, wave: 32}],
       caverns: {crust: 9, height: 22, wavelength: 128, level: -0.15, rise: 0.35}}
+    growth: {density: 10.5, kinds: *dragon_growth}   # OBSERVED 7.0 objects a 10,000 block columns; tuned
     caves: 0.25                    # OBSERVED covered air 22.2 % of the ground with its caverns (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   highlands_oxbow:
     # Frigga's Fjord (four worlds): higher than the highlands, a median of 110 to 116, lakes on 9 to 11 % of it, their

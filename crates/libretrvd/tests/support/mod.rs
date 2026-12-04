@@ -846,6 +846,8 @@ impl Client {
                 // (`protocol::custom_item_notices`), which no test waits on.
                 Some(Read::Message(message))
                     if message.type_id == wire::WorldLocalizedNotice::TYPE_ID => {}
+                // The own counters, told on the world's clock: no test waits on them.
+                Some(Read::Message(message)) if counters(&message) => {}
                 Some(Read::Message(message)) if self.mob_chatter(&message) => {}
                 Some(Read::Message(message)) => return message,
                 Some(Read::Closed) => panic!("the server closed the connection"),
@@ -944,6 +946,18 @@ pub struct AsSession {
     /// The `NET_NM` messages up to and with the world assignment, frame by frame.
     pub notices: Vec<Vec<RawMessage>>,
     pub assignment: WorldAssignment,
+}
+
+/// Whether `message` updates the own counters alone, 0x1F2 and 0x258 (`protocol::metrics_delta`):
+/// the seconds in a world move them at each tally flush, every data/metrics.yaml `flush_every_s`.
+fn counters(message: &RawMessage) -> bool {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return false;
+    }
+    let run = message.field(1).and_then(|field| field.value.as_bytes());
+    let update = run.and_then(|run| libretrv_entity::UpdateView::parse_lenient(run).ok());
+    let counter = |id| [protocol::METRICS_COMPONENT, protocol::SOULS_COMPONENT].contains(&id);
+    update.is_some_and(|update| update.wires().next().is_some() && update.wires().all(counter))
 }
 
 /// AS handshake with `version`; returns whether the server accepted it (field 0 present).

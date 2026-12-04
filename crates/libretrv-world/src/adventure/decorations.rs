@@ -32,11 +32,18 @@ use crate::worlds::Biome;
 /// The voxel types a decoration keeps: glass (18), solid (21), tiled glass (54), glowing (55)
 /// and glowing glass (56), the colour kinds a map cell holds without an object record (OBSERVED:
 /// the official trees' cells, kind 21; the others as `docs/research/s9-map-columns.md` section 3
-/// counts them in captured columns); the Radiant pillars' updraft sources (158, OBSERVED in the
-/// Radiant Ruins under every air current off its lairs) and the Radiant water rocks' still water
-/// (19, OBSERVED: 1,022 of the capture's falls start under still water). No other blueprint any
-/// biome grows holds either (FACT, the install).
-pub const KEPT_TYPES: [u16; 7] = [18, 21, 54, 55, 56, UPDRAFT_SOURCE, WATER_KIND];
+/// counts them in captured columns); the Radiant pillars' and the dino air trees' updraft
+/// sources (158, OBSERVED in the Radiant Ruins under every air current off its lairs, and over the
+/// air trees' trunks in the Prehistoric Forest), the Radiant water rocks' still water (19,
+/// OBSERVED: 1,022 of the capture's falls start under still water) and the dragon pools' lava
+/// (67, OBSERVED: 58.5 lava cells per 10,000 block columns of dragon01, in the pools'
+/// footprints). The other types grown blueprints hold do not show where they stand (OBSERVED:
+/// the fake air 39, the neon LEDs 94 and the top devices' 121 and 151, under 10 cells per 10,000
+/// block columns of their paths).
+pub const KEPT_TYPES: [u16; 8] = [18, 21, 54, 55, 56, LAVA_KIND, UPDRAFT_SOURCE, WATER_KIND];
+
+/// Lava's kind (FACT, the install's `gameplay/lava`, type 67).
+const LAVA_KIND: u16 = 67;
 
 /// The cell a voxel writes: its type as the kind and its colour as `0xRRGGBB`, red the high byte
 /// (OBSERVED: the official trees' cells match the blueprints' colours so, module docs), light 0,
@@ -93,14 +100,30 @@ pub struct Decoration {
     /// Per block column offset `(x, z)`, its cells by `y` offset, rising.
     columns: BTreeMap<(i32, i32), Vec<(i32, Cell)>>,
     cells: usize,
-    /// The block column offsets of its lowest layer, at most [`BASE_PROBES`] of them spread
-    /// over it.
+    /// The block column offsets of its ground layer ([`Decoration::base`]), at most
+    /// [`BASE_PROBES`] of them spread over it.
     base: Vec<(i32, i32)>,
+    /// The block column offsets of its top layer, as many: those a hanging one hangs from.
+    hold: Vec<(i32, i32)>,
     /// The block entity bodies of its cells that carry one, by offset: a prop's plants'.
     bodies: BTreeMap<[i32; 3], Arc<[u8]>>,
 }
 
-/// The most block columns of a decoration's lowest layer its placing reads the ground under
+/// The offsets of the block columns of `columns` whose cells are `held`, at most [`BASE_PROBES`]
+/// spread over them.
+fn probes(
+    columns: &BTreeMap<(i32, i32), Vec<(i32, Cell)>>,
+    held: impl Fn(&[(i32, Cell)]) -> bool,
+) -> Vec<(i32, i32)> {
+    let layer: Vec<(i32, i32)> = (columns.iter())
+        .filter(|(_, cells)| held(cells))
+        .map(|(&at, _)| at)
+        .collect();
+    let every = layer.len().div_ceil(BASE_PROBES).max(1);
+    layer.into_iter().step_by(every).collect()
+}
+
+/// The most block columns of a decoration's ground or top layer its placing reads the ground under
 /// (ours): the ground under a wide base is read at that many columns spread over it.
 pub const BASE_PROBES: usize = 16;
 
@@ -130,23 +153,27 @@ impl Decoration {
         for column in columns.values_mut() {
             column.sort_unstable_by_key(|&(y, _)| y);
         }
-        let lowest = columns
-            .values()
-            .filter_map(|cells| cells.first().map(|&(y, _)| y))
-            .min()
+        // The ground layer: its lowest at or over its origin's, else its lowest.
+        let first = |cells: &Vec<(i32, Cell)>| {
+            (cells.iter().find(|&&(y, _)| y >= 0))
+                .or(cells.first())
+                .map(|&(y, _)| y)
+        };
+        let ground = columns.values().filter_map(first).min().unwrap_or(0);
+        let top = (columns.values())
+            .filter_map(|cells| cells.last().map(|&(y, _)| y))
+            .max()
             .unwrap_or(0);
-        let layer: Vec<(i32, i32)> = columns
-            .iter()
-            .filter(|(_, cells)| cells.first().is_some_and(|&(y, _)| y == lowest))
-            .map(|(&at, _)| at)
-            .collect();
-        let every = layer.len().div_ceil(BASE_PROBES).max(1);
-        let base = layer.into_iter().step_by(every).collect();
+        let base = probes(&columns, |cells| cells.iter().any(|&(y, _)| y == ground));
+        let hold = probes(&columns, |cells| {
+            cells.last().is_some_and(|&(y, _)| y == top)
+        });
         Self {
             name: name.into(),
             columns,
             cells: count,
             base,
+            hold,
             bodies: BTreeMap::new(),
         }
     }
@@ -232,11 +259,36 @@ impl Decoration {
         self.columns.get(&(x, z)).map_or(&[][..], Vec::as_slice)
     }
 
-    /// The block column offsets of its lowest layer that its placing reads the ground under, at
-    /// most [`BASE_PROBES`].
+    /// The block column offsets of its ground layer that its placing reads the ground under, at
+    /// most [`BASE_PROBES`]: its lowest layer at or over its origin's, else its lowest. Its cells
+    /// under its origin's are its roots, which stand in the ground.
     #[must_use]
     pub fn base(&self) -> &[(i32, i32)] {
         &self.base
+    }
+
+    /// The block column offsets of its top layer that a hanging one's placing reads the run it
+    /// hangs from at, at most [`BASE_PROBES`].
+    #[must_use]
+    pub fn hold(&self) -> &[(i32, i32)] {
+        &self.hold
+    }
+
+    /// Its lowest cell's `y` offset: under 0 for one with roots.
+    #[must_use]
+    pub fn low(&self) -> i32 {
+        self.columns
+            .values()
+            .filter_map(|cells| cells.first().map(|&(y, _)| y))
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Whether it holds an upward updraft source, whose air current rises over it
+    /// ([`super::sky::lift`]).
+    #[must_use]
+    pub fn lifts(&self) -> bool {
+        (self.columns.values().flatten()).any(|(_, cell)| super::sky::lifts(*cell))
     }
 
     /// The block column offsets it fills.
@@ -406,8 +458,9 @@ impl Decorations {
 
     /// Every decoration a biome's or a biome path's growth names
     /// ([`BiomeGen::growth`](crate::worlds::BiomeGen::growth)), read from the install's
-    /// `blueprints/<name>.blueprint`. A name the install lacks, or whose blueprint keeps no cell,
-    /// is left out, and the biomes grow without it.
+    /// `blueprints/<name>.blueprint`, else a blueprint of that name in a folder under it. A name
+    /// the install lacks, or whose blueprint keeps no cell, is left out, and the biomes grow
+    /// without it.
     ///
     /// # Errors
     ///
@@ -416,10 +469,19 @@ impl Decorations {
     pub fn load(install: &Install) -> Result<Self, WorldError> {
         let mut list = Vec::new();
         for name in growth_names() {
-            let path = format!("blueprints/{name}.blueprint");
-            if install.entry(&path).is_none() {
-                continue;
-            }
+            // The blueprints folder's own, else one in a folder under it (the giantlands' sit in
+            // `blueprints/2022/giantlands/environment/`, FACT).
+            let file = format!("{name}.blueprint");
+            let top = format!("blueprints/{file}");
+            let path = match install.entry(&top) {
+                Some(_) => top,
+                None => match (install.entries_named(&file))
+                    .find(|entry| entry.path().starts_with("blueprints/"))
+                {
+                    Some(entry) => entry.path().to_owned(),
+                    None => continue,
+                },
+            };
             let data = install.read(&path)?;
             let blueprint = blueprint::decode(&data).map_err(|error| {
                 WorldError::InvalidContent(format!("the blueprint {path} does not decode: {error}"))
@@ -643,23 +705,73 @@ pub(crate) fn plant_of(plants: &'static [Plant], draw: u64) -> Option<(Cell, &'s
     None
 }
 
-/// What grows in a biome: how many decorations stand per 10,000 block columns, and the
-/// blueprints they are, each with its weight.
+/// What grows in a biome: how many decorations stand per 10,000 block columns on its ground,
+/// and the blueprints they are, each with its weight; and the same of those that stand on its
+/// upper level and hang under it, where its shape gives it one.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Growth {
     /// Decorations per 10,000 block columns.
     pub density: f64,
     /// Blueprint names and weights, in the order the draw takes them.
     pub kinds: Vec<(String, u32)>,
+    /// Those standing on its upper level's top.
+    #[serde(default)]
+    pub upper: Option<GrowthLayer>,
+    /// Those hanging under its upper level's run, their top layer against its lowest cell.
+    #[serde(default)]
+    pub hanging: Option<GrowthLayer>,
+    /// The blueprints whose origin stands this many blocks lower on the ground than another's.
+    #[serde(default)]
+    pub sunk: BTreeMap<String, i32>,
+}
+
+/// One level's growth ([`Growth::upper`], [`Growth::hanging`]): per 10,000 of the zone's block
+/// columns, those drawn where the level is not losing theirs.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrowthLayer {
+    /// Decorations per 10,000 block columns.
+    pub density: f64,
+    /// Blueprint names and weights, in the order the draw takes them.
+    pub kinds: Vec<(String, u32)>,
+}
+
+/// A growth's layer ([`Growth::layers`]): where it stands, its density and its blueprints.
+pub type LayerOf<'a> = (GrowthLevel, f64, &'a [(String, u32)]);
+
+/// Where a growth's decorations stand ([`Growth::layers`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthLevel {
+    /// On the ground.
+    Ground,
+    /// On the upper level's top.
+    Upper,
+    /// Under the upper level's run.
+    Hanging,
+}
+
+impl Growth {
+    /// Its layers with what grows in them, the ground's first.
+    pub fn layers(&self) -> impl Iterator<Item = LayerOf<'_>> {
+        fn level(level: GrowthLevel, layer: Option<&GrowthLayer>) -> Option<LayerOf<'_>> {
+            layer.map(|layer| (level, layer.density, &layer.kinds[..]))
+        }
+        std::iter::once((GrowthLevel::Ground, self.density, &self.kinds[..]))
+            .chain(level(GrowthLevel::Upper, self.upper.as_ref()))
+            .chain(level(GrowthLevel::Hanging, self.hanging.as_ref()))
+    }
+
+    /// Every blueprint name of its layers.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        (self.layers()).flat_map(|(_, _, kinds)| kinds.iter().map(|(name, _)| name.as_str()))
+    }
 }
 
 /// Every name of every biome's and biome path's growth, sorted, once each.
 pub(super) fn growth_names() -> Vec<&'static str> {
     let rows = (Biome::ALL.iter().map(|biome| biome.row()))
         .chain(crate::worlds::BiomeGen::paths().map(|(_, _, row)| row));
-    let mut names: Vec<&'static str> = rows
-        .flat_map(|row| row.growth.kinds.iter().map(|(name, _)| name.as_str()))
-        .collect();
+    let mut names: Vec<&'static str> = rows.flat_map(|row| row.growth.names()).collect();
     names.sort_unstable();
     names.dedup();
     names

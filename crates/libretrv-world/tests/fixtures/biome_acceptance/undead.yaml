@@ -57,5 +57,5 @@ highlands_undead:
     # 3:0 under the soil within 8 blocks of another zone and 32 or more from one (official: by distance to another
     # path's block columns; 93.3 / 57.8 / 16.0 % at 8-15 / 16-19 / 20-31, which the toolkit checks).
     trench_3_0_pct:           {official: [92.4, 13.1], tol: [">= 85", "<= 20"]}
-    tree_cover_pct:           {official: 36.0, range: [28, 44], pending: D}
-    trunks_per_10k:           {official: 21.1, range: [16, 26], pending: D}
+    tree_cover_pct:           {official: 36.0, range: [28, 44], decorated: true}
+    trunks_per_10k:           {official: 21.1, range: [16, 26], decorated: true}

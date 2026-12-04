@@ -4,19 +4,26 @@
 # reach: how many cells a sheet runs sideways from a feed; levels: whether a flowing cell's data word carries its level
 # and falling bit (else every flowing cell carries data 0); falls: whether it falls into open air below (else it
 # spreads only onto cells standing on a colliding block); cells_most: the cells one disturbance may lay; stands: data
-# bits that make a still or flowing cell of the row a variant that sits still, feeding no flow and taking none.
+# bits that make a still or flowing cell of the row a variant that sits still, feeding no flow and taking none;
+# seeks: how far a sheet looks for a drop, spreading only toward the nearest within that many blocks, every way where
+# none lies so near (0 or left out: every way, always; flow.rs).
 # The aw capture (103-473, 12 adventure worlds, 248,641 liquid cell changes, ticks of 40.5 ms), each change against
 # the one neighbour that changed before it: water 4 ticks at an air cell beside a still one (2,703 of 5,942) and for a
 # cover under a flowing one (308 of 406); 7 ticks at an air cell beside a flowing one (11,011 of 14,534 falls, 2,464 of
 # 3,669 sides) and at a flowing cell (629 of 808 level changes). Falls: lava median 3.0 s, q05 1.74, q95 4.57, least
 # 1.54 (n 8,821); plasma median 2.7, q05 1.62, q95 4.33 (n 235); chocolate median 1.17, q05 0.85, q95 1.58 (n 195).
 # INFERRED: an even draw from about the least, its middle at the median.
+# seeks 4 (OBSERVED aw, notes wg2 f.md): re-flowed from their still cells on the capture's own ground, Dragon's Teeth's
+# lava tops 13.6 % of the block columns with it (35.0 % every way, the capture 12.5 %) and Neon City's plasma 3.5 % (6.2,
+# the capture 2.9 %); 4 fits best, as Minecraft's slope search. Water shows the same sign in the Sundered Uplands (the
+# open sides its flowing cells would wet every way and the capture leaves dry: 740, with 4 only 75), but its row keeps
+# 0 until its families' flows are measured.
 liquids:
   water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "OBSERVED aw (header); WIKI reach"}
-  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "OBSERVED aw (header); WIKI 8 blocks"}
-  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "OBSERVED aw (header), as lava"}
+  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks); WIKI 8 blocks"}
+  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks), as lava"}
   chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED aw (header); WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
   acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
-  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  src: "ours: as lava, no sample"}
+  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "ours: as lava, no sample"}
   milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
 budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: ours}

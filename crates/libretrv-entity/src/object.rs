@@ -4,7 +4,9 @@
 //! text parameter (docs/research/showcase-store.md section 8). The book is read with the binfab
 //! reader (FACT, `FUN_140921250`), so a field left out keeps the constructor's default.
 
-use crate::body::{BuildError, Obj, Val, check, encode_obj, only_section};
+use crate::body::{
+    BuildError, Obj, READ_UNSENT, Val, check, check_value, encode_obj, only_section,
+};
 use crate::schema::{ClassDef, Schema};
 
 /// An object of a nested class of the schema under construction.
@@ -66,6 +68,39 @@ impl ObjectBuilder {
                 num,
             })?;
         check(field, &value, &self.class)?;
+        self.obj.put(section, num, value);
+        Ok(self)
+    }
+
+    /// Sets field `num` in the one section of the class that has it, a never-sent field (flag
+    /// 0x1) the official server sends in an object the client reads whole: an `MTXProduct`'s
+    /// f26 alone, its kind. The client's binfab reader of a text parameter starts its masks at
+    /// 0, so it takes such a field (FACT, `FUN_140921250` runs `FUN_14091b820`;
+    /// docs/research/protocol-map/encoding.md section 3).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::NotObserved`] for any other field; as [`ObjectBuilder::set`] for a value the
+    /// field's type cannot take.
+    pub fn set_read(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
+        if !READ_UNSENT.contains(&(self.class.as_str(), num)) {
+            return Err(BuildError::NotObserved {
+                at: self.class.clone(),
+                section: 0,
+                num,
+                why: "is no never-sent field an object's reader takes",
+            });
+        }
+        let section = only_section(&self.def().sections, num, &self.class)?;
+        let field = self
+            .def()
+            .field(section, num)
+            .ok_or_else(|| BuildError::NoSuchField {
+                at: self.class.clone(),
+                section,
+                num,
+            })?;
+        check_value(field, &value, &self.class)?;
         self.obj.put(section, num, value);
         Ok(self)
     }

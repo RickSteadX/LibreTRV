@@ -12,11 +12,12 @@ pub(crate) mod metrics;
 pub(crate) mod sample;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use self::fixture::{PathRows, Status};
 use self::metrics::Metrics;
 use self::sample::{Mode, Sample};
-use crate::adventure::AdventureGround;
+use crate::adventure::{AdventureGround, Decorations};
 
 /// What a family adds to the harness: the block columns its fixture's `exclude` names leave out
 /// and its own metrics (rasters the generic metrics do not build, its rule checks).
@@ -52,12 +53,30 @@ fn excluded(extra: &dyn Extra, name: &str, ground: &AdventureGround, x: i32, z: 
     }
 }
 
-/// The sample of `path` its rows ask for, in `mode`.
-pub(crate) fn sample_of(path: &str, rows: &PathRows, mode: Mode, extra: &dyn Extra) -> Sample {
+/// The sample of `path` its rows ask for, in `mode`, with `decorations` standing if given.
+pub(crate) fn sample_of(
+    path: &str,
+    rows: &PathRows,
+    mode: Mode,
+    extra: &dyn Extra,
+    decorations: Option<&Arc<Decorations>>,
+) -> Sample {
     let leaves_out = |ground: &AdventureGround, x: i32, z: i32| {
         (rows.exclude.iter()).any(|name| excluded(extra, name, ground, x, z))
     };
-    sample::take(path, &rows.tiers, rows.official_pure, mode, &leaves_out)
+    let official = rows.official_pure;
+    sample::take(path, &rows.tiers, official, mode, &leaves_out, decorations)
+}
+
+/// The decorations of the install `TRV_INSTALL` names, read once; `None` without one.
+fn install_decorations() -> Option<&'static Arc<Decorations>> {
+    static READ: std::sync::LazyLock<Option<Arc<Decorations>>> = std::sync::LazyLock::new(|| {
+        let root = std::env::var_os("TRV_INSTALL")?;
+        let install = libretrv_content::Install::open(root).expect("the install opens");
+        let decorations = Decorations::load(&install).expect("the blueprints read");
+        Some(Arc::new(decorations))
+    });
+    READ.as_ref()
 }
 
 /// Checks the active paths of the fixture `name` (a family's, or a file of its own such as the
@@ -77,17 +96,34 @@ pub(crate) fn check(name: &str, extra: &dyn Extra) {
         if rows.status != Status::Active {
             continue;
         }
-        let sample = sample_of(path, rows, mode, extra);
-        let mut metrics = metrics::ground(&sample.columns());
-        metrics.extend(extra.metrics(&sample, rows));
+        let measure = |decorations| {
+            let sample = sample_of(path, rows, mode, extra, decorations);
+            let mut metrics = metrics::ground(&sample.columns());
+            metrics.extend(extra.metrics(&sample, rows));
+            metrics
+        };
         let sets = match mode {
             Mode::Quick => vec![&rows.quick],
             Mode::Full => vec![&rows.quick, &rows.full],
         };
-        for (metric, row) in sets.into_iter().flatten() {
+        let rows_of = || sets.iter().copied().flatten();
+        let bare = measure(None);
+        // The decorated rows on a sample with the install's decorations standing, where it reads.
+        let decorations = install_decorations();
+        let decorated = (decorations.is_some() && rows_of().any(|(_, row)| row.decorated))
+            .then(|| measure(decorations));
+        for (metric, row) in rows_of() {
             if row.pending.is_some() {
                 continue;
             }
+            let metrics = match (row.decorated, &decorated) {
+                (false, _) => &bare,
+                (true, Some(metrics)) => metrics,
+                (true, None) => {
+                    println!("{name} {path} {metric}: decorated, skipped without TRV_INSTALL");
+                    continue;
+                }
+            };
             let outcome = match metrics.get(metric) {
                 Some(value) => row.check(value),
                 None => Err("not measured".to_owned()),
@@ -127,7 +163,7 @@ mod tests {
             quick: BTreeMap::new(),
             full: BTreeMap::new(),
         };
-        let sample = sample_of("giantlands_01", &rows, Mode::Quick, &());
+        let sample = sample_of("giantlands_01", &rows, Mode::Quick, &(), None);
         assert_eq!(
             (sample.worlds.iter())
                 .map(|w| (w.tier, w.seed, w.columns.len()))
@@ -148,7 +184,7 @@ mod tests {
                 assert!(column.own.iter().filter(|&&o| o).count() <= own);
             }
         }
-        let again = sample_of("giantlands_01", &rows, Mode::Quick, &());
+        let again = sample_of("giantlands_01", &rows, Mode::Quick, &(), None);
         assert!(
             (sample.worlds.iter().zip(&again.worlds)).all(|(a, b)| a.columns == b.columns),
             "the same columns and cells"
@@ -237,14 +273,16 @@ mod tests {
     covered_pct: {official: 66.1, range: [60, 71], source: layers survey 5}
     layers_major: {official: [33.9, 63.6, 2.5], tol: [5, 5, \"<= 5\"]}
     t_share: {official: [19.0, 17.6], tol: 5}
-    tree_cover: {official: 36, tol: 4, pending: D}
+    tree_cover: {official: 36, tol: 4, decorated: true}
+    trunks: {official: 21, tol: 5, pending: X}
 ",
         )
         .expect("the design's example reads");
         let rows = &fixture.paths["giantlands_01"];
         assert_eq!((rows.status, rows.official_pure), (Status::Active, 5_724));
         assert_eq!(rows.quick["slab_near_zone_border"].within, Some(4.0));
-        assert_eq!(rows.full["tree_cover"].pending.as_deref(), Some("D"));
+        assert!(rows.full["tree_cover"].decorated && !rows.full["covered_pct"].decorated);
+        assert_eq!(rows.full["trunks"].pending.as_deref(), Some("X"));
         let row = |name: &str| &rows.full[name];
         assert_eq!(rows.quick["slope_2_31_pct"].check(&[2.9]), Ok(()));
         assert!(rows.quick["slope_2_31_pct"].check(&[3.2]).is_err());
@@ -305,7 +343,7 @@ mod tests {
                 quick: BTreeMap::new(),
                 full: BTreeMap::new(),
             };
-            let sample = sample_of(path, &rows, Mode::Full, &());
+            let sample = sample_of(path, &rows, Mode::Full, &(), install_decorations());
             let measured = metrics::ground(&sample.columns());
             let metrics: BTreeMap<&String, &Vec<f64>> = measured.iter().collect();
             println!(

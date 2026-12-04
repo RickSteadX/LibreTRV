@@ -3,7 +3,8 @@
 # zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
 # gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
 # two (going up by its step, 1 when left out), its gem_box a count between the two of data/loot.yaml's gem_boxes box for
-# the zone level, its found what its finder is told when it hits. A dungeon chest's prefab's tags roll too (a Radiant
+# the zone level, its biomes the dungeon chest's biomes it holds in alone (any when left out), its found what its
+# finder is told when it hits. A dungeon chest's prefab's tags roll too (a Radiant
 # prism's among them), and a dead mob's for its killer and each player near it (but a noloot mob, one with no 0x4E and
 # one in a Shadow Tower room). Tags the file lacks give nothing:
 # chaoschestdroplong, astralechoesdroplong, foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
@@ -51,6 +52,31 @@ lairchest:
 dungeonchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # OBSERVED 2; WIKI-pn "at least 1" at Uber 9
   - {zones: [4, 15], gem_box: [1, 2]}                             # OBSERVED 1; WIKI-x "a variable number"
+# A recipe lair's chest (gameplay/chest_quest_recipe: its only tags recipe and recipe_event, no pieces, 0x4E f7 0;
+# FACT): its biome's Recipe, which teaches one of the biome's recipes its player lacks (the items FACT; WIKI "Highlands
+# Recipes are gained by completing Recipe Lairs in Medieval Highlands"), and rarely an LED Block Recipe (WIKI, Recipe
+# Lair; the 5 % ours). OBSERVED none: no recipe lair was cleared in aw or na (aw's 44 Shadow Knights never fought). The
+# Sundered Uplands' upper level takes this chest and its lower one chest_quest_recipe_gl_lower (OBSERVED, aw's offers: 6
+# of 7 and 7 of 7), whose recipe_gllower is the Ashen Recipe; the Peaceful Hills have no recipe lair (WIKI). The event
+# tags give nothing.
+recipe:
+  - {biomes: [highlands], items: {item/unlocker/recipe_highlands: [1, 1]}}
+  - {biomes: [undead], items: {item/unlocker/recipe_undead: [1, 1]}}
+  - {biomes: [fae], items: {item/unlocker/recipe_fae: [1, 1]}}
+  - {biomes: [frontier], items: {item/unlocker/recipe_frontier: [1, 1]}}
+  - {biomes: [tundra], items: {item/unlocker/recipe_tundra: [1, 1]}}
+  - {biomes: [candy], items: {item/unlocker/recipe_candy: [1, 1]}}
+  - {biomes: [dragon], items: {item/unlocker/recipe_dragon: [1, 1]}}
+  - {biomes: [radiant], items: {item/unlocker/recipe_radiant: [1, 1]}}
+  - {biomes: [dino], items: {item/unlocker/recipe_dino: [1, 1]}}
+  - {biomes: [giantlands], items: {item/unlocker/recipe_giantlands_upper: [1, 1]}}
+  - {biomes: [pirate], items: {item/unlocker/recipe_isletreasure: [1, 1]}}
+  - {biomes: [spires], items: {item/unlocker/recipe_spires: [1, 1]}}
+  - {biomes: [neoncity], items: {item/unlocker/recipe_neoncity: [1, 1]}}
+  - {chance: 5, items: {item/unlocker/recipe_block_led: [1, 1]}}
+recipe_gllower:
+  - {items: {item/unlocker/recipe_giantlands_lower: [1, 1]}}
+  - {chance: 5, items: {item/unlocker/recipe_block_led: [1, 1]}}
 # FACT the items and their 100, 200 and 500 flux. OBSERVED a Crystal, a Relic and an Artifact in 6, 1 and 1 of 58
 # small chests, rounded: the goldens 5, 1 and 0 of 21 (103-455 to 459, three of the Crystals a Sunday's), aw 0 of 27
 # and the new-account capture 1, 0 and 1 of 10 (103-473).

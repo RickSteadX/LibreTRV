@@ -2,8 +2,9 @@
 //! tiers of the official columns whose recipe lists the path, seeds `7919 (k + 1) ^ 0x5EED0000`,
 //! the path's hexes walked breadth first in patches from an Lcg start, and in each hex the map
 //! columns whose centre lies in it and 90 % of whose block columns are the path's, as many as the
-//! quota; their cells read as trvd streams them (`AdventureGround::column`). No decorations (a
-//! cargo test cannot load the install), dungeons, lots or events, as `wg2probe trvd --no-decor`.
+//! quota; their cells read as trvd streams them (`AdventureGround::column`). No dungeons, lots or
+//! events; no decorations but where the caller reads them from an install, as `wg2probe trvd`
+//! (else as `wg2probe trvd --no-decor`).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libretrv_content::kiwi::Cell;
 
-use crate::adventure::AdventureGround;
+use crate::adventure::{AdventureGround, Decorations};
 use crate::columns::{COLUMN_EDGE, ShellTemplate};
 use crate::worlds::{Recipe, TierWorld, ZoneLevel};
 use crate::zones::Hex;
@@ -194,6 +195,7 @@ pub(crate) fn take(
     official: usize,
     mode: Mode,
     excluded: &(dyn Fn(&AdventureGround, i32, i32) -> bool + Sync),
+    decorations: Option<&std::sync::Arc<Decorations>>,
 ) -> Sample {
     let recipes: Vec<(u8, Vec<String>)> = ZoneLevel::all()
         .map(|t| {
@@ -226,8 +228,12 @@ pub(crate) fn take(
             let tier = tiers[k as usize % tiers.len()];
             let seed = 7_919u32.wrapping_mul(k + 1) ^ 0x5EED_0000;
             let level = ZoneLevel::new(tier).expect("a recipe's tier");
-            let ground = AdventureGround::new(TierWorld::new(level, seed), ShellTemplate::blank())
-                .expect("the ground of a recipe's world");
+            let mut ground =
+                AdventureGround::new(TierWorld::new(level, seed), ShellTemplate::blank())
+                    .expect("the ground of a recipe's world");
+            if let Some(decorations) = decorations {
+                ground = ground.with_decorations(std::sync::Arc::clone(decorations));
+            }
             let columns = world_columns(&ground, name, seed, quota, excluded);
             World {
                 tier,

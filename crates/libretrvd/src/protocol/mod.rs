@@ -209,9 +209,8 @@ pub use market::{
 };
 pub use merchants::npc_purchase_counts;
 pub(crate) use merchants::{NPC_PURCHASES_FIELD, npc_purchases_update, purchase_completed};
-pub(crate) use metrics::{
-    METRICS_COMPONENT, SOULS_COMPONENT, metrics_body, metrics_delta, souls_body, souls_delta,
-};
+pub use metrics::{METRICS_COMPONENT, SOULS_COMPONENT};
+pub(crate) use metrics::{metrics_body, metrics_delta, souls_body, souls_delta};
 pub use new_player::LOGIN_REWARDS_COMPONENT;
 pub(crate) use new_player::{LoginDays, login_rewards_body, login_rewards_delta};
 pub(crate) use progression::{

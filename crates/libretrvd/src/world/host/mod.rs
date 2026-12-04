@@ -1519,14 +1519,17 @@ impl WorldHost {
                     flat.hub.config.bounds = Aabb::from_corners(min, max);
                 }
                 let plots: Vec<_> = entry.plots().iter().map(|plot| plot.spec).collect();
+                let objects = map.objects.clone();
                 Box::new(move |spec: &WorldSpec<'_>| {
                     let mut setup = flat.setup(spec)?;
-                    // Every hub is the entry's, with its plots: libretrv-world keeps the columns
-                    // its players hold, streams them and sends them again after a switch.
+                    // Every hub is the entry's, with its plots and the plaza blueprint's objects:
+                    // libretrv-world keeps the columns its players hold, streams them and sends
+                    // them again after a switch.
                     if spec.kind == WorldKind::Hub {
                         setup.generator = Box::new(terrain.clone());
                         setup.config.stream = settings;
                         setup.config.plots.clone_from(&plots);
+                        setup.initial_objects.clone_from(&objects);
                     }
                     Ok(setup)
                 })
@@ -2201,9 +2204,9 @@ impl WorldHost {
     /// class (stored in `profile_meta`, or the starter) and position, the classes its account
     /// owns, as wire numbers, and what it owns of the store (their products and its buy-once
     /// keys), its classes' progress, the collectables it chose, the recipes it unlocked, what it
-    /// holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]) and its cornerstones
-    /// ([`WorldHost::held_cornerstones`]), without what it does not own and with what it rides
-    /// held (`collections`). `None` when it is in no world or its class has no wire number.
+    /// holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]), its cornerstones
+    /// ([`WorldHost::held_cornerstones`]) and its fuel pools, without what it does not own and with
+    /// what it rides held (`collections`). `None` when it is in no world or its class has no wire number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -2332,7 +2335,8 @@ impl WorldHost {
                 .with_launcher(member.and_then(|member| member.launcher.clone()))
                 .with_boat(member.map(|member| member.boat.clone()).unwrap_or_default())
                 .with_form(self.registry.polymorph(session))
-                .with_club_badge(self.club_badge(view.account)),
+                .with_club_badge(self.club_badge(view.account))
+                .with_fuel(self.fuel_shown(session)),
         )
     }
 

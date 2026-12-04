@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use libretrv_content::Install;
 use libretrv_store::{Store, WorldKind};
 use libretrv_world::worlds::{
-    Biome, RECIPE_VERSION, Recipe, START_OBJECTIVE, TierRefusal, TierWorld, ZoneLevel,
+    Biome, BiomeGen, RECIPE_VERSION, Recipe, START_OBJECTIVE, TierRefusal, TierWorld, ZoneLevel,
 };
 use libretrv_world::{PlayerSeed, RegistryOptions, SessionId, WorldError, WorldFactory, WorldSpec};
 
@@ -414,8 +414,10 @@ fn every_biome_grows_the_installs_blueprints() {
     let Some(root) = install_root() else { return };
     let install = Install::open(root).expect("the install opens");
     let decorations = Decorations::load(&install).expect("the blueprints read");
-    for biome in Biome::ALL {
-        for (name, weight) in &biome.row().growth.kinds {
+    let rows = (Biome::ALL.iter().map(|biome| (biome.name(), biome.row())))
+        .chain(BiomeGen::paths().map(|(key, _, row)| (key, row)));
+    for (biome, row) in rows {
+        for (name, weight) in row.growth.layers().flat_map(|(_, _, kinds)| kinds) {
             assert!(*weight > 0, "{biome}: {name}");
             let decoration = decorations
                 .get(name)

@@ -220,6 +220,10 @@ pub struct DungeonRow {
     pub air: Option<[f64; 11]>,
     /// Whether mobs stand at its dungeons' spots: its boss, elites and enemies.
     pub mobs: bool,
+    /// How many times the weights' and the chance's dungeons a hex draws: its lair sites are this
+    /// many draws by `lairs`, the last one at the factor's fraction, its large dungeon's chance and
+    /// its most recipe lairs this many times theirs.
+    pub density: f64,
 }
 
 /// A `dungeons` row of biomes.yaml as written.
@@ -232,6 +236,7 @@ struct DungeonsRow {
     from_tier: Option<u8>,
     air: Option<[f64; 11]>,
     mobs: Option<bool>,
+    density: Option<f64>,
 }
 
 impl DungeonsRow {
@@ -255,6 +260,7 @@ impl DungeonsRow {
             from_tier: ZoneLevel::new(tier).ok_or_else(no_tier)?,
             air: self.air.or(today.air),
             mobs: self.mobs.or(today.mobs).unwrap_or(true),
+            density: self.density.or(today.density).unwrap_or(1.0),
         };
         let rising = |air: &[f64; 11]| {
             let inside = air.iter().all(|y| (4.0..=255.0).contains(y));
@@ -269,6 +275,10 @@ impl DungeonsRow {
         let weights = row.lairs.len() <= 6 && row.lairs.iter().all(|&w| w >= 0.0 && w.is_finite());
         if !weights || row.lairs.iter().sum::<f64>() <= 0.0 {
             let what = format!("biomes.yaml: {biome} dungeons.lairs are no weights");
+            return Err(DataError(what));
+        }
+        if !(0.0..=10.0).contains(&row.density) {
+            let what = format!("biomes.yaml: {biome} dungeons.density is no factor from 0 to 10");
             return Err(DataError(what));
         }
         if !share(row.large) || !row.recipe.is_none_or(share) {
@@ -732,7 +742,9 @@ pub struct Spawner {
 #[serde(deny_unknown_fields)]
 pub struct Dungeons {
     pub site_tries: u32,
-    pub site_gap: i32,
+    pub gap: i32,
+    pub air_tries: u32,
+    pub air_gap: i32,
     pub large_gap: i32,
     pub site_spread: i32,
     pub recipe_most: usize,
@@ -2227,6 +2239,10 @@ pub struct KitData {
     /// Where an event's kit stands, by its exact name, where its folder or name says otherwise.
     #[serde(deserialize_with = "unique")]
     pub event_biomes: BTreeMap<String, EventBiome>,
+    /// The pieces a kit's `.dungeon` file leaves out, by the kit's exact name, each read from its
+    /// folder as a section of the file would be ([`crate::dungeons::Kits::new`]).
+    #[serde(deserialize_with = "unique")]
+    pub pieces_added: BTreeMap<String, Vec<AddedPiece>>,
     /// How a captured lair finds the kit it was cut from.
     pub cut_lairs: CutLairs,
     /// The spawn shrines of the starting zones ([`crate::adventure::shrines`]).
@@ -2360,6 +2376,18 @@ pub enum EventBiome {
 pub struct ClassRow {
     pub path: String,
     pub class: KitClass,
+}
+
+/// A piece of data/kits.yaml's `pieces_added`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddedPiece {
+    /// The piece file's name without `.blueprint`.
+    pub blueprint: String,
+    /// How often it may be used.
+    pub quantity: u32,
+    #[serde(rename = "src")]
+    _src: String,
 }
 
 const KITS_YAML: &str = include_str!("../../../data/kits.yaml");

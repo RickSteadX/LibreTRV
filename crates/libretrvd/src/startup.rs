@@ -37,7 +37,8 @@ use std::sync::Arc;
 
 use libretrv_codec::FoundOffsets;
 use libretrv_content::dungeon::{
-    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_rooted,
+    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_piece_cells,
+    load_poi, load_rooted,
 };
 use libretrv_content::tables::{FloorSets, RecipeBook};
 use libretrv_content::{BuildFingerprint, Install};
@@ -53,11 +54,11 @@ use libretrv_world::new_start::NewStart;
 use libretrv_world::tower::{Tower, TowerData};
 use tracing::{debug, info, warn};
 
-use crate::config::{Config, ContentSource};
+use crate::config::{Config, ContentSource, HubPlazaKind};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
 use crate::world::columns::{
-    CapturedColumns, CapturedColumnsError, ColumnsSummary, HubModel, MapBeyond,
+    CapturedColumns, CapturedColumnsError, ColumnsSummary, HubModel, HubPlaza, MapBeyond,
 };
 use crate::world::content::{
     BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubEntry, HubEntryError,
@@ -110,6 +111,9 @@ pub struct Prepared {
     /// The Sky Realm's arrival island, `world.dungeon_archive`'s ([`load_sky_arrival`]); `None`
     /// without it, and the Sky Realm stands on a stand-in.
     pub sky_arrival: Option<Arc<Kit>>,
+    /// The hub's plaza blueprint, `world.dungeon_archive`'s ([`load_hub_plaza`]); `None` without
+    /// it, and the hub's plaza is the captured one.
+    pub hub_plaza: Option<HubPlaza>,
     /// The blueprint stamped over a Sky Realm lair whose quest ends, `world.dungeon_archive`'s
     /// ([`load_sky_marker`]); `None` without it.
     pub sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
@@ -830,6 +834,73 @@ pub fn load_sky_arrival(config: &Config) -> Option<Arc<Kit>> {
     }
 }
 
+/// Step 6 too: the hub's plaza blueprint, [`libretrv_world::hub_plaza::HUB_PLAZA_BLUEPRINT`] of
+/// the archive `world.dungeon_archive` names, read in place as a one-piece kit rooted at its
+/// origin ([`load_poi`]); `None`, with a log line, for `world.hub_plaza: captured`, without the
+/// archive or generated ground (`world.map_beyond: captured`), and, with a warning, when the
+/// blueprint does not read: the hub's plaza is then the captured one.
+pub fn load_hub_plaza(config: &Config, install: &SharedInstall<'_>) -> Option<HubPlaza> {
+    use libretrv_world::hub_plaza::HUB_PLAZA_BLUEPRINT;
+    if config.world.content == ContentSource::Placeholder {
+        return None;
+    }
+    let captured = "the hub's plaza is the captured one";
+    if config.world.hub_plaza == HubPlazaKind::Captured {
+        info!("world.hub_plaza is captured: {captured}");
+        return None;
+    }
+    if !config.world.beyond().is_generated() {
+        info!(
+            "world.map_beyond is captured: {captured} (the plaza blueprint needs generated ground)"
+        );
+        return None;
+    }
+    let Some(root) = &config.world.dungeon_archive else {
+        info!(
+            blueprint = HUB_PLAZA_BLUEPRINT,
+            "world.dungeon_archive names no archive: {captured}"
+        );
+        return None;
+    };
+    let path = root.join(format!("{HUB_PLAZA_BLUEPRINT}.blueprint"));
+    let read = load_poi(&path, &KitLimits::DEFAULT).and_then(|kit| {
+        let markers = match kit.pieces.first() {
+            Some(piece) => load_piece_cells(&piece.shape, &KitLimits::DEFAULT)?.objects,
+            None => Vec::new(),
+        };
+        Ok((kit, markers))
+    });
+    let (kit, markers) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            warn!(
+                blueprint = HUB_PLAZA_BLUEPRINT,
+                %error,
+                "world.dungeon_archive's hub plaza does not read: {captured}"
+            );
+            return None;
+        }
+    };
+    // Its markers' prefabs the install holds: the others name no prefab the client knows.
+    let known: HashSet<String> = match install.get() {
+        Ok(install) => (markers.iter())
+            .map(|marker| marker.prefab.to_ascii_lowercase())
+            .filter(|path| install.entry(&format!("prefabs/{path}.binfab")).is_some())
+            .collect(),
+        Err(_) => HashSet::new(),
+    };
+    info!(
+        blueprint = HUB_PLAZA_BLUEPRINT,
+        markers = markers.len(),
+        known = known.len(),
+        "the hub's plaza is world.dungeon_archive's blueprint"
+    );
+    Some(HubPlaza {
+        kit: Arc::new(kit),
+        known: Arc::new(known),
+    })
+}
+
 /// Step 6 too: the spawn pads data/kits.yaml's `spawn_shrines` names, read in place from the
 /// archive `world.dungeon_archive` names as one-piece kits
 /// ([`libretrv_world::adventure::shrines`]); `None` without the archive or when none reads, and
@@ -1324,6 +1395,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     let decorations = load_decorations(config, &install)?;
     let dungeons = load_dungeons(config, &install)?;
     let sky_arrival = load_sky_arrival(config);
+    let hub_plaza = load_hub_plaza(config, &install);
     let sky_marker = load_sky_marker(config);
     let spawn_shrines = load_spawn_shrines(config);
     let tower = load_tower(config, dungeons.as_ref(), &content.recipes, &install);
@@ -1368,6 +1440,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         decorations,
         dungeons,
         sky_arrival,
+        hub_plaza,
         sky_marker,
         spawn_shrines,
         tower,
@@ -1592,6 +1665,28 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
     }
     let mut loaded_entry = None;
+    // The hub's plaza blueprint and the terrain it stands in, for the entry's spawns below.
+    let hub_plaza = load_hub_plaza(&config, &install);
+    let stamp = hub_plaza.as_ref().and_then(HubPlaza::stamp);
+    match (&hub_plaza, &stamp) {
+        (Some(_), Some(stamp)) => {
+            let [x, y, z] = libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN;
+            let _ = writeln!(
+                report,
+                "the hub's plaza: world.dungeon_archive's {} at ({x}, {y}, {z}), {} markers",
+                stamp.name(),
+                stamp.objects().len()
+            );
+        }
+        (Some(_), None) => problem(
+            &mut report,
+            "the hub's plaza blueprint does not stamp: the hub's plaza is the captured one"
+                .to_owned(),
+        ),
+        // The captured plaza: the ground line below says what it holds.
+        (None, _) => {}
+    }
+    let mut plaza_terrain = None;
     let path = &config.world.entry_content;
     match CapturedEntryContent::load(path) {
         Ok(mut captured) => {
@@ -1653,6 +1748,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                         &captured.map_stubs(),
                         loaded_columns.as_ref().filter(|_| config.world.map_stream),
                         settings,
+                        stamp.as_ref(),
                     ),
                 };
                 match model {
@@ -1675,6 +1771,9 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                         );
                         for warning in plaza_warnings(&columns.summary()) {
                             let _ = writeln!(report, "warning: {warning}");
+                        }
+                        if let (Some(_), Some(content)) = (&stamp, &content) {
+                            plaza_terrain = columns.terrain(&content.blocks).ok();
                         }
                     }
                     Err(error) if config.world.map_stream => {
@@ -1720,6 +1819,29 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     );
                 }
                 let _ = writeln!(report, "hub entry: {}", hub_entry.summary());
+                if let (Some(plaza), Some(stamp), Some(terrain)) =
+                    (&hub_plaza, &stamp, &plaza_terrain)
+                {
+                    let (on, placement) = crate::world::columns::stand_on_plaza(
+                        &hub_entry,
+                        stamp,
+                        terrain,
+                        &plaza.known,
+                    );
+                    let _ = writeln!(
+                        report,
+                        "hub entry on the plaza: {}; {placement}",
+                        on.summary()
+                    );
+                    if !placement.spawn_stands {
+                        problem(
+                            &mut report,
+                            "the hub entry's spawn point does not stand on the plaza blueprint's \
+                             floor"
+                                .to_owned(),
+                        );
+                    }
+                }
             }
             Err(error) => problem(&mut report, error.to_string()),
         }

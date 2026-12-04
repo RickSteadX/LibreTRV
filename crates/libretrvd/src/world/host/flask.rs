@@ -1,9 +1,13 @@
 //! The flask (`libretrv_world::flask`): its charges are kept between sessions in
 //! `profile_meta`'s `extra` under [`FLASK_KEY`], seeded at the join and stored at the leave, which
 //! covers a change of world, and the count its bar slot shows goes with each change of its pool
-//! (`WorldHost::route`). OBSERVED: the count carried across worlds, logins and days (every own
-//! entry of the goldens equal to the last count before it); a respawn, a class switch and time
-//! refill nothing, the Rejuvenation Station does (`WorldHost::world_interaction`).
+//! (`WorldHost::route`). Each entry's own entity shows the pool in its 0x1CC and the count in its
+//! vial's 0x174 f0, as the others' spawn of it does (`WorldHost::player_profile`): the client's
+//! 0x174 counts from its holder's pool, so an own entity without it showed 0 after every world
+//! change (FACT `FUN_140732ac0`, `FUN_140732a00`). OBSERVED: the count carried across worlds,
+//! logins and days (every own entry of the goldens, na's 10 and aw's 16 equal to the last count
+//! before it, in both places); a respawn, a class switch and time refill nothing, the Rejuvenation
+//! Station does (`WorldHost::world_interaction`).
 //!
 //! The flask's two emblem slots, slot types 30 and 31, are kept there too ([`Kept::emblems`]),
 //! one pair for every class as trvd's players choose every collectable for all classes at once

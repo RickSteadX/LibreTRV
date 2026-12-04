@@ -657,17 +657,17 @@ fn the_loot_collector_gives_what_the_install_says() {
     }
 }
 
-/// The New Player day-4 gift, the Starter Greater Dragon Cache: each tier of its own three tags
-/// draws the Greater Dragon Cache's table (D24, INFERRED), so its OPEN gives Dragon Coins, where
-/// before it opened nothing.
-#[test]
-fn the_day_4_starter_dragon_cache_opens() {
+/// What `opens` Free opens of a box at `path` give, each of its own seed: the box as the
+/// install's starter boxes are (a Free rule over the three tiers and its own three `tags`), every
+/// item the tags' tables name a material, the boxes granted to a new player in the hub.
+fn starter_box_opens(
+    path: &str,
+    tags: [String; 3],
+    opens: u64,
+) -> Vec<libretrv_world::lootbox::Reward> {
     use libretrv_content::tables::{Lockbox, UnlockRule, lockbox_rule};
     use libretrv_world::lootbox::{Karma, LootboxBook, LootboxData};
-    const CACHE: &str = "item/lootbox/dragon/generic_greater_starter_notrade";
-    const COIN: &str = "item/crafting/dragoncoin";
     let base = content();
-    // Its 0x1E2 as the install's: a free rule over the three tiers, and its own three tags.
     let free = UnlockRule {
         kind: lockbox_rule::FREE,
         tiers: (0, 2),
@@ -675,39 +675,27 @@ fn the_day_4_starter_dragon_cache_opens() {
         step: 0,
         patron: 0,
     };
-    let tiers = ["common", "uncommon", "rare"]
-        .map(|tier| format!("lockbox_generic_dragon_greater_starter_{tier}"));
     let cache = ItemDef {
         category: "Items".into(),
+        stackable: true,
         lockbox: Some(Lockbox {
             rules: vec![free],
-            tiers: tiers.clone(),
+            tiers: tags.clone(),
         }),
-        ..ItemDef::new(CACHE)
+        ..ItemDef::new(path)
     };
-    // Every item the Greater's tables name, as materials.
     let data = LootboxData::builtin();
-    let mut named: Vec<&String> = Vec::new();
-    let mut tables = tiers.to_vec();
-    while let Some(table) = tables.pop() {
-        for row in &data.tables[&table].rows {
-            named.extend(&row.item);
-            tables.extend(row.table.clone());
-        }
-    }
+    let named = pool_of(data, &tags);
     let material = |path: &str| ItemDef {
         category: "Crafting".into(),
         stackable: true,
         ..ItemDef::new(path)
     };
-    let items = named.into_iter().map(|path| material(path)).chain([cache]);
+    let items = named.iter().map(|path| material(path)).chain([cache]);
     let items = ItemCatalog::from_items(items.collect());
     let book = LootboxBook::load(&items, &base.gem_tiers, data);
-    let starter = items
-        .get(CACHE)
-        .and_then(|def| def.lockbox.as_ref())
-        .unwrap();
-    assert!(book.opens(starter));
+    let lockbox = items.get(path).and_then(|def| def.lockbox.as_ref());
+    assert!(book.opens(lockbox.unwrap()));
     let content = Arc::unwrap_or_clone(base)
         .with_items(items)
         .with_lootboxes(book);
@@ -719,29 +707,84 @@ fn the_day_4_starter_dragon_cache_opens() {
     t.registry
         .join_hub(&mut t.store, at, PlayerSeed::new(account))
         .unwrap();
-    let gift = [ItemStack::new(CACHE, 1)];
+    let gift = [ItemStack::new(path, u32::try_from(opens).unwrap())];
     t.registry
         .grant_items(&mut t.store, account, &gift, &[])
         .unwrap();
-    let inventory = t.registry.inventory(at).unwrap();
-    let (bag, _, slot) = inventory
-        .items()
-        .find(|(.., slot)| slot.item.prefab == CACHE)
-        .unwrap();
-    let item = i64::try_from(slot.item.id.0).unwrap();
     let karma = &mut Karma::new();
-    let opened = t
-        .registry
-        .open_box(at, item, bag.index(), lockbox_rule::FREE, (karma, false), 7)
-        .unwrap();
-    assert!(
-        opened
-            .iter()
-            .any(|out| matches!(out.event, WorldEvent::LockboxOpened { .. }))
+    let mut rewards = Vec::new();
+    for seed in 0..opens {
+        let inventory = t.registry.inventory(at).unwrap();
+        let (bag, _, slot) = inventory
+            .items()
+            .find(|(.., slot)| slot.item.prefab == path)
+            .unwrap();
+        let item = i64::try_from(slot.item.id.0).unwrap();
+        let (bag, kind) = (bag.index(), lockbox_rule::FREE);
+        let opened = t
+            .registry
+            .open_box(at, item, bag, kind, (karma, false), seed);
+        let reward = opened.unwrap().into_iter().find_map(|out| match out.event {
+            WorldEvent::LockboxOpened { reward, .. } => Some(reward),
+            _ => None,
+        });
+        rewards.push(reward.unwrap_or_else(|| panic!("open {seed} refused")));
+    }
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(path), 0);
+    rewards
+}
+
+/// Every item the tables of data/lootboxes.yaml named `tables` can give, through `table:` rows.
+fn pool_of(data: &libretrv_world::lootbox::LootboxData, tables: &[String]) -> Vec<String> {
+    let (mut named, mut tables) = (Vec::new(), tables.to_vec());
+    while let Some(table) = tables.pop() {
+        for row in &data.tables[&table].rows {
+            named.extend(row.item.clone());
+            tables.extend(row.table.clone());
+        }
+    }
+    named.sort();
+    named.dedup();
+    named
+}
+
+/// The New Player day-4 gift, the Starter Greater Dragon Cache: each tier of its own three tags
+/// draws the Greater Dragon Cache's table (D24, INFERRED), so its OPEN gives Dragon Coins, where
+/// before it opened nothing.
+#[test]
+fn the_day_4_starter_dragon_cache_opens() {
+    const CACHE: &str = "item/lootbox/dragon/generic_greater_starter_notrade";
+    const COIN: &str = "item/crafting/dragoncoin";
+    let tags = ["common", "uncommon", "rare"]
+        .map(|tier| format!("lockbox_generic_dragon_greater_starter_{tier}"));
+    let rewards = starter_box_opens(CACHE, tags, 1);
+    assert_eq!(rewards[0].prefab, COIN);
+    assert!(rewards[0].count >= 10);
+}
+
+/// The Starter Chaos Chest draws the Chaos Chest's pool at its odds (the owner's choice): each
+/// of its own three tags (FACT) is the regular tier's table, so its opens give only what a Chaos
+/// Chest gives, flux about half the time, where before every open was refused.
+#[test]
+fn the_starter_chaos_chest_draws_the_chaos_chests_pool() {
+    use libretrv_world::lootbox::LootboxData;
+    const STARTER: &str = "item/lootbox/chaoschest_starter_notrade";
+    let tiers = ["common", "uncommon", "rare"];
+    let regular = tiers.map(|tier| format!("chaoschest_{tier}items"));
+    let pool = pool_of(LootboxData::builtin(), &regular);
+    let rewards = starter_box_opens(
+        STARTER,
+        tiers.map(|tier| format!("chaoschest_{tier}items_starter")),
+        400,
     );
-    let inventory = t.registry.inventory(at).unwrap();
-    assert_eq!(inventory.count_of(CACHE), 0);
-    assert!(inventory.count_of(COIN) >= 10);
+    for reward in &rewards {
+        assert!(pool.contains(&reward.prefab), "{reward:?}");
+    }
+    // The common tier's flux row: 50.59 of its 86.
+    let flux = rewards
+        .iter()
+        .filter(|reward| reward.prefab == "item/crafting/flux");
+    assert!((150..=250).contains(&flux.count()), "{rewards:?}");
 }
 
 /// Every row of data/lootboxes.yaml resolves on 103-457, and the listed boxes open.
@@ -782,6 +825,7 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         "chaoschest_gold",
         "chaoschest_gold_notrade",
         "chaoschest_notrade",
+        "chaoschest_starter_notrade",
         "battleroyale/bomber_greater",
         "battleroyale/bomber_greater_gold",
         "dragon/dragondiamondpouch",

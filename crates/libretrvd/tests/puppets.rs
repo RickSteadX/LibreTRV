@@ -1021,15 +1021,21 @@ async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() 
             };
             hits.push((key, factor, flat, dealt as f32));
         }
-        let stat = hits
+        // A hit is dealt whole, so the stat read off the lowest hit, of factor `least`, is off
+        // by up to 1 / least, which a hit of factor f shows f / least times.
+        let (stat, least) = hits
             .iter()
-            .map(|(_, factor, flat, dealt)| (dealt - *flat as f32) / factor)
-            .fold(f32::MAX, f32::min);
+            .map(|(_, factor, flat, dealt)| ((dealt - *flat as f32) / factor, *factor))
+            .fold(
+                (f32::MAX, 1.0),
+                |low, read| if read.0 < low.0 { read } else { low },
+            );
         for (key, factor, flat, dealt) in hits {
             let want = stat * factor + flat as f32;
-            let near = |hit: f32| (dealt - hit).abs() <= 3.0;
+            let slack = factor / least + 1.0;
+            let near = |hit: f32, times: f32| (dealt - hit).abs() <= slack * times;
             assert!(
-                near(want) || near(want * CRITICAL),
+                near(want, 1.0) || near(want * CRITICAL, CRITICAL),
                 "{weapon} {key}: {dealt}, not {want}"
             );
         }
@@ -1757,11 +1763,13 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     })
     .await;
     // Polled a little, as the puppet reads its own frames apart from the watcher's: regen gives
-    // back 1 % a second, too slow to fake the heal.
+    // back 1 % a second, too slow to fake the heal. The heal's SetHealthLocal tells a whole
+    // number (OBSERVED), so full is within half a point of the most, 0.03 % of this knight's
+    // 1619.44 (2026-12-04).
     let deadline = std::time::Instant::now() + Duration::from_millis(500);
     loop {
         let healed = health().await;
-        if (healed - 100.0).abs() < 0.01 {
+        if (healed - 100.0).abs() < 0.1 {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{healed} %");

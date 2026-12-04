@@ -60,6 +60,31 @@ use serde::Deserialize;
 use super::catalog::{CREDITS, CUBITS};
 use crate::world::classes;
 
+/// A product's kind, its f26, that the store window draws on a pack's tile, 262 by 469 pixels of
+/// art, where a product's tile has 189 by 164 (FACT: `FUN_1403818c0` calls the window's
+/// `addStarterPack` for a product of this kind, or one of a book or a home of [`PACK_CATEGORIES`],
+/// and `addProduct` for any other; the art's sizes, the install's images). OBSERVED: S1's books
+/// draw 359 of their 361 pictured products on the tile of their art's size this way.
+pub const PACK_KIND: &str = "Bundle / Pack";
+
+/// The categories whose book, or a product's home among them, the store window draws on packs'
+/// tiles (FACT, `FUN_1403811b0`).
+#[cfg(test)]
+pub(crate) const PACK_CATEGORIES: [&str; 5] = [
+    "DAILY_DEALS",
+    "BUNDLES",
+    "STARTERPACK",
+    "CREDITPACK",
+    "PATRONPASS",
+];
+
+/// Whether the store window draws a product of the book `book`, its home `home` (f20) and its
+/// kind `kind` (f26) on a pack's tile (FACT, `FUN_1403818c0`; [`PACK_KIND`]).
+#[cfg(test)]
+pub(crate) fn drawn_as_pack(book: &str, home: &str, kind: &str) -> bool {
+    PACK_CATEGORIES.contains(&book) || PACK_CATEGORIES.contains(&home) || kind == PACK_KIND
+}
+
 /// The class page's category (OBSERVED: the category of S1's class books, their f0).
 pub const CLASS_PAGE: &str = "PLAYERCLASS";
 

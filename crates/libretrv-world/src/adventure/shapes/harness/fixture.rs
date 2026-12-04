@@ -17,9 +17,10 @@
 //!
 //! A row bounds its metric by `min`, `max`, `range` (each on every value of a list) or `tol`
 //! around `official` (one for all, or one per value: a number, or `"<= x"` / `">= x"` for a bound
-//! of its own); an `official` list shorter than the metric's covers its first values. `pending:
-//! D` rows wait for the decorations unit. `where`, `source` and `note` are words for the reader;
-//! `within` is a parameter a family's metric reads.
+//! of its own); an `official` list shorter than the metric's covers its first values. `pending`
+//! rows wait for the unit they name. `decorated` rows read the sample with its decorations
+//! standing, read from the install `TRV_INSTALL` names, and are skipped without one. `where`,
+//! `source` and `note` are words for the reader; `within` is a parameter a family's metric reads.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -104,9 +105,12 @@ pub(crate) struct Row {
     pub(crate) range: Option<[f64; 2]>,
     #[serde(default)]
     pub(crate) tol: Option<Tols>,
-    /// The unit whose work the row waits for (`D`, decorations): skipped until then.
+    /// The unit whose work the row waits for: skipped until then.
     #[serde(default)]
     pub(crate) pending: Option<String>,
+    /// Whether it reads the sample with its decorations standing ([`super::sample::take`]).
+    #[serde(default)]
+    pub(crate) decorated: bool,
     #[serde(default)]
     pub(crate) within: Option<f64>,
     #[serde(default, rename = "where")]

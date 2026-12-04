@@ -86,8 +86,8 @@ dinosaur_forest_01:
     domes_per_10k:        {official: 1.68, range: [0.2, 3]}
     canopy_filled_pct:    {official: 89.4, range: [86, 93]}
     canopy_full_pct:      {official: 59.4, range: [50, 70]}
-    canopy_columns_pct:   {official: 96.0, range: [92, 99], pending: D, note: "the holes' columns"}
-    canopy_holes_per_10k: {official: 7.0, range: [3, 12], pending: D}
-    updrafts_per_10k:     {official: 2.9, range: [1.5, 4.5], pending: D}
-    covered_pct:          {official: 90.6, range: [88, 97], pending: D, note: "metrics.py, dungeon pads and holes"}
-    corr_length:          {official: 20.9, range: [14, 32], pending: D, note: "the canopy's top with its holes"}
+    canopy_columns_pct:   {official: 96.0, range: [92, 99], decorated: true, note: "the holes' columns"}
+    canopy_holes_per_10k: {official: 7.0, range: [3, 12], decorated: true}
+    updrafts_per_10k:     {official: 2.9, range: [1.5, 4.5], decorated: true}
+    covered_pct:          {official: 90.6, range: [88, 97], decorated: true, note: "metrics.py, dungeon pads and holes"}
+    corr_length:          {official: 20.9, range: [14, 32], pending: kits, note: "the canopy's top with its holes and the dungeon pads (kind 50, 7 % of the official columns' tops, no canopy over them; none in the sample): 5.9 with the decorations (wg2 D)"}

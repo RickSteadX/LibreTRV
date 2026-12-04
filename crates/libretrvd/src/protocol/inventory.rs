@@ -995,7 +995,7 @@ pub fn equipment_change(
 mod tests {
     use libretrv_content::tables::{Appearance, Modifier, StatRoll};
     use libretrv_entity::{Change, ComponentView, UpdateView};
-    use libretrv_world::inventory::{Inventory, QuickSlotMode, class_slot, global_slot};
+    use libretrv_world::inventory::{Inventory, class_slot, global_slot};
     use libretrv_world::{EntityId, EntityIds, ItemStack};
 
     use super::*;
@@ -1411,19 +1411,19 @@ mod tests {
             libretrv_content::tables::ItemDef {
                 category: "Items".into(),
                 stackable: true,
+                components: vec![0x00, 0x62, 0x68],
                 ..libretrv_content::tables::ItemDef::new("item/zq_potion")
             },
         ]);
         let ids = EntityIds::new(100);
         let mut inventory = Inventory::new();
+        let fill = std::sync::Arc::new(catalog.clone());
+        inventory.quick_slots_mut().fill_from(fill);
         inventory
             .add(&ItemStack::new("item/zq_potion", 5), &catalog, &ids, 0)
             .unwrap();
-        inventory
-            .set_quick_slot(QuickSlotMode::Adventure, 0, 0)
-            .unwrap();
-        // A split: slot 0 keeps its entity, slot 4 takes a new one; then a whole move with the
-        // quick slot following it.
+        // A split: slot 0 keeps its entity, slot 4 takes a new one (and the adventure mode's
+        // second quick slot); then a whole move, whose stack the first quick slot follows.
         let mut update = inventory
             .swap_within(ContainerKind::Adventure, 0, 4, 2, &catalog, &ids)
             .unwrap();

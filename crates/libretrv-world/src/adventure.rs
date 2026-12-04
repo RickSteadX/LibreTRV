@@ -20,7 +20,10 @@
 //!    the floor.
 //! 5. Plants grow on the surface ([`Plant`], [`PLANT_BODY`]), and the harvest layers each zone
 //!    lists lay its resource plants, wild plants and harvesting entities ([`harvest`]).
-//! 6. Decorations stand on the ground on a [`DECOR_GRID`] grid ([`decorations`]).
+//! 6. Decorations stand on the ground on a [`DECOR_GRID`] grid ([`decorations`]), and on an upper
+//!    level or under it where their growth lists them so ([`Growth::layers`]); their cells under
+//!    their origin stand in the ground as roots, as the official stamper writes them, and an
+//!    updraft source of theirs lifts air currents over it ([`sky::lift`]).
 //! 7. Under the surface lie caves and ore ([`underground`], [`ore`]): tunnels carved to air of
 //!    light 0 in cave regions, under a roof that thins where the ground slopes, and nodes of the
 //!    resource block by the ore layers each zone lists, mounds on the ground and on the caves'
@@ -63,7 +66,7 @@ pub mod sky;
 pub mod spaced;
 pub mod underground;
 
-pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
+pub use decorations::{Decoration, Decorations, Growth, GrowthLevel, PLANT_BODY, Plant};
 pub use lots::{LOT_BASE, LOT_DEPTH};
 pub(crate) use seats::{Top, chosen};
 pub(crate) use shapes::LiquidKind;
@@ -81,13 +84,22 @@ use underground::{
     CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CaveField, narrowing,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/24`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/25`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes. A
 /// shape family's own change bumps its own version, which the id also holds (`shapes`).
-pub const ADVENTURE_VERSION: u32 = 24;
+pub const ADVENTURE_VERSION: u32 = 25;
 
-/// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
+/// The side of the decorations' grid squares, in blocks (ours): a growth's candidates of a square
+/// are as many as it stands there on the mean, rounded up, one for most.
 pub const DECOR_GRID: i32 = 24;
+
+/// The highest `y` no decoration's roots reach (ours): they leave the bedrock and the layer on it.
+const ROOTS_FLOOR: i32 = 3;
+
+/// How much lower than its origin's ground the ground under a rooted decoration's ground layer
+/// may lie, at most (ours): its roots fill the gap, as the official ones on a slope do (OBSERVED:
+/// the official decorations stand 2 to 6 blocks into the ground on the median, design wg2 11 Q4).
+const ROOTS_SLACK: i32 = 4;
 
 /// How far a decoration's spot keeps from its square's sides, in blocks (ours): two spots lie at
 /// least twice that apart.
@@ -732,8 +744,13 @@ pub struct AdventureGround {
     caves: CaveField,
     /// How far the farthest-reaching decoration of the world's biomes reaches from its origin.
     reach: i32,
-    /// The highest cell any of them puts above its origin.
-    rise: i32,
+    /// How deep the deepest-rooted of them reaches under its origin's ground.
+    sink: i32,
+    /// Whether one of them holds an upward updraft source ([`sky::lift`]).
+    lifting: bool,
+    /// The most candidates a grid square draws for each layer of the world's growths
+    /// ([`AdventureGround::placed`]).
+    candidates: Vec<(GrowthLevel, u32)>,
     /// The caves of the block columns read alone lately ([`AdventureGround::caves_of`]): a body
     /// moving reads the cells of the same few columns again and again.
     read_alone: Arc<CaveMemo>,
@@ -746,7 +763,7 @@ pub struct AdventureGround {
     /// The profiles of the block columns read alone lately ([`AdventureGround::profile_alone`]).
     profiles: Recent<(i32, i32), Profile>,
     /// The decorations of the grid squares read lately ([`AdventureGround::placed_kept`]).
-    placed: Recent<(i32, i32), Option<Placed>>,
+    placed: Recent<(i32, i32), Arc<[Placed]>>,
     /// The blends of the block columns read lately ([`AdventureGround::natural_at`]).
     naturals: Naturals,
     /// The shapes' stamps of the lattice cells read lately ([`GroundCtx::stamp`]).
@@ -1093,6 +1110,16 @@ struct Placed {
     origin: [i32; 3],
     turns: u8,
     decoration: Arc<Decoration>,
+    /// Whether it stands on the floor, so clears the level runs it meets ([`Placed::clears`]).
+    floor: bool,
+}
+
+/// How many candidates a grid square draws for a growth layer of `density`
+/// ([`AdventureGround::placed`]): its mean per square, rounded up.
+fn candidates_of(density: f64) -> u32 {
+    let chance = density * f64::from(DECOR_GRID * DECOR_GRID) / 10_000.0;
+    // A few at most: the conversion is exact.
+    chance.ceil().clamp(0.0, 64.0) as u32
 }
 
 /// The offset `(x, z)` turned `turns` quarter turns.
@@ -1122,6 +1149,18 @@ impl Placed {
             .column(lx, lz)
             .iter()
             .map(move |&(dy, cell)| (base + dy, decorations::turned_cell(cell, self.turns)))
+    }
+
+    /// The lowest and highest `y` of its cells in the world's block column `(x, z)` where it
+    /// stands on the floor: the span over which it clears a canopy or a plate there
+    /// ([`AdventureGround::clear_levels`]).
+    fn clears(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        if !self.floor {
+            return None;
+        }
+        let mut cells = self.column(x, z).map(|(y, _)| y);
+        let low = cells.next()?;
+        Some((low, cells.last().unwrap_or(low)))
     }
 
     /// The block entity body its cell at the world's `(x, y, z)` carries, if it carries one.
@@ -1256,7 +1295,9 @@ impl AdventureGround {
             decorations: Arc::new(Decorations::none()),
             caves: CaveField::new(seed),
             reach: 0,
-            rise: 0,
+            sink: 0,
+            lifting: false,
+            candidates: Vec::new(),
             read_alone: Arc::default(),
             cells: Recent::new(CELL_MEMO),
             profiles: Recent::new(PROFILE_MEMO),
@@ -1330,6 +1371,22 @@ impl AdventureGround {
         self.forget();
         self.settle_plateau();
         self
+    }
+
+    /// The ground with its Dragonfire Peaks' and Neon City's zones on their data/biomes.yaml rows'
+    /// legacy shapes: the legacy tunnels' world, for the tests that measure them. Every family the
+    /// official tiers hold has its own shape and none of those digs them.
+    #[cfg(test)]
+    pub(crate) fn with_legacy_tunnels(self) -> Self {
+        use shapes::{Family, Legacy};
+        let seeds: Vec<shapes::Seeds> = self.shapes.iter().map(|zone| zone.seeds).collect();
+        self.with_shapes(|zone, recipe| {
+            matches!(
+                Family::of(recipe.biome),
+                Some(Family::Dragon | Family::Neon)
+            )
+            .then(|| Arc::new(Legacy::new(recipe.row(), seeds[zone])) as Arc<dyn Shape>)
+        })
     }
 
     /// The shape of the zone `zone`, the ground off the layout's for none.
@@ -1468,22 +1525,40 @@ impl AdventureGround {
             .recipe
             .zones
             .iter()
-            .flat_map(|zone| zone.row().growth.kinds.iter())
-            .filter_map(|(name, _)| decorations.get(name));
-        let (mut reach, mut rise) = (0, 0);
+            .flat_map(|zone| zone.row().growth.names())
+            .filter_map(|name| decorations.get(name));
+        let sunk = (self.recipe.zones.iter())
+            .flat_map(|zone| zone.row().growth.sunk.values())
+            .fold(0, |most, &sunk| most.max(sunk));
+        let (mut reach, mut sink, mut lifting) = (0, 0, false);
         for decoration in grown {
             reach = reach.max(decoration.reach());
-            rise = rise.max(decoration.top());
+            sink = sink.max(sunk - decoration.low());
+            lifting |= decoration.lifts();
         }
+        let mut candidates: Vec<(GrowthLevel, u32)> = Vec::new();
+        let layers = (self.recipe.zones.iter()).flat_map(|zone| zone.row().growth.layers());
+        for (level, density, kinds) in layers {
+            let most = candidates_of(density).max(1);
+            if kinds.is_empty() {
+                continue;
+            }
+            match candidates.iter_mut().find(|(at, _)| *at == level) {
+                Some((_, held)) => *held = (*held).max(most),
+                None => candidates.push((level, most)),
+            }
+        }
+        candidates.sort_unstable_by_key(|&(level, _)| level as u8);
         let props = (HarvestTable::builtin().props().iter())
             .flat_map(|row| decorations.props(&row.family).iter());
         let mut prop_reach = 0;
         for prop in props {
             prop_reach = prop_reach.max(prop.reach().max(1));
-            rise = rise.max(prop.top());
         }
         self.reach = reach;
-        self.rise = rise;
+        self.sink = sink;
+        self.lifting = lifting;
+        self.candidates = candidates;
         self.prop_reach = prop_reach;
         if let Some(sky) = &self.sky {
             let grown =
@@ -1502,38 +1577,77 @@ impl AdventureGround {
     }
 
     /// [`AdventureGround::placed`], kept for the next reads.
-    fn placed_kept(&self, gx: i32, gz: i32) -> Option<Placed> {
+    fn placed_kept(&self, gx: i32, gz: i32) -> Arc<[Placed]> {
         if let Some(placed) = self.placed.get(&(gx, gz)) {
             return placed;
         }
         let placed = self.placed(gx, gz);
-        self.placed.put((gx, gz), placed.clone());
+        self.placed.put((gx, gz), Arc::clone(&placed));
         placed
     }
 
-    /// The decoration of the grid square `(gx, gz)`, if one stands there (module docs, step 6).
-    fn placed(&self, gx: i32, gz: i32) -> Option<Placed> {
+    /// The decorations standing from the grid square `(gx, gz)` (module docs, step 6): each layer's
+    /// candidates ([`AdventureGround::candidate`]), the ground's first, a candidate within
+    /// [`DECOR_MARGIN`] of one of its layer that stands left out. The ground's first candidate
+    /// draws as the square alone did when a square held one at most.
+    fn placed(&self, gx: i32, gz: i32) -> Arc<[Placed]> {
         let square = mix(self.seed ^ mix(0xDEC0 ^ mix((gx as u64) ^ mix(gz as u64))));
-        let draw = |salt: u64| mix(square ^ salt);
+        let mut placed: Vec<Placed> = Vec::new();
+        for &(level, most) in &self.candidates {
+            let first = placed.len();
+            for nth in 0..most {
+                let draws = match (level, nth) {
+                    (GrowthLevel::Ground, 0) => square,
+                    _ => mix(square ^ mix(0x0DEC_1E7E1 ^ ((level as u64) << 32) ^ u64::from(nth))),
+                };
+                let Some(candidate) = self.candidate(gx, gz, draws, level, nth) else {
+                    continue;
+                };
+                let [x, _, z] = candidate.origin;
+                let near = |held: &Placed| {
+                    (held.origin[0] - x).abs().max((held.origin[2] - z).abs()) <= DECOR_MARGIN
+                };
+                if !placed[first..].iter().any(near) {
+                    placed.push(candidate);
+                }
+            }
+        }
+        placed.into()
+    }
+
+    /// The decoration the `nth` candidate of the grid square `(gx, gz)` for the growth layer
+    /// `level` stands, its draws from `draws`, if one does: its spot's zone's layer draws it with
+    /// a share of its square's mean, a blueprint by weight and its turns, and
+    /// [`AdventureGround::stand`] takes it.
+    fn candidate(
+        &self,
+        gx: i32,
+        gz: i32,
+        draws: u64,
+        level: GrowthLevel,
+        nth: u32,
+    ) -> Option<Placed> {
+        let draw = |salt: u64| mix(draws ^ salt);
         let span = (DECOR_GRID - 2 * DECOR_MARGIN) as u64;
         // Within the square: the conversions are exact.
         let x = gx * DECOR_GRID + DECOR_MARGIN + (draw(1) % span) as i32;
         let z = gz * DECOR_GRID + DECOR_MARGIN + (draw(2) % span) as i32;
         let zone = self.zone_at(x, z)?;
-        let growth = &self.rows[zone].growth;
-        let kinds: Vec<(&Arc<Decoration>, u32)> = growth
-            .kinds
+        let (_, density, kinds) =
+            (self.rows[zone].growth.layers()).find(|&(at, ..)| at == level)?;
+        let kinds: Vec<(&Arc<Decoration>, u32)> = kinds
             .iter()
             .filter_map(|(name, weight)| Some((self.decorations.get(name)?, *weight)))
             .collect();
         let total: u64 = kinds.iter().map(|&(_, weight)| u64::from(weight)).sum();
-        if total == 0 {
+        let many = candidates_of(density);
+        if total == 0 || nth >= many {
             return None;
         }
-        let chance = growth.density * f64::from(DECOR_GRID * DECOR_GRID) / 10_000.0;
-        // The top 53 bits as a fraction, exact in an f64.
+        let chance = density * f64::from(DECOR_GRID * DECOR_GRID) / 10_000.0;
+        // The top 53 bits as a fraction, exact in an f64; a lone candidate's share all of it.
         let roll = (draw(3) >> 11) as f64 / (1u64 << 53) as f64;
-        if roll >= chance {
+        if roll * f64::from(many) >= chance {
             return None;
         }
         let mut pick = draw(4) % total;
@@ -1547,18 +1661,76 @@ impl AdventureGround {
         }
         // Two bits: the conversion is exact.
         let turns = (draw(5) & 3) as u8;
-        self.stand(x, z, chosen, turns)
+        let mut placed = self.stand(x, z, chosen, turns, level)?;
+        let growth = &self.rows[zone].growth;
+        placed.origin[1] -= growth.sunk.get(chosen.name()).copied().unwrap_or(0);
+        Some(placed)
     }
 
-    /// The decoration `chosen` standing on the block column `(x, z)` turned `turns` quarter turns,
-    /// if it may stand there: on dry ground no cave opens, clear of dungeons, the spawn's plateau
-    /// and the lots, its base on the ground and its footprint in the column's zone cell.
-    fn stand(&self, x: i32, z: i32, chosen: &Arc<Decoration>, turns: u8) -> Option<Placed> {
-        let height = self.height(x, z);
-        let wet = (self.liquid_top(x, z)).is_some_and(|(top, _)| height <= top + 1);
-        if wet || self.open(x, z) {
-            return None;
+    /// The `y` of the origin of the decoration `chosen` on the block column `(x, z)` turned
+    /// `turns` quarter turns at the growth layer `level`, if it may stand there. On the ground: dry
+    /// ground no cave opens, the ground under its ground layer ([`Decoration::base`]) at most a
+    /// block below its origin's, its roots' depth lower for one with roots ([`ROOTS_SLACK`]). On
+    /// the upper level: the same of its runs' tops. Hanging: its top layer
+    /// ([`Decoration::hold`]) right under a run, its lowest cell over the ground.
+    fn origin_y(
+        &self,
+        x: i32,
+        z: i32,
+        chosen: &Decoration,
+        turns: u8,
+        level: GrowthLevel,
+    ) -> Option<i32> {
+        let probes = |probes: &[(i32, i32)]| -> Vec<(i32, i32)> {
+            (probes.iter())
+                .map(|&(bx, bz)| {
+                    let (ox, oz) = turned(bx, bz, turns);
+                    (x + ox, z + oz)
+                })
+                .collect()
+        };
+        let slack = 1 + (-chosen.low()).clamp(0, ROOTS_SLACK);
+        match level {
+            GrowthLevel::Ground => {
+                let height = self.height(x, z);
+                let wet = (self.liquid_top(x, z)).is_some_and(|(top, _)| height <= top + 1);
+                if wet || self.open(x, z) {
+                    return None;
+                }
+                // None hangs over a cliff's edge.
+                let hangs = (probes(chosen.base()).into_iter())
+                    .any(|(px, pz)| self.height(px, pz) < height - slack);
+                (!hangs).then_some(height + 1)
+            }
+            GrowthLevel::Upper => {
+                let top_of = |px, pz| self.profile_alone(px, pz).layers.upper_top();
+                let top = top_of(x, z)?;
+                let hangs = (probes(chosen.base()).into_iter())
+                    .any(|(px, pz)| top_of(px, pz).is_none_or(|at| at < top - slack));
+                (!hangs).then_some(top + 1)
+            }
+            GrowthLevel::Hanging => {
+                let profile = self.profile_alone(x, z);
+                let (low, _) = (profile.layers.levels()).max_by_key(|&(_, high)| high)?;
+                let origin = low - 1 - chosen.top();
+                let held = (probes(chosen.hold()).into_iter())
+                    .all(|(px, pz)| self.profile_alone(px, pz).layers.in_add(low));
+                (held && origin + chosen.low() > profile.height + 1).then_some(origin)
+            }
         }
+    }
+
+    /// The decoration `chosen` standing at the growth layer `level` of the block column `(x, z)`
+    /// turned `turns` quarter turns, if it may stand there ([`AdventureGround::origin_y`]): clear
+    /// of dungeons, the spawn's plateau and the lots, its footprint in the column's zone cell.
+    fn stand(
+        &self,
+        x: i32,
+        z: i32,
+        chosen: &Arc<Decoration>,
+        turns: u8,
+        level: GrowthLevel,
+    ) -> Option<Placed> {
         let reach = chosen.reach();
         if self.meets_dungeon([x - reach, z - reach], [x + reach, z + reach]) {
             return None;
@@ -1581,18 +1753,12 @@ impl AdventureGround {
         if in_lot((0, 0)) || base.iter().copied().any(in_lot) {
             return None;
         }
-        // The ground under its lowest cells at most a block below its origin's: none hangs over
-        // a cliff's edge.
-        let hangs = base
-            .iter()
-            .any(|&(ox, oz)| self.height(x + ox, z + oz) < height - 1);
-        if hangs {
-            return None;
-        }
+        let origin_y = self.origin_y(x, z, chosen, turns, level)?;
         let placed = Placed {
-            origin: [x, height + 1, z],
+            origin: [x, origin_y, z],
             turns,
             decoration: Arc::clone(chosen),
+            floor: level == GrowthLevel::Ground,
         };
         // Its footprint's corners and edges' middles in the cell: a warped border bends over
         // some tens of blocks, so the whole footprint is in the cell, and so inside the zone.
@@ -1619,9 +1785,51 @@ impl AdventureGround {
     /// The decorations whose footprints may reach the box from `low` to `high` (block columns,
     /// both inclusive), in grid order.
     fn placed_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Placed> {
-        let mut found = self.props_near(low, high);
+        let mut found = Vec::new();
+        self.visit_placed(low, high, |placed| found.push(placed.clone()));
+        found
+    }
+
+    /// The highest `y` a decoration's cell may hold in the block column `(x, z)`: the highest
+    /// top of those whose footprints may reach it. A crown may stand over a column far lower
+    /// than its origin's, so no bound over the column's own ground holds.
+    fn decorations_top(&self, x: i32, z: i32) -> i32 {
+        let mut top = i32::MIN;
+        self.visit_placed([x, z], [x, z], |placed| {
+            top = top.max(placed.origin[1] + placed.decoration.top());
+        });
+        top
+    }
+
+    /// Visits the decorations whose footprints may reach the box from `low` to `high` (block
+    /// columns, both inclusive), in grid order, the props (data/harvest.yaml `props`,
+    /// [`Decorations::props`]) first.
+    fn visit_placed(&self, low: [i32; 2], high: [i32; 2], mut visit: impl FnMut(&Placed)) {
+        let mut meets = |placed: &Placed| {
+            let ([x0, z0], [x1, z1]) = placed.bounds();
+            if x1 >= low[0] && x0 <= high[0] && z1 >= low[1] && z0 <= high[1] {
+                visit(placed);
+            }
+        };
+        if self.prop_reach != 0 && self.sky.is_none() {
+            let reach = self.prop_reach;
+            let square = spaced::Spaced::square_of;
+            let (xs, zs) = (
+                square(low[0].saturating_sub(reach))..=square(high[0].saturating_add(reach)),
+                square(low[1].saturating_sub(reach))..=square(high[1].saturating_add(reach)),
+            );
+            for (at, row) in HarvestTable::builtin().props().iter().enumerate() {
+                for gx in xs.clone() {
+                    for gz in zs.clone() {
+                        self.prop_square(at, row, gx, gz)
+                            .iter()
+                            .for_each(&mut meets);
+                    }
+                }
+            }
+        }
         if self.decorations.is_empty() {
-            return found;
+            return;
         }
         // A square's spot lies DECOR_MARGIN to DECOR_GRID - 1 - DECOR_MARGIN into it and a
         // footprint within `reach` of its spot, so only these squares' may reach the box.
@@ -1631,42 +1839,9 @@ impl AdventureGround {
         let square = |v: i32| v.div_euclid(DECOR_GRID);
         for gx in square(first(low[0]))..=square(last(high[0])) {
             for gz in square(first(low[1]))..=square(last(high[1])) {
-                let Some(placed) = self.placed_kept(gx, gz) else {
-                    continue;
-                };
-                let ([x0, z0], [x1, z1]) = placed.bounds();
-                if x1 >= low[0] && x0 <= high[0] && z1 >= low[1] && z0 <= high[1] {
-                    found.push(placed);
-                }
+                self.placed_kept(gx, gz).iter().for_each(&mut meets);
             }
         }
-        found
-    }
-
-    /// The props (data/harvest.yaml `props`, [`Decorations::props`]) whose footprints may reach
-    /// the box from `low` to `high` (block columns, both inclusive).
-    fn props_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Placed> {
-        if self.prop_reach == 0 || self.sky.is_some() {
-            return Vec::new();
-        }
-        let reach = self.prop_reach;
-        let square = spaced::Spaced::square_of;
-        let mut found = Vec::new();
-        for (at, row) in HarvestTable::builtin().props().iter().enumerate() {
-            for gx in square(low[0].saturating_sub(reach))..=square(high[0].saturating_add(reach)) {
-                for gz in
-                    square(low[1].saturating_sub(reach))..=square(high[1].saturating_add(reach))
-                {
-                    for placed in self.prop_square(at, row, gx, gz).iter() {
-                        let ([x0, z0], [x1, z1]) = placed.bounds();
-                        if x1 >= low[0] && x0 <= high[0] && z1 >= low[1] && z0 <= high[1] {
-                            found.push(placed.clone());
-                        }
-                    }
-                }
-            }
-        }
-        found
     }
 
     /// The props of the row `row` (the `at`th) standing from the square `(gx, gz)` of the spaced
@@ -1690,7 +1865,8 @@ impl AdventureGround {
                 }
                 // A few props: the conversions are exact.
                 let chosen = &props[(mix(c.seed ^ 0x9C) % props.len() as u64) as usize];
-                self.stand(x, z, chosen, (mix(c.seed ^ 0x7E) & 3) as u8)
+                let turns = (mix(c.seed ^ 0x7E) & 3) as u8;
+                self.stand(x, z, chosen, turns, GrowthLevel::Ground)
             })
             .collect();
         self.prop_memo.put((at, gx, gz), Arc::clone(&placed));
@@ -2070,7 +2246,14 @@ impl AdventureGround {
         let pad = self.padded(x, z, &natural);
         let height = pad.floor;
         heights.at.insert((x, z), (height, natural.wet));
-        let water = self.water_of(zone, natural.wet);
+        // A flush liquid is the column's own top cell (neon's plasma): a floor that moves the
+        // column takes it, as the official's lots and dungeons replace channel cells.
+        let flush = (natural.wet.liquid).is_some_and(|(top, _)| top == natural.height);
+        let water = if flush && height != natural.height {
+            DRY
+        } else {
+            self.water_of(zone, natural.wet)
+        };
         let floor = mix(self.seed ^ mix((x as u64) ^ mix(z as u64)));
         let (caves, mut shaft) = self.caves_of(heights, samples, x, z);
         let bare = self.near_dungeon(x, z);
@@ -2561,8 +2744,11 @@ impl AdventureGround {
         z: i32,
     ) -> Option<Cell> {
         let height = profile.height;
-        let over_floor =
-            y > height.max(profile.water) && y <= height + self.ore_rise && profile.shaft > height;
+        // Nothing stands on a flush liquid (neon's plasma), ore neither.
+        let over_floor = y > height.max(profile.water)
+            && y <= height + self.ore_rise
+            && profile.shaft > height
+            && !profile.layers.flush();
         if over_floor {
             let found = Self::ore_over(surface, |_| true, height, x, y, z);
             if found.is_some() || !profile.two_levels {
@@ -2635,8 +2821,10 @@ impl AdventureGround {
         if y >= profile.shaft {
             return Some(AIR_CELL);
         }
-        // A liquid band's cells stay as they are: no ore fills its liquid or the air over it.
-        if profile.bare || profile.layers.in_liquid_band(y) {
+        // A liquid band's cells stay as they are: no ore fills its liquid or the air over it; nor
+        // a flush liquid's top cell.
+        let flush_top = y == profile.height && profile.layers.flush();
+        if profile.bare || profile.layers.in_liquid_band(y) || flush_top {
             return None;
         }
         if Self::covered(samples, profile, x, y, z) {
@@ -2734,8 +2922,14 @@ impl AdventureGround {
             }
             return cell;
         }
-        let profile = self.profile_alone(x, z);
+        let mut profile = self.profile_alone(x, z);
         if y <= profile.height {
+            if self.roots(&profile, y)
+                && let Some(root) =
+                    Self::decoration_cell(&self.placed_near([x, z], [x, z]), x, y, z)
+            {
+                return root;
+            }
             let mut samples = Samples::new(&self.caves);
             let nodes = self.ore_nodes([x, z], [x, z]);
             let cell = self.under(&profile, &mut samples, &nodes, x, y, z);
@@ -2746,39 +2940,73 @@ impl AdventureGround {
             }
             return cell;
         }
+        // Over the ore's reach and the decorations' cells, its levels as they stand before a
+        // decoration clears one (an upper growth's cells stand over them); under that, without
+        // the levels the decorations clear.
+        let above = y > profile.top_level() + self.ore_rise && y > self.decorations_top(x, z);
+        let (mut near, mut cleared) = (None, false);
+        if !above && profile.layers.levels().next().is_some() {
+            let placed = self.placed_near([x, z], [x, z]);
+            cleared = Self::clear_levels(&placed, &mut profile, x, z);
+            near = Some(placed);
+        }
         let cell = profile.cell(y);
-        let reach = (1 + self.rise).max(self.ore_rise);
-        if y <= profile.height.max(profile.water) {
+        let floor = profile.height.max(profile.water);
+        if y <= floor {
             return cell;
         }
-        // A wild plant, else a liquid settled at generation, else the column's own cell.
-        let plant = || {
+        // A wild plant (one standing on something where a decoration cleared the column's
+        // level), else a liquid settled at generation, else the column's own cell.
+        let plant = |placed: &[Placed]| {
             (self.harvest_cell(x, y, z, false))
+                .filter(|_| !cleared || Self::stands(placed, &profile, [x, y, z]))
                 .or_else(|| {
                     let overlay = self.overlay(column_origin(x, z))?;
                     Self::overlaid(&profile, y).then(|| overlay.cell(x, y, z))?
                 })
                 .unwrap_or(cell)
         };
-        if y > profile.top_level() + reach {
-            return plant();
+        if above && !self.lifting {
+            return plant(&[]);
         }
-        // A decoration's cell first, then a surface node's ore, then a harvest layer's plant.
-        self.placed_near([x, z], [x, z])
-            .iter()
-            .find_map(|placed| {
-                placed
-                    .column(x, z)
-                    .find_map(|(at, cell)| (at == y).then_some(cell))
-            })
+        // A decoration's cell first, then an air current over its source, then a surface node's
+        // ore, then a harvest layer's plant.
+        let placed = near.unwrap_or_else(|| self.placed_near([x, z], [x, z]));
+        (!above)
+            .then(|| Self::decoration_cell(&placed, x, y, z))
+            .flatten()
+            .or_else(|| self.current(&placed, floor, x, y, z))
             .or_else(|| {
-                if self.cleared(x, z) {
+                if above || self.cleared(x, z) {
                     return None;
                 }
                 let nodes = self.ore_nodes([x, z], [x, z]);
                 self.ore_above(&nodes.surface, &profile, x, y, z)
             })
-            .unwrap_or_else(plant)
+            .unwrap_or_else(|| plant(&placed))
+    }
+
+    /// Clears from `profile`, the block column `(x, z)`'s, the level runs (a canopy, a plate) a
+    /// decoration of `placed` standing on the floor meets with its cells' span there: the
+    /// official forest holds no canopy in a tree's columns (OBSERVED, dinosaur_forest_01: of the
+    /// columns whose tree cells reach its canopy's cells, 1.5 % hold canopy between their lowest
+    /// and highest tree cell, and the holes the air trees leave are their footprints, 101 to 300
+    /// columns). Whether it cleared one.
+    fn clear_levels(placed: &[Placed], profile: &mut Profile, x: i32, z: i32) -> bool {
+        if profile.layers.levels().next().is_none() {
+            return false;
+        }
+        let mut cleared = false;
+        for (low, high) in placed.iter().filter_map(|placed| placed.clears(x, z)) {
+            cleared |= profile.layers.clear_levels(low, high);
+        }
+        cleared
+    }
+
+    /// Whether a cell at `[x, y, z]` of the column of `profile` stands on something: a cell of
+    /// the column's own under it, or a decoration's of `placed`.
+    fn stands(placed: &[Placed], profile: &Profile, [x, y, z]: [i32; 3]) -> bool {
+        profile.cell(y - 1) != AIR_CELL || Self::decoration_cell(placed, x, y - 1, z).is_some()
     }
 
     /// The liquids settled at generation over the map column at `origin` (design wg2 3.10): the
@@ -2809,6 +3037,45 @@ impl AdventureGround {
         };
         self.overlays.put(key, overlay.clone());
         overlay
+    }
+
+    /// Whether a decoration's cell at `y` of the column of `profile` stands in its ground as a
+    /// root: at or under its height, over [`ROOTS_FLOOR`] and within the deepest roots' depth of
+    /// the top, so that a cell read alone finds it as the column does. The official stamper
+    /// writes a blueprint's cells under its origin into the ground (OBSERVED: the median
+    /// decoration of spires01, neoncity01 and highlands02 stands 5 or 6 blocks into it, 62 to 87 %
+    /// of them 2 or more).
+    fn roots(&self, profile: &Profile, y: i32) -> bool {
+        y > ROOTS_FLOOR && y <= profile.height && y > profile.height - self.sink
+    }
+
+    /// The air current at `(x, y, z)` over an updraft source of `placed`, where one rises there:
+    /// [`sky::lift`] over the column's cells of `placed` above `floor`, the first's where two meet,
+    /// as [`AdventureGround::column`] lifts them.
+    fn current(&self, placed: &[Placed], floor: i32, x: i32, y: i32, z: i32) -> Option<Cell> {
+        let held = (placed.iter()).flat_map(|placed| placed.column(x, z));
+        let mut cells: Vec<(i32, Cell)> = Vec::new();
+        for (at, cell) in held.filter(|&(at, _)| at > floor && at < 256) {
+            if !cells.iter().any(|&(y, _)| y == at) {
+                cells.push((at, cell));
+            }
+        }
+        if !self.lifting || !cells.iter().any(|&(at, cell)| at < y && sky::lifts(cell)) {
+            return None;
+        }
+        cells.sort_unstable_by_key(|&(at, _)| at);
+        sky::lift(&mut cells);
+        (cells.into_iter())
+            .find_map(|(at, cell)| (at == y && cell.kind == sky::AIR_CURRENT).then_some(cell))
+    }
+
+    /// The cell the first of `placed` with one at `(x, y, z)` holds there.
+    fn decoration_cell(placed: &[Placed], x: i32, y: i32, z: i32) -> Option<Cell> {
+        placed.iter().find_map(|placed| {
+            placed
+                .column(x, z)
+                .find_map(|(at, cell)| (at == y).then_some(cell))
+        })
     }
 
     /// Whether an overlay's cell at `y` takes the place of the column `profile`'s own: in its air
@@ -3035,10 +3302,14 @@ impl AdventureGround {
                 }
             }
         }
-        // The decorations' cells in the column's air, the first one's where two meet.
+        // The decorations' cells in the column's air, the first one's where two meet, and their
+        // roots in its ground.
         let mut grown: PointMap<(usize, usize, i32), Cell> = PointMap::default();
+        let mut rooted: PointMap<(usize, usize, i32), Cell> = PointMap::default();
         let mut harvested = Vec::new();
-        for placed in self.placed_near(origin, top) {
+        let mut sources = Vec::new();
+        let near = self.placed_near(origin, top);
+        for placed in &near {
             for dx in 0..COLUMN_EDGE {
                 for dz in 0..COLUMN_EDGE {
                     let profile = &profiles[(dx * COLUMN_EDGE + dz) as usize];
@@ -3052,8 +3323,38 @@ impl AdventureGround {
                             if let Some(body) = placed.body(x, y, z) {
                                 harvested.push((key, body.to_vec()));
                             }
+                            if sky::lifts(cell) {
+                                sources.push((key.0, key.1));
+                            }
+                        } else if self.roots(profile, y) && !rooted.contains_key(&key) {
+                            rooted.insert(key, cell);
                         }
                     }
+                }
+            }
+        }
+        // The level runs the decorations standing on the floor clear.
+        let mut cleared = vec![false; edge * edge];
+        for x in 0..edge {
+            for z in 0..edge {
+                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                let profile = &mut profiles[x * edge + z];
+                cleared[x * edge + z] = Self::clear_levels(&near, profile, wx, wz);
+            }
+        }
+        // The air currents over the decorations' updraft sources.
+        sources.sort_unstable();
+        sources.dedup();
+        for (x, z) in sources {
+            let profile = &profiles[x * edge + z];
+            let floor = profile.height.max(profile.water);
+            let held = (floor + 1..256).filter_map(|y| Some((y, *grown.get(&(x, z, y))?)));
+            let mut cells: Vec<(i32, Cell)> = held.collect();
+            sky::lift(&mut cells);
+            for (y, cell) in cells {
+                if cell.kind == sky::AIR_CURRENT && !grown.contains_key(&(x, z, y)) {
+                    grown.insert((x, z, y), cell);
+                    harvested.push(((x, z, y), PLANT_BODY.to_vec()));
                 }
             }
         }
@@ -3093,11 +3394,12 @@ impl AdventureGround {
                     .copied()
                     .unwrap_or_else(|| profile.cell(key.2))
             };
-            if plant.cave && under() == CAVE_AIR {
+            if plant.cave && under() == CAVE_AIR && !rooted.contains_key(&key) {
                 below.insert(key, cell);
             } else if !plant.cave
                 && plant.at[1] > profile.height.max(profile.water)
                 && !grown.contains_key(&key)
+                && (!cleared[x * edge + z] || Self::stands(&near, profile, plant.at))
             {
                 grown.insert(key, cell);
             } else {
@@ -3197,6 +3499,8 @@ impl AdventureGround {
                 // under it.
                 let held = if y > profile.height {
                     grown.get(&(x, z, y))
+                } else if let Some(root) = rooted.get(&(x, z, y)) {
+                    Some(root)
                 } else if self.digs(profile, y) {
                     below.get(&(x, z, y))
                 } else {

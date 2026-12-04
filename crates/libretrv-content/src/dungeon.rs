@@ -695,16 +695,7 @@ fn read_kit(
         let piece = entry.blueprint.to_ascii_lowercase();
         let shape = shapes
             .entry(piece.clone())
-            .or_insert_with(|| {
-                let file_name = format!("{piece}.blueprint");
-                match files.get(&file_name) {
-                    None => Err(format!("no file {file_name}")),
-                    Some(path) => read_blueprint(path, &piece, limits)
-                        .and_then(|blueprint| piece_shape(&piece, path, &blueprint))
-                        .map(Arc::new)
-                        .map_err(|error| error.to_string()),
-                }
-            })
+            .or_insert_with(|| read_piece(files, &piece, limits))
             .clone();
         match shape {
             Ok(shape) => pieces.push(KitPiece {
@@ -727,6 +718,48 @@ fn read_kit(
         folder: String::new(),
         captured: false,
     })
+}
+
+/// The shape of the piece `piece` (a lower-case name without `.blueprint`) among `files`, or why
+/// it does not read.
+fn read_piece(files: &Files, piece: &str, limits: &KitLimits) -> Result<Arc<PieceShape>, String> {
+    let file_name = format!("{piece}.blueprint");
+    let path = files
+        .get(&file_name)
+        .ok_or_else(|| format!("no file {file_name}"))?;
+    read_blueprint(path, piece, limits)
+        .and_then(|blueprint| piece_shape(piece, path, &blueprint))
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
+}
+
+/// `kit` with the pieces of `entries`, which its `.dungeon` file leaves out, read as its sections
+/// would be from the folder its first piece was read from (the caller's data names them). A piece
+/// that does not read is listed in [`Kit::skipped`] under its entry's section.
+#[must_use]
+pub fn with_pieces(mut kit: Kit, entries: &[KitEntry], limits: &KitLimits) -> Kit {
+    let folder = kit
+        .pieces
+        .first()
+        .and_then(|piece| piece.shape.path.parent());
+    let files = folder.map_or_else(|| Ok(Files::new()), files_in);
+    for entry in entries {
+        let piece = entry.blueprint.to_ascii_lowercase();
+        let shape = match &files {
+            _ if kit.pieces.len() >= limits.max_pieces => Err("past max_pieces".to_owned()),
+            Ok(files) => read_piece(files, &piece, limits),
+            Err(error) => Err(error.to_string()),
+        };
+        match shape {
+            Ok(shape) => kit.pieces.push(KitPiece {
+                shape,
+                quantity: entry.quantity.unwrap_or(DEFAULT_QUANTITY),
+                weight: entry.weight,
+            }),
+            Err(why) => kit.skipped.push((entry.section.clone(), why)),
+        }
+    }
+    kit
 }
 
 /// Reads every kit folder under `root` (its subfolders, and theirs, at most two levels down), in

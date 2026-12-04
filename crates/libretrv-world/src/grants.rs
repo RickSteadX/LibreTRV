@@ -242,7 +242,6 @@ impl Registry {
                 let held = inventory.usable(spent).map(|(kind, at, _)| (kind, at));
                 let (kind, at) = held.ok_or(InventoryRefusal::NoItem)?;
                 update.merge(inventory.take(kind, at, 1)?);
-                update.merge(inventory.clear_quick_slots(kind, at));
             }
             update.merge(put_empty(inventory, placed, &ids));
             for stack in stacks {
@@ -687,7 +686,7 @@ impl Registry {
     }
 
     /// The session of `account`'s player, when it is in a world.
-    fn session_of(&self, account: AccountId) -> Option<SessionId> {
+    pub(crate) fn session_of(&self, account: AccountId) -> Option<SessionId> {
         let world = self.world_of_account(account)?;
         self.instance(world)?
             .players()

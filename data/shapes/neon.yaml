@@ -1,4 +1,41 @@
 # The neon family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-rows: {}
+#
+# shape `neon` (adventure::shapes::neon): plots flat at ten levels on a 40-block lattice, raised 10-block squares in
+# clusters over them, and still plasma flush in the top cell on an unseeded lattice of channels; spills come from the
+# world's liquid flow. The install holds no neon terrain beyond the palette, so every number is fitted to the capture of
+# 2026-11-26 (OBSERVED statistics: survey-neoncity sections 2 and 6; the levels, the lattices and the rise as measured,
+# the noises tuned until the survey's measures fall in its bands). Soil: the tree (OBSERVED: 99.2 % exact). Wedge: the
+# survey's 3:0 veins, 33 - 1.6 e (OBSERVED, design wg2 2.2).
+rows:
+  neoncity01: &neoncity01
+    shape: neon
+    blend: 23                # the plots come back 16 to 20 blocks in (OBSERVED, survey 2.9)
+    soil: tree
+    wedge: {depth: [33, 1.6], same_zone: 0.78}
+    params:
+      base: 67               # a plot's level: the spawn's plateau is flat at one
+      plots:
+        cell: 40
+        levels: [61, 62, 64, 65, 67, 68, 69, 71, 72, 74]   # 61 + round(1.4 k)
+        # The exe's simplex, two octaves: neighbours 0 / 1 / 2 / 3 levels apart 24 / 40 / 24 / 10 % and the level's
+        # correlation 0.72 / 0.31 / 0.03 one, two, three squares on (OBSERVED 25 / 39 / 26 / 8.5 and 0.71 / 0.28 / -0.01).
+        noise: {scale: 320, octaves: 2}
+        # The noise's quantiles at the official level shares .035 .061 .113 .155 .172 .141 .136 .104 .052 .031.
+        steps: [-0.8821, -0.6811, -0.4474, -0.2004, 0.0569, 0.2646, 0.4852, 0.7134, 0.8957]
+      blocks:
+        cell: 10
+        noise: {scale: 90}
+        jitter: 0.05
+        above: 0.592            # 9.7 % of the squares raised (OBSERVED, 9.5 % by 2 or more), in clusters: a raised
+                                # square's neighbour raised 56 % of the time (OBSERVED 56 to 59 %)
+        # The rise over the plot (OBSERVED quantiles 1/5/10/25/50/75/90/95/99 % = 1/2/2/5/10/18/24/31/39, most 44).
+        rise: [[0, 1], [0.10, 2], [0.25, 5], [0.50, 10.5], [0.75, 18], [0.90, 25], [0.95, 31], [0.99, 39], [1, 44]]
+        top: 111                # the official tops reach 104 to 111
+        inner: 40
+      channels:
+        period: 425             # sixteenths of a block: 26.5625 blocks
+        wet: [80, 132]          # 16 x mod 425 in 80 to 132 (OBSERVED, every world)
+        on: 0.44
+  neoncity: *neoncity01

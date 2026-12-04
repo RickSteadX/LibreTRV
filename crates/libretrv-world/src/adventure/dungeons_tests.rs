@@ -1,0 +1,122 @@
+//! How many dungeons a hex draws, and how far apart they stand (the owner's 2026-12-04 rule).
+
+use std::sync::Arc;
+
+use libretrv_content::blueprint::BoundingBox;
+use libretrv_content::dungeon::{Kit, KitKind, PieceShape};
+
+use super::{MAP_RINGS, Refusal, far_apart, site_count, unit, weighted};
+use crate::adventure::AdventureGround;
+use crate::adventure::tests::{ground, made_up_kits};
+use crate::data::{Data, DungeonRow};
+use crate::dungeons::{Kits, PlacedDungeon};
+use crate::worldgen::mix;
+use crate::worlds::{Biome, ZoneLevel};
+use crate::zones::Hex;
+
+/// A row of `lairs` weights, a large dungeon at `large`, drawn `density` times.
+fn row(lairs: Vec<f64>, large: f64, density: f64) -> DungeonRow {
+    DungeonRow {
+        lairs,
+        recipe: None,
+        large,
+        from_tier: ZoneLevel::new(0).unwrap(),
+        air: None,
+        mobs: true,
+        density,
+    }
+}
+
+/// The made-up room as every biome's kits: six lair designs 31 blocks across and a large hall
+/// 121 across, so that a hex's lairs and its neighbours' crowd one another.
+fn crowded() -> Kits {
+    let rooms = made_up_kits();
+    let sized = |name: &str, half: i32, kind: KitKind| {
+        let mut kit = Kit::clone(&rooms.list()[0]);
+        kit.name = name.into();
+        kit.kind = kind;
+        let bounds = BoundingBox {
+            min: [-half, -1, -half],
+            max: [half, 3, half],
+        };
+        let shape = PieceShape::clone(&kit.pieces[0].shape);
+        kit.pieces[0].shape = Arc::new(PieceShape { bounds, ..shape });
+        (kit, Biome::ALL.to_vec())
+    };
+    let mut kits: Vec<_> = ["den", "nook", "cell", "crypt", "lodge", "grotto"]
+        .map(|name| sized(name, 15, KitKind::Lair))
+        .into();
+    kits.push(sized("hall", 60, KitKind::Dungeon));
+    Kits::with_biomes(kits, Arc::clone(rooms.source()))
+}
+
+/// The dungeons standing in the hexes within the map's rings of `g`'s spawn, by hex.
+fn standing(g: &AdventureGround) -> Vec<(Hex, Arc<PlacedDungeon>)> {
+    (0..=MAP_RINGS)
+        .flat_map(|ring| g.spawn_hex().ring(ring))
+        .flat_map(|hex| {
+            g.dungeons_of(hex)
+                .iter()
+                .map(move |d| (hex, Arc::clone(d)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn no_two_dungeons_stand_within_the_gap_in_one_hex_or_two() {
+    let gap = Data::builtin().tuning().dungeons.gap;
+    // Hexes drawing five lair sites twice and a large dungeon at 0.6: more than fit.
+    let g = ground(1, 77).with_dungeons(crowded());
+    let g = g.with_placing(|rows, _| {
+        for biome in Biome::ALL {
+            rows.insert(biome, row(vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0.3, 2.0));
+        }
+    });
+    let found = standing(&g);
+    assert!(found.len() >= 150, "{}", found.len());
+    let mut across = 0;
+    for (n, (hex, dungeon)) in found.iter().enumerate() {
+        for (other_hex, other) in &found[n + 1..] {
+            assert!(
+                far_apart(dungeon, other, gap),
+                "{} of {hex:?} and {} of {other_hex:?}",
+                dungeon.kit.name,
+                other.kit.name
+            );
+            across += usize::from(hex != other_hex && !far_apart(dungeon, other, gap + 10));
+        }
+    }
+    // Hexes' dungeons stand that near across their borders, and the ranks decided between
+    // dungeons drawn nearer: lairs and large dungeons gave way.
+    assert!(across > 0);
+    let hexes = || (0..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
+    let outranked: usize = hexes()
+        .map(|hex| {
+            g.refusals_of(hex)
+                .get(&Refusal::Outranked)
+                .copied()
+                .unwrap_or(0)
+        })
+        .sum();
+    assert!(outranked > 0);
+    assert!(hexes().any(|hex| g.large_drawn(hex).is_some() && g.large_of(hex).is_none()));
+}
+
+#[test]
+fn a_hex_draws_its_rows_sites_density_times() {
+    let lairs = vec![0.5, 0.25, 0.25];
+    let draws = |hex: u64| move |salt: u64| mix(hex ^ mix(salt));
+    // Density 1 draws as the row alone does (the Sky Realm's count).
+    for hex in 0..500 {
+        let alone = weighted(&lairs, unit(draws(hex)(0x517E))) as u64;
+        assert_eq!(site_count(&row(lairs.clone(), 0.0, 1.0), draws(hex)), alone);
+    }
+    // 2.5 draws two or three times, on average 2.5 times the row's 0.75 sites.
+    let sites: Vec<u64> = (0..4_000)
+        .map(|hex| site_count(&row(lairs.clone(), 0.0, 2.5), draws(hex)))
+        .collect();
+    let mean = sites.iter().sum::<u64>() as f64 / sites.len() as f64;
+    assert!((mean - 1.875).abs() < 0.08, "{mean}");
+    assert!(sites.iter().all(|&n| n <= 6));
+}

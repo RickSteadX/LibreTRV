@@ -173,6 +173,11 @@ world:
   # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
   # and the world's stored edits behind the plaza then sit on other ground.
   # map_seed: 0
+  # The hub's plaza. `blueprint`, the default, writes the dungeon archive's e_g_start_cs over the
+  # plaza's columns (needs dungeon_archive and map_beyond: generated): its stations and NPCs stand
+  # where the blueprint marks them, and the entry's other NPCs on its floor. Without the archive,
+  # or with `captured`, the plaza is the captured one; the log says which.
+  # hub_plaza: blueprint
   # The geode hub, served from the atlas's geode item and the geode hub portals: one shared world
   # made on its first visit and kept, its entry and its ground as captured on a visit, flat ground
   # beyond, every block protected, no mobs. entry_content is the visit's `trvcap world-entry
