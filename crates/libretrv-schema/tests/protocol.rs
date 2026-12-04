@@ -35,8 +35,8 @@ fn seed_list<'a>(seed: &'a Value, key: &str) -> &'a Vec<Value> {
 fn catalog_loads() {
     let catalog = catalog();
     // STABLE-103-455-A-339046 (S1) and the patches 103-457 (2026-10-21), 103-459 (2026-10-28),
-    // 103-467 (2026-11-21) and 103-473 (2026-11-24).
-    assert_eq!(catalog.profiles().count(), 5);
+    // 103-467 (2026-11-21), 103-473 (2026-11-24) and 103-475 (2026-12-04).
+    assert_eq!(catalog.profiles().count(), 6);
     // p1-103-455 is checked in tests/p1_103_455.rs, exe-103-457 in tests/exe_103_457.rs.
     assert_eq!(catalog.schema_sets().count(), 3);
     let set = catalog.schema_set("p1-103-453").expect("set");
