@@ -36,7 +36,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::data::Dungeons;
-use crate::dungeons::{KitClass, PlacedDungeon, Spot};
+use crate::dungeon_reach::DungeonReach;
+use crate::dungeons::{DungeonCells, KitClass, PlacedDungeon, Spot};
 use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::worlds::Biome;
@@ -205,6 +206,20 @@ fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
 ///   on its 4 tag-8 cells at its first Dark Heart's end.
 /// - Each stands on its cell's centre ([`stand`]) and takes a player to the next one's place
 ///   exactly (OBSERVED: `TeleportTo` the linked portal's position, 9 of 9).
+///
+/// Those are [`PortalPlan::official`]. Ours, the owner's rule that every dungeon's boss leaves an
+/// exit and every sealed boss room has a way in ([`PortalPlan::of`], with the walks of
+/// [`DungeonReach`]; the exe adds neither, FACT: no fallback in `FUN_14093d310`, and a layout
+/// without the tags stands no portal, OBSERVED 4 of 4 such quest ends):
+/// - when no quest portal stands in the boss's room and takes a player to a place the open air
+///   walks to, a "Dungeon Exit Portal" stands in the room by the boss, first in the ring, where
+///   none of the quest portals stands there; and when that still leaves no exit, a "Dungeon Complete
+///   Portal" at the entrance, next after the first portal in the room;
+/// - when the boss's room is sealed and no teleporter leads into it, a teleporter at the entrance
+///   and one in the room by the boss, leading to each other, beside the layout's ring.
+///
+/// A boss buried in its layout's blocks ([`DungeonReach::buried`]) has no room for either: its
+/// plan stays the exe's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PortalPlan {
     /// Its teleporters, in their ring's order.
@@ -225,9 +240,17 @@ pub struct Portal {
 }
 
 impl PortalPlan {
-    /// The portals of `dungeon` (type docs).
+    /// The portals of `dungeon`, whose cells are `cells` (type docs): the exe's, with ours where
+    /// they leave its boss no exit or its sealed boss room no way in.
     #[must_use]
-    pub fn of(dungeon: &PlacedDungeon) -> Self {
+    pub fn of(dungeon: &PlacedDungeon, cells: &DungeonCells) -> Self {
+        let reach = DungeonReach::of(dungeon, cells);
+        Self::official(dungeon).with_ways(dungeon, &reach)
+    }
+
+    /// The exe's portals of `dungeon`, from its layout's tags alone (type docs).
+    #[must_use]
+    pub fn official(dungeon: &PlacedDungeon) -> Self {
         let spots = dungeon.spots();
         let of = |wanted: Spot| {
             let spots = spots.iter().filter(move |(spot, _)| *spot == wanted);
@@ -245,6 +268,47 @@ impl PortalPlan {
             teleporters,
             quest: ring(completions.chain(outside)),
         }
+    }
+
+    /// The plan with ours where it leaves the boss of `dungeon`, walked as `reach` says, no exit
+    /// or its sealed room no way in (type docs).
+    fn with_ways(mut self, dungeon: &PlacedDungeon, reach: &DungeonReach) -> Self {
+        if reach.boss().is_none() || reach.buried() {
+            return self;
+        }
+        let mut taken: Vec<[i32; 3]> = dungeon.spots().iter().map(|&(_, at)| at).collect();
+        if !reach.exits(&self.quest) {
+            let mut list: Vec<(Prop, [i32; 3])> = (self.quest.iter())
+                .map(|portal| (portal.prop, portal.at.map(|v| v.floor() as i32)))
+                .collect();
+            let by_boss = |&(_, at): &(Prop, [i32; 3])| reach.from_boss(stand(at));
+            if !list.iter().any(by_boss)
+                && let Some(at) = reach.stand_by_boss(&taken)
+            {
+                taken.push(at);
+                list.insert(0, (Prop::Completion, at));
+            }
+            if !list.is_empty()
+                && !reach.exits(&ring(list.iter().copied()))
+                && let Some(at) = reach.stand_at_entrance(&taken)
+            {
+                taken.push(at);
+                let first = list.iter().position(by_boss);
+                list.insert(first.map_or(list.len(), |i| i + 1), (Prop::Outside, at));
+            }
+            self.quest = ring(list.into_iter());
+        }
+        if reach.linked(&self.teleporters) == Some(false) && reach.sealed() == Some(true) {
+            let entrance = reach.stand_at_entrance(&taken);
+            if let Some(entrance) = entrance {
+                taken.push(entrance);
+            }
+            if let (Some(entrance), Some(room)) = (entrance, reach.stand_by_boss(&taken)) {
+                let pair = [(Prop::Teleporter, entrance), (Prop::Teleporter, room)];
+                self.teleporters.extend(ring(pair.into_iter()));
+            }
+        }
+        self
     }
 }
 
@@ -575,7 +639,7 @@ mod tests {
         let ends = |n: i32| (0..n).map(|i| (7, [i, 1 + i, 2 * i])).collect::<Vec<_>>();
         for n in [2, 3, 5] {
             let placed = dungeon(&ends(n));
-            let plan = PortalPlan::of(&placed);
+            let plan = PortalPlan::official(&placed);
             assert_eq!(plan.teleporters.len(), n as usize);
             // One cycle over all of them, each on its cell's centre.
             assert_eq!(cycle(&plan.teleporters).len(), n as usize, "{plan:?}");
@@ -586,17 +650,20 @@ mod tests {
             assert!(plan.teleporters.iter().all(|p| cells.contains(&p.at)));
             assert!(plan.teleporters.iter().all(|p| p.prop == Prop::Teleporter));
             // The same dungeon, the same ring.
-            assert_eq!(PortalPlan::of(&placed), plan);
+            assert_eq!(PortalPlan::official(&placed), plan);
             assert!(plan.quest.is_empty());
         }
-        let two = PortalPlan::of(&dungeon(&ends(2))).teleporters;
+        let two = PortalPlan::official(&dungeon(&ends(2))).teleporters;
         assert_eq!((two[0].to, two[1].to), (two[1].at, two[0].at));
-        assert_eq!(PortalPlan::of(&dungeon(&ends(1))), PortalPlan::default());
+        assert_eq!(
+            PortalPlan::official(&dungeon(&ends(1))),
+            PortalPlan::default()
+        );
 
         // Tag 8 then tag 11, in placing order whatever the tags' order.
         let (a, b, c) = ([1, 1, 1], [2, 1, 2], [3, 1, 3]);
         let quest = |tags: &[(u8, [i32; 3])]| {
-            let portals = PortalPlan::of(&dungeon(tags)).quest;
+            let portals = PortalPlan::official(&dungeon(tags)).quest;
             portals
                 .iter()
                 .map(|p| (p.prop, p.at, p.to))
@@ -627,5 +694,116 @@ mod tests {
     #[test]
     fn a_spot_s_mob_stands_on_its_block_centre() {
         assert_eq!(stand([1, 2, -3]), [1.5, 2.0, -2.5]);
+    }
+
+    /// Hard stone: 500 hard, past the block tool's 300 (crate::dungeon_reach).
+    const STONE: u16 = 51;
+
+    /// [`dungeon`] of `tags` with its piece's cells: a stone floor under its whole box, and, with
+    /// `sealed`, a stone shell round the boss's room, 13 blocks across and 6 high, the root's plug
+    /// in its middle.
+    fn built(tags: &[(u8, [i32; 3])], sealed: bool) -> (PlacedDungeon, DungeonCells) {
+        use crate::dungeons::MemoryPieces;
+        use libretrv_content::dungeon::{PieceCell, PieceCells};
+        let mut at: Vec<[i32; 3]> = Vec::new();
+        for x in -20..=20 {
+            for z in -20..=20 {
+                at.push([x, 0, z]);
+                let shell = (x.abs() == 6 && z.abs() <= 6) || (z.abs() == 6 && x.abs() <= 6);
+                if sealed && shell {
+                    at.extend((1..=6).map(|y| [x, y, z]));
+                }
+                if sealed && x.abs() < 6 && z.abs() < 6 {
+                    at.push([x, 6, z]);
+                }
+            }
+        }
+        let cells = at.into_iter().map(|pos| PieceCell {
+            pos,
+            kind: STONE,
+            data: 0,
+        });
+        let mut source = MemoryPieces::new();
+        let piece = PieceCells {
+            cells: cells.collect(),
+            ..PieceCells::default()
+        };
+        source.insert(PathBuf::from("room"), piece);
+        let placed = dungeon(tags);
+        let cells = placed.cells(&source, true).unwrap();
+        (placed, cells)
+    }
+
+    #[test]
+    fn a_layout_without_quest_spots_leaves_an_exit_by_its_boss_to_its_entrance() {
+        let (placed, cells) = built(&[(4, [0, 1, 0]), (1, [5, 1, 5])], false);
+        assert!(PortalPlan::official(&placed).quest.is_empty());
+        let plan = PortalPlan::of(&placed, &cells);
+        let reach = DungeonReach::of(&placed, &cells);
+        let props: Vec<Prop> = plan.quest.iter().map(|portal| portal.prop).collect();
+        assert_eq!(props, [Prop::Completion, Prop::Outside]);
+        let (exit, start) = (plan.quest[0], plan.quest[1]);
+        assert_eq!((exit.to, start.to), (start.at, exit.at));
+        assert!(reach.exits(&plan.quest));
+        // Three blocks across from the boss, on the floor; the other three from it.
+        let boss = stand([100, 71, -50]);
+        let across = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
+        assert!(across(exit.at, boss) >= 3.0 && across(start.at, exit.at) >= 3.0);
+        assert!(plan.quest.iter().all(|portal| portal.at[1] == 71.0));
+        assert!(plan.teleporters.is_empty());
+    }
+
+    #[test]
+    fn a_sealed_boss_room_whose_quest_portals_stand_outside_gets_an_exit_in_it() {
+        // Its one exit portal outside the room, leading to itself.
+        let tags = [(4, [0, 1, 0]), (8, [10, 1, 10])];
+        let (placed, cells) = built(&tags, true);
+        let official = PortalPlan::official(&placed).quest;
+        assert_eq!(official.len(), 1);
+        let reach = DungeonReach::of(&placed, &cells);
+        assert_eq!(reach.sealed(), Some(true));
+        assert!(!reach.exits(&official));
+        let plan = PortalPlan::of(&placed, &cells);
+        let props: Vec<Prop> = plan.quest.iter().map(|portal| portal.prop).collect();
+        assert_eq!(props, [Prop::Completion, Prop::Completion]);
+        // The new one in the room leads to the layout's, outside, which leads back in.
+        let (room, outside) = (plan.quest[0], plan.quest[1]);
+        assert!(reach.from_boss(room.at) && !reach.from_open(room.at));
+        assert_eq!(
+            (room.to, outside.at, outside.to),
+            (official[0].at, official[0].at, room.at)
+        );
+        assert!(reach.exits(&plan.quest));
+    }
+
+    #[test]
+    fn a_sealed_boss_room_with_no_teleporter_in_gets_a_pair_from_the_entrance() {
+        // One teleporter spot, which the exe leaves bare, and the quest portals in the room and
+        // outside it.
+        let tags = [
+            (4, [0, 1, 0]),
+            (7, [10, 1, 10]),
+            (8, [3, 1, 0]),
+            (11, [12, 1, 12]),
+        ];
+        let (placed, cells) = built(&tags, true);
+        assert!(PortalPlan::official(&placed).teleporters.is_empty());
+        let reach = DungeonReach::of(&placed, &cells);
+        assert_eq!(reach.sealed(), Some(true));
+        assert_eq!(reach.linked(&[]), Some(false));
+        let plan = PortalPlan::of(&placed, &cells);
+        assert_eq!(plan.quest, PortalPlan::official(&placed).quest);
+        let [outside, inside] = plan.teleporters[..] else {
+            panic!("{:?}", plan.teleporters);
+        };
+        assert!(reach.from_open(outside.at) && reach.from_boss(inside.at));
+        assert_eq!((outside.to, inside.to), (inside.at, outside.at));
+        assert_eq!(reach.linked(&plan.teleporters), Some(true));
+        // Outside the shell on the ground, by the entrance (the plug's cell is the room's middle),
+        // not on its roof.
+        let across = (outside.at[0] - 100.5)
+            .abs()
+            .max((outside.at[2] + 49.5).abs());
+        assert!(across >= 6.0 && outside.at[1] == 71.0, "{outside:?}");
     }
 }

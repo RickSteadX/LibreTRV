@@ -646,6 +646,9 @@ const TABS = {
     card({ title: 'Titan beside a player', method: 'mob.titan', note: 'A Shadow Tower floor\'s Titan, as an admin\'s own !titan would.', fields: [
       account(), { name: 'floor', type: 'int', value: 1, placeholder: 'from 1' }, { name: 'difficulty', type: 'select', options: 'tower_difficulties', optional: true }] }),
     card({ title: 'Despawn', method: 'mob.despawn', note: 'Every spawned mob of the player\'s world.', fields: [account()], confirm: 'Remove every spawned mob of this world?' }),
+    card({ title: 'Kill near a player', method: 'mob.kill', note: 'Each as a hit of the player\'s would: its kill, its loot, a boss\'s dungeon cleared.', fields: [
+      account(), { name: 'reach', label: 'reach (blocks)', type: 'float', optional: true, placeholder: '32' }, { name: 'bosses', label: 'a dungeon\'s bosses alone', type: 'bool' }],
+      confirm: 'Kill these mobs?' }),
   ],
 
   Puppets: () => [

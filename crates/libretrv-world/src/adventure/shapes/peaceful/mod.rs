@@ -6,6 +6,11 @@
 //! plain stone in a wedge along hex borders. No void runs near the spawn (the Novice arrival
 //! stands here), as far as the legacy caves keep off it.
 //!
+//! The tutorial's start zone (biome/peacefulhills_falltrees) is the same surface with no lens
+//! (`simplex`), and its spawn's plateau stands where the official start village's floor does: the
+//! official spawn takes the ground where it stands, a place the official peaceful surface holds in
+//! every world, while this surface takes a world's own offset (data/shapes/peaceful.yaml).
+//!
 //! A closed void's floor and ceiling are kept in the column's `extra`, so compose need not work the
 //! lens out again; a dell is the column's height.
 
@@ -45,9 +50,17 @@ const VOID: u32 = 1 << 16;
 #[serde(deny_unknown_fields)]
 struct Params {
     surface: Surface,
-    lens: Lens,
-    /// How far from another zone's warped outline a dell reaches its full depth, in blocks.
-    dell_fade: f64,
+    /// The cave lens: `simplex_lens`'s, none for `simplex`.
+    #[serde(default)]
+    lens: Option<Lens>,
+    /// How far from another zone's warped outline a dell reaches its full depth, in blocks: with
+    /// the lens.
+    #[serde(default)]
+    dell_fade: Option<f64>,
+    /// The height a spawn's plateau in the row's zone flattens to; the surface's middle unless
+    /// given.
+    #[serde(default)]
+    plateau: Option<f64>,
 }
 
 /// The surface: one simplex octave at `scale`, `low` to `high`, floored.
@@ -59,12 +72,15 @@ struct Surface {
     high: f64,
 }
 
-/// The shape its row `build.row` names.
+/// The shape its row `build.row` names: `simplex_lens`, the hills over their lens, or `simplex`,
+/// the hills alone.
 pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
-    match build.row.shape.as_str() {
-        "simplex_lens" => Ok(Arc::new(Peaceful::new(build)?)),
-        other => Err(format!("{}: no peaceful shape named {other}", build.key)),
-    }
+    let lens = match build.row.shape.as_str() {
+        "simplex_lens" => true,
+        "simplex" => false,
+        other => return Err(format!("{}: no peaceful shape named {other}", build.key)),
+    };
+    Ok(Arc::new(Peaceful::new(build, lens)?))
 }
 
 /// The Peaceful Hills' ground.
@@ -74,8 +90,9 @@ struct Peaceful {
     surface: Surface,
     /// The surface's offset, the world's own.
     offset: [f64; 2],
-    lens: Lens,
-    dell_fade: f64,
+    /// The lens and how far from another zone's warped outline its dells reach their full depth.
+    lens: Option<(Lens, f64)>,
+    plateau: f64,
     wedge: Option<Wedge>,
     /// The wedge's seed, the same on both sides of a border.
     world: u64,
@@ -85,11 +102,18 @@ struct Peaceful {
 }
 
 impl Peaceful {
-    fn new(build: &Build) -> Result<Self, String> {
+    fn new(build: &Build, lensed: bool) -> Result<Self, String> {
         let params: Params = build.row.params()?;
         if build.row.soil == Soil::Legacy {
             return Err("the peaceful hills' soil is the soil tree's".to_owned());
         }
+        let lens = match (lensed, params.lens, params.dell_fade) {
+            (true, Some(lens), Some(fade)) => Some((lens, fade)),
+            (false, None, None) => None,
+            (true, ..) => return Err("simplex_lens takes a lens and its dell_fade".to_owned()),
+            (false, ..) => return Err("simplex takes no lens".to_owned()),
+        };
+        let Surface { low, high, .. } = params.surface;
         let ground = &build.biome.ground;
         // The family's seed: every peaceful zone of a world shares one surface, so two of them
         // meet with no seam.
@@ -100,8 +124,8 @@ impl Peaceful {
             row: build.row,
             surface: params.surface,
             offset: [along(word), along(word >> 16)],
-            lens: params.lens,
-            dell_fade: params.dell_fade,
+            lens,
+            plateau: params.plateau.unwrap_or((low + high) / 2.0 - 0.5),
             wedge: build.row.wedge,
             world: build.seeds.world,
             grass: ground.surface,
@@ -135,11 +159,14 @@ impl Shape for Peaceful {
     /// arrivals stand on solid ground.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
+        let Some((lens, dell_fade)) = &self.lens else {
+            return plain;
+        };
         let top = plain.height;
         let [sx, sz] = at.ctx.spawn();
         let (dx, dz) = (f64::from(at.x) + 0.5 - sx, f64::from(at.z) + 0.5 - sz);
         let clear = dx * dx + dz * dz > SPAWN_CLEAR * SPAWN_CLEAR;
-        match self.lens.at(at.x, at.z, top) {
+        match lens.at(at.x, at.z, top) {
             Void::None => plain,
             Void::Closed { floor, ceiling } if clear => Settled {
                 // Within 1 to 255: the conversions are exact.
@@ -148,7 +175,7 @@ impl Shape for Peaceful {
             },
             Void::Closed { .. } => plain,
             Void::Open { floor } => {
-                let fade = at.plateau * smoothstep(at.border() / self.dell_fade);
+                let fade = at.plateau * smoothstep(at.border() / dell_fade);
                 let depth = f64::from(top - floor + 1);
                 // Between the floor and the top: the conversion is exact.
                 let height = (f64::from(top) - fade * depth).round() as i32;
@@ -180,9 +207,9 @@ impl Shape for Peaceful {
         self.row.reach()
     }
 
-    /// The surface's middle.
+    /// The row's plateau, else the surface's middle.
     fn base(&self) -> f64 {
-        (self.surface.low + self.surface.high) / 2.0 - 0.5
+        self.plateau
     }
 
     /// One cell of grass may roof a void (OBSERVED: roofs from 1 cell, the mouths' 1 to 5).

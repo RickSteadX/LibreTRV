@@ -34,7 +34,7 @@ One tab per area; each card is one admin method, and every call's JSON result go
 | Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove`, `gear.restat` (a dry run unless its box is ticked) |
 | Collections | `collection.list` (the switch, then per kind how many it owns and its own, defaults marked), `collection.grant`, `collection.remove` |
 | Worlds | `world.list`, `challenge.show`, `challenge.start`, `challenge.stop` (the hourly challenge, in every world), `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `cornerstone.import` (a file the page reads), `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
-| Mobs | `mob.list`, `mob.spawn`, `mob.titan`, `mob.despawn` |
+| Mobs | `mob.list`, `mob.spawn`, `mob.titan`, `mob.despawn`, `mob.kill` |
 | Puppets | `puppet.list`, `puppet.add`, `puppet.status`, `puppet.remove`, `puppet.act` (every action), chat lines |
 
 The bar at the top holds the current account, world and puppet; clicking a row of a list sets them, and new cards

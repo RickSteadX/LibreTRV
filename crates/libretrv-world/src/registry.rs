@@ -708,6 +708,28 @@ pub struct MobsRemoved {
     pub events: Vec<Outgoing>,
 }
 
+/// The result of [`Registry::kill_mobs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobsKilled {
+    /// The mobs killed.
+    pub killed: Vec<KilledMob>,
+    /// Their deaths, for those shown them.
+    pub events: Vec<Outgoing>,
+}
+
+/// A mob an admin killed ([`Registry::kill_mobs`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KilledMob {
+    /// The mob.
+    pub entity: crate::EntityId,
+    /// Its prefab.
+    pub prefab: String,
+    /// Whether it was a dungeon's boss.
+    pub boss: bool,
+    /// Where it fell.
+    pub position: [f32; 3],
+}
+
 /// The result of one hit of the block tool on blocks ([`Registry::hit_blocks`]) or on placed
 /// objects ([`Registry::hit_objects`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -3484,6 +3506,26 @@ impl Registry {
     ) -> Result<MobsRemoved, WorldError> {
         let (removed, events) = self.located_mut(session)?.despawn_mobs(now);
         Ok(MobsRemoved { removed, events })
+    }
+
+    /// An admin's kill (`trvctl mob kill`): the live mobs within `reach` blocks of `session`'s
+    /// player, a dungeon's bosses alone when `bosses`, each dying as a hit of the player's would
+    /// kill it, a boss's dungeon cleared at its next check as by any other kill.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn kill_mobs(
+        &mut self,
+        session: SessionId,
+        reach: f32,
+        bosses: bool,
+        now: Instant,
+    ) -> Result<MobsKilled, WorldError> {
+        let (killed, events) = self
+            .located_mut(session)?
+            .kill_mobs(session, reach, bosses, now);
+        Ok(MobsKilled { killed, events })
     }
 
     // combat (crate::combat)

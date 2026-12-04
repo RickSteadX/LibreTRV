@@ -3,5 +3,5 @@
 # its encoded columns. A change meant to change the ground rewrites them with TRV_REPIN=1; a merge
 # conflict here is settled by running that repin on the merge, never by hand.
 novice-t0-s31 26813cbec3acf77b cedaab4ee3bcb0d8
-uber4-t7-s11 6018f1a4aa4f4fbf ebb8cb1e42007f7e
-longshade-t15-sdeadbeef f7ea7d41dd6bae82 d9b382db6bbfa6ec
+uber4-t7-s11 aecf97cb73019475 e5e22cbe9540285a
+longshade-t15-sdeadbeef 0b19340b2b2f1200 6269657cce48e2c0

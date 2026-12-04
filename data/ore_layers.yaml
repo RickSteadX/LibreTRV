@@ -74,8 +74,8 @@ layers:
     - {shape: mound20, place: surface, rate: 0.13, values: {0: 72, 1: 18, 2: 10}, heights: [0, 100], mix: [{value: 7, chance: 0.13}, {value: 4, chance: 0.08, from: 1}]}   # 0.12; somber in 13 to 25 %, golden in 8 %
     - {shape: small5, place: surface, rate: 1.35, values: {30: 1}, heights: [0, 100]}         # Emberslag 1.22
     - {shape: small5, place: surface, rate: 0.066, values: {3: 1}, heights: [0, 100]}         # fire 0.045
-  dinosaur_forest_lower01:   # INFERRED: the Primal Preserve's ore comes from one of its own layers (it lists no ore_ layer); OBSERVED its nodes, no cave node
-    - {shape: mound20, place: surface, rate: 0.61, values: {0: 66, 1: 26, 2: 8}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.65 (the cinnabar beside it left out, a spill); golden in 5 to 15 %
-    - {shape: small5, place: surface, rate: 0.15, values: {3: 1}}          # fire 0.145
+  dinosaur_forest_lower01:   # INFERRED: the Primal Preserve's ore comes from one of its own layers (it lists no ore_ layer); OBSERVED its nodes, no cave node, none on the canopy's top (survey-dino 2.2)
+    - {shape: mound20, place: surface, rate: 0.61, values: {0: 66, 1: 26, 2: 8}, heights: [0, 100], mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.65 (the cinnabar beside it left out, a spill); golden in 5 to 15 %
+    - {shape: small5, place: surface, rate: 0.15, values: {3: 1}, heights: [0, 100]}          # fire 0.145
   ore_sky:                   # OBSERVED: the Radiant Ruins' islands, all of value 8, no fire and no soul
     - {shape: sky35, place: surface, rate: 1.34, values: {8: 1}}           # 1.41 nodes of 20 cells or more per 1,000 natural tops (tuned, private_sky_of_the_official_worlds)

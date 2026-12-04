@@ -683,6 +683,45 @@ pub struct DungeonPlaced {
     pub dungeon: DungeonSummary,
     /// Players there whose columns went again.
     pub players: u32,
+    /// Its portals, and how a player reaches its boss.
+    #[serde(default)]
+    pub portals: DungeonPortals,
+}
+
+/// A dungeon's portals and how a player reaches its boss (`world.dungeon_place`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DungeonPortals {
+    /// Its teleporters, standing once a player comes near.
+    pub teleporters: Vec<PlannedPortal>,
+    /// The portals its quest's end stands.
+    pub quest: Vec<PlannedPortal>,
+    /// Whether no walk from the open air around it meets where its boss stands; absent without a
+    /// boss spot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<bool>,
+    /// Whether a linked portal leads into its boss's room; absent without a boss spot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<bool>,
+    /// Whether its boss's spot lies buried in its blocks, with no room by it.
+    #[serde(default)]
+    pub buried: bool,
+}
+
+/// A portal a dungeon stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlannedPortal {
+    /// Its prefab.
+    pub prefab: String,
+    /// Where it stands.
+    pub at: [f32; 3],
+    /// Where it takes a player.
+    pub to: [f32; 3],
+    /// Whether a player standing at the dungeon's boss walks to it, no portal taken.
+    #[serde(default)]
+    pub by_boss: bool,
+    /// Whether a player walks to it from the open air around the dungeon, no portal taken.
+    #[serde(default)]
+    pub open: bool,
 }
 
 /// Result of `world.regen`.
@@ -837,6 +876,30 @@ pub struct MobDespawnReport {
     pub account: AccountLabel,
     /// How many spawned mobs went.
     pub removed: u32,
+}
+
+/// Result of `mob.kill`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MobKillReport {
+    /// The account whose kill they were.
+    pub account: AccountLabel,
+    /// The world.
+    pub world: WorldId,
+    /// The mobs killed.
+    pub killed: Vec<KilledMob>,
+}
+
+/// A mob `mob.kill` killed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KilledMob {
+    /// Its entity.
+    pub entity: u64,
+    /// Its prefab.
+    pub prefab: String,
+    /// Whether it was a dungeon's boss.
+    pub boss: bool,
+    /// Where it fell.
+    pub position: [f32; 3],
 }
 
 /// Result of `claims.list`.

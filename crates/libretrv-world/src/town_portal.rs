@@ -16,9 +16,9 @@
 //! - **Its use**: a begin on it from any player in the world is answered by `TeleportTo` the
 //!   world's starting point (OBSERVED, 3 of 3, nothing else answered; the destination below), with
 //!   the columns there at once as every teleport's.
-//! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`]'s x and z (OBSERVED, 3 of 3)
-//!   on the top of its column in trvd's ground (ours: trvd's village stands lower than the
-//!   official 90), in any other where players appear ([`Instance::spawn`]; ours).
+//! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`] (OBSERVED, 3 of 3), on the
+//!   start village's floor, which stands at the official height (data/shapes/peaceful.yaml, the
+//!   start zone's plateau); in any other where players appear ([`Instance::spawn`]; ours).
 
 use std::time::{Duration, Instant};
 
@@ -63,15 +63,10 @@ impl Instance {
     /// Where the world's portals lead (module docs).
     #[must_use]
     pub fn origin(&self) -> [f32; 3] {
-        if self.world().kind != WorldKind::Tutorial {
-            return self.spawn().to_array();
+        if self.world().kind == WorldKind::Tutorial {
+            return TUTORIAL_ORIGIN;
         }
-        // On trvd's ground there: the official point's x and z, standing on its column's top
-        // (the official village stood at 90, trvd's lower).
-        let [x, y, z] = TUTORIAL_ORIGIN;
-        let top = (self.generator.columns())
-            .and_then(|ground| ground.top_solid_y(x.floor() as i32, z.floor() as i32));
-        [x, top.map_or(y, |top| (top + 1) as f32), z]
+        self.spawn().to_array()
     }
 
     /// Where the open portal `entity` leads; `None` for no open portal.
@@ -154,7 +149,9 @@ mod tests {
     use super::*;
     use crate::ability_entities::EntitySpawn;
     use crate::test_rig::{account, class, flat_hub, palette, registry, to};
-    use crate::{BlockCatalog, ClassCatalog, PlayerSeed, SessionId, WorldContent};
+    use crate::{
+        BlockCatalog, ClassCatalog, PlayerSeed, SessionId, WorldContent, WorldFactory, WorldSpec,
+    };
 
     const SPAWN: &str = "townportal_spawn";
 
@@ -224,5 +221,28 @@ mod tests {
         );
         assert!(closes);
         assert_eq!(registry.town_portal_to(SessionId(1), subject), None);
+    }
+
+    /// In the tutorial world the portals lead to the official starting point itself, on the start
+    /// village's floor: the village stands at the official height (the start zone's plateau).
+    #[test]
+    fn a_tutorial_portal_leads_to_the_official_starting_point() {
+        let mut store = Store::open_in_memory().unwrap();
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+        let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
+        let content = Arc::new(WorldContent::new(blocks, classes));
+        // Flat ground for the tutorial too: where its portals lead does not read the ground.
+        let flat = flat_hub(&content.blocks);
+        let factory = move |spec: &WorldSpec<'_>| {
+            flat.setup(&WorldSpec {
+                kind: WorldKind::Adventure,
+                ..*spec
+            })
+        };
+        let mut registry = registry(content, factory);
+        let world = registry.tutorial_world(&mut store, 0, 7, false).unwrap();
+        let tutorial = registry.instance(world).unwrap();
+        assert_eq!(tutorial.world().kind, WorldKind::Tutorial);
+        assert_eq!(tutorial.origin(), TUTORIAL_ORIGIN);
     }
 }

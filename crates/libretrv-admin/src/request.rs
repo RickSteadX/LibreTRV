@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 104] = [
+pub const METHODS: [&str; 105] = [
     "status",
     "server.metrics",
     "server.net",
@@ -182,6 +182,7 @@ pub const METHODS: [&str; 104] = [
     "mob.spawn",
     "mob.titan",
     "mob.despawn",
+    "mob.kill",
     "player.where",
     "cornerstone.import",
     "garden.list",
@@ -615,6 +616,11 @@ pub enum Request {
     /// `!despawn` would; returns [`MobDespawnReport`](crate::results::MobDespawnReport).
     #[serde(rename = "mob.despawn")]
     MobDespawn(AccountParams),
+    /// `mob.kill`: kill the live mobs near an account's player, or a dungeon's bosses alone, each
+    /// as a hit of the player's would, its kill the player's; returns
+    /// [`MobKillReport`](crate::results::MobKillReport).
+    #[serde(rename = "mob.kill")]
+    MobKill(MobKillParams),
     /// `player.where`: the world and the point an account's player stands at, as its `!where`
     /// tells it; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
     #[serde(rename = "player.where")]
@@ -917,6 +923,23 @@ pub struct MobSpawnParams {
     /// The role they are born as; [`MobRole::Normal`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<MobRole>,
+}
+
+/// The reach of `mob.kill` when its parameters name none, in blocks.
+pub const MOB_KILL_REACH: f32 = 32.0;
+
+/// Parameters of `mob.kill`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobKillParams {
+    /// The account whose player the mobs stand near, and whose kill they are.
+    pub account: AccountRef,
+    /// How near, in blocks; [`MOB_KILL_REACH`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<f32>,
+    /// A dungeon's bosses alone.
+    #[serde(default)]
+    pub bosses: bool,
 }
 
 /// Parameters of `mob.titan`.
@@ -2284,6 +2307,7 @@ impl Request {
             Self::MobSpawn(_) => "mob.spawn",
             Self::MobTitan(_) => "mob.titan",
             Self::MobDespawn(_) => "mob.despawn",
+            Self::MobKill(_) => "mob.kill",
             Self::PlayerWhere(_) => "player.where",
             Self::CornerstoneImport(_) => "cornerstone.import",
             Self::GardenList(_) => "garden.list",
@@ -2406,6 +2430,7 @@ impl Request {
             | Self::MobSpawn(_)
             | Self::MobTitan(_)
             | Self::MobDespawn(_)
+            | Self::MobKill(_)
             | Self::CornerstoneImport(_)
             | Self::GardenAge(_)
             | Self::CraftingSkill(_)
@@ -3257,6 +3282,14 @@ mod tests {
                 json!({"method": "mob.despawn", "params": {"account": 3}}),
             ),
             (
+                Request::MobKill(MobKillParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    reach: Some(40.0),
+                    bosses: true,
+                }),
+                json!({"method": "mob.kill", "params": {"account": 3, "reach": 40.0, "bosses": true}}),
+            ),
+            (
                 Request::PlayerWhere(account(3)),
                 json!({"method": "player.where", "params": {"account": 3}}),
             ),
@@ -3696,6 +3729,7 @@ mod tests {
             "mob.spawn",
             "mob.titan",
             "mob.despawn",
+            "mob.kill",
             "cornerstone.import",
             "garden.age",
             "crafting.skill",

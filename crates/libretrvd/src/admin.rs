@@ -1341,6 +1341,39 @@ fn dungeon_summary(
     }
 }
 
+/// The portals `dungeon` of `ground` stands ([`libretrv_world::dungeon_runs::PortalPlan::of`]),
+/// whether its boss room is sealed and whether a linked portal leads into it
+/// ([`libretrv_world::dungeon_reach::DungeonReach`]).
+fn dungeon_portals(
+    ground: &libretrv_world::AdventureGround,
+    dungeon: &libretrv_world::dungeons::PlacedDungeon,
+    data: &libretrv_world::data::Data,
+) -> libretrv_admin::results::DungeonPortals {
+    use libretrv_admin::results::PlannedPortal;
+    use libretrv_world::dungeon_reach::DungeonReach;
+    use libretrv_world::dungeon_runs::{Portal, PortalPlan};
+    let cells = ground.dungeon_cells(dungeon);
+    let plan = PortalPlan::of(dungeon, &cells);
+    let reach = DungeonReach::of(dungeon, &cells);
+    let planned = |portals: &[Portal]| {
+        let planned = portals.iter().map(|portal| PlannedPortal {
+            prefab: data.prop_prefab(portal.prop).to_owned(),
+            at: portal.at,
+            to: portal.to,
+            by_boss: reach.from_boss(portal.at),
+            open: reach.from_open(portal.at),
+        });
+        planned.collect()
+    };
+    libretrv_admin::results::DungeonPortals {
+        teleporters: planned(&plan.teleporters),
+        quest: planned(&plan.quest),
+        sealed: reach.sealed(),
+        linked: reach.linked(&plan.teleporters),
+        buried: reach.buried(),
+    }
+}
+
 impl Backend {
     /// `server.net`: the accounting's totals (`crate::traffic`), the players named as `status`
     /// names them.
@@ -1713,18 +1746,22 @@ impl Backend {
                             host.place_dungeon(store, actor, world.id, &params.kit, params.at)?;
                         let summary = summary_on_host(store, host, &hosted.world)?
                             .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
-                        let tuning = host.registry().content().data.tuning().dungeons;
-                        let mut placed = dungeon_summary(&ground, &dungeon, &[], &tuning);
+                        let data = &host.registry().content().data;
+                        let mut placed =
+                            dungeon_summary(&ground, &dungeon, &[], &data.tuning().dungeons);
                         placed.placed_by_admin = true;
-                        Ok((hosted, summary, placed))
+                        let portals = dungeon_portals(&ground, &dungeon, data);
+                        Ok((hosted, summary, (placed, portals)))
                     })
                     .await?;
+                let (dungeon, portals) = dungeon;
                 self.remake_served(&hosted);
                 info!(world = %hosted.world.id, kit = %dungeon.kit, "dungeon placed by an admin");
                 to_result(&libretrv_admin::results::DungeonPlaced {
                     world: summary,
                     dungeon,
                     players: 0,
+                    portals,
                 })
             }
             Request::WorldPlaceObject(params) => {
@@ -2543,6 +2580,7 @@ impl Backend {
             Request::MobSpawn(params) => self.mob_spawn(actor, params).await,
             Request::MobTitan(params) => self.mob_titan(actor, params).await,
             Request::MobDespawn(params) => self.mob_despawn(actor, params.account).await,
+            Request::MobKill(params) => self.mob_kill(actor, params).await,
             Request::PlayerWhere(params) => {
                 let (id, account) = self.online_account(params.account).await?;
                 let found = self
@@ -2867,6 +2905,42 @@ impl Backend {
         to_result(&libretrv_admin::results::MobDespawnReport {
             account,
             removed: u32::try_from(removed).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// `mob.kill`: the live mobs near the account's player, or a dungeon's bosses alone, killed
+    /// as its hits would ([`libretrv_world::Registry::kill_mobs`]), audited.
+    async fn mob_kill(
+        &self,
+        actor: Actor,
+        params: libretrv_admin::MobKillParams,
+    ) -> Result<Value, AdminError> {
+        let reach = params.reach.unwrap_or(libretrv_admin::MOB_KILL_REACH);
+        if !(reach.is_finite() && reach > 0.0) {
+            return Err(AdminError::invalid_params(
+                "reach must be a positive number of blocks",
+            ));
+        }
+        let (id, account) = self.online_account(params.account).await?;
+        let bosses = params.bosses;
+        let (world, killed) = self
+            .for_account(id, move |_, host| Ok(host.kill_mobs(id, reach, bosses)))
+            .await?
+            .map_err(|refusal| object_refusal(id, refusal))?;
+        let note = format!("killed:{} bosses:{bosses} world:{}", killed.len(), world.0);
+        self.audit_account(actor, "mob.kill", id, note).await;
+        let killed = killed
+            .into_iter()
+            .map(|mob| libretrv_admin::results::KilledMob {
+                entity: mob.entity.0,
+                prefab: mob.prefab,
+                boss: mob.boss,
+                position: mob.position,
+            });
+        to_result(&libretrv_admin::results::MobKillReport {
+            account,
+            world: admin_world(world),
+            killed: killed.collect(),
         })
     }
 

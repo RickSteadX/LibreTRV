@@ -654,13 +654,19 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   their slopes, each ruling its own edge, and steps more than either alone: two floors 32 apart and 6 blocks apart
   step 8 a column at most (ours; whether the official server levels the ground there is UNKNOWN). Steep ground beyond that stays steep. Within 3 blocks of the
   pieces the ground holds its own cells only: no cave or ore at any depth, no plant and no decoration (ours). The
-  pieces' cells take their places over the ground; a carve's cell and a spot tag's are air, and, at and under the
+  pieces' cells take their places over the ground in placing order, root first and each piece before its children: a
+  later piece's carve cuts an earlier piece's blocks and its block fills an earlier carve, but bedrock and the
+  indestructibles (15, 26, 60) stand (FACT, exe `FUN_1408b5540`; OBSERVED, the aw capture's one Lair_Spire: its boss
+  room cut 3,542 of its 3,743 carves out of the spire, and 169 of the other 200 stand under the room's own later
+  pillars). A carve's cell and a spot tag's are air, and, at and under the
   floor, so is every cell of a block column between its lowest and highest block or carve that no piece writes, over
   all the pieces (FACT, the client's stamper records carves but not tags; OBSERVED, 99.3 % of those cells under the
   official ground are air and none is terrain); below and above that the ground stays. A lair cut from a captured
   world gets no such fill: its air there is already its carves (ours). So the flat floor is the ground's, and the
   rooms under it are dug out by this rule; under some surface plates (sandworm, faetemple) it opens a large cavern
-  walled by natural ground. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire
+  walled by natural ground. A colour voxel (21, 24) becomes kind 23 (OBSERVED: 96.8 % of 678,018 type-21 and 98.7 % of
+  4,075 type-24 voxels of 241 kit pieces matched at 140 places of the aw capture; the client exe maps neither, FACT) and
+  the kinds every official cell marks get wire
   bit 29, as in the official dungeons, so only a blast breaks a wall and it gives nothing (the ore excepted, as in
   every structure: section 6)
   ([research/drops.md](research/drops.md) section 1). A kit's dirt and stone stand as hard dirt and hard stone (kinds
@@ -708,6 +714,21 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   its quest's portal list (0x17E) and its tags 7 from the teleporters inside its box; with no list seen, no quest
   portal. A folder cut before this held a guessed tag 8 beside the boss and no tag 7 or 11: cut it again into a new
   folder and point `world.lairs` at it.
+- Ours, on the owner's rule that every boss leaves an exit and every sealed boss room has a way in
+  (`PortalPlan::of`; the exe adds neither, FACT: `FUN_14093d310` has no fallback, OBSERVED 4 of 4 quest ends with no
+  tag 8 or 11 stood no portal). `libretrv_world::dungeon_reach::DungeonReach` joins the dungeon's cells into the
+  parts a walk crosses through air, plants, barricades, vanishing blocks and walls the block tool breaks (hardness 300
+  or less, not protected; kind 23 and hard dirt and stone stay walls); the boss's room is the part where it stands,
+  sealed when that is not the open air's part. When no quest portal in the room leads to a place the open air reaches, a
+  `portal_questcompleted` stands by the boss (3 blocks across from it and other portals where the room has space),
+  first in the ring, unless one already stands in the room, and if that still leaves no way out, a
+  `portal_questoutside` at the entrance (the standing place nearest the cell over the root's plug, a block of height
+  counting as 4 across), next after the first portal in the room. A sealed room no teleporter leads into gets a
+  teleporter pair, the entrance and by the boss, beside the layout's ring. A boss whose spot lies in a block with no
+  open cell within 2 would be buried and keep the exe's plan; no kit's is. The ground works a dungeon's plan
+  out once (`AdventureGround::dungeon_portals`; a big dungeon's takes tens of ms). `trv-dungeon-sweep` (libretrv-bench)
+  spawns every overworld kit in its own trvd, kills its boss with `trvctl mob kill --bosses` and checks what a test
+  client is sent.
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex, each of its class's
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
@@ -758,7 +779,11 @@ from the install standing in a world; in trvd, an admin's made-up recipe lair on
 boss leaving the recipe chest (`an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_chest`); the
 portal rings (`dungeon_runs::tests::teleporters_ring_every_end_and_quest_portals_ring_tag_8_then_tag_11`), every
 private kit's rings closing on their partners
-(`private_kits_portals_ring_and_each_lands_on_its_partner`, 484 kits and 3,839 layouts with the private folders), and a
+(`private_kits_portals_ring_and_each_lands_on_its_partner`, 484 kits and 3,839 layouts with the private folders), our
+exits and ways in (`dungeon_runs::tests::a_layout_without_quest_spots_leaves_an_exit_by_its_boss_to_its_entrance`,
+`a_sealed_boss_room_whose_quest_portals_stand_outside_gets_an_exit_in_it`,
+`a_sealed_boss_room_with_no_teleporter_in_gets_a_pair_from_the_entrance`, and over every overworld kit
+`private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in`), and a
 cleared lair's portals through its sleep
 (`a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep`) and with their columns
 (`a_dungeons_teleporters_go_again_with_their_columns_and_their_ids`).
@@ -1004,7 +1029,11 @@ Without `world.dungeon_archive` neither stands (ours).
 
 The ground is generated as an adventure world's from those zones (ours, the owner's answer): the zones' biome rows,
 the official spawn layers of its zones (the start zone's `spawns_startingzone_tutorial` has no row: no open-ground
-mobs in the village), starting lots in the start zone and lairs in the highlands and peaceful zones. The zones'
+mobs in the village), starting lots in the start zone and lairs in the highlands and peaceful zones. The start zone's
+row (data/shapes/peaceful.yaml `peacefulhills_falltrees`) is the peaceful hills with no cave lens, flat at 87 around
+the spawn (OBSERVED, na: no cave in its hex, the village's plug at 88), so that the village and the Origin Portal
+Potion's exit stand at the official height: the official spawn stands on the ground where it lies, which trvd's hills,
+offset per world, do not reproduce, so the tutorial's takes the observed height. The zones'
 f28 (`playereffects`, the tutorial's block hints) is not sent (ours). One tutorial world takes 32 players
 (`travel::TUTORIAL_CAPACITY`, the owner's answer); the next login past that gets a new one with a fresh seed.
 Tutorial worlds expire with `world.lifetime` and stop idle as adventure worlds do.

@@ -12,9 +12,10 @@ use crate::adventure::shapes::harness::metrics::{self, Metrics};
 use crate::adventure::shapes::harness::sample::{BLOCK_COLUMNS, Run, Sample, World};
 use crate::adventure::shapes::harness::{self, Extra};
 use crate::adventure::shapes::{Build, Family, GroundCtx, data};
-use crate::adventure::tests::ground;
+use crate::adventure::tests::{ground, template};
 use crate::block_kinds;
-use crate::worlds::Biome;
+use crate::town_portal::TUTORIAL_ORIGIN;
+use crate::worlds::{Biome, TierWorld};
 
 /// The kinds the toolkit leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
@@ -43,7 +44,7 @@ fn hills_of(g: &AdventureGround, zone: usize) -> Peaceful {
         biome: Biome::Peaceful.row(),
         seeds: g.shapes[zone].seeds,
     };
-    Peaceful::new(&build).expect("the peaceful row builds")
+    Peaceful::new(&build, true).expect("the peaceful row builds")
 }
 
 /// A soil's depth and the cell under it: kind and value.
@@ -361,6 +362,10 @@ fn the_novice_arrival_stands_over_solid_ground() {
         let zone = g.zone_at(sx, sz).expect("the spawn's zone");
         assert_eq!(g.recipe().zones[zone].biome, Biome::Peaceful);
         let hills = hills_of(&g, zone);
+        let (lens, _) = hills
+            .lens
+            .as_ref()
+            .expect("the outpost's hills hold their lens");
         let reach = SPAWN_CLEAR as i32 + 16;
         for x in sx - reach..=sx + reach {
             for z in sz - reach..=sz + reach {
@@ -368,12 +373,12 @@ fn the_novice_arrival_stands_over_solid_ground() {
                     continue;
                 }
                 let profile = g.profile_alone(x, z);
-                let lens = hills.lens.at(x, z, profile.height);
+                let void = lens.at(x, z, profile.height);
                 let banded = profile.layers.bands.iter().any(Option::is_some);
                 let (dx, dz) = (f64::from(x - sx), f64::from(z - sz));
                 if dx * dx + dz * dz < (SPAWN_CLEAR - 1.0) * (SPAWN_CLEAR - 1.0) {
                     assert!(!banded, "seed {seed}: a void near the spawn at ({x}, {z})");
-                    shut += usize::from(matches!(lens, Void::Closed { .. }));
+                    shut += usize::from(matches!(void, Void::Closed { .. }));
                 } else {
                     open += usize::from(banded);
                 }
@@ -384,4 +389,31 @@ fn the_novice_arrival_stands_over_solid_ground() {
         shut > 0 && open > 0,
         "the lens near the spawns: {shut} shut, {open} open"
     );
+}
+
+#[test]
+fn the_tutorials_start_village_stands_at_the_official_height() {
+    // The start zone's plateau, under the start village, is the official 87 in every world: the
+    // village's plug one over it, its floor one over the plug, the Origin Portal Potion's exit on
+    // that floor. Its hills hold no lens.
+    for seed in [7, 11, 12_345, 3_720_486_879] {
+        let g = AdventureGround::new(TierWorld::tutorial(seed), template()).unwrap();
+        let [sx, sz] = g.spawn_column();
+        assert_eq!((g.plateau(), g.height(sx, sz)), (87, 87), "seed {seed}");
+        assert_eq!((g.plateau() + 3) as f32, TUTORIAL_ORIGIN[1]);
+        let start = g.zone_at(sx, sz);
+        let mut seen = 0;
+        for x in (sx - 200..=sx + 200).step_by(4) {
+            for z in (sz - 200..=sz + 200).step_by(4) {
+                if g.zone_at(x, z) != start {
+                    continue;
+                }
+                seen += 1;
+                let profile = g.profile_alone(x, z);
+                let void = profile.layers.bands.iter().any(Option::is_some);
+                assert!(!void, "seed {seed}: a void at ({x}, {z})");
+            }
+        }
+        assert!(seen > 500, "seed {seed}: {seen} columns of the start zone");
+    }
 }

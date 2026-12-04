@@ -1,0 +1,93 @@
+# Acceptance statistics of the Jurassic Jungle (design wg2 section 6.3; the dino unit). OBSERVED values of the capture
+# of 2026-11-26 (biome/dinosaur_swamp_01 in two worlds, 274 k natural block columns; biome/dinosaur_forest_01 in two,
+# 110 k; survey-dino sections 2, 4 and 5), metric names the wg2 toolkit's or the family's own
+# (adventure::shapes::dino::tests, after the survey's dino_accept.py: notes/wg2/dino-probe). Statistics only: no
+# column, map or position. "Natural" official columns have no dungeon, lot or edit in their map column; the sample has
+# none, so its every column is natural. Floor: the top of the ground run from the bedrock up; levels against the
+# path's base (the swamp 60, the forest 65), +4 open-ended.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1), in the survey's bands (section 5). The
+# canopy's holes, its cover and the walls they make wait for the decorations (D): the official holes are airtrees'
+# and big trees' cuts, no noise.
+#
+# interior_*: the columns 32 or more from another zone's outline (the official's from survey-dino's tools: the natural
+# columns 32 or more from another path's). The border ramps follow the zones beside: the official forest lies mostly
+# beside the swamp (lower), the sample's beside highlands02, faewilds01, pirate01 and tundra03 (higher), and the
+# sample's swamp beside lower ground than the official's, so over every column the sample's forest floor runs high
+# (q99 75, sd 2.3, 6.7 % at +4 against the survey's 71 + 3, 2.2 and 6) and the swamp's ramps hold deeper water (86.6 %
+# of it 1 deep against 90). Where the forest meets the swamp the ramp is the official's (0-3 from it 63.1 against
+# 63.0, 4-7 62.0 against 62.3); the interior rows hold the floor the shape itself makes. The swamp's corr_length
+# (metrics.py 18.5 over every official column) is its dungeon pads' and pits': the natural floor's correlation is the
+# floor_autocorr rows'.
+dinosaur_swamp_01:
+  status: active
+  tiers: [7, 10]
+  official_pure: 1355
+  quick:
+    floor_soil_tree_pct:  {official: 97.6, min: 95}       # the soil tree's dirt under the grass, dry floors (4.5)
+    top_grass_2_12_pct:   {official: 95.9, min: 93}       # grass on every dry top
+    caves_pct:            {official: 0.28, max: 0.5}      # no caves (2.1: all of it 1-cell gaps at the surface)
+    water_top_60_pct:     {official: 100, min: 100}       # its water's top 60, nothing else (4.4)
+    canopy_columns_pct:   {official: 0.01, max: 0.5}
+  full:
+    floor_q_10_50_90_99:  {official: [60, 61, 62, 66], tol: [1, 1, 1, 3]}
+    floor_sd:             {official: 1.50, max: 2.2}
+    level_0_1_pct:        {official: [38.9, 39.0], tol: 6}
+    level_2_pct:          {official: 9.5, range: [5, 13]}
+    level_3_pct:          {official: 4.0, range: [1.5, 5]}
+    level_ge4_pct:        {official: 3.8, max: 6}
+    floor_dh_0_pct:       {official: 86.8, range: [84, 91]}
+    floor_dh_ge2_pct:     {official: 0.7, max: 1.5}
+    floor_autocorr_8:     {official: 0.52, range: [0.40, 0.75]}
+    floor_autocorr_16:    {official: 0.28, range: [0.15, 0.50]}
+    floor_autocorr_32:    {official: 0.08, max: 0.20}
+    dips_per_10k:         {official: 19.9, range: [13, 30], note: "clean 4-connected parts under the base"}
+    dip_size_q50:         {official: 7, range: [3, 18]}
+    dip_size_q90:         {official: 45, max: 80}
+    dip_width_q50:        {official: 2.4, range: [1.8, 3.2]}
+    dip_elongation_q50:   {official: 2.2, range: [1.8, 3.0]}
+    domes_per_10k:        {official: 1.95, range: [0.2, 3], note: "parts at +4 or over of 20 columns or more, the border ramps' too"}
+    wet_pct:              {official: 4.86, range: [3, 7]}
+    interior_floor_q_10_50_90_99: {official: [60, 61, 62, 64], tol: [1, 1, 1, 3]}
+    interior_floor_sd:            {official: 1.19, max: 1.6}
+    interior_level_ge4_pct:       {official: 1.9, max: 4}
+    interior_wet_depth_1_pct:     {official: 98.0, min: 90}
+    liquid_pct:           {official: 4.27, range: [3, 6.5], note: "metrics.py, every official column"}
+    slope_bins:           {official: [86.7, 11.9], tol: 4, note: "steps of 0 and 1"}
+dinosaur_forest_01:
+  status: active
+  tiers: [7, 9]
+  official_pure: 633
+  quick:
+    floor_soil_tree_pct:         {official: 96.2, min: 95}
+    top_dirt_1_10_pct:           {official: 98.9, min: 93}   # dirt on the floor, no grass even in the canopy's holes
+    caves_pct:                   {official: 0.39, max: 0.5}
+    water_top_60_pct:            {official: 100, min: 100}   # its dips at 64 stay dry: water only where its floor ramps under a sea's 60 (4.4)
+    canopy_outside_per_column:   {official: 0.032, max: 0.1} # kind 30 nowhere but floor + 31 to floor + 40 (4.6)
+    canopy_bottom_31_top_40_pct: {official: [85.9, 88.1], min: 80}
+  full:
+    interior_floor_q_10_50_90_99: {official: [65, 66, 67, 71], tol: [1, 1, 1, 3]}
+    interior_floor_sd:            {official: 1.27, max: 1.6}
+    interior_level_ge4_pct:       {official: 2.4, max: 4}
+    level_0_1_pct:        {official: [40.6, 37.4], tol: 6}
+    level_2_pct:          {official: 7.8, range: [5, 13]}
+    level_3_pct:          {official: 2.6, range: [1.5, 5]}
+    floor_dh_0_pct:       {official: 86.3, range: [84, 91]}
+    floor_dh_ge2_pct:     {official: 0.9, max: 1.5}
+    floor_autocorr_8:     {official: 0.56, range: [0.40, 0.75]}
+    floor_autocorr_16:    {official: 0.28, range: [0.15, 0.50]}
+    floor_autocorr_32:    {official: 0.05, max: 0.20}
+    dips_per_10k:         {official: 21.4, range: [13, 30]}
+    dip_size_q50:         {official: 5, range: [3, 18]}
+    dip_size_q90:         {official: 29, max: 80}
+    dip_width_q50:        {official: 2.3, range: [1.8, 3.2]}
+    dip_elongation_q50:   {official: 2.1, range: [1.8, 3.0]}
+    domes_per_10k:        {official: 1.68, range: [0.2, 3]}
+    canopy_filled_pct:    {official: 89.4, range: [86, 93]}
+    canopy_full_pct:      {official: 59.4, range: [50, 70]}
+    canopy_columns_pct:   {official: 96.0, range: [92, 99], pending: D, note: "the holes' columns"}
+    canopy_holes_per_10k: {official: 7.0, range: [3, 12], pending: D}
+    updrafts_per_10k:     {official: 2.9, range: [1.5, 4.5], pending: D}
+    covered_pct:          {official: 90.6, range: [88, 97], pending: D, note: "metrics.py, dungeon pads and holes"}
+    corr_length:          {official: 20.9, range: [14, 32], pending: D, note: "the canopy's top with its holes"}

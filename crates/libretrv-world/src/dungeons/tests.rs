@@ -168,6 +168,75 @@ fn a_child_s_plug_lies_on_its_socket_facing_its_way() {
 }
 
 #[test]
+fn a_later_piece_s_carve_cuts_an_earlier_piece_s_blocks_but_no_indestructible_one() {
+    // The root: a row of blocks at x 1 to 4, the last indestructible (26), and a carve over its
+    // middle; a cave plugs in on top and carves down into the row (as a spire lair's boss room
+    // cuts its spire), with a block on the root's carve.
+    let mut source = MemoryPieces::new();
+    let root = piece(
+        "root",
+        joint(0, 0, [0, 0, 0]),
+        4,
+        vec![joint(1, 0, [2, 1, 0])],
+        vec![],
+        &mut source,
+    );
+    let cave = piece(
+        "cave",
+        joint(1, 0, [0, 0, 0]),
+        0,
+        vec![],
+        vec![],
+        &mut source,
+    );
+    let block = |pos: [i32; 3]| PieceCell {
+        pos,
+        kind: if pos[0] == 4 { 26 } else { 21 },
+        data: 0x10_2030,
+    };
+    source.insert(
+        root.path.clone(),
+        PieceCells {
+            cells: (1..=4).map(|x| block([x, 0, 0])).collect(),
+            carves: vec![[2, 1, 1]],
+            ..PieceCells::default()
+        },
+    );
+    source.insert(
+        cave.path.clone(),
+        PieceCells {
+            cells: vec![block([0, 0, 1])],
+            carves: vec![[-1, -1, 0], [0, -1, 0], [2, -1, 0]],
+            ..PieceCells::default()
+        },
+    );
+    let kit = Arc::new(kit(KitKind::Dungeon, vec![(root, 1, 1.0), (cave, 1, 1.0)]));
+    for seed in 0..8 {
+        let layout = assemble(&kit, seed).unwrap();
+        let r = layout.placed[0];
+        let dungeon = PlacedDungeon::new(kit.clone(), layout, [100, 60, 100]);
+        let cells = dungeon.cells(&source, false).unwrap();
+        let kind = |pos| {
+            let [x, y, z] = dungeon.world(r.at(pos));
+            cells.at(x, y, z).map(|cell| cell.map(|cell| cell.kind))
+        };
+        assert_eq!(kind([1, 0, 0]), Some(None), "the cave's carve cuts the row");
+        assert_eq!(kind([2, 0, 0]), Some(None), "the cave's carve cuts the row");
+        assert_eq!(kind([3, 0, 0]), Some(Some(HARD_PLAZA_KIND)), "uncut");
+        assert_eq!(
+            kind([4, 0, 0]),
+            Some(Some(26)),
+            "an indestructible block stands"
+        );
+        assert_eq!(
+            kind([2, 1, 1]),
+            Some(Some(HARD_PLAZA_KIND)),
+            "the cave's block fills the root's carve"
+        );
+    }
+}
+
+#[test]
 fn a_piece_used_up_gives_way_and_the_used_up_come_back_when_none_is_left() {
     let mut source = MemoryPieces::new();
     let root = piece(

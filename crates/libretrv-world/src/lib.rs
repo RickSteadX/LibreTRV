@@ -85,6 +85,7 @@ pub mod dark_hearts;
 pub mod data;
 pub mod deconstruct;
 pub mod drops;
+pub mod dungeon_reach;
 pub mod dungeon_runs;
 pub mod dungeons;
 mod edits;
@@ -205,9 +206,9 @@ pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, Obje
 pub use progress::Progress;
 pub use registry::{
     Act, BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan,
-    FlatWorlds, FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement,
-    ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry,
-    RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
+    FlatWorlds, FlushReport, KilledMob, MAX_STAMP_CELLS, MobsKilled, MobsRemoved, MobsSpawned,
+    ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch,
+    Registry, RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
     TransferDecision, TransferOutcome, UnsavedItems, UnstampOutcome, WorldFactory, WorldSpec,
     WorldTarget, stops_idle, world_expired,
 };

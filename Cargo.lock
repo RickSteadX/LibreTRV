@@ -799,6 +799,7 @@ dependencies = [
  "libretrv-admin",
  "libretrv-client",
  "libretrv-codec",
+ "libretrv-content",
  "libretrv-hc",
  "libretrv-world",
  "libretrvd",

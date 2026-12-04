@@ -52,9 +52,9 @@ use cli::{
     ChallengeCommand, ClaimsCommand, ClubCommand, CollectionCommand, Command, CornerstoneCommand,
     CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
     GoldenThreadCommand, ImportCommand, IncludeArg, InviteCommand, ItemCommand, LevelCommand,
-    ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, OnOff, PuppetCommand,
-    ServerCommand, SignupArg, StoreCommand, TelemetryCommand, TomeCommand, TradeCommand,
-    WalletCommand, WorldCommand, XpCommand,
+    ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, MobCommand, OnOff,
+    PuppetCommand, ServerCommand, SignupArg, StoreCommand, TelemetryCommand, TomeCommand,
+    TradeCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -862,6 +862,15 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             metric,
             value,
         }),
+        Command::Mob(MobCommand::Kill {
+            account,
+            reach,
+            bosses,
+        }) => Request::MobKill(libretrv_admin::MobKillParams {
+            account,
+            reach,
+            bosses,
+        }),
         Command::Claims(ClaimsCommand::List { account }) => {
             Request::ClaimsList(AccountParams { account })
         }
@@ -1404,6 +1413,7 @@ fn print_result(
         | Request::MobSpawn(_)
         | Request::MobTitan(_)
         | Request::MobDespawn(_)
+        | Request::MobKill(_)
         | Request::PlayerWhere(_)
         | Request::ClaimsList(_)
         | Request::ClaimsGrant(_)

@@ -336,7 +336,7 @@ fn private_kits_portals_ring_and_each_lands_on_its_partner() {
             let dungeon = PlacedDungeon::new(Arc::clone(kit), layout, [0, 64, 0]);
             let spots = dungeon.spots();
             let count = |wanted| spots.iter().filter(|(spot, _)| *spot == wanted).count();
-            let plan = PortalPlan::of(&dungeon);
+            let plan = PortalPlan::official(&dungeon);
             let ends = count(Spot::Teleporter);
             let label = format!("{} seed {seed}", kit.name);
             assert_eq!(
@@ -711,5 +711,66 @@ fn a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_wait
     assert!(
         on.iter().flatten().any(|name| name == "highlands_92_a"),
         "{on:?}"
+    );
+}
+
+/// Every overworld kit of the dungeons and the archive, when `TRV_DUNGEONS` and
+/// `TRV_DUNGEON_ARCHIVE` name them, every event live, over 2 layouts a kit
+/// (libretrv_world::dungeon_runs::PortalPlan::of): a quest portal in its boss's room takes a
+/// player out, and a sealed boss room has a teleporter that leads into it; no boss lies buried in
+/// its blocks.
+#[test]
+fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
+    use libretrv_world::dungeon_reach::DungeonReach;
+    use libretrv_world::dungeon_runs::PortalPlan;
+    use libretrv_world::dungeons::PlacedDungeon;
+    let files = Arc::new(FilePieces::new(KitLimits::DEFAULT));
+    let data = KitData::builtin();
+    let live: Vec<String> = data.events.keys().cloned().collect();
+    let mut kits = Kits::none();
+    if let Ok(dir) = std::env::var("TRV_DUNGEONS") {
+        let (dungeons, _) = load_kits(Path::new(&dir), &KitLimits::DEFAULT).unwrap();
+        kits = Kits::new(dungeons, files.clone(), &live);
+    }
+    if let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") {
+        let (archive, _) =
+            load_archive(Path::new(&root), &data.kinds, &KitLimits::DEFAULT).unwrap();
+        kits = kits.join(Kits::archive(archive, files.clone(), &live));
+    }
+    let (mut layouts, mut failed) = (0, Vec::new());
+    for (kit, draw) in kits.draws() {
+        if draw.out.is_some() {
+            continue;
+        }
+        for seed in 0..2 {
+            let Some(layout) = assemble(kit, seed) else {
+                continue;
+            };
+            // Its floor at 63, or as low as its lowest cell, at 4, lets it (AdventureGround::fits).
+            let low = layout.bounds(kit).0[1];
+            let origin = [0, 64.max(4 - low), 0];
+            let placed = PlacedDungeon::new(Arc::clone(kit), layout, origin).with_class(draw.class);
+            let cells = placed.cells(files.as_ref(), true).unwrap();
+            let plan = PortalPlan::of(&placed, &cells);
+            let reach = DungeonReach::of(&placed, &cells);
+            if reach.boss().is_none() {
+                continue;
+            }
+            layouts += 1;
+            if reach.buried() {
+                failed.push(format!("{} seed {seed}: its boss buried", kit.name));
+                continue;
+            }
+            let way_in =
+                reach.sealed() == Some(false) || reach.linked(&plan.teleporters) == Some(true);
+            if !reach.exits(&plan.quest) || !way_in {
+                failed.push(format!("{} seed {seed}", kit.name));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {layouts}: {failed:?}",
+        failed.len()
     );
 }

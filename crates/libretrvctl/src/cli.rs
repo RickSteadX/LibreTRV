@@ -183,6 +183,9 @@ pub enum Command {
     /// List a player's Claims window, or give it a claim that waits there.
     #[command(subcommand)]
     Claims(ClaimsCommand),
+    /// Kill the mobs near a player, as its hits would (a dungeon's boss clears its dungeon).
+    #[command(subcommand)]
+    Mob(MobCommand),
     /// Show or set a player's counters (kills, deaths, blocks, boxes, ...).
     #[command(subcommand)]
     Metrics(MetricsCommand),
@@ -474,6 +477,24 @@ pub enum CornerstoneCommand {
         /// The slot, 0 to 3; the player's selected slot without it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
         slot: Option<u8>,
+    },
+}
+
+/// `mob` verbs.
+#[derive(Debug, Subcommand)]
+pub enum MobCommand {
+    /// Kill the live mobs near a player, or a dungeon's bosses alone, each as a hit of the
+    /// player's would: its kill, its loot and a boss's dungeon cleared, as in play.
+    Kill {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// How near the player, in blocks [default: 32].
+        #[arg(long)]
+        reach: Option<f32>,
+        /// A dungeon's bosses alone.
+        #[arg(long)]
+        bosses: bool,
     },
 }
 

@@ -3075,12 +3075,24 @@ impl Instance {
         if !self.runs.teleporters.insert(dungeon.origin) {
             return Vec::new();
         }
-        let plan = crate::dungeon_runs::PortalPlan::of(dungeon);
+        let plan = self.portal_plan(dungeon);
         if !plan.teleporters.is_empty() {
             let ring: Vec<[f32; 3]> = plan.teleporters.iter().map(|portal| portal.at).collect();
             debug!(world = %self.world.id, kit = %dungeon.kit.name, ?ring, "a dungeon's teleporters stand");
         }
         self.stand_portals(dungeon.origin, &plan.teleporters)
+    }
+
+    /// The portals of `dungeon` ([`crate::dungeon_runs::PortalPlan::of`]) with its cells from the
+    /// world's adventure ground, which keeps them; the exe's alone in a world of no such ground.
+    fn portal_plan(
+        &self,
+        dungeon: &crate::dungeons::PlacedDungeon,
+    ) -> crate::dungeon_runs::PortalPlan {
+        match self.adventure_ground() {
+            Some(ground) => ground.dungeon_portals(dungeon).as_ref().clone(),
+            None => crate::dungeon_runs::PortalPlan::official(dungeon),
+        }
     }
 
     /// The quest portals of the dungeons cleared stand again as their clears stood them
@@ -3110,7 +3122,7 @@ impl Instance {
                 warn!(world = %self.world.id, ?origin, "a cleared dungeon is not on its ground; its quest portals stay down");
                 continue;
             };
-            let plan = crate::dungeon_runs::PortalPlan::of(&dungeon);
+            let plan = self.portal_plan(&dungeon);
             let told = self.stand_portals(origin, &plan.quest);
             debug_assert!(told.is_empty(), "a world loaded again holds no player");
         }
@@ -3427,7 +3439,7 @@ impl Instance {
     /// every player present learns of. Nothing for a dungeon not awake or whose quest already
     /// ended.
     pub(crate) fn end_lair_quest(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{PortalPlan, end_marks};
+        use crate::dungeon_runs::end_marks;
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
@@ -3438,7 +3450,7 @@ impl Instance {
         let ground = self.adventure_ground();
         let marker = ground.as_ref().and_then(|ground| ground.quest_marker());
         let cells = end_marks(&dungeon, marker, &self.content.blocks);
-        let mut events = self.stand_portals(origin, &PortalPlan::of(&dungeon).quest);
+        let mut events = self.stand_portals(origin, &self.portal_plan(&dungeon).quest);
         let check = self.check_stamp(&cells);
         debug!(world = %self.world.id, kit = %dungeon.kit.name, marked = check.changes(), "a dungeon's quest ended");
         events.extend(self.apply_stamp(check).1);
@@ -3943,7 +3955,7 @@ impl Instance {
             );
         } else {
             // Its quest portals, each to its next (crate::dungeon_runs::PortalPlan).
-            let plan = crate::dungeon_runs::PortalPlan::of(&run.dungeon);
+            let plan = self.portal_plan(&run.dungeon);
             let quest = plan.quest.iter();
             props.extend(quest.map(|portal| (portal.prop, portal.at, Some(portal.to))));
         }
@@ -4291,6 +4303,53 @@ impl Instance {
         events.extend(self.tell_world_health());
         debug!(world = %self.world.id, mobs = ids.len(), "mobs despawned");
         (ids.len(), events)
+    }
+
+    /// An admin's kill of the live mobs within `reach` blocks of the player of `session` at
+    /// `now`, a dungeon's bosses alone when `bosses` ([`crate::Registry::kill_mobs`]): each dies as
+    /// a hit of the player's would kill it ([`Sim::admin_kill`]). Returns each one killed, its
+    /// prefab, whether it was a dungeon's boss and where it fell, and what those present are told.
+    pub(crate) fn kill_mobs(
+        &mut self,
+        session: SessionId,
+        reach: f32,
+        bosses: bool,
+        now: Instant,
+    ) -> (Vec<crate::KilledMob>, Vec<Outgoing>) {
+        let Some(at) = self
+            .sim
+            .players
+            .get(&session)
+            .map(|p| p.position.to_array())
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let near: Vec<(EntityId, bool, [f32; 3])> = (self.sim.ents.brain.iter())
+            .filter(|(id, _)| !self.sim.ents.dead(**id))
+            .map(|(&id, mind)| (id, mind.boss_of.is_some(), mind.ai.position(now)))
+            .filter(|&(_, boss, position)| {
+                (!bosses || boss) && crate::mobs::distance(at, position) <= reach
+            })
+            .collect();
+        let mut killed = Vec::new();
+        let mut events = Vec::new();
+        for (mob, boss, position) in near {
+            let prefab = (self.sim.ents.spawned.get(&mob))
+                .map_or_else(String::new, |own| own.prefab.clone());
+            let told = self.sim.admin_kill(mob, session, now);
+            if told.is_empty() && !self.sim.ents.dead(mob) {
+                continue;
+            }
+            events.extend(told);
+            killed.push(crate::KilledMob {
+                entity: mob,
+                prefab,
+                boss,
+                position,
+            });
+        }
+        debug!(world = %self.world.id, killed = killed.len(), "mobs killed by an admin");
+        (killed, events)
     }
 
     // combat (crate::combat)

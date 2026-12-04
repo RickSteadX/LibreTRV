@@ -1,6 +1,6 @@
 [package]
 name = "libretrv-bench"
-description = "Load benchmark of trvd: many test-client players walking in many worlds of its own trvd"
+description = "Load benchmark of trvd: many test-client players walking in many worlds of its own trvd; and the dungeon sweep"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,10 +15,16 @@ path = "src/main.rs"
 # The library of the same name carries the documentation.
 doc = false
 
+[[bin]]
+name = "trv-dungeon-sweep"
+path = "src/sweep_main.rs"
+doc = false
+
 [dependencies]
 libretrv-admin.workspace = true
 libretrv-client.workspace = true
 libretrv-codec.workspace = true
+libretrv-content.workspace = true
 libretrv-hc.workspace = true
 libretrv-world.workspace = true
 anyhow.workspace = true

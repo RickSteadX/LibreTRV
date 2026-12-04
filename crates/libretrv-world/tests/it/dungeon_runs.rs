@@ -639,6 +639,61 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
     assert!(!homes.contains(boss_at));
 }
 
+/// An admin's kill (`mob.kill`, the bosses alone) fells a woken dungeon's boss and none of its
+/// other mobs, and the dungeon clears as when a player strikes it down: its chest and its quest
+/// portals stand.
+#[test]
+fn an_admins_kill_fells_a_woken_dungeons_boss_alone_and_it_clears() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(tier_world).mapped_dungeons().remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start + Duration::from_secs(1));
+    let now = start + Duration::from_millis(1_200);
+    let killed = t.registry.kill_mobs(SessionId(1), 32.0, true, now).unwrap();
+    let [boss] = &killed.killed[..] else {
+        panic!("{:?}", killed.killed);
+    };
+    assert!(boss.boss);
+    assert!(to(&killed.events, 1).iter().any(|event| matches!(
+        event,
+        WorldEvent::MobHit { mob, died: true, .. } if *mob == boss.entity
+    )));
+    let mut cleared = Vec::new();
+    for step in 1..=25 {
+        cleared.extend(to(
+            &t.registry.tick(now + Duration::from_millis(40 * step)),
+            1,
+        ));
+    }
+    let props: Vec<Prop> = cleared
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::PropSpawned { prop, .. } => Some(*prop),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(props[0], Prop::Chest(..)), "{props:?}");
+    assert_eq!(props[1..], [Prop::Completion, Prop::Outside]);
+    assert!(
+        t.registry
+            .instance(world)
+            .unwrap()
+            .dungeon_cleared(dungeon.origin)
+    );
+}
+
 /// A dungeon's teleporters stand once and go with their map columns, as placed objects do: a
 /// player who left their columns behind and comes back is shown them again, with their ids.
 #[test]

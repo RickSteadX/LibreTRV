@@ -11,9 +11,14 @@
 //! ([`sampler`]), and the step's summary and the rules that judge it ([`judge`]). The sweep:
 //! what a run does by its profile ([`plan`]) and the driver that does it ([`mod@run`]). What it
 //! comes to: its report and summary table ([`report`]), and two runs compared ([`compare`]).
+//!
+//! Beside it, the dungeon sweep (`trv-dungeon-sweep`, [`dungeons`]): every overworld dungeon kit
+//! spawned in a trvd of its own, its boss killed by an admin, and its portals checked as a
+//! test-client player is sent them.
 
 pub mod column;
 pub mod compare;
+pub mod dungeons;
 pub mod folder;
 pub mod judge;
 pub mod plan;

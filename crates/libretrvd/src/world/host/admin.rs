@@ -431,6 +431,27 @@ impl WorldHost {
         Ok(removed.removed)
     }
 
+    /// `mob.kill`: the live mobs within `reach` of `account`'s player, or a dungeon's bosses
+    /// alone, killed as its hits would ([`Registry::kill_mobs`]), its world's players told;
+    /// returns its world and the mobs killed.
+    pub(crate) fn kill_mobs(
+        &mut self,
+        account: AccountId,
+        reach: f32,
+        bosses: bool,
+    ) -> Result<(WorldId, Vec<libretrv_world::KilledMob>), ObjectRefusal> {
+        let (world, _) = self.locate(account).ok_or(ObjectRefusal::NotInWorld)?;
+        let session = self
+            .session_of_account(account)
+            .ok_or(ObjectRefusal::NotInWorld)?;
+        let killed = self
+            .registry
+            .kill_mobs(session, reach, bosses, Instant::now())
+            .map_err(|_| ObjectRefusal::NotInWorld)?;
+        self.route(killed.events, None);
+        Ok((world, killed.killed))
+    }
+
     // persistence
 
     /// The store thread's timer: writes the edits that are due, the players' class progress

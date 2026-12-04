@@ -1197,6 +1197,12 @@ impl PlacedDungeon {
         self.kit.kind
     }
 
+    /// Whether it stands in the air, with no floor (an admin's placing at a height).
+    #[must_use]
+    pub fn in_air(&self) -> bool {
+        self.in_air
+    }
+
     /// The floor's height: the ground under it is flattened to this `y` within its pieces'
     /// footprints.
     #[must_use]
@@ -1440,7 +1446,8 @@ impl PlacedDungeon {
     /// which part: `Some` a block, `None` air: a carve's, a spot's (INFERRED: a mob or the boss
     /// stands at its tag) or, `on_ground`, a cell at or under the floor between its block column's
     /// lowest and highest block or carve that no piece writes (not for a [`Kit::captured`] lair). A
-    /// later piece's cell takes an earlier one's place; a cell takes a carve's. `on_ground` on an
+    /// later piece's cell or carve takes an earlier one's place, so a carve cuts an earlier piece's
+    /// blocks and a block fills an earlier piece's carve. `on_ground` on an
     /// adventure world's ground, where also a kit's dirt and stone stand as hard dirt and hard
     /// stone ([`HARD_DIRT_KIND`], [`HARD_STONE_KIND`]); a Shadow Tower room's keep their kinds.
     ///
@@ -1468,19 +1475,20 @@ impl PlacedDungeon {
                 None => false,
             });
             spots.extend(tags.map(|tag| self.world(placed.at(tag.pos))));
+            // A carve writes its air as a block writes its cell ([`stamp`]).
             for carve in &cells.carves {
                 let [x, y, z] = self.world(placed.at(*carve));
-                columns.entry((x, z)).or_default().entry(y).or_insert(None);
+                if stamp(columns.entry((x, z)).or_default(), y, None) {
+                    records.remove(&[x, y, z]);
+                }
             }
             for cell in &cells.cells {
                 let [x, y, z] = self.world(placed.at(cell.pos));
-                if !(0..256).contains(&y) {
+                let written = Some(world_cell(cell, placed.turns, on_ground));
+                if !(0..256).contains(&y) || !stamp(columns.entry((x, z)).or_default(), y, written)
+                {
                     continue;
                 }
-                columns
-                    .entry((x, z))
-                    .or_default()
-                    .insert(y, Some(world_cell(cell, placed.turns, on_ground)));
                 if TRAP_KINDS.contains(&cell.kind) {
                     parts.insert([x, y, z], part);
                 }
@@ -1556,7 +1564,10 @@ fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
 /// The cell a piece's voxel writes in the world, its piece turned `turns`: a colour voxel (21, 24)
 /// as a structure, kind 23, so that only a blast breaks it, and every cell with the no-item bit,
 /// whatever its kind, but the ore ([`stamp_marks`]). OBSERVED: the official dungeons hold kind-23
-/// cells, all with the bit, and no kind 24, where the kits hold types 21 and 24 and no 23; inside
+/// cells, all with the bit, and no kind 24, where the kits hold types 21 and 24 and no 23; voxel
+/// by voxel, 241 kit pieces matched at 140 places of the aw capture stood kind 23 at 96.8 % of
+/// their 678,018 type-21 and 98.7 % of their 4,075 type-24 voxels (the client exe maps neither:
+/// FACT, its one dungeon stamper is a developer tool that writes them unchanged); inside
 /// the dungeons' boxes 66 to 96 % of
 /// the grass carries the bit against 0.7 % outside, and snow and ice carry it inside the tundra
 /// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too and, `hardened`,
@@ -1589,6 +1600,28 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
         data: data | stamp_marks(kind, NO_ITEM_CELL_BIT),
         light: SOLID_LIGHT,
     }
+}
+
+/// Kinds no later write of a stamp takes the place of: bedrock and the indestructibles (FACT, exe
+/// 103-457, `FUN_1408b5540` with the dungeon builder's flags).
+const STAMP_KEEPS: [u16; 3] = [15, 26, 60];
+
+/// Writes `cell` (`None` a carve's air) at `y` of a stamp's block column over whatever an earlier
+/// piece wrote there, but a kind of [`STAMP_KEEPS`]; whether it wrote. FACT (exe 103-457,
+/// `FUN_1408b5540`): the stamper writes a carve (FakeAir, 39) as air by the same write as a block,
+/// piece by piece in placing order, root first and each piece before its children, so a later
+/// piece's carve cuts an earlier piece's blocks and its block fills an earlier carve. OBSERVED,
+/// the aw capture's one Lair_Spire, placed by its joints from its matched root: its boss room cut
+/// 3,542 of its 3,743 carves out of the spire, and 169 of the other 200 stand under the room's own
+/// later pillars and stalactites; its three rooms' 1,818 carves through the spire are all air.
+fn stamp(column: &mut HashMap<i32, Option<Cell>>, y: i32, cell: Option<Cell>) -> bool {
+    let kept = column
+        .get(&y)
+        .is_some_and(|old| old.is_some_and(|old| STAMP_KEEPS.contains(&old.kind)));
+    if !kept {
+        column.insert(y, cell);
+    }
+    !kept
 }
 
 /// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.

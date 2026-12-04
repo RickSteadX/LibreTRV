@@ -1219,6 +1219,49 @@ impl Sim {
         });
     }
 
+    /// An admin's kill of the live mob `id` at `now`, credited to the player of `killer`
+    /// (`trvctl mob kill`): the death of a hit that takes it to 0 ([`Sim::mob_dies`]), heard by
+    /// the triggers near it, told to those shown it as that hit, and then everything a death
+    /// brings, a boss's dungeon cleared among it. Nothing for a mob dead or gone.
+    pub(crate) fn admin_kill(
+        &mut self,
+        id: EntityId,
+        killer: SessionId,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let alive = (self.ents.vitals.get(&id)).is_some_and(Vitals::alive);
+        let Some(attacker) = self.players.get(&killer).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        if !alive || self.ents.dead(id) || !self.ents.brain.contains_key(&id) {
+            return Vec::new();
+        }
+        let amount = self.ents.vitals.get(&id).map_or(0.0, Vitals::now);
+        let was_moving = (self.ents.brain.get(&id)).is_some_and(|mind| mind.ai.moving());
+        self.mob_dies(id, Some(killer), now);
+        self.hear_near_death(id, now);
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return Vec::new();
+        };
+        let event = WorldEvent::MobHit {
+            mob: id,
+            attacker,
+            kind: HitKind::Ability,
+            health_after: 0.0,
+            died: true,
+            provoked: false,
+            amount,
+            critical: false,
+            text: 0,
+            yaw: mind.ai.yaw(),
+            stopped: was_moving.then(|| mind.ai.position(now)),
+            form: HitForm::Direct,
+            owner: None,
+            creature: true,
+        };
+        self.to_all(&event)
+    }
+
     /// The kills `death` counts for its killer: none with [`NO_KILL_CREDIT`] (INFERRED from its
     /// name: the client has no reader of it, FACT), which also pays no experience, else one, a
     /// boss's too.

@@ -1,4 +1,110 @@
 # The candy family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-rows: {}
+#
+# Candoria, fitted to the capture's candy01-03 stores (survey-candy sections 2 and 4) with the wg2 toolkit. The strata
+# and the soil tree are exact (OBSERVED rules); the heights, caves, lakes and frosting are statistical fits of trvd's
+# value noise (`{amp, wave, octaves}`: amp times the octaves' sum in -1 to 1, the longest wave in blocks), not the
+# official node trees. Targets quoted are OBSERVED (natural columns). No row has tunnels; the soil is the tree.
+rows:
+  # The Sugar Steppes (biome/candy01): terraces about 10 apart, rare broad peaks, a cave band under the plain.
+  # OBSERVED: tops q05/25/50/75/95 92/98/106/117/127, treads at 95-99, 104-106, 115-118 and 126-127; 64 % of neighbour
+  # steps 0, 27 % 1, 1.3 % 4 or more; risers 106 -> 114 crossed in 6 columns (4-7).
+  candy01: &steppes
+    shape: steppes
+    params:
+      # The strata step every 2 blocks of ground (OBSERVED, exact).
+      strata: 2
+      ground:
+        # Levels 96.5 + 10 k, each moved by its own 2-block jitter; `levels + lift` within 0 to 3 picks k (40 % on the
+        # lowest tread, 19 / 22 / 15 % on the next three), the riser the last 0.4 of each unit.
+        base: 96.5
+        step: 10
+        levels: {amp: 4.9, wave: 72, octaves: 2}
+        lift: 1.29
+        most: 3
+        riser: [0.6, 1.0]
+        jitter: {amp: 2, wave: 256}
+        detail: {amp: 3.2, wave: 12, octaves: 2}
+      # OBSERVED: 2.3 peaks of 140 or more a 100 k columns, the one seen tops 159 and falls about 1.2 a block.
+      peaks: {cell: 256, jitter: 0.8, chance: 0.8, top: [150, 10], flat: [2, 2], flank: [40, 4]}
+      # OBSERVED: under 32.9 % of the columns, floor q50 79 (77-82), roof bottom 95 (90-99), gap 13 (11-19), soil intact.
+      caves:
+        rooms: {amp: 1, wave: 64, octaves: 3}
+        level: 0.25
+        tunnels: {amp: 1, wave: 96, octaves: 3}
+        width: 0.06
+        edge: 2.5
+        lead: 0.5
+        floor: 79
+        jitter: {amp: 1.5, wave: 32, octaves: 2}
+        rim: 3
+        gap: 13
+        from: 98
+        rise: 0.4
+        most: 26
+  # The Cupcake Canyon (biome/candy02): a rough plain, tilted mesas behind cliffs, sunken floors, a cave band.
+  # OBSERVED: tops q05/25/50/75/95 84/93/94/99/111, the plain at 92-96, mesas at 100-116 over a quarter of the
+  # columns; 79 % of steps 0, 15 % 1, 2.4 % 4 or more (cliffs 4-24 high, median about 9); floors sunk to 84-85.
+  candy02:
+    shape: canyon
+    params:
+      strata: 10
+      ground:
+        plain: 93.5
+        rough: {amp: 4, wave: 40, octaves: 3}
+        mesas: {amp: 1, wave: 56, octaves: 3}
+        level: 0.13
+        rise: 24
+        cliff: {amp: 10, wave: 48, octaves: 2}
+        lift: 8
+        cliffs: [0, 18]
+        sunken: {amp: 1, wave: 56, octaves: 2}
+        low: -0.42
+        depth: 9
+      # OBSERVED: under 27.8 % of the columns, floor q50 77 (76-79), roof bottom 88 (87-91), gap 10 (8-13).
+      caves:
+        rooms: {amp: 1, wave: 64, octaves: 3}
+        level: 0.25
+        tunnels: {amp: 1, wave: 96, octaves: 3}
+        width: 0.06
+        edge: 2.5
+        lead: 0.5
+        floor: 77
+        jitter: {amp: 1.5, wave: 32, octaves: 2}
+        rim: 3
+        gap: 15
+        from: 96
+        rise: 0.6
+        most: 26
+  # The Cocoa Craters (biome/candy03): a flat plain and plateaus, flat-topped cone peaks, chocolate crater lakes and
+  # frosting. OBSERVED: tops q05/25/50/75/95 99/103/105/112/118, the plain at 102-106, plateaus at 113-119 on about a
+  # fifth of the columns; 79 % of steps 0, 17 % 1, 0.7 % 4 or more (most on the peaks' flanks).
+  candy03:
+    shape: craters
+    params:
+      strata: 10
+      ground:
+        base: 104
+        swell: {amp: 4.5, wave: 128, octaves: 3}
+        detail: {amp: 1.4, wave: 12, octaves: 2}
+        plateaus: {amp: 1, wave: 200, octaves: 3}
+        edge: [0.24, 0.38]
+        rise: 11
+      # OBSERVED: 3.5 a 100 k columns, tops 150-160, flat tops of radius 4-10, half height at r 18-20, foot at r 30-33.
+      peaks: {cell: 180, jitter: 0.8, chance: 0.85, top: [150, 10], flat: [6, 4], flank: [22, 3]}
+      # OBSERVED: chocolate at exactly y 100 on 12.2 % of the columns, the lake mask 15.4 % (3.3 % under a roof), 16.8
+      # lakes of 30 or more columns a 100 k columns (area q50 564), roof bottoms 109-116 (q50 110).
+      lakes:
+        field: {amp: 1, wave: 40, octaves: 3}
+        level: 0.30
+        surface: 100
+        void: 108
+        deepen: 0.04
+        most: 5
+        fade: 8
+      # OBSERVED: by the grass's y, 3 % frosted at 110, 27 % at 114, 51 % at 116, 68 % at 118 and 61-71 % above;
+      # 75.7 % of the tops of 118 or more, 10.7 % of all tops; patches (P(neighbour frosted) 0.98 at 1, 0.72 at 16).
+      frosting: {from: 116, noise: {amp: 9.4, wave: 40, octaves: 2}, top: 117}
+  # trvd's own recipes' candy zones.
+  candy: *steppes

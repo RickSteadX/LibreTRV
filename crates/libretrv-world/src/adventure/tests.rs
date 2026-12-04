@@ -212,7 +212,8 @@ fn heights_run_on_across_zone_borders() {
         let g = ground(tier, seed);
         let (mut steps, mut gentle, mut cliffs) = (0u32, 0u32, 0u32);
         let (mut at_borders, mut steep_at_borders) = (0u32, 0u32);
-        for line in lines(1_200, 400) {
+        // Lines 200 apart: enough border crossings outside the stepped shapes (tier 15's candy).
+        for line in lines(1_200, 200) {
             let columns: Vec<(usize, i32)> = line
                 .iter()
                 .map(|&(x, z)| (g.zone_at(x, z).unwrap(), g.height(x, z)))
@@ -913,11 +914,11 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 
 #[test]
 fn caves_and_ore_lie_where_they_belong() {
-    // The Novice's ground keeps no legacy caves since its peaceful and highlands zones took their
-    // own shapes (its spires' cover under 0.1 % of their ground): its ore only. The caves are read
-    // in a tier-5 world, whose candy zones keep legacy tunnels and no caverns (tier 3's frontier
-    // and undead took their own shapes; the dragon's caverns have their own rules).
-    for (tier, seed) in [(5, 7), (0, 5)] {
+    // The Novice's ground keeps no legacy caves since its zones took their own shapes: its ore
+    // only. Tier 5's zones all have their own shapes too: the layers' ore mixes are read there.
+    // The legacy tunnels are measured in a tier-8 world, whose Dragonfire Peaks and Neon City
+    // keep them; its zones with caverns are left out, their voids have their own rules.
+    for (tier, seed, tunnels) in [(5, 7, false), (8, 8, true), (0, 5, false)] {
         let g = ground(tier, seed);
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
         let (mut land, mut ground_cells, mut covered, mut openings) = (0u32, 0u64, 0u64, 0u32);
@@ -936,7 +937,8 @@ fn caves_and_ore_lie_where_they_belong() {
                         let (biome, caves) = (zone.biome, zone.row().caves);
                         // The legacy caves' rules: a redone zone's voids are its shape's bands,
                         // which its family's tests check.
-                        let legacy = g.shapes[index].legacy.is_some();
+                        let legacy = (g.shapes[index].legacy.as_ref())
+                            .is_some_and(|legacy| legacy.ground().caverns.is_none());
                         let water = g.water_top(x, z);
                         let at = |y: i32| column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                         // The floor stays whole.
@@ -1036,16 +1038,23 @@ fn caves_and_ore_lie_where_they_belong() {
             "tier {tier}: on the ground {places:?}"
         );
         if tier > 0 {
-            assert!(land > 10_000, "{land}");
-            assert!(
-                (0.005..=0.10).contains(&share),
-                "tier {tier}: covered {share:.4}"
-            );
             assert!(
                 places[1] * 10 > ores,
                 "tier {tier}: beside caves {places:?}"
             );
-            // Openings: a long way under a hundredth of the land.
+        }
+        if tunnels {
+            // Enough legacy tunnels to measure (they go with the legacy shape once the dragon and
+            // Neon City have their own), their share of the ground, and openings a long way under
+            // a hundredth of the land.
+            assert!(
+                land > 10_000,
+                "tier {tier}: {land} columns of legacy tunnels"
+            );
+            assert!(
+                (0.005..=0.10).contains(&share),
+                "tier {tier}: covered {share:.4}"
+            );
             assert!(openings * 50 < land, "tier {tier}: {openings} of {land}");
         }
         let common = values[&0];
@@ -1053,8 +1062,9 @@ fn caves_and_ore_lie_where_they_belong() {
         if tier == 0 {
             // A novice world's ore: common, and the spires' cinnabar; no soul (OBSERVED).
             assert!(values.keys().all(|&v| v == 0 || v == 9), "{values:?}");
-        } else {
-            // The layers' mixes: uncommon and fire nodes, and more.
+        } else if !tunnels {
+            // The layers' mixes: uncommon and fire nodes, and more (not in the tunnels' world,
+            // whose dragon layers hold few rare nodes).
             assert!(values.len() >= 4, "{values:?}");
             assert!([1, 3].iter().all(|v| values.contains_key(v)), "{values:?}");
             // Rare nodes (value 2): 2 to 10 % of the big nodes of the layers that hold them
@@ -1191,9 +1201,10 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 
 #[test]
 fn a_cave_opens_only_a_hillside_and_leads_in() {
-    // Two worlds with legacy caves (the Novice's, the Adept's and the Master's zones keep almost
-    // none since their peaceful, highlands, tundra, frontier and undead took their own shapes).
-    for (tier, seed) in [(5, 9), (8, 9)] {
+    // Two worlds with legacy caves (the Novice's, the Adept's, the Master's and tier 5's zones keep
+    // almost none since their peaceful, highlands, tundra, frontier, undead and candy took their own
+    // shapes): tier 8's, whose dragon and neon stay legacy.
+    for (tier, seed) in [(8, 7), (8, 9)] {
         let g = ground(tier, seed);
         let mut found = 0;
         'search: for x in (-1_000..1_000).step_by(3) {

@@ -35,6 +35,7 @@ use super::sky::land;
 use super::{AdventureGround, Natural, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
+use crate::dungeon_runs::PortalPlan;
 use crate::dungeons::{DungeonCells, KitClass, Kits, Layout, PlacedDungeon, assemble};
 use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, Realm, ZoneRole};
@@ -153,6 +154,8 @@ pub(super) struct DungeonPlan {
     hexes: Mutex<HashMap<Hex, Arc<HexDungeons>>>,
     near: Mutex<HashMap<(i32, i32), Nearby>>,
     cells: Mutex<CellsMemo>,
+    /// The portals of each placed dungeon worked out so far, by its origin.
+    portals: Mutex<HashMap<[i32; 3], Arc<PortalPlan>>>,
 }
 
 impl Default for DungeonPlan {
@@ -186,6 +189,7 @@ impl DungeonPlan {
             hexes: Mutex::default(),
             near: Mutex::default(),
             cells: Mutex::default(),
+            portals: Mutex::default(),
         }
     }
 
@@ -1073,8 +1077,23 @@ impl AdventureGround {
         *memo = CellsMemo::default();
     }
 
-    /// A placed dungeon's cells, kept within the ground's budget of cells ([`CellsMemo`]).
-    pub(crate) fn dungeon_cells(&self, dungeon: &PlacedDungeon) -> Arc<DungeonCells> {
+    /// A placed dungeon's portals ([`PortalPlan::of`] with its cells), worked out once a ground: a
+    /// big dungeon's walks take a world's thread tens of milliseconds.
+    pub fn dungeon_portals(&self, dungeon: &PlacedDungeon) -> Arc<PortalPlan> {
+        let memo = || (self.dungeons.portals.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = memo().get(&dungeon.origin) {
+            return Arc::clone(found);
+        }
+        let began = std::time::Instant::now();
+        let plan = Arc::new(PortalPlan::of(dungeon, &self.dungeon_cells(dungeon)));
+        let ms = began.elapsed().as_secs_f64() * 1000.0;
+        tracing::debug!(kit = %dungeon.kit.name, ms, "a dungeon's portals planned");
+        memo().insert(dungeon.origin, Arc::clone(&plan));
+        plan
+    }
+
+    /// A placed dungeon's cells, kept within the ground's budget of cells (its memo of cells).
+    pub fn dungeon_cells(&self, dungeon: &PlacedDungeon) -> Arc<DungeonCells> {
         let key = dungeon.origin;
         if let Some(found) = self
             .dungeons
