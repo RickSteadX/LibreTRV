@@ -12,13 +12,25 @@
 //! | f9 | the tracked id, a string |
 //! | f11 | 12 ints, today's completions by category: whole as a vector delta of every index at a day's start, one index at a completion |
 //!
-//! A state is its type's name, then `{1: base, own}`: the base `{0: id, 2: 1 once completed, 6:
-//! the giver's entity id (fixed64), 7: the category, 8: {0: the end, Unix ms}, 9: {0: the start}}`
+//! A state is its type's name, then `{1: base, own}`: the base `{0: id, 1: 1 when hidden, 2: 1 once
+//! completed, 6: the giver's entity id (fixed64), 7: the category, 8: {0: the end, Unix ms}, 9: {0:
+//! the start}}`
 //! and the type's own section, the definition's own fields copied as the file writes them
 //! ([`libretrv_content::tables::Objective::own`]) with the progress in its field
 //! ([`progress_field`]; a `metric`'s f2 is the counter at the hold instead, [`METRIC_BASELINE`]).
 //! A step patches the own section alone; a completion the base's f2 and the progress at its goal
 //! (OBSERVED, every official completion of a type with a progress field: `2:2`, `3:10`, `4:2`).
+//!
+//! A hidden state (base f1 = 1) gets no card in the client's Quests window and is never tracked:
+//! the window's fill skips it (FACT `FUN_1401ac750`, called for every f6 state by `FUN_1401af4a0`
+//! and for each changed one by `FUN_1403c2df0`), as the tracker's pick (`FUN_1402dd740`) and its
+//! shown objective (`FUN_140723760`) do. Every other active, uncompleted state whose id the client's
+//! book resolves gets a card: its title and description are the definition's name and description
+//! keys, translated, and "OBJECTIVE COMPLETED!" stands in the description's place while the
+//! description is empty or the progress equals the goal (FACT, activitytrackerui.swf
+//! `PersonalObjectiveEntry.draw`, `isObjectiveComplete`). The official server set f1 on the steps
+//! of the threads it kept out of sight, the hidden badge tips among them (OBSERVED, data/
+//! golden_thread.yaml `hidden`).
 //!
 //! The completion frame (OBSERVED, the hub-world golden): `OnCompletedObjective (id)` on 285, then
 //! one own update with the bag's slots, 0x23A and the 0x2E8 claim; trvd's world host
@@ -110,13 +122,17 @@ fn time_field(number: u64, ms: i64, out: &mut Vec<u8>) {
 }
 
 /// A held adventure's state as an op-1 element or a whole map's: its type, the base and the own
-/// section (module docs). `own` is the definition's own fields; `kind` its type's name.
+/// section (module docs), as `definition` says.
 #[must_use]
-pub fn state(held: &Held, kind: &str, own: &[(u64, Vec<u8>)]) -> Vec<u8> {
+pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
+    let Definition { kind, own, hidden } = definition;
     let mut out = Vec::new();
     string_field(0, kind, &mut out);
     uleb(Element::Composite(2).token(1), &mut out);
     string_field(0, &held.id, &mut out);
+    if hidden {
+        int_field(1, 1, &mut out);
+    }
     if held.done {
         int_field(2, 1, &mut out);
     }
@@ -206,8 +222,16 @@ fn counts_delta(today: &[i64], at: &[usize], out: &mut Vec<u8>) {
     out.push(0x08);
 }
 
-/// A held state's definition: its type's name and own fields.
-pub type Definition<'a> = (&'a str, &'a [(u64, Vec<u8>)]);
+/// What a held state is written from besides its record (module docs).
+#[derive(Debug, Clone, Copy)]
+pub struct Definition<'a> {
+    /// Its type's name.
+    pub kind: &'a str,
+    /// The definition's own fields.
+    pub own: &'a [(u64, Vec<u8>)],
+    /// Kept out of the client's Quests window and tracker (base f1).
+    pub hidden: bool,
+}
 
 /// The whole 0x23A of an entry: f6 the active adventures `held` with their definitions, f8
 /// `fixed` (trvd's own completions) and the adventurer's completions, f9 the tracked one, f11
@@ -222,7 +246,7 @@ pub fn body(
     if !held.is_empty() {
         let states: Vec<(&str, Vec<u8>)> = held
             .iter()
-            .map(|(held, (kind, own))| (held.id.as_str(), state(held, kind, own)))
+            .map(|(held, definition)| (held.id.as_str(), state(held, *definition)))
             .collect();
         map_whole(6, &states, &mut out);
     }
@@ -263,12 +287,12 @@ fn update(own: u64, body: Vec<u8>) -> RawMessage {
 /// states after it; f8 op 3 its old completion when `was_done`, of `done_count` after it.
 #[must_use]
 pub fn accepted_delta(
-    (held, (kind, own)): (&Held, Definition<'_>),
+    (held, definition): (&Held, Definition<'_>),
     held_count: usize,
     was_done: Option<usize>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    let element = state(held, kind, own);
+    let element = state(held, definition);
     map_delta(6, held_count, &[(OP_INSERT, &held.id, element)], &mut out);
     if let Some(done_count) = was_done {
         map_delta(
@@ -364,8 +388,8 @@ pub fn completed_delta(completed: &Completed<'_>) -> Vec<u8> {
     }
     let mut out = Vec::new();
     let mut states = vec![(OP_PATCH, completed.id, patch(&base, &own))];
-    if let Some((held, (kind, own))) = completed.next {
-        states.push((OP_INSERT, &held.id, state(held, kind, own)));
+    if let Some((held, definition)) = completed.next {
+        states.push((OP_INSERT, &held.id, state(held, definition)));
     }
     map_delta(6, completed.held_count, &states, &mut out);
     let done = [(OP_INSERT, completed.id, completion(completed.ms))];
@@ -410,8 +434,8 @@ pub fn changed(own: u64, change: &Changed<'_>) -> RawMessage {
     let mut states: Vec<(u8, &str, Vec<u8>)> = (change.held_out.iter())
         .map(|id| (OP_REMOVE, *id, Vec::new()))
         .collect();
-    for (held, (kind, own)) in &change.held_in {
-        states.push((OP_INSERT, &held.id, state(held, kind, own)));
+    for (held, definition) in &change.held_in {
+        states.push((OP_INSERT, &held.id, state(held, *definition)));
     }
     if !states.is_empty() {
         map_delta(6, change.held_count, &states, &mut out);
@@ -504,6 +528,15 @@ mod tests {
             .collect()
     }
 
+    /// A shown state's definition.
+    fn shown<'a>(kind: &'a str, own: &'a [(u64, Vec<u8>)]) -> Definition<'a> {
+        Definition {
+            kind,
+            own,
+            hidden: false,
+        }
+    }
+
     /// An accept, its track and a quest's step are written byte for byte as the c1 golden's
     /// (made-up ids, times and counts in place of the golden's).
     #[test]
@@ -518,7 +551,7 @@ mod tests {
         };
         // The quest's own fields as the definition writes them: f0 [] of strings, f2 count 5.
         let own = [(0, hex("3e080008")), (2, hex("200a"))];
-        let delta = accepted_delta((&held, ("quest", &own)), 37, Some(172));
+        let delta = accepted_delta((&held, shown("quest", &own)), 37, Some(172));
         let golden = concat!(
             "fe06ae2501",
             "03616476",
@@ -601,7 +634,7 @@ mod tests {
         ];
         let whole = body(
             &adventurer,
-            &[(&held, ("npckilled", &own))],
+            &[(&held, shown("npckilled", &own))],
             &[("recall", 9)],
         );
         let doc = binfab::parse_sections(&whole);
@@ -614,7 +647,7 @@ mod tests {
         assert_eq!(root.str(9), Some("pebble"));
         assert_eq!(root.items(11).map(<[_]>::len), Some(12));
         // The progress lands between the own f1 and f3, as the official itemacquired's.
-        let state = state(&held, "npckilled", &own);
+        let state = state(&held, shown("npckilled", &own));
         let at = state.windows(2).position(|w| w == [0x20, 0x08]).unwrap();
         assert!(state.windows(2).position(|w| w == [0x10, 0x1e]).unwrap() < at);
     }

@@ -77,10 +77,15 @@ pub(super) fn content() -> libretrv_world::WorldContent {
 
 /// A host over [`content`] whose hub entry holds Qubesly 01, and a new-start account.
 pub(super) fn new_player() -> (Fixture, AccountId) {
+    new_player_in(content())
+}
+
+/// [`new_player`] over `content`.
+fn new_player_in(content: libretrv_world::WorldContent) -> (Fixture, AccountId) {
     let entry = HubEntry::synthetic(None)
         .unwrap()
         .with_spawn(qubesly_spawn());
-    let content = Arc::new(content());
+    let content = Arc::new(content);
     let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
     let alice = f.account("Alice");
     let marker = serde_json::json!("103-473");
@@ -287,4 +292,65 @@ fn the_hub_arrival_ends_a_new_accounts_tutorial() {
     assert!(!tutorial_pending(&mut f.store, alice));
     let member = f.host.members.get(&SessionId(2)).unwrap();
     assert_eq!(member.adventurer.as_ref().unwrap().tracked, QUBESLY_STEP);
+}
+
+/// Each state of a whole 0x23A's f6: its id and its base f1, 0 when left out.
+fn base_f1(body: &[u8]) -> Vec<(String, i64)> {
+    let doc = binfab::parse_sections(body);
+    assert!(doc.is_complete(), "{doc}");
+    let root = doc.root().unwrap();
+    let Some(Value::StringMap { entries, .. }) = root.get(6) else {
+        panic!("f6: {:?}", root.get(6));
+    };
+    let flag = |state: &Value| {
+        let first = state.as_sections().and_then(<[_]>::first);
+        let base = first.and_then(|state| state.get(1)?.as_object());
+        base.and_then(|base| base.get(1)?.as_zigzag()).unwrap_or(0)
+    };
+    let states = entries.iter();
+    states
+        .map(|(key, state)| (String::from_utf8_lossy(key).into_owned(), flag(state)))
+        .collect()
+}
+
+/// A hidden badge tip's step, as the install writes it, holds no name, no description and no
+/// place in the Quests window: a new player's entry shows it with base f1 = 1 beside the hub step
+/// without it, so the client draws no card for it and never tracks it (FACT `FUN_1401ac750`,
+/// `FUN_1402dd740`). Before, it went without f1 and showed as a card with no title and "OBJECTIVE
+/// COMPLETED!" over its reward. A record left tracking it (the client's pick, or that card's Show)
+/// enters tracking the golden thread's step again.
+#[test]
+fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
+    const SHOES: &str = "golden_thread_hidden_craft_shoes";
+    let mut content = content();
+    let mut book = Arc::unwrap_or_clone(content.activities);
+    let shoes = Activity {
+        id: SHOES.into(),
+        category: 1,
+        claim: SHOES.into(),
+        objective: Objective {
+            kind: "craftingComplete".into(),
+            count: 1,
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(SHOES.into(), shoes);
+    book.threads.insert(SHOES.into(), vec![SHOES.into()]);
+    content.activities = Arc::new(book);
+    let (mut f, alice) = new_player_in(content);
+
+    let (mut to_alice, _) = f.join_seat(1, alice, 41, Seat::Puppet { visible: true });
+    let shown = f.host.objectives_shown(SessionId(1)).unwrap();
+    let mut flags = base_f1(&shown);
+    flags.sort();
+    assert_eq!(flags, [(HUB_STEP.to_owned(), 0), (SHOES.to_owned(), 1)]);
+    assert_eq!(entry_objectives(&shown).2.as_deref(), Some(HUB_STEP));
+
+    f.host.track_objective(&mut f.store, SessionId(1), SHOES);
+    drain(&mut to_alice);
+    f.host.leave(&mut f.store, SessionId(1));
+    f.join_seat(2, alice, 43, Seat::Puppet { visible: true });
+    let shown = f.host.objectives_shown(SessionId(2)).unwrap();
+    assert_eq!(entry_objectives(&shown).2.as_deref(), Some(HUB_STEP));
 }

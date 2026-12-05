@@ -13,6 +13,11 @@
 //! its own f2 the dungeons done so far), a profession rank from the rank at its hold, a stat total
 //! from the stat at its hold (ours, as the rank).
 //!
+//! The steps of a hidden thread (data/golden_thread.yaml `hidden`, the tutorial's badge tips) are
+//! held like any other but kept out of the client's Quests window and tracker: their states say
+//! so (base f1, trvd's `protocol::objectives`), and the tracker never stays on one
+//! ([`Adventurer::untrack_hidden`]).
+//!
 //! An account is given each thread's state once ([`Adventurer::give_thread`]): a new player holds
 //! the start step with the steps before it done; an older account has the whole thread done, so
 //! that no guide starts for it (ours); an admin may give either back. data/golden_thread.yaml
@@ -37,6 +42,8 @@ pub struct ThreadData {
     pub tracked: String,
     /// The threads trvd runs.
     pub threads: Vec<String>,
+    /// The threads run whose steps the client neither lists nor tracks.
+    pub hidden: Vec<String>,
     /// The step a new-start account begins holding.
     pub start: String,
     /// The step whose completion ends the tutorial.
@@ -123,6 +130,14 @@ impl ThreadData {
         self.threads
             .iter()
             .any(|of| of.eq_ignore_ascii_case(thread))
+    }
+
+    /// Whether the objective `id` is a step of a `hidden` thread, which the client neither lists
+    /// nor tracks (module docs).
+    #[must_use]
+    pub fn hides(&self, book: &Activities, id: &str) -> bool {
+        let thread = book.thread_of(id).map(|(thread, _)| thread);
+        thread.is_some_and(|thread| self.hidden.iter().any(|of| of.eq_ignore_ascii_case(thread)))
     }
 }
 
@@ -249,6 +264,22 @@ impl Adventurer {
             self.tracked.clone_from(&held.id);
         }
         Some(held)
+    }
+
+    /// Moves the tracker off a step of a hidden thread, which the client cannot track (FACT
+    /// `FUN_1402dd740`, `FUN_140723760`): to the tracked thread's held step, else to none. Whether
+    /// it moved.
+    pub fn untrack_hidden(&mut self, book: &Activities, data: &ThreadData) -> bool {
+        if !data.hides(book, &self.tracked) {
+            return false;
+        }
+        let of_tracked = |id: &str| {
+            let thread = book.thread_of(id).map(|(thread, _)| thread);
+            thread.is_some_and(|thread| thread.eq_ignore_ascii_case(&data.tracked))
+        };
+        let step = (self.held.iter()).find(|held| !held.done && of_tracked(&held.id));
+        self.tracked = step.map(|held| held.id.clone()).unwrap_or_default();
+        true
     }
 
     /// The held steps `data` completes as soon as held, not yet completed.

@@ -477,11 +477,7 @@ impl WorldHost {
             .collect();
         let held_in: Vec<_> = (after.held.iter())
             .filter(|held| !holds(before, &held.id))
-            .filter_map(|held| {
-                let activity = book.get(&held.id)?;
-                let objective = &activity.objective;
-                Some((held, (objective.kind.as_str(), &objective.own[..])))
-            })
+            .filter_map(|held| Some((held, super::adventures::definition(book, held)?)))
             .collect();
         let done_out: Vec<&str> = (before.completed.keys())
             .filter(|id| !after.completed.contains_key(*id))

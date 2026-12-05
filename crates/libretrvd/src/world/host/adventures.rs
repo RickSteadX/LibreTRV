@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use libretrv_codec::RawMessage;
-use libretrv_content::tables::{Activities, AdventureSource};
+use libretrv_content::tables::{Activities, Activity, AdventureSource};
 use libretrv_entity::{UpdateBuilder, Val};
 use libretrv_store::{AccountId, Store};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
@@ -94,13 +94,22 @@ pub(crate) enum AdventureAdminRefusal {
     Store,
 }
 
-/// The definition of `held`: its objective's type and own fields.
-fn definition<'a>(book: &'a Activities, held: &Held) -> Option<objectives::Definition<'a>> {
-    let activity = book.get(&held.id)?;
-    Some((
-        activity.objective.kind.as_str(),
-        &activity.objective.own[..],
-    ))
+/// The definition of `activity` of `book`: its objective's type and own fields, and whether it is
+/// a hidden thread's step (data/golden_thread.yaml `hidden`).
+fn definition_of<'a>(book: &Activities, activity: &'a Activity) -> objectives::Definition<'a> {
+    objectives::Definition {
+        kind: activity.objective.kind.as_str(),
+        own: &activity.objective.own[..],
+        hidden: ThreadData::builtin().hides(book, &activity.id),
+    }
+}
+
+/// The definition of `held` ([`definition_of`]); `None` when the book lacks it.
+pub(super) fn definition<'a>(
+    book: &'a Activities,
+    held: &Held,
+) -> Option<objectives::Definition<'a>> {
+    Some(definition_of(book, book.get(&held.id)?))
 }
 
 impl WorldHost {
@@ -121,7 +130,10 @@ impl WorldHost {
         adventurer.roll_day(now);
         adventurer.expire(now);
         adventurer.forget_done();
-        if self.threads_at_join(store, account, &mut adventurer) {
+        let given = self.threads_at_join(store, account, &mut adventurer);
+        let book = Arc::clone(&self.registry.content().activities);
+        let untracked = adventurer.untrack_hidden(&book, ThreadData::builtin());
+        if given || untracked {
             self.keep_adventures(store, account, &adventurer);
         }
         Some(adventurer)
@@ -254,14 +266,9 @@ impl WorldHost {
             return Err(Refusal::Unknown);
         }
         info!(account = %account, adventure = held.id, "an adventure taken");
-        let objective = &activity.objective;
         let done = was_done.then(|| done_count(&adventurer));
-        let update = objectives::accepted(
-            own,
-            (&held, (objective.kind.as_str(), &objective.own[..])),
-            adventurer.held.len(),
-            done,
-        );
+        let definition = definition_of(&book, activity);
+        let update = objectives::accepted(own, (&held, definition), adventurer.held.len(), done);
         if let Some(member) = self.members.get_mut(&session) {
             member.adventurer = Some(adventurer);
         }

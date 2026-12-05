@@ -16,6 +16,16 @@ tracked: golden_thread
 # (OBSERVED 35 to 38 objectives at each entry); trvd runs these three (ours).
 threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
 
+# The threads run whose steps the client must neither list nor track. Their states say base f1 = 1,
+# and the client then draws no Quests card for them and never tracks them (FACT 103-457:
+# `FUN_1401ac750`, `FUN_1402dd740`, `FUN_140723760`). With f1 left at 0, a step with no name and no
+# description, as both hidden steps are (FACT, prefabs/meta/activities/hidden_badge_thread), shows
+# as a card with no title and "OBJECTIVE COMPLETED!" over its reward (FACT, activitytrackerui.swf).
+# OBSERVED: f1 = 1 on both steps at the new account's tutorial entry (na, 1 of 1 each) and on the
+# craft-shoes step at the older account's 16 entries (aw, 16 of 16); the golden thread's step had
+# f1 = 0 at each of the 10 na entries.
+hidden: [golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
+
 # The step an account made under the official new-account start begins holding; its thread's steps
 # before it count done (ours, while the tutorial world is not served). With world.tutorial on, a new
 # account begins at the thread's first step instead, golden_thread_adventureworld_select_starter_class
