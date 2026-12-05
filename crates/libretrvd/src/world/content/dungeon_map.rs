@@ -9,7 +9,9 @@
 //! stands on its ground's upper level ([`MapRecord::upper`]), and leaves the other fields at their
 //! defaults, as S1's records hold them (OBSERVED).
 
-use libretrv_entity::{Body, ObjectBuilder, Val};
+use std::sync::Arc;
+
+use libretrv_entity::{Body, Delta, ObjectBuilder, Val};
 use libretrv_world::AdventureGround;
 use libretrv_world::dungeons::{KitClass, PlacedDungeon};
 use libretrv_world::zones::Hex;
@@ -73,6 +75,19 @@ impl MapRecord {
     }
 }
 
+/// [`map_records`] of `ground` and after them those of the dungeons `found` since the world's
+/// load (`libretrv_world::Instance::found_dungeons`): every record the map holds now.
+#[must_use]
+pub fn map_records_found(
+    ground: &AdventureGround,
+    found: &[(Hex, Arc<PlacedDungeon>)],
+) -> Vec<MapRecord> {
+    let found = found
+        .iter()
+        .map(|(hex, dungeon)| MapRecord::of(*hex, dungeon));
+    map_records(ground).into_iter().chain(found).collect()
+}
+
 /// The world map's records of `ground`: the Sky Realm's arrival first, as an outpost (OBSERVED,
 /// its type-6 record), or the spawn shrines, outposts too (INFERRED: s1's map listed two type-6
 /// records and s1 shows two shrines; each at its beam, ours), then every mapped dungeon. The
@@ -130,6 +145,38 @@ pub fn dungeon_map_body(dungeons: &[MapRecord]) -> Vec<u8> {
 /// Never: every class and field is the schema's (the tests build it).
 #[must_use]
 pub fn dungeon_map_body_with(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Vec<u8> {
+    let mut body = Body::new(DUNGEON_MAP).expect("in the schema");
+    body.set(0, Val::Map(map_cells(dungeons, cleared)))
+        .expect("the map");
+    body.encode()
+}
+
+/// The change of the component that puts the cells of `hexes` again, each whole with its records
+/// among `dungeons` ([`dungeon_map_body_with`]'s, `cleared` marked): an insert of each (op 1), the
+/// map's count its size after it. OBSERVED, the official server's updates as its players walked:
+/// a new cell an insert with its records, a record more in a cell a patch of its list (aw and
+/// na: 759 records in inserts, 467 in patches); an insert of the whole cell leaves the client the same list
+/// (ours).
+///
+/// # Panics
+///
+/// Never: every class and field is the schema's (the tests build it).
+#[must_use]
+pub fn dungeon_map_cells(dungeons: &[MapRecord], cleared: &[[i32; 3]], hexes: &[Hex]) -> Delta {
+    let cells = map_cells(dungeons, cleared);
+    let mut delta = Delta::new(DUNGEON_MAP).expect("in the schema");
+    let keys: Vec<u64> = hexes.iter().map(|&hex| cell_key(hex)).collect();
+    for (key, cell) in cells.iter().filter(|(key, _)| keys.contains(key)) {
+        delta.insert_entry(0, *key, cell.clone()).expect("the cell");
+    }
+    let size = u64::try_from(cells.len()).unwrap_or(u64::MAX);
+    delta.map_count(0, size).expect("the map's count");
+    delta
+}
+
+/// The map's cells of `dungeons`, `cleared` marked: each cell's records in the order given, the
+/// cells in the order they first come.
+fn map_cells(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Vec<(u64, Val)> {
     let mut cells: Vec<(u64, Vec<Val>)> = Vec::new();
     for dungeon in dungeons {
         let at = dungeon.at.iter().map(|&v| i64::from(v)).collect();
@@ -150,17 +197,14 @@ pub fn dungeon_map_body_with(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Ve
             None => cells.push((key, vec![record.into_val()])),
         }
     }
-    let entries = cells
+    cells
         .into_iter()
         .map(|(key, records)| {
             let mut cell = ObjectBuilder::new("class_1407cc4e0").expect("in the schema");
             cell.set(0, Val::List(records)).expect("the cell's records");
             (key, cell.into_val())
         })
-        .collect();
-    let mut body = Body::new(DUNGEON_MAP).expect("in the schema");
-    body.set(0, Val::Map(entries)).expect("the map");
-    body.encode()
+        .collect()
 }
 
 #[cfg(test)]

@@ -4,9 +4,10 @@
 //! without its flux, opens nothing; at the Hard station it takes floor 3's Hard flux once from a
 //! player who cleared floors 1 and 2 on Hard, who stays, and opens it there; a second OPEN takes
 //! nothing. A player's Loot key at the open portal, and a later one's `InteractWithBlock` at its
-//! cell, take them into the run free; once they have left, the run ends and the station stands
-//! closed again, its Loot key moving nobody, as does a floor nobody went into after its linger. An
-//! admin's `!floor` opens past the clears and the Power Rank. In the first room the first in is
+//! cell, take them into the run free, whose world data names its Pinnacle's pad on hexes as deep
+//! as wide; once they have left, the run ends and the station stands closed again, its Loot key
+//! moving nobody, as does a floor nobody went into after its linger. An admin's `!floor` opens
+//! past the clears and the Power Rank. In the first room the first in is
 //! shown its next portal closed; its Loot key starts the Cursed Skulls, the mini bosses' first,
 //! whose two waves an admin takes away, then the boss spot's; once those are done the closed portal
 //! goes and the open one comes, and the Loot key there teleports the player on. In a run of a
@@ -36,10 +37,12 @@ use libretrv_content::tables::{
 use libretrv_world::dungeon_runs::Prop;
 use libretrv_world::dungeons::{Kits, MemoryPieces};
 use libretrv_world::pads::PAD;
-use libretrv_world::tower::LOBBY_NAME;
-use libretrv_world::tower::{Clears, Difficulty, NO_FLOOR, Rooted, Tower, TowerData};
+use libretrv_world::tower::{
+    Clears, Difficulty, LOBBY_NAME, NO_FLOOR, PINNACLE_ZONE, Rooted, Tower, TowerData,
+};
+use libretrv_world::zones::ZoneLayout;
 use libretrv_world::{BlockPos, WorldContent};
-use libretrvd::protocol::WORLD_REQUIREMENTS_NOT_MET;
+use libretrvd::protocol::{RUN_SCENARIO, WORLD_REQUIREMENTS_NOT_MET};
 use libretrvd::world::content::{LOBBY_ITEM_ID, LOBBY_LEVEL};
 
 use support::e2e::login;
@@ -184,7 +187,9 @@ fn tower(rooms: usize) -> Arc<Tower> {
     let sets = FloorSets {
         sets: sets.collect(),
     };
-    Arc::new(Tower::new(data, &sets, &kits, |_: &Rooted| Ok(room("room"))).unwrap())
+    // A Pinnacle's or the lobby's kit keeps its own name, so that a run names its Pinnacle's zone.
+    let rooted = |rooted: &Rooted| Ok(room(&rooted.kit));
+    Arc::new(Tower::new(data, &sets, &kits, rooted).unwrap())
 }
 
 /// The placeholder world content with an item catalog of the flux, a mastery whose level 1 gives
@@ -457,6 +462,16 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
     assert_ne!(run, lobby);
     let definition = libretrvd::reading::parse_world_data(second.world_data().unwrap()).unwrap();
     assert_eq!(i64::from(definition.level), LEVEL + 1);
+    // Its hexes are as deep as wide, as the client's cells need, and its fourth pad, the
+    // Pinnacle's, is the Pinnacle's zone.
+    let [wide, deep] = definition.scenario.hex_size;
+    assert_eq!(wide, deep);
+    let layout = ZoneLayout::new(&definition.layout(), definition.seed);
+    let zone_of = |pad: i32| {
+        let at = layout.warped_zone_at((pad * PAD + PAD / 2) as f32, (PAD / 2) as f32);
+        definition.scenario.zones[at.unwrap()].name.as_str()
+    };
+    assert_eq!([0, 3].map(zone_of), [RUN_SCENARIO.1, PINNACLE_ZONE]);
     let x = second.own_position().unwrap().x;
     assert!((0.0..PAD as f32).contains(&x), "{x}");
     let worlds = harness.server().worlds();

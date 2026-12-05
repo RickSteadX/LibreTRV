@@ -22,6 +22,7 @@ mod deals;
 mod dungeon_map;
 mod entry;
 mod lines;
+mod live_events;
 mod look;
 mod minigames;
 mod mobs;
@@ -60,7 +61,8 @@ pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, 
 pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
     DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, DUNGEON_OUTPOST, DUNGEON_RECIPE, MapRecord, cell_key,
-    dungeon_map_body, dungeon_map_body_with, map_records, map_type,
+    dungeon_map_body, dungeon_map_body_with, dungeon_map_cells, map_records, map_records_found,
+    map_type,
 };
 pub use self::entry::{
     CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, PlazaPlacement,
@@ -71,6 +73,9 @@ pub use self::lines::FileError;
 #[cfg(test)]
 pub(crate) use self::lines::write_lines;
 pub(crate) use self::lines::{JsonLines, open};
+#[cfg(test)]
+pub(crate) use self::live_events::testing as live_events_testing;
+pub use self::live_events::{CHAOS_CRAFTER, EventSchedule, Events, SCHEDULE_COMPONENT};
 pub use self::look::{
     CustomHead, CustomHeads, GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON,
     POLE_POINT, Part, Restyle, STYLE_SLOTS, Style, Worn, applied_head, default_appearance_type,
@@ -140,6 +145,14 @@ pub struct EntryContext {
     /// The `worldpermissions` service's 0xE4, a club's world's zone records built at the entry;
     /// `None`, the captured one, in any other world.
     pub world_permissions: Option<Vec<u8>>,
+    /// The `scheduledeventservice`'s 0x2FA, the live events brought up to the entry
+    /// ([`EventSchedule`]); `None`, the captured one, for an entry rendered outside a world host.
+    pub live_events: Option<Vec<u8>>,
+    /// Components of the services the world added to the entry, built at the entry in place of
+    /// their own (a club's world's chests with the club's slots,
+    /// `crate::protocol::clubs::club_entry_bodies`): each the service's entity id, the component
+    /// and its body.
+    pub service_bodies: Vec<(u64, u64, Vec<u8>)>,
     /// The world's clock when the part rendered goes out ([`protocol::WorldTime`]): `WORLD_DATA`'s
     /// f9 and the `WORLD_004DBA16` after the own privilege event; `None`, the descriptor as built
     /// and no clock message, for an entry rendered outside a world host.
@@ -173,6 +186,8 @@ impl EntryContext {
             contests: None,
             challenge: None,
             world_permissions: None,
+            live_events: None,
+            service_bodies: Vec::new(),
             world_time: None,
         }
     }
@@ -215,6 +230,7 @@ impl fmt::Debug for EntryContext {
             .field("weekday", &self.weekday)
             .field("contests", &self.contests.as_ref().map(Vec::len))
             .field("challenge", &self.challenge.as_ref().map(Vec::len))
+            .field("live_events", &self.live_events.as_ref().map(Vec::len))
             .field("world_time", &self.world_time)
             .finish()
     }

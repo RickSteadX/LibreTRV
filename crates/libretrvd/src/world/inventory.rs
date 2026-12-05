@@ -19,7 +19,8 @@
 //! trvd serves the moves between the player's own containers, and `GiveTo` and `TakeFrom` naming
 //! a community chest's entity and its ServiceInventory (index 1041, [`Asked::Chest`]; OBSERVED on
 //! the rig, `GiveTo (chest, slot, count, 1041, 845, target)`), or a club chest's service and its
-//! 0x1A6 (index 211, the same form, INFERRED); a request naming
+//! 0x1A6 (index 211, the same form, INFERRED), and Clubits given into a club's vault (index 407,
+//! [`Asked::Donate`], the same form, INFERRED); a request naming
 //! any other entity (another player's) is not read. A move of the player's own into or out of its
 //! Escrow (index 113) is a trade's offer ([`Asked::Escrow`]): only a
 //! trade may fill or empty it, and the stack out goes to its category's container whatever
@@ -83,6 +84,14 @@ pub(crate) enum Asked {
         /// The move.
         request: ChestMove,
     },
+    /// Clubits given into the club's vault shown as `vault` (`GiveTo` naming its entity and the
+    /// vault's index, 407): the source container, its slot and how many.
+    Donate {
+        /// The vault's entity.
+        vault: EntityId,
+        /// Where from, and how many.
+        from: (ContainerKind, usize, u32),
+    },
     /// An offer's change: a move into or out of the player's own Escrow (index 113) in a trade
     /// at a trading post (`GiveTo` or `TakeFrom` naming it).
     Escrow {
@@ -140,6 +149,9 @@ pub(crate) fn item_place(index: i64, slot: i64) -> Option<(ContainerKind, usize)
     }
 }
 
+/// The container index of a club's vault, `ClubVault` (FACT, the component index of 0x32E).
+const CLUB_VAULT_INDEX: i64 = 407;
+
 /// Whether a move's container index names a chest's storage: a community chest's
 /// ServiceInventory (1041) or a club chest's (211).
 fn chest_index(index: i64) -> bool {
@@ -194,6 +206,13 @@ pub(crate) fn read(
                 to: slot(3)?,
                 count: count(4)?,
             }
+        }
+        // Into a club's vault: its service and the vault's index (`club_fixtures`).
+        GIVE_TO if int(3)? == CLUB_VAULT_INDEX && entity(0).is_err() => {
+            return Ok(Asked::Donate {
+                vault: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
+                from: (field_4()?, slot(1)?, count(2)?),
+            });
         }
         // Into a community chest or a club's: the chest's service and its ServiceInventory
         // (libretrv_world::chests).

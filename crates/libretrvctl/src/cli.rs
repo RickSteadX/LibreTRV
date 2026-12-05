@@ -431,7 +431,8 @@ pub enum CollectionCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// The collectable: its prefab path below prefabs/ (collections/mount/...), a style's
-        /// blueprint name or a skin's stem.
+        /// blueprint name, whole or short (`equipment_helm_neon_ninja_lunar` for
+        /// `equipment_helm_neon_ninja_lunar[Thelgmo].blueprint`), or a skin's stem.
         #[arg(value_parser = quiet::<CollectableKey>())]
         prefab: Option<CollectableKey>,
         /// The kind: every collectable of it without PREFAB.
@@ -921,8 +922,8 @@ pub enum GearCommand {
         /// A stat, NAME or NAME=AMOUNT (see GRANTS below); once for each.
         #[arg(long = "stat", value_name = "STAT", value_parser = quiet::<StatGiven>())]
         stats: Vec<StatGiven>,
-        /// The style, a look of the loot pool of the piece's type, by its blueprint (as `puppet
-        /// act style` takes it).
+        /// The style, a look of the loot pool of the piece's type, by its blueprint, whole (as
+        /// `puppet act style` takes it) or short, without its folder, `[author]` and `.blueprint`.
         #[arg(long, value_name = "STYLE", value_parser = quiet::<StyleName>())]
         style: Option<StyleName>,
         /// Skip the game's rules (an admin's override): a stat the piece does not roll, an amount

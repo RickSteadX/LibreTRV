@@ -40,7 +40,10 @@ pub enum BoardSource {
     MetaExperience,
     /// `xpallclasses`: experience over every class.
     XpAllClasses,
-    /// Any other class: delves, Geode mastery, clubs.
+    /// `ClubPowerRank`: clubs, by their members' power ranks (board 1100; WIKI the sum of the top
+    /// 50 members').
+    ClubPowerRank,
+    /// Any other class: delves, Geode mastery.
     Other { class: String },
 }
 
@@ -73,6 +76,7 @@ impl BoardSource {
             },
             "metaexperience" => Self::MetaExperience,
             "xpallclasses" => Self::XpAllClasses,
+            "clubpowerrank" => Self::ClubPowerRank,
             _ => Self::Other {
                 class: class.to_owned(),
             },

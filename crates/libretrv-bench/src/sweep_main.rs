@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use libretrv_bench::dungeons::{Options, sweep};
 
-/// LibreTRV dungeon sweep: each dungeon's exit portal, and a way into a sealed boss room.
+/// LibreTRV dungeon sweep: each dungeon's exit portal, and a way into a sealed boss room; with
+/// `--tower`, each Shadow Tower room played through to its Pinnacle's vault.
 #[derive(Parser)]
 #[command(name = "trv-dungeon-sweep", version = concat!(env!("CARGO_PKG_VERSION"), " (LibreTRV)"))]
 struct Cli {
@@ -38,6 +39,10 @@ struct Cli {
     /// Every event live, so that the events' kits are swept too.
     #[arg(long)]
     events: bool,
+    /// The Shadow Tower's room kits instead, each at every difficulty as a run of its room then
+    /// a floor's Pinnacle (`libretrv_bench::dungeons::tower`).
+    #[arg(long)]
+    tower: bool,
 }
 
 fn main() -> ExitCode {
@@ -63,6 +68,22 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if cli.tower {
+        return match runtime.block_on(libretrv_bench::dungeons::tower::sweep(&options)) {
+            Ok(rows)
+                if rows
+                    .iter()
+                    .all(libretrv_bench::dungeons::tower::Row::passes) =>
+            {
+                ExitCode::SUCCESS
+            }
+            Ok(_) => ExitCode::from(1),
+            Err(error) => {
+                eprintln!("trv-dungeon-sweep: {error:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match runtime.block_on(sweep(&options)) {
         Ok(rows) if rows.iter().all(libretrv_bench::dungeons::Row::passes) => ExitCode::SUCCESS,
         Ok(_) => ExitCode::from(1),

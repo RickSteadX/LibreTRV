@@ -48,6 +48,10 @@ dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
 # The vault (libretrv_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of
 # its player (the exe). OBSERVED: the official server showed a player opening a lock 0.1 s after the begin (boom).
 vault: {reach: 20, answer_ms: 100}
+# How many of a member's openings of a floor's vault at a difficulty drop the floor's `souls` (below) in a tower week.
+# WIKI: once ("for the first time each week"), the count when the key is absent. Ours: 3, the owner's playtest setting
+# (2026-12-05).
+souls_per_week: 3
 # By difficulty: the key the vault takes beside its prefab's own Delve Shadowkey (INFERRED from the item names; FACT,
 # the exe: the client takes the list the server sends), and its sign's title and text (FACT keys; INFERRED by name).
 keys: [item/shadowkey, item/shadowkey_hard, item/shadowkey_ultra]
@@ -67,7 +71,7 @@ molds: {prefabs: [placeable/crafting/shadowtower_shadowkey_interactive, placeabl
 # WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
 # kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
 # names which Titan's). loot: the vault's item (FACT names). souls: by difficulty, what a member's first
-# opening of the week of the vault drops (WIKI; ours). A Titan's phases are its prefab's 0x270 (FACT).
+# `souls_per_week` openings of the week of the vault drop (WIKI; ours). A Titan's phases are its prefab's 0x270 (FACT).
 # Every Titan walks at mobs.yaml's MovementSpeed 68, 6.8 blocks a second (OBSERVED 103-463 capture 2026-11-14: all
 # six births told 68, and each walking Titan chased at 6.80).
 # search: the Titan's 0x56 f6 in place of its prefab's, which its birth's frame tells; it takes a target within

@@ -19,6 +19,7 @@
 use libretrv_content::tables::MINING_DAMAGE_TYPE;
 use libretrv_store::{Aabb, AccountId, AreaId};
 
+use crate::club_world::ClubTemplate;
 use crate::clubs::{ClubId, SharedClubs};
 use crate::zones::ZoneLayout;
 
@@ -71,11 +72,12 @@ pub(crate) struct Rules<'a> {
 }
 
 /// A club's world's building rights: the club, trvd's one club book, which holds its ranks'
-/// permissions and its zones, and the world's zone grid.
+/// permissions and its zones, the world's template and its zone grid.
 #[derive(Clone, Copy)]
 pub(crate) struct ClubAccess<'a> {
     pub(crate) club: ClubId,
     pub(crate) book: &'a SharedClubs,
+    pub(crate) template: &'a ClubTemplate,
     pub(crate) zones: &'a ZoneLayout,
 }
 
@@ -88,9 +90,15 @@ impl ClubAccess<'_> {
         self.zones.cell_at(x, z).key()
     }
 
-    /// Whether `editor` may make a change of `cause` at `pos` ([`crate::clubs::Book::builds`]).
-    /// The book is read for this lookup alone.
+    /// Whether `editor` may make a change of `cause` at `pos`: never in a zone its template makes
+    /// unmodifiable (template 2's sea, [`ClubTemplate::unmodifiable`]), else as its club's rights
+    /// say ([`crate::clubs::Book::builds`]). The book is read for this lookup alone.
     pub(crate) fn allows(&self, editor: AccountId, pos: BlockPos, cause: EditCause) -> bool {
+        // Block columns, far below 2^24.
+        let (x, z) = (pos.x as f32 + 0.5, pos.z as f32 + 0.5);
+        if self.template.unmodifiable(self.zones, x, z) {
+            return false;
+        }
         let damage_type = match cause {
             EditCause::Place => PLACE_DAMAGE_TYPE,
             EditCause::Damage(damage_type) => damage_type,

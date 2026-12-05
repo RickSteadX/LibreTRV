@@ -16,10 +16,21 @@
 //! stair of blocks and glides (ours). The open air is the parts on the box's sides and top; the
 //! boss's room is the part where it stands (its spot, or the open cells nearest it), sealed when that is not
 //! the open air's. A portal carries a walk from its cell's part to where it takes a player.
+//!
+//! A Shadow Tower room is walked from where its players arrive ([`DungeonReach::walk_room`]), with
+//! no ground under it (its run's world is air but its rooms), its gates shut until the quests
+//! that open them have ended ([`crate::traps::gated`]) and its totems' bodies standing until their
+//! quests have ([`TOTEM_BODY`]): a quest spot's totem is reached when the walk meets the cells
+//! beside its body, the boss spot's once every quest spot's has ended, each gate whose quests all
+//! ended joins the parts on its sides, and once the boss spot's has ended the portals of the clear
+//! carry the walk too.
+
+use std::collections::BTreeSet;
 
 use crate::block_kinds::{CellClass, hardness, variant};
-use crate::dungeon_runs::{Portal, boss_of};
-use crate::dungeons::{DungeonCells, PlacedDungeon};
+use crate::dungeon_runs::{Gated, Portal, boss_of};
+use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
+use crate::geom::BlockPos;
 
 /// The block tool's power: it breaks a cell whose hardness is at most this (FACT, mining.md
 /// section 2.1).
@@ -43,12 +54,44 @@ const BURIED_REACH: i32 = 2;
 /// (ours).
 const CLIMB: i32 = 4;
 
+/// A cell's six neighbours, where a walk moves (module docs).
+/// The cells a Cursed Skulls totem's body takes from its spot's walk until its quest ends
+/// ([`crate::skulls`]): a ball of radius 1 on its feet at the spot's centre (FACT, the install's
+/// `quest_assault_trigger` capsule; INFERRED standing, `ability_entities::sweep`), which leaves no
+/// player room in its cell or the four beside it, at its feet and its head; the diagonal cells
+/// pass (ours).
+pub const TOTEM_BODY: [[i32; 3]; 10] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+    [0, 1, 0],
+    [1, 1, 0],
+    [-1, 1, 0],
+    [0, 1, 1],
+    [0, 1, -1],
+];
+
+const SIDES: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
 /// Where a player walks in a dungeon (module docs): its box, a cell wider all round, and what
 /// each cell of it is.
 pub struct DungeonReach {
     low: [i32; 3],
     size: [i32; 3],
     boss: Option<[i32; 3]>,
+    /// Its boss spot (tag 4), where a room's last totem stands.
+    boss_spot: Option<[i32; 3]>,
+    /// Its quest spots (tag 3), in placing order.
+    quests: Vec<[i32; 3]>,
     /// The cell above the root's plug, its entrance (ours, [`crate::dungeon_runs::start_of`]).
     entrance: [i32; 3],
     /// Whether a player passes the cell.
@@ -65,12 +108,72 @@ pub struct DungeonReach {
     stands: Vec<[i32; 3]>,
     /// By part: whether it is the boss's room.
     room: Vec<bool>,
+    /// By cell: the gate it belongs to, counted from 1 ([`DungeonReach::of_room`]); 0 for none.
+    gate: Vec<u32>,
+}
+
+/// How the clear of a Shadow Tower room goes for the players who arrive in it
+/// ([`DungeonReach::walk_room`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomWalk {
+    /// By part: whether the walk meets it once every quest it reaches has ended.
+    carried: Vec<bool>,
+    /// The quest spots (tag 3) whose totems its players reach, in the order reached.
+    pub ended: Vec<[i32; 3]>,
+    /// The quest spots whose totems they never reach.
+    pub unreached: Vec<[i32; 3]>,
+    /// Whether they reach the boss spot's totem once every quest spot's has ended; `None` for a
+    /// room with no boss spot.
+    pub boss: Option<bool>,
+    /// The gates, by index of the room's, that never open.
+    pub shut: Vec<usize>,
+}
+
+impl RoomWalk {
+    /// Whether its players end every quest of the room: each quest spot's, then its boss spot's.
+    #[must_use]
+    pub fn clears(&self) -> bool {
+        self.unreached.is_empty() && self.boss != Some(false)
+    }
 }
 
 impl DungeonReach {
-    /// Where a player walks in `dungeon`, whose cells are `cells` (module docs).
+    /// Where a player walks in `dungeon`, whose cells are `cells` (module docs), its doors open.
     #[must_use]
     pub fn of(dungeon: &PlacedDungeon, cells: &DungeonCells) -> Self {
+        let ground = (!dungeon.in_air()).then(|| dungeon.floor());
+        Self::build(dungeon, cells, ground, &[])
+    }
+
+    /// Where a player walks in `dungeon`, a Shadow Tower room whose cells are `cells`, whose
+    /// gates are `gates` and whose Cursed Skulls' totems stand at `totems`: no ground under it,
+    /// its run's world being air but its rooms ([`crate::pads`]), and each gate's cells and each
+    /// totem's body ([`TOTEM_BODY`]) a part of their own, which joins the parts on its sides once
+    /// it opens or goes ([`DungeonReach::walk_room`]).
+    #[must_use]
+    pub fn of_room(
+        dungeon: &PlacedDungeon,
+        cells: &DungeonCells,
+        gates: &[Gated],
+        totems: &[[i32; 3]],
+    ) -> Self {
+        let bodies = totems.iter().map(|&at| Gated {
+            cells: (TOTEM_BODY.iter())
+                .map(|&[dx, dy, dz]| BlockPos::new(at[0] + dx, at[1] + dy, at[2] + dz))
+                .collect(),
+            quests: vec![at],
+        });
+        let gates: Vec<Gated> = gates.iter().cloned().chain(bodies).collect();
+        Self::build(dungeon, cells, None, &gates)
+    }
+
+    /// Its cells, the air outside the dungeon's own cells over `ground` (everywhere without one).
+    fn build(
+        dungeon: &PlacedDungeon,
+        cells: &DungeonCells,
+        ground: Option<i32>,
+        gates: &[Gated],
+    ) -> Self {
         let (low, high) = dungeon.bounds();
         let low = [low[0] - 1, (low[1] - 1).max(0), low[2] - 1];
         let high = [high[0] + 1, (high[1] + 1).min(255), high[2] + 1];
@@ -84,6 +187,11 @@ impl DungeonReach {
             low,
             size,
             boss: boss_of(dungeon),
+            boss_spot: dungeon.boss_spot().map(|(at, _)| at),
+            quests: (dungeon.spots().into_iter())
+                .filter(|(spot, _)| *spot == Spot::Quest)
+                .map(|(_, at)| at)
+                .collect(),
             entrance: [origin_x, origin_y + 1, origin_z],
             passes: vec![false; total],
             air: vec![false; total],
@@ -92,8 +200,15 @@ impl DungeonReach {
             open: Vec::new(),
             stands: Vec::new(),
             room: Vec::new(),
+            gate: vec![0; total],
         };
-        let ground = (!dungeon.in_air()).then(|| dungeon.floor());
+        for (number, gated) in (1..).zip(gates) {
+            for at in &gated.cells {
+                if let Some(index) = reach.index(at.to_array()) {
+                    reach.gate[index] = number;
+                }
+            }
+        }
         for x in low[0]..=high[0] {
             for z in low[2]..=high[2] {
                 // Outside the column's cells, the open air over the floor.
@@ -143,21 +258,15 @@ impl DungeonReach {
             self.part[start] = parts;
             stack.push(self.at(start));
             while let Some([x, y, z]) = stack.pop() {
-                for [dx, dy, dz] in [
-                    [1, 0, 0],
-                    [-1, 0, 0],
-                    [0, 1, 0],
-                    [0, -1, 0],
-                    [0, 0, 1],
-                    [0, 0, -1],
-                ] {
+                for [dx, dy, dz] in SIDES {
                     let next = [x + dx, y + dy, z + dz];
                     let d: [i32; 3] = std::array::from_fn(|axis| next[axis] - self.low[axis]);
                     if d[0] < 0 || d[1] < 0 || d[2] < 0 || d[0] >= sx || d[1] >= sy || d[2] >= sz {
                         continue;
                     }
                     let index = usize::try_from((d[2] * sy + d[1]) * sx + d[0]).unwrap_or(0);
-                    if self.passes[index] && self.part[index] == 0 {
+                    let same = self.gate[index] == self.gate[start];
+                    if self.passes[index] && self.part[index] == 0 && same {
                         self.part[index] = parts;
                         stack.push(next);
                     }
@@ -178,7 +287,12 @@ impl DungeonReach {
 
     /// The part of `at`, if a player passes it.
     fn part_at(&self, at: [i32; 3]) -> Option<usize> {
-        let part = self.part[self.index(at)?];
+        self.part_of_index(self.index(at)?)
+    }
+
+    /// The part of the cell at `index`, if a player passes it.
+    fn part_of_index(&self, index: usize) -> Option<usize> {
+        let part = *self.part.get(index)?;
         (part != 0).then(|| usize::try_from(part).unwrap_or(0))
     }
 
@@ -286,6 +400,149 @@ impl DungeonReach {
         })
     }
 
+    /// How the clear of this room ([`DungeonReach::of_room`] with `gates`) goes for players who
+    /// arrive at `arrival` (module docs): from the parts where they stand, carried by
+    /// `teleporters`, each quest spot (tag 3) whose place the walk meets ends, then the boss
+    /// spot's once all have, a gate whose quests all ended joins the parts on its sides, and once
+    /// the boss spot's has ended (or the room has none) its clear's `exits` carry it too.
+    #[must_use]
+    pub fn walk_room(
+        &self,
+        arrival: [f32; 3],
+        gates: &[Gated],
+        totems: &[[i32; 3]],
+        teleporters: &[Portal],
+        exits: &[Portal],
+    ) -> RoomWalk {
+        let parts = self.open.len();
+        let mut carried = vec![false; parts];
+        for part in self.place_of(cell_of(arrival)).into_iter() {
+            if let Some(part) = self.part_at(part) {
+                carried[part] = true;
+            }
+        }
+        // Each gate's part, and a part beside it, by the gate's index.
+        let mut sides: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+        for (index, &gate) in self.gate.iter().enumerate() {
+            let (Some(gate), Some(part)) = (gate.checked_sub(1), self.part_of_index(index)) else {
+                continue;
+            };
+            let [x, y, z] = self.at(index);
+            for [dx, dy, dz] in SIDES {
+                let beside = self.part_at([x + dx, y + dy, z + dz]);
+                if let Some(beside) = beside.filter(|&beside| beside != part) {
+                    sides.insert((usize::try_from(gate).unwrap_or(0), part, beside));
+                }
+            }
+        }
+        let quests: Vec<[i32; 3]> = self.quests.clone();
+        let mut ended: Vec<[i32; 3]> = Vec::new();
+        let mut open = vec![false; gates.len() + totems.len()];
+        let mut boss = false;
+        // A spot's totem is met beside its body, else at its place.
+        let meets = |carried: &[bool], at: [i32; 3]| {
+            let totem = totems.iter().position(|&totem| totem == at);
+            let body = totem.map(|totem| gates.len() + totem);
+            let beside = sides.iter().filter(|side| Some(side.0) == body);
+            let places = self.place_of(at).into_iter();
+            let mut places = places.filter_map(|at| self.part_at(at));
+            beside.clone().any(|side| carried[side.2])
+                || (beside.count() == 0 && places.any(|part| carried[part]))
+        };
+        loop {
+            let mut grew = false;
+            let cleared = boss || self.boss_spot.is_none();
+            let exits = exits.iter().filter(|_| cleared);
+            for portal in teleporters.iter().chain(exits) {
+                let from = self.part_at(cell_of(portal.at));
+                let to = self.part_at(cell_of(portal.to));
+                if let (Some(from), Some(to)) = (from, to)
+                    && carried[from]
+                    && !carried[to]
+                {
+                    carried[to] = true;
+                    grew = true;
+                }
+            }
+            for &(gate, part, beside) in &sides {
+                if open[gate] && carried[part] != carried[beside] {
+                    (carried[part], carried[beside]) = (true, true);
+                    grew = true;
+                }
+            }
+            for &at in &quests {
+                if !ended.contains(&at) && meets(&carried, at) {
+                    ended.push(at);
+                    grew = true;
+                }
+            }
+            let all = ended.len() == quests.len();
+            if let Some(at) = self.boss_spot.filter(|_| all && !boss)
+                && meets(&carried, at)
+            {
+                boss = true;
+                grew = true;
+            }
+            for (gate, gated) in gates.iter().enumerate() {
+                let due =
+                    !gated.quests.is_empty() && gated.quests.iter().all(|at| ended.contains(at));
+                if due && !open[gate] {
+                    open[gate] = true;
+                    grew = true;
+                }
+            }
+            // A totem goes at its quest's end.
+            for (index, at) in totems.iter().enumerate() {
+                let gone = ended.contains(at) || (boss && self.boss_spot == Some(*at));
+                if gone && !open[gates.len() + index] {
+                    open[gates.len() + index] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let unreached = quests
+            .iter()
+            .filter(|at| !ended.contains(at))
+            .copied()
+            .collect();
+        let shut = (0..gates.len()).filter(|&gate| !open[gate]).collect();
+        RoomWalk {
+            carried,
+            ended,
+            unreached,
+            boss: self.boss_spot.map(|_| boss),
+            shut,
+        }
+    }
+
+    /// Whether `walk`, of this room, meets the place `at` once it has ended every quest it
+    /// reaches: its cell's part, or in a block the open cells nearest it.
+    #[must_use]
+    pub fn walked(&self, walk: &RoomWalk, at: [f32; 3]) -> bool {
+        let places = self.place_of(cell_of(at)).into_iter();
+        let mut parts = places.filter_map(|at| self.part_at(at));
+        parts.any(|part| walk.carried.get(part).copied().unwrap_or(false))
+    }
+
+    /// Whether a player passes the cell of the place `at`: it lies in no block.
+    #[must_use]
+    pub fn passes(&self, at: [f32; 3]) -> bool {
+        self.part_at(cell_of(at)).is_some()
+    }
+
+    /// Whether a player stands at `at`: air at its feet and head, and a floor one or two blocks
+    /// under its feet (as [`crate::pads`]'s arrivals stand).
+    #[must_use]
+    pub fn stands(&self, at: [f32; 3]) -> bool {
+        let [x, y, z] = cell_of(at);
+        let air = |y| self.index([x, y, z]).is_some_and(|index| self.air[index]);
+        let floor = |y| self.index([x, y, z]).is_some_and(|index| self.floor[index]);
+        air(y) && air(y + 1) && (floor(y - 1) || floor(y - 2))
+    }
+
     /// A cell to stand a portal on in the boss's room, nearest its spot (a block of height counting
     /// as 4 across): air with air over it and a floor under it, 3 blocks across from the spot and
     /// from each of `taken` where the room has such a cell (ours).
@@ -300,6 +557,31 @@ impl DungeonReach {
     #[must_use]
     pub fn stand_at_entrance(&self, taken: &[[i32; 3]]) -> Option<[i32; 3]> {
         self.stand_near(&self.open, self.entrance, taken)
+    }
+
+    /// The cells to stand a portal on, nearest `near` first as [`DungeonReach::stand_by_boss`]
+    /// weighs them, those 3 blocks (`PORTAL_GAP`) from `taken` before those beside it, in any
+    /// part but a gate's or a totem's body ([`DungeonReach::of_room`]): a room's ways in
+    /// ([`crate::pads`]).
+    #[must_use]
+    pub fn stands_near(&self, near: [i32; 3], taken: &[[i32; 3]]) -> Vec<[i32; 3]> {
+        let across = |a: [i32; 3], b: [i32; 3]| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
+        let fits = |at: [i32; 3], gap: i32| taken.iter().all(|&other| across(at, other) >= gap);
+        let cells = 0..self.part.len();
+        let cells = cells.filter(|&index| self.part[index] != 0 && self.gate[index] == 0);
+        let stands = cells.filter_map(|index| {
+            let at = self.at(index);
+            let up = self.index([at[0], at[1] + 1, at[2]])?;
+            let down = self.index([at[0], at[1] - 1, at[2]])?;
+            (self.air[index] && self.air[up] && self.floor[down] && fits(at, 1)).then_some(at)
+        });
+        let distance = |at: &[i32; 3]| {
+            let [dx, dy, dz] = std::array::from_fn(|axis| at[axis] - near[axis]);
+            dx * dx + (CLIMB * dy).pow(2) + dz * dz
+        };
+        let mut stands: Vec<[i32; 3]> = stands.collect();
+        stands.sort_by_key(|&at| (!fits(at, PORTAL_GAP), distance(&at), at));
+        stands
     }
 
     fn stand_near(&self, parts: &[bool], near: [i32; 3], taken: &[[i32; 3]]) -> Option<[i32; 3]> {

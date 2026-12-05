@@ -10,7 +10,10 @@
 //! a ranking kept `cache_ms` (data/leaderboards.yaml), and a session's requests past
 //! `requests_per_s` with a burst of `request_burst` are answered Throttled without a read. Any
 //! other board answers with no rows. A Friends request ranks the accounts it names and the player's
-//! among themselves. A player keeps up to `favorites_max` favourite boards in its profile's `extra`
+//! among themselves. Board 1100, Club Power Rank, ranks clubs, not players ([`WorldHost::club_ranked`]):
+//! each live club by the sum of its best members' power ranks (data/clubs.yaml
+//! `power_rank_members`, WIKI 50), read at the request, its answer's f10 set and its own row the
+//! player's primary club's (FACT `FUN_140349be0`). A player keeps up to `favorites_max` favourite boards in its profile's `extra`
 //! ([`FAVORITES_KEY`]), shown in its own 0x2D4 f1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -62,6 +65,8 @@ enum Kept {
     Slot(usize),
     /// The sum of its parts' (FACT `Composite`, INFERRED its kind 0 a sum).
     Sum(Vec<Kept>),
+    /// The clubs, each by its members' power ranks (`ClubPowerRank`).
+    Clubs,
 }
 
 /// What moves the score slots besides the counters, each a value its slots hold or a gain.
@@ -168,6 +173,10 @@ impl Boards {
                 }
                 (&BoardSource::Tower { set, difficulty }, ALL_TIME) => {
                     Some(Source::Tower(set, difficulty))
+                }
+                (BoardSource::ClubPowerRank, _) => {
+                    boards.kept.insert(board.id, Kept::Clubs);
+                    continue;
                 }
                 _ => continue,
             };
@@ -369,7 +378,16 @@ impl WorldHost {
                     }
                     _ => rows,
                 };
-                let own = rows.iter().position(|row| row.id == account);
+                let clubs = matches!(self.boards.kept.get(&asked.board), Some(Kept::Clubs));
+                // A club board's own row is the player's primary club's (FACT `FUN_140349be0`).
+                let mine = if clubs {
+                    self.club_badge(AccountId(account))
+                        .primary
+                        .map_or(0, |(club, _)| club.0)
+                } else {
+                    account
+                };
+                let own = rows.iter().position(|row| row.id == mine);
                 let last = rows.len();
                 let span = match asked.ask {
                     BoardAsk::Page(first, end) => {
@@ -388,7 +406,11 @@ impl WorldHost {
                 debug!(rows = span.len(), of = last, "a leaderboard answered");
                 let size = i32::try_from(last).unwrap_or(i32::MAX);
                 let own = own.map(|own| &rows[own]);
-                protocol::board_entries(head(size), &rows[span], own, BOARD_OK)
+                if clubs {
+                    protocol::club_board_entries(head(size), &rows[span], own)
+                } else {
+                    protocol::board_entries(head(size), &rows[span], own, BOARD_OK)
+                }
             }
             Err(error) => {
                 warn!(%error, "a leaderboard's ranking did not read");
@@ -414,6 +436,8 @@ impl WorldHost {
                 let board = def.board;
                 (Ranked::Board { board, period_ends }, period_ends)
             }
+            // The clubs rank by `club_ranked`, never as accounts.
+            Kept::Clubs => return Ok(HashMap::new()),
             Kept::Sum(ref parts) => {
                 let mut sum: HashMap<AccountId, Standing> = HashMap::new();
                 for part in parts {
@@ -443,7 +467,7 @@ impl WorldHost {
                     Some(held) => held.score,
                     None => continue,
                 },
-                Kept::Sum(_) => unreachable!("a sum is returned above"),
+                Kept::Sum(_) | Kept::Clubs => unreachable!("a sum is returned above"),
             };
             if score <= 0.0 {
                 by_account.remove(&member.account);
@@ -501,6 +525,9 @@ impl WorldHost {
     ) -> Result<Vec<BoardRow>, StoreError> {
         let boards = Arc::clone(&self.boards);
         let kept = &boards.kept[&board];
+        if matches!(kept, Kept::Clubs) {
+            return self.club_ranked(store);
+        }
         let standings = self.standings(store, kept, wall)?.into_values();
         let mut standings: Vec<Standing> = standings.collect();
         let lower = matches!(*kept, Kept::Slot(slot) if boards.def(slot).lower);
@@ -524,6 +551,65 @@ impl WorldHost {
             name: protocol::account_name(standing.name.as_deref(), standing.account.0),
         });
         Ok(numbered(rows.collect()))
+    }
+
+    /// Board 1100's ranking (module docs): each live club with a score above 0, higher first, then
+    /// the lower club id, named by the club's name. A member's power rank is its live class's in
+    /// this world, else the one its club roster keeps from its last world entry (part D's member
+    /// f12, when above 0), else the stored one of the class whose power rank rose last (WIKI: the
+    /// class of its last world change, login or logout).
+    fn club_ranked(&mut self, store: &mut Store) -> Result<Vec<BoardRow>, StoreError> {
+        let Some(clubs) = self.clubs.clone() else {
+            return Ok(Vec::new());
+        };
+        let mut ranks: HashMap<AccountId, (i64, f64)> = HashMap::new();
+        let classes = (self.boards.fed.iter())
+            .filter(|(source, _)| matches!(source, Source::PowerRank(_)))
+            .flat_map(|(_, slots)| slots.iter().map(|&slot| self.boards.def(slot).board));
+        for board in classes.collect::<Vec<_>>() {
+            let stored = store.metrics().ranking(Ranked::Board {
+                board,
+                period_ends: 0,
+            })?;
+            for standing in stored {
+                let held = ranks.entry(standing.account).or_insert((i64::MIN, 0.0));
+                if (standing.at, standing.score) > (held.0, held.1) {
+                    *held = (standing.at, standing.score);
+                }
+            }
+        }
+        let live: Vec<(AccountId, SessionId)> = (self.members.iter())
+            .map(|(&session, member)| (member.account, session))
+            .collect();
+        let mut live_ranks: HashMap<AccountId, f64> = HashMap::new();
+        for (account, session) in live {
+            if let Some(rank) = self.registry.power_rank(session) {
+                live_ranks.insert(account, rank as f64);
+            }
+        }
+        let book = clubs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let scored = book.clubs().map(|club| {
+            let members = (club.members.iter()).filter(|(_, member)| member.rank.is_member());
+            let held = members.filter_map(|(account, member)| {
+                let kept = (member.power_rank > 0).then_some(member.power_rank as f64);
+                (live_ranks.get(account).copied())
+                    .or(kept)
+                    .or_else(|| Some(ranks.get(account)?.1))
+            });
+            let score = book.data().club_power_rank(held.collect());
+            BoardRow {
+                id: club.id.0,
+                score,
+                position: 0,
+                rank: 0,
+                name: club.name.clone(),
+            }
+        });
+        let mut rows: Vec<BoardRow> = scored.filter(|row| row.score > 0.0).collect();
+        rows.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
+        Ok(numbered(rows))
     }
 
     /// At the end of a board's period, every member's scores written, then started again at 0,
@@ -625,6 +711,11 @@ impl WorldHost {
             }
             Some(Kept::Sum(_)) if kept => {
                 return Err(format!("board {board} sums other boards: clear those"));
+            }
+            Some(Kept::Clubs) => {
+                return Err(format!(
+                    "board {board} ranks clubs by their members' power ranks"
+                ));
             }
             Some(_) => 0,
         };

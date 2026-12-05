@@ -241,6 +241,7 @@ impl WorldHost {
         self.deliver_frame(session, vec![refresh], Delivery::Reliable);
         self.end_pass();
         info!(account = %account, system, ?ask, "a progression request taken");
+        self.count_progression(session, ask);
         if !change.pay.is_empty() {
             match self.give_claim(store, account, &change.pay, Claiming::Items, &[]) {
                 Ok(gave) => self.tell_gave(account, gave),

@@ -13568,7 +13568,6 @@ fn a_players_turret_throws_its_own_shell_as_a_mob_throws_on_its_action_time() {
         thrower: Some(Box::new(BrainThrow {
             thrower,
             state: "throw".into(),
-            plays: false,
             unknown: false,
             lead: 1.0,
             arc: 0,
@@ -13722,7 +13721,6 @@ fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() 
         thrower: Some(Box::new(BrainThrow {
             thrower,
             state: "throw".into(),
-            plays: false,
             unknown: false,
             lead: 1.0,
             arc: 0,
@@ -16884,7 +16882,12 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
     let Some(real) = installed() else { return };
     let mut seed = titan_seed(&real, 6);
     let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
-    let most = most(1e6);
+    // A HealthRegen of 10, without which no health comes back (FACT `FUN_1408c2810`).
+    let most = |seed: PlayerSeed| {
+        let mut seed = most(1e6)(seed);
+        seed.base_stats[crate::stats::HEALTH_REGEN] = 10.0;
+        seed
+    };
     let (alice, bob) = (rig.join_seeded(1, most), rig.join_seeded(2, most));
     let share = 0.02 * rig.registry.player_health(SessionId(1)).unwrap().max;
     hits_for(&mut seed, 100.0);

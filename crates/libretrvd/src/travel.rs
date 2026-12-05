@@ -21,8 +21,10 @@
 //! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
 //!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
 //!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
-//!   ([`end_idle_club_worlds`]): members of rank 3 and up enter it, and admins, who visit
-//!   ([`crate::clubs::admits`]); anyone else is refused `WORLD_NOT_FOUND`.
+//!   ([`end_idle_club_worlds`]): anyone the club did not block enters it, a visitor when it
+//!   holds no place in the club; a vault club's members alone enter its world; neither past its
+//!   room; admins always ([`crate::clubs::admits`]). A blocked player is refused
+//!   `WORLD_BLOCKED`, a full world `WORLD_FULL`, anyone else `WORLD_NOT_FOUND`.
 //!
 //! [`change_world`] lets a tier's, the lobby's or the Sky Realm's join through only when the
 //! player's power rank and, from level 13, its Light reach its level's
@@ -882,8 +884,9 @@ pub(crate) async fn end_idle_worlds(
     }
 }
 
-/// Runs [`end_idle_runs`], [`end_idle_minigames`], [`end_idle_club_worlds`],
-/// [`end_expired_worlds`] and [`end_idle_worlds`] every [`RUN_CHECK`] until trvd shuts down.
+/// Runs the clubs' fixture auto-pay (`crate::clubs::auto_pay`), [`end_idle_runs`],
+/// [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`] and
+/// [`end_idle_worlds`] every [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
     shared.tracker.spawn(async move {
@@ -893,6 +896,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
             tokio::select! {
                 () = watched.shutdown.cancelled() => break,
                 _ = check.tick() => {
+                    crate::clubs::auto_pay(&watched, unix_now() * 1000).await;
                     end_idle_runs(&watched, Instant::now).await;
                     end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
@@ -968,9 +972,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Minigame => Some(serve_minigame(shared, session.account.id).await?),
         Destination::Tutorial => Some(serve_tutorial(shared).await?),
         Destination::Club(club) => {
-            if !crate::clubs::admits(shared, session, club) {
-                return Err(protocol::WORLD_NOT_FOUND);
-            }
+            crate::clubs::admits(shared, session, club)?;
             Some(serve_club(shared, club).await?)
         }
     }
@@ -1448,6 +1450,10 @@ mod tests {
             .store_path(dir.path().join("trvd.db"))
             .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
             .dungeons(crate::world::host::tests::one_room_kits())
+            // Its lair has a boss to strike: no spot draws Cursed Skulls in place of one.
+            .world_content(crate::world::host::tests::without_skulls(
+                crate::world::tables::placeholder(),
+            ))
             .world_idle_stop(Some(idle))
             .start()
             .await

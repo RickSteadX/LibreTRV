@@ -924,3 +924,140 @@ fn a_good_karma_monkey_gives_its_adventure() {
     assert!(accept.windows(KARMA.len()).any(|w| w == KARMA.as_bytes()));
     assert!(accept.windows(8).any(|w| w == monkey.0.to_le_bytes()));
 }
+
+/// The owner's report: mined Formicite never counted toward its Agency adventure, whose `metric`
+/// step watches FormiciteMined (38), a counter nothing fed. Each Formicite ore broken by the block
+/// tool, its cube flying into the bag, now raises it, told in the next 0x1F2 delta for the client
+/// to count from (its progress the counter less the hold's f2); the second one meets the goal at
+/// the same tick, which completes the adventure and raises AdventuresCompleted (70) in the same
+/// delta.
+#[test]
+fn mined_formicite_counts_toward_its_adventure_and_the_completion_counts_too() {
+    use libretrv_content::kiwi::{self, ChunkCells};
+    use libretrv_content::tables::{activity_category, player_metric};
+    use libretrv_entity::{Change, UpdateView, Val};
+    const FORMICITE: &str = "adventure_candoria_formicite_01";
+    const ORE: &str = "item/crafting/ore_uncommon";
+    let (mined, completed) = (
+        player_metric("FormiciteMined"),
+        player_metric("AdventuresCompleted"),
+    );
+    let (mined, completed) = (mined.unwrap(), completed.unwrap());
+
+    // Two Formicite ores (value 1) in the grass of a column past the hub's plaza.
+    let ores = [[88, 40, 64], [89, 40, 64]];
+    let mut column = columns::tests::synthetic_column(40, 0);
+    for [x, y, z] in ores {
+        let chunk = &mut column.chunks[y as usize / kiwi::CHUNK_EDGE];
+        let at = ChunkCells::index(
+            x as usize - 80,
+            y as usize % kiwi::CHUNK_EDGE,
+            z as usize - 64,
+        );
+        let ore = Cell {
+            kind: libretrv_world::adventure::ORE_KIND,
+            data: 1,
+            light: 0,
+        };
+        chunk.cells.as_mut().unwrap().set(at.unwrap(), ore);
+    }
+    let mut entry = columns::tests::sample_entry();
+    entry.push(columns::tests::entry_column(80, 64, &column));
+
+    let mut content = content();
+    let mut items = content.items.items.clone();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(ORE)
+    });
+    content = content.with_items(ItemCatalog::from_items(items));
+    let mut book = Activities::clone(&content.activities);
+    let adventure = Activity {
+        id: FORMICITE.into(),
+        category: activity_category::AGENCY,
+        claim: CLAIM.into(),
+        duration: 64_800.0,
+        objective: Objective {
+            kind: "metric".into(),
+            metric: Some(mined),
+            count: 2,
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(FORMICITE.into(), adventure);
+    content.activities = Arc::new(book);
+    let model = columns::HubModel::from_entry(&entry).unwrap();
+    let block_entities = model.block_entities();
+    let map = MapStream {
+        terrain: model.terrain(&content.blocks).unwrap(),
+        block_entities,
+        settings: None,
+        objects: Vec::new(),
+    };
+    let mut f =
+        Fixture::start_with_content(Some(map), synthetic(), None, FIRST_ID, Arc::new(content));
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let session = SessionId(1);
+    f.host
+        .accept_adventure(&mut f.store, session, FORMICITE, (0, true))
+        .unwrap();
+    f.moved(1, [88.5, 41.0, 66.5]);
+    let start = Instant::now();
+    f.host.think(&mut f.store, start);
+    drain(&mut to_alice);
+
+    // The 0x1F2 deltas told among `frames`, each `(index, value)`.
+    let told = |frames: &[Vec<RawMessage>]| -> Vec<Vec<(u64, Val)>> {
+        let updates = frames.iter().flatten();
+        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let deltas = updates.filter_map(|message| {
+            let run = message.field(1)?.value.as_bytes()?.to_vec();
+            let update = UpdateView::parse(&run).ok()?;
+            let patch = update.component(protocol::METRICS_COMPONENT)?.patch(0, 0)?;
+            let set = patch
+                .entries
+                .into_iter()
+                .map(|(index, change)| match change {
+                    Change::Update(value) | Change::Replace(value) => (index, value),
+                });
+            Some(set.collect())
+        });
+        deltas.collect()
+    };
+    let completion = |frames: &[Vec<RawMessage>]| {
+        (frames.iter()).any(|frame| names(frame).contains(&"OnCompletedObjective".to_owned()))
+    };
+    let mut mine = |f: &mut Fixture, pos: [i32; 3], at: Instant| {
+        f.host
+            .build(&mut f.store, session, BuildRequest::Destroy { pos }, at);
+        f.host.think(&mut f.store, at);
+        drain_frames(&mut to_alice)
+    };
+
+    let frames = mine(&mut f, ores[0], start + Duration::from_secs(2));
+    let bag = f.host.registry().inventory(session).unwrap();
+    assert_eq!(bag.count_of(ORE), 1, "the ore's cube collects itself");
+    let destroyed = player_metric("BlocksDestroyed").unwrap() as u64;
+    let both = vec![(destroyed, Val::Int(1)), (mined as u64, Val::Int(1))];
+    assert_eq!(told(&frames), [both]);
+    assert!(!completion(&frames));
+    let frames = mine(&mut f, ores[1], start + Duration::from_secs(4));
+    assert!(completion(&frames), "the goal met at the tick");
+    let [delta] = &told(&frames)[..] else {
+        panic!("one 0x1F2 delta");
+    };
+    assert!(delta.contains(&(mined as u64, Val::Int(2))), "{delta:?}");
+    assert!(
+        delta.contains(&(completed as u64, Val::Int(1))),
+        "{delta:?}"
+    );
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.reached(FORMICITE));
+}

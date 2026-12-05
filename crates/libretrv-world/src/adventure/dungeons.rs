@@ -112,8 +112,16 @@ pub const NEAR_MARGIN: i32 = 64;
 /// ([`AdventureGround::profile`]); ours.
 pub const PLACING_VERSION: u32 = 8;
 
-/// The hexes the map's dungeon list covers: this many rings around the spawn's hex (ours).
+/// The hexes the map's dungeon list covers from the world's load: this many rings around the
+/// spawn's hex (ours). The dungeons past them join it as players come near
+/// ([`AdventureGround::dungeons_near`]).
 pub const MAP_RINGS: u32 = 6;
+
+/// How near a player a dungeon's map record comes onto the map, in blocks across the ground
+/// (ours). OBSERVED: the official server added a record with its player 85 to 300 blocks away,
+/// median 232, p75 272 (aw and na, 1,231 records); it must be there before the client's fog
+/// clears its cell, at 144 blocks and a cell's half diagonal past it (`crate::explored`).
+pub const MAP_REACH: f32 = 256.0;
 
 /// The most map columns whose nearby dungeons a ground keeps before it starts anew (ours).
 const MEMO: usize = 4_096;
@@ -1524,8 +1532,33 @@ impl AdventureGround {
         })
     }
 
+    /// The dungeons past the [`MAP_RINGS`] of the spawn's hex whose map records
+    /// ([`PlacedDungeon::record_spot`]) lie within [`MAP_REACH`] of the column `(x, z)`, with
+    /// their hexes: those a player there brings onto the map. They stand in the hexes about its
+    /// own, the ones its column's ground reads ([`AdventureGround::dungeons_covering`]), which
+    /// reach well past [`MAP_REACH`] (ours, a hex's size of 115 blocks).
+    #[must_use]
+    pub fn dungeons_near(&self, x: i32, z: i32) -> Vec<(Hex, Arc<PlacedDungeon>)> {
+        let home = Hex::at(x as f32 + 0.5, z as f32 + 0.5, self.layout.hex_size());
+        let far = |hex: &Hex| hex.distance(self.spawn_hex) > MAP_RINGS as i32;
+        let near = |dungeon: &&Arc<PlacedDungeon>| {
+            let [rx, _, rz] = dungeon.record_spot();
+            ((rx - x) as f32).hypot((rz - z) as f32) <= MAP_REACH
+        };
+        (home.within_two().into_iter().filter(far))
+            .flat_map(|hex| {
+                let found = self.dungeons_of(hex);
+                let found = found.iter().filter(near);
+                found
+                    .map(|dungeon| (hex, Arc::clone(dungeon)))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// The dungeons standing in the hexes within [`MAP_RINGS`] of the spawn's, in ring order and
-    /// each hex's in its order: the world map's list (trvd's `worldmapdungeon`).
+    /// each hex's in its order: the world map's list from the world's load (trvd's
+    /// `worldmapdungeon`).
     #[must_use]
     pub fn mapped_dungeons(&self) -> Vec<(Hex, Arc<PlacedDungeon>)> {
         (0..=MAP_RINGS)

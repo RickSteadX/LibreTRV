@@ -27,7 +27,7 @@ use libretrv_world::{
 };
 use tracing::{debug, error, warn};
 
-use super::{Delivery, HostedWorld, WorldHost, away, block_of};
+use super::{Delivery, HostedWorld, WorldHost, away, block_of, terraform};
 use crate::admin::audit;
 use crate::world::build;
 use crate::world::content::MobCatalog;
@@ -530,6 +530,7 @@ impl WorldHost {
             services: Vec::new(),
             map: None,
             pinnacle: None,
+            terraformed: Vec::new(),
         })
     }
 
@@ -550,6 +551,23 @@ impl WorldHost {
         );
         self.send_burst(session, at);
         true
+    }
+
+    /// A player's `/respawn` (crate::slash): a dead player respawns as `RequestImmediateRespawn`
+    /// asks ([`WorldHost::respawn`]), a living one is taken to its world's spawn as
+    /// [`WorldHost::teleport`] takes it. `false` when it is in no world.
+    pub(crate) fn respawn_command(&mut self, account: AccountId) -> bool {
+        let Some(session) = self.session_of_account(account) else {
+            return false;
+        };
+        if self.registry.is_dead(session) {
+            self.respawn(session);
+            return true;
+        }
+        let spawn = (self.registry.world_of(session))
+            .and_then(|world| self.registry.instance(world))
+            .map(|instance| instance.spawn().to_array());
+        spawn.is_some_and(|at| self.teleport(account, at))
     }
 
     /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair`, `recipe` or
@@ -670,6 +688,7 @@ impl WorldHost {
             services: Vec::new(),
             map: None,
             pinnacle: None,
+            terraformed: Vec::new(),
         })
     }
 
@@ -754,6 +773,7 @@ impl WorldHost {
             .map(|instance| block_of(instance.spawn()));
         Ok(HostedWorld {
             dungeon_map: self.entry_dungeon_map(world.id),
+            terraformed: terraform::terraformed_of(&self.registry, world.id),
             world,
             spawn,
             level: None,
@@ -973,9 +993,10 @@ impl WorldHost {
             spawn,
             dungeon_map: None,
             level: None,
-            services: self.club_chest_services(id),
+            services: self.club_services(id),
             map: None,
             pinnacle: None,
+            terraformed: terraform::terraformed_of(&self.registry, id),
         })
     }
 
@@ -1085,6 +1106,18 @@ impl WorldHost {
         self.registry.join_portal(session, cell, account, party)
     }
 
+    /// `/kick` of `account` from the run's world `run` by its opener `opener`
+    /// ([`libretrv_world::Registry::drop_member`]): `None` when no portal of this thread opens on
+    /// it, `Some(false)` when another opened it.
+    pub(crate) fn drop_run_member(
+        &mut self,
+        run: WorldId,
+        opener: &str,
+        account: AccountId,
+    ) -> Option<bool> {
+        self.registry.drop_member(run, opener, account)
+    }
+
     /// A player goes into the run's world `run`, served here, through a portal of the lobby's
     /// host ([`libretrv_world::Registry::keep_run`]).
     pub(crate) fn keep_run(&mut self, run: WorldId) {
@@ -1148,6 +1181,7 @@ impl WorldHost {
             services: Vec::new(),
             map: None,
             pinnacle: None,
+            terraformed: Vec::new(),
         })
     }
 

@@ -336,8 +336,8 @@ impl Sim {
         events
     }
 
-    /// Puts the mob `id`'s shooter's, channel's or swing's mods `on` its sheet under its ability
-    /// `item`, or takes them off for `None`; told once.
+    /// Puts the mob `id`'s shooter's, channel's, swing's or throw's mods `on` its sheet under its
+    /// ability `item`, or takes them off for `None`; told once.
     pub(crate) fn casting(
         &mut self,
         id: EntityId,

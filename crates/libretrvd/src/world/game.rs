@@ -23,7 +23,8 @@
 //!            and the own update with the player's class rebuilt), the store's events of
 //!            shop.rs, the game actions of actions.rs (Ping, jumps, SetInput, mounts,
 //!            interactions), WORLD_COLUMN_REQUEST (the map column goes again, on the map data),
-//!            WORLD_CHANNEL_JOIN2 on a change of the draw distance (map streaming follows it)
+//!            WORLD_CHANNEL_JOIN2 on a change of the draw distance (map streaming follows it),
+//!            SLASH_COMMAND_LIST_REQUEST and SLASH_COMMAND (crate::slash)
 //! ```
 //!
 //! The handshake answers the version only, and every question about the session (is a login of
@@ -622,10 +623,64 @@ async fn handle(
             debug!("WORLD_XC_RESPONSE although trvd never challenges; ignored");
         }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
+        wire::WorldRename::TYPE_ID => rename_world(player, conn, entry, &message).await?,
+        wire::SlashCommandListRequest::TYPE_ID => conn.send(&crate::slash::list()).await?,
+        wire::SlashCommand::TYPE_ID => slash_command(player, conn, &message).await?,
         other => {
             conn.outcome(other, Outcome::Unhandled);
             debug!(message = %type_name(other), "message not handled yet");
         }
+    }
+    Ok(())
+}
+
+/// `/renameworld <name>`, `WORLD_RENAME {0: name}` (FACT, its builder `FUN_140476570` sends it on
+/// this connection): the club world the player stands in named ([`crate::clubs::rename_world`]),
+/// answered `RENAME_WORLD_RESULT`. The name is never logged.
+async fn rename_world(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &Entry,
+    message: &RawMessage,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        conn.outcome(
+            wire::WorldRename::TYPE_ID,
+            Outcome::Ignored("before the entry"),
+        );
+        return Ok(());
+    }
+    let Ok(asked) = wire::WorldRename::from_raw_with(message, conn.parse_limits()) else {
+        conn.outcome(wire::WorldRename::TYPE_ID, Outcome::Undecodable);
+        return Ok(());
+    };
+    let name = asked
+        .unknown_0
+        .as_ref()
+        .map_or("", |name| name.expose().as_str());
+    let renamed = crate::clubs::rename_world(player.shared, &player.login, name).await;
+    let answer = protocol::clubs::rename_world_result(renamed.as_deref().map_err(|key| *key));
+    conn.send(&answer).await
+}
+
+/// A typed command the client has none of its own for (`SLASH_COMMAND`, crate::slash): run, and
+/// its answer sent.
+async fn slash_command(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    message: &RawMessage,
+) -> Result<(), ConnError> {
+    let command = match wire::SlashCommand::from_raw_with(message, conn.parse_limits()) {
+        Ok(command) => command,
+        Err(error) => {
+            conn.outcome(wire::SlashCommand::TYPE_ID, Outcome::Undecodable);
+            debug!(%error, "SLASH_COMMAND does not decode");
+            return Ok(());
+        }
+    };
+    let answer = crate::slash::run(player.shared, &player.login, player.instance, &command).await;
+    for line in answer {
+        conn.send(&line).await?;
     }
     Ok(())
 }
@@ -675,17 +730,21 @@ async fn enter(
         .call_world(move |store, world| {
             world.join_deferred(store, join).map(|present| {
                 let profile = world.own_profile(store, session);
+                let now = std::time::Instant::now();
                 let day = (
                     world.weekday(),
-                    world.contests_body(std::time::Instant::now()),
+                    world.contests_body(now),
                     world.challenge_service(session),
                     world.world_permissions(session),
+                    world.live_events_body(now),
                 );
-                (present, profile, world.inbox(session), day)
+                let services = world.club_entry_bodies(store, session);
+                world.club_member_seen(store, session);
+                (present, profile, world.inbox(session), (day, services))
             })
         })
         .await;
-    let (present, profile, inbox, (weekday, contests, challenge, permissions)) = match joined {
+    let (present, profile, inbox, (day, service_bodies)) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             refused(player, &error);
@@ -703,6 +762,7 @@ async fn enter(
             return Err(ConnError::Ended("the world host is gone"));
         }
     };
+    let (weekday, contests, challenge, permissions, live_events) = day;
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
     if let Some(tally) = conn.tally() {
@@ -737,6 +797,8 @@ async fn enter(
     context.contests = contests;
     context.challenge = challenge;
     context.world_permissions = permissions;
+    context.live_events = live_events;
+    context.service_bodies = service_bodies;
     // LibreTRV's own items' names, defined before the own entity shows them.
     conn.send_packed(&protocol::custom_item_notices(
         &player.shared.world_content.items,
@@ -841,8 +903,8 @@ async fn net_event(
             return Ok(());
         }
     };
-    if let Some(item) = consumed_item(&event) {
-        consume_event(player, entry, item, &name).await;
+    if let Some(consumed) = consumed_item(&event) {
+        consume_event(player, entry, consumed, &name).await;
         return Ok(());
     }
     if let Some((card, club)) = club_card_name(&event) {
@@ -859,6 +921,10 @@ async fn net_event(
     }
     if let Some(open) = lockbox_open(&event) {
         open_event(player, entry, open).await;
+        return Ok(());
+    }
+    if let Some(terraform) = terraformer_rpc(&event) {
+        terraform_event(player, entry, terraform).await;
         return Ok(());
     }
     if let Some(grant) = item_grant(&event) {
@@ -888,6 +954,13 @@ async fn net_event(
             Ok(())
         }
         asked
+            if event.event_constant == Some(net_event::FIXTURE_COMPONENT_ID)
+                && net_event::FIXTURE_EVENTS.contains(&asked) =>
+        {
+            fixture_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        asked
             if event.event_constant == Some(net_event::PROGRESSION_COMPONENT_ID)
                 && net_event::PROGRESSION_EVENTS.contains(&asked) =>
         {
@@ -913,6 +986,12 @@ async fn net_event(
                 && net_event::OBJECTIVE_EVENTS.contains(&asked) =>
         {
             objective_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::BANISH_NPC
+            if event.event_constant == Some(net_event::FIXTURE_PLACEMENT_COMPONENT_ID) =>
+        {
+            banish_event(player, entry, &event, &name);
             Ok(())
         }
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
@@ -1589,6 +1668,12 @@ async fn inventory_event(
             }
             return;
         }
+        Ok(inventory::Asked::Donate { vault, from }) => {
+            let session = player.session;
+            _ = (player.instance.host)
+                .post_world(move |store, world| world.club_donate(store, session, vault, from));
+            return;
+        }
         Ok(inventory::Asked::Escrow { request }) => {
             // An offer's change empties or fills a bag slot a tooltip may show (section 8 of
             // docs/research/client-crashes.md): answered later, as an equip is.
@@ -2155,22 +2240,41 @@ async fn cornerstone_event(
     }
 }
 
-/// The item a recipe item's `Consume` names: of the bare event on the collectable component, the
-/// entity that sends it, the item (FACT, `FUN_140249cd0`); of the RPC in
-/// `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls).
-fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
+/// What a `Consume` uses up ([`net_event::CONSUME`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consumed {
+    /// A recipe item, an unlocker or a stash, on its collectable component.
+    Collectable(i64),
+    /// A dragon soul, on its dragon soul component.
+    Soul(i64),
+}
+
+/// The item a `Consume` names: of the bare event on the collectable component, the entity that
+/// sends it, the item (FACT, `FUN_140249cd0`); of the RPC in `ReceiveItemRPCFromClient`'s
+/// wrapping on the collectable or the dragon soul component, its item (OBSERVED for the dragon
+/// souls).
+fn consumed_item(event: &wire::WorldNetEvent) -> Option<Consumed> {
     let collectable = net_event::COLLECTABLE_COMPONENT_ID;
     match event.event_name.as_str() {
         net_event::CONSUME if event.event_constant == Some(collectable) => {
-            i64::try_from(event.entity_id).ok()
+            i64::try_from(event.entity_id)
+                .ok()
+                .map(Consumed::Collectable)
         }
         net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => {
             let params = net_event::parse_params(&event.params.bytes).ok()?;
             let [item, rpc, component, ..] = params.as_slice() else {
                 return None;
             };
-            let consume = rpc.as_text()?[..] == *net_event::CONSUME.as_bytes();
-            (consume && component.as_i64() == Some(collectable.into())).then(|| item.as_i64())?
+            if rpc.as_text()?[..] != *net_event::CONSUME.as_bytes() {
+                return None;
+            }
+            let item = item.as_i64()?;
+            match u32::try_from(component.as_i64()?).ok()? {
+                net_event::COLLECTABLE_COMPONENT_ID => Some(Consumed::Collectable(item)),
+                net_event::DRAGON_SOUL_COMPONENT_ID => Some(Consumed::Soul(item)),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -2191,6 +2295,22 @@ fn club_card_name(event: &wire::WorldNetEvent) -> Option<(i64, String)> {
         };
     let name = std::str::from_utf8(values.first()?.as_text()?).ok()?;
     Some((item, name.trim_end_matches('\0').to_owned()))
+}
+
+/// `BanishNpc` on the own 0x346: its club's hero banished from the point it names, by the world
+/// host (`club_heroes`).
+fn banish_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "a banish before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(point) = net_event::banished_point(&params) else {
+        return note_event(entry, name, "a BanishNpc in another layout; ignored");
+    };
+    let session = player.session;
+    _ = (player.instance.host)
+        .post_world(move |store, world| world.banish_hero(store, session, point));
 }
 
 /// A club window event on the own 0x188 ([`net_event::club_event`]), done by the club service
@@ -2217,6 +2337,31 @@ async fn club_event(
         Some(asked) => crate::clubs::window_event(player.shared, &player.login, asked).await,
         None => note_event(entry, name, "a club event in another layout; ignored"),
     }
+}
+
+/// A club fixture event on the fixture service ([`net_event::FIXTURE_EVENTS`]): the blueprints it
+/// may stamp read off the async runtime (`crate::clubs::fixture_blueprints`), then done and
+/// answered by the world host (`host`'s `club_fixtures` module).
+async fn fixture_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "a fixture event before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(asked) = net_event::fixture_event(&event.event_name, &params) else {
+        return note_event(entry, name, "a fixture event in another layout; ignored");
+    };
+    let blueprints = crate::clubs::fixture_blueprints(player.shared, player.instance.club, &asked);
+    let blueprints = blueprints.await;
+    let (session, actor) = (player.session, event.entity_id);
+    _ = player.instance.host.post_world(move |store, world| {
+        world.club_fixture_event(store, session, actor, asked, &blueprints);
+    });
 }
 
 /// The item and the lock of a Loot Collector row's `SetDeconstructLocked (bool)` in
@@ -2254,6 +2399,60 @@ fn item_grant(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<String>)>
     values
         .is_empty()
         .then_some((item, net_event::UNLOCKER_COMPONENT_ID, None))
+}
+
+/// A terraformer's item RPC on its 0x152 ([`net_event::TERRAFORMER_COMPONENT_ID`]): its item, its
+/// container (field 4) and, for `SetZoneId (uint key)`, the zone's key; none for
+/// `StartZoneChange ()` (FACT, OBSERVED 2).
+fn terraformer_rpc(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<u32>)> {
+    let component = net_event::TERRAFORMER_COMPONENT_ID;
+    if let Some((item, values)) = item_rpc(event, net_event::SET_ZONE_ID, component) {
+        let [key] = values.as_slice() else {
+            return None;
+        };
+        let key = u32::try_from(key.as_i64()?).ok()?;
+        return Some((item, event.event_constant?, Some(key)));
+    }
+    let (item, values) = item_rpc(event, net_event::START_ZONE_CHANGE, component)?;
+    values
+        .is_empty()
+        .then_some((item, event.event_constant?, None))
+}
+
+/// A terraformer's pick or its countdown's end ([`terraformer_rpc`]), done by the world host
+/// ([`host::WorldHost::set_zone_id`], [`host::WorldHost::start_zone_change`]) at once, as the
+/// official tick came 0.17 to 0.18 s after (OBSERVED 2); a terraform shows in the world's entry
+/// from then on and goes in its club's log.
+async fn terraform_event(
+    player: &Player<'_>,
+    entry: &Entry,
+    (item, container, key): (i64, u32, Option<u32>),
+) {
+    if !entry.joined {
+        trace!("a terraformer's event before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let made = player
+        .instance
+        .host
+        .call_world(move |store, world| match key {
+            Some(key) => world
+                .set_zone_id(session, item, container, key)
+                .map(|()| None),
+            None => world.start_zone_change(store, session, item, container),
+        });
+    match made.await {
+        Ok(Ok(Some(made))) => {
+            player.instance.terraformed(player.shared, made.zones);
+        }
+        Ok(Ok(None)) => {}
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, "a terraform refused");
+        }
+        Err(gone) => debug!(%gone, "a terraform not done"),
+    }
 }
 
 /// The item and the payload's values of the item RPC `rpc` on the component of index `component`,
@@ -2307,9 +2506,10 @@ async fn open_event(player: &Player<'_>, entry: &Entry, (item, container, kind):
     .await;
 }
 
-/// A recipe item's `Consume` ([`consumed_item`]): the world host teaches the player what it
-/// teaches ([`host::WorldHost::consume_item`]).
-async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str) {
+/// A `Consume` ([`consumed_item`]): the world host teaches the player what a recipe item teaches
+/// or an unlocker unlocks ([`host::WorldHost::consume_item`]), or counts a dragon soul's souls
+/// ([`host::WorldHost::consume_soul_item`]).
+async fn consume_event(player: &Player<'_>, entry: &Entry, consumed: Consumed, name: &str) {
     if !entry.joined {
         trace!(event = %name, "a consume before the player entered its world; ignored");
         return;
@@ -2318,7 +2518,10 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str
     let done = player
         .instance
         .host
-        .call_world(move |store, world| world.consume_item(store, session, item))
+        .call_world(move |store, world| match consumed {
+            Consumed::Collectable(item) => world.consume_item(store, session, item),
+            Consumed::Soul(item) => world.consume_soul_item(store, session, item),
+        })
         .await;
     if let Err(gone) = done {
         debug!(%gone, "the world host is gone");

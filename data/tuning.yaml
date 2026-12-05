@@ -20,8 +20,7 @@ ai:
   leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
   close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
   attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
-  hit_reach: 3.0              # a swing hits a target still this near when it lands; ours, for a mob that draws nothing or a move the engine does not run
-  hit_height: 3.0             # most a target stands above or below to be swung at or hit; ours, the same
+  hit_reach: 3.0              # a swing hits a target still this near on the ground plane, its body overlapping the mob's height, when it lands; ours, for a mob that draws nothing or a move the engine does not run
   transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
   steer_period_ms: 120        # a chase is steered at most this often; ours: the official one every tick
   titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's); OBSERVED 103-463 capture 2026-11-14: every walking Titan re-headed 0.526 to 0.529 s apart while it chased
@@ -79,6 +78,8 @@ dungeons:
   portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
   interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart or a Shadow Tower station uses it; ours: about a loot cube's 7 (the Loot key)
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
+  skull_waves: [3, 4]         # an adventure dungeon's Cursed Skulls' waves, their mobs (libretrv_world::skulls); OBSERVED aw and na: 3 then 4 in 110 of the 122 skull quests, 3 then 3 in 11, 2 then 3 in 1
+  skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem; ours, as shadow_tower.yaml's wave_reach
 
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
 dark_heart:
@@ -92,8 +93,7 @@ combat:
   player_damage: 230.0        # the flat damage of an attack trvd knows none of; ours: 5 hits for 1,100
   ability_factor: 2.0         # a class ability's such attack hits this many times as hard; ours
   remove_after_death_ms: 80   # a dead mob goes this long after its killing blow; OBSERVED median 77
-  regen_share: 0.01           # of its maximum a hurt player gets back; OBSERVED 0.5 to 1 %
-  regen_period_ms: 1054       # every this long; OBSERVED
+  regen_period_ms: 1054       # a player's regeneration is told this often; OBSERVED (its amount is the client's formula, FACT)
   respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
   hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
   respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1
@@ -108,7 +108,7 @@ player:
     1: 100.0                  # SpellDamage; ours
     2: 1000.0                 # MaxHealth; ours, also libretrv-world's player when its host names none
     3: 100.0                  # MaxEnergy; ours
-    4: 10.0                   # HealthRegen; ours
+    4: 25.0                   # HealthRegen; OBSERVED, a new account in the na capture (2 regen stretches); the owner chose it 2026-12-05
     5: 50.0                   # EnergyRegen; ours
     8: 40.0                   # MovementSpeed; OBSERVED, the hub-world golden's base (4 blocks a second on foot)
     9: 2.0                    # Jump; OBSERVED, the golden's

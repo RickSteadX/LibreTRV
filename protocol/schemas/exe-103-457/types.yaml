@@ -94,7 +94,7 @@ AUTH_SESSION_DATA:
 CHAT_CHANNEL_LIST:
   id: '0x0EC6CFE5'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -105,7 +105,7 @@ CHAT_CHANNEL_LIST:
 CHAT_CHANNEL_LIST_REQUEST:
   id: '0x0F10B6B5'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -191,7 +191,7 @@ CLUB_STATE:
 DO_NOT_DISTURB:
   id: '0x07E0E2BF'
   direction: both
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -1000,16 +1000,6 @@ EXE_03918F8D:
     exe: {ctor: '0x14099bd10', vtable: '0x14116f550', struct_vtable: '0x141172820', schema_builder: '0x1409b6200', handlers: [], builders: []}
   notes: 'The direction is from the client''s code: the client neither receives nor builds it (no handler and no builder in
     this exe) (FACT).'
-EXE_0396F19F:
-  id: '0x0396F19F'
-  direction: c2s
-  connection: unknown
-  provenance:
-    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
-      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
-    exe_hits: 2
-    exe: {ctor: '0x1409c6cb0', vtable: '0x141173200', struct_vtable: '0x1411734b0', schema_builder: '0x1409ca590', handlers: [], builders: ['0x14043f280']}
-  notes: 'The direction is from the client''s code: the client builds it (FACT).'
 EXE_03A01A55:
   id: '0x03A01A55'
   direction: unknown
@@ -4059,10 +4049,23 @@ REQUEST_FAILED:
     exe: {ctor: '0x1409a4160', vtable: '0x14116fa90', struct_vtable: '0x141170ca0', schema_builder: '0x1409bab60', handlers: ['0x140363520'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handler shows the Result''s text, ''Unknown error'' otherwise). The
     direction is from the client''s code: the client registers a receive handler for it (FACT).'
+SLASH_COMMAND:
+  id: '0x0396F19F'
+  direction: c2s
+  connection: world
+  provenance:
+    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
+      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
+    exe_hits: 2
+    exe: {ctor: '0x1409c6cb0', vtable: '0x141173200', struct_vtable: '0x1411734b0', schema_builder: '0x1409ca590', handlers: [], builders: ['0x14043f280']}
+  notes: 'Name proposed from the client''s code (FACT): the wildcard command `*` (FUN_14043f280), which runs a typed
+    line whose command the client has none of its own for (FUN_140403f10), builds it with the name and the rest of the
+    line and sends it on the world connection (DAT_1413c0b48, the connection WORLD_TRANSFER''s handler is registered on).
+    The direction is from the client''s code: the client builds it (FACT).'
 SLASH_COMMAND_LIST:
   id: '0x0AEDCEA5'
   direction: s2c
-  connection: unknown
+  connection: world
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -4074,7 +4077,7 @@ SLASH_COMMAND_LIST:
 SLASH_COMMAND_LIST_REQUEST:
   id: '0x0E0491AF'
   direction: c2s
-  connection: unknown
+  connection: world
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'

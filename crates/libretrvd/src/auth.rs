@@ -997,6 +997,40 @@ async fn session_data(
         }
         Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
         Some(
+            wire::SdSetPresence::TYPE_ID
+            | wire::DoNotDisturb::TYPE_ID
+            | wire::ChatChannelListRequest::TYPE_ID
+            | wire::NmChannelLeft::TYPE_ID,
+        ) => {
+            // Presence, do-not-disturb and a chat channel's list or leave (crate::chat); a
+            // channel's name may hold a player's: never logged.
+            let answer = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::SdSetPresence(presence)) => {
+                    let online = presence.unknown_0.unwrap_or(false);
+                    session.set_hidden(!online);
+                    protocol::system_line(session.id, protocol::presence_line(online))
+                }
+                Ok(wire::AuthSessionDataInner::DoNotDisturb(asked)) => {
+                    let on = asked.on.unwrap_or(false);
+                    session.set_dnd(on);
+                    protocol::do_not_disturb(session.id, on)
+                }
+                Ok(wire::AuthSessionDataInner::ChatChannelListRequest(asked)) => {
+                    let channel = asked.channel_name.as_ref().map_or("", |name| name.expose());
+                    crate::chat::channel_list(shared, session, channel)
+                }
+                Ok(wire::AuthSessionDataInner::NmChannelLeft(left)) => {
+                    crate::chat::leave(session, &left.channel_name)
+                }
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("a presence or channel request does not decode; skipped");
+                    return Ok(());
+                }
+            };
+            conn.send(&answer).await?;
+        }
+        Some(
             wire::ClubCommand::TYPE_ID
             | wire::ClubInviteAccept::TYPE_ID
             | wire::ClubInviteDecline::TYPE_ID,
@@ -1063,6 +1097,13 @@ async fn session_data(
             let text = line.chat.text.expose();
             if let Some(code) = crate::chat::refusal(shared, session, text) {
                 return conn.send(&protocol::chat_error(session.id, code)).await;
+            }
+            if line.chat.channel == protocol::WHISPER_CHANNEL {
+                // Field 5, the whisper's addressee.
+                let to = line.chat.unknown_5.as_ref().map_or("", |to| to.expose());
+                return conn
+                    .send(&crate::chat::whisper(shared, session, to, text))
+                    .await;
             }
             let data = &shared.world_content.data;
             if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text).await {

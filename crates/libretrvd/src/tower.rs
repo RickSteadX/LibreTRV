@@ -201,7 +201,7 @@ async fn open(
         let label = format!("floor{floor}-{at:?}").to_ascii_lowercase();
         let tower = Arc::clone(tower);
         let plan = move |marks: &[TowerArrival], seed| tower.run(floor, at, seed, marks);
-        let run = open_run(shared, label, zone, plan).await;
+        let run = open_run(shared, label, zone, None, plan).await;
         if run.is_err() {
             let _ = fee(true).await;
         }
@@ -219,17 +219,18 @@ async fn open(
     Ok(())
 }
 
-/// The run `plan` makes of the store's arrivals ([`stored_arrivals`]) and a seed of the clock
-/// (ours), off the async runtime, served at the zone level `zone` and named `label`. `Err` holds the
-/// refusal's code.
+/// The run `plan` makes of the store's arrivals ([`stored_arrivals`]) and `seed`, else a seed of
+/// the clock (ours), off the async runtime, served at the zone level `zone` and named `label`.
+/// `Err` holds the refusal's code.
 async fn open_run(
     shared: &Arc<Shared>,
     label: String,
     zone: Option<ZoneLevel>,
+    seed: Option<u64>,
     plan: impl FnOnce(&[TowerArrival], u64) -> Result<Pads, WorldError> + Send + 'static,
 ) -> Result<WorldId, i32> {
     let marks = stored_arrivals(shared).await;
-    let seed = now_ms().cast_unsigned();
+    let seed = seed.unwrap_or_else(|| now_ms().cast_unsigned());
     let pads = tokio::task::spawn_blocking(move || plan(&marks, seed)).await;
     let pads = match pads {
         Ok(Ok(pads)) => pads,
@@ -284,7 +285,7 @@ pub(crate) async fn dungeon_line(
     let (tower, name) = (Arc::clone(&desk.tower), kit.clone());
     let label = format!("{kit}-{difficulty:?}").to_ascii_lowercase();
     let plan = move |marks: &[TowerArrival], seed| tower.kit_run(&name, difficulty, seed, marks);
-    let changed = match open_run(shared, label, zone, plan).await {
+    let changed = match open_run(shared, label, zone, None, plan).await {
         Ok(world) => travel::change_world(shared, &session, Destination::Run(world)).await,
         Err(code) => Err(code),
     };
@@ -295,6 +296,104 @@ pub(crate) async fn dungeon_line(
             format!("No run of {kit} can be made; see trvd's log."),
         ),
     }
+}
+
+/// `tower.run` of an admin (the dungeon sweep, `libretrv-bench`): `account`'s player into a run
+/// of the pool's kit `kit`, then floor `floor`'s Pinnacle, at `difficulty`, drawn by `seed`
+/// ([`Tower::kit_floor_run`]), free and past every lock. The run's world and each room's plan and
+/// walk ([`Pads::check`]), or why there is none.
+pub(crate) async fn sweep_run(
+    shared: &Arc<Shared>,
+    account: AccountId,
+    kit: String,
+    floor: usize,
+    difficulty: Difficulty,
+    seed: u64,
+) -> Result<(WorldId, Vec<libretrv_admin::results::TowerRoom>), String> {
+    let desk = shared.tower.as_ref().ok_or_else(|| NO_TOWER.to_owned())?;
+    let session = shared.registry.in_world(account);
+    let session = session.ok_or_else(|| "the player is in no world".to_owned())?;
+    let zone = desk
+        .tower
+        .level(floor, difficulty)
+        .map(|level| level.levels[0]);
+    let zone = zone
+        .and_then(|level| u8::try_from(level).ok())
+        .and_then(ZoneLevel::new);
+    let label = format!("{kit}-{floor}-{difficulty:?}").to_ascii_lowercase();
+    let (tower, content) = (Arc::clone(&desk.tower), Arc::clone(&shared.world_content));
+    let rooms = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let planned = Arc::clone(&rooms);
+    let plan = move |marks: &[TowerArrival], seed| {
+        let pads = tower.kit_floor_run(&kit, floor, difficulty, seed, marks)?;
+        let checks = (0..pads.runs().len()).map(|room| room_report(&pads, room, &content));
+        *planned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = checks.flatten().collect();
+        Ok(pads)
+    };
+    let world = open_run(shared, label, zone, Some(seed), plan).await;
+    let world = world.map_err(|_| "no such run can be made; see trvd's log".to_owned())?;
+    travel::change_world(shared, &session, Destination::Run(world))
+        .await
+        .map_err(|code| format!("the world change was refused ({code})"))?;
+    let rooms = std::mem::take(
+        &mut *rooms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    Ok((world, rooms))
+}
+
+/// Room `room` of `pads` as `tower.run` reports it ([`Pads::check`]).
+fn room_report(
+    pads: &Pads,
+    room: usize,
+    content: &libretrv_world::WorldContent,
+) -> Option<libretrv_admin::results::TowerRoom> {
+    use libretrv_admin::results::{PlannedPortal, TowerRoom, TowerTotem};
+    use libretrv_world::dungeon_runs::Prop;
+    let data = &content.data;
+    let check = pads.check(room, data)?;
+    let planned = |portal: &libretrv_world::dungeon_runs::Portal| PlannedPortal {
+        prefab: data.prop_prefab(portal.prop).to_owned(),
+        at: portal.at,
+        to: portal.to,
+        by_boss: false,
+        open: false,
+    };
+    let run = &pads.runs()[room];
+    let next = run
+        .next
+        .as_ref()
+        .zip(check.next)
+        .map(|((_, open), (at, to))| PlannedPortal {
+            prefab: open.clone(),
+            at,
+            to: to.unwrap_or(at),
+            by_boss: false,
+            open: false,
+        });
+    Some(TowerRoom {
+        kit: pads.rooms()[room].kit.name.clone(),
+        arrival: check.arrival,
+        totems: check
+            .totems
+            .iter()
+            .map(|&(at, boss)| TowerTotem {
+                prefab: data.prop_prefab(Prop::Skulls).to_owned(),
+                at,
+                boss,
+                rewards: run.skulls.rewards_at(at),
+            })
+            .collect(),
+        quest_chest: data.prop_prefab(Prop::QuestChest).to_owned(),
+        teleporters: check.portals.teleporters.iter().map(planned).collect(),
+        completions: check.portals.quest.iter().map(planned).collect(),
+        next,
+        chest: (data.prop_prefab(check.chest_prop).to_owned(), check.chest),
+        why: check.why,
+    })
 }
 
 /// What `!arrival` does: marks its admin's cell as its run's room's arrival, lists the marks, or

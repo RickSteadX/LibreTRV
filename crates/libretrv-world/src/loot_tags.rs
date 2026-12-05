@@ -256,8 +256,12 @@ impl LootTags {
                         Some(wearer) => content.pick_piece_of(crate::drops::wears(wearer), pick),
                         None => content.pick_piece(None, pick),
                     };
-                    let piece =
-                        def.and_then(|def| crate::drops::piece(content, def, rarity, 0, seed));
+                    let from = crate::drops::LookFrom::Fell {
+                        drawn: rarity,
+                        biome: at.biome,
+                    };
+                    let piece = def
+                        .and_then(|def| crate::drops::piece(content, def, (rarity, 0), from, seed));
                     drawn.items.extend(piece);
                 }
             }

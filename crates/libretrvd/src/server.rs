@@ -48,7 +48,9 @@ use crate::world::columns::{
     self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, HubPlaza, MapBeyond,
     MapStreamSettings, STREAM_RADIUS_RANGE, StreamPacing,
 };
-use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, StoreData};
+use crate::world::content::{
+    CLASS_PAGE, Catalog, ClassPage, EventSchedule, HubEntry, MobCatalog, StoreData,
+};
 use crate::world::host::{
     AdventureGrounds, Contests, GeodeGround, HostRecipe, MapStream, Relaying,
 };
@@ -985,6 +987,16 @@ impl ServerBuilder {
             let boards = &content.leaderboards;
             Arc::new(Contests::load(boards, &content.claims, refusal))
         });
+        // The live events: the entry's scheduledeventservice brought up to each entry, by which
+        // event recipes craft (crate::world::content::live_events).
+        let live_events = entry
+            .service_component(crate::world::content::SCHEDULE_COMPONENT)
+            .and_then(|body| EventSchedule::new(&body, &content.recipes, &content.stations));
+        match &live_events {
+            Some(_) => info!("the live events rotate from the hub entry's schedule"),
+            None => info!("the hub entry has no event schedule that reads: no event is on"),
+        }
+        let live_events = live_events.map(Arc::new);
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
         let player_death = self.player_death;
@@ -1243,6 +1255,8 @@ impl ServerBuilder {
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
         let (trips, trips_asked) = tokio::sync::mpsc::unbounded_channel();
+        let (club_posts, club_posts_asked) = tokio::sync::mpsc::unbounded_channel();
+        let (club_news, club_news_heard) = tokio::sync::mpsc::unbounded_channel();
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let world_idle_stop = self.world_idle_stop;
@@ -1270,10 +1284,11 @@ impl ServerBuilder {
         let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
         // The live clubs, one book for the club service and every world host (crate::clubs).
         let club_data = content.data.clubs().clone();
-        let book = store
+        let mut book = store
             .call(move |store| libretrv_world::clubs::Book::load(store, club_data))
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        book.set_levels(content.club_levels.clone());
         let clubs: libretrv_world::clubs::SharedClubs = Arc::new(std::sync::RwLock::new(book));
         let recipe = HostRecipe {
             content,
@@ -1296,11 +1311,14 @@ impl ServerBuilder {
             mobs: host_mobs,
             tower: host_tower.map(|tower| (tower, tower_asks)),
             trips,
+            club_news,
             logs: libretrv_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
             clubs: Arc::clone(&clubs),
+            club_posts,
             schedule: Arc::clone(&schedule),
             challenge_override: Arc::clone(&challenge_override),
+            live_events,
             minigames: minigames.clone(),
             telemetry: Arc::clone(&telemetry),
         };
@@ -1311,8 +1329,10 @@ impl ServerBuilder {
             .start_worlds(move |store| {
                 let mut host = recipe.build(store)?;
                 host.prune_board_scores(store);
-                // Before anyone joins: what store migration 18 left (world::host's collections).
+                // Before anyone joins: what store migration 18 left, and the store costumes'
+                // pieces their owners lack (world::host's collections).
                 host.settle_collections(store);
+                host.settle_costume_pieces(store);
                 let now = crate::travel::unix_now();
                 host.restore_hub_name(store, now);
                 // Each world loads on its own thread after this, its entry's columns encoded
@@ -1525,6 +1545,8 @@ impl ServerBuilder {
         crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
         crate::travel::serve_trips(&shared, trips_asked);
+        crate::clubs::serve_posts(&shared, club_posts_asked);
+        crate::clubs::serve_fixture_news(&shared, club_news_heard);
         crate::telemetry::serve(&shared);
         crate::traffic::serve(&shared);
         if let Some(path) = checkpoints.filter(|_| threaded) {

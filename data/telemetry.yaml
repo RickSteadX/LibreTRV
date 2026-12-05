@@ -53,7 +53,7 @@ named_areas:
   Vote: votes, AUTH_HANDSHAKE: login, AUTH_LOGIN: login, AUTH_LOGOUT: login, AUTH_PING: login,
   AUTH_SESSION_DATA: session, SD_LOGIN_FOLLOWUP: login, SD_SET_PRESENCE: session, SD_SET_LANGUAGE: session,
   SD_SEND_CHAT: chat, CHANNEL_JOIN: chat, NM_CHANNEL_LEFT: chat, CHAT_MESSAGE: chat,
-  CHAT_CHANNEL_LIST_REQUEST: chat, SLASH_COMMAND_LIST_REQUEST: chat, SD_JOIN_WORLD: worlds,
+  CHAT_CHANNEL_LIST_REQUEST: chat, SLASH_COMMAND_LIST_REQUEST: chat, SLASH_COMMAND: chat, SD_JOIN_WORLD: worlds,
   SD_ATLAS_JOIN: worlds, WORLD_HANDSHAKE: world_entry, WORLD_HANDSHAKE_DONE: world_entry,
   WORLD_LOGIN: world_entry, WORLD_CHANNEL_JOIN: world_entry, WORLD_CHANNEL_JOIN2: world_entry,
   WORLD_READY: world_entry, WORLD_POST_LOGIN_ACK: map, WORLD_COLUMN_REQUEST: map, MAPDATA_PING: map,
@@ -135,7 +135,6 @@ client_messages:
   CLUB_INVITE_DECLINE: {id: '0x0FF1D710', conn: as}
   DO_NOT_DISTURB: {id: '0x07E0E2BF', conn: unknown}
   EXE_008C7CE0: {id: '0x008C7CE0', conn: unknown}
-  EXE_0396F19F: {id: '0x0396F19F', conn: unknown}
   EXE_04FD5CE6: {id: '0x04FD5CE6', conn: unknown}
   EXE_06722E4A: {id: '0x06722E4A', conn: unknown}
   EXE_06DA29F6: {id: '0x06DA29F6', conn: unknown}
@@ -160,7 +159,8 @@ client_messages:
   SD_SEND_CHAT: {id: '0x0798C554', conn: as}
   SD_SET_LANGUAGE: {id: '0x09A490F1', conn: as}
   SD_SET_PRESENCE: {id: '0x05B7E25A', conn: as}
-  SLASH_COMMAND_LIST_REQUEST: {id: '0x0E0491AF', conn: unknown}
+  SLASH_COMMAND: {id: '0x0396F19F', conn: world}
+  SLASH_COMMAND_LIST_REQUEST: {id: '0x0E0491AF', conn: world}
   SOCIAL_ACTION_BY_NAME: {id: '0x051B3535', conn: unknown}
   SOCIAL_CHANGE: {id: '0x02FE1685', conn: unknown}
   SOCIAL_ENTRY: {id: '0x0C4FBF93', conn: as}
@@ -176,7 +176,7 @@ client_messages:
   WORLD_NET_EVENT: {id: '0x06A9613B', conn: world}
   WORLD_POST_LOGIN_ACK: {id: '0x05DC5CBF', conn: map}
   WORLD_READY: {id: '0x01FD6115', conn: world}
-  WORLD_RENAME: {id: '0x0224108F', conn: unknown}
+  WORLD_RENAME: {id: '0x0224108F', conn: world}
   WORLD_XC_RESPONSE: {id: '0x01AAF303', conn: world}
 answer_messages:
   AUTH_HANDSHAKE_ACK: '0x0B915893'
@@ -190,6 +190,7 @@ answer_messages:
   WORLD_LEADERBOARD_ENTRIES: '0x0BCDAC2C'
   WORLD_MARKET_LISTINGS: '0x0D001259'
   NET_KEEPALIVE: '0x024ECA24'
+  SLASH_COMMAND_LIST: '0x0AEDCEA5'
 
 # Requests the client waits on: the answers that close one (net-event names,
 # `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types), the answers
@@ -212,6 +213,7 @@ replies:
   - {ask: WORLD_READY, answers: [WORLD_LOCAL_PLAYER_LOADED], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: WORLD_POST_LOGIN_ACK, answers: [WORLD_POST_LOGIN_ACK_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: AUTH_PING, answers: [AUTH_PING], late_ms: 1000, src: ours}
+  - {ask: SLASH_COMMAND_LIST_REQUEST, answers: [SLASH_COMMAND_LIST], late_ms: 1000, src: "ours; FACT the client asks once and waits"}
   - {ask: RequestProductList, answers: [HandleProductBookResponse], late_ms: 500, src: "OBSERVED 111 ms median"}
   - {ask: RequestPaymentMethods, answers: [HandlePaymentMethods], late_ms: 600, src: "OBSERVED 218-236 ms"}
   - {ask: RequestPurchase, answers: [HandlePurchaseUpdate], late_ms: 3500, src: "OBSERVED up to 1.70 s"}
@@ -250,7 +252,7 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   RequestAdventure, TrackObjective, RemoveObjective, SetHidden]
 
 # Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first.
-officially_answered: [ResetUpgradeSlot, SD_SET_PRESENCE, SD_SET_LANGUAGE]
+officially_answered: [ResetUpgradeSlot, SD_SET_LANGUAGE]
 
 # Refusal class by type: admission, cost, ownership, cooldown, misuse or data_miss. Keys are the
 # last two segments of the type's path, so same-named types stay apart; a variant's row overrides
@@ -320,6 +322,10 @@ refusals:
   error::WorldError::Cornerstone: ownership
   error::WorldError::ClassNotOwned: ownership
   plots::SlotRefusal: misuse
+  # A server command (crate::slash): an unknown name, an admin's command of a player, a real-money one,
+  # a respawn in a run or a coin game.
+  slash::SlashRefusal: misuse
+  slash::SlashRefusal::NotAllowedHere: admission
   # A lockbox open the registry refused (its box or player not found), or one answered
   # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
   lootbox::OpenRefusal: ownership
@@ -414,6 +420,37 @@ refusals:
   clubs::ClubRefusal::BadPermission: misuse
   clubs::ClubRefusal::NoCard: cost
   clubs::ClubRefusal::NotClubWorld: misuse
+  # A club fixture request the fixture rules refused: a rank's, the vault's, the club's level or a
+  # place's; one trvd cannot read or carry out is a data miss.
+  club_fixtures::FixtureRefusal: ownership
+  club_fixtures::FixtureRefusal::InternalError: data_miss
+  club_fixtures::FixtureRefusal::InsufficientCurrency: cost
+  club_fixtures::FixtureRefusal::InsufficientClubLevel: admission
+  club_fixtures::FixtureRefusal::AlreadyActive: misuse
+  club_fixtures::FixtureRefusal::HasAdventureNpc: misuse
+  club_fixtures::FixtureRefusal::AlreadyMaxLevel: misuse
+  club_fixtures::FixtureRefusal::BadFixtureType: misuse
+  club_fixtures::FixtureRefusal::SlotLocked: admission
+  club_fixtures::FixtureRefusal::NoOpenSlot: misuse
+  club_heroes::HeroRefusal: ownership
+  club_heroes::HeroRefusal::NoRally: misuse
+  club_heroes::HeroRefusal::NoPoint: misuse
+  club_heroes::HeroRefusal::HasHero: misuse
+  club_heroes::HeroRefusal::NoHero: misuse
+  club_heroes::HeroRefusal::NoneLeft: data_miss
+  club_heroes::HeroRefusal::CannotPay: cost
+  club_heroes::HeroRefusal::Store: admission
+  clubs::ClubRefusal::CantBlockMember: misuse
+  clubs::ClubRefusal::AlreadyBlocked: misuse
+  clubs::ClubRefusal::NotBlocked: misuse
+  # A club's world at its room (data/clubs.yaml world.capacity).
+  clubs::ClubRefusal::WorldFull: admission
+  # A terraformer's pick or countdown's end (libretrv_world::terraform): most a client's own checks
+  # never send.
+  terraform::TerraformRefusal: misuse
+  terraform::TerraformRefusal::NoPermission: ownership
+  terraform::TerraformRefusal::BlockedByFixture: ownership
+  terraform::TerraformRefusal::UnknownObjective: data_miss
 
 # The class of a note_event reason (trvd's own words) by a phrase it contains, first row first:
 # layout, refused or by_design; any other reason is plain ignored. A layout miss is also a desync.

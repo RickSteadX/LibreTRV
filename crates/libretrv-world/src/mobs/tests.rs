@@ -1020,7 +1020,8 @@ fn a_titans_draw_timer_runs_on_through_its_uses() {
 fn a_boss_makes_its_moves_by_their_weights_and_reach() {
     let start = Instant::now();
     // Close by: every move reaches; the basic attack is drawn most, each move lands with its
-    // power after its delay, and the boss stands while it makes them.
+    // power after its delay, but the thrown one, which fires its projectile then, and the boss
+    // stands while it makes them.
     let mut brain = boss([0.5, 85.0, 0.5], start);
     let near = [1.5, 85.0, 0.5];
     let acts = run(&mut brain, start, 120.0, &[(PLAYER, near)]);
@@ -1040,8 +1041,10 @@ fn a_boss_makes_its_moves_by_their_weights_and_reach() {
             _ => None,
         })
         .collect();
-    assert!(powers.contains(&1.0) && powers.contains(&2.0) && powers.contains(&1.5));
-    // From afar only the thrown move reaches; it lands where the player stood.
+    assert!(powers.contains(&1.0) && powers.contains(&2.0) && !powers.contains(&1.5));
+    assert!(acts.iter().any(|(_, act)| *act == Act::Fire { slot: 2 }));
+    // From afar only the thrown move reaches; it fires its projectile at its delay, landing no
+    // hit itself.
     let mut brain = boss([0.5, 85.0, 0.5], start);
     let far = [10.5, 85.0, 0.5];
     let acts = run(&mut brain, start, 0.2, &[(PLAYER, far)]);
@@ -1050,14 +1053,13 @@ fn a_boss_makes_its_moves_by_their_weights_and_reach() {
             target: PLAYER,
             slot: 2
         }));
-    // The player steps aside before it lands: no hit.
-    let aside = [10.5, 85.0, 8.5];
     let later = run(
         &mut brain,
         start + Duration::from_millis(200),
         1.5,
-        &[(PLAYER, aside)],
+        &[(PLAYER, far)],
     );
+    assert!(later.iter().any(|(_, act)| *act == Act::Fire { slot: 2 }));
     assert!(!later.iter().any(|(_, act)| matches!(act, Act::Hit { .. })));
 }
 
@@ -1553,8 +1555,9 @@ fn lair_boss_draws(
 #[test]
 fn a_lair_boss_uses_its_slots_at_the_observed_cadence() {
     use libretrv_content::tables::Sequence;
+    // Each keyed as the table reads it, so that its 0x72 makes its move thrown.
     let ability = |path: &str, thrown: bool| Prefab {
-        path: path.into(),
+        path: path.to_lowercase(),
         components: if thrown { vec![THROWER] } else { Vec::new() },
         ..Prefab::default()
     };

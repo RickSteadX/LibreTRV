@@ -15,6 +15,9 @@
 //! - `clubpermission N` holds when the player's rank in the club of the world it stands in holds
 //!   permission N, `clubmember` when that rank is above Initiate; both fail outside a club's world
 //!   (FACT `FUN_140857bd0`, `FUN_14083b6b0`, `FUN_14064b9b0`);
+//! - `fixtureactive` holds when the club of the world the player stands in has the fixture its
+//!   field 0 names placed and paid (FACT the Clubit Stand's `fixtureactive
+//!   "placeable/fixture/market"` and `$ClubFixtureActiveRequired`; [`crate::club_fixtures`]);
 //! - `personalobjective` holds when the player completed the objective its field 0 names, as the
 //!   host's record of its objectives says (`Subject::completed`; FACT the client's test reads 0x23A
 //!   f8, OBSERVED: the tutorial's feed trough, whose recipe asks `harvest_feed`, crafted after
@@ -62,6 +65,9 @@ pub(crate) struct Subject<'a> {
     pub(crate) mastery: u32,
     /// Its place in the club of the club's world it is in; `None` in any other world.
     pub(crate) club: Option<Standing>,
+    /// Whether the club of the club's world it is in has a fixture placed and paid, by prefab;
+    /// false in any other world.
+    pub(crate) fixture_active: &'a dyn Fn(&str) -> bool,
 }
 
 impl Subject<'_> {
@@ -137,6 +143,10 @@ impl Subject<'_> {
             "clubmember" => self
                 .club
                 .is_some_and(|standing| standing.rank >= Rank::MEMBER),
+            "fixtureactive" => match node.param(0) {
+                Some(Param::Text(prefab)) => (self.fixture_active)(prefab),
+                _ => unknown(node),
+            },
             _ => unknown(node),
         }
     }

@@ -416,7 +416,7 @@ fn every_mockup_round_trips_typed() {
             MessageRole::Struct => panic!("{} has no id", msg.name),
         }
     }
-    assert_eq!((top, inner), (411, 16));
+    assert_eq!((top, inner), (411, 17));
 }
 
 /// The schema examples kept from p1-103-455 parse under the set's hints, re-encode byte for byte, decode
@@ -496,7 +496,7 @@ fn envelope_inner(set: &SchemaSet, raw: &RawMessage) -> Option<RawMessage> {
 /// Redaction splits a payload under the set's hints, and parses an envelope's payload under them for
 /// the inner type its type field names: the top-level mockups, and every inner type's inside each
 /// envelope that carries it, are all kept, their Floats, Doubles and Results' codes unchanged, inner ones
-/// included. Without hints a split loses 31 of the 425 messages, and SD_ATLAS_JOIN's payload, whose field
+/// included. Without hints a split loses 31 of the 426 messages, and SD_ATLAS_JOIN's payload, whose field
 /// 6 is a Float, does not parse.
 #[test]
 fn redaction_keeps_floats_and_results() {
@@ -514,7 +514,7 @@ fn redaction_keeps_floats_and_results() {
             messages.push(fitted(set, envelope, Some(&inner.name)));
         }
     }
-    assert_eq!(messages.len(), 425);
+    assert_eq!(messages.len(), 426);
     let mut payload = Vec::new();
     for raw in &messages {
         raw.encode_into(&mut payload).expect("encodes");

@@ -9,7 +9,8 @@
 //! least its 0x4E f8 (FACT, the least rarity of its pieces), then raised by the looter's Magic
 //! Find (`magic_find`), its stars from `gear.stars`, and a
 //! hat, a face or one of the looter's class's weapon types, evenly (OBSERVED: the weapons that
-//! fell were the looter's class's; ours the even pick), made by [`piece`].
+//! fell were the looter's class's; ours the even pick), made by [`piece`] with a look of its drawn
+//! rarity's or its biome's group ([`look_of`]).
 //!
 //! Magic Find (stat 13, "Chance to increase the rarity of dropped equipment", FACT; read by no
 //! client function, FACT) raises a dropped piece one rarity at a chance of the looter's
@@ -19,10 +20,12 @@
 //! carries the find's particles and sound ([`MAGIC_FIND_PARTICLES`], [`MAGIC_FIND_SOUND`];
 //! OBSERVED, 29 of 29 aw triggers, one line however many steps).
 //!
-//! A made piece, a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its rarity and stars,
-//! no pearls, and a look drawn from its item type's loot pool (FACT the pools, ours that a made
-//! piece draws one), so the Loot Collector can collect its
-//! style.
+//! A made piece, a dropped one or a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its
+//! rarity and stars, no pearls, and a look drawn from one group of its item type's loot pool
+//! ([`look_of`], loot.yaml's `gear.looks`), so the Loot Collector can collect its style. A piece
+//! that fell takes its drawn rarity's group or its biome's (OBSERVED: 114 of 114 official pieces
+//! wore one of those, none a vault's, an event's, a costume's, a promotion's or a hidden or
+//! in-progress style), a gearcraft's the Gearcrafting groups (INFERRED).
 //!
 //! A broken block ([`block_item`], docs/research/drops.md) gives its breaker the item the client's
 //! own "Block" cube shows, into the build bag with no cube: the authority half of the client's
@@ -61,7 +64,8 @@ use crate::data::LootGear;
 use crate::gear::{Dice, Wearer};
 use crate::inventory::ItemData;
 use crate::loot::ItemStack;
-use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec};
+use crate::worlds::Biome;
+use libretrv_content::tables::{Appearance, ItemCatalog, ItemDef, LootSpec};
 
 /// The MagicFind stat, the looter's chance of a raise (FACT, the stat names of `FUN_140873600`).
 pub const MAGIC_FIND_STAT: usize = 13;
@@ -97,13 +101,73 @@ pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
     u32::from(Dice(seed).unit() < loot.count * gear.mob_scale)
 }
 
-/// Where a source's loot pieces are drawn (module docs): its world's kind, the zone level and
-/// the least rarity of its pieces (its 0x4E f8).
+/// Where a source's loot pieces are drawn (module docs): its world's kind, the zone level, the
+/// least rarity of its pieces (its 0x4E f8) and the biome it fell in.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PiecesAt {
     pub(crate) kind: libretrv_store::WorldKind,
     pub(crate) level: u8,
     pub(crate) floor: i64,
+    pub(crate) biome: Option<Biome>,
+}
+
+/// Where a made piece's look comes from ([`look_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookFrom {
+    /// A piece that fell, drawn at the rarity `drawn` (before Magic Find) in `biome`.
+    Fell {
+        /// The rarity it was drawn at.
+        drawn: i64,
+        /// The biome it fell in, `None` outside one.
+        biome: Option<Biome>,
+    },
+    /// A gearcraft's piece.
+    Crafted,
+}
+
+/// The styles a piece of `item_type` made `from` draws its look from (module docs, loot.yaml's
+/// `gear.looks`), drawn from `seed`: a piece that fell, its biome's group at `biome_share` percent
+/// when the biome has one, else its drawn rarity's group; a gearcraft's, the crafted groups; none
+/// for a group the pool lacks.
+#[must_use]
+pub fn look_of(
+    content: &WorldContent,
+    item_type: i64,
+    from: LookFrom,
+    seed: u64,
+) -> Vec<Appearance> {
+    let rules = &content.data.loot().gear.looks;
+    let groups = content.style_groups.get(&item_type);
+    let group = |name: &str| {
+        let looks = groups.and_then(|groups| groups.get(name));
+        looks.filter(|looks| !looks.is_empty())
+    };
+    match from {
+        LookFrom::Fell { drawn, biome } => {
+            let own = rules.of_rarity(drawn).and_then(group);
+            let biome = biome.and_then(|biome| rules.biomes.get(&biome));
+            let biome = biome.and_then(|name| group(name));
+            let looks = match (biome, own) {
+                (Some(biome), Some(own)) => {
+                    let share = rules.biome_share / 100.0;
+                    if Dice(seed).unit() < share {
+                        biome
+                    } else {
+                        own
+                    }
+                }
+                (biome, own) => biome.or(own).map_or(&[][..], Vec::as_slice),
+            };
+            looks.to_vec()
+        }
+        LookFrom::Crafted => rules
+            .crafted
+            .iter()
+            .filter_map(|name| group(name))
+            .flatten()
+            .cloned()
+            .collect(),
+    }
 }
 
 /// What a chest gives a looter who wears by `wearer` and whose MagicFind is `magic_find`, its
@@ -126,7 +190,11 @@ pub(crate) fn of_chest(
         let rarity = self::magic_find(drawn, rule.chance(magic_find), most, &mut dice);
         let stars = rules.stars.draw(&mut dice)?.0;
         let def = content.pick_piece_of(wears(wearer), seed.rotate_left(29))?;
-        let piece = piece(content, def, rarity, stars, seed.rotate_left(17))?;
+        let from = LookFrom::Fell {
+            drawn,
+            biome: at.biome,
+        };
+        let piece = piece(content, def, (rarity, stars), from, seed.rotate_left(17))?;
         Some((piece, rarity > drawn))
     });
     made.collect()
@@ -152,15 +220,15 @@ pub(crate) fn wears(wearer: &Wearer) -> impl Fn(&ItemDef) -> bool + '_ {
     }
 }
 
-/// A piece of `def` at `rarity` and `stars`, rolled from `seed` with no pearls, its look one of
-/// its item type's styles ([`crate::WorldContent::styles`]) (module docs); `None` for an item
-/// that is no gear or a rarity it cannot take.
+/// A piece of `def` at a rarity and stars, rolled from `seed` with no pearls, its look one of the
+/// styles it draws `from` ([`look_of`]) (module docs); `None` for an item that is no gear or a
+/// rarity it cannot take.
 #[must_use]
 pub fn piece(
     content: &WorldContent,
     def: &ItemDef,
-    rarity: i64,
-    stars: i64,
+    (rarity, stars): (i64, i64),
+    from: LookFrom,
     seed: u64,
 ) -> Option<ItemStack> {
     let spec = crate::gear::PieceSpec {
@@ -168,12 +236,9 @@ pub fn piece(
         level: Some(stars.clamp(0, crate::gear::LEVEL_MAX)),
         ..crate::gear::PieceSpec::default()
     };
-    let looks = content
-        .styles
-        .get(&def.item_type)
-        .map_or(&[][..], Vec::as_slice);
+    let looks = look_of(content, def.item_type, from, seed.rotate_left(7));
     let tuning = &content.data.tuning().gear;
-    let gear = crate::gear::make(def, &spec, looks, seed, tuning).ok()?;
+    let gear = crate::gear::make(def, &spec, &looks, seed, tuning).ok()?;
     Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(gear)))
 }
 

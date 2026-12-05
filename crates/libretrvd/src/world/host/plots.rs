@@ -96,7 +96,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's slot event `event` at `now` (module docs): what libretrv-world sends
-    /// goes out, then the 0x96 answer; a refused choice is answered with the setting kept.
+    /// goes out, then the 0x96 answer; a refused choice is answered with the setting kept. The
+    /// damage switch's (`/cornerstonedamageable`) is followed by its line ([`damageable_line`]).
     pub(crate) fn slot_event(
         &mut self,
         store: &mut Store,
@@ -179,8 +180,11 @@ impl WorldHost {
                 SlotAnswer::Named(slot, None)
             }
         };
-        let update = protocol::slot_answer(entity, answer);
-        self.deliver_frame(session, vec![update], Delivery::Reliable);
+        let mut frame = vec![protocol::slot_answer(entity, answer)];
+        if let SlotAnswer::Damageable(damageable) = answer {
+            frame.push(protocol::world_line(damageable_line(damageable)));
+        }
+        self.deliver_frame(session, frame, Delivery::Reliable);
     }
 
     /// The entity and the name the others know the player of `account` by, while it is in a
@@ -341,5 +345,15 @@ impl WorldHost {
         } else {
             vec![(frame, world)]
         }
+    }
+}
+
+/// The line that tells a player its cornerstone's damage switch as it now stands: the install's
+/// keys, which the exe never names, so the official server's (INFERRED).
+fn damageable_line(damageable: bool) -> &'static str {
+    if damageable {
+        "$SlashCommand_CornerstoneDamageable_CanDamage"
+    } else {
+        "$SlashCommand_CornerstoneDamageable_CannotDamage"
     }
 }

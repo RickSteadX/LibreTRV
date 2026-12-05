@@ -124,6 +124,17 @@ impl ItemData {
         }
     }
 
+    /// Its own look, a rolled piece's style, which is what it is to the player: the name its
+    /// pick-up notice gives, the model the client draws and the style the Loot Collector
+    /// collects; `None` for its prefab's.
+    #[must_use]
+    pub fn look(&self) -> Option<&libretrv_content::tables::Appearance> {
+        match self {
+            Self::Gear(gear) => gear.look.as_ref(),
+            Self::Gem(_) | Self::Plain | Self::Fish(_) => None,
+        }
+    }
+
     /// Puts values stored in an older form into the current one, keeping every amount: the
     /// store's loads run it on each item they read.
     pub fn settle(&mut self, tiers: &GemTiers) {

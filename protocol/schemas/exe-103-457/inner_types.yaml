@@ -60,14 +60,15 @@ NM_ACK:
   notes: 'Carried in NET_NM, empty, always right after NM_USERNAME (OBSERVED). INFERRED: an acknowledgement (low).'
 NM_CHANNEL_LEFT:
   id: '0x00EDABB2'
-  direction: s2c
+  direction: both
   connection: as
   provenance:
     source: S1 (docs/research/s2b-s7a-login-anatomy.md sections 2.5 and 6); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
     exe: {ctor: '0x14095c680', vtable: '0x14116a418', struct_vtable: '0x14116a658', schema_builder: '0x140960eb0', handlers: ['0x1404c1000'], builders: ['0x1401f7c00', '0x1403705f0', '0x1404c13a0']}
-  notes: Carried in NET_NM; OBSERVED only at the world change, for the old world and say channels (high).
+  notes: 'Carried in NET_NM; OBSERVED only at the world change, for the old world and say channels (high). The client sends it
+    in AUTH_SESSION_DATA for /leave (FACT FUN_1401f7c00).'
 NM_LOOT_ANNOUNCEMENT:
   id: '0x059DBB6A'
   direction: s2c

@@ -68,8 +68,9 @@ pub enum CraftRefusal {
     /// A recipe that needs a station, without one that lists it within reach.
     #[error("NotAllowed: no station within reach that lists it")]
     NotAllowed,
-    /// A recipe the player does not know, or one whose live event trvd does not list.
-    #[error("Unavailable: not known, or its event is not live")]
+    /// A recipe the player does not know, or one whose event the world's schedule does not hold
+    /// ([`CraftRequest::scheduled`]).
+    #[error("Unavailable: not known, or its event is not on")]
     Unavailable,
     /// A profession recipe whose tier needs more skill than the player has.
     #[error("InsufficientSkill")]
@@ -114,6 +115,10 @@ pub struct CraftRequest<'a> {
     /// Whether the player holds this tag (trvd: its held progression upgrades' tags), which a
     /// `tags` requirement tests (`crate::requirements`).
     pub tagged: &'a dyn Fn(&str) -> bool,
+    /// Whether the world's event schedule holds the event of this id: on now when the flag is
+    /// set (the recipe's [`Recipe::live_only`]), on now or past otherwise, as the client lists the
+    /// recipe (FACT, `FUN_1407586d0`; trvd: its schedule at the craft's wall time).
+    pub scheduled: &'a dyn Fn(&str, bool) -> bool,
 }
 
 /// What the host tells of a player for its requirements ([`Registry::meets`]): what of the
@@ -482,6 +487,8 @@ impl Registry {
     ) -> Option<T> {
         let (_, instance) = self.located(session).ok()?;
         let player = instance.player_state(session)?;
+        let wall = self.wall_ms(Instant::now());
+        let fixture_active = |prefab: &str| instance.club_fixture_active(prefab, wall);
         Some(test(&Subject {
             player,
             content: self.content(),
@@ -493,6 +500,7 @@ impl Registry {
             tagged,
             mastery,
             club: instance.club_standing(player.account),
+            fixture_active: &fixture_active,
         }))
     }
 
@@ -705,7 +713,7 @@ fn check(
     {
         return Err(CraftRefusal::InsufficientSkill);
     }
-    if !recipe.event.is_empty() {
+    if !recipe.event.is_empty() && !(request.scheduled)(&recipe.event, recipe.live_only) {
         return Err(CraftRefusal::Unavailable);
     }
     if let Some(requirement) = &recipe.requirement

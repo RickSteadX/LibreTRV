@@ -48,6 +48,8 @@ use libretrv_world::{AdventureGround, ShellTemplate};
 use crate::column::synthetic_entry;
 use crate::folder::{private_dir, write_private};
 
+pub mod tower;
+
 /// The sweep trvd's address: loopback, apart from the bench's and the live server's.
 pub const SWEEP_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
 /// Its AS port; the worlds' follow from [`WORLD_PORT_BASE`].
@@ -597,6 +599,19 @@ impl Seen {
         self.entities.values().any(|(path, place)| {
             path == prefab && (0..3).all(|axis| (place[axis] - at[axis]).abs() <= SAME_PLACE)
         })
+    }
+
+    /// The entity of `prefab` sent standing within `within` blocks of `at`, the nearest.
+    fn near(&self, prefab: &str, at: [f32; 3], within: f32) -> Option<u64> {
+        let away = |place: &[f32; 3]| {
+            (0..3).fold(0.0f32, |far, axis| far.max((place[axis] - at[axis]).abs()))
+        };
+        let found = self.entities.iter().filter(|(_, (path, _))| path == prefab);
+        let found = found.filter_map(|(&id, (_, place))| {
+            let far = away(place);
+            (far <= within).then_some((far, id))
+        });
+        found.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
     }
 
     /// Whether a mob (a prefab of `npc/`, as every one of data/mobs.yaml's) was sent standing within

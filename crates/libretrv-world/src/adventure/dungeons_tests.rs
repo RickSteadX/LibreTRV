@@ -8,7 +8,7 @@ use libretrv_content::dungeon::{Kit, KitKind, PieceShape};
 use super::{MAP_RINGS, Refusal, far_apart, site_count, unit, weighted};
 use crate::adventure::AdventureGround;
 use crate::adventure::tests::{ground, made_up_kits};
-use crate::data::{Data, DungeonRow};
+use crate::data::{Data, DungeonRow, SkullShares};
 use crate::dungeons::{Kits, PlacedDungeon};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, ZoneLevel};
@@ -24,6 +24,7 @@ fn row(lairs: Vec<f64>, large: f64, density: f64) -> DungeonRow {
         air: None,
         mobs: true,
         density,
+        skulls: SkullShares::NONE,
     }
 }
 

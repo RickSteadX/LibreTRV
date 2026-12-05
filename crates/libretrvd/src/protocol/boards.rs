@@ -108,10 +108,32 @@ pub struct BoardRow {
 /// own row when it is on the board, with result `result`.
 #[must_use]
 pub fn board_entries(
+    head: (i64, i64, i32),
+    rows: &[BoardRow],
+    own: Option<&BoardRow>,
+    result: i32,
+) -> RawMessage {
+    entries(head, rows, own, result, false)
+}
+
+/// [`board_entries`] of a board of clubs (board 1100): each row a club, `own` the player's
+/// primary club's, f10 true (FACT `FUN_140349be0`: the ids are clubs, the own one the 0xC4's
+/// primary club).
+#[must_use]
+pub fn club_board_entries(
+    head: (i64, i64, i32),
+    rows: &[BoardRow],
+    own: Option<&BoardRow>,
+) -> RawMessage {
+    entries(head, rows, own, BOARD_OK, true)
+}
+
+fn entries(
     (request, board, size): (i64, i64, i32),
     rows: &[BoardRow],
     own: Option<&BoardRow>,
     result: i32,
+    clubs: bool,
 ) -> RawMessage {
     // FACT, the reader `FUN_1407f37f0`: a u32 count, then per row a zigzag id, an f64, the zigzag
     // position and rank, and the name with a varint length.
@@ -138,7 +160,7 @@ pub fn board_entries(
         unknown_7: Some(own.map_or(-1, |own| own.position)),
         unknown_8: Some(own.map_or(-1, |own| own.rank)),
         unknown_9: Some(result),
-        unknown_10: Some(false),
+        unknown_10: Some(clubs),
         ..wire::WorldLeaderboardEntries::default()
     }
     .to_raw()

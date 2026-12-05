@@ -2180,6 +2180,132 @@ fn the_sky_realm_lays_out_the_official_worlds_zones() {
     assert_eq!((info.world_kind, info.unknown_6), (Some(12), Some(4)));
 }
 
+/// A new club's world and a new vault club's, as the 2026-12-05 capture shows the official ones
+/// (OBSERVED, three `WORLD_DATA`, four `WORLD_TRANSFER` and four `NM_WORLD_INFO`): the club's
+/// name, its portal key and scenario, the template-2 grid and zones, the spawn on the land's site,
+/// and the assignment's 60.
+#[test]
+fn club_world_entry_has_the_official_form() {
+    use libretrv_world::club_world::{ClubTemplate, UNMODIFIABLE};
+    use libretrv_world::clubs::ClubId;
+    use libretrv_world::zones::{CellSeeds, Hex, Placement, ZoneLayout, ZoneRule};
+
+    let data = libretrv_world::data::Data::builtin();
+    let clubs = data.clubs();
+    // The world a new club gets: the data's template.
+    let entered = |club: ClubId, kind: WorldKind| {
+        let vault = kind == WorldKind::VaultClub;
+        let template = ClubTemplate::of(clubs, clubs.world.template, vault).unwrap();
+        let mode = i32::try_from(world_kind_number(kind).unwrap()).unwrap();
+        let spawn = template.spawn_column(club);
+        let id = wire_world_id(40 + club.0);
+        let definition =
+            WorldDefinition::club(id, club.0, mode, "Zq Crew".to_owned(), &template, spawn);
+        let read = crate::reading::parse_world_data(&round_trip(&world_data(&definition)));
+        assert_eq!(read.as_ref(), Some(&definition));
+        let transfer = world_transfer(WorldKind::Hub, kind, &definition.scenario_name);
+        let transfer = wire::WorldTransfer::from_raw(&round_trip(&transfer)).unwrap();
+        let info = world_info(&WorldInfo {
+            host: "10.0.1.12".to_owned(),
+            port: 37001,
+            world_id: id,
+            kind,
+        });
+        (definition, transfer, info)
+    };
+
+    let club = ClubId(7);
+    let (world, transfer, info) = entered(club, WorldKind::Club);
+    assert_eq!((world.name.as_str(), world.club), ("Zq Crew", 7));
+    assert_eq!(world.scenario_name, "clubworld_deepsea");
+    assert_eq!(
+        (transfer.to_world_kind, transfer.portal_key.as_str()),
+        (Some(11), "clubworld_deepsea")
+    );
+    assert_eq!(
+        (info.world_kind, info.unknown_6, info.unknown_7),
+        (Some(11), None, Some(60))
+    );
+    assert_eq!((world.level, world.requirement_level), (0, -1));
+    assert_eq!(world.cell_seeds, CellSeeds::Float);
+    let scenario = &world.scenario;
+    let shown = (
+        scenario.name.as_str(),
+        scenario.display.as_str(),
+        scenario.mode,
+    );
+    assert_eq!(shown, ("First Scenario", "$FirstScenario", 11));
+    let respawn = (
+        "respawn_controller".to_owned(),
+        "respawn_clubworld".to_owned(),
+    );
+    assert_eq!(scenario.services, [respawn]);
+    assert_eq!(scenario.loot_tables.len(), 5);
+    let grid = (
+        scenario.hex_size,
+        scenario.jitter_factor,
+        scenario.noise_scale,
+    );
+    assert_eq!(grid, ([75.0; 2], 1.0, [100.0; 2]));
+    // The highlands on the origin hex, the sea on ring 1 and past it, not modifiable.
+    let zones: Vec<(ZoneRule, &str, &str)> = (scenario.zones.iter())
+        .map(|zone| (zone.rule, zone.name.as_str(), zone.biome.as_str()))
+        .collect();
+    assert_eq!(
+        zones,
+        [
+            (
+                ZoneRule::new(Placement::Ring, 0, 0),
+                "$Objective_MedievalHighlands",
+                "biome/homeworld/highlands02"
+            ),
+            (
+                ZoneRule::new(Placement::Ring, 1, 1),
+                "$Objective_SeaofDeepRegret",
+                "biome/homeworld/seaofdeepregret"
+            ),
+        ]
+    );
+    assert_eq!(scenario.zones[1].layers, [UNMODIFIABLE]);
+    assert_eq!(scenario.zones[1].loot, ["LootTable_Biome_Highlands"]);
+    // Players arrive on the origin hex's site, in the highlands, as the client lays the zones
+    // out, whichever club; the sea lies around it.
+    for id in 1..=200 {
+        let (world, ..) = entered(ClubId(id), WorldKind::Club);
+        let layout = ZoneLayout::new(&world.layout(), world.seed);
+        let [x, _, z] = world.spawn.map(|at| at as f32 + 0.5);
+        assert_eq!(
+            layout.zone_of(layout.warped_cell_at(x, z)),
+            Some(0),
+            "club {id}"
+        );
+        assert_eq!(layout.cell_at(x, z), Hex::ORIGIN);
+        assert_eq!(layout.zone_at(x + 300.0, z), Some(1));
+    }
+    // The official new club's spawn is its origin site's block with these seeds (OBSERVED).
+    let official = ZoneLayout::new(&world.layout(), 2_175_358_493).site(Hex::ORIGIN);
+    assert_eq!(official.map(|at| at.floor() as i32), [-12, -21]);
+
+    // A vault club's world: Storage, hexes of 375, empty sky around the island's fixed hex.
+    let (vault, transfer, info) = entered(ClubId(8), WorldKind::VaultClub);
+    assert_eq!(vault.scenario_name, "clubworld_storage");
+    assert_eq!(transfer.portal_key, "clubworld_storage");
+    assert_eq!((info.world_kind, info.unknown_7), (Some(15), Some(60)));
+    let scenario = &vault.scenario;
+    let shown = (
+        scenario.name.as_str(),
+        scenario.display.as_str(),
+        scenario.mode,
+    );
+    assert_eq!(shown, ("Storage Club", "$StorageClub", 15));
+    assert_eq!(scenario.hex_size, [375.0; 2]);
+    let rules: Vec<ZoneRule> = scenario.zones.iter().map(|zone| zone.rule).collect();
+    let island = ZoneRule::new(Placement::Fixed, 0, 0);
+    assert_eq!(rules, [ZoneRule::new(Placement::Ring, 1, 1), island]);
+    assert_eq!(scenario.zones[1].name, "$Objective_StorageClub");
+    assert_eq!(vault.spawn, [64, -1, 64]);
+}
+
 #[test]
 fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
     use libretrv_world::worlds::{TUTORIAL_SPAWN, TierWorld};
@@ -3074,8 +3200,9 @@ fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
 }
 
 /// A run's world data names its Pinnacle's pad by its floor's zone, the rest of the run the Shadow
-/// Dungeon, as the client finds a position's zone; a run of a Pinnacle alone is its zone
-/// throughout, and the Daughter's floor names the Altar of the Moon.
+/// Dungeon, as the client finds a position's zone, with one to five rooms before it, on hexes no
+/// deeper than twice their width; a run of a Pinnacle alone is its zone throughout, and the
+/// Daughter's floor names the Altar of the Moon.
 #[test]
 fn the_pinnacles_world_data_names_its_zone() {
     use libretrv_world::pads::PAD;
@@ -3084,32 +3211,39 @@ fn the_pinnacles_world_data_names_its_zone() {
     use libretrv_world::zones::ZoneLayout;
 
     let level = ZoneLevel::new(8);
-    let pinnacle = Some((3, PINNACLE_ZONE));
-    let run = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, pinnacle).unwrap();
-    let message = round_trip(&world_data(&run));
-    let read = crate::reading::parse_world_data(&message).unwrap();
-    assert_eq!(read, run);
-    let layout = ZoneLayout::new(&read.layout(), read.seed);
-    let named = |x: i32, z: i32| {
-        let at = layout.warped_zone_at(x as f32, z as f32).unwrap();
-        read.scenario.zones[at].name.as_str()
-    };
-    // Each pad's middle and its corners, 8 blocks in.
-    for pad in 0..4 {
-        let (low, high) = (pad * PAD + 8, (pad + 1) * PAD - 8);
-        let wanted = if pad == 3 {
-            PINNACLE_ZONE
-        } else {
-            RUN_SCENARIO.1
+    // Runs of one to five rooms before their Pinnacle.
+    for last in 1..=5 {
+        let pinnacle = Some((last, PINNACLE_ZONE));
+        let run = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, pinnacle);
+        let run = run.unwrap();
+        let message = round_trip(&world_data(&run));
+        let read = crate::reading::parse_world_data(&message).unwrap();
+        assert_eq!(read, run);
+        let [wide, deep] = read.scenario.hex_size;
+        assert!(wide <= deep && deep <= 2.0 * wide, "{wide} x {deep}");
+        let layout = ZoneLayout::new(&read.layout(), read.seed);
+        let named = |x: i32, z: i32| {
+            let at = layout.warped_zone_at(x as f32, z as f32).unwrap();
+            read.scenario.zones[at].name.as_str()
         };
-        for (x, z) in [(low, 8), (high, PAD - 8), ((low + high) / 2, PAD / 2)] {
-            assert_eq!(named(x, z), wanted, "pad {pad} at ({x}, {z})");
+        // Each pad's middle and its corners, 8 blocks in.
+        for pad in 0..=last as i32 {
+            let (low, high) = (pad * PAD + 8, (pad + 1) * PAD - 8);
+            let wanted = if pad == last as i32 {
+                PINNACLE_ZONE
+            } else {
+                RUN_SCENARIO.1
+            };
+            for (x, z) in [(low, 8), (low, PAD - 8), (high, 8), (high, PAD - 8)] {
+                assert_eq!(named(x, z), wanted, "pad {pad} of {last} at ({x}, {z})");
+            }
+            assert_eq!(named((low + high) / 2, PAD / 2), wanted);
         }
+        assert_eq!(
+            read.scenario.zones.iter().map(|zone| zone.level).max(),
+            Some(8)
+        );
     }
-    assert_eq!(
-        read.scenario.zones.iter().map(|zone| zone.level).max(),
-        Some(8)
-    );
 
     let alone = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, Some((0, "$Zq")));
     assert_eq!(alone.unwrap().scenario.zones[0].name, "$Zq");

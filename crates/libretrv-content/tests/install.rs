@@ -1211,6 +1211,20 @@ fn activities_read_the_adventures_limits_and_givers() {
             .source("npc/outpost/highlands_adventure")
             .is_some()
     );
+    // The club heroes: 21 of the 23 hero prefabs drawn, each fixture's weights at tiers 1 to 3,
+    // the Rally's among them, and each hero's 0x336 with its banish cost.
+    assert_eq!(activities.heroes.len(), 21);
+    let rally = |prefab: &String| {
+        let weights = &activities.heroes[prefab];
+        weights
+            .iter()
+            .any(|(fixture, tiers)| fixture == "placeable/fixture/adventure" && tiers.len() == 3)
+    };
+    assert!(activities.heroes.keys().any(rally));
+    for prefab in activities.heroes.keys() {
+        let source = activities.source(prefab).unwrap();
+        assert_eq!(source.cost, 200, "{prefab}");
+    }
 
     let file = install
         .read("prefabs/meta/activities/npc_adventures.binfab")
@@ -1323,4 +1337,18 @@ fn the_golden_thread_runs_from_the_starter_class_to_the_last_qubesly() {
         .unwrap();
     let portals = templates.get(&village.claim).unwrap();
     assert_eq!(portals.items, [("townportal_tutorial".to_owned(), 5)]);
+}
+
+/// The club levels: rows 0 to 11, row 1 a new club's 24,000 and its 2 Base and 1 Event places,
+/// the vault's caps by the Union's tier (FACT, research2 §1.1).
+#[test]
+fn club_levels_read_their_rows() {
+    let install = require_install!();
+    let levels = tables::ClubLevels::load(install).unwrap();
+    let experience: Vec<i64> = levels.rows.iter().map(|row| row.experience).collect();
+    assert_eq!(experience[..4], [0, 24_000, 30_000, 60_000]);
+    assert_eq!((levels.rows.len(), levels.highest()), (12, 11));
+    assert_eq!(levels.rows[1].places, [(0, 2), (4, 1)]);
+    assert_eq!(levels.to_next(0), Some(24_000));
+    assert_eq!(levels.vault_caps, [3_000, 9_000, -1]);
 }

@@ -1,9 +1,11 @@
 //! Clubs end to end. A player's clubs come on its AS connection
 //! once its local player exists, keyed by the social id its own entity carries; an invite reaches
 //! the invited player as the club's state, and its accept makes it a member for both. A Club Card's
-//! name makes a club, and the club window's events rank, kick and disband. A club's chat channel
+//! name makes a club, and the club window's events rank, kick and disband; the card's and the
+//! permission grid's answers are world notices, the others `#INFO` lines. A club's chat channel
 //! carries a member's line to every member whose rank holds Listen. The club window's ENTER CLUB
-//! takes a member into its club's own world, and refuses anyone else.
+//! takes a member into its club's own world, and a visitor into any club's world but a vault
+//! club's or one whose club blocked it.
 
 mod support;
 
@@ -53,7 +55,7 @@ fn seed(store: &mut Store) {
         primary: true,
         position: 0,
         joined_at: 1_000,
-        template: 1,
+        template: 2,
     };
     store.clubs().create(Actor::server(), &club).unwrap();
 }
@@ -92,6 +94,26 @@ async fn line(conn: &mut Client) -> String {
         let message = conn.expect(wire::NetNm::TYPE_ID).await;
         if let Some(text) = libretrvd::reading::parse_system_line(&message) {
             return text;
+        }
+    }
+}
+
+/// The next world notice on a world connection, other messages skipped: its key and arguments,
+/// and whether an update of `entity`'s ability bar 0x194 came before it (a used card's wait).
+async fn notice(conn: &mut Client, entity: u64) -> (String, Vec<String>, bool) {
+    let mut bar = false;
+    loop {
+        let message = conn.next().await;
+        if message.type_id == wire::WorldLocNotification::TYPE_ID {
+            let notice = wire::WorldLocNotification::from_raw(&message).unwrap();
+            assert_eq!(notice.unknown_3, Some(-65_536));
+            return (notice.key, notice.unknown_4.unwrap_or_default(), bar);
+        }
+        if message.type_id == wire::WorldEntityUpdate::TYPE_ID
+            && message.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(entity))
+        {
+            let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+            bar |= UpdateView::parse(&run).unwrap().component(0x194).is_some();
         }
     }
 }
@@ -148,8 +170,9 @@ async fn an_invite_joins_a_club() {
     a.as_conn.send(&session_data(invite)).await;
     let (_, invited) = club_state(&mut b.as_conn).await;
     assert_eq!(invited[1], (2, Val::Int(1)));
-    assert_eq!(club_state(&mut a.as_conn).await.1.len(), 2);
+    // The answer goes before the state (OBSERVED, the accept's).
     assert_eq!(line(&mut a.as_conn).await, "$ClubCommand_InviteSent");
+    assert_eq!(club_state(&mut a.as_conn).await.1.len(), 2);
 
     // B's prompt accepts: a Member for both, the club B's primary one.
     let accept = wire::ClubInviteAccept {
@@ -158,13 +181,13 @@ async fn an_invite_joins_a_club() {
         ..wire::ClubInviteAccept::default()
     };
     b.as_conn.send(&session_data(accept)).await;
-    let (_, joined) = club_state(&mut b.as_conn).await;
-    assert_eq!(joined, [(1, Val::Int(8)), (2, Val::Int(3))]);
-    assert_eq!(club_state(&mut a.as_conn).await.1, joined);
     assert_eq!(
         line(&mut b.as_conn).await,
         "$ClubCommand_AcceptInvite_Success"
     );
+    let (_, joined) = club_state(&mut b.as_conn).await;
+    assert_eq!(joined, [(1, Val::Int(8)), (2, Val::Int(3))]);
+    assert_eq!(club_state(&mut a.as_conn).await.1, joined);
     assert_eq!(
         primary_shown(&mut b.world, b.entity).await,
         Some(Val::I64(club))
@@ -194,6 +217,8 @@ async fn club_state_goes_in_the_login_frames() {
             join_chat: true,
             position: 0,
             primary: false,
+            power_rank: 0,
+            last_online: None,
         };
         let change = [libretrv_store::ClubChange::Member(invite)];
         store.clubs().write(Actor::server(), None, &change).unwrap();
@@ -363,8 +388,8 @@ async fn setrankname_renames_the_rank_in_the_club_state() {
         ..wire::ClubCommand::default()
     };
     a.as_conn.send(&session_data(rename)).await;
-    assert_eq!(rank_names(&mut a.as_conn).await, [(3, "Crew".to_owned())]);
     assert_eq!(line(&mut a.as_conn).await, "$ClubCommand_SetRankSuccess");
+    assert_eq!(rank_names(&mut a.as_conn).await, [(3, "Crew".to_owned())]);
 }
 
 const CARD: &str = "item/clubcard";
@@ -449,17 +474,18 @@ async fn the_window_ranks_kicks_and_disbands() {
     let mut a = enter(&harness, GLYPH_A, EMAIL_A, 63).await;
     let mut b = enter(&harness, GLYPH_B, EMAIL_B, 64).await;
 
-    // A names its card: its club, A the Master; the card is gone, so a second name is refused.
+    // A names its card: it waits on the bar, then the club, A the Master, and the world notice
+    // naming it; the card is gone, so a second name is refused.
     let held = first_in_bag(&a);
     a.world.send(&card_named(a.entity, held, "Zq Crew")).await;
     let (club, members) = club_state(&mut a.as_conn).await;
     assert_eq!(members, [(1, Val::Int(8))]);
-    assert_eq!(line(&mut a.as_conn).await, "$Club_Create_Response_Success");
+    let made = notice(&mut a.world, a.entity).await;
+    let named = vec!["Zq Crew".to_owned()];
+    assert_eq!(made, ("$Club_Create_Response_Success".into(), named, true));
     a.world.send(&card_named(a.entity, held, "Zq Two")).await;
-    assert_eq!(
-        line(&mut a.as_conn).await,
-        "$ClubCommand_InsufficientPrivileges"
-    );
+    let refused = notice(&mut a.world, a.entity).await;
+    assert_eq!(refused.0, "$ClubCommand_InsufficientPrivileges");
 
     // The window's Invite reaches B, whose accept makes it a Member; PromoteMember an Enforcer.
     let invite = [Param::Int64(club), Param::text("zqb")];
@@ -482,13 +508,14 @@ async fn the_window_ranks_kicks_and_disbands() {
     let kick = [Param::Int64(club), Param::Int64(2)];
     a.world.send(&window(a.entity, "KickMember", &kick)).await;
     assert_eq!(club_state(&mut b.as_conn).await, (club, Vec::new()));
+    // A's answer, after the invite's and the promote's, then the state of the club it kept.
+    while line(&mut a.as_conn).await != "$ClubCommand_MemberKicked" {}
     loop {
         let (_, members) = club_state(&mut a.as_conn).await;
         if members.len() == 1 {
             break;
         }
     }
-    assert_eq!(line(&mut a.as_conn).await, "$ClubCommand_MemberKicked");
 
     // Disband: A is told, and no live club is left.
     a.world
@@ -498,6 +525,43 @@ async fn the_window_ranks_kicks_and_disbands() {
     let mut admin = harness.admin().await;
     let clubs: Vec<ClubSummary> = admin.call_as(&Request::ClubList).await.unwrap();
     assert!(clubs.is_empty());
+}
+
+/// The permission grid's box answers as the official server does (OBSERVED, the 2026-12-05
+/// capture): a world notice naming the permission's install key, then the club's state, and no
+/// `#INFO` line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rank_permission_change_answers_with_a_world_notice() {
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(seed)),
+        ..Options::default()
+    })
+    .await;
+    let mut a = enter(&harness, GLYPH_A, EMAIL_A, 67).await;
+    let (club, _) = club_state(&mut a.as_conn).await;
+    // A Captain's (4) Invite box ticked: `SetRankPermission (club, 4, 6, uint 2)`.
+    let invite = libretrv_world::clubs::Permission::Invite.id();
+    let grant = [
+        Param::Int64(club),
+        Param::Int(4),
+        Param::Int(invite.into()),
+        Param::Uint(2),
+    ];
+    a.world
+        .send(&window(a.entity, "SetRankPermission", &grant))
+        .await;
+    let (key, args, _) = notice(&mut a.world, a.entity).await;
+    assert_eq!(key, "$ClubZone_AddRankPermissions_Success");
+    assert_eq!(args, ["$ClubRankPermissions_Invite"]);
+    loop {
+        let message = a.as_conn.expect(wire::NetNm::TYPE_ID).await;
+        assert_eq!(libretrvd::reading::parse_system_line(&message), None);
+        let nm = wire::NetNm::from_raw(&message).unwrap();
+        if let Ok(wire::NetNmInner::ClubState(state)) = nm.inner() {
+            assert_eq!(state.club_id, Some(club));
+            break;
+        }
+    }
 }
 
 /// The next club chat channel change on an AS connection, other `NET_NM` skipped: the channel's
@@ -591,19 +655,29 @@ async fn a_club_line_reaches_members_with_listen() {
     }
 }
 
-/// [`seed`], and A's vault club.
+/// [`seed`], A's vault club, and A's club "Zq Closed", which blocked B.
 fn two_clubs(store: &mut Store) {
     seed(store);
-    let vault = NewClub {
-        name: "Zq Vault".to_owned(),
-        kind: 1,
-        creator: AccountId(1),
-        primary: false,
-        position: 1,
-        joined_at: 1_000,
-        template: 1,
+    let made = [(1, "Zq Vault"), (0, "Zq Closed")].map(|(kind, name)| {
+        let new = NewClub {
+            name: name.to_owned(),
+            kind,
+            creator: AccountId(1),
+            primary: false,
+            position: 1,
+            joined_at: 1_000,
+            template: 2,
+        };
+        store.clubs().create(Actor::server(), &new).unwrap().club.id
+    });
+    let block = libretrv_store::ClubChange::Block {
+        club: made[1],
+        account: AccountId(2),
     };
-    store.clubs().create(Actor::server(), &vault).unwrap();
+    store
+        .clubs()
+        .write(Actor::server(), None, &[block])
+        .unwrap();
 }
 
 /// `player`'s world change from the world of kind `from` to a club's of kind `to`, into which it
@@ -614,7 +688,11 @@ async fn into_club_world(player: &mut Session, from: u32, to: u32) -> WorldDefin
         .wait_for_event(wait, |event| matches!(event, Event::WorldTransfer { .. }))
         .await
         .unwrap();
-    let portal_key = libretrvd::protocol::CLUB_SCENARIO.to_owned();
+    let scenario = match to {
+        15 => libretrv_world::club_world::VAULT_SCENARIO,
+        _ => libretrv_world::club_world::CLUB_SCENARIO,
+    };
+    let portal_key = scenario.portal_key.to_owned();
     let (from_kind, to_kind) = (Some(from), Some(to));
     let expected = Event::WorldTransfer {
         from_kind,
@@ -639,17 +717,18 @@ async fn a_club_world_is_entered_from_the_window() {
     .await;
     let mut admin = harness.admin().await;
     let clubs: Vec<ClubSummary> = admin.call_as(&Request::ClubList).await.unwrap();
-    let of = |vault: bool| {
-        let club = clubs.iter().find(|club| club.vault == vault).unwrap();
+    let of = |name: &str| {
+        let club = clubs.iter().find(|club| club.name == name).unwrap();
         let world = i64::try_from(club.world.0).unwrap();
         (i64::try_from(club.id).unwrap(), world)
     };
-    let ((club, world), (vault, vault_world)) = (of(false), of(true));
+    let (club, world) = of("Zq Crew");
+    let ((vault, vault_world), (_, closed_world)) = (of("Zq Vault"), of("Zq Closed"));
     let wire = libretrvd::protocol::wire_world_id;
 
-    // B is no member: refused, and it stays in the hub.
+    // B is no member: refused the vault club's world, its members' alone, and Zq Closed's, whose
+    // club blocked it, each with its code, and it stays in the hub.
     let mut b = login(&harness, GLYPH_B).await;
-    b.join_club_world(wire(world)).await.unwrap();
     let wait = std::time::Duration::from_secs(30);
     let answer = |event: &Event| {
         matches!(
@@ -657,26 +736,44 @@ async fn a_club_world_is_entered_from_the_window() {
             Event::WorldChangeRefused { .. } | Event::WorldTransfer { .. }
         )
     };
-    let refused = b.wait_for_event(wait, answer).await.unwrap();
-    let code = libretrvd::protocol::WORLD_NOT_FOUND;
-    assert_eq!(refused, Event::WorldChangeRefused { code });
+    let refusals = [
+        (vault_world, libretrvd::protocol::WORLD_NOT_FOUND),
+        (closed_world, libretrvd::protocol::WORLD_BLOCKED),
+    ];
+    for (to, code) in refusals {
+        b.join_club_world(wire(to)).await.unwrap();
+        let refused = b.wait_for_event(wait, answer).await.unwrap();
+        assert_eq!(refused, Event::WorldChangeRefused { code });
+    }
+    // Zq Crew's it enters as a visitor: served on this first entry, a Home world named as its
+    // club, of template 2's land and sea.
+    b.join_club_world(wire(world)).await.unwrap();
+    let definition = into_club_world(&mut b, 10, 11).await;
+    assert_eq!((definition.club, definition.scenario.mode), (club, 11));
 
-    // A, its Master, enters it: served on this first entry, a Home world naming its club.
+    // A, its Master, enters it too.
     let mut a = login(&harness, GLYPH_A).await;
     a.join_club_world(wire(world)).await.unwrap();
     let definition = into_club_world(&mut a, 10, 11).await;
     assert_eq!((definition.club, definition.scenario.mode), (club, 11));
+    assert_eq!(definition.name, "Zq Crew");
+    assert_eq!(definition.scenario.hex_size, [75.0; 2]);
     assert_eq!(a.world_id(), Some(wire(world)));
 
-    // And on into the vault club's world: a Storage world, its chests standing in it.
+    // And on into the vault club's world: a Storage world, the official vault's seven objects
+    // standing on its island.
     a.join_club_world(wire(vault_world)).await.unwrap();
     let definition = into_club_world(&mut a, 11, 15).await;
     assert_eq!((definition.club, definition.scenario.mode), (vault, 15));
+    assert_eq!(definition.scenario.hex_size, [375.0; 2]);
     let mut store = Store::open(&harness.db_path).unwrap();
     let placed = store.objects().list(libretrv_store::WorldId(vault_world));
     let placed: Vec<String> = placed.unwrap().into_iter().map(|o| o.path).collect();
-    for chest in ["chest_club_interactive", "chest_club_officer_interactive"] {
-        assert!(placed.contains(&format!("placeable/{chest}")), "{placed:?}");
+    let data = libretrv_world::data::Data::builtin();
+    let objects = &data.clubs().vault_objects;
+    assert_eq!(objects.len(), 7);
+    for object in objects {
+        assert!(placed.contains(&object.prefab), "{placed:?}");
     }
     a.close().await;
     b.close().await;

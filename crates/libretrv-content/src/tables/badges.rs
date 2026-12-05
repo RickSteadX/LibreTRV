@@ -288,6 +288,12 @@ mod tests {
         assert_eq!(days, Some("collections/badge/days_silver"));
         let soul = catalog.get("item/dragon/soul_neon").unwrap();
         assert_eq!(soul.dragon_soul, Some((4, 1)));
+        // The eight Dragon Ascension tops grant stats and the `Dragon` power rank, no other badge.
+        let tops = catalog
+            .under("collections/badge/")
+            .filter_map(|i| i.badge_bonus.as_ref());
+        let keys: Vec<i64> = tops.map(|bonus| bonus.power_rank_key).collect();
+        assert_eq!(keys, [crate::tables::power_rank_key::DRAGON; 8]);
         // 183 boards (1100, Club Power Rank, is of one section), 57 of one metric; 103-475 has
         // 192 and 65 (FACT). 10003 is Enemies Killed's weekly contest of the kills gained.
         let boards = LeaderboardTable::load(&install).unwrap().boards;
@@ -301,6 +307,8 @@ mod tests {
         if let Some(counted) = counted {
             assert_eq!((boards.len(), metric_boards), counted, "{version}");
         }
+        // 1100 ranks clubs (FACT its class, `ClubPowerRank`).
+        assert_eq!(boards[&1100].source, BoardSource::ClubPowerRank);
         let weekly = &boards[&10_003];
         let flags = (weekly.reset, weekly.contest_only, weekly.tracking);
         let kills = BoardSource::PlayerMetric { metric: 1 };

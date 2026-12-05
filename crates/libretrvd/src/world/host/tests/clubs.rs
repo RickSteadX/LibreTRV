@@ -10,17 +10,21 @@ use libretrv_entity::{ComponentView, Val};
 use libretrv_store::{ClubId, MemberRow, NewClub};
 use libretrv_world::attack::converter_tool;
 use libretrv_world::club_world::ClubTemplate;
-use libretrv_world::clubs::{Book, ClubType, Command, zone_masks};
+use libretrv_world::clubs::{Book, ClubRefusal, ClubType, Command, Permission, Rank, zone_masks};
 use libretrv_world::{EditRejection, RejectReason, WorldError};
 
 use super::*;
 
-/// The players of [`clubs_fixture`]: the Master, a Member and a Captain of both clubs.
+/// The players of [`clubs_fixture`]: the Master, a builder of rank 4 (Captain, the lowest
+/// official default holding Modify) and one of rank 5 (Enforcer, the lowest holding
+/// ZoneRestrictHigh and Bomb) of both clubs.
 const MASTER: u64 = 1;
 const MEMBER: u64 = 2;
 const CAPTAIN: u64 = 3;
+/// A visitor's session: its account holds no place in either club.
+const VISITOR: u64 = 4;
 
-/// A host with a club and a vault club of three accounts, Master, Member and Captain (sessions
+/// A host with a club and a vault club of three accounts, the Master and ranks 4 and 5 (sessions
 /// [`MASTER`], [`MEMBER`] and [`CAPTAIN`]), its book shared and both worlds served: the club,
 /// its world and the vault club's world.
 fn clubs_fixture() -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
@@ -30,6 +34,14 @@ fn clubs_fixture() -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
 /// [`clubs_fixture`] over `content`.
 fn clubs_fixture_over(
     content: Arc<libretrv_world::WorldContent>,
+) -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
+    clubs_fixture_of(content, 1)
+}
+
+/// [`clubs_fixture_over`], the clubs' worlds of the template `template`.
+fn clubs_fixture_of(
+    content: Arc<libretrv_world::WorldContent>,
+    template: u32,
 ) -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
     // The hub's community chest service, which a club's world's chest services are built on.
     let entry = HubEntry::synthetic(None).unwrap();
@@ -44,10 +56,10 @@ fn clubs_fixture_over(
             primary: kind == 0,
             position: i64::from(kind),
             joined_at: 1_000,
-            template: 1,
+            template,
         };
         let club = f.store.clubs().create(Actor::server(), &new).unwrap().club;
-        let members = [(accounts[1], 3), (accounts[2], 4)].map(|(account, rank)| {
+        let members = [(accounts[1], 4), (accounts[2], 5)].map(|(account, rank)| {
             libretrv_store::ClubChange::Member(MemberRow {
                 club: club.id,
                 account,
@@ -57,6 +69,8 @@ fn clubs_fixture_over(
                 join_chat: true,
                 position: i64::from(kind),
                 primary: kind == 0,
+                power_rank: 0,
+                last_online: None,
             })
         });
         let server = Actor::server();
@@ -74,6 +88,21 @@ fn clubs_fixture_over(
 }
 
 /// `account`'s player of `session` joins `world`, as [`Fixture::join`] the hub; what it is sent.
+/// The club log entries posted to the club service so far (`WorldHost::club_log`), each its type,
+/// actor and count, by club.
+fn logs_posted(
+    posted: &mut tokio::sync::mpsc::UnboundedReceiver<crate::clubs::ClubPost>,
+) -> Vec<(ClubId, u8, i64, i64)> {
+    let mut logged = Vec::new();
+    while let Ok(post) = posted.try_recv() {
+        if let crate::clubs::ClubPost::Log { club, entries } = post {
+            let entries = entries.into_iter();
+            logged.extend(entries.map(|entry| (club, entry.kind, entry.actor, entry.count)));
+        }
+    }
+    logged
+}
+
 fn join_in(f: &mut Fixture, world: WorldId, session: u64, account: AccountId) -> OutboxReader {
     let (outbox, reader) = outbox();
     let (map, map_reader) = map_outbox();
@@ -183,13 +212,14 @@ fn a_club_world_lets_its_ranks_build() {
     let (mut f, [master, member, _], club, world, vault) = clubs_fixture();
     join_in(&mut f, world, MEMBER, member);
     let (at, _) = beside_spawn(&f, world, 3);
-    // A Member builds: its rank holds Modify and ZoneRestrictLow, the zone the default's.
+    // A Captain builds: its rank holds Modify and ZoneRestrictLow, the zone the default's.
     assert_eq!(place(&mut f, MEMBER, at), Ok(()));
-    // Its rank's Modify taken, it builds nowhere (FACT, the build mask without Modify is 0x40).
+    // Its rank's Modify taken, as the official Member's (OBSERVED), it builds nowhere (FACT, the
+    // build mask without Modify is 0x40).
     let modify = libretrv_world::clubs::Permission::Modify.id();
     let taken = Command::SetRankPermission {
         club,
-        rank: 3,
+        rank: 4,
         permission: modify,
         on: false,
     };
@@ -202,6 +232,62 @@ fn a_club_world_lets_its_ranks_build() {
     assert!(place(&mut f, MASTER, in_vault).is_err());
 }
 
+/// A visitor, an account with no place in the club, enters the club's world under rank 0 and
+/// builds nothing there, whatever rank 0 holds: the client holds no record of a club it is not in
+/// (FACT `FUN_1402357c0`, `FUN_1407ce160`). A vault club's world and a full one keep it out, while
+/// a member comes in ten past full (WIKI). `/joinworld` finds the club by its name; once the
+/// club blocks it, it is refused with `$WorldAccessDenied_Blocked` (FACT).
+#[test]
+fn a_visitor_enters_builds_nothing_and_is_kept_out_once_blocked() {
+    let (mut f, [master, member, _], club, world, vault) = clubs_fixture();
+    let visitor = f.account("Zqvisitor");
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    let vault_club = clubs.read().unwrap().club_of_world(vault).unwrap();
+    let admits = |club, account, present| clubs.read().unwrap().admits(club, account, present);
+    assert_eq!(admits(club, visitor, 0), Ok(Rank::NONMEMBER));
+    assert_eq!(admits(club, member, 0), Ok(Rank::CAPTAIN));
+    assert_eq!(admits(vault_club, visitor, 0), Err(ClubRefusal::NotMember));
+    assert_eq!(admits(club, visitor, 60), Err(ClubRefusal::WorldFull));
+    assert_eq!(admits(club, member, 69), Ok(Rank::CAPTAIN));
+    let full = admits(club, member, 70).unwrap_err();
+    assert_eq!(crate::clubs::entry_code(full), protocol::WORLD_FULL);
+
+    // In the world it builds nowhere, not even once rank 0 holds every building permission; a
+    // Captain beside it builds.
+    join_in(&mut f, world, VISITOR, visitor);
+    join_in(&mut f, world, MEMBER, member);
+    let (at, _) = beside_spawn(&f, world, 3);
+    assert_eq!(place(&mut f, VISITOR, at), Err(RejectReason::Club));
+    for permission in [
+        Permission::Modify,
+        Permission::ZoneRestrictLow,
+        Permission::ZoneRestrictHigh,
+    ] {
+        let granted = Command::SetRankPermission {
+            club,
+            rank: 0,
+            permission: permission.id(),
+            on: true,
+        };
+        ask(&mut f, master, granted);
+    }
+    assert_eq!(place(&mut f, VISITOR, at), Err(RejectReason::Club));
+    assert_eq!(place(&mut f, MEMBER, at), Ok(()));
+
+    let book = clubs.read().unwrap();
+    assert_eq!(crate::slash::club_named(&book, " zq CREW "), Some(club));
+    assert_eq!(crate::slash::club_named(&book, "Zq"), None);
+    drop(book);
+    let blocked = Command::Block {
+        club,
+        target: visitor,
+    };
+    ask(&mut f, master, blocked);
+    let refused = admits(club, visitor, 0).unwrap_err();
+    assert_eq!(refused, ClubRefusal::Blocked);
+    assert_eq!(crate::clubs::entry_code(refused), protocol::WORLD_BLOCKED);
+}
+
 #[test]
 fn a_restricted_zone_keeps_lower_ranks_out() {
     let (mut f, [master, member, captain], club, world, vault) = clubs_fixture();
@@ -210,13 +296,14 @@ fn a_restricted_zone_keeps_lower_ranks_out() {
     let (at, _) = beside_spawn(&f, world, 3);
     // The zone the cell is in, as the client finds it on the world's grid.
     let data = f.host.registry().content().data.clubs().clone();
-    let grid = ClubTemplate::of(&data, 1).unwrap().zone_grid(club);
+    let grid = ClubTemplate::of(&data, 1, false).unwrap().zone_grid(club);
     let zone = grid.cell_at(at.x as f32 + 0.5, at.z as f32 + 0.5).key();
     let expert = zone_masks::EXPERT;
     let restrict = Command::RestrictZone {
         club,
         zone,
         mask: expert,
+        level: "officer".into(),
     };
     ask(&mut f, master, restrict);
     // A zone no club world has is refused, so the records stay as few as the world's hexes.
@@ -225,11 +312,12 @@ fn a_restricted_zone_keeps_lower_ranks_out() {
         club,
         zone: far,
         mask: expert,
+        level: "officer".into(),
     };
     let book = f.host.clubs.as_ref().unwrap().read().unwrap();
     assert!(book.plan(master, beyond, 2_000).is_err());
     drop(book);
-    // Expert: a Member's mask (0x41) misses 0x80, a Captain's (0xC1) holds it.
+    // Expert: a Captain's mask (0x41) misses 0x80, an Enforcer's (0xC1) holds it.
     assert_eq!(place(&mut f, MEMBER, at), Err(RejectReason::Club));
     assert_eq!(place(&mut f, CAPTAIN, at), Ok(()));
     // The world's worldpermissions shows the record, f0 and f1 written.
@@ -273,7 +361,7 @@ fn a_by_account_zone_lets_a_build_and_refuses_b() {
     join_in(&mut f, world, CAPTAIN, captain);
     let (at, _) = beside_spawn(&f, world, 3);
     let data = f.host.registry().content().data.clubs().clone();
-    let grid = ClubTemplate::of(&data, 1).unwrap().zone_grid(club);
+    let grid = ClubTemplate::of(&data, 1, false).unwrap().zone_grid(club);
     let zone = grid.cell_at(at.x as f32 + 0.5, at.z as f32 + 0.5).key();
     let by_account = Command::SetZoneRestrictType {
         club,
@@ -376,7 +464,7 @@ fn destroyers_break_blocks_only_in_club_worlds() {
     ride(&mut f, 4, &harvester);
     assert!(!solid(&f, hub, under), "the harvester in the hub");
     // The club's world: the harvester takes nothing; the destroyer needs Bomb (the Master's, not
-    // a Member's; ours) and breaks the block then.
+    // a Captain's; ours) and breaks the block then.
     join_in(&mut f, world, MEMBER, member);
     let (_, under) = beside_spawn(&f, world, 0);
     ride(&mut f, MEMBER, &destroyer);
@@ -462,17 +550,10 @@ fn a_club_chest_is_shared_by_rank() {
         f.host
             .world_interaction(&mut f.store, SessionId(session), subject, 7);
     };
-    // The Captain opens it: the club chest's service, empty at the club's size, no officer's.
+    // The Captain opens it and is shown nothing: its entry holds the club's slots.
     drain(&mut to_captain);
     open(&mut f, CAPTAIN, chest);
-    let size = f
-        .host
-        .registry()
-        .content()
-        .data
-        .clubs()
-        .chest_size(ClubType::World);
-    assert_eq!(shown(&drain(&mut to_captain)), [(vec![0; size], false)]);
+    assert_eq!(shown(&drain(&mut to_captain)), []);
     // The Member deposits through the service; the Captain, who has it open, is told.
     open(&mut f, MEMBER, chest);
     let deposit = ChestMove::Deposit {
@@ -502,7 +583,7 @@ fn a_club_chest_is_shared_by_rank() {
     // Its rank's ClubChest taken, the Member is refused, and shown nothing.
     let taken = Command::SetRankPermission {
         club,
-        rank: 3,
+        rank: 4,
         permission: Permission::ClubChest.id(),
         on: false,
     };
@@ -522,7 +603,8 @@ fn a_club_chest_is_shared_by_rank() {
     );
     assert!(matches!(refused, Err(ChestError::Rank)), "{refused:?}");
     assert_eq!(held(&mut f, MEMBER, chest), None);
-    // The Captain takes one: the Member, who had the chest open, is told nothing of it.
+    // The Captain takes one: the Member, its ClubChest taken, is told still, as every player of
+    // the world is.
     drain(&mut to_member);
     let take = ChestMove::Withdraw {
         at: 0,
@@ -543,7 +625,7 @@ fn a_club_chest_is_shared_by_rank() {
         m.type_id == wire::WorldEntityUpdate::TYPE_ID
             && m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(service))
     };
-    assert!(!drain(&mut to_member).iter().any(on_service));
+    assert!(drain(&mut to_member).iter().any(on_service));
     // A restart: the world unloaded with nobody in it, served again; the chest keeps the slot.
     f.host.leave(&mut f.store, SessionId(MEMBER));
     f.host.leave(&mut f.store, SessionId(CAPTAIN));
@@ -554,6 +636,173 @@ fn a_club_chest_is_shared_by_rank() {
     join_in(&mut f, world, CAPTAIN, captain);
     let (chest, _) = placed(&f, world);
     assert_eq!(held(&mut f, CAPTAIN, chest), Some(Some(2)));
+}
+
+/// A club's world's entry adds the club's six services and a vault club's its two chests, each
+/// leaving out a hub service; a player's entry shows both chests as the club holds them, whatever
+/// its rank, and a deposit tells every player of the world the one slot it changed.
+#[test]
+fn club_world_entry_serves_the_club_services() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+    use libretrv_store::WorldKind;
+    use libretrv_world::chests::{CLUB_CHESTS, ChestMove};
+    use libretrv_world::inventory::ContainerKind;
+
+    use crate::protocol::clubs::{CLUB_CHEST, hub_services_left_out};
+    use crate::world::content::{EntryContext, ServiceEntity};
+
+    const POTION: &str = "item/zq_potion";
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(POTION)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(tables::placeholder()).with_items(items));
+    let (mut f, [_, member, captain], _, world, vault) = clubs_fixture_over(content);
+    let names = |services: &[ServiceEntity]| -> Vec<String> {
+        let names = services.iter().map(|service| service.name.clone());
+        names.map(Option::unwrap_or_default).collect()
+    };
+    let club_services = f.host.club_services(world);
+    let named = [
+        "clubchest",
+        "officerchest",
+        "clubvault",
+        "clubfixtures",
+        "fixtureservice",
+        "adventureservice",
+    ];
+    assert_eq!(names(&club_services), named);
+    assert_eq!(names(&f.host.club_services(vault)), named[..2]);
+    // The entry leaves the hub's community chest out of a vault club's world and its fishing out
+    // of a club's.
+    let hub = f
+        .host
+        .entry
+        .as_ref()
+        .clone()
+        .with_service(31, "FishingService");
+    let held = |entry: HubEntry| names(&entry.services().cloned().collect::<Vec<_>>());
+    let in_vault = held(
+        hub.clone()
+            .without_services(hub_services_left_out(WorldKind::VaultClub)),
+    );
+    assert!(!in_vault.iter().any(|name| name == CHEST_SERVICE));
+    assert!(in_vault.iter().any(|name| name == "FishingService"));
+    let in_world = held(
+        hub.clone()
+            .without_services(hub_services_left_out(WorldKind::Club)),
+    );
+    assert!(!in_world.iter().any(|name| name == "FishingService"));
+
+    // A Member puts 3 potions into a Club Chest.
+    let mut to_member = join_in(&mut f, world, MEMBER, member);
+    let (at, _) = beside_spawn(&f, world, 2);
+    (f.host.registry)
+        .place_object(&mut f.store, SessionId(MEMBER), CLUB_CHESTS[0], at, 0)
+        .unwrap();
+    let (chest, chests) = {
+        let instance = f.host.registry().instance(world).unwrap();
+        let chest = instance.objects().find(|o| o.path == CLUB_CHESTS[0]);
+        (
+            chest.and_then(|o| o.entity).unwrap(),
+            instance.club_chest_services().unwrap(),
+        )
+    };
+    let [(_, service), (_, officer)] = chests.map(|(kind, id)| (kind, id.0));
+    let grant = [libretrv_world::ItemStack::new(POTION, 4)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &grant,
+            "test",
+        )
+        .unwrap();
+    let subject = i64::try_from(chest.0).unwrap();
+    f.host
+        .world_interaction(&mut f.store, SessionId(MEMBER), subject, 7);
+    let deposit = |count| ChestMove::Deposit {
+        from: ContainerKind::Adventure,
+        at: 0,
+        count,
+        target: None,
+    };
+    (f.host)
+        .chest_move(
+            &mut f.store,
+            SessionId(MEMBER),
+            EntityId(service),
+            deposit(3),
+            Instant::now(),
+        )
+        .unwrap();
+
+    // A Captain enters after: its entry shows the club chest holding them in slot 0, and the
+    // officers' chest too, which its rank does not open.
+    let mut to_captain = join_in(&mut f, world, CAPTAIN, captain);
+    let bodies = f.host.club_entry_bodies(&mut f.store, SessionId(CAPTAIN));
+    let built: Vec<(u64, u64)> = bodies.iter().map(|(id, wire, _)| (*id, *wire)).collect();
+    assert!(built.contains(&(officer, CLUB_CHEST)), "{built:?}");
+    let entry = f.host.entry.as_ref().clone().with_services(club_services);
+    let mut context = EntryContext::new(
+        world.0,
+        "zq",
+        WorldKind::Club,
+        captain.0,
+        1,
+        40 + CAPTAIN,
+        [0; 3],
+    );
+    context.service_bodies = bodies;
+    let rendered = entry.player_loaded_messages(&context);
+    let chest_slots = rendered.iter().find_map(|message| {
+        let state = wire::WorldServiceState::from_raw(message).ok()?;
+        (state.entity_id == Some(service)).then_some(())?;
+        let view = libretrv_entity::EntityView::parse(&state.entity).ok()?;
+        match view.component(CLUB_CHEST)?.get(0, 0)? {
+            Val::List(slots) => Some(slots),
+            _ => None,
+        }
+    });
+    let chest_slots = chest_slots.expect("the club chest's service in the entry");
+    let size = f
+        .host
+        .registry()
+        .content()
+        .data
+        .clubs()
+        .chest_size(ClubType::World);
+    assert_eq!(chest_slots.len(), size);
+    assert!(matches!(&chest_slots[0], Val::Obj(slot) if slot.get(0, 1) == Some(&Val::Int(3))));
+
+    // One more potion: the Captain, who never opened the chest, is told the one slot.
+    drain(&mut to_member);
+    drain(&mut to_captain);
+    (f.host)
+        .chest_move(
+            &mut f.store,
+            SessionId(MEMBER),
+            EntityId(service),
+            deposit(1),
+            Instant::now(),
+        )
+        .unwrap();
+    let patches: Vec<_> = (drain(&mut to_captain).iter())
+        .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(service)))
+        .filter_map(|m| {
+            let run = m.field(1)?.value.as_bytes()?;
+            let update = libretrv_entity::UpdateView::parse(run).ok()?;
+            update.component(CLUB_CHEST)?.patch(0, 0)
+        })
+        .collect();
+    assert_eq!(patches.len(), 1, "one delta to the Captain");
+    assert_eq!(patches[0].count, u64::try_from(size).unwrap());
+    let changed: Vec<u64> = patches[0].entries.iter().map(|(at, _)| *at).collect();
+    assert_eq!(changed, [0]);
 }
 
 /// A club chest's withdrawal not flushed yet, then a move between owners: the
@@ -684,4 +933,956 @@ fn a_club_chest_take_then_a_trade_duplicates_nothing() {
             .is_empty()
     );
     assert_eq!((potions(&mut f, member), potions(&mut f, captain)), (0, 3));
+}
+
+/// A club adventure a member takes in its club's world and completes raises that club: its 300
+/// experience goes to the club service, which takes the 200 left of the day's cap, levels the
+/// club past row 1's 24,000, logs 32 with the level, and gives nothing more that day; the club's
+/// state shows the level, the experience within it, the day's and the entry, and the store keeps
+/// them.
+#[test]
+fn a_claimed_club_adventure_raises_the_club_and_logs_its_level() {
+    use libretrv_content::tables::{Activities, Activity, ClubLevelRow, ClubLevels};
+    use libretrv_entity::ObjectView;
+    use libretrv_store::{ClubChange, ProgressRow};
+    use libretrv_world::clubs::{LogKind, Plan};
+    const ID: &str = "zq_club_adventure";
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let adventure = Activity {
+        id: ID.into(),
+        category: 2,
+        experience: 300.0,
+        ..Activity::default()
+    };
+    let mut book = Activities::default();
+    book.by_id.insert(ID.into(), adventure);
+    content.activities = Arc::new(book);
+    let row = |experience| ClubLevelRow {
+        experience,
+        places: Vec::new(),
+    };
+    let levels = ClubLevels::from_rows(vec![row(0), row(24_000), row(30_000)]);
+    let (mut f, accounts, club, world, _) = clubs_fixture_over(Arc::new(content));
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    clubs.write().unwrap().set_levels(levels);
+    let (posts, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_club_posts(posts);
+    // The club 100 short of level 1, its day 200 short of the cap.
+    let now = crate::tower::now_ms();
+    let day_ends = libretrv_world::crafting::next_reset(1, now).unwrap();
+    let seeded = ClubChange::Progress(ProgressRow {
+        club,
+        experience: 23_900,
+        level: 0,
+        experience_today: 99_800,
+        day_ends,
+    });
+    let server = Actor::server();
+    f.store
+        .clubs()
+        .write(server, None, std::slice::from_ref(&seeded))
+        .unwrap();
+    let seed = Plan {
+        changes: vec![seeded],
+        touched: [club].into(),
+        ..Plan::default()
+    };
+    clubs.write().unwrap().apply(&seed);
+
+    // The member takes it in the club's world and completes it: the club's experience posted.
+    let member = accounts[1];
+    let _seen = join_in(&mut f, world, MEMBER, member);
+    f.host
+        .grant_adventure(&mut f.store, server, member, ID)
+        .unwrap();
+    f.host
+        .finish_adventure(&mut f.store, server, member, ID)
+        .unwrap();
+    let post = posted.try_recv().unwrap();
+    let crate::clubs::ClubPost::Experience {
+        club: to,
+        by,
+        amount,
+    } = post
+    else {
+        panic!("not experience: {post:?}");
+    };
+    assert_eq!((to, by, amount), (club, member, 300));
+
+    // The service's step, as `crate::clubs::experience` takes it: the plan, the store, the book.
+    let serve = |f: &mut Fixture, amount| {
+        let made = clubs
+            .read()
+            .unwrap()
+            .plan_experience(club, Some(by), amount, now);
+        let (plan, gained) = made.unwrap();
+        f.store
+            .clubs()
+            .write(server, plan.by, &plan.changes)
+            .unwrap();
+        clubs.write().unwrap().apply(&plan);
+        gained
+    };
+    assert_eq!(serve(&mut f, amount), 200);
+    assert_eq!(serve(&mut f, amount), 0, "the day's cap is reached");
+
+    // The state: f15 within the level, f16 the level, f21 the day's, f25 the cap, f7 the entry.
+    let book = clubs.read().unwrap();
+    let found = book.club(club).unwrap();
+    let bytes = crate::protocol::clubs::club_object(found, book.data(), |_| false, 0);
+    let view = ObjectView::parse(crate::protocol::clubs::CLUB_CLASS, &bytes).unwrap();
+    assert_eq!(view.notes(), []);
+    let shown = |field| view.get(0, field);
+    assert_eq!(shown(15), Some(Val::Int(100)));
+    assert_eq!(shown(16), Some(Val::Int(1)));
+    assert_eq!(shown(21), Some(Val::Int(100_000)));
+    assert_eq!(shown(25), Some(Val::Bool(true)));
+    let Some(Val::Obj(log)) = shown(7) else {
+        panic!("f7");
+    };
+    let Some(Val::Map(entries)) = log.get(0, 0) else {
+        panic!("f7.f0");
+    };
+    let [(_, Val::Obj(entry))] = entries.as_slice() else {
+        panic!("one entry: {entries:?}");
+    };
+    let level = Val::Int(LogKind::ClubLevelChanged.id().into());
+    assert_eq!(
+        (entry.get(0, 1), entry.get(0, 8)),
+        (Some(&level), Some(&Val::Int(1)))
+    );
+    let at = crate::protocol::clubs::filetime(now);
+    assert_eq!(entry.get(0, 2), Some(&Val::I64(at)));
+    drop(book);
+
+    // The store keeps it all.
+    let data = f.host.registry().content().data.clubs().clone();
+    let reloaded = Book::load(&mut f.store, data).unwrap();
+    let again = reloaded.club(club).unwrap();
+    assert_eq!((again.progress.level, again.progress.experience), (1, 100));
+    assert_eq!(again.progress.today_at(now), 100_000);
+    assert_eq!(again.log.entries.len(), 1);
+}
+
+/// Part E's behaviour (research2 section 2): armor bought for 450 Clubits and placed in Combat 1,
+/// the vault pays the week's rent of 68, the fixture's 0x332 f3 is the period's end, and a member
+/// whose primary club it is takes 2.5 % less damage.
+#[test]
+fn a_bought_fixture_is_placed_paid_and_buffs_its_members() {
+    use std::collections::HashSet;
+
+    use libretrv_content::blueprint::{BlueprintEntity, Colour, Voxel};
+    use libretrv_store::{ClubChange, FixtureChange, ProgressRow};
+    use libretrv_world::club_fixtures::{self, kind};
+    use libretrv_world::clubs::Plan;
+
+    use crate::protocol::clubs::CLUB_FIXTURES;
+    use crate::world::host::FixtureBlueprints;
+    use crate::world::net_event::FixtureEvent;
+
+    let (mut f, [master, ..], club, world, _) = clubs_fixture();
+    let mut to_master = join_in(&mut f, world, MASTER, master);
+    let (posts, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_club_posts(posts);
+    // A club of level 1 (part D's f16), 1,000 Clubits in its vault.
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    let level = ProgressRow {
+        club,
+        experience: 0,
+        level: 1,
+        experience_today: 0,
+        day_ends: 0,
+    };
+    let funded = vec![
+        ClubChange::Progress(level),
+        ClubChange::Fixture(FixtureChange::Clubits {
+            club,
+            delta: 1_000,
+            cap: None,
+        }),
+    ];
+    (f.store.clubs())
+        .write(Actor::server(), None, &funded)
+        .unwrap();
+    let plan = Plan {
+        changes: funded,
+        ..Plan::default()
+    };
+    clubs.write().unwrap().apply(&plan);
+    let vault = |clubs: &libretrv_world::clubs::SharedClubs| {
+        clubs.read().unwrap().club(club).unwrap().fixtures.clubits
+    };
+    let damage_taken = |f: &Fixture| {
+        f.host
+            .registry()
+            .stats(SessionId(MASTER))
+            .unwrap()
+            .value(11)
+    };
+    let before = damage_taken(&f);
+
+    // The combat fixture merchant's armor: into the first free slot, after the Rally of Heroes
+    // and the Union.
+    let armor = "placeable/fixture/armor";
+    (f.host).purchase_fixture(&mut f.store, SessionId(MASTER), (40 + MASTER, 0), armor);
+    assert_eq!(vault(&clubs), 550);
+    // Logged 28 FixturePurchased by the Master, the cost its count (part D's log).
+    let master_id = master.0;
+    assert_eq!(logs_posted(&mut posted), [(club, 28, master_id, 450)]);
+
+    // Placed in Combat 1, its blueprint in front of the Master: the week's rent paid.
+    let mut blueprints = FixtureBlueprints::default();
+    let anvil = Voxel {
+        pos: [0, 0, 0],
+        block_type: 21,
+        colour: Colour {
+            r: 90,
+            g: 90,
+            b: 90,
+        },
+        flags: 0,
+    };
+    let blueprint = Blueprint {
+        version: 5,
+        origin: Some([0, 0, 0]),
+        bounds: None,
+        voxels: vec![anvil],
+        entities: Vec::<BlueprintEntity>::new(),
+    };
+    let name = "fixtures/fixture_armor_01".to_owned();
+    blueprints.insert(name, Arc::new(blueprint), HashSet::new());
+    drain(&mut to_master);
+    let place = FixtureEvent::Place {
+        kind: kind::COMBAT,
+        index: 0,
+        slot: 2,
+    };
+    (f.host).club_fixture_event(&mut f.store, SessionId(MASTER), 9, place, &blueprints);
+    assert_eq!(vault(&clubs), 550 - 68);
+    let placed = [(club, 31, master_id, 68), (club, 29, master_id, -1)];
+    assert_eq!(logs_posted(&mut posted), placed);
+    let started = drain(&mut to_master).iter().any(|message| {
+        let Ok(event) = wire::WorldNetEvent::from_raw(message) else {
+            return false;
+        };
+        let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+        event.event_name == net_event::STARTED_PLACEMENT && matches!(params[..], [Param::Uint(1)])
+    });
+    assert!(started, "StartedPlacement (true)");
+
+    // The fixture in `clubfixtures`: its 0x332 f3 the end of the period, the next Monday 11:00 UTC.
+    let end = club_fixtures::period_end(f.host.registry().wall_ms(Instant::now()));
+    let bodies = f.host.club_entry_bodies(&mut f.store, SessionId(MASTER));
+    let (_, _, body) = (bodies.iter())
+        .find(|(_, wire, _)| *wire == CLUB_FIXTURES)
+        .expect("the clubfixtures body");
+    let view = ComponentView::parse(CLUB_FIXTURES, body).unwrap();
+    let Some(Val::List(slots)) = view.get(0, 0) else {
+        panic!("the fixtures' slots");
+    };
+    let Val::Obj(slot) = &slots[2] else {
+        panic!("a slot object");
+    };
+    let Some(Val::Prefab {
+        path, overrides, ..
+    }) = slot.get(0, 0)
+    else {
+        panic!("the armor over its prefab");
+    };
+    assert_eq!(path, armor);
+    let (wire, state) = &overrides[0];
+    let state = ComponentView::parse_delta(*wire, state).unwrap();
+    let paid = match state.get(0, 3) {
+        Some(Val::Obj(time)) => time.get(0, 0).cloned(),
+        _ => None,
+    };
+    assert_eq!(paid, Some(Val::I64(end)));
+
+    // The Master, whose primary club it is: the armor's T1 buff, 2.5 % less damage taken.
+    assert!((damage_taken(&f) - before + 0.025).abs() < 1e-6);
+}
+
+/// The heroes of [`hero_content`]: three the Rally draws and one only a Repose of Heroes does,
+/// each with its adventure and stay.
+const HEROES: [(&str, f32, f64); 4] = [
+    ("npc/fixtures/adventure_boot_muddy", 8.0, 86_400.0),
+    ("npc/fixtures/adventure_foxspirit_celestial", 4.0, 43_200.0),
+    ("npc/fixtures/adventure_mimic_chaoschestgold", 1.0, 3_600.0),
+    ("npc/fixtures/adventure_giant_radiant", 0.0, 21_600.0),
+];
+
+/// The placeholder content with [`HEROES`]: their `club/adventure_npcs` weights, their 0x336 (an
+/// adventure each, the banish's 200) and their club adventures (category 2, one boss each, 300
+/// experience, at most 5 held and 20 a day), as the install holds them.
+fn hero_content() -> libretrv_world::WorldContent {
+    use libretrv_content::tables::{Activity, AdventureSource, Objective};
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let mut book = (*content.activities).clone();
+    for (prefab, rally, stay) in HEROES {
+        let id = format!("adv_{}", prefab.rsplit('_').next().unwrap());
+        let weights = vec![
+            ("placeable/fixture/dormitory".to_owned(), vec![2.0; 3]),
+            (
+                libretrv_world::club_heroes::RALLY.to_owned(),
+                vec![rally; 3],
+            ),
+        ];
+        book.heroes.insert(prefab.to_owned(), weights);
+        let source = AdventureSource {
+            pool: vec![(id.clone(), 0.0)],
+            rotation: stay,
+            cost: 200,
+            ..AdventureSource::default()
+        };
+        book.sources.insert(prefab.to_owned(), source);
+        let activity = Activity {
+            id: id.clone(),
+            category: 2,
+            experience: 300.0,
+            duration: 64_800.0,
+            objective: Objective {
+                kind: "npckilled".into(),
+                count: 1,
+                tags: vec!["boss".into()],
+                own: vec![(1, vec![0x10, 2])],
+                ..Objective::default()
+            },
+            ..Activity::default()
+        };
+        book.by_id.insert(id, activity);
+    }
+    book.active_limits.insert(2, 5);
+    book.daily_caps.insert(2, 20);
+    content.activities = Arc::new(book);
+    content
+}
+
+/// A club's Rally of Heroes, tier 1 until fixtures are placed: three points from the spawn as
+/// data/clubs.yaml puts them; a Member's use is refused (its rank lacks ControlNPC), the Master's
+/// summons a hero into each point at once (kept by the club, its f20 and the store, standing on
+/// its point, each row told to the world), a hero's adventure taken by the Member is its club's
+/// to its completion, a banish frees its point, and at the stays' end new heroes come by
+/// themselves.
+#[test]
+fn a_rally_holds_three_heroes_whose_adventures_a_member_takes() {
+    use libretrv_world::adventures::Event;
+    use libretrv_world::club_heroes::{point_of, turned};
+
+    use crate::protocol::clubs::{ADVENTURES, CLUB_CLASS, club_notice, club_object};
+    use crate::world::net_event::FixtureEvent;
+
+    let (mut f, [master, member, _], club, world, _) = clubs_fixture_over(Arc::new(hero_content()));
+    let instance = f.host.registry().instance(world).unwrap();
+    let spawn = instance.spawn();
+    let points: BTreeMap<u8, (BlockPos, i64)> = (instance.objects())
+        .filter_map(|object| {
+            let entity = i64::try_from(object.entity?.0).ok()?;
+            Some((point_of(&object.path)?, (object.cell, entity)))
+        })
+        .collect();
+    assert_eq!(points.len(), 3);
+    let data = f.host.registry().content().data.clubs().heroes.clone();
+    let [sx, sy, sz] = [spawn.x, spawn.y, spawn.z].map(|v| v.floor() as i32);
+    let [x, y, z] = turned(data.points[0][1], data.rally.turns);
+    let [ax, ay, az] = data.rally.at;
+    assert_eq!(
+        points[&1].0,
+        BlockPos::new(sx + ax + x, sy + ay + y, sz + az + z)
+    );
+    let mut to_master = join_in(&mut f, world, MASTER, master);
+    let mut to_member = join_in(&mut f, world, MEMBER, member);
+    drain(&mut to_master);
+    drain(&mut to_member);
+    let (posts, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_club_posts(posts);
+
+    // A Member's rank lacks ControlNPC.
+    f.host
+        .world_interaction(&mut f.store, SessionId(MEMBER), points[&1].1, 7);
+    let refused = club_notice("$ClubUI_FixtureFailure_InsufficientPrivilege", &[]);
+    let cancel = protocol::cancel_interaction(40 + MEMBER, 7);
+    assert_eq!(drain(&mut to_member), [cancel, refused]);
+    drain(&mut to_master);
+
+    // The Master's use fills every point: three heroes of the Rally's weights.
+    f.host
+        .world_interaction(&mut f.store, SessionId(MASTER), points[&1].1, 8);
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    let heroes = clubs.read().unwrap().club(club).unwrap().heroes.clone();
+    let summoned = (club, 33, master.0, -1);
+    assert_eq!(logs_posted(&mut posted), [summoned; 3], "log 33 a hero");
+    let drawn: BTreeSet<&str> = heroes.values().map(|hero| hero.prefab.as_str()).collect();
+    let rallied = HEROES[..3].iter().map(|(prefab, ..)| *prefab);
+    assert_eq!(drawn, rallied.collect::<BTreeSet<_>>());
+    assert!(heroes.values().all(|hero| hero.summoner == Some(master)));
+    let stored = f.store.clubs().live().unwrap();
+    let stored = stored.iter().find(|record| record.club.id == club).unwrap();
+    assert_eq!(stored.heroes.len(), 3);
+    let instance = f.host.registry().instance(world).unwrap();
+    let standing: BTreeMap<String, (BlockPos, i64)> = (instance.objects())
+        .filter(|object| object.path.starts_with("npc/fixtures/"))
+        .map(|object| {
+            let entity = i64::try_from(object.entity.unwrap().0).unwrap();
+            (object.path.clone(), (object.cell, entity))
+        })
+        .collect();
+    for (slot, hero) in &heroes {
+        assert_eq!(standing[&hero.prefab].0, points[slot].0, "on its point");
+    }
+    let [_, _, _, service] = instance.club_world_services().unwrap();
+    let to_member_now = drain(&mut to_member);
+    assert_eq!(deltas(&to_member_now, service.0, ADVENTURES).len(), 3);
+    let book = clubs.read().unwrap();
+    let state = club_object(book.club(club).unwrap(), book.data(), |_| true, 0);
+    drop(book);
+    let view = libretrv_entity::ObjectView::parse(CLUB_CLASS, &state).unwrap();
+    let Some(Val::List(infos)) = view.get(0, 20) else {
+        panic!("f20");
+    };
+    assert_eq!(infos.len(), 3);
+    let board = f.host.hero_entry_body(SessionId(MEMBER)).unwrap();
+    assert_eq!((board.0, board.1), (service.0, ADVENTURES));
+
+    // Every point holds a hero now.
+    f.host
+        .world_interaction(&mut f.store, SessionId(MASTER), points[&0].1, 9);
+    let full = club_notice("$ClubUI_FixtureFailure_HasAdventureNpc", &[]);
+    assert!(drain(&mut to_master).contains(&full));
+
+    // The Member takes the point-1 hero's adventure, its club's to its completion.
+    let hero = &heroes[&1];
+    let id = format!("adv_{}", hero.prefab.rsplit('_').next().unwrap());
+    let giver = standing[&hero.prefab].1;
+    f.host
+        .request_adventure(&mut f.store, SessionId(MEMBER), &id, giver);
+    let tags = ["boss".to_owned()];
+    let kill = Event::Killed {
+        prefab: "npc/boss",
+        tags: &tags,
+    };
+    f.host.adventure_event(SessionId(MEMBER), &kill);
+    f.host.follow_adventures(&mut f.store);
+    let adventurer = f.host.members[&SessionId(MEMBER)].adventurer.clone();
+    let held = adventurer.unwrap().held;
+    let taken = held.iter().find(|held| held.id == id).unwrap();
+    assert!(taken.done);
+    assert_eq!(taken.club, club.0);
+
+    // The Master banishes it: refused while the vault lacks its 200 Clubits (part E's vault);
+    // paid, its point is free, its spawn gone.
+    drain(&mut to_master);
+    f.host.banish_hero(&mut f.store, SessionId(MASTER), 1);
+    let short = club_notice("$ClubUI_FixtureFailure_InsufficientCurrency", &[]);
+    assert!(drain(&mut to_master).contains(&short));
+    assert_eq!(clubs.read().unwrap().club(club).unwrap().heroes.len(), 3);
+    let funded = vec![libretrv_store::ClubChange::Fixture(
+        libretrv_store::FixtureChange::Clubits {
+            club,
+            delta: 250,
+            cap: None,
+        },
+    )];
+    (f.store.clubs())
+        .write(Actor::server(), None, &funded)
+        .unwrap();
+    let plan = libretrv_world::clubs::Plan {
+        changes: funded,
+        ..libretrv_world::clubs::Plan::default()
+    };
+    clubs.write().unwrap().apply(&plan);
+    f.host.banish_hero(&mut f.store, SessionId(MASTER), 1);
+    let found = clubs.read().unwrap().club(club).unwrap().clone();
+    assert_eq!(found.fixtures.clubits, 50);
+    assert_eq!(logs_posted(&mut posted), [(club, 35, master.0, 200)]);
+    let heroes = found.heroes;
+    assert_eq!(heroes.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    let instance = f.host.registry().instance(world).unwrap();
+    assert!(instance.objects().all(|object| object.path != hero.prefab));
+    assert_eq!(
+        instance
+            .object_at(points[&1].0)
+            .map(|object| object.path.as_str()),
+        Some(libretrv_world::club_heroes::point_path(1).as_str())
+    );
+
+    // The stays end: new heroes come by themselves into every point.
+    let later = Instant::now() + Duration::from_secs(2 * 86_400);
+    f.host.heroes_leave(&mut f.store, later);
+    let heroes = clubs.read().unwrap().club(club).unwrap().heroes.clone();
+    assert_eq!(heroes.len(), 3);
+    assert!(heroes.values().all(|hero| hero.summoner.is_none()));
+
+    // Part E's Rally of Heroes placed, its club at level 1: the points and the heroes move to its
+    // origin and turns; holding heroes, it is not taken up (code 6).
+    let level = libretrv_store::ProgressRow {
+        club,
+        experience: 0,
+        level: 1,
+        experience_today: 0,
+        day_ends: 0,
+    };
+    let levelled = vec![libretrv_store::ClubChange::Progress(level)];
+    (f.store.clubs())
+        .write(Actor::server(), None, &levelled)
+        .unwrap();
+    let plan = libretrv_world::clubs::Plan {
+        changes: levelled,
+        ..libretrv_world::clubs::Plan::default()
+    };
+    clubs.write().unwrap().apply(&plan);
+    let floor = libretrv_content::blueprint::Voxel {
+        pos: [0, 0, 0],
+        block_type: 21,
+        colour: libretrv_content::blueprint::Colour { r: 9, g: 9, b: 9 },
+        flags: 0,
+    };
+    let blueprint = Blueprint {
+        version: 5,
+        origin: Some([0, 0, 0]),
+        bounds: None,
+        voxels: vec![floor],
+        entities: Vec::new(),
+    };
+    let mut blueprints = crate::world::host::FixtureBlueprints::default();
+    let name = "fixtures/fixture_adventure_01".to_owned();
+    blueprints.insert(name, Arc::new(blueprint), std::collections::HashSet::new());
+    let base = libretrv_world::club_fixtures::kind::BASE;
+    let place = FixtureEvent::Place {
+        kind: base,
+        index: 0,
+        slot: 0,
+    };
+    f.host
+        .club_fixture_event(&mut f.store, SessionId(MASTER), 9, place, &blueprints);
+    let found = clubs.read().unwrap().club(club).unwrap().clone();
+    let placed = found.fixtures.owned[&0].place.expect("the Rally placed");
+    let instance = f.host.registry().instance(world).unwrap();
+    let moved: BTreeMap<u8, BlockPos> = (instance.objects())
+        .filter_map(|object| Some((point_of(&object.path)?, object.cell)))
+        .collect();
+    assert_eq!(moved.len(), 3);
+    let [x, y, z] = turned(data.points[0][1], placed.turns);
+    let [px, py, pz] = placed.at;
+    assert_eq!(moved[&1], BlockPos::new(px + x, py + y, pz + z));
+    let standing: Vec<BlockPos> = (instance.objects())
+        .filter(|object| object.path.starts_with("npc/fixtures/"))
+        .map(|object| object.cell)
+        .collect();
+    assert_eq!(standing.len(), 3);
+    assert!(
+        standing
+            .iter()
+            .all(|cell| moved.values().any(|point| point == cell))
+    );
+    drain(&mut to_master);
+    let remove = FixtureEvent::Remove {
+        kind: base,
+        index: 0,
+    };
+    f.host
+        .club_fixture_event(&mut f.store, SessionId(MASTER), 9, remove, &blueprints);
+    let code = [Param::Int(6)];
+    let refused = crate::protocol::clubs::fixture_answer(9, net_event::REMOVE_FIXTURE, &code);
+    assert!(drain(&mut to_master).contains(&refused));
+    let found = clubs.read().unwrap().club(club).unwrap().clone();
+    assert!(found.fixtures.owned[&0].place.is_some(), "still placed");
+}
+
+/// Board 1100 ranks clubs, not players: each by the sum of its 50 best members' power ranks
+/// (WIKI), a member's the class's whose rank rose last, or its live class's in a world, an
+/// invite's none; the answer's f10 set and its own row the asker's primary club's.
+#[test]
+fn board_1100_ranks_clubs_by_their_top_fifty_power_ranks() {
+    use libretrv_content::tables::{Board, BoardSource, LeaderboardTable};
+    let board = |id, reset, source| Board {
+        id,
+        name: String::new(),
+        reset,
+        contest_only: false,
+        tracking: 0,
+        source,
+    };
+    let classes =
+        (0..18).map(|class| board(1000 + class, 0, BoardSource::PowerRankClass { class }));
+    let mut boards: Vec<Board> = classes.collect();
+    boards.push(board(1100, 2, BoardSource::ClubPowerRank));
+    let mut content = (*tables::placeholder()).clone();
+    content.leaderboards = LeaderboardTable {
+        boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+    };
+    let (mut f, [master, member, captain], crew, _, _) = clubs_fixture_over(Arc::new(content));
+    let club_id = |name: &str| {
+        let clubs = f.host.clubs.as_ref().unwrap().read().unwrap();
+        clubs.clubs().find(|club| club.name == name).unwrap().id
+    };
+    let vault = club_id("Zq Vault");
+    // A club of 52 members, power ranks 1 to 52: its best 50 count, 3 to 52.
+    let made = NewClub {
+        name: "Zq Many".to_owned(),
+        kind: 0,
+        creator: captain,
+        primary: false,
+        position: 2,
+        joined_at: 1_000,
+        template: 1,
+    };
+    let many = f
+        .store
+        .clubs()
+        .create(Actor::server(), &made)
+        .unwrap()
+        .club
+        .id;
+    let mut scores = vec![(captain, 1, 1.0)];
+    let mut rows = Vec::new();
+    for n in 2..=52 {
+        let account = f.account(&format!("Zqmany{n}"));
+        rows.push(libretrv_store::ClubChange::Member(MemberRow {
+            club: many,
+            account,
+            name: None,
+            rank: 3,
+            joined_at: 1_000,
+            join_chat: true,
+            position: 0,
+            primary: true,
+            power_rank: 0,
+            last_online: None,
+        }));
+        scores.push((account, n, f64::from(u8::try_from(n).unwrap())));
+    }
+    // An invite's power rank counts for no club.
+    let invited = f.account("Zqinvited");
+    rows.push(libretrv_store::ClubChange::Member(MemberRow {
+        club: crew,
+        account: invited,
+        name: None,
+        rank: 1,
+        joined_at: 1_000,
+        join_chat: true,
+        position: 3,
+        primary: false,
+        power_rank: 0,
+        last_online: None,
+    }));
+    scores.push((invited, 1, 9_000.0));
+    f.store.clubs().write(Actor::server(), None, &rows).unwrap();
+    // The Member's class whose power rank rose last counts, not its best.
+    scores.push((member, 1, 400.0));
+    scores.push((member, 2, 250.0));
+    let stored: Vec<_> = scores
+        .into_iter()
+        .map(|(account, at, score)| {
+            let class = 1000 + (at % 18);
+            let row = libretrv_store::Score {
+                board: class,
+                period_ends: 0,
+                score,
+                at,
+            };
+            (account, vec![row])
+        })
+        .collect();
+    f.store.metrics().upsert(&[], &stored).unwrap();
+    let data = f.host.registry().content().data.clubs().clone();
+    let book = Book::load(&mut f.store, data).unwrap();
+    *f.host.clubs.as_ref().unwrap().write().unwrap() = book;
+
+    // The Master asks from the hub: its live power rank is its.
+    let (mut to_master, _) = f.join(MASTER, master, 41);
+    drain(&mut to_master);
+    let live = f.host.registry.power_rank(SessionId(MASTER)).unwrap() as f64;
+    let asked = net_event::BoardRequest {
+        board: 1100,
+        ask: net_event::BoardAsk::Page(1, 10),
+        request: 500,
+    };
+    f.host
+        .board(&mut f.store, SessionId(MASTER), asked, Instant::now());
+    let answers = drain(&mut to_master).into_iter();
+    let mut answers = answers.filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID);
+    let answer = wire::WorldLeaderboardEntries::from_raw(&answers.next().unwrap()).unwrap();
+    let many_score: f64 = (3..=52).map(f64::from).sum();
+    // The Master's live rank, the Member's last-risen 250 and the Captain's 1; the vault club
+    // holds the same three and ties, the lower id first, its rank shared.
+    let crew_score = live + 250.0 + 1.0;
+    assert!(crew_score < many_score, "the test's clubs rank apart");
+    let row = |club: ClubId, score: f64, (position, rank): (u8, u8), name: &str| {
+        let mut row = vec![u8::try_from(club.0 * 2).unwrap()];
+        row.extend(score.to_le_bytes());
+        row.extend([position * 2, rank * 2, u8::try_from(name.len()).unwrap()]);
+        row.extend(name.as_bytes());
+        row
+    };
+    let mut records = 3u32.to_le_bytes().to_vec();
+    records.extend(row(many, many_score, (1, 1), "Zq Many"));
+    records.extend(row(crew, crew_score, (2, 2), "Zq Crew"));
+    records.extend(row(vault, crew_score, (3, 2), "Zq Vault"));
+    assert_eq!(answer.records.expose(), &records);
+    // The ids are clubs (FACT): the own row is the Master's primary club's.
+    assert_eq!(answer.unknown_10, Some(true));
+    assert_eq!((answer.unknown_4, answer.unknown_7), (Some(3), Some(2)));
+    assert_eq!(
+        answer.unknown_6.map(libretrv_codec::F64Bits::to_f64),
+        Some(crew_score)
+    );
+}
+
+/// A terraformer turns a zone of a club's world of template 2 as the owner's recording showed
+/// (docs/flows.md "Terraforming", OBSERVED 2, event 1's hex): its pick sends the area's map
+/// columns as they stand; its countdown's end sends `Cancel`, the whole definition with a fixed
+/// zone of the objective appended on the hex, and the item's take, in that order, then the
+/// despawn of the object in the zone; the edit in the zone goes and the one beside the spawn
+/// stays; the area's columns go again made anew while the ground past it stays; and the stored
+/// zone, and its ground, survive the world's restart.
+#[test]
+fn a_terraformer_changes_a_club_zone_as_observed() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+    use libretrv_store::TerraformRow;
+    use libretrv_world::terraform;
+    use libretrv_world::zones::{Hex, Placement};
+    use libretrv_world::{BlockChange, ItemStack, ObjectSpec};
+
+    const TERRAFORMER: &str = "item/terraforming/zq_peaceful_plains";
+    const OBJECTIVE: &str = "scenario/objective/home/peaceful_plains";
+    const OBJECT: &str = "placeable/deco/placeholder_plant";
+    // The backpack's index, field 4 of the observed item RPCs.
+    const BAG: u32 = 203;
+    // Every terraformer of 103-475 names one of the data's objectives (FACT inst, 33).
+    assert_eq!(terraform::objectives().count(), 33);
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Items".into(),
+        terraform: Some(OBJECTIVE.into()),
+        ..ItemDef::new(TERRAFORMER)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(tables::placeholder()).with_items(items));
+    let (mut f, [master, ..], club, world, _) = clubs_fixture_of(content, 2);
+    let mut to_master = join_in(&mut f, world, MASTER, master);
+    let (posts, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_club_posts(posts);
+    let grant = [ItemStack::new(TERRAFORMER, 1)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            master,
+            &grant,
+            "test",
+        )
+        .unwrap();
+    let held = |f: &Fixture| {
+        let inventory = f.host.registry().inventory(SessionId(MASTER)).unwrap();
+        let mut items = inventory.items();
+        let found = items.find(|(_, _, slot)| slot.item.prefab == TERRAFORMER);
+        found.map(|(_, _, slot)| i64::try_from(slot.item.id.0).unwrap())
+    };
+    let item = held(&f).unwrap();
+
+    // Event 1's hex, q -1 r 0 on ring 1, the Sea of Deep Regret: an edit and an object in its
+    // zone, the admin's, and the Master's edit beside the spawn, in the origin's zone.
+    // Its key, (r << 16) | (q & 0xFFFF), as the client sent it.
+    let (hex, key) = (Hex::new(-1, 0), 0x0000_FFFF);
+    let site = f.host.registry.terraform_site(SessionId(MASTER), item, key);
+    let area = site.unwrap().area;
+    let instance = f.host.registry().instance(world).unwrap();
+    let zones = instance.club_template().unwrap().zone_grid(club);
+    let [sx, sz] = zones.site(hex).map(|at| at.floor() as i32);
+    assert!(area.holds(&zones, sx, sz) && area.holds(&zones, sx + 2, sz));
+    let origin_of = |x: i32, z: i32| [x.div_euclid(16) * 16, z.div_euclid(16) * 16];
+    let in_zone = origin_of(sx, sz);
+    let far = zones.site(Hex::new(3, -2)).map(|at| at.floor() as i32);
+    let far = origin_of(far[0], far[1]);
+    assert!(area.columns.contains(&in_zone) && !area.columns.contains(&far));
+
+    // A fixture its club placed (part E's, a stamped blueprint) by its origin in the zone refuses
+    // the terraform; taken up, it no longer does.
+    let fixture = |place| {
+        let row = libretrv_store::FixtureRow {
+            club,
+            slot: 2,
+            prefab: "placeable/fixture/armor".to_owned(),
+            tier: 0,
+            paid_until: 0,
+            place,
+        };
+        vec![libretrv_store::ClubChange::Fixture(
+            libretrv_store::FixtureChange::Fixture(row),
+        )]
+    };
+    let placed = libretrv_store::FixturePlace {
+        kind: 1,
+        index: 0,
+        at: [sx, 90, sz],
+        turns: 0,
+        by: master,
+    };
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    for changes in [fixture(Some(placed)), fixture(None)] {
+        let blocked = changes == fixture(Some(placed));
+        (f.store.clubs())
+            .write(Actor::server(), None, &changes)
+            .unwrap();
+        let plan = libretrv_world::clubs::Plan {
+            changes,
+            ..libretrv_world::clubs::Plan::default()
+        };
+        clubs.write().unwrap().apply(&plan);
+        let site = f.host.registry.terraform_site(SessionId(MASTER), item, key);
+        let refused = matches!(site, Err(terraform::TerraformRefusal::BlockedByFixture));
+        assert_eq!(refused, blocked);
+    }
+    let block = {
+        let content = f.host.registry().content();
+        Block::Palette(content.blocks.ids_of_path(tables::PLACEHOLDER_BLOCKS[3])[0])
+    };
+    let stamped = BlockChange {
+        pos: BlockPos::new(sx, 90, sz),
+        block,
+    };
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let stamp = (f.host.registry).admin_stamp(&mut f.store, admin, world, &[stamped], None);
+    assert_eq!(stamp.unwrap().changed, 1);
+    let object = ObjectSpec {
+        path: OBJECT.to_owned(),
+        cell: BlockPos::new(sx + 2, 90, sz),
+        rotation: 0,
+    };
+    (f.host.registry).stand_object(&mut f.store, world, &object);
+    let standing = |f: &Fixture| {
+        let instance = f.host.registry().instance(world).unwrap();
+        let mut objects = instance.objects();
+        objects.find(|o| o.path == OBJECT).map(|o| o.entity)
+    };
+    assert!(standing(&f).is_some());
+    let (beside, _) = beside_spawn(&f, world, 3);
+    assert_eq!(place(&mut f, MASTER, beside), Ok(()));
+    let ground = |f: &Fixture, origin: [i32; 2]| {
+        let instance = f.host.registry().instance(world).unwrap();
+        protocol::encoded_column(&instance.entry_column(origin, false).unwrap().unwrap())
+    };
+    let (zone_before, far_before) = (ground(&f, in_zone), ground(&f, far));
+    // The map columns in `frames`, by origin.
+    let columns = |frames: Vec<RawMessage>| -> BTreeMap<[i32; 2], RawMessage> {
+        (frames.into_iter())
+            .filter_map(|message| {
+                let column = wire::WorldMapData::from_raw(&message).ok()?;
+                Some(([column.x.unwrap_or(0), column.z.unwrap_or(0)], message))
+            })
+            .collect()
+    };
+    // An item RPC's item and name, on the terraformer's component.
+    let item_rpc = |message: &RawMessage| -> Option<(i64, String)> {
+        let event = wire::WorldNetEvent::from_raw(message).ok()?;
+        let params = net_event::parse_params(&event.params.bytes).ok()?;
+        let [item, name, component, ..] = params.as_slice() else {
+            return None;
+        };
+        let component = component.as_i64()? == i64::from(net_event::TERRAFORMER_COMPONENT_ID);
+        let name = String::from_utf8(name.as_text()?.to_vec()).ok()?;
+        component.then_some((item.as_i64()?, name))
+    };
+    let definition_of = |message: &RawMessage| {
+        let told = wire::World004dba16::from_raw(message).ok()?;
+        let data = wire::WorldData {
+            world_id: told.unknown_0,
+            world: told.unknown_2?.expose().clone().into(),
+            ..wire::WorldData::default()
+        };
+        reading::parse_world_data(&data.to_raw())
+    };
+
+    // The pick: the area's columns as they stand, on the map connection.
+    drain(&mut to_master);
+    drain(f.maps.get_mut(&MASTER).unwrap());
+    f.host
+        .set_zone_id(SessionId(MASTER), item, BAG, key)
+        .unwrap();
+    let told = drain(&mut to_master);
+    assert!(
+        told.iter()
+            .all(|m| item_rpc(m).is_none() && definition_of(m).is_none())
+    );
+    let burst = columns(drain(f.maps.get_mut(&MASTER).unwrap()));
+    let listed: BTreeSet<[i32; 2]> = area.columns.iter().copied().collect();
+    assert_eq!(burst.keys().copied().collect::<BTreeSet<_>>(), listed);
+    let entity = standing(&f).flatten();
+    let entity = entity.expect("the object in the area was shown with its columns");
+
+    // The countdown's end: `Cancel`, the definition, the take, then the despawn.
+    let made = f
+        .host
+        .start_zone_change(&mut f.store, SessionId(MASTER), item, BAG);
+    let made = made.unwrap().unwrap();
+    // Its club's log: 11 WorldTerraformed by the player (part D's log).
+    assert_eq!(logs_posted(&mut posted), [(club, 11, master.0, -1)]);
+    let told = drain(&mut to_master);
+    assert_eq!(
+        item_rpc(&told[0]),
+        Some((item, net_event::CANCEL.to_owned()))
+    );
+    let definition = definition_of(&told[1]).unwrap();
+    let zones_told = &definition.scenario.zones;
+    assert_eq!(
+        zones_told.len(),
+        3,
+        "the template's two and the terraformed one"
+    );
+    let appended = &zones_told[2];
+    assert_eq!(appended.rule.placement, Placement::Fixed);
+    assert_eq!((appended.rule.a, appended.rule.b), (-1, 0));
+    assert_eq!(appended.name, "$Objective_PeacefulFields");
+    assert_eq!(appended.biome, "biome/homeworld/peacefulfield");
+    assert_eq!(held(&f), None, "the terraformer used up");
+    let at = protocol::placed_object_position(object.cell.to_array());
+    let despawn = protocol::object_despawn(entity.0, at);
+    let despawned = told.iter().position(|m| *m == despawn);
+    assert!(
+        despawned.is_some_and(|at| at > 2),
+        "the take, then the despawn"
+    );
+    assert_eq!(made.zones.len(), 1);
+    let instance = f.host.registry().instance(world).unwrap();
+    let edits: Vec<BlockPos> = instance.edits().into_iter().map(|e| e.pos).collect();
+    assert!(
+        edits.contains(&beside) && !edits.contains(&stamped.pos),
+        "{edits:?}"
+    );
+    assert_eq!(standing(&f), None);
+    assert!(
+        f.store
+            .objects()
+            .list(world)
+            .unwrap()
+            .iter()
+            .all(|o| o.path != OBJECT)
+    );
+    let row = TerraformRow {
+        q: -1,
+        r: 0,
+        objective: OBJECTIVE.to_owned(),
+    };
+    assert_eq!(f.store.worlds().terraforms(world).unwrap(), [row]);
+
+    // The area's columns made anew; the ground past the area as it was.
+    let again = columns(drain(f.maps.get_mut(&MASTER).unwrap()));
+    assert_eq!(again.keys().copied().collect::<BTreeSet<_>>(), listed);
+    let zone_after = ground(&f, in_zone);
+    assert_ne!(zone_after, zone_before, "the zone's ground made anew");
+    assert_ne!(again[&in_zone], burst[&in_zone]);
+    assert_eq!(ground(&f, far), far_before, "the ground past the area");
+
+    // A restart: the world unloaded with nobody in it, served again, keeps the zone.
+    f.host.leave(&mut f.store, SessionId(MASTER));
+    let later = Instant::now() + Duration::from_secs(1);
+    let ended = f.host.end_idle_clubs(&mut f.store, later, Duration::ZERO);
+    assert!(ended.contains(&world), "{ended:?}");
+    let hosted = f.host.serve_club_world(&mut f.store, club).unwrap();
+    assert_eq!(hosted.terraformed.len(), 1);
+    assert_eq!(hosted.terraformed[0].name, "$Objective_PeacefulFields");
+    assert_eq!(
+        ground(&f, in_zone),
+        zone_after,
+        "the zone's ground after the restart"
+    );
 }

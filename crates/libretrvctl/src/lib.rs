@@ -1414,6 +1414,7 @@ fn print_result(
         | Request::MobTitan(_)
         | Request::MobDespawn(_)
         | Request::MobKill(_)
+        | Request::TowerRun(_)
         | Request::PlayerWhere(_)
         | Request::ClaimsList(_)
         | Request::ClaimsGrant(_)

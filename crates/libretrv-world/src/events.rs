@@ -322,7 +322,7 @@ pub enum WorldEvent {
         position: [f32; 3],
     },
     /// The recipient is through a floor's vault ([`crate::locks`]): the host gives it the floor's
-    /// souls there on its first opening of the week ([`crate::locks::Souls`]).
+    /// souls there on its first `souls_per_week` openings of the week ([`crate::locks::Souls`]).
     VaultOpened {
         /// The floor, from 1.
         floor: usize,
@@ -330,6 +330,8 @@ pub enum WorldEvent {
         difficulty: crate::tower::Difficulty,
         /// The souls.
         souls: Vec<crate::loot::ItemStack>,
+        /// How many of the recipient's openings a week pay them (shadow_tower.yaml).
+        souls_per_week: u32,
         /// Where the vault stands.
         at: [f32; 3],
     },
@@ -388,10 +390,28 @@ pub enum WorldEvent {
         /// Its hits left.
         health_after: u8,
     },
+    /// A dungeon boss's quest is there for the recipient ([`crate::kill_quests`]): at its
+    /// dungeon's waking, or as it stands for a player who comes later.
+    KillQuestShown(crate::kill_quests::KillQuest),
+    /// A dungeon boss's quest ended with its boss's death ([`crate::kill_quests`]), as it stands
+    /// now: its rewards granted at `granted`, where its chest came.
+    KillQuestEnded {
+        /// The quest.
+        quest: crate::kill_quests::KillQuest,
+        /// Where its rewards are granted.
+        granted: [f32; 3],
+    },
     /// The world's cleared dungeons changed, or a player who comes is shown them: the world
     /// map's dungeons go again with the cleared ones marked ([`crate::dungeon_runs`];
     /// [`crate::Instance::dungeon_cleared`]).
     DungeonsCleared,
+    /// Dungeons past the world map's first rings came near a player
+    /// ([`crate::adventure::dungeons::MAP_REACH`]): the map's cells of `hexes` go again, each
+    /// whole, with them ([`crate::Instance::found_dungeons`]).
+    DungeonsFound {
+        /// The cells that took a dungeon, each once.
+        hexes: Vec<crate::zones::Hex>,
+    },
     /// A run's last room, its floor's Pinnacle, was cleared ([`crate::dungeon_runs`]): its floor
     /// is cleared at its difficulty for the recipient ([`crate::tower::Clears`]).
     FloorCleared {
@@ -732,13 +752,14 @@ pub enum WorldEvent {
         /// ([`crate::combat::knockback`]), when it does.
         push: Option<[f32; 3]>,
     },
-    /// A hurt player's health came back by tuning.yaml's `combat.regen_share` of its maximum.
+    /// A player's regeneration moved its health since its last such update, which comes every
+    /// tuning.yaml's `combat.regen_period` (`Instance::regenerate`).
     HealthRegenerated {
         /// The player entity.
         entity: EntityId,
         /// Its health now.
         health: f64,
-        /// Whether it is whole again, which ends its regeneration.
+        /// Whether it is whole again, which ends its updates.
         full: bool,
     },
     /// A heal restored health ([`crate::effects`]: a 0x1D6 heal's add, a projectile's heal of a

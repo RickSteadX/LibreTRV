@@ -884,6 +884,10 @@ pub struct Recipe {
     /// The ring whose starting hexes players arrive on, one drawn by the world's seed
     /// ([`Recipe::spawn_hex`]); `None` for trvd's own recipes, whose players arrive at the origin.
     pub arrival_ring: Option<i32>,
+    /// How its hexes' seeds are made (world definition f13): [`CellSeeds::Integer`], as in every
+    /// official adventure world (research/w2-zone-layout-and-map.md section 2); a club's world's
+    /// recipe the official club worlds' [`CellSeeds::Float`] ([`crate::club_world`]).
+    pub cell_seeds: CellSeeds,
 }
 
 impl Recipe {
@@ -946,6 +950,7 @@ impl Recipe {
             ring_random: grid.ring_random,
             zones: zones.collect(),
             arrival_ring: Some(grid.arrival_ring),
+            cell_seeds: CellSeeds::Integer,
         }
     }
 
@@ -1032,12 +1037,12 @@ impl Recipe {
             ring_random: false,
             zones,
             arrival_ring: None,
+            cell_seeds: CellSeeds::Integer,
         }
     }
 
-    /// The layout the client computes from the recipe ([`crate::zones::ZoneLayout`]): its numbers
-    /// and the zones' placements, with the integer cell seed (world definition f13 true, as in
-    /// every official world, research/w2-zone-layout-and-map.md section 2).
+    /// The layout the client computes from the recipe ([`crate::zones::ZoneLayout`]): its numbers,
+    /// the zones' placements and its cell seeds ([`Recipe::cell_seeds`]).
     #[must_use]
     pub fn layout(&self) -> ScenarioSpec {
         ScenarioSpec {
@@ -1045,7 +1050,7 @@ impl Recipe {
             jitter_factor: self.jitter_factor,
             noise_scale: self.noise_scale,
             ring_random: self.ring_random,
-            cell_seeds: CellSeeds::Integer,
+            cell_seeds: self.cell_seeds,
             zones: self.zones.iter().map(|zone| zone.rule).collect(),
         }
     }
@@ -1378,6 +1383,7 @@ impl Recipe {
                 ),
             ],
             arrival_ring: None,
+            cell_seeds: CellSeeds::Integer,
         })
     }
 
@@ -1480,6 +1486,7 @@ impl Recipe {
             ring_random: grid.ring_random,
             zones: zones.collect(),
             arrival_ring: None,
+            cell_seeds: CellSeeds::Integer,
         })
     }
 

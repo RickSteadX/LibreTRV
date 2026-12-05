@@ -124,8 +124,10 @@ fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
         .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
         .unwrap();
     let mut own = BTreeMap::new();
+    // trvd's base stats (tuning.yaml's), whose HealthRegen of 25 regenerates.
+    let base = content.data.player_base_stats();
     for (session, name) in [(1, "Alice"), (2, "Bob"), (4, "Dave")] {
-        let seed = PlayerSeed::new(t.account(name));
+        let seed = PlayerSeed::new(t.account(name)).with_base_stats(base);
         let joined = t
             .registry
             .join(&mut t.store, world, SessionId(session), seed);
@@ -201,14 +203,24 @@ fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
     let acid = |ms| told(ms, "+acid_damage");
     let alice = [&entered[..], &[acid(20)], &hits(&[20, 550, 1_050, 1_550])].concat();
     let gone = told(2_050, "-acid_damage");
+    // The acid holds HealthRegen at 0. Off it, health comes back, told at each player's next
+    // update (every regen period from its first tick, at 50 ms), and the one after tells what came
+    // back before the next copy.
+    let (back, again) = (told(2_250, "regen"), told(3_350, "regen"));
     let bob = [
         &alice[..],
-        &[gone.clone(), acid(2_500)],
+        &[gone.clone(), back.clone(), acid(2_500)],
         &hits(&[2_500, 3_000]),
+        std::slice::from_ref(&again),
     ]
     .concat();
-    let back = told(2_650, "regen");
-    let alice = [&alice[..], &[gone, back, acid(3_050)], &hits(&[3_050])].concat();
+    let alice = [
+        &alice[..],
+        &[gone, back, acid(3_050)],
+        &hits(&[3_050]),
+        &[again],
+    ]
+    .concat();
     assert_eq!(seen[&1], alice);
     assert_eq!(seen[&2], bob);
     assert_eq!(seen[&3], entered);

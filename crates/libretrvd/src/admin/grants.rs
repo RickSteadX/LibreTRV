@@ -45,7 +45,7 @@ pub(super) fn piece(
     if def.gear.is_none() {
         return Err(JobError::NotOfKind("a piece of gear"));
     }
-    // A random piece takes a style of its type's loot pool, as a dropped one; a piece named
+    // A random piece takes any style of its type's loot pool, whatever its group; a piece named
     // keeps its own look unless a style is given.
     let pool = content
         .styles
@@ -55,7 +55,7 @@ pub(super) fn piece(
     let look = match &params.style {
         Some(name) => {
             let style = looks
-                .style(name.as_str())
+                .style_named(name.as_str())
                 .ok_or_else(|| JobError::Refused(String::from("no loot pool has that style")))?;
             if !params.unchecked && style.item_type != def.item_type {
                 return Err(JobError::Refused(gear::PieceRefusal::Look.to_string()));

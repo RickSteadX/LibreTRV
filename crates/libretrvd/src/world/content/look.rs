@@ -39,6 +39,7 @@ use libretrv_world::inventory::{
 
 use super::PlayerProfile;
 use crate::protocol::LookDelta;
+pub use crate::protocol::Restyle;
 
 /// The head, component 0xDC.
 pub(crate) const HEAD: u64 = 0xdc;
@@ -104,13 +105,15 @@ pub struct ItemLook {
     pub effects: String,
 }
 
-/// A style: an appearance of the loot pools and the item type its pool is of.
+/// A style: an appearance of the loot pools, the item type its pool is of and its group there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Style {
     /// The appearance, its type filled in from the item type where it named none.
     pub appearance: Appearance,
     /// The item type of its pool.
     pub item_type: i64,
+    /// The name of its group in the pool (`NeonNinjaCostume`, `Event`, ...).
+    pub group: String,
 }
 
 impl Style {
@@ -139,6 +142,24 @@ pub struct GearLooks {
     styles: Vec<Style>,
     /// Each style's index in `styles`, by its name in ASCII lower case.
     by_name: BTreeMap<String, usize>,
+    /// Each style's name in ASCII lower case by its short name ([`short_name`]); `None` for a
+    /// short name two styles of other names share.
+    by_short: BTreeMap<String, Option<String>>,
+}
+
+/// A style's short name, as an admin may type it (ours): its name in ASCII lower case without
+/// the folder, the `[author]` tag and `.blueprint` (`equipment_helm_neon_ninja_lunar` for
+/// `equipment_helm_neon_ninja_lunar[Thelgmo].blueprint`).
+pub(super) fn short_name(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".blueprint").unwrap_or(&name);
+    let name = name.rsplit('/').next().unwrap_or(name);
+    match (name.find('['), name.rfind(']')) {
+        (Some(open), Some(close)) if open < close => {
+            format!("{}{}", &name[..open], &name[close + 1..])
+        }
+        _ => name.to_owned(),
+    }
 }
 
 impl GearLooks {
@@ -155,11 +176,24 @@ impl GearLooks {
             .enumerate()
             .map(|(index, style)| (style.name().to_ascii_lowercase(), index))
             .collect();
+        let mut by_short: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for style in &styles {
+            let name = style.name().to_ascii_lowercase();
+            by_short
+                .entry(short_name(&name))
+                .and_modify(|found| {
+                    if found.as_ref() != Some(&name) {
+                        *found = None;
+                    }
+                })
+                .or_insert(Some(name));
+        }
         Self {
             entries,
             items,
             styles,
             by_name,
+            by_short,
         }
     }
 
@@ -210,7 +244,12 @@ impl GearLooks {
                     .iter()
                     .find(|(_, name)| name.eq_ignore_ascii_case(&pool.name))
                     .map(|(value, _)| *value)?;
-                Some(pool.appearances().map(move |appearance| {
+                let groups = pool.groups.iter();
+                let appearances = groups.flat_map(|group| {
+                    let named = group.appearances.iter();
+                    named.map(move |appearance| (&group.name, appearance))
+                });
+                Some(appearances.map(move |(group, appearance)| {
                     let mut appearance = appearance.clone();
                     if appearance.appearance_type == appearance_type::NONE {
                         appearance.appearance_type = default_appearance_type(item);
@@ -218,6 +257,7 @@ impl GearLooks {
                     Style {
                         appearance,
                         item_type: item,
+                        group: group.clone(),
                     }
                 }))
             })
@@ -240,6 +280,17 @@ impl GearLooks {
         self.by_name
             .get(&name.to_ascii_lowercase())
             .and_then(|index| self.styles.get(*index))
+    }
+
+    /// The style an admin or a data file names: by its name (ASCII case ignored), else by its
+    /// short name, without the folder, the `[author]` tag and `.blueprint`, when no other style
+    /// shares it (ours); the client's own requests name a style whole ([`GearLooks::style`]).
+    #[must_use]
+    pub fn style_named(&self, name: &str) -> Option<&Style> {
+        self.style(name).or_else(|| {
+            let whole = self.by_short.get(&short_name(name))?.as_deref()?;
+            self.style(whole)
+        })
     }
 
     /// Every style, in pool order: those a player may own (0x1BC field 0 lists those it owns,
@@ -550,35 +601,6 @@ impl Worn {
             name_key: self.name_key.clone(),
             description_key: self.description_key.clone(),
         }
-    }
-}
-
-/// An item's look as its components write it: 0x62 fields 1 and 5 and 0x4A field 0 (FACT,
-/// `FUN_1406cca10` rewrites them for a style).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Restyle {
-    /// 0x4A field 0.
-    pub blueprint: String,
-    /// 0x62 field 1.
-    pub name_key: String,
-    /// 0x62 field 5.
-    pub description_key: String,
-}
-
-impl Restyle {
-    /// The item's components carrying it, as overrides or an in-place change: 0x4A, then 0x62
-    /// (OBSERVED order in the official own update of a style).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit its component, a bug here.
-    pub fn components(&self) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
-        let mut model = Body::new(0x4a)?;
-        model.set(0, Val::Str(self.blueprint.clone()))?;
-        let mut identity = Body::new(0x62)?;
-        identity.set(1, Val::Str(self.name_key.clone()))?;
-        identity.set(5, Val::Str(self.description_key.clone()))?;
-        Ok(vec![(0x4a, model.encode()), (0x62, identity.encode())])
     }
 }
 
@@ -1039,6 +1061,7 @@ mod tests {
                 prefab: String::new(),
             },
             item_type,
+            group: String::new(),
         };
         let styles = vec![
             style("zq_hat.blueprint", appearance_type::HAT, item_type::HAT),

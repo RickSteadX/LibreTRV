@@ -41,6 +41,7 @@
 //! | `activeUI` | — (f0 the window's name) | — | — | — |
 //! | `craftingComplete` | 0 (stations; f1 the recipes) | 3 | — | — |
 //! | `itemconsumed` | 0 | 1 | 3 | — |
+//! | `blockplaced` | 0 | 2 (`Build` 25, `Place Blocks` 25) | 1 | — |
 //! | `professionRank` | 1 (professions; f0 the rank, its count) | 0 | — | — |
 //! | `statTotal` | — (f1 the stats, zigzag; f0 the total to reach, its count) | 0 | — | — |
 //! | `equipped` | — (f0 the slot types, f1 the `KCollectionType`s chosen, zigzag) | — | — | — |
@@ -56,6 +57,10 @@
 //! Quests (OBSERVED, the new-account capture's entries). Field 11 is 1 on the golden thread's
 //! steps from `golden_thread_00_interact` on and 0 on the tutorial's (FACT), and only those paid
 //! experience (OBSERVED).
+//!
+//! `prefabs/club/adventure_npcs.binfab` (FACT, [`HERO_TABLE_PATH`]) weighs the club heroes a Rally
+//! of Heroes summons: root f0 a string map from each hero's prefab to `{0: [{0: fixture prefab,
+//! 1: [weight at tier 1, 2, 3]}]}`, the Repose of Heroes' and the Rally's ([`Activities::heroes`]).
 
 use std::collections::BTreeMap;
 
@@ -76,6 +81,9 @@ pub const GOLDEN_THREAD_PATH: &str = "prefabs/meta/goldenthread/goldenthread.bin
 
 /// The NPC prefabs scanned for adventure givers.
 pub const NPC_PREFABS: &str = "prefabs/npc/**";
+
+/// The club heroes' weights (module docs).
+pub const HERO_TABLE_PATH: &str = "prefabs/club/adventure_npcs.binfab";
 
 /// The adventure source component (FACT, registry 411, `AdventureSourceComponent`).
 pub const ADVENTURE_SOURCE_COMPONENT: u64 = 0x336;
@@ -181,6 +189,7 @@ impl Objective {
             "quest" => (Some(0), Some(2), None, Some(1)),
             "interacted" => (Some(0), Some(3), None, Some(2)),
             "craftingcomplete" => (Some(0), Some(3), None, None),
+            "blockplaced" => (Some(0), Some(2), Some(1), None),
             "itemconsumed" => (Some(0), Some(1), Some(3), None),
             "adventurecompleted" => (Some(0), Some(1), None, None),
             "professionrank" => (Some(1), Some(0), None, None),
@@ -423,8 +432,11 @@ pub struct AdventureSource {
     pub offered: String,
     /// s1.1: the pool, each adventure with its weight (the entry's f2).
     pub pool: Vec<(String, f32)>,
-    /// s1.2: the seconds an offer stands (INFERRED the rotation; 54,000 on the prefabs read).
+    /// s1.2: the seconds an offer stands (INFERRED the rotation; 54,000 on the prefabs read), a
+    /// club hero's stay (FACT: 86,400 to 3,600 s from common to legendary, the client's "leaves in").
     pub rotation: f64,
+    /// s1.6: 200 on every club hero (INFERRED the Clubits its banish costs); 0 when absent.
+    pub cost: i64,
 }
 
 impl AdventureSource {
@@ -443,11 +455,14 @@ impl AdventureSource {
             offered: text(own, 0),
             pool: pool.collect(),
             rotation: own.get(2).and_then(Value::as_f64).unwrap_or(86_400.0),
+            cost: int(own, 6).unwrap_or_default(),
         }
     }
 
     /// The adventure this giver puts on offer: its own s1.0 when it holds one, else one of its pool
-    /// drawn by weight with the uniform `draw` (any `u64`); `None` for an empty pool. The client
+    /// drawn by weight with the uniform `draw` (any `u64`), any of it alike when no entry weighs
+    /// anything (the club heroes': their weights are by fixture, every one 0.05 at the Rally's tier
+    /// 1, FACT); `None` for an empty pool. The client
     /// offers an adventure only from a giver whose s1.0 names one (FACT `FUN_1405f5da0`), and the
     /// prefabs leave it empty for the server to fill (FACT, the install; OBSERVED, c1's outpost
     /// giver born with its one pool entry there).
@@ -456,7 +471,14 @@ impl AdventureSource {
         if !self.offered.is_empty() {
             return Some(&self.offered);
         }
-        let weight = |&(_, weight): &&(String, f32)| f64::from(weight.max(0.0));
+        let weighed: f64 = (self.pool.iter()).map(|(_, w)| f64::from(w.max(0.0))).sum();
+        let weight = |&(_, weight): &&(String, f32)| {
+            if weighed > 0.0 {
+                f64::from(weight.max(0.0))
+            } else {
+                1.0
+            }
+        };
         let total: f64 = self.pool.iter().map(|entry| weight(&entry)).sum();
         // The top 53 bits as a fraction of one, as many as an f64 holds exactly.
         let mut left = (draw >> 11) as f64 / (1_u64 << 53) as f64 * total;
@@ -491,6 +513,9 @@ pub struct Activities {
     pub threads: BTreeMap<String, Vec<String>>,
     /// The adventure givers by prefab path (`npc/pebble_gabbro_aide`), ASCII case folded.
     pub sources: BTreeMap<String, AdventureSource>,
+    /// The club heroes' weights by prefab path (`npc/fixtures/adventure_boot_muddy`, ASCII case
+    /// folded): each fixture's weight at its tiers 1 to 3 ([`HERO_TABLE_PATH`]).
+    pub heroes: BTreeMap<String, Vec<(String, Vec<f32>)>>,
 }
 
 impl Activities {
@@ -511,6 +536,9 @@ impl Activities {
         }
         if install.entry(GOLDEN_THREAD_PATH).is_some() {
             activities.add_personal(&install.read(GOLDEN_THREAD_PATH)?);
+        }
+        if install.entry(HERO_TABLE_PATH).is_some() {
+            activities.add_heroes(&install.read(HERO_TABLE_PATH)?);
         }
         for entry in install.entries(NPC_PREFABS)? {
             let data = install.read_entry(entry)?;
@@ -564,6 +592,30 @@ impl Activities {
                 .position(|step| step.eq_ignore_ascii_case(id))?;
             Some((name.as_str(), at))
         })
+    }
+
+    /// Adds the club heroes' weights of [`HERO_TABLE_PATH`] (module docs).
+    pub fn add_heroes(&mut self, data: &[u8]) {
+        let doc = binfab::parse_sections(data);
+        let Some(Value::StringMap { entries, .. }) = doc.root().and_then(|root| root.get(0)) else {
+            return;
+        };
+        for (prefab, value) in entries {
+            let Some(hero) = value.as_object() else {
+                continue;
+            };
+            let fixtures = hero.items(0).unwrap_or_default().iter();
+            let fixtures = fixtures.filter_map(|fixture| {
+                let fixture = fixture.as_object()?;
+                let weights = fixture.items(1).unwrap_or_default().iter();
+                Some((
+                    text(fixture, 0),
+                    weights.filter_map(Value::as_f32).collect(),
+                ))
+            });
+            let prefab = String::from_utf8_lossy(prefab).to_ascii_lowercase();
+            self.heroes.insert(prefab, fixtures.collect());
+        }
     }
 
     /// Adds the limits and threads of [`ACTIVITY_META_PATH`] (module docs).

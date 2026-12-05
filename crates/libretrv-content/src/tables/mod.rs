@@ -18,6 +18,7 @@ mod challenges;
 mod claims;
 mod class;
 mod class_gear;
+mod club_levels;
 mod converter;
 mod deconstruct;
 mod effects;
@@ -70,8 +71,8 @@ pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use abilities::{PATTERN_USE, PatternShape, SpawnPattern};
 pub use activities::{
     ACTIVITIES_DIR, ACTIVITY_META_PATH, ADVENTURE_SOURCE_COMPONENT, Activities, Activity,
-    AdventureSource, GOLDEN_THREAD_PATH, NPC_PREFABS, Objective, category as activity_category,
-    source_of,
+    AdventureSource, GOLDEN_THREAD_PATH, HERO_TABLE_PATH, NPC_PREFABS, Objective,
+    category as activity_category, source_of,
 };
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -92,7 +93,7 @@ pub use catalog::{
 };
 pub use catalog::{
     BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT,
-    ExperienceCoin,
+    ExperienceCoin, TERRAFORMER_COMPONENT,
 };
 pub use challenges::{
     CHALLENGE_PATH, Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges,
@@ -103,6 +104,7 @@ pub use claims::{
 };
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
+pub use club_levels::{CLUB_LEVELS_PATH, ClubLevelRow, ClubLevels};
 pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer};
 pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,

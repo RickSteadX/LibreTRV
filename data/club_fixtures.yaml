@@ -1,0 +1,176 @@
+# Club fixtures (libretrv_world::club_fixtures): what a club buys, places and rents, and what each tier gives the
+# members whose primary club it is. Every value is FACT, from the 103-475 install, unless it is marked: each
+# fixture prefab's 0x332 (minimum level f0; per tier the Clubit cost f0, the weekly rent f2 and the blueprint f3;
+# KFixtureType f4) and its tiers' effect prefabs `abilities/fixture/<name>_effect_N` (0x110 f4: stat, operation,
+# amount, label, flags). The generators' upkeep modifiers are their tiers' `UpkeepMod` bonus (f4).
+#
+# KFixtureType: 0 Base, 1 Combat, 2 Utility, 3 Ultimate, 4 Event.
+#
+# `level` is the fixture's 0x332 f0 on the `club/levels` row scale. A club of level L reads row L + 1 (INFERRED,
+# research3: a level-0 club already holds row 1's places, 2 Base and 1 Event).
+
+# The `club/levels` row that opens each place, per KFixtureType and in place order (WIKI's slot table: L1 Base 1
+# and 2, L2 Combat 1, L3 Utility 1, L4 Combat 2, L5 Ultimate 1, L6 Utility 2, L7 Combat 3, L8 Utility 3, L9 Combat
+# 4, L10 Ultimate 2). The Event place is open from row 1 (OBSERVED: every new club's record lists it).
+places:
+  - [1, 1]
+  - [2, 4, 7, 9]
+  - [3, 6, 8]
+  - [5, 10]
+  - [1]
+
+# The fixtures every club owns from its start, in 0x330 slots 0 and 1 (OBSERVED, two new clubs' worlds).
+starting: [placeable/fixture/adventure, placeable/fixture/vault]
+
+# The Clubit vault's cap by the Trovian Clubit Union's tier, -1 for none (FACT the Union's description; OBSERVED
+# 3,000 in a new club and -1 in a club whose Union is at T3).
+vault_caps: [3000, 9000, -1]
+
+# What the Clubit Stand pays the vault once a day by the market's tier (FACT `market_bonus_N` 0x34A; OBSERVED 300 at
+# T3, logged as type 39). Once a day per club is INFERRED from the log (one type-39 line a day).
+stand: [100, 200, 300]
+
+# Each fixture: `kind` its KFixtureType, `blueprint` the stem of its tiers' blueprints (`<stem>_0N.blueprint`),
+# `sold` false for one no fixture merchant sells (OBSERVED: the merchants' catalogs; WIKI "not available"),
+# `stats` per tier, `upkeep` the generators' {types, factors}. The flask's refill (0x1E0 on a flask's use) and the
+# fixtures without stats act elsewhere or not yet: the dormitory and the Rally through the heroes (part F), the
+# market through the stand, the spotlight's beams and the stable's leashes as switches (not built).
+fixtures:
+  - {prefab: placeable/fixture/vault, kind: 0, level: 1, costs: [0, 1000, 5000], rents: [0, 0, 0], blueprint: fixtures/fixture_vault, sold: false}
+  - {prefab: placeable/fixture/adventure, kind: 0, level: 1, costs: [0, 2500, 10000], rents: [0, 0, 0], blueprint: fixtures/fixture_adventure, sold: false}
+  - prefab: placeable/fixture/armor
+    kind: 1
+    level: 2
+    costs: [450, 1540, 3630]
+    rents: [68, 90, 135]
+    blueprint: fixtures/fixture_armor
+    stats:
+      - [[11, 0, -0.025, armor1fixturemods, 1]]
+      - [[11, 0, -0.05, armor2fixturemods, 1]]
+      - [[11, 0, -0.1, armor3fixturemods, 1]]
+  - prefab: placeable/fixture/endurance
+    kind: 1
+    level: 2
+    costs: [450, 1540, 3630]
+    rents: [68, 90, 135]
+    blueprint: fixtures/fixture_endurance
+    stats:
+      - [[2, 0, 0.25, endurance1fixturemods, 1]]
+      - [[2, 0, 0.5, endurance2fixturemods, 1]]
+      - [[2, 0, 1.0, endurance3fixturemods, 1]]
+  - prefab: placeable/fixture/critical
+    kind: 1
+    level: 4
+    costs: [1250, 2500, 4750]
+    rents: [188, 250, 375]
+    blueprint: fixtures/fixture_critical
+    stats:
+      - [[7, 1, 20.0, critical1fixturemods, 1], [22, 1, 25.0, critical1fixturemods, 1]]
+      - [[7, 1, 50.0, critical2fixturemods, 1], [22, 1, 50.0, critical2fixturemods, 1]]
+      - [[7, 1, 100.0, critical3fixturemods, 1], [22, 1, 100.0, critical3fixturemods, 1]]
+  - prefab: placeable/fixture/healing
+    kind: 1
+    level: 4
+    costs: [800, 1960, 4120]
+    rents: [120, 160, 240]
+    blueprint: fixtures/fixture_healing
+    stats:
+      - [[4, 0, 0.5, healing1fixturemods, 1], [5, 1, 1.0, healing1fixturemods, 1]]
+      - [[4, 0, 1.0, healing2fixturemods, 1], [5, 1, 2.0, healing2fixturemods, 1]]
+      - [[4, 0, 2.0, healing3fixturemods, 1], [5, 1, 3.0, healing3fixturemods, 1]]
+  - prefab: placeable/fixture/damage
+    kind: 1
+    level: 6
+    costs: [3000, 4600, 7200]
+    rents: [450, 600, 900]
+    blueprint: fixtures/fixture_damage
+    stats:
+      - [[1, 0, 0.05, damage1fixturemods, 1], [0, 0, 0.05, damage1fixturemods, 1]]
+      - [[1, 0, 0.1, damage2fixturemods, 1], [0, 0, 0.1, damage2fixturemods, 1]]
+      - [[1, 0, 0.15, damage3fixturemods, 1], [0, 0, 0.15, damage3fixturemods, 1]]
+  - prefab: placeable/fixture/generator_combat
+    kind: 1
+    level: 8
+    costs: [450, 1540, 3630]
+    rents: [0, 0, 0]
+    blueprint: fixtures/fixture_generatorC
+    upkeep: {types: [1], factors: [0.85, 0.8, 0.75]}
+  - prefab: placeable/fixture/fountain
+    kind: 2
+    level: 3
+    costs: [600, 1720, 3840]
+    rents: [90, 120, 180]
+    blueprint: fixtures/fixture_fountain
+    stats:
+      - [[21, 0, 0.1, fountain1fixturemods, 51], [32, 1, 100.0, fountain1fixturemods, 51]]
+      - [[21, 0, 0.2, fountain2fixturemods, 51], [32, 1, 200.0, fountain2fixturemods, 51]]
+      - [[21, 0, 0.3, fountain3fixturemods, 51], [32, 1, 300.0, fountain3fixturemods, 51]]
+  - {prefab: placeable/fixture/dormitory, kind: 2, level: 3, costs: [3375, 5050, 7725], rents: [338, 450, 675], blueprint: fixtures/fixture_dormitory}
+  - prefab: placeable/fixture/stable
+    kind: 2
+    level: 3
+    costs: [900, 2080, 4260]
+    rents: [135, 180, 270]
+    blueprint: fixtures/fixture_stable
+    stats:
+      - [[9, 1, 2.0, stable1fixturemods, 1]]
+      - [[9, 1, 3.0, stable2fixturemods, 1]]
+      - [[9, 1, 5.0, stable3fixturemods, 1]]
+  - prefab: placeable/fixture/spotlight
+    kind: 2
+    level: 4
+    costs: [900, 1540, 3630]
+    rents: [135, 180, 270]
+    blueprint: fixtures/fixture_spotlight
+    stats:
+      - [[26, 3, 0.0, glide_movespeed, 3], [26, 2, 105.0, spotlight1fixturemods, 1]]
+      - [[26, 3, 0.0, glide_movespeed, 3], [26, 2, 110.0, spotlight2fixturemods, 1]]
+      - [[26, 3, 0.0, glide_movespeed, 3], [26, 2, 120.0, spotlight3fixturemods, 1]]
+  - {prefab: placeable/fixture/market, kind: 2, level: 5, costs: [1250, 2500, 4750], rents: [188, 250, 375], blueprint: fixtures/fixture_market}
+  - prefab: placeable/fixture/generator_utility
+    kind: 2
+    level: 8
+    costs: [600, 1720, 3840]
+    rents: [0, 0, 0]
+    blueprint: fixtures/fixture_generatorU
+    upkeep: {types: [2], factors: [0.85, 0.8, 0.75]}
+  - prefab: placeable/fixture/hoard
+    kind: 2
+    level: 10
+    costs: [3600, 5320, 8040]
+    rents: [540, 720, 1080]
+    blueprint: fixtures/fixture_hoard
+    stats:
+      - [[13, 1, 100.0, hoard1fixturemods, 1]]
+      - [[13, 1, 150.0, hoard2fixturemods, 1]]
+      - [[13, 1, 200.0, hoard3fixturemods, 1]]
+  - {prefab: placeable/fixture/allies, kind: 3, level: 5, costs: [5000, 7000, 10000], rents: [375, 500, 750], blueprint: fixtures/fixture_allies, sold: false}
+  - prefab: placeable/fixture/gem
+    kind: 3
+    level: 5
+    costs: [5000, 7000, 10000]
+    rents: [375, 500, 750]
+    blueprint: fixtures/fixture_gem
+    stats:
+      - [[33, 1, 5.0, gem1fixturemods, 51]]
+      - [[33, 1, 10.0, gem2fixturemods, 51]]
+      # FACT: the install's T3 effect keeps T2's label.
+      - [[33, 1, 20.0, gem2fixturemods, 51]]
+  - {prefab: placeable/fixture/flask, kind: 3, level: 7, costs: [7000, 9400, 12800], rents: [525, 700, 1050], blueprint: fixtures/fixture_flask}
+  - prefab: placeable/fixture/doublehit
+    kind: 3
+    level: 9
+    costs: [10000, 13000, 17000]
+    rents: [750, 1000, 1500]
+    blueprint: fixtures/fixture_strike
+    stats:
+      - [[31, 1, 0.5, strike1fixturemods, 1]]
+      - [[31, 1, 0.75, strike2fixturemods, 1]]
+      - [[31, 1, 1.0, strike3fixturemods, 1]]
+  - prefab: placeable/fixture/generator_general
+    kind: 3
+    level: 10
+    costs: [10000, 13000, 17000]
+    rents: [0, 0, 0]
+    blueprint: fixtures/fixture_generatorG
+    upkeep: {types: [1, 2, 3], factors: [0.9, 0.8, 0.7]}

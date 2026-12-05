@@ -7,7 +7,7 @@
 //! `KClubRankPermissions` ([`Permission`], FACT `0x141361E00`). The client counts a rank above
 //! Initiate (2) as a member (FACT `FUN_140590c70`) and an invite is a member of rank 1 (FACT
 //! `FUN_140232c70`). Each rank's default permissions are data/clubs.yaml's ([`ClubData`]; the files
-//! hold none): a guess only a capture settles.
+//! hold none), the official lists and their order (OBSERVED, 4 clubs of the 2026-12-05 capture).
 //!
 //! Members are keyed by trvd's local [`AccountId`], the very id trvd sends as the entity's
 //! social id (0x00 s1 f3), never the Glyph account id: the client drops every club whose members
@@ -26,12 +26,30 @@
 //! | promote, demote, set rank | Promote or Demote, the target and its new rank below the actor (a Master's promotion to Master hands the club over, the old Master Leader), a demotion to `demote_floor` at the lowest | `NoPermission`, `RankTooLow`, `BadRank`, `AlreadyRank` |
 //! | disband, rename | the Master | `NoPermission`, `BadName`, `NameTaken` |
 //! | MOTD | EditMOTD; cut to `motd_most` characters | `NoPermission` |
-//! | rank permissions, rank names | EditPermissions, a rank below the actor's, a named permission | `NoPermission`, `RankTooLow`, `BadRank`, `BadPermission`, `BadName` |
-//! | primary | a member's own club; none only below `clubs_most`; `primary_cooldown_s` between changes | `NotMember`, `AlreadyPrimary`, `NeedPrimary`, `PrimaryCooldown` |
+//! | rank permissions, rank names | EditPermissions, a rank below the actor's (a reset by the Master its own too, OBSERVED), a named permission | `NoPermission`, `RankTooLow`, `BadRank`, `BadPermission`, `BadName` |
+//! | primary | a member's own club; none only below `clubs_most`; `primary_cooldown_s` between changes (WIKI 24 h, kept over a restart) | `NotMember`, `AlreadyPrimary`, `NeedPrimary`, `PrimaryCooldown` |
 //! | order, join chat | a place in the club | `NotMember` |
-//! | block, unblock | Blocklist; only a player not in the club is blocked | `NoPermission`, `AlreadyMember` |
+//! | block, unblock | Blocklist; never a player in the club (FACT the install's text), not twice; an unblock only of a blocked player | `NoPermission`, `CantBlockMember`, `AlreadyBlocked`, `NotBlocked` |
+//! | Club HQ opt-out, in | AccessControl (FACT the install's text) | `NoPermission` |
+//! | Club HQ status | a place in the club | `NotMember` |
+//! | rename the world (`/renameworld`) | Terraform (FACT the install's text), standing in the club's world, a name by the club name's rule | `NoPermission`, `NotClubWorld`, `BadName` |
+//! | AWOL President ([`Book::plan_awol`], no request) | the Master offline `president_awol_s` (WIKI 30 days); a member holding PresidentialCandidate seen within that time, the highest rank, then the earliest joined, takes over, the old Master Leader | - |
 //! | restrict a zone, make it damageable or not | AccessControl; never in a vault club's world; a zone of its world's ([`crate::club_world::holds_zone`]), a restriction one of the client's four masks ([`zone_masks`]) | `NoPermission`, `BadPermission` |
 //! | restrict a zone by account or by rank, name a builder of it | as a zone above; a builder holds a place in the club | `NoPermission`, `BadPermission`, `TargetNotMember` |
+//! | fixture auto-pay | FixturePurchaseUpgrade (INFERRED) | `NoPermission` |
+//! | enter its world ([`Book::admits`]) | not blocked (FACT the install's Blocklist tooltip); in a vault club's world, a member; room: `world.capacity` players, `members_over` more for a member (WIKI 60 and ten) | `Blocked`, `NotMember`, `WorldFull` |
+//!
+//! A visitor, an account with no place in the club, enters a club's world, not a vault club's,
+//! under rank 0 and holds no permission there: the client counts it no member, gives it rank 0
+//! and no permission (FACT `FUN_140590540`, `FUN_140590ac0`) and drops the record of a club its
+//! account is not in (FACT `FUN_1402357c0`), so it builds, bombs, terraforms and opens a club
+//! chest nowhere in that world (WIKI: visitors visit, but neither build nor open Club Chests).
+//! Invites and Initiates enter likewise, under their ranks' permissions.
+//!
+//! A plan's answers ([`Plan::lines`]) are install keys with their arguments, which the client
+//! fills in itself. [`Ask::in_world`] says where they go: world notices for a Club Card's, the
+//! permission grid's and a zone's (OBSERVED, the 2026-12-05 capture), `#INFO` lines on the AS for
+//! the rest.
 //!
 //! Building in a club's world ([`Book::builds`]) is the client's own policy
 //! (FACT `FUN_1407ce160`, `FUN_14058f510`): in a zone restricted by rank the rank's [`build_mask`]
@@ -44,6 +62,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
+
+mod log;
+mod xp;
+
+pub use log::{ClubLog, LogEntry, LogKind, MemberEvent, RankEvent, Recent};
+pub use xp::{ClubExperience, Progress};
 
 pub use libretrv_content::tables::ClubType;
 use libretrv_content::tables::MINING_DAMAGE_TYPE as MINING_DAMAGE;
@@ -100,8 +124,26 @@ impl Rank {
 
     /// Whether the client counts it a member: above Initiate (FACT `FUN_140590c70`).
     #[must_use]
-    pub(crate) const fn is_member(self) -> bool {
+    pub const fn is_member(self) -> bool {
         self.0 > Self::INITIATE.0
+    }
+
+    /// The install key of its name, `$ClubRank_<name>`, as a notice's argument (OBSERVED 6, ranks
+    /// 3 to 8, `$ClubZone_ResetRank_Success`; the names `KClubRank`'s, FACT).
+    #[must_use]
+    pub fn key(self) -> String {
+        const NAMES: [&str; 9] = [
+            "Nonmember",
+            "Invited",
+            "Initiate",
+            "Member",
+            "Captain",
+            "Manager",
+            "Officer",
+            "Leader",
+            "Master",
+        ];
+        format!("$ClubRank_{}", NAMES[usize::from(self.0)])
     }
 }
 
@@ -253,6 +295,19 @@ impl Permission {
         })
     }
 
+    /// The install key of its name, `$ClubRankPermissions_<name>`, as a notice's argument: the enum
+    /// name, Speak and Listen for the chat's two (OBSERVED 13, Invite and FixtureInteract; the
+    /// install holds a key for each of the 24).
+    #[must_use]
+    pub fn key(self) -> String {
+        let name = match self {
+            Self::ClubChatSpeak => "Speak",
+            Self::ClubChatListen => "Listen",
+            _ => self.name(),
+        };
+        format!("$ClubRankPermissions_{name}")
+    }
+
     /// The permission a command names, by id or by name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -261,6 +316,24 @@ impl Permission {
             Err(_) => Self::from_name(text),
         }
     }
+}
+
+/// The deprecated `KClubRankPermissions` ids and their enum names (FACT `0x141361E00`): no rule
+/// reads them, but a rank's list may hold one (the official defaults hold 1, OBSERVED 4 clubs).
+const DEPRECATED: [(u8, &str); 4] = [
+    (1, "DEPRECATED_Interact"),
+    (20, "DEPRECATED_SeniorModify"),
+    (22, "DEPRECATED_ControlZone"),
+    (24, "DEPRECATED_FixtureInventoryManagement"),
+];
+
+/// The id a data file's permission name names: a [`Permission`]'s, or a deprecated one's.
+fn permission_id(name: &str) -> Option<u8> {
+    Permission::from_name(name).map(Permission::id).or_else(|| {
+        (DEPRECATED.iter())
+            .find(|(_, deprecated)| deprecated.eq_ignore_ascii_case(name))
+            .map(|&(id, _)| id)
+    })
 }
 
 /// A set of permissions, bit n for id n.
@@ -282,10 +355,19 @@ impl Permissions {
         Self(bits)
     };
 
-    /// The named permissions of `bits` (as stored); any other bit is dropped.
+    /// Every id `KClubRankPermissions` names, 0 to 27, the deprecated ones too.
+    const KNOWN: u32 = (1 << 28) - 1;
+
+    /// The permissions of `bits` (as stored), deprecated ids kept; a bit past 27 is dropped.
     #[must_use]
     pub const fn from_bits(bits: u32) -> Self {
-        Self(bits & Self::ALL.0)
+        Self(bits & Self::KNOWN)
+    }
+
+    /// Whether it holds the id `id`, a deprecated one too.
+    #[must_use]
+    pub const fn has_id(self, id: u8) -> bool {
+        id < 28 && self.0 & (1 << id) != 0
     }
 
     /// Its bits.
@@ -397,6 +479,9 @@ pub struct VaultObject {
     pub prefab: String,
     /// Its offset in blocks from the spawn column.
     pub at: [i32; 3],
+    /// Its quarter turns about the vertical axis.
+    #[serde(default)]
+    pub turns: u8,
 }
 
 /// What makes a club's world (data/clubs.yaml `world`; every value ours).
@@ -410,6 +495,10 @@ pub struct ClubWorld {
     pub linger_s: u32,
     /// The template version a new club world is made with.
     pub template: u32,
+    /// The players it holds (WIKI 60; OBSERVED its `NM_WORLD_INFO` f7 60).
+    pub capacity: u32,
+    /// How many members may come in past [`ClubWorld::capacity`] (WIKI ten).
+    pub members_over: u32,
 }
 
 /// data/clubs.yaml, read and checked ([`crate::data::Data::clubs`]).
@@ -431,8 +520,14 @@ pub struct ClubData {
     pub joined_rank: Rank,
     /// The lowest rank a demotion reaches (ours).
     pub demote_floor: Rank,
-    /// Each rank's own permissions, ranks 0 to 8.
-    own: [Permissions; 9],
+    /// Seconds a Master may stay offline before a PresidentialCandidate takes the club over (WIKI
+    /// 30 days).
+    pub president_awol_s: i64,
+    /// Each rank's default permission ids, ranks 0 to 8, in the official list order.
+    defaults: [Vec<u8>; 9],
+    /// How many members' power ranks a club's Club Power Rank (board 1100) sums, the best (WIKI
+    /// 50).
+    pub power_rank_members: usize,
     /// A club chest's slots (WIKI).
     pub chest_slots: u32,
     /// The slots a vault club's chests add (WIKI).
@@ -441,6 +536,22 @@ pub struct ClubData {
     pub world: ClubWorld,
     /// What a vault club's world holds.
     pub vault_objects: Vec<VaultObject>,
+    /// The club log's lengths (`log`).
+    pub log: LogLengths,
+    /// Club experience (`experience`).
+    pub experience: ClubExperience,
+    /// The Rally of Heroes' points and heroes (crate::club_heroes).
+    pub heroes: crate::club_heroes::HeroData,
+}
+
+/// How long a club's log is (data/clubs.yaml `log`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogLengths {
+    /// The entries the store keeps a club.
+    pub kept: u32,
+    /// The entries its record carries.
+    pub shown: usize,
 }
 
 #[derive(Deserialize)]
@@ -452,20 +563,18 @@ struct ClubsFile {
     motd_most: usize,
     invite_cooldown_s: i64,
     primary_cooldown_s: i64,
+    president_awol_s: i64,
     joined_rank: u8,
     demote_floor: u8,
-    ranks: BTreeMap<u8, RankList>,
+    ranks: BTreeMap<u8, Vec<String>>,
+    power_rank_members: usize,
     chest_slots: u32,
     vault_chest_bonus: u32,
     world: WorldFile,
     vault_objects: Vec<VaultObject>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RankList {
-    Named(Vec<String>),
-    All(String),
+    log: LogLengths,
+    experience: ClubExperience,
+    heroes: crate::club_heroes::HeroData,
 }
 
 #[derive(Deserialize)]
@@ -475,6 +584,8 @@ struct WorldFile {
     rings: u32,
     linger_s: u32,
     template: u32,
+    capacity: u32,
+    members_over: u32,
 }
 
 impl ClubData {
@@ -483,30 +594,25 @@ impl ClubData {
     /// # Errors
     ///
     /// A [`DataError`] naming clubs.yaml: a text that does not parse, a rank missing or past 8, a
-    /// permission name that names none, `all` misspelt, a joined rank or a demotion floor that is
-    /// not Initiate to Leader, a name length past 30, no clubs, a template version 0 or a biome
-    /// that is none.
+    /// permission name that names none or twice in a rank, a joined rank or a demotion floor that is
+    /// not Initiate to Leader, a name length past 30, no clubs, a template version 0, a club world
+    /// of no room or a biome that is none.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("clubs.yaml: {what}"));
         let file: ClubsFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
-        let mut own = [Permissions::NONE; 9];
-        for (&rank, list) in &file.ranks {
-            let slot = own
+        let mut defaults: [Vec<u8>; 9] = Default::default();
+        for (&rank, names) in &file.ranks {
+            let slot = defaults
                 .get_mut(usize::from(rank))
                 .ok_or_else(|| fault(format!("ranks.{rank} is no rank")))?;
-            *slot = match list {
-                RankList::All(all) if all == "all" => Permissions::ALL,
-                RankList::All(other) => {
-                    return Err(fault(format!("ranks.{rank}: {other} is not `all`")));
+            for name in names {
+                let id = permission_id(name)
+                    .ok_or_else(|| fault(format!("ranks.{rank}: {name} is no permission")))?;
+                if slot.contains(&id) {
+                    return Err(fault(format!("ranks.{rank}: {name} twice")));
                 }
-                RankList::Named(names) => {
-                    names.iter().try_fold(Permissions::NONE, |set, name| {
-                        let found = Permission::from_name(name);
-                        let missing = || fault(format!("ranks.{rank}: {name} is no permission"));
-                        Ok::<_, DataError>(set.with(found.ok_or_else(missing)?, true))
-                    })?
-                }
-            };
+                slot.push(id);
+            }
         }
         if file.ranks.len() != 9 {
             return Err(fault("ranks: every rank 0 to 8 needs a row".to_owned()));
@@ -522,9 +628,17 @@ impl ClubData {
                 file.name_most
             )));
         }
-        if file.clubs_most == 0 || file.members_most < 2 || file.world.template == 0 {
+        if file.log.kept == 0 || file.experience.boost_base <= 0 {
+            return Err(fault("log.kept or experience.boost_base is 0".to_owned()));
+        }
+        let world = &file.world;
+        if file.clubs_most == 0
+            || file.members_most < 2
+            || world.template == 0
+            || world.capacity == 0
+        {
             return Err(fault(
-                "clubs_most, members_most or world.template is too low".to_owned(),
+                "clubs_most, members_most, world.template or world.capacity is too low".to_owned(),
             ));
         }
         let biome = Biome::ALL
@@ -539,9 +653,11 @@ impl ClubData {
             motd_most: file.motd_most,
             invite_cooldown_s: file.invite_cooldown_s,
             primary_cooldown_s: file.primary_cooldown_s,
+            president_awol_s: file.president_awol_s,
             joined_rank: rank("joined_rank", file.joined_rank)?,
             demote_floor: rank("demote_floor", file.demote_floor)?,
-            own,
+            defaults,
+            power_rank_members: file.power_rank_members,
             chest_slots: file.chest_slots,
             vault_chest_bonus: file.vault_chest_bonus,
             world: ClubWorld {
@@ -549,8 +665,13 @@ impl ClubData {
                 rings: file.world.rings,
                 linger_s: file.world.linger_s,
                 template: file.world.template,
+                capacity: file.world.capacity,
+                members_over: file.world.members_over,
             },
             vault_objects: file.vault_objects,
+            log: file.log,
+            experience: file.experience,
+            heroes: file.heroes.checked().map_err(fault)?,
         })
     }
 
@@ -566,18 +687,40 @@ impl ClubData {
         usize::try_from(self.chest_slots.saturating_add(bonus)).unwrap_or(0)
     }
 
-    /// `rank`'s permissions until a club changes them: its own list and, from Member up, every list
-    /// from Member to it; the Master's `all`.
+    /// `rank`'s permissions until a club changes them: its list's.
     #[must_use]
     pub(crate) fn default_permissions(&self, rank: Rank) -> Permissions {
-        let index = usize::from(rank.get());
-        if rank < Rank::MEMBER {
-            return self.own[index];
-        }
-        let from = usize::from(Rank::MEMBER.get());
-        self.own[from..=index]
+        let ids = self.defaults[usize::from(rank.get())].iter();
+        Permissions::from_bits(ids.fold(0, |bits, &id| bits | 1 << id))
+    }
+
+    /// A club's Club Power Rank (board 1100) of its members' power ranks `ranks`: the sum of the
+    /// best `power_rank_members` (WIKI).
+    #[must_use]
+    pub fn club_power_rank(&self, mut ranks: Vec<f64>) -> f64 {
+        ranks.sort_by(|a, b| b.total_cmp(a));
+        ranks.iter().take(self.power_rank_members).sum()
+    }
+
+    /// The ids of `held` as `rank`'s list shows them (CLUB_STATE f11): the ones its default
+    /// holds in the default's order, then the others in the Master's default order, then by id.
+    /// OBSERVED: an added permission goes on the end and a removed one closes the gap, and a reset
+    /// gives the default order back; ours: a rank's later additions keep this order, not the
+    /// order they were added in, which no store row keeps.
+    #[must_use]
+    pub fn permission_order(&self, rank: Rank, held: Permissions) -> Vec<u8> {
+        let own = self.defaults[usize::from(rank.get())].iter().copied();
+        let rest = (self.defaults[usize::from(Rank::MASTER.get())]
             .iter()
-            .fold(Permissions::NONE, |all, own| all.union(*own))
+            .copied())
+        .chain(0..28);
+        let mut ids: Vec<u8> = own.filter(|&id| held.has_id(id)).collect();
+        for id in rest {
+            if held.has_id(id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
     }
 }
 
@@ -596,6 +739,10 @@ pub struct Member {
     pub position: i64,
     /// Whether this is the member's primary club.
     pub primary: bool,
+    /// Its power rank when last seen (the roster's f12).
+    pub power_rank: i64,
+    /// When it was last online, Unix ms (the roster's f5); `None` before its first logout.
+    pub last_online: Option<i64>,
 }
 
 /// What a club changed of a rank.
@@ -628,6 +775,25 @@ pub struct Club {
     pub blocked: BTreeSet<AccountId>,
     /// The zones of its world it changed, by key.
     pub zones: BTreeMap<u32, Zone>,
+    /// Whether its fixtures' upkeep is paid by itself (`SetFixtureAutoPayEnabled`, the record's
+    /// f27).
+    pub fixture_auto_pay: bool,
+    /// Its experience and level (the record's f15, f16 and f21).
+    pub progress: Progress,
+    /// Its log (the record's f7).
+    pub log: ClubLog,
+    /// The member and rank events of its last change (the record's f5 and f12), which only the
+    /// states of that change show.
+    pub recent: Recent,
+    /// Its fixtures, Clubit vault and donations (part E, [`crate::club_fixtures`]).
+    pub fixtures: crate::club_fixtures::Fixtures,
+    /// The heroes at its Rally of Heroes, by point (f20, crate::club_heroes).
+    pub heroes: crate::club_heroes::Heroes,
+    /// Whether it opted out of the hub's Club HQ portals (`SetAllowInClubHQ`); kept, shown by
+    /// `RequestClubHQOptOutStatus` alone (trvd's hub has no Club HQ portal).
+    pub hq_opt_out: bool,
+    /// Its world's own name (`/renameworld`), `None` for the club's.
+    pub world_name: Option<String>,
 }
 
 impl Club {
@@ -641,6 +807,10 @@ impl Club {
             blocked,
             zones,
             builders,
+            log,
+            log_names,
+            fixtures,
+            heroes,
         } = record;
         let mut ranks: [RankSetting; 9] = Default::default();
         for row in rows {
@@ -655,6 +825,7 @@ impl Club {
             .into_iter()
             .filter_map(|row| Some((row.account, member_of_row(&row)?)))
             .collect();
+        let progress = Progress::of_row(&club);
         Self {
             id: club.id,
             name: club.name,
@@ -665,6 +836,14 @@ impl Club {
             ranks,
             blocked: blocked.into_iter().collect(),
             zones: zones_of(zones, builders),
+            fixture_auto_pay: club.fixture_auto_pay,
+            progress,
+            log: ClubLog::of_rows(log, log_names),
+            recent: Recent::default(),
+            fixtures: crate::club_fixtures::Fixtures::from_rows(fixtures),
+            heroes: crate::club_heroes::heroes_of(heroes),
+            hq_opt_out: club.hq_opt_out,
+            world_name: club.world_name,
         }
     }
 
@@ -684,6 +863,19 @@ impl Club {
         setting
             .permissions
             .unwrap_or_else(|| data.default_permissions(rank))
+    }
+
+    /// `rank`'s permission ids in this club, in its list's order ([`ClubData::permission_order`]).
+    #[must_use]
+    pub fn permission_ids(&self, data: &ClubData, rank: Rank) -> Vec<u8> {
+        data.permission_order(rank, self.permissions(data, rank))
+    }
+
+    /// The name its world shows (WORLD_DATA f7): its own (`/renameworld`), else the club's
+    /// (OBSERVED).
+    #[must_use]
+    pub fn world_name(&self) -> &str {
+        self.world_name.as_deref().unwrap_or(&self.name)
     }
 
     /// How many members and invites it holds.
@@ -721,6 +913,8 @@ fn member_of_row(row: &MemberRow) -> Option<Member> {
         join_chat: row.join_chat,
         position: row.position,
         primary: row.primary,
+        power_rank: row.power_rank,
+        last_online: row.last_online,
     })
 }
 
@@ -937,6 +1131,26 @@ pub enum Command {
         /// The player.
         target: AccountId,
     },
+    /// Opts the club out of the hub's Club HQ portals, or back in (`SetAllowInClubHQ`,
+    /// `/club portalsoptout`, `/club portalsoptin`).
+    SetHqAllowed {
+        /// The club.
+        club: ClubId,
+        /// Allowed: opted in.
+        allowed: bool,
+    },
+    /// Asks whether the club is in the Club HQ portals (`RequestClubHQOptOutStatus`).
+    HqStatus {
+        /// The club.
+        club: ClubId,
+    },
+    /// Names the club's world (`/renameworld`, `WORLD_RENAME`), asked from within it.
+    RenameWorld {
+        /// The club whose world the asker stands in, `None` for a world of no club.
+        club: Option<ClubId>,
+        /// The name.
+        name: String,
+    },
     /// Sets the mask a zone of the club's world requires (`RestrictZone`, `/zonerestrict`).
     RestrictZone {
         /// The club.
@@ -945,6 +1159,8 @@ pub enum Command {
         zone: u32,
         /// The mask, as the client sent it ([`zone_masks`]).
         mask: u32,
+        /// The level's word, as the client sent it, which the answer repeats.
+        level: String,
     },
     /// Sets whether casual damage reaches a zone (`SetZoneDamageable`, `/club setzonedamageable`).
     SetZoneDamageable {
@@ -977,6 +1193,13 @@ pub enum Command {
         /// A builder (the client's Modify; None takes it away).
         on: bool,
     },
+    /// Sets whether the club pays its fixtures' upkeep itself (`SetFixtureAutoPayEnabled`).
+    SetFixtureAutoPay {
+        /// The club.
+        club: ClubId,
+        /// Pays.
+        on: bool,
+    },
 }
 
 /// What a command asks, for its lines ([`ClubRefusal::key`]).
@@ -1002,19 +1225,26 @@ pub enum Ask {
     Rename,
     /// A primary club change; `true` for none.
     Primary(bool),
-    /// A rank's permissions.
+    /// A rank's permissions, by a `/club` list.
     RankPermissions,
+    /// A rank's permissions, by the club window's grid (`SetRankPermission`,
+    /// `ResetRankPermission`).
+    RankGrid,
     /// A rank's name.
     RankName,
     /// A zone of the club's world.
     Zone,
+    /// A block or an unblock.
+    Block,
+    /// The Club HQ opt-out or its status.
+    Hq,
     /// Anything else.
     Other,
 }
 
 impl Ask {
     /// Every ask.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::CreateByCard,
         Self::Create,
         Self::Invite,
@@ -1029,10 +1259,22 @@ impl Ask {
         Self::Primary(true),
         Self::Primary(false),
         Self::RankPermissions,
+        Self::RankGrid,
         Self::RankName,
         Self::Zone,
+        Self::Block,
+        Self::Hq,
         Self::Other,
     ];
+
+    /// Whether its answers are world notices on the world connection, `WORLD_LOC_NOTIFICATION`,
+    /// rather than `#INFO` lines on the AS: a Club Card's (OBSERVED 3, success and name taken),
+    /// the grid's (OBSERVED 19, its successes) and a zone's (OBSERVED 2, `RestrictZone`'s
+    /// successes); their refusals and the other zone requests' answers INFERRED alike.
+    #[must_use]
+    pub const fn in_world(self) -> bool {
+        matches!(self, Self::CreateByCard | Self::RankGrid | Self::Zone)
+    }
 }
 
 impl Command {
@@ -1050,14 +1292,15 @@ impl Command {
             Self::Disband { .. } => Ask::Disband,
             Self::Rename { .. } => Ask::Rename,
             Self::MakePrimary { club } => Ask::Primary(club.is_none()),
-            Self::SetRankPermission { .. }
-            | Self::ResetRankPermissions { .. }
-            | Self::RankPermissions { .. } => Ask::RankPermissions,
+            Self::SetRankPermission { .. } | Self::ResetRankPermissions { .. } => Ask::RankGrid,
+            Self::RankPermissions { .. } => Ask::RankPermissions,
             Self::SetRankName { .. } => Ask::RankName,
             Self::RestrictZone { .. }
             | Self::SetZoneDamageable { .. }
             | Self::SetZoneRestrictType { .. }
             | Self::SetZoneBuilder { .. } => Ask::Zone,
+            Self::Block { .. } | Self::Unblock { .. } => Ask::Block,
+            Self::SetHqAllowed { .. } | Self::HqStatus { .. } => Ask::Hq,
             _ => Ask::Other,
         }
     }
@@ -1148,9 +1391,22 @@ pub enum ClubRefusal {
     /// `FUN_14022d220`).
     #[error("not in the club's world")]
     NotClubWorld,
+    /// A block of a member or an invite (FACT the install's text).
+    #[error("a member is not blocked")]
+    CantBlockMember,
+    /// A block of a blocked player.
+    #[error("already blocked")]
+    AlreadyBlocked,
+    /// An unblock of a player not blocked.
+    #[error("not blocked")]
+    NotBlocked,
+    /// The club's world holds its `world.capacity` players, `members_over` more for a member.
+    #[error("club world full")]
+    WorldFull,
 }
 
-/// The install keys of the success lines (FACT the install's text; INFERRED that the server sends them).
+/// The install keys of the success lines (FACT the install's text; OBSERVED that the server sends
+/// the card's, the grid's and `RestrictZone`'s, the 2026-12-05 capture; INFERRED the rest).
 pub mod lines {
     /// A Club Card's club made: "Successfully created club: {0}".
     pub const CREATED_BY_CARD: &str = "$Club_Create_Response_Success";
@@ -1176,22 +1432,73 @@ pub mod lines {
     pub const RESTRICT_TYPE: &str = "$ClubZone_RestrictType_Success";
     /// A zone's builder named or taken away.
     pub const BUILDER: &str = "$ClubZone_RestrictPlayer_SetPlayerPermissions_Success";
+    /// The grid granted a rank a permission: "Club rank now has access to {0}.", the permission's
+    /// key ([`super::Permission::key`]).
+    pub const GRANTED: &str = "$ClubZone_AddRankPermissions_Success";
+    /// The grid took a permission from a rank: "Club rank no longer has access to {0}.".
+    pub const TAKEN: &str = "$ClubZone_RemoveRankPermissions_Success";
+    /// A rank's permissions reset: "Permissions for club rank {0} have been reset", the rank's key
+    /// ([`super::Rank::key`]).
+    pub const RESET: &str = "$ClubZone_ResetRank_Success";
+    /// A zone's level set: its text is "{0}" alone, the level's word as sent (OBSERVED 2).
+    pub const LEVEL_SET: &str = "$SlashCommand_ZoneRestrict_PrivilegeLevelSet";
+    /// A zone made damageable.
+    pub const DAMAGEABLE: &str = "$ClubZone_SetDamageable_SuccessDamageable";
+    /// A zone made impervious to casual damage.
+    pub const IMPERVIOUS: &str = "$ClubZone_SetDamageable_SuccessImpervious";
+    /// A player blocked: "Player blocked from entering club world.".
+    pub const BLOCKED: &str = "$PlayerCommand_Club_AddToBlocklist_AddSuccess";
+    /// A block lifted: "Player is now allowed to enter club world again.".
+    pub const UNBLOCKED: &str = "$PlayerCommand_Club_AddToBlocklist_RemoveSuccess";
+    /// A blocked player standing in the club's world, sent to the hub: "You are now blocked from
+    /// that Club World and have been moved back to the Hub." (to that player).
+    pub const BLOCKED_OUT: &str = "$PlayerCommand_Club_Blocklist_KickedFromClubworld";
+    /// The club is in the Club HQ portals: "This club is allowed for portals in Club HQ. ...".
+    pub const HQ_ALLOWED: &str = "$CmdClub_GetPortalOptOut_Allow";
+    /// The club opted out: "This club is not allowed for portals in Club HQ. ...".
+    pub const HQ_NOT_ALLOWED: &str = "$CmdClub_GetPortalOptOut_NotAllow";
 
-    /// Every success line.
-    pub const ALL: [&str; 12] = [
-        CREATED_BY_CARD,
-        CREATED,
-        INVITE_SENT,
-        ACCEPTED,
-        KICKED,
-        PROMOTED,
-        DEMOTED,
-        RENAMED,
-        RANK_PERMISSIONS,
-        RANK_NAME,
-        RESTRICT_TYPE,
-        BUILDER,
-    ];
+    /// What a zone's new mask asks of a rank, after [`LEVEL_SET`], with no argument (OBSERVED
+    /// ModifyHigh for 0x80 and ModifyLow for 0x40; the install's other two by their texts).
+    #[must_use]
+    pub fn level_needs(mask: u32) -> &'static str {
+        use super::zone_masks;
+        match mask {
+            zone_masks::BASIC => "$SlashCommand_ZoneRestrict_RankPermissionsNeeded_ModifyLow",
+            zone_masks::EXPERT => "$SlashCommand_ZoneRestrict_RankPermissionsNeeded_ModifyHigh",
+            zone_masks::NOBODY => "$SlashCommand_ZoneRestrict_RankPermissionsNeeded_Unobtainable",
+            _ => "$SlashCommand_ZoneRestrict_RankPermissionsNeeded_ModifyStandard",
+        }
+    }
+
+    /// One answer of a request: an install key and its arguments, `{0}` first.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Line {
+        /// The install key.
+        pub key: &'static str,
+        /// Its arguments, as the client fills them in: a club's name, or another install key.
+        pub args: Vec<String>,
+    }
+
+    impl Line {
+        /// `key` with no argument.
+        #[must_use]
+        pub const fn bare(key: &'static str) -> Self {
+            Self {
+                key,
+                args: Vec::new(),
+            }
+        }
+
+        /// `key` with the one argument `arg`.
+        #[must_use]
+        pub fn with(key: &'static str, arg: String) -> Self {
+            Self {
+                key,
+                args: vec![arg],
+            }
+        }
+    }
 
     /// The line of a request the book allowed but the store could not write (ours: the install's
     /// failure line of the request, `$ClubCommand_InsufficientPrivileges` where it has none).
@@ -1204,29 +1511,17 @@ pub mod lines {
             Ask::SetRank(RankWay::Promote) => "$ClubCommand_PromoteFail",
             Ask::SetRank(_) => "$ClubCommand_DemoteFail",
             Ask::Rename => "$ClubCommand_ClubRenameFail",
-            Ask::RankPermissions => "$ClubCommand_RankPermissionsFail",
+            Ask::RankPermissions | Ask::RankGrid => "$ClubCommand_RankPermissionsFail",
             Ask::RankName => "$ClubCommand_SetRankFail",
+            Ask::Block => "$PlayerCommand_Club_AddToBlocklist_Failure",
             _ => "$ClubCommand_InsufficientPrivileges",
         }
     }
 }
 
-/// Every install key a club request may be answered with: the success lines, the refusals' and
-/// the failures' (`WorldContent::names` holds their text).
-pub(crate) fn line_keys() -> BTreeSet<&'static str> {
-    let refusals = ClubRefusal::ALL.into_iter();
-    let refused = refusals.flat_map(|refusal| Ask::ALL.map(|ask| refusal.key(ask)));
-    let failed = Ask::ALL.map(lines::failed);
-    lines::ALL
-        .into_iter()
-        .chain(refused)
-        .chain(failed)
-        .collect()
-}
-
 impl ClubRefusal {
     /// Every refusal.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 31] = [
         Self::NoSuchClub,
         Self::NotMember,
         Self::NoPermission,
@@ -1254,6 +1549,10 @@ impl ClubRefusal {
         Self::NoCard,
         Self::Unsupported,
         Self::NotClubWorld,
+        Self::CantBlockMember,
+        Self::AlreadyBlocked,
+        Self::NotBlocked,
+        Self::WorldFull,
     ];
 
     /// The install key it answers `ask` with (FACT the keys, ours the pairing).
@@ -1274,10 +1573,17 @@ impl ClubRefusal {
             }
             (Self::NoPermission | Self::RankTooLow, A::Kick) => "$ClubCommand_CantKickThatMember",
             (Self::NoPermission | Self::RankTooLow, A::Disband) => "$Club_DisbandRankLow",
-            (Self::NoPermission | Self::RankTooLow, A::Rename) => "$ClubCommand_ClubRenameFail",
-            (Self::NoPermission | Self::RankTooLow, A::RankPermissions | A::RankName) => {
-                "$ClubCommand_InsufficientPrivilegesRankChange"
+            (Self::NoPermission | Self::RankTooLow, A::Hq) => {
+                "$CmdClub_PortalsOptOut_InsufficientPermissions"
             }
+            (Self::NoPermission | Self::RankTooLow, A::Block) => {
+                "$PlayerCommand_Club_AddToBlocklist_Failure"
+            }
+            (Self::NoPermission | Self::RankTooLow, A::Rename) => "$ClubCommand_ClubRenameFail",
+            (
+                Self::NoPermission | Self::RankTooLow,
+                A::RankPermissions | A::RankGrid | A::RankName,
+            ) => "$ClubCommand_InsufficientPrivilegesRankChange",
             (Self::NoPermission | Self::RankTooLow | Self::NoCard, _) => {
                 "$ClubCommand_InsufficientPrivileges"
             }
@@ -1321,6 +1627,12 @@ impl ClubRefusal {
             (Self::AlreadyPrimary, _) => "$ClubCommand_MakePrimary_AlreadyPrimaringThatClub",
             (Self::Unsupported, _) => "$ClubCommand_PlatformNotSupported",
             (Self::NotClubWorld, _) => "$Club_NotAClubWorld",
+            (Self::CantBlockMember, _) => {
+                "$PlayerCommand_Club_AddToBlocklist_CantBlocklistClubMembers"
+            }
+            (Self::AlreadyBlocked, _) => "$PlayerCommand_Club_AddToBlocklist_AlreadyBlocked",
+            (Self::NotBlocked, _) => "$PlayerCommand_Club_AddToBlocklist_PlayerNotBlocked",
+            (Self::WorldFull, _) => "$WorldFullError",
         }
     }
 }
@@ -1343,10 +1655,19 @@ pub struct Plan {
     pub removed: Vec<(ClubId, AccountId)>,
     /// The accounts whose 0x188 changed.
     pub badges: BTreeSet<AccountId>,
-    /// The clubs whose world's zones changed (its players are sent its `worldpermissions`).
-    pub zoned: BTreeSet<ClubId>,
-    /// The success line's install key, `None` for none.
-    pub line: Option<&'static str>,
+    /// The zones that changed, by club and key (its world's players are sent each record).
+    pub zoned: BTreeSet<(ClubId, u32)>,
+    /// The asker's answers when it is done, in order; none for a silent request.
+    pub lines: Vec<lines::Line>,
+    /// The member and rank events each club's state shows with this change ([`Recent`]).
+    pub events: BTreeMap<ClubId, (Vec<MemberEvent>, Vec<RankEvent>)>,
+}
+
+impl Plan {
+    /// Answers the asker with `key`, no argument.
+    fn say(&mut self, key: &'static str) {
+        self.lines.push(lines::Line::bare(key));
+    }
 }
 
 /// The clubs and their rules (module docs).
@@ -1356,8 +1677,10 @@ pub struct Book {
     data: ClubData,
     /// The last invite of each player to each club, for the cooldown (in memory: a restart ends it).
     invited_at: BTreeMap<(ClubId, AccountId), i64>,
-    /// The last primary change of each account (0x188 f2; in memory).
+    /// The last primary change of each account (0x188 f2; the store keeps it, migration 0031).
     primary_at: BTreeMap<AccountId, i64>,
+    /// The club levels ([`Book::set_levels`]).
+    levels: libretrv_content::tables::ClubLevels,
 }
 
 type Ruled<T> = Result<T, ClubRefusal>;
@@ -1371,6 +1694,7 @@ impl Book {
             data,
             invited_at: BTreeMap::new(),
             primary_at: BTreeMap::new(),
+            levels: libretrv_content::tables::ClubLevels::default(),
         }
     }
 
@@ -1383,6 +1707,11 @@ impl Book {
         let mut book = Self::new(data);
         for record in store.clubs().live()? {
             book.insert(record);
+        }
+        for kept in store.clubs().accounts()? {
+            if let Some(at) = kept.primary_at {
+                book.primary_at.insert(kept.account, at);
+            }
         }
         Ok(book)
     }
@@ -1405,6 +1734,11 @@ impl Book {
         self.clubs.get(&club)
     }
 
+    /// The heroes of the live club `club`, to change (crate::club_heroes).
+    pub fn heroes_mut(&mut self, club: ClubId) -> Option<&mut crate::club_heroes::Heroes> {
+        self.clubs.get_mut(&club).map(|club| &mut club.heroes)
+    }
+
     /// Every live club, by id.
     pub fn clubs(&self) -> impl Iterator<Item = &Club> {
         self.clubs.values()
@@ -1418,22 +1752,41 @@ impl Book {
             .map(|club| club.id)
     }
 
-    /// Whether `account` may enter `club`'s world as one of its own: a
-    /// member of rank 3 or more, never a blocked account. An admin's visit is trvd's to allow.
+    /// Whether `account` may enter `club`'s world while `present` players are in it or on their
+    /// way (module docs): the rank it enters under, its own, or [`Rank::NONMEMBER`] for a visitor,
+    /// who holds no permission there (FACT `FUN_140590540`, `FUN_140590ac0`). An admin's visit is
+    /// trvd's to allow.
     ///
     /// # Errors
     ///
     /// [`ClubRefusal::NoSuchClub`] for no live club, [`ClubRefusal::Blocked`] for a blocked
-    /// account, [`ClubRefusal::NotMember`] for one below Member.
-    pub fn admits(&self, club: ClubId, account: AccountId) -> Result<(), ClubRefusal> {
+    /// account, [`ClubRefusal::NotMember`] for one below Member in a vault club's world,
+    /// [`ClubRefusal::WorldFull`] for no room.
+    pub fn admits(
+        &self,
+        club: ClubId,
+        account: AccountId,
+        present: usize,
+    ) -> Result<Rank, ClubRefusal> {
         let found = self.club(club).ok_or(ClubRefusal::NoSuchClub)?;
         if found.blocked.contains(&account) {
             return Err(ClubRefusal::Blocked);
         }
-        match found.members.get(&account) {
-            Some(member) if member.rank >= Rank::MEMBER => Ok(()),
-            _ => Err(ClubRefusal::NotMember),
+        let rank = (found.members.get(&account)).map_or(Rank::NONMEMBER, |member| member.rank);
+        if found.kind == ClubType::Storage && !rank.is_member() {
+            return Err(ClubRefusal::NotMember);
         }
+        let world = &self.data.world;
+        let over = if rank.is_member() {
+            world.members_over
+        } else {
+            0
+        };
+        let room = usize::try_from(world.capacity.saturating_add(over)).unwrap_or(usize::MAX);
+        if present >= room {
+            return Err(ClubRefusal::WorldFull);
+        }
+        Ok(rank)
     }
 
     /// `rank`'s permissions in `club` (none for no live club).
@@ -1463,8 +1816,10 @@ impl Book {
 
     /// Whether `account` may make a change of `damage_type` (31 a placement, 3 mining) in the zone
     /// `zone` of `club`'s world: the client's policy (module docs). Refused for no live club, and,
-    /// in a zone restricted by rank, for an account below Member; in one restricted by account,
-    /// for an account the club did not name its builder.
+    /// in a zone restricted by rank, for a visitor, which holds no place in the club, whatever its
+    /// rank 0 holds (FACT `FUN_1407ce160`: the client holds no record of a club it is not in,
+    /// `FUN_1402357c0`); in one restricted by account, for an account the club did not name its
+    /// builder.
     #[must_use]
     pub fn builds(&self, club: ClubId, account: AccountId, zone: u32, damage_type: i64) -> bool {
         let Some(found) = self.club(club) else {
@@ -1475,10 +1830,7 @@ impl Book {
         let allowed = if required.by_account {
             required.builders.contains(&account)
         } else {
-            standing.is_some_and(|standing| {
-                standing.rank >= Rank::MEMBER
-                    && build_mask(standing.permissions) & required.mask != 0
-            })
+            standing.is_some_and(|standing| build_mask(standing.permissions) & required.mask != 0)
         };
         let bombs = standing.is_some_and(|standing| standing.has(Permission::Bomb));
         allowed
@@ -1518,6 +1870,28 @@ impl Book {
             .collect();
         held.sort_unstable();
         held.into_iter().map(|(_, club)| club).collect()
+    }
+
+    /// Notes what was seen of `account` in each club it holds a place in: its power rank at a
+    /// world entry, when it was last online at a logout (Unix ms); each left as it is when
+    /// `None`. Whether a club's record changed.
+    pub fn seen(
+        &mut self,
+        account: AccountId,
+        power_rank: Option<i64>,
+        last_online: Option<i64>,
+    ) -> bool {
+        let mut changed = false;
+        for club in self.clubs.values_mut() {
+            let Some(member) = club.members.get_mut(&account) else {
+                continue;
+            };
+            let before = (member.power_rank, member.last_online);
+            member.power_rank = power_rank.unwrap_or(member.power_rank);
+            member.last_online = last_online.or(member.last_online);
+            changed |= before != (member.power_rank, member.last_online);
+        }
+        changed
     }
 
     /// What `account`'s 0x188 shows.
@@ -1616,6 +1990,8 @@ impl Book {
             join_chat: member.join_chat,
             position: member.position,
             primary: member.primary,
+            power_rank: member.power_rank,
+            last_online: member.last_online,
         }
     }
 
@@ -1668,6 +2044,8 @@ impl Book {
             ..Plan::default()
         };
         let data = &self.data;
+        // Each request's log entry (module `log`), at the request's time.
+        let at = now.saturating_mul(1_000);
         match command {
             Command::Create {
                 name,
@@ -1687,6 +2065,12 @@ impl Book {
                 if held == data.clubs_most && primary.is_none() {
                     return Err(ClubRefusal::NeedPrimary);
                 }
+                if by_card {
+                    plan.lines
+                        .push(lines::Line::with(lines::CREATED_BY_CARD, name.clone()));
+                } else {
+                    plan.say(lines::CREATED);
+                }
                 plan.create = Some(NewClub {
                     name,
                     kind: kind.value(),
@@ -1697,11 +2081,6 @@ impl Book {
                     template: data.world.template,
                 });
                 plan.badges.insert(actor);
-                plan.line = Some(if by_card {
-                    lines::CREATED_BY_CARD
-                } else {
-                    lines::CREATED
-                });
             }
             Command::Invite { club, target } => {
                 let (found, _) = self.holding(club, actor, Permission::Invite)?;
@@ -1741,11 +2120,22 @@ impl Book {
                     join_chat: true,
                     position: self.next_position(account, None),
                     primary: false,
+                    power_rank: 0,
+                    last_online: None,
                 };
                 plan.changes
                     .push(ClubChange::Member(Self::row(found, account, &invite)));
                 plan.touched.insert(club);
-                plan.line = Some(lines::INVITE_SENT);
+                let invited = LogKind::MemberInvited.at(at).by(actor).on(account);
+                self.log(&mut plan, club, invited);
+                let event = MemberEvent {
+                    kind: MemberEvent::INVITED,
+                    account,
+                    name: invite.name.clone(),
+                    rank: Rank::INVITED,
+                };
+                plan.member_event(club, event);
+                plan.say(lines::INVITE_SENT);
             }
             Command::Accept { club } => {
                 let found = self.live(club)?;
@@ -1767,7 +2157,15 @@ impl Book {
                 }));
                 plan.touched.insert(club);
                 plan.badges.insert(actor);
-                plan.line = Some(lines::ACCEPTED);
+                self.log(&mut plan, club, LogKind::MemberAdded.at(at).by(actor));
+                let event = MemberEvent {
+                    kind: MemberEvent::JOINED,
+                    account: actor,
+                    name: found.members.get(&actor).and_then(|m| m.name.clone()),
+                    rank: data.joined_rank,
+                };
+                plan.member_event(club, event);
+                plan.say(lines::ACCEPTED);
             }
             Command::Decline { club } => {
                 let found = self.live(club)?;
@@ -1812,6 +2210,7 @@ impl Book {
                 plan.touched.insert(club);
                 plan.removed.push((club, actor));
                 plan.badges.insert(actor);
+                self.log(&mut plan, club, LogKind::MemberLeft.at(at).by(actor));
             }
             Command::Kick { club, target } => {
                 let (found, standing) = self.place(club, actor)?;
@@ -1834,7 +2233,9 @@ impl Book {
                 plan.touched.insert(club);
                 plan.removed.push((club, target));
                 plan.badges.insert(target);
-                plan.line = Some(lines::KICKED);
+                let kicked = LogKind::MemberKicked.at(at).by(actor).on(target);
+                self.log(&mut plan, club, kicked);
+                plan.say(lines::KICKED);
             }
             Command::SetRank {
                 club,
@@ -1886,7 +2287,17 @@ impl Book {
                 plan.changes
                     .push(Self::changed(found, target, |m| m.rank = new));
                 plan.touched.insert(club);
-                plan.line = Some(if up { lines::PROMOTED } else { lines::DEMOTED });
+                let kind = if up {
+                    LogKind::MemberPromoted
+                } else {
+                    LogKind::MemberDemoted
+                };
+                self.log(&mut plan, club, kind.at(at).by(actor).on(target));
+                if hand_over {
+                    let stepped = LogKind::MemberDemoted.at(at).by(actor).on(actor);
+                    self.log(&mut plan, club, stepped);
+                }
+                plan.say(if up { lines::PROMOTED } else { lines::DEMOTED });
             }
             Command::Disband { club } => {
                 let (found, standing) = self.place(club, actor)?;
@@ -1904,14 +2315,16 @@ impl Book {
                 if self.taken(&name, Some(club)) {
                     return Err(ClubRefusal::NameTaken);
                 }
+                let renamed = LogKind::NameChanged.at(at).by(actor).text(name.clone());
                 plan.changes.push(ClubChange::Rename { club, name });
                 plan.touched.insert(club);
+                self.log(&mut plan, club, renamed);
                 plan.badges.extend(
                     (found.members.iter())
                         .filter(|(_, m)| m.primary)
                         .map(|(&account, _)| account),
                 );
-                plan.line = Some(lines::RENAMED);
+                plan.say(lines::RENAMED);
             }
             Command::MakePrimary { club } => {
                 let old = self.primary_of(actor);
@@ -1970,6 +2383,7 @@ impl Book {
                     .collect();
                 plan.changes.push(ClubChange::Motd { club, motd });
                 plan.touched.insert(club);
+                self.log(&mut plan, club, LogKind::MotdChanged.at(at).by(actor));
             }
             Command::SetJoinChat { club, on } => {
                 let (found, _) = self.place(club, actor)?;
@@ -1987,21 +2401,47 @@ impl Book {
                 let rank = Self::editable_rank(standing, rank)?;
                 let permission =
                     Permission::from_id(permission).ok_or(ClubRefusal::BadPermission)?;
-                let now_held = found.permissions(data, rank).with(permission, on);
+                let held = found.permissions(data, rank);
+                let now_held = held.with(permission, on);
                 plan.changes.push(Self::rank_change(found, rank, |setting| {
                     setting.permissions = Some(now_held);
                 }));
                 plan.touched.insert(club);
-                plan.line = Some(lines::RANK_PERMISSIONS);
+                self.log_permissions(&mut plan, (club, actor, at), rank, held, now_held);
+                let key = if on { lines::GRANTED } else { lines::TAKEN };
+                plan.lines.push(lines::Line::with(key, permission.key()));
             }
             Command::ResetRankPermissions { club, rank } => {
                 let (found, standing) = self.holding(club, actor, Permission::EditPermissions)?;
-                let rank = Self::editable_rank(standing, rank)?;
+                // The Master resets its own rank too (OBSERVED: ranks 3 to 8 by a Master), to
+                // the default, which keeps every permission.
+                let rank = match Rank::new(rank) {
+                    Some(Rank::MASTER) if standing.rank == Rank::MASTER => Rank::MASTER,
+                    _ => Self::editable_rank(standing, rank)?,
+                };
+                let held = found.permissions(data, rank);
                 plan.changes.push(Self::rank_change(found, rank, |setting| {
                     setting.permissions = None
                 }));
                 plan.touched.insert(club);
-                plan.line = Some(lines::RANK_PERMISSIONS);
+                let reset = LogKind::RankPermissionsReset.at(at).by(actor);
+                self.log(&mut plan, club, reset.detail(rank.get().into()));
+                let event = RankEvent {
+                    rank: rank.get(),
+                    permission: -1,
+                    kind: RankEvent::RESET,
+                };
+                plan.rank_event(club, event);
+                let default = data.default_permissions(rank);
+                for gone in held.iter().filter(|&p| !default.has(p)) {
+                    let event = RankEvent {
+                        rank: rank.get(),
+                        permission: gone.id().into(),
+                        kind: RankEvent::REMOVED,
+                    };
+                    plan.rank_event(club, event);
+                }
+                plan.lines.push(lines::Line::with(lines::RESET, rank.key()));
             }
             Command::RankPermissions {
                 club,
@@ -2014,17 +2454,18 @@ impl Book {
                 let listed = (permissions.iter())
                     .map(|&id| Permission::from_id(id).ok_or(ClubRefusal::BadPermission))
                     .collect::<Ruled<Vec<_>>>()?;
-                let held = found.permissions(data, rank);
+                let before = found.permissions(data, rank);
                 let held = match way {
-                    ListWay::Add => listed.into_iter().fold(held, |set, p| set.with(p, true)),
-                    ListWay::Remove => listed.into_iter().fold(held, |set, p| set.with(p, false)),
+                    ListWay::Add => listed.into_iter().fold(before, |set, p| set.with(p, true)),
+                    ListWay::Remove => listed.into_iter().fold(before, |set, p| set.with(p, false)),
                     ListWay::Clear => Permissions::NONE,
                 };
                 plan.changes.push(Self::rank_change(found, rank, |setting| {
                     setting.permissions = Some(held);
                 }));
                 plan.touched.insert(club);
-                plan.line = Some(lines::RANK_PERMISSIONS);
+                self.log_permissions(&mut plan, (club, actor, at), rank, before, held);
+                plan.say(lines::RANK_PERMISSIONS);
             }
             Command::SetRankName { club, rank, name } => {
                 let (found, standing) = self.holding(club, actor, Permission::EditPermissions)?;
@@ -2033,34 +2474,85 @@ impl Book {
                     None | Some("") => None,
                     Some(name) => Some(self.named(name)?),
                 };
+                let named = LogKind::RankNameChanged.at(at).by(actor);
+                let named = named.text(name.clone().unwrap_or_default());
                 plan.changes.push(Self::rank_change(found, rank, |setting| {
                     setting.name = name
                 }));
                 plan.touched.insert(club);
-                plan.line = Some(lines::RANK_NAME);
+                self.log(&mut plan, club, named.detail(rank.get().into()));
+                plan.say(lines::RANK_NAME);
             }
+            // The blocklist is the record's f19 (INFERRED), so its members are sent the club.
             Command::Block { club, target } => {
                 let (found, _) = self.holding(club, actor, Permission::Blocklist)?;
                 if found.members.contains_key(&target) {
-                    return Err(ClubRefusal::AlreadyMember);
+                    return Err(ClubRefusal::CantBlockMember);
                 }
-                if !found.blocked.contains(&target) {
-                    plan.changes.push(ClubChange::Block {
-                        club,
-                        account: target,
-                    });
+                if found.blocked.contains(&target) {
+                    return Err(ClubRefusal::AlreadyBlocked);
                 }
+                plan.changes.push(ClubChange::Block {
+                    club,
+                    account: target,
+                });
+                plan.touched.insert(club);
+                plan.say(lines::BLOCKED);
             }
             Command::Unblock { club, target } => {
                 let (found, _) = self.holding(club, actor, Permission::Blocklist)?;
-                if found.blocked.contains(&target) {
-                    plan.changes.push(ClubChange::Unblock {
-                        club,
-                        account: target,
-                    });
+                if !found.blocked.contains(&target) {
+                    return Err(ClubRefusal::NotBlocked);
                 }
+                plan.changes.push(ClubChange::Unblock {
+                    club,
+                    account: target,
+                });
+                plan.touched.insert(club);
+                plan.say(lines::UNBLOCKED);
             }
-            Command::RestrictZone { club, zone, mask } => {
+            // No answer: the client confirmed the opt-out itself (FACT
+            // `$CmdClub_PortalsOptOut_Confirmation`); log 37 or 38.
+            Command::SetHqAllowed { club, allowed } => {
+                self.holding(club, actor, Permission::AccessControl)?;
+                plan.changes.push(ClubChange::HqOptOut {
+                    club,
+                    out: !allowed,
+                });
+                let kind = if allowed {
+                    LogKind::OptInToClubHq
+                } else {
+                    LogKind::OptOutOfClubHq
+                };
+                self.log(&mut plan, club, kind.at(at).by(actor));
+            }
+            Command::HqStatus { club } => {
+                let (found, _) = self.place(club, actor)?;
+                plan.say(if found.hq_opt_out {
+                    lines::HQ_NOT_ALLOWED
+                } else {
+                    lines::HQ_ALLOWED
+                });
+            }
+            Command::RenameWorld { club, name } => {
+                let club = club.ok_or(ClubRefusal::NotClubWorld)?;
+                let (found, _) = self.holding(club, actor, Permission::Terraform)?;
+                let name = self.named(&name)?;
+                // Log 3 names the world's new name, the club's when cleared (ours).
+                let renamed = LogKind::WorldNameChanged
+                    .at(at)
+                    .by(actor)
+                    .text(name.clone());
+                let name = (name != found.name).then_some(name);
+                plan.changes.push(ClubChange::WorldName { club, name });
+                self.log(&mut plan, club, renamed);
+            }
+            Command::RestrictZone {
+                club,
+                zone,
+                mask,
+                level,
+            } => {
                 let found = self.zoning(club, actor, zone)?;
                 if !zone_masks::ALL.contains(&mask) {
                     return Err(ClubRefusal::BadPermission);
@@ -2070,7 +2562,11 @@ impl Book {
                     ..found.zone(zone)
                 };
                 plan.changes.push(Self::zone_change(club, zone, &changed));
-                plan.zoned.insert(club);
+                plan.zoned.insert((club, zone));
+                let restricted = LogKind::of_mask(mask).at(at).by(actor);
+                self.log(&mut plan, club, restricted.text(log::zone_text(zone)));
+                plan.lines.push(lines::Line::with(lines::LEVEL_SET, level));
+                plan.say(lines::level_needs(mask));
             }
             Command::SetZoneDamageable { club, zone, on } => {
                 let changed = Zone {
@@ -2078,7 +2574,15 @@ impl Book {
                     ..self.zoning(club, actor, zone)?.zone(zone)
                 };
                 plan.changes.push(Self::zone_change(club, zone, &changed));
-                plan.zoned.insert(club);
+                plan.zoned.insert((club, zone));
+                let damage = LogKind::ZoneDamageableChanged.at(at).by(actor);
+                let damage = damage.text(log::zone_text(zone)).detail(on.into());
+                self.log(&mut plan, club, damage);
+                plan.say(if on {
+                    lines::DAMAGEABLE
+                } else {
+                    lines::IMPERVIOUS
+                });
             }
             Command::SetZoneRestrictType {
                 club,
@@ -2090,8 +2594,14 @@ impl Book {
                     ..self.zoning(club, actor, zone)?.zone(zone)
                 };
                 plan.changes.push(Self::zone_change(club, zone, &changed));
-                plan.zoned.insert(club);
-                plan.line = Some(lines::RESTRICT_TYPE);
+                plan.zoned.insert((club, zone));
+                // The detail is `KClubZoneRestrictionType`: 0 by account, 1 by rank (FACT).
+                let typed = LogKind::ZoneRestrictionTypeChanged.at(at).by(actor);
+                let typed = typed
+                    .text(log::zone_text(zone))
+                    .detail((!by_account).into());
+                self.log(&mut plan, club, typed);
+                plan.say(lines::RESTRICT_TYPE);
             }
             Command::SetZoneBuilder {
                 club,
@@ -2109,8 +2619,29 @@ impl Book {
                     account: target,
                     on,
                 });
-                plan.zoned.insert(club);
-                plan.line = Some(lines::BUILDER);
+                plan.zoned.insert((club, zone));
+                let builder = LogKind::ZonePlayerWhitelistChanged
+                    .at(at)
+                    .by(actor)
+                    .on(target);
+                let builder = builder.text(log::zone_text(zone)).detail(on.into());
+                self.log(&mut plan, club, builder);
+                plan.touched.insert(club);
+                plan.say(lines::BUILDER);
+            }
+            // No answer but the club's state (OBSERVED 1); FixturePurchaseUpgrade, the rank that
+            // pays the fixtures' upkeep, may set it (INFERRED).
+            Command::SetFixtureAutoPay { club, on } => {
+                self.holding(club, actor, Permission::FixturePurchaseUpgrade)?;
+                plan.changes.push(ClubChange::FixtureAutoPay { club, on });
+                plan.touched.insert(club);
+                // Logs 44 and 45, the actor in f3 (OBSERVED 44).
+                let kind = if on {
+                    LogKind::FixtureAutopayEnabled
+                } else {
+                    LogKind::FixtureAutopayDisabled
+                };
+                self.log(&mut plan, club, kind.at(at).by(actor));
             }
         }
         Ok(plan)
@@ -2128,6 +2659,55 @@ impl Book {
             ..Plan::default()
         };
         Ok(Self::disbanding(plan, found))
+    }
+
+    /// The hand-over of `club` from an absent Master at `now` (Unix seconds), asked by no one;
+    /// `None` when its Master is `online`, was online within `president_awol_s` (its roster's last
+    /// time online, [`Member::last_online`]), or no member may take over (module docs). The old
+    /// Master becomes a Leader (WIKI); a member with no last time online counts from `now`. Logs
+    /// the heir's 9 MemberPromoted and the old Master's 10 MemberDemoted, by no actor (ours: which
+    /// lines the official server writes is UNKNOWN).
+    #[must_use]
+    pub fn plan_awol(
+        &self,
+        club: ClubId,
+        online: impl Fn(AccountId) -> bool,
+        now: i64,
+    ) -> Option<Plan> {
+        let found = self.club(club)?;
+        let awol = self.data.president_awol_s;
+        let seen = |account: AccountId| {
+            let last = (found.members.get(&account)).and_then(|member| member.last_online);
+            match last {
+                Some(at_ms) if !online(account) => at_ms.div_euclid(1000),
+                _ => now,
+            }
+        };
+        let gone = |account: AccountId| now.saturating_sub(seen(account)) >= awol;
+        let (&master, _) = (found.members.iter()).find(|(_, m)| m.rank == Rank::MASTER)?;
+        if awol <= 0 || !gone(master) {
+            return None;
+        }
+        let heir = (found.members.iter())
+            .filter(|&(&account, m)| account != master && m.rank.is_member() && !gone(account))
+            .filter(|&(_, m)| {
+                (found.permissions(&self.data, m.rank)).has(Permission::PresidentialCandidate)
+            })
+            .min_by_key(|&(&account, m)| (std::cmp::Reverse(m.rank), m.joined_at, account))
+            .map(|(&account, _)| account)?;
+        let mut plan = Plan {
+            at: now,
+            ..Plan::default()
+        };
+        plan.changes
+            .push(Self::changed(found, master, |m| m.rank = Rank::LEADER));
+        plan.changes
+            .push(Self::changed(found, heir, |m| m.rank = Rank::MASTER));
+        plan.touched.insert(club);
+        let at = now.saturating_mul(1_000);
+        self.log(&mut plan, club, LogKind::MemberPromoted.at(at).on(heir));
+        self.log(&mut plan, club, LogKind::MemberDemoted.at(at).on(master));
+        Some(plan)
     }
 
     /// `plan` with `club` disbanded: every member and invite told, every badge it showed changed.
@@ -2173,6 +2753,38 @@ impl Book {
         Ok(())
     }
 
+    /// Logs a rank's permissions going from `before` to `after`, one entry and one f12 event for
+    /// each permission granted (21) or taken (22), the permission in the count and the rank in
+    /// the detail (OBSERVED, research3 §3).
+    fn log_permissions(
+        &self,
+        plan: &mut Plan,
+        (club, actor, at): (ClubId, AccountId, i64),
+        rank: Rank,
+        before: Permissions,
+        after: Permissions,
+    ) {
+        for permission in Permission::ALL {
+            let (was, is) = (before.has(permission), after.has(permission));
+            if was == is {
+                continue;
+            }
+            let (kind, event) = if is {
+                (LogKind::RankPermissionsAdded, RankEvent::ADDED)
+            } else {
+                (LogKind::RankPermissionsRemoved, RankEvent::REMOVED)
+            };
+            let entry = kind.at(at).by(actor).count(permission.id().into());
+            self.log(plan, club, entry.detail(rank.get().into()));
+            let event = RankEvent {
+                rank: rank.get(),
+                permission: permission.id().into(),
+                kind: event,
+            };
+            plan.rank_event(club, event);
+        }
+    }
+
     fn rank_change(club: &Club, rank: Rank, change: impl FnOnce(&mut RankSetting)) -> ClubChange {
         let mut setting = club.ranks[usize::from(rank.get())].clone();
         change(&mut setting);
@@ -2189,6 +2801,13 @@ impl Book {
     pub fn apply(&mut self, plan: &Plan) {
         for change in &plan.changes {
             self.apply_change(change, plan.at);
+        }
+        // Each changed club's f5 and f12 show this change's events alone (module `log`).
+        for club in &plan.touched {
+            if let Some(found) = self.clubs.get_mut(club) {
+                let (members, ranks) = plan.events.get(club).cloned().unwrap_or_default();
+                found.recent.replace(&members, &ranks);
+            }
         }
     }
 
@@ -2211,8 +2830,27 @@ impl Book {
                 }
             }
             ClubChange::RemoveMember { club, account } => {
-                if let Some(club) = self.clubs.get_mut(club) {
-                    club.members.remove(account);
+                if let Some(club) = self.clubs.get_mut(club)
+                    && let Some(member) = club.members.remove(account)
+                {
+                    // Its log entries name it from the log's own names now.
+                    club.log.names.insert(*account, member.name);
+                }
+            }
+            ClubChange::Progress(row) => {
+                if let Some(club) = self.clubs.get_mut(&row.club) {
+                    club.progress = Progress::of_change(row);
+                }
+            }
+            ClubChange::Log { row, kept } => {
+                if let Some(club) = self.clubs.get_mut(&row.club) {
+                    for account in [row.entry.actor, row.entry.target] {
+                        let account = AccountId(account);
+                        if let Some(member) = club.members.get(&account) {
+                            club.log.names.insert(account, member.name.clone());
+                        }
+                    }
+                    club.log.push(row.seq, row.entry.clone(), *kept);
                 }
             }
             ClubChange::Rank(row) => {
@@ -2268,6 +2906,26 @@ impl Book {
                     }
                 }
             }
+            ClubChange::FixtureAutoPay { club, on } => {
+                if let Some(club) = self.clubs.get_mut(club) {
+                    club.fixture_auto_pay = *on;
+                }
+            }
+            ClubChange::Fixture(change) => {
+                if let Some(club) = self.clubs.get_mut(&change.club()) {
+                    club.fixtures.apply(change);
+                }
+            }
+            ClubChange::HqOptOut { club, out } => {
+                if let Some(club) = self.clubs.get_mut(club) {
+                    club.hq_opt_out = *out;
+                }
+            }
+            ClubChange::WorldName { club, name } => {
+                if let Some(club) = self.clubs.get_mut(club) {
+                    club.world_name.clone_from(name);
+                }
+            }
             ClubChange::Disband { club } => {
                 self.clubs.remove(club);
                 self.invited_at.retain(|(id, _), _| id != club);
@@ -2285,7 +2943,17 @@ mod tests {
 
     /// The club service's steps without its gate or its clients: the plan, the store, the book.
     fn ask(store: &mut Store, book: &mut Book, actor: AccountId, command: Command) -> Ruled<Plan> {
-        let plan = book.plan(actor, command, 1_000)?;
+        ask_at(store, book, actor, command, 1_000)
+    }
+
+    fn ask_at(
+        store: &mut Store,
+        book: &mut Book,
+        actor: AccountId,
+        command: Command,
+        now: i64,
+    ) -> Ruled<Plan> {
+        let plan = book.plan(actor, command, now)?;
         if let Some(new) = &plan.create {
             book.insert(store.clubs().create(Actor::server(), new).unwrap());
         }
@@ -2324,6 +2992,42 @@ mod tests {
         }
     }
 
+    /// A Master away `president_awol_s` by its roster's last time online (part D's) hands the
+    /// club to a candidate online within that time, the old Master a Leader, logged 9 and 10 by no
+    /// one; a Master online or seen within the time keeps it.
+    #[test]
+    fn an_absent_master_hands_the_club_to_a_candidate() {
+        let mut store = Store::open_in_memory().unwrap();
+        let operator = Actor::Admin { uid: 1, pid: 1 };
+        let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
+        let [a, b] = ["zq-a", "zq-b"].map(&mut allow);
+        let mut book = Book::new(Data::builtin().clubs().clone());
+        let (store, book) = (&mut store, &mut book);
+        ask(store, book, a, create("Zq Crew")).unwrap();
+        let club = book.clubs_of(a)[0];
+        ask(store, book, a, invite(club, b)).unwrap();
+        ask(store, book, b, Command::Accept { club }).unwrap();
+        let (day, now) = (86_400, 1_000 + 31 * 86_400);
+        book.seen(a, None, Some(1_000_000));
+        book.seen(b, None, Some((now - day) * 1_000));
+        assert!(book.plan_awol(club, |account| account == a, now).is_none());
+
+        let plan = book.plan_awol(club, |_| false, now).unwrap();
+        book.apply(&plan);
+        let found = book.club(club).unwrap();
+        let ranks = (found.members[&a].rank, found.members[&b].rank);
+        assert_eq!(ranks, (Rank::LEADER, Rank::MASTER));
+        let logged: Vec<(u8, i64, i64)> = (found.log.entries.iter())
+            .map(|(_, entry)| (entry.kind, entry.actor, entry.target))
+            .collect();
+        let (promoted, demoted) = (LogKind::MemberPromoted.id(), LogKind::MemberDemoted.id());
+        assert!(logged.ends_with(&[(promoted, 0, b.0), (demoted, 0, a.0)]));
+        assert!(
+            book.plan_awol(club, |_| false, now).is_none(),
+            "b was seen a day ago"
+        );
+    }
+
     #[test]
     fn a_club_is_made_joined_ranked_and_left_by_its_rules() {
         let mut store = Store::open_in_memory().unwrap();
@@ -2335,7 +3039,8 @@ mod tests {
 
         // Made by a card: its maker the Master, the club primary.
         let made = ask(store, book, a, create("Zq Crew")).unwrap();
-        assert_eq!(made.line, Some(lines::CREATED_BY_CARD));
+        let named = lines::Line::with(lines::CREATED_BY_CARD, "Zq Crew".into());
+        assert_eq!(made.lines, [named]);
         let club = book.clubs_of(a)[0];
         assert_eq!(book.standing(club, a).unwrap().rank, Rank::MASTER);
         assert_eq!(book.badge(a).primary, Some((club, "Zq Crew".into())));
@@ -2369,8 +3074,12 @@ mod tests {
             ask(store, book, d, create("Zq D5")),
             Err(ClubRefusal::NeedPrimary)
         );
+        // A primary club again only a day after the last change (WIKI 24 h).
         let first = book.clubs_of(d)[0];
-        ask(store, book, d, Command::MakePrimary { club: Some(first) }).unwrap();
+        let primary = Command::MakePrimary { club: Some(first) };
+        let early = ask_at(store, book, d, primary.clone(), 1_000 + 86_399);
+        assert_eq!(early.unwrap_err(), ClubRefusal::PrimaryCooldown);
+        ask_at(store, book, d, primary, 1_000 + 86_400).unwrap();
         ask(store, book, d, create("Zq D5")).unwrap();
         assert_eq!(
             ask(store, book, d, create("Zq D6")),

@@ -20,7 +20,8 @@
 
 use libretrv_codec::generated::exe_103_457::net_events;
 use libretrv_content::tables::{
-    CLUB_CARD_COMPONENT, COIN_COMPONENT, LOCKBOX_COMPONENT, UNLOCKER_COMPONENT,
+    CLUB_CARD_COMPONENT, COIN_COMPONENT, LOCKBOX_COMPONENT, TERRAFORMER_COMPONENT,
+    UNLOCKER_COMPONENT,
 };
 
 pub use libretrv_codec::netevent::{
@@ -579,6 +580,16 @@ pub const CLUB_COMPONENT_ID: u32 = (crate::protocol::clubs::CLUB_COMPONENT / 2) 
 /// `(string name, i64, i64)`, which the card's name prompt sends through the item RPC path
 /// (FACT, `FUN_1402306c0`, `FUN_1402308f0`; the wrapping INFERRED).
 pub const CLUB_CARD_COMPONENT_ID: u32 = (CLUB_CARD_COMPONENT / 2) as u32;
+/// The terraformer component 0x152's index, 169, field 3 of its item RPCs (FACT; OBSERVED 2).
+pub const TERRAFORMER_COMPONENT_ID: u32 = (TERRAFORMER_COMPONENT / 2) as u32;
+/// `(uint zone key)`: the zone a terraformer's player picked, sent once its camera arrived, in
+/// `ReceiveItemRPCFromClient`'s wrapping (FACT, `FUN_1407a5740`; OBSERVED 2).
+pub const SET_ZONE_ID: &str = "SetZoneId";
+/// `()`: the terraform's countdown ended (FACT, `FUN_14029d6f0`; OBSERVED 2).
+pub const START_ZONE_CHANGE: &str = "StartZoneChange";
+/// The server's `()` that ends the client's terraform mode (OBSERVED 2, the first answer to
+/// [`START_ZONE_CHANGE`]; INFERRED its meaning); the client sends it itself on a No.
+pub const CANCEL: &str = "Cancel";
 /// `(i64 club)`: the club put last in the player's order; the invite prompt's accept sends it
 /// after `CLUB_INVITE_ACCEPT` (FACT, `FUN_140233ca0`).
 pub(crate) const ADD_TO_DISPLAY_PRIORITY_LIST: &str = "AddToDisplayPriorityList";
@@ -611,7 +622,8 @@ pub(crate) const SET_RANK_PERMISSION: &str = "SetRankPermission";
 pub(crate) const RESET_RANK_PERMISSION: &str = "ResetRankPermission";
 /// `(i64 club, uint zone, int mask, string level)`: `/zonerestrict` on the zone at the player's feet,
 /// the mask the client's own word for the level gives (FACT `FUN_14022d220`: `member` 0x40,
-/// `architect` 0x01, `officer` 0x80, `nobody` 0x80000000; the level's text is not read).
+/// `architect` 0x01, `officer` 0x80, `nobody` 0x80000000); the answer repeats the level's word
+/// (OBSERVED 2, its length).
 pub(crate) const RESTRICT_ZONE: &str = "RestrictZone";
 /// `(i64 club, uint zone, bool)`: `/club setzonedamageable` on the zone at the player's feet (FACT
 /// `FUN_140484da0`, `FUN_14022eb80`).
@@ -624,8 +636,18 @@ pub(crate) const SET_ZONE_RESTRICT_TYPE: &str = "SetZoneRestrictType";
 /// 0 Modify and 1 None (FACT `FUN_140484f40`, `FUN_14022ed00`, `FUN_140590ea0`, the names
 /// `FUN_1405a1b30`).
 pub(crate) const SET_ZONE_RESTRICT_PLAYER: &str = "SetZoneRestrictPlayer";
+/// `(i64 club, uint on)`: the club window's fixture auto-pay box (OBSERVED 1, `uint 2` from the
+/// grid's box, as `SetRankPermission`'s grant).
+pub(crate) const SET_FIXTURE_AUTO_PAY_ENABLED: &str = "SetFixtureAutoPayEnabled";
+/// `(i64 club, bool allowed)`: `/club portalsoptin` (true) and `/club portalsoptout` (false), the
+/// latter after the client's own `$CmdClub_PortalsOptOut_Confirmation` (FACT the signature and the
+/// texts; INFERRED which way the bool goes, from the name).
+pub(crate) const SET_ALLOW_IN_CLUB_HQ: &str = "SetAllowInClubHQ";
+/// `(i64 club)`: `/club getportalsoptout`, answered `$CmdClub_GetPortalOptOut_Allow` or
+/// `_NotAllow` (FACT the signature and the texts; INFERRED the pairing).
+pub(crate) const REQUEST_CLUB_HQ_OPT_OUT_STATUS: &str = "RequestClubHQOptOutStatus";
 /// The club window's events trvd serves (`club_event`).
-pub const CLUB_EVENTS: [&str; 18] = [
+pub const CLUB_EVENTS: [&str; 21] = [
     ADD_TO_DISPLAY_PRIORITY_LIST,
     INCREASE_CLUB_DISPLAY_PRIORITY,
     INVITE,
@@ -644,16 +666,13 @@ pub const CLUB_EVENTS: [&str; 18] = [
     SET_ZONE_DAMAGEABLE,
     SET_ZONE_RESTRICT_TYPE,
     SET_ZONE_RESTRICT_PLAYER,
+    SET_FIXTURE_AUTO_PAY_ENABLED,
+    SET_ALLOW_IN_CLUB_HQ,
+    REQUEST_CLUB_HQ_OPT_OUT_STATUS,
 ];
 /// The club window's events trvd does not serve, each noted (terraforming (`/club resetzone` too,
-/// FACT `FUN_140483c10`), Club HQ, the fixtures' autopay and the world text wait on their forms).
-pub const CLUB_EVENTS_UNSERVED: [&str; 5] = [
-    "SetWorldTextId",
-    "TerraformZone",
-    "SetAllowInClubHQ",
-    "RequestClubHQOptOutStatus",
-    "SetFixtureAutoPayEnabled",
-];
+/// FACT `FUN_140483c10`) and the world text wait on their forms).
+pub const CLUB_EVENTS_UNSERVED: [&str; 2] = ["SetWorldTextId", "TerraformZone"];
 
 /// A club window event, read ([`club_event`]): the club first, ids as sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -686,8 +705,8 @@ pub(crate) enum ClubEvent {
     SetRankPermission(i64, i64, i64, bool),
     /// [`RESET_RANK_PERMISSION`]: the rank.
     ResetRankPermission(i64, i64),
-    /// [`RESTRICT_ZONE`]: the zone's key and the mask, their 32 bits as sent.
-    RestrictZone(i64, u32, u32),
+    /// [`RESTRICT_ZONE`]: the zone's key and the mask, their 32 bits as sent, and the level's word.
+    RestrictZone(i64, u32, u32, String),
     /// [`SET_ZONE_DAMAGEABLE`]: the zone's key and whether it is damageable.
     SetZoneDamageable(i64, u32, bool),
     /// [`SET_ZONE_RESTRICT_TYPE`]: the zone's key and whether it restricts by account (type 0).
@@ -695,6 +714,12 @@ pub(crate) enum ClubEvent {
     /// [`SET_ZONE_RESTRICT_PLAYER`]: the zone's key, the account and whether it may build there
     /// (level 0, Modify).
     SetZoneRestrictPlayer(i64, u32, i64, bool),
+    /// [`SET_FIXTURE_AUTO_PAY_ENABLED`]: whether the club pays.
+    SetFixtureAutoPay(i64, bool),
+    /// [`SET_ALLOW_IN_CLUB_HQ`]: whether the club is in the Club HQ portals.
+    SetHqAllowed(i64, bool),
+    /// [`REQUEST_CLUB_HQ_OPT_OUT_STATUS`].
+    HqStatus(i64),
 }
 
 /// The club window event `name` with `params`, in the forms of [`CLUB_EVENTS`]; a bool is any
@@ -734,9 +759,17 @@ pub(crate) fn club_event(name: &str, params: &[Param]) -> Option<ClubEvent> {
         (RESET_RANK_PERMISSION, [club, rank]) => {
             ClubEvent::ResetRankPermission(club.as_i64()?, rank.as_i64()?)
         }
-        (RESTRICT_ZONE, [club, zone, mask, _]) => {
-            ClubEvent::RestrictZone(club.as_i64()?, bits(zone)?, bits(mask)?)
+        (RESTRICT_ZONE, [club, zone, mask, level]) => {
+            let level = text(level)?.trim_end_matches('\0').to_owned();
+            ClubEvent::RestrictZone(club.as_i64()?, bits(zone)?, bits(mask)?, level)
         }
+        (SET_FIXTURE_AUTO_PAY_ENABLED, [club, pays]) => {
+            ClubEvent::SetFixtureAutoPay(club.as_i64()?, on(pays)?)
+        }
+        (SET_ALLOW_IN_CLUB_HQ, [club, allowed]) => {
+            ClubEvent::SetHqAllowed(club.as_i64()?, on(allowed)?)
+        }
+        (REQUEST_CLUB_HQ_OPT_OUT_STATUS, [club]) => ClubEvent::HqStatus(club.as_i64()?),
         (SET_ZONE_DAMAGEABLE, [club, zone, damageable]) => {
             ClubEvent::SetZoneDamageable(club.as_i64()?, bits(zone)?, on(damageable)?)
         }
@@ -758,6 +791,87 @@ pub(crate) fn club_event(name: &str, params: &[Param]) -> Option<ClubEvent> {
             let (club, zone) = (club.as_i64()?, bits(zone)?);
             ClubEvent::SetZoneRestrictPlayer(club, zone, account.as_i64()?, modify)
         }
+        _ => return None,
+    })
+}
+
+/// `StartPlacement (int type, int place, int slot)`: a fixture of the club's `clubfixtures` slot
+/// set in the place of that `KFixtureType`'s group (FACT the layout and permission 18, research2
+/// section 1.3); answered with `StartedPlacement (bool)`.
+pub(crate) const START_PLACEMENT: &str = "StartPlacement";
+/// `StartedPlacement (bool)`, the server's answer to [`START_PLACEMENT`] (FACT the client's
+/// handler).
+pub(crate) const STARTED_PLACEMENT: &str = "StartedPlacement";
+/// `Remove (int type, int place, string)`: the fixture of that place taken up (FACT, permission
+/// 18; the string UNKNOWN and not read); answered `Remove (int code)` (FACT the handler's layout).
+pub(crate) const REMOVE_FIXTURE: &str = "Remove";
+/// `LevelUp (int slot)`: the fixture of that slot raised a tier (FACT, permission 19); answered
+/// `LevelUp (int code)`.
+pub(crate) const LEVEL_UP: &str = "LevelUp";
+/// `PayUpkeep (int type, int place)`: the rent of the fixture of that place paid (FACT,
+/// permission 19); answered `PayUpkeep ()`.
+pub(crate) const PAY_UPKEEP: &str = "PayUpkeep";
+/// Field 4 of the fixture events: 419, the fixture service component 0x346 (FACT).
+pub const FIXTURE_COMPONENT_ID: u32 = component(START_PLACEMENT);
+/// The fixture events trvd serves (`fixture_event`); `WakeNpc` and `BanishNpc` are the Rally of
+/// Heroes'.
+pub const FIXTURE_EVENTS: [&str; 4] = [START_PLACEMENT, REMOVE_FIXTURE, LEVEL_UP, PAY_UPKEEP];
+
+/// A fixture event, read ([`fixture_event`]): a place is its `KFixtureType` and its index in
+/// that type's group, a slot the club's `clubfixtures` slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FixtureEvent {
+    /// [`START_PLACEMENT`].
+    Place {
+        /// The place's type.
+        kind: u8,
+        /// The place.
+        index: u8,
+        /// The fixture's slot.
+        slot: u32,
+    },
+    /// [`REMOVE_FIXTURE`].
+    Remove {
+        /// The place's type.
+        kind: u8,
+        /// The place.
+        index: u8,
+    },
+    /// [`LEVEL_UP`].
+    LevelUp {
+        /// The fixture's slot.
+        slot: u32,
+    },
+    /// [`PAY_UPKEEP`].
+    Pay {
+        /// The place's type.
+        kind: u8,
+        /// The place.
+        index: u8,
+    },
+}
+
+/// The fixture event `name` with `params`, in the forms of [`FIXTURE_EVENTS`]; `None` for any
+/// other name or layout.
+#[must_use]
+pub(crate) fn fixture_event(name: &str, params: &[Param]) -> Option<FixtureEvent> {
+    let small = |param: &Param| u8::try_from(param.as_i64()?).ok();
+    let slot = |param: &Param| u32::try_from(param.as_i64()?).ok();
+    Some(match (name, params) {
+        (START_PLACEMENT, [kind, index, at]) => FixtureEvent::Place {
+            kind: small(kind)?,
+            index: small(index)?,
+            slot: slot(at)?,
+        },
+        (REMOVE_FIXTURE, [kind, index, _]) => FixtureEvent::Remove {
+            kind: small(kind)?,
+            index: small(index)?,
+        },
+        (LEVEL_UP, [at]) => FixtureEvent::LevelUp { slot: slot(at)? },
+        (PAY_UPKEEP, [kind, index]) => FixtureEvent::Pay {
+            kind: small(kind)?,
+            index: small(index)?,
+        },
         _ => return None,
     })
 }
@@ -887,6 +1001,23 @@ pub(crate) const ON_DAILY_BONUS_GRANTED: &str = "OnDailyBonusGranted";
 /// Field 4 of the challenge events: 296, the own 0x250 (FACT, its registry index; 0x24C handles
 /// the same names and has no fields).
 pub(crate) const CHALLENGES_COMPONENT_ID: u32 = 296;
+
+/// A club hero banished from its Hero Rally Point, `(int point, string)` on the own 0x346, the
+/// club fixture placement (FACT the signature and the component, exe-103-457's net events;
+/// INFERRED the point, as the admin's `/banishnpcslot [npcSlot]`; the string UNKNOWN);
+/// `crate::world::host`'s `club_heroes`. The set has no `WakeNpc`, and heroes never sleep.
+pub(crate) const BANISH_NPC: &str = "BanishNpc";
+/// Field 4 of [`BANISH_NPC`]: 419, the own 0x346.
+pub(crate) const FIXTURE_PLACEMENT_COMPONENT_ID: u32 = component(BANISH_NPC);
+
+/// The point a [`BANISH_NPC`] names; `None` in another layout.
+#[must_use]
+pub(crate) fn banished_point(params: &[Param]) -> Option<u8> {
+    match params {
+        [point, _] => u8::try_from(point.as_i64()?).ok(),
+        _ => None,
+    }
+}
 
 /// An adventure taken from its giver, `(string id, int64 giver)` on the own 0x23A (FACT, the
 /// client's sender `FUN_1403c1640`; OBSERVED in c1); `crate::world::host`'s `adventures`.
@@ -1358,13 +1489,22 @@ pub(crate) const SET_DECONSTRUCT_LOCKED: &str = "SetDeconstructLocked";
 /// The identity component 0x62's index, 49, the component of [`SET_DECONSTRUCT_LOCKED`].
 pub(crate) const IDENTITY_COMPONENT_ID: u32 = component(SET_DECONSTRUCT_LOCKED);
 
-/// A recipe item learnt, `(i64, i64)` on its collectable component (FACT, `FUN_140249cd0`; the
-/// values are UNKNOWN), or the RPC of that name in `ReceiveItemRPCFromClient`'s wrapping
-/// (OBSERVED for the dragon souls).
+/// An item used up, `(i64, i64)` on its collectable component (a recipe item, an unlocker) or its
+/// dragon soul component: one sender serves both client classes (FACT, `FUN_140249cd0` in both
+/// vtables; the values are UNKNOWN). It comes as the RPC of that name in
+/// `ReceiveItemRPCFromClient`'s wrapping, field 4 the bag, right after the item's
+/// `BeginOrQueueInteraction` with the same counter (OBSERVED 4 of 4, the hub golden's dragon
+/// souls, on [`DRAGON_SOUL_COMPONENT_ID`]).
 pub const CONSUME: &str = "Consume";
-/// The answer to [`CONSUME`], `(i64, uint)`: the client plays its effect and sound and, for a
-/// second value of 0, shows its collection prompt (FACT, `FUN_140237640`).
+/// The answer to [`CONSUME`]. On the collectable component `(i64, uint)`: the client plays its
+/// effect and sound and, for a second value of 0, shows its collection prompt (FACT,
+/// `FUN_140237640`). On the dragon soul component `(i64 entity)`: the client plays the soul's sound
+/// and particle (0x25A fields 2 and 3) on that entity when it is not 0, then shows "Ascended {0}
+/// {1} Dragon Souls" (FACT, `FUN_14024a150`, `FUN_140249e00`; OBSERVED 4 of 4 the own entity).
 pub(crate) const ON_CONSUMED: &str = "OnConsumed";
+/// The dragon soul component 0x25A's index, the component a soul's [`CONSUME`] and its
+/// `OnConsumed` name (FACT, the client class `0x140249bd0`; OBSERVED 4 of 4).
+pub const DRAGON_SOUL_COMPONENT_ID: u32 = 301;
 /// What a stash drew, `(string, int)` on its collectable component, which the prompt of the
 /// [`ON_CONSUMED`] after it shows (FACT the handler; the order
 /// INFERRED).

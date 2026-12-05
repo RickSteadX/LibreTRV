@@ -117,9 +117,12 @@ pub(crate) struct Instance {
     pub(crate) portal_key: String,
     /// For a club's world, its club (`crate::clubs`).
     pub(crate) club: Option<libretrv_world::clubs::ClubId>,
-    /// The services its entry adds to the hub's: a club's world's chests
-    /// (`WorldHost::club_chest_services`), kept for its entry made anew ([`Instance::reshow_club`]).
+    /// The services its entry adds to the hub's: a club's world's (`WorldHost::club_services`),
+    /// kept for its entry made anew ([`Instance::reshow_club`]).
     services: Vec<content::ServiceEntity>,
+    /// For a club's world, its terraformed zones (`libretrv_world::terraform`), which its entry's
+    /// definition lists; a terraform changes them ([`Instance::terraformed`]).
+    terraformed: Mutex<Vec<libretrv_world::club_world::ClubZone>>,
     /// Cancelled when the world stops being served ([`WorldManager::stop`]), and at shutdown.
     stop: CancellationToken,
     /// Its listeners' accept tasks.
@@ -175,10 +178,11 @@ impl Instance {
     }
 
     /// A club's world's entry made anew with its club as the book holds it now (after a rename:
-    /// its name and display, `crate::clubs::world_shown`); the players who enter from now on get
+    /// its name, `crate::clubs::world_shown`); the players who enter from now on get
     /// it. Nothing for another world.
     pub(crate) fn reshow_club(&self, shared: &Shared) {
-        let Some(club) = crate::clubs::world_shown(shared, &self.world) else {
+        let terraformed = lock(&self.terraformed).clone();
+        let Some(club) = crate::clubs::world_shown(shared, &self.world, &terraformed) else {
             return;
         };
         let entry = adventure_entry(
@@ -189,20 +193,35 @@ impl Instance {
             (None, None),
             Some(&club),
         );
-        *lock(&self.entry) = with_services(entry, &self.services);
+        *lock(&self.entry) = with_services(entry, &self.services, self.world.kind);
+    }
+
+    /// A club's world's zones terraformed: `zones` now (`libretrv_world::terraform`), which the
+    /// players who enter from now on get ([`Instance::reshow_club`]).
+    pub(crate) fn terraformed(
+        &self,
+        shared: &Shared,
+        zones: Vec<libretrv_world::club_world::ClubZone>,
+    ) {
+        *lock(&self.terraformed) = zones;
+        self.reshow_club(shared);
     }
 }
 
-/// `entry` with `services` sent after its own: a club's world's chest services
-/// (`WorldHost::club_chest_services`).
+/// `entry` with `services` sent after its own, a club's world's (`WorldHost::club_services`), and
+/// without the hub's services a world of `kind` leaves out
+/// ([`crate::protocol::clubs::hub_services_left_out`]).
 fn with_services(
     entry: Arc<content::HubEntry>,
     services: &[content::ServiceEntity],
+    kind: WorldKind,
 ) -> Arc<content::HubEntry> {
-    if services.is_empty() {
+    let left_out = crate::protocol::clubs::hub_services_left_out(kind);
+    if services.is_empty() && left_out.is_empty() {
         return entry;
     }
-    Arc::new((*entry).clone().with_services(services.to_vec()))
+    let entry = (*entry).clone().without_services(left_out);
+    Arc::new(entry.with_services(services.to_vec()))
 }
 
 /// The running instances.
@@ -425,9 +444,10 @@ impl WorldManager {
             services,
             map,
             pinnacle,
+            terraformed,
             ..
         } = hosted;
-        let club = crate::clubs::world_shown(shared, &world);
+        let club = crate::clubs::world_shown(shared, &world, &terraformed);
         let geode = shared
             .geode_entry
             .as_ref()
@@ -445,7 +465,7 @@ impl WorldManager {
                 club.as_ref(),
             ),
         };
-        let entry = with_services(entry, &services);
+        let entry = with_services(entry, &services, world.kind);
         let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
             || world.tier.is_some()
             || world.kind.is_club()
@@ -478,6 +498,7 @@ impl WorldManager {
             portal_key,
             club: club.map(|club| club.club),
             services,
+            terraformed: Mutex::new(terraformed),
             stop: shared.shutdown.child_token(),
             accepts: Mutex::new(Vec::new()),
             host: thread.host.clone(),
@@ -560,7 +581,7 @@ pub(crate) fn adventure_entry(
             id,
             club.club.0,
             club.mode,
-            (club.name.clone(), club.display.clone()),
+            club.name.clone(),
             &club.template,
             column,
         ),

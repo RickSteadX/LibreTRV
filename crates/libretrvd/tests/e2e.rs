@@ -120,9 +120,10 @@ async fn login_reaches_in_game() {
     assert_eq!(session.world_id(), Some(protocol::wire_world_id(hub.id)));
     assert_eq!(session.world_kind(), Some(10));
 
-    // The conversation, connection by connection (docs/flows.md). The client asks for its
-    // global chat channel when NM_USERNAME arrives; trvd's confirmation, a last NET_NM, may still
-    // be on its way when the client is in game.
+    // The conversation, connection by connection (docs/flows.md). The client marks itself online
+    // when NM_RECV_LOGIN arrives and asks for its global chat channel when NM_USERNAME does; trvd's
+    // answers, the online line and the channel's confirmation, the last two NET_NMs, may still be
+    // on their way when the client is in game.
     use FrameKind::{Deflated, LoginPair, Plain, RawPair};
     assert_eq!(
         conversation(trace, Conn::As, true),
@@ -137,12 +138,10 @@ async fn login_reaches_in_game() {
     );
     let mut received = conversation(trace, Conn::As, false);
     let nm = ("NET_NM", Plain);
-    if received.len() == 13 {
-        assert_eq!(
-            received.pop(),
-            steps(&[nm]).pop(),
-            "the channel confirmation"
-        );
+    assert!(received.len() <= 14, "{received:?}");
+    while received.len() > 12 {
+        let answer = received.pop();
+        assert_eq!(answer, steps(&[nm]).pop(), "the online line or the channel");
     }
     assert_eq!(
         received,
@@ -275,10 +274,11 @@ async fn the_wire_framing_matches_docs_flows() {
             (Plain, &["AUTH_SESSION_DATA"]),
         ])
     );
-    // trvd's NET_NM groups share a frame as the official AS's did; the last frame, the global
-    // channel's confirmation, may still be on its way.
+    // trvd's NET_NM groups share a frame as the official AS's did; the last two frames, the online
+    // line and the global channel's confirmation, may still be on their way.
     let mut to_client = tap.framing(Leg::As, Dir::ToClient);
-    if to_client.len() == 8 {
+    assert!(to_client.len() <= 9, "{to_client:?}");
+    while to_client.len() > 7 {
         assert_eq!(to_client.pop(), frames(&[(Plain, &["NET_NM"])]).pop());
     }
     assert_eq!(

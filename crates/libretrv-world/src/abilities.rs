@@ -163,7 +163,7 @@ pub(crate) const LAUNCHER_CHARGES: i32 = 1;
 pub(crate) const THROWN_LABEL: &str = "thrown";
 
 /// The flags of a thrower's slow ([`THROWN_LABEL`]).
-const THROWN_FLAGS: i64 = 0x33;
+pub(crate) const THROWN_FLAGS: i64 = 0x33;
 
 /// The flags of a teleport's slow, labelled [`CHARGE_LABEL`] (OBSERVED f5 51 in the goldens'
 /// dashes).

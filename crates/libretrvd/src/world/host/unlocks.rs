@@ -27,8 +27,11 @@
 //! first. An unlocker of nothing new stays and nothing answers (INFERRED: the client refuses a
 //! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too.
 //!
-//! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used up for its souls, `OnConsumed` and the own
-//! 0x258 in one frame (OBSERVED, the dragon badges' goldens), its badges then checked. An item a
+//! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used by its `Consume` on 0x25A
+//! ([`WorldHost::consume_soul_item`]), not on 0x1BE, which it lacks: it is used up for its souls,
+//! `OnConsumed (i64 own entity)` on 0x25A and the own 0x258 in one frame, which play its sound and
+//! show "Ascended ... Dragon Souls" (OBSERVED 4 of 4, the hub golden; FACT `FUN_140249e00`), its
+//! badges then checked; a badge with a bonus adds its stats (`super::collections`). An item a
 //! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
 //! tier is due next and paid (`super::badges`); else it stays and nothing answers, as before.
 //!
@@ -54,6 +57,9 @@ use super::tally::DRAGONS;
 use super::{Delivery, Member, WorldHost};
 use crate::protocol;
 use crate::world::content::{Collected, OwnIds, PlayerBuilder, PlayerProfile, class_of_grant};
+
+/// The answer to an item used up: its own entity, container and id to `OnConsumed`.
+type Answer = fn(u64, u32, i64) -> RawMessage;
 
 /// What a craft's result grants: recipes as the registry spells them, classes by
 /// file stem, collectables by `KCollectionType` and key.
@@ -257,12 +263,12 @@ impl WorldHost {
             .collect();
         let drawn = def.map_or_else(Vec::new, |def| drawn_from(&content, players, def));
         if teaches.is_empty() && drawn.is_empty() && unlocks.is_empty() {
-            if let Some(soul) = def.and_then(|def| def.dragon_soul) {
-                self.consume_soul(store, session, (kind, at, item), soul);
-            } else if let Some((group, rank)) = self.consumed_for(store, session, &prefab) {
+            if let Some((group, rank)) = self.consumed_for(store, session, &prefab) {
                 let paid = self.check_badges(store, session, Some(&prefab));
                 if paid.is_some_and(|paid| paid.get(&group) >= Some(&rank)) {
-                    self.consume_one(store, session, (kind, at, item), Default::default());
+                    let held = (kind, at, item);
+                    let answer = protocol::recipe_learnt;
+                    self.consume_one(store, session, held, answer, Default::default());
                 }
             } else {
                 debug!(session = %session, prefab = %prefab, "a consume of an item that unlocks nothing");
@@ -367,7 +373,8 @@ impl WorldHost {
             .map(|(_, key, name)| (name.as_str(), key.as_str()))
             .chain(recipe_rows)
             .collect();
-        let Some(new) = self.consume_storing(store, session, held, around, &rows) else {
+        let answer = protocol::recipe_learnt;
+        let Some(new) = self.consume_storing(store, session, (held, answer), around, &rows) else {
             return;
         };
         let (new_collectables, new_recipes) = new.split_at(collectables.len());
@@ -378,6 +385,27 @@ impl WorldHost {
             .filter_map(|((kind, key, _), &new)| new.then_some((kind, key)))
             .collect();
         self.show_unlocked(store, session, (&before, &ids), (&learnt, &collected), true);
+    }
+
+    /// `session`'s player uses `item`, a dragon soul it holds, its `Consume` on the soul's own
+    /// component (module docs); nothing for an item it does not hold or one that is no soul.
+    pub(crate) fn consume_soul_item(&mut self, store: &mut Store, session: SessionId, item: i64) {
+        let content = Arc::clone(self.registry.content());
+        let held = u64::try_from(item)
+            .ok()
+            .and_then(|id| self.registry.inventory(session)?.usable(EntityId(id)));
+        let Some((kind, at, slot)) = held else {
+            debug!(session = %session, "a soul's consume of an item the player does not hold");
+            return;
+        };
+        match content
+            .items
+            .get(&slot.item.prefab)
+            .and_then(|def| def.dragon_soul)
+        {
+            Some(soul) => self.consume_soul(store, session, (kind, at, item), soul),
+            None => debug!(session = %session, prefab = %slot.item.prefab, "no dragon soul"),
+        }
     }
 
     /// `session`'s player uses up its dragon soul `item`, held in `kind` at `at`, for its `souls`
@@ -404,7 +432,8 @@ impl WorldHost {
             return;
         };
         let update = protocol::delta_update(member.entity.0, &delta);
-        if self.consume_one(store, session, held, (Vec::new(), vec![update])) {
+        let answer = protocol::soul_consumed;
+        if self.consume_one(store, session, held, answer, (Vec::new(), vec![update])) {
             let tally = self
                 .members
                 .get_mut(&session)
@@ -415,16 +444,18 @@ impl WorldHost {
         }
     }
 
-    /// Takes one `item`, held in `kind` at `at`, from `session`'s player: `OnConsumed` between
-    /// the messages `around`, then its slot's update; whether it was taken.
+    /// Takes one `item`, held in `kind` at `at`, from `session`'s player: its `answer`
+    /// (`OnConsumed` on the component it was used on) between the messages `around`, then its
+    /// slot's update; whether it was taken.
     fn consume_one(
         &mut self,
         store: &mut Store,
         session: SessionId,
         held: (ContainerKind, usize, i64),
+        answer: Answer,
         around: (Vec<RawMessage>, Vec<RawMessage>),
     ) -> bool {
-        (self.consume_storing(store, session, held, around, &[])).is_some()
+        (self.consume_storing(store, session, (held, answer), around, &[])).is_some()
     }
 
     /// [`WorldHost::consume_one`], with the collection rows `granted` (each kind and key) stored
@@ -433,7 +464,7 @@ impl WorldHost {
         &mut self,
         store: &mut Store,
         session: SessionId,
-        (kind, at, item): (ContainerKind, usize, i64),
+        ((kind, at, item), answer): ((ContainerKind, usize, i64), Answer),
         (before, after): (Vec<RawMessage>, Vec<RawMessage>),
         granted: &[(&str, &str)],
     ) -> Option<Vec<bool>> {
@@ -449,7 +480,7 @@ impl WorldHost {
             (self.registry).take_items_with(store, account, (kind, at, 1), &starter, commit);
         match taken {
             Ok((change, new)) => {
-                let learnt = protocol::recipe_learnt(own, kind.index(), item);
+                let learnt = answer(own, kind.index(), item);
                 let frame = before.into_iter().chain([learnt]).chain(after).collect();
                 self.deliver_frame(session, frame, Delivery::Reliable);
                 self.route(change.events, None);

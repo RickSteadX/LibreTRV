@@ -17,6 +17,8 @@ use libretrv_codec::{Message, RawField, RawMessage, RawValue};
 use libretrv_content::binfab::{Field, Object, Value, encode_sections};
 use libretrv_content::varint::zigzag;
 use libretrv_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val, wires};
+use libretrv_world::dungeons::Spot;
+use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
 use libretrv_world::skulls::Stage;
 use libretrv_world::tower::FloorQuest;
 
@@ -93,35 +95,8 @@ pub fn quest_spawn(
         ],
     }]);
     let position = at.map(|v| v as f32);
-    let item = |mob: &String| Val::Obj(Obj::new().with(0, Val::Str(mob.clone())));
-    let waves = waves.iter().zip(0..).map(|(mobs, index)| {
-        let mobs = Val::List(mobs.iter().map(item).collect());
-        (index, Val::Obj(Obj::new().with(0, mobs)))
-    });
-    let mut assault = Body::new(ASSAULT).expect(IN_SCHEMA);
-    let mut fields = vec![
-        (0, 0, Val::Str(trigger.to_owned())),
-        (0, 1, Val::Str(String::new())),
-        (0, 2, Val::Ints(at.map(i64::from).to_vec())),
-        (1, 0, Val::Map(waves.collect())),
-    ];
-    match titan {
-        Some(_) => fields.push((1, 2, Val::F32(PINNACLE_RADIUS))),
-        None => fields.extend([
-            (1, 2, Val::F32(RADIUS)),
-            (1, 4, Val::Str(CIRCLE.to_owned())),
-        ]),
-    }
-    let texts = TEXTS.map(|(num, text)| {
-        let text = titan.filter(|_| num == 8).map_or(text, |titan| &titan.text);
-        (1, num, Val::Str(text.to_owned()))
-    });
-    for (section, num, value) in fields.into_iter().chain(texts) {
-        assault.set_in(section, num, value).expect(IN_SCHEMA);
-    }
-    let mut tags = Body::new(0xd4).expect(IN_SCHEMA);
-    tags.set(0, Val::List(vec![Val::Str(TAG.to_owned())]))
-        .expect(IN_SCHEMA);
+    let assault = assault(trigger, at, waves, titan);
+    let tags = assault_tags();
     let mut controller = Body::new(CONTROLLER).expect(IN_SCHEMA);
     let region = match titan {
         Some(titan) => {
@@ -158,6 +133,50 @@ pub fn quest_spawn(
         fields,
     }
 }
+
+/// The assault objective of the totem of the prefab `trigger` at the cell `at` with its `waves`'
+/// mobs' prefabs, not started (module docs); a Pinnacle's radius and text its own.
+fn assault(trigger: &str, at: [i32; 3], waves: &[Vec<String>], titan: Option<&FloorQuest>) -> Body {
+    let item = |mob: &String| Val::Obj(Obj::new().with(0, Val::Str(mob.clone())));
+    let waves = waves.iter().zip(0..).map(|(mobs, index)| {
+        let mobs = Val::List(mobs.iter().map(item).collect());
+        (index, Val::Obj(Obj::new().with(0, mobs)))
+    });
+    let mut assault = Body::new(ASSAULT).expect(IN_SCHEMA);
+    let mut fields = vec![
+        (0, 0, Val::Str(trigger.to_owned())),
+        (0, 1, Val::Str(String::new())),
+        (0, 2, Val::Ints(at.map(i64::from).to_vec())),
+        (1, 0, Val::Map(waves.collect())),
+    ];
+    match titan {
+        Some(_) => fields.push((1, 2, Val::F32(PINNACLE_RADIUS))),
+        None => fields.extend([
+            (1, 2, Val::F32(RADIUS)),
+            (1, 4, Val::Str(CIRCLE.to_owned())),
+        ]),
+    }
+    let texts = TEXTS.map(|(num, text)| {
+        let text = titan.filter(|_| num == 8).map_or(text, |titan| &titan.text);
+        (1, num, Val::Str(text.to_owned()))
+    });
+    for (section, num, value) in fields.into_iter().chain(texts) {
+        assault.set_in(section, num, value).expect(IN_SCHEMA);
+    }
+    assault
+}
+
+/// An assault quest's tags, 0xD4.
+fn assault_tags() -> Body {
+    let mut tags = Body::new(0xd4).expect(IN_SCHEMA);
+    tags.set(0, Val::List(vec![Val::Str(TAG.to_owned())]))
+        .expect(IN_SCHEMA);
+    tags
+}
+
+/// An ended assault quest's trigger cell, 0xEE s0 f2: none (OBSERVED, the 3 ends of adventure
+/// dungeons' skulls and the 4 spawns of ended ones).
+const NO_TRIGGER: [i32; 3] = [i32::MAX; 3];
 
 /// The chat notice of a quest's end, sent top level on the world connection to each player it
 /// credits (`world_line`): OBSERVED, the new-account capture's 10 lair clears, each in the
@@ -476,4 +495,220 @@ pub fn prism_lifetime(prism: u64, last: f64) -> RawMessage {
     let mut run = UpdateBuilder::new();
     run.push(&life);
     entity_update(prism, &[run.bytes()])
+}
+
+/// A dungeon boss's quest's objective (`libretrv_world::kill_quests`): section 0 field 0 its
+/// boss's prefab, 1 its name key, which the HUD's `$Quest_KillDescription` names, 2 its minions'
+/// prefabs, 3 its boss born, 4 its boss dead (FACT: the visitor `FUN_140827620`, the description
+/// `FUN_1408274e0`, f3 and f4 read by `FUN_1408275b0` and `FUN_1408275c0`). The official quests'
+/// section 1, its boss's and minions' ids (OBSERVED), is on no path the client reads (FACT, the
+/// visitor) and is left out.
+const KILL: u64 = 0xc2;
+
+/// A lesser boss's region's shape, a box from the cell f9 f0 to f9 f1 (OBSERVED 55 of 55; FACT,
+/// shapes 4 to 6 are the box between them), and a large dungeon's boss's (OBSERVED 45 of 45).
+const LESSER_SHAPE: i64 = 4;
+const BOSS_SHAPE: i64 = 5;
+
+/// What each role's quest carries (OBSERVED, all 363 kill quest spawns of aw and na): 0xC0 f10,
+/// its region's shape and f9 f4 (UNKNOWN).
+fn kill_form(role: QuestRole) -> (i64, i64, &'static [i64]) {
+    match role {
+        QuestRole::Lair => (6, REGION_SHAPE, &[2, 4]),
+        QuestRole::Lesser => (2, LESSER_SHAPE, &[2, 4]),
+        QuestRole::Boss => (10, BOSS_SHAPE, &[5]),
+    }
+}
+
+/// The marker a quest's 0x180 f0 names (OBSERVED): a lair's none until its end, then the red X
+/// (4 of 4 ends); a large dungeon's boss's `poi/red_x_dungeon` (45 of 45 spawns; ours, kept at its
+/// end, which no capture holds); a lesser boss's quest holds no 0x180, 0x266 or 0x17E (55 of 55).
+fn kill_marker(role: QuestRole, ended: bool) -> Option<&'static str> {
+    match role {
+        QuestRole::Lair if ended => Some(HEART_MARKER),
+        QuestRole::Lair => Some(""),
+        QuestRole::Lesser => None,
+        QuestRole::Boss => Some("poi/red_x_dungeon"),
+    }
+}
+
+/// The quest portals' kinds in 0x17E f1: 1 the completion spot's, beside the boss, 2 the exit's
+/// (OBSERVED [1, 2] on the lairs' and bosses' quests, the first beside the quest's cell; INFERRED
+/// which spot is which).
+fn portal_kind(spot: Spot) -> i64 {
+    match spot {
+        Spot::Completion => 1,
+        _ => 2,
+    }
+}
+
+/// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: a dungeon boss's quest as it stands, its
+/// end's chest `chest` (0xC0 f14), in the official order of its components (OBSERVED, all 363 kill
+/// quest spawns): its own 0x00, the transform at its cell, 0xC0, 0xC2, 0x0C and, but for a lesser
+/// boss's, 0x180 (its marker named once it ended), 0x266 (the dungeon's map record, OBSERVED), then
+/// 0x1A8 and, with quest portals, 0x17E. An ended quest is spawned ended, as the official server's
+/// spawn after an end (OBSERVED). Ours what is left out: 0xC0 f9 f5, f21 and f23 (its tiny quest
+/// offer, which trvd does not build), 0xC2's minions, 0xD4 and 0x1A8 f0.
+///
+/// A spot's Cursed Skulls' quest, of the totem prefab `trigger`, holds the assault (0xEE) in place
+/// of 0xC2 and its tag (0xD4) after 0x0C (OBSERVED, all 122 skull quest spawns), ended with no
+/// trigger cell (`i32::MAX` three times, OBSERVED 4 of 4).
+#[must_use]
+pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
+    let own = encode_sections(&[Object {
+        fields: vec![
+            Field {
+                number: 0,
+                value: Value::Bytes(b""),
+            },
+            Field {
+                number: 2,
+                value: Value::Varint(zigzag(2)),
+            },
+        ],
+    }]);
+    let (kind, shape, f4) = kill_form(quest.role);
+    let marker = kill_marker(quest.role, quest.ended);
+    let cell = |cell: [i32; 3]| Val::Ints(cell.map(i64::from).to_vec());
+    let position = quest.at.map(|v| v as f32);
+    let (low, high) = quest.region;
+    let region = Obj::new().with(0, cell(low)).with(1, cell(high));
+    let region = region.with(2, Val::Int(shape));
+    let region = region.with(3, Val::Floats(position.to_vec()));
+    let region = region.with(4, Val::List(f4.iter().map(|&v| Val::Int(v)).collect()));
+    let range = Val::Ints(vec![0, 100]);
+    let chest = Obj::new()
+        .with(0, range)
+        .with(1, Val::Str(chest.to_owned()));
+    let chest = Val::Obj(chest.with(2, Val::F32(1.0)));
+    let mut controller = Body::new(CONTROLLER).expect(IN_SCHEMA);
+    let fields = [
+        (9, Val::Obj(region)),
+        (10, Val::Int(kind)),
+        (12, Val::Bool(quest.ended)),
+        (14, Val::List(vec![chest])),
+        (15, Val::Str(HEART_MARKER.to_owned())),
+        (16, Val::Str(HEART_MARKER.to_owned())),
+    ];
+    for (num, value) in fields {
+        controller.set(num, value).expect(IN_SCHEMA);
+    }
+    let objective = match &quest.objective {
+        Objective::Kill { boss, name, born } => {
+            let mut kill = Body::new(KILL).expect(IN_SCHEMA);
+            let fields = [
+                (0, Val::Str(boss.clone())),
+                (1, Val::Str(name.clone())),
+                (2, Val::List(Vec::new())),
+                (3, Val::Bool(*born)),
+                (4, Val::Bool(quest.ended)),
+            ];
+            for (num, value) in fields {
+                kill.set(num, value).expect(IN_SCHEMA);
+            }
+            kill
+        }
+        Objective::Skulls(waves) => {
+            let at = if quest.ended { NO_TRIGGER } else { quest.at };
+            assault(trigger, at, waves, None)
+        }
+    };
+    let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.quest.0.cast_signed());
+    entity
+        .push_raw(0x00, own)
+        .push(&transform(position, None, None))
+        .push(&controller)
+        .push(&objective)
+        .push_default(0x0c)
+        .expect(IN_SCHEMA);
+    if let Objective::Skulls(_) = quest.objective {
+        entity.push(&assault_tags());
+    }
+    if let Some(marker) = marker {
+        let mut shown = Body::new(MARKER).expect(IN_SCHEMA);
+        shown
+            .set(0, Val::Str(marker.to_owned()))
+            .and_then(|m| m.set(1, Val::Bool(quest.ended)))
+            .expect(IN_SCHEMA);
+        let mut trigger_cell = Body::new(TRIGGER_CELL).expect(IN_SCHEMA);
+        trigger_cell.set(0, cell(quest.record)).expect(IN_SCHEMA);
+        entity.push(&shown).push(&trigger_cell);
+    }
+    let mut list = Body::new(ENDED_LIST).expect(IN_SCHEMA);
+    list.set(1, Val::Bool(quest.ended)).expect(IN_SCHEMA);
+    entity.push(&list);
+    if marker.is_some() && !quest.portals.is_empty() {
+        let n = quest.portals.len();
+        let cells = quest.portals.iter().map(|&(_, at)| cell(at)).collect();
+        let kinds = quest
+            .portals
+            .iter()
+            .map(|&(spot, _)| Val::Int(portal_kind(spot)));
+        let mut portals = Body::new(PORTALS).expect(IN_SCHEMA);
+        portals
+            .set(0, Val::List(cells))
+            .and_then(|p| p.set(1, Val::List(kinds.collect())))
+            .and_then(|p| p.set(2, Val::List(vec![Val::F32(0.0); n])))
+            .and_then(|p| p.set(3, Val::Bool(quest.ended)))
+            .expect(IN_SCHEMA);
+        entity.push(&portals);
+    }
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(quest.quest.0)),
+        RawField::bytes(1, entity.assemble()),
+    ];
+    fields.extend(cell_fields(3, position));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
+/// The frame of a dungeon boss's quest's end (OBSERVED, the na capture's 4 ends, after the chest's
+/// spawn): `QuestRewardsGranted` at `granted`, then 0xC0 f12, 0xC2 f4 (in the frame before it at
+/// a lair's end, OBSERVED; in the same here, ours), and, but for a lesser boss's, its marker named
+/// and set in 0x180, then 0x1A8 f1 and, with quest portals, 0x17E f3. A Cursed Skulls' quest's
+/// holds 0xEE's end in place of 0xC2's: no trigger cell and no wave (OBSERVED, the 3 ends seen).
+#[must_use]
+pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
+    let id = quest.quest.0;
+    let event = net_event::QUEST_REWARDS_GRANTED;
+    let component = net_event::QUEST_CONTROLLER_COMPONENT;
+    let rewards = action_event(id, event, &[Param::Vec3f(granted)], component);
+    let marker = kill_marker(quest.role, true);
+    let mut run = UpdateBuilder::new();
+    let mut controller = Delta::new(CONTROLLER).expect(IN_SCHEMA);
+    controller.set(12, Val::Bool(true)).expect(IN_SCHEMA);
+    let objective = match quest.objective {
+        Objective::Kill { .. } => {
+            let mut kill = Delta::new(KILL).expect(IN_SCHEMA);
+            kill.set(4, Val::Bool(true)).expect(IN_SCHEMA);
+            kill
+        }
+        Objective::Skulls(_) => {
+            let mut assault = Delta::new(ASSAULT).expect(IN_SCHEMA);
+            let none = Val::Ints(NO_TRIGGER.map(i64::from).to_vec());
+            assault.set_in(0, 2, none).expect(IN_SCHEMA);
+            assault.set_in(1, 1, Val::Int(-1)).expect(IN_SCHEMA);
+            assault
+        }
+    };
+    run.push_delta(&controller).push_delta(&objective);
+    if let Some(marker) = marker {
+        let mut shown = Delta::new(MARKER).expect(IN_SCHEMA);
+        shown
+            .set(0, Val::Str(marker.to_owned()))
+            .and_then(|m| m.set(1, Val::Bool(true)))
+            .expect(IN_SCHEMA);
+        run.push_delta(&shown);
+    }
+    let mut list = Delta::new(ENDED_LIST).expect(IN_SCHEMA);
+    list.set(1, Val::Bool(true)).expect(IN_SCHEMA);
+    run.push_delta(&list);
+    if marker.is_some() && !quest.portals.is_empty() {
+        let mut portals = Delta::new(PORTALS).expect(IN_SCHEMA);
+        portals.set(3, Val::Bool(true)).expect(IN_SCHEMA);
+        run.push_delta(&portals);
+    }
+    vec![rewards, entity_update(id, &[run.bytes()])]
 }

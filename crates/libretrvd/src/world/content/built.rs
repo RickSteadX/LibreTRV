@@ -1468,15 +1468,16 @@ impl PlayerBuilder {
     }
 
     /// The key under which a built player owns the collectable of the `KCollectionType` `kind`
-    /// keyed `key` (ASCII case ignored): a style, a costume, a secondary skin, or one of
-    /// [`COLLECTION_KINDS`] and [`OWNED_KINDS`]; `None` for any other, and for every collectable
-    /// of the kinds trvd gives none of (geode companions, mementos).
+    /// keyed `key` (ASCII case ignored): a style (also by its short name,
+    /// [`GearLooks::style_named`]), a costume, a secondary skin, or one of [`COLLECTION_KINDS`] and
+    /// [`OWNED_KINDS`]; `None` for any other, and for every collectable of the kinds trvd gives
+    /// none of (geode companions, mementos).
     #[must_use]
     pub fn collectable_key(&self, kind: i64, key: &str) -> Option<&str> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
         let named = |name: &&str| name.eq_ignore_ascii_case(key);
         match kind {
-            EQUIPMENT_APPEARANCE => self.looks.style(key).map(look::Style::name),
+            EQUIPMENT_APPEARANCE => self.looks.style_named(key).map(look::Style::name),
             SKIN => self.costumes.skin_names().find(named),
             SECONDARY_SKIN => self.costumes.secondary_names().find(named),
             _ => self.collectables_of(kind).into_iter().find(named),
@@ -1484,8 +1485,9 @@ impl PlayerBuilder {
     }
 
     /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it: one
-    /// of [`COLLECTION_KINDS`] and [`OWNED_KINDS`] by its prefab path, else a style, a costume or
-    /// a secondary skin by its name ([`PlayerBuilder::collectable_key`]).
+    /// of [`COLLECTION_KINDS`] and [`OWNED_KINDS`] by its prefab path, else a costume, a secondary
+    /// skin or a style by its name ([`PlayerBuilder::collectable_key`]), a costume's name before a
+    /// style's short name.
     #[must_use]
     pub fn kind_of(&self, key: &str) -> Option<i64> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1502,7 +1504,7 @@ impl PlayerBuilder {
                     .map(|((kind, _, _), _)| *kind)
             })
             .or_else(|| {
-                [EQUIPMENT_APPEARANCE, SKIN, SECONDARY_SKIN]
+                [SKIN, SECONDARY_SKIN, EQUIPMENT_APPEARANCE]
                     .into_iter()
                     .find(|kind| self.collectable_key(*kind, key).is_some())
             })
@@ -3032,27 +3034,15 @@ impl PlayerBuilder {
         profile: &PlayerProfile,
         container: &Container,
     ) -> Result<Body, BuildError> {
-        let extra = self
-            .looks
-            .restyled(profile)
-            .into_iter()
-            .map(|(at, restyle)| Ok((at, restyle.components()?)))
-            .collect::<Result<protocol::SlotOverrides, BuildError>>()?;
+        let extra = self.looks.restyled(profile);
         protocol::container_body_with(container, &extra, &self.items)
     }
 
-    /// The overrides a style puts over the class inventory's pieces of `profile`'s player, by
-    /// local slot, for the deltas that place them.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit its component, a bug here.
-    pub fn restyled(&self, profile: &PlayerProfile) -> Result<protocol::SlotOverrides, BuildError> {
-        self.looks
-            .restyled(profile)
-            .into_iter()
-            .map(|(at, restyle)| Ok((at, restyle.components()?)))
-            .collect()
+    /// The looks a style puts over the class inventory's pieces of `profile`'s player, by local
+    /// slot, for the deltas that place them.
+    #[must_use]
+    pub fn restyled(&self, profile: &PlayerProfile) -> protocol::SlotOverrides {
+        self.looks.restyled(profile)
     }
 }
 
@@ -3697,6 +3687,7 @@ fn synthetic_looks() -> GearLooks {
             blueprint: blade,
         },
         item_type: tables::item_type::WEAPON_MELEE,
+        group: String::new(),
     };
     GearLooks::from_parts(entries, items, vec![style])
 }
@@ -4567,6 +4558,7 @@ mod tests {
                 prefab: String::new(),
             },
             item_type: item_type::HAT,
+            group: String::new(),
         };
         let styles = vec![
             style("zq_hat.blueprint", appearance_type::HAT),

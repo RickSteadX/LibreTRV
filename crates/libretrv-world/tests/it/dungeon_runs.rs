@@ -59,8 +59,18 @@ fn large_kits() -> Kits {
     kits_of(KitKind::Dungeon)
 }
 
+/// [`large_kits`]' room with a lesser boss's spot (tag 3) in its corner, 4 blocks from its boss's.
+fn large_kits_with_lesser() -> Kits {
+    kits_tagged(KitKind::Dungeon, &[(3, [1, 1, 7])])
+}
+
 /// [`kits`]' room as a kit of type `kind`.
 fn kits_of(kind: KitKind) -> Kits {
+    kits_tagged(kind, &[])
+}
+
+/// [`kits_of`] with the tags `extra` too.
+fn kits_tagged(kind: KitKind, extra: &[(u8, [i32; 3])]) -> Kits {
     let path = PathBuf::from("room.blueprint");
     let floor = (0..9)
         .flat_map(|x| (0..9).map(move |z| (x, z)))
@@ -97,7 +107,10 @@ fn kits_of(kind: KitKind) -> Kits {
             tag(11, [6, 1, 3]),
             tag(7, [1, 1, 1]),
             tag(7, [7, 1, 1]),
-        ],
+        ]
+        .into_iter()
+        .chain(extra.iter().map(|&(number, pos)| tag(number, pos)))
+        .collect(),
         bounds: BoundingBox {
             min: [0, 0, 0],
             max: [8, 1, 8],
@@ -692,6 +705,195 @@ fn an_admins_kill_fells_a_woken_dungeons_boss_alone_and_it_clears() {
             .unwrap()
             .dungeon_cleared(dungeon.origin)
     );
+}
+
+/// A large dungeon's lesser boss, at its quest spot (tag 3), has its own quest, and its death ends
+/// it: the lair chest at the quest's rewards point (its cell + (0.5, 0, −0.5)), then the quest's
+/// end, while the dungeon's boss and its own quest stand (the owner's item 7: a 3-star dungeon's
+/// minor bosses dropped no chest).
+#[test]
+fn a_large_dungeons_lesser_boss_leaves_a_lair_chest_at_its_quests_end() {
+    use libretrv_world::kill_quests::QuestRole;
+    let mut t = harness_of(
+        Store::open_in_memory().unwrap(),
+        content_with_chest(),
+        large_kits_with_lesser,
+    );
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let ground = ground_of(tier_world, large_kits_with_lesser());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    assert_eq!(dungeon.class, KitClass::Large);
+    let spots = dungeon.spots();
+    let (_, lesser_at) = *spots.iter().find(|(s, _)| *s == Spot::Quest).unwrap();
+    let here = stand(lesser_at);
+    step(&mut t, [here[0] - 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
+    let elite = woke.iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(view) if view.home == lesser_at => Some(view.entity),
+        _ => None,
+    });
+    let elite = elite.expect("the lesser boss is born");
+    let quests: Vec<(QuestRole, [i32; 3])> = woke
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::KillQuestShown(quest) => Some((quest.role, quest.at)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        quests.contains(&(QuestRole::Lesser, lesser_at)),
+        "{quests:?}"
+    );
+    assert_eq!(quests.len(), 2, "the boss's quest and the lesser boss's");
+    // Killed alone: its chest at its quest's rewards point, then its quest's end.
+    let now = start + Duration::from_millis(1_200);
+    let killed = t.registry.kill_mobs(SessionId(1), 3.0, false, now).unwrap();
+    let killed: Vec<_> = killed.killed.iter().map(|mob| mob.entity).collect();
+    assert_eq!(killed, [elite]);
+    let mut told = Vec::new();
+    for step in 1..=25 {
+        told.extend(to(
+            &t.registry.tick(now + Duration::from_millis(40 * step)),
+            1,
+        ));
+    }
+    let rewards = [here[0], here[1], here[2] - 1.0];
+    let chest = told.iter().position(|event| {
+        matches!(event, WorldEvent::PropSpawned { prop: Prop::Chest(_, KitClass::Lair), position, .. } if *position == rewards)
+    });
+    let ended = told.iter().position(|event| {
+        matches!(event, WorldEvent::KillQuestEnded { quest, granted } if quest.role == QuestRole::Lesser && *granted == rewards)
+    });
+    let (Some(chest), Some(ended)) = (chest, ended) else {
+        panic!("{told:?}");
+    };
+    assert!(chest < ended, "the chest first");
+    // The dungeon is not cleared: its boss stands.
+    let instance = t.registry.instance(world).unwrap();
+    assert!(!instance.dungeon_cleared(dungeon.origin));
+    let boss_quest = told.iter().any(|event| {
+        matches!(event, WorldEvent::KillQuestEnded { quest, .. } if quest.role == QuestRole::Boss)
+    });
+    assert!(!boss_quest);
+}
+
+/// A lair whose boss spot drew Cursed Skulls stands their totem in place of its boss, naming its
+/// spot's quest, an assault: the Loot key starts the waves, the next comes once a wave's mobs are
+/// dead, and the last one's end ends the quest as the boss's death would: the totem goes, the lair
+/// chest stands at the quest's rewards point (its cell + (0.5, 0, −0.5)), then the quest's end, and
+/// the lair is cleared.
+#[test]
+fn a_lairs_cursed_skulls_start_on_the_loot_key_and_their_last_wave_ends_the_quest_with_its_chest() {
+    use libretrv_world::data::{Data, SkullShares};
+    use libretrv_world::kill_quests::{Objective, QuestRole};
+    use libretrv_world::skulls::Stage;
+    let mut content = Arc::unwrap_or_clone(content_with_chest());
+    let every = SkullShares {
+        lair: 1.0,
+        lesser: 0.0,
+    };
+    content.data = Arc::new(Data::clone(Data::builtin()).with_skulls(every));
+    let mut t = harness_with(Store::open_in_memory().unwrap(), Arc::new(content));
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(tier_world).mapped_dungeons().remove(0);
+    assert_eq!(dungeon.class, KitClass::Lair);
+    let (boss_at, _) = dungeon.boss_spot().unwrap();
+    let here = stand(boss_at);
+    step(&mut t, [here[0] - 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
+    let boss = woke
+        .iter()
+        .any(|event| matches!(event, WorldEvent::MobSpawned(view) if view.home == boss_at));
+    assert!(!boss, "no boss at the skulls' spot");
+    let totem = woke.iter().find_map(|event| match event {
+        WorldEvent::PropSpawned {
+            entity,
+            prop: Prop::Skulls,
+            position,
+            quest: Some(quest),
+            ..
+        } if *position == here => Some((*entity, *quest)),
+        _ => None,
+    });
+    let (totem, quest) = totem.expect("the totem stands at the boss spot");
+    let shown = woke.iter().find_map(|event| match event {
+        WorldEvent::KillQuestShown(shown) if shown.quest == quest => Some(shown.clone()),
+        _ => None,
+    });
+    let shown = shown.expect("its quest goes with its column");
+    assert_eq!(
+        (shown.role, shown.at, shown.ended),
+        (QuestRole::Lair, boss_at, false)
+    );
+    let Objective::Skulls(waves) = &shown.objective else {
+        panic!("an assault: {shown:?}");
+    };
+    assert_eq!(waves.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+    // The Loot key starts the first wave; each wave's mobs killed bring the next.
+    let mut now = start + Duration::from_millis(1_100);
+    let mut told = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
+    for (index, kinds) in waves.iter().enumerate() {
+        let wave = told.iter().rev().find_map(|event| match event {
+            WorldEvent::QuestChanged {
+                quest: changed,
+                stage: Stage::Wave { index: at, mobs },
+                ..
+            } if *changed == quest && *at == index => Some(mobs.clone()),
+            _ => None,
+        });
+        let wave = wave.unwrap_or_else(|| panic!("wave {index}: {told:?}"));
+        assert_eq!(wave.len(), kinds.len());
+        let killed = t
+            .registry
+            .kill_mobs(SessionId(1), 12.0, false, now)
+            .unwrap();
+        let killed: Vec<_> = killed.killed.iter().map(|mob| mob.entity).collect();
+        assert!(
+            wave.iter().all(|(mob, _)| killed.contains(mob)),
+            "{killed:?}"
+        );
+        told.clear();
+        for _ in 0..15 {
+            now += Duration::from_millis(40);
+            told.extend(to(&t.registry.tick(now), 1));
+        }
+    }
+    // The last wave's end: the totem goes, the chest at the rewards point, then the quest's end.
+    let rewards = [here[0], here[1], here[2] - 1.0];
+    let gone = told.iter().position(
+        |event| matches!(event, WorldEvent::PropRemoved { entity, .. } if *entity == totem),
+    );
+    let chest = told.iter().position(|event| {
+        matches!(event, WorldEvent::PropSpawned { prop: Prop::Chest(_, KitClass::Lair), position, .. } if *position == rewards)
+    });
+    let ended = told.iter().position(|event| {
+        matches!(event, WorldEvent::KillQuestEnded { quest: ended, granted } if ended.quest == quest && *granted == rewards)
+    });
+    let (Some(gone), Some(chest), Some(ended)) = (gone, chest, ended) else {
+        panic!("{told:?}");
+    };
+    assert!(
+        gone < chest && chest < ended,
+        "the totem, the chest, the quest's end"
+    );
+    let instance = t.registry.instance(world).unwrap();
+    assert!(instance.dungeon_cleared(dungeon.origin));
 }
 
 /// A dungeon's teleporters stand once and go with their map columns, as placed objects do: a
@@ -2129,6 +2331,101 @@ fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_an
     assert!(finds(3).is_empty());
 }
 
+/// A lair chest's pieces at zone level 8 each wear a style of the Legendary group, the rarity
+/// they were drawn at, or of the group of the chest's biome, about as often (data/loot.yaml's
+/// `gear.looks`), and never one of a costume's, a style vault's or a style in progress, though
+/// the hat pool holds them.
+#[test]
+fn a_chests_pieces_wear_their_rarity_s_or_their_biome_s_styles_alone() {
+    use libretrv_content::tables::{Appearance, Equip, Gear, ItemCatalog, ItemDef, LootSpec};
+    use libretrv_content::tables::{Prefab, Prefabs, appearance_type, item_type};
+    use libretrv_content::tables::{prefab_key, slot_type};
+    let data = libretrv_world::data::Data::builtin();
+    let chest = Prefab {
+        path: prefab_key(data.prop_prefab(LAIR_CHEST)),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        loot: Some(LootSpec {
+            count: 40.0,
+            ..LAIR_LOOT
+        }),
+        ..Default::default()
+    };
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    // One hat style in each rarity's and biome's group, and in three groups no piece may wear.
+    let looks = &data.loot().gear.looks;
+    let barred = ["Costume Hat Styles", "Hat Style Vault", "InProgress"].map(String::from);
+    let groups = (looks.rarities.values().chain(looks.biomes.values()))
+        .cloned()
+        .chain(barred);
+    let style = |group: &str| Appearance {
+        blueprint: format!("{group}.blueprint"),
+        name_key: format!("$zq_{group}_name"),
+        description_key: String::new(),
+        appearance_type: appearance_type::HAT,
+        tags: Vec::new(),
+        prefab: String::new(),
+    };
+    let groups = groups
+        .map(|group| (group.clone(), vec![style(&group)]))
+        .collect();
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs([chest]));
+    let mut content = content.with_items(ItemCatalog::from_items(vec![hat]));
+    content.style_groups = [(item_type::HAT, groups)].into();
+    let (mut t, world, alice, (_, at), now) = chest_world(Arc::new(content), 8);
+    step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+    let mut told = Vec::new();
+    for hit in 1..=3 {
+        let at = now + Duration::from_millis(500 * hit);
+        let swing = Strike::Swing { yaw: None };
+        let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+        told.extend(to(&struck.unwrap().events, 1));
+    }
+    // Each piece's group, by its style's model.
+    let mut worn = std::collections::BTreeMap::new();
+    for event in &told {
+        if let WorldEvent::LootSpawned(cube) = event
+            && cube.owner == alice
+            && let libretrv_world::ItemData::Gear(gear) = &cube.data
+        {
+            let look = gear.look.as_ref().expect("a piece with no style");
+            let group = look.blueprint.trim_end_matches(".blueprint").to_owned();
+            *worn.entry(group).or_insert(0) += 1;
+        }
+    }
+    // The chest's biome: its dungeon's zone's.
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (hex, _) = ground.mapped_dungeons().remove(0);
+    let biome = ground.recipe().zones[ground.layout().zone_of(hex).unwrap()].biome;
+    let biome = looks
+        .biomes
+        .get(&biome)
+        .expect("a chest in a biome with no styles");
+    let seen: std::collections::BTreeSet<&str> = worn.keys().map(String::as_str).collect();
+    assert_eq!(seen, [biome.as_str(), "Legendary"].into(), "{worn:?}");
+    assert_eq!(worn.values().sum::<i32>(), 40, "{worn:?}");
+    assert!((10..=30).contains(&worn[biome]), "{worn:?}");
+}
+
 /// A large dungeon's boss at zone level 8 leaves the large chest, which gives each player near it
 /// three pieces and data/loot_tags.yaml's `dungeonchest` rows, Gearcrafter's Vaults and the zone's
 /// gem box, and no Glim; a lair's chest at zone 1 gives neither a vault, a gem box nor a Chaos
@@ -2828,11 +3125,13 @@ fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_c
     }
 }
 
-/// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`,
-/// and Alice, Bob and Carol in it, every class of Alice's at level 22 and of the others' at 30.
+/// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`, its
+/// lairs' bosses all bosses (no Cursed Skulls), and Alice, Bob and Carol in it, every class of
+/// Alice's at level 22 and of the others' at 30.
 fn xp_world(data: Arc<libretrv_world::data::Data>) -> (Harness, [EntityId; 3]) {
+    use libretrv_world::data::{Data, SkullShares};
     let mut content = Arc::unwrap_or_clone(content_for_shots(1.0, 3.0));
-    content.data = data;
+    content.data = Arc::new(Data::clone(&data).with_skulls(SkullShares::NONE));
     let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
     let zone = ZoneLevel::new(12).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();

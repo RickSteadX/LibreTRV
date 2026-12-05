@@ -472,8 +472,8 @@ pub struct MobSeed {
     /// How its mind works: the AI tuning of [`MobSeed::new`]'s data, which its brain keeps. The
     /// instance and the host read the same values from the registry's data, so it is that data's.
     pub(crate) ai: Ai,
-    /// Its moves ([`BossMove`]) when its prefab has several ability sequences; empty for one with
-    /// one, which swings its basic attack.
+    /// Its moves ([`BossMove`]) when its prefab has several ability sequences; for one with one,
+    /// its move where [`MobKind::of`] gives one, else none: it swings its basic attack.
     pub moves: Vec<BossMove>,
     /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which draws its sequences
     /// instead ([`BossPlan`]).
@@ -564,14 +564,16 @@ pub struct BossMove {
     pub slot: u8,
     /// Its weight in a draw (its sequence's f2).
     pub weight: u32,
-    /// It is drawn only for a target this near, in blocks.
+    /// It is drawn only for a target this near, in blocks; where it lands itself, not thrown,
+    /// with its body level with the mob's (`Brain::within`).
     pub reach: f32,
-    /// It hits a player this near where it lands, in blocks.
+    /// It hits a player this near, in blocks, where it lands itself, not thrown: with its body
+    /// level with the mob's (`Brain::within`).
     pub area: f32,
     /// From the move to its hit.
     pub delay: Duration,
-    /// A thrown move lands where the target stood when it was thrown; any other where the boss
-    /// stands.
+    /// Its ability throws or shoots: off the engine, it fires its projectile at its delay
+    /// (`Act::Fire`); any other lands where the boss stands.
     pub thrown: bool,
     /// Its hit as a multiple of the boss's swing.
     pub power: f32,
@@ -584,12 +586,12 @@ pub struct BossMove {
     /// How long its ability cools from the move: 0x6C f23, 0x10E s1 f3, 0x184 s1 f17 or 0x78 s1
     /// f24, or a 0x164's s1 f8 from its use's end (FACT `FUN_14063b1b0`, `FUN_14075cd50`).
     pub cooldown: Duration,
-    /// Whether a mob that draws uses it on the engine (`crate::ability_entities`): its sequence's
-    /// every ability a mob's use the engine runs whole, with its swing read, its shots read whole
-    /// ([`libretrv_content::tables::ShotTimes::whole`]) or its 0x164's states read, each key its states
-    /// fire run whole ([`Readiness::of_brain_use`], [`CreatureKeys::runs`]), and each creature its
-    /// chain bears as a mob ([`Prefabs::reach_mob`]) one of the roster's, which alone can be born;
-    /// else it lands as above (ours, the gate per sequence).
+    /// Whether a mob uses it on the engine (`crate::ability_entities`), drawn or picked: its
+    /// sequence's every ability a mob's use the engine runs whole, with its swing read, its shots
+    /// read whole ([`libretrv_content::tables::ShotTimes::whole`]) or its 0x164's states read,
+    /// each key its states fire run whole ([`Readiness::of_brain_use`], [`CreatureKeys::runs`]),
+    /// and each creature its chain bears as a mob ([`Prefabs::reach_mob`]) one of the roster's,
+    /// which alone can be born; else it lands as above (ours, the gate per sequence).
     pub engine: bool,
     /// Whether it aims at nothing, a 0x10E with no 0x1B0 of its own: its sequence goes on to it
     /// when its target is lost (ours).
@@ -781,7 +783,8 @@ pub struct MobKind {
     pub gravity: f32,
     /// Its melee reach ([`MobSeed::reach`]).
     pub reach: f32,
-    /// A boss's moves ([`BossMove`]); empty for any other mob.
+    /// A boss's moves ([`BossMove`]), its sequences' first, or the one move thrown on the engine
+    /// of a mob of one sequence and no plan; empty for any other mob.
     pub moves: Vec<BossMove>,
     /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which a roster birth draws
     /// by.
@@ -922,7 +925,7 @@ impl MobKind {
                 }
             })
             .collect();
-        let moves = if prefab.sequences.len() > 1 {
+        let moves: Vec<BossMove> = if prefab.sequences.len() > 1 {
             sequences
                 .iter()
                 .filter_map(|s| s.moves.first())
@@ -930,6 +933,17 @@ impl MobKind {
                 .collect()
         } else {
             Vec::new()
+        };
+        // One sequence's move thrown on the engine, which a mob of no plan shoots or throws as a
+        // mob of moves picks them rather than swing its plain attack (ours: a `shooterBasic`'s
+        // roster birth, which does not draw).
+        let single = match &sequences[..] {
+            [only] => only
+                .moves
+                .first()
+                .copied()
+                .filter(|mv| mv.thrown && mv.engine),
+            _ => None,
         };
         let stays = prefab
             .tags
@@ -1006,6 +1020,10 @@ impl MobKind {
             _ => None,
         };
         let attack = ranged.map_or(MobAttack::Melee, MobAttack::Ranged);
+        let moves = match single {
+            Some(mv) if plan.is_none() && attack == MobAttack::Melee => vec![mv],
+            _ => moves,
+        };
         Self {
             attack,
             bounds: prefab.bounds.unwrap_or(MOB_BOUNDS),
@@ -1747,6 +1765,9 @@ pub(crate) enum Act {
     /// Its swing lands on the player entity `target`, with `power` times its swing's damage (1
     /// but for a boss's moves).
     Hit { target: EntityId, power: f32 },
+    /// Its thrown move of `slot` off the engine fires its ability's projectile, which lands and
+    /// hits where it meets (`Sim::fallback_fire`).
+    Fire { slot: u8 },
     /// It came home and heals: `Sim::tick_mobs` regenerates its vitals until they are whole
     /// ([`Brain::healed`]).
     Home,
@@ -1979,12 +2000,18 @@ pub(crate) struct Brain {
     /// xorshift64 state, seeded from the entity id: each mob wanders its own way, the same way
     /// each run.
     rng: u64,
-    /// Its moves ([`BossMove`]); empty for a mob of one ability sequence.
+    /// Its moves ([`BossMove`]); empty for a mob of one ability sequence that swings its basic
+    /// attack.
     moves: Vec<BossMove>,
+    /// Whether each of its moves' gates finds its target, where `Sim` read them
+    /// ([`Brain::hold`]): empty when read without a target; `None` never read.
+    move_gates: Option<Vec<bool>>,
     /// Whether it is a dungeon's boss ([`MobSeed::boss`]).
     boss: bool,
-    /// A boss's move on its way: when it lands, on whom, the move, and where a thrown one lands.
-    boss_swing: Option<(Instant, EntityId, BossMove, Option<[f32; 3]>)>,
+    /// A boss's move on its way: when it lands, on whom, and the move; for a thrown one off the
+    /// engine, when it fires ([`Act::Fire`]); for one on the engine, its use's end, landing
+    /// nothing itself.
+    boss_swing: Option<(Instant, EntityId, BossMove)>,
     /// Its draws, for a mob that draws its sequences.
     drawing: Option<Box<Drawing>>,
     /// The factor its effects put on its speed ([`sheet::MobSheet::movement_factor`]), 1 without
@@ -2118,6 +2145,7 @@ impl Brain {
             held: None,
             rng: entity.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             moves: seed.moves.clone(),
+            move_gates: None,
             boss: seed.boss,
             boss_swing: None,
             drawing: seed.plan.as_ref().map(|plan| {
@@ -2230,11 +2258,33 @@ impl Brain {
     }
 
     /// Whether each of its plan's sequences' conditions holds now, and its gate of no shape finds
-    /// its target ([`BossSequence::first`]).
+    /// its target ([`BossSequence::first`]); for a mob of moves and no plan, whether each move's
+    /// gate finds it ([`Brain::moves`]), none with no target.
     pub(crate) fn hold(&mut self, holds: Vec<bool>) {
-        if let Some(drawing) = &mut self.drawing {
-            drawing.holds = holds;
+        match &mut self.drawing {
+            Some(drawing) => drawing.holds = holds,
+            None => self.move_gates = Some(holds),
         }
+    }
+
+    /// Its moves, which it picks by their reach rather than draws by a plan ([`BossMove`]).
+    pub(crate) fn moves(&self) -> &[BossMove] {
+        if self.drawing.is_some() {
+            &[]
+        } else {
+            &self.moves
+        }
+    }
+
+    /// Whether a target with feet at `at` stands within `reach` of it, with feet at `here`, for a
+    /// swing or move it lands itself rather than on the engine: on the ground plane, its body (a
+    /// column of [`MOB_HEIGHT`]) overlapping its own box's height. Ours, the tightest rule that
+    /// still lets a level mob hit, for a shape of no read: the exe's melee hit is its shape met by
+    /// the body in space, with no test of the blocks between (FACT 0x6C, `FUN_14076e360`,
+    /// `FUN_14076f060`).
+    fn within(&self, here: [f32; 3], at: [f32; 3], reach: f32) -> bool {
+        let overlaps = at[1] <= here[1] + self.bounds[1] && here[1] <= at[1] + MOB_HEIGHT;
+        distance(here, at) <= reach && overlaps
     }
 
     /// The ability of a shooting mob's shot due at `now`, its target at `there` within its range:
@@ -2526,14 +2576,24 @@ impl Brain {
         Some(next)
     }
 
-    /// A boss's move for a target `away` blocks off: a draw by weight among the moves whose reach
-    /// covers it ([`BossMove`]).
-    fn pick_move(&mut self, away: f32) -> Option<BossMove> {
-        let fit: Vec<BossMove> = self
-            .moves
-            .iter()
-            .copied()
-            .filter(|mv| away <= mv.reach && mv.weight > 0)
+    /// A boss's move for a target at `at` from `here`: a draw by weight among the moves whose
+    /// reach covers it ([`BossMove`]), [`Brain::within`] it too but for a thrown one, and whose
+    /// gate finds it where `Sim` read them ([`Brain::hold`]); none at the tick it took its target,
+    /// its gates read without one.
+    fn pick_move(&mut self, here: [f32; 3], at: [f32; 3]) -> Option<BossMove> {
+        let gates = self.move_gates.as_deref();
+        if gates.is_some_and(|gates| gates.len() != self.moves.len()) {
+            return None;
+        }
+        let away = self.band(here, at);
+        let fit: Vec<BossMove> = (self.moves.iter().copied().enumerate())
+            .filter(|&(index, mv)| {
+                away <= mv.reach
+                    && mv.weight > 0
+                    && gates.is_none_or(|gates| gates[index])
+                    && (mv.thrown || self.within(here, at, mv.reach))
+            })
+            .map(|(_, mv)| mv)
             .collect();
         let total: u32 = fit.iter().map(|mv| mv.weight).sum();
         if total == 0 {
@@ -3163,7 +3223,8 @@ impl Brain {
     }
 
     /// A boss's part of a chase tick ([`BossMove`]): its move on its way lands, and when it may it
-    /// draws its next for the target at `at` and stops to make it. Returns whether it made one.
+    /// draws its next for the target at `at` and stops to make it, on the engine where it runs
+    /// there, standing to its use's end. Returns whether it made one.
     fn boss_move(
         &mut self,
         now: Instant,
@@ -3173,16 +3234,18 @@ impl Brain {
         players: &[(EntityId, [f32; 3])],
         acts: &mut Vec<Act>,
     ) -> bool {
-        if let Some((lands, on, mv, spot)) = self.boss_swing
+        if let Some((lands, on, mv)) = self.boss_swing
             && now >= lands
         {
             self.boss_swing = None;
-            let centre = spot.unwrap_or(here);
-            if players.iter().any(|(entity, p)| {
-                *entity == on
-                    && distance(centre, *p) <= mv.area
-                    && (p[1] - centre[1]).abs() <= self.ai.hit_height * 2.0
-            }) {
+            if mv.engine {
+                // The engine lands it.
+            } else if mv.thrown {
+                acts.push(Act::Fire { slot: mv.slot });
+            } else if players
+                .iter()
+                .any(|(entity, p)| *entity == on && self.within(here, *p, mv.area))
+            {
                 acts.push(Act::Hit {
                     target: on,
                     power: mv.power,
@@ -3198,18 +3261,23 @@ impl Brain {
             // It stands in its move.
             return self.boss_swing.is_some();
         }
-        let away = self.band(here, at);
-        let Some(mv) = self.pick_move(away) else {
+        let Some(mv) = self.pick_move(here, at) else {
             return false;
         };
         self.set_motion(now, here, [0.0; 3], acts);
         self.face(now, here, at, acts);
-        self.next_swing = now + mv.delay + self.ai.boss_recovery;
+        let lands = if mv.engine { mv.lasts } else { mv.delay };
+        self.next_swing = now + lands + self.ai.boss_recovery;
         self.engaged = now;
-        self.boss_swing = Some((now + mv.delay, target, mv, mv.thrown.then_some(at)));
-        acts.push(Act::Swing {
-            target,
-            slot: mv.slot,
+        self.boss_swing = Some((now + lands, target, mv));
+        let slot = mv.slot;
+        acts.push(if mv.engine {
+            Act::Use {
+                target: Some(target),
+                slot,
+            }
+        } else {
+            Act::Swing { target, slot }
         });
         true
     }
@@ -3277,7 +3345,7 @@ impl Brain {
             self.next_swing = drawing.ends + drawing.action;
         }
         if !mv.engine {
-            self.boss_swing = Some((now + mv.delay, target, mv, mv.thrown.then_some(at)));
+            self.boss_swing = Some((now + mv.delay, target, mv));
         }
         if !self.on_course() {
             self.face(now, here, at, acts);
@@ -3349,12 +3417,17 @@ impl Brain {
             )
         };
         let cools = |mv: &BossMove| drawing.cooling.get(&mv.slot).is_some_and(|&to| now < to);
+        // A move it lands itself, not thrown, only within its reach.
+        let lands = |mv: &BossMove| mv.engine || mv.thrown || self.within(here, at, mv.reach);
         let open: Vec<&BossSequence> = (drawing.plan.sequences.iter())
             .zip(&drawing.holds)
             .enumerate()
             .filter(|&(index, (sequence, &holds))| {
                 let gate = sequence.gate.as_ref();
-                holds && sequence.weight > 0 && gate.is_none_or(|gate| finds(index, gate))
+                holds
+                    && sequence.weight > 0
+                    && gate.is_none_or(|gate| finds(index, gate))
+                    && sequence.moves.first().is_none_or(lands)
             })
             .map(|(_, (sequence, _))| sequence)
             .filter(|sequence| !sequence.moves.iter().any(cools))
@@ -3480,11 +3553,10 @@ impl Brain {
             && now >= lands
         {
             self.swing = None;
-            if players.iter().any(|(entity, at)| {
-                *entity == on
-                    && distance(here, *at) <= self.ai.hit_reach
-                    && (at[1] - here[1]).abs() <= self.ai.hit_height
-            }) {
+            if players
+                .iter()
+                .any(|(entity, at)| *entity == on && self.within(here, *at, self.ai.hit_reach))
+            {
                 acts.push(Act::Hit {
                     target: on,
                     power: 1.0,
@@ -3493,8 +3565,7 @@ impl Brain {
         }
         let away = self.band(here, at);
         // A melee mob swings at a target level with it.
-        let swings =
-            self.attack == MobAttack::Melee && (at[1] - here[1]).abs() <= self.ai.hit_height;
+        let swings = self.attack == MobAttack::Melee && self.within(here, at, self.reach);
         if self.has_moves() {
             if self.boss_move(now, here, at, target, players, acts) {
                 return;

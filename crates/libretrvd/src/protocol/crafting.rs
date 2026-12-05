@@ -195,8 +195,8 @@ pub fn crafting_complete() -> RawMessage {
 }
 
 /// `OnConsumed (i64 0, uint 0)` on the collectable component of `item`, a recipe item in
-/// `container` whose recipes the player learnt ([`item_rpc_reply`], as the dragon souls' was
-/// answered, OBSERVED); both values' meanings are UNKNOWN, the second 0 shows the client's collection prompt
+/// `container` whose recipes the player learnt ([`item_rpc_reply`], in the dragon souls' form,
+/// OBSERVED); both values' meanings are UNKNOWN, the second 0 shows the client's collection prompt
 /// (FACT, `FUN_140237640`).
 #[must_use]
 pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
@@ -207,6 +207,22 @@ pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
         net_event::ON_CONSUMED,
         net_event::COLLECTABLE_COMPONENT_ID.into(),
         &[Param::Int64(0), Param::Uint(0)],
+    )
+}
+
+/// `OnConsumed (i64 own)` on the dragon soul component of `item`, a soul in `container` used up
+/// by the own entity `own` ([`item_rpc_reply`]): the client plays the soul's sound and particle on
+/// `own` and shows "Ascended {0} {1} Dragon Souls" (FACT, `FUN_14024a150`, `FUN_140249e00`;
+/// OBSERVED 4 of 4, the hub golden, with the request's field 4).
+#[must_use]
+pub fn soul_consumed(own: u64, container: u32, item: i64) -> RawMessage {
+    item_rpc_reply(
+        own,
+        container,
+        item,
+        net_event::ON_CONSUMED,
+        net_event::DRAGON_SOUL_COMPONENT_ID.into(),
+        &[Param::Int64(own.cast_signed())],
     )
 }
 

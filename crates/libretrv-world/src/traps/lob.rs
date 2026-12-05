@@ -82,6 +82,22 @@ pub(crate) fn pick(
     reaches(blocks, (from, velocity, gravity), there, THROWN_NEAR).then_some(taken)
 }
 
+/// Whether `lobs` from `from` at `speed` under `gravity` hold one that the arc rule `arc` takes
+/// over `blocks`, as a `Throw` gate asks (FACT `FUN_1408865d0`): any clear one for 0, else
+/// [`pick`]'s.
+pub(crate) fn finds(
+    blocks: &Blocks<'_>,
+    from: [f32; 3],
+    lobs: &[Lob],
+    ways: (f32, f32),
+    arc: i64,
+) -> bool {
+    match arc {
+        0 => cycled(blocks, from, lobs, ways, 0.0).is_some(),
+        arc => pick(blocks, from, lobs, ways, arc).is_some(),
+    }
+}
+
 /// The lob of `lobs` from `from` at `speed` under `gravity` that the arc rule 0 takes over
 /// `blocks` (FACT `FUN_1408865d0`): from the one the share `roll` of them picks, in a cycle, the
 /// last whose path passes within √2 of where its target will be; else none.

@@ -25,10 +25,12 @@
 //! are per player ([`DealBook`]), windows and sales govern listing and prices ([`Sales`]), and
 //! `world.store` adds or replaces rows ([`StoreData::with_file`]).
 //!
-//! The load check drops, with a warning, a product of an item the install lacks or trvd has no use
-//! for ([`Uses`]), of a collectable or recipe players cannot own, or whose name, description or
-//! image the install lacks ([`WorldContent::shown`]). Grant targets go on the wire as trvd's
-//! players own them.
+//! The load check drops, with a warning, a product of an item the install lacks ([`Uses`]), of a
+//! collectable or recipe players cannot own, or whose name, description or image the install lacks
+//! ([`WorldContent::shown`]); an item trvd runs no use of yet is sold all the same. Grant targets
+//! go on the wire as trvd's players own them. A row's `also` lists it on more tabs, as the
+//! official books list a pack on its own tab and on Deals, a costume on Style and on Costumes
+//! (OBSERVED, S1).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -63,6 +65,10 @@ pub const GRANT_ITEM: i64 = 5;
 /// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]): a new account's bags a step
 /// bigger (`libretrv_world::new_start`).
 pub const GRANT_EXPANSION: i64 = 22;
+/// `KGrantType` Equipment (FACT, as [`GRANT_RECIPE`]): a style, by its whole blueprint name.
+pub const GRANT_EQUIPMENT: i64 = 7;
+/// `KGrantType` Skin (FACT, as [`GRANT_RECIPE`]): a costume.
+pub const GRANT_SKIN: i64 = 8;
 /// `KGrantType` AuctionSlot (FACT, as [`GRANT_RECIPE`]): one more Marketplace listing slot, the
 /// store's `MARKETPLACE_SLOT` (`libretrv_world::market::BOUGHT_SLOTS_KEY`).
 pub const GRANT_AUCTION_SLOT: i64 = 24;
@@ -90,13 +96,15 @@ const MOST_LISTED: usize = 157;
 
 /// The collectables a grant names: the collection table, the `KGrantType`, and the
 /// `KCollectionType` the client's handler finds by the grant type's name (FACT: the two enums,
-/// `FUN_140652c00`).
-const COLLECTABLES: [(&str, i64, i64); 13] = [
+/// `FUN_140652c00`; Equipment's is EquipmentAppearance, a costume's styles).
+const COLLECTABLES: [(&str, i64, i64); 16] = [
     ("recipe", GRANT_RECIPE, 1),
     ("pet", 2, 3),
     ("mount", 3, 2),
-    ("skin", 8, 4),
+    ("equipment", GRANT_EQUIPMENT, 0),
+    ("skin", GRANT_SKIN, 4),
     ("cart", 10, 5),
+    ("flask", 11, 6),
     ("wings", 12, 7),
     ("tome", 13, 8),
     ("boat", 14, 9),
@@ -105,6 +113,7 @@ const COLLECTABLES: [(&str, i64, i64); 13] = [
     ("flaskeffect", 18, 13),
     ("aura", 23, 15),
     ("badge", 25, 14),
+    ("secondaryskin", 28, 17),
 ];
 
 /// `KGrantType` Collectable, which names a collectable of any kind (FACT, as [`GRANT_RECIPE`]).
@@ -249,9 +258,9 @@ pub struct ProductRow {
     /// What it gives: each prefab and its count.
     #[serde(default)]
     pub items: BTreeMap<String, u32>,
-    /// What else it gives: each `KGrantType` and its target.
+    /// What else it gives: each `KGrantType` and its target or targets.
     #[serde(default)]
-    pub grants: BTreeMap<i64, String>,
+    pub grants: BTreeMap<i64, Targets>,
     /// Its name key, when not by the rule.
     pub name: Option<String>,
     /// Its description key, when not by the rule; empty for none.
@@ -284,9 +293,34 @@ pub struct ProductRow {
     /// Whether it is a pack, drawn on a pack's tile, as its art is (f26; [`PACK_KIND`]).
     #[serde(default)]
     pub pack: bool,
+    /// The other tabs that list it, where its home is its row's, else that tab (OBSERVED, S1: a
+    /// costume's home is the book's, STYLE or COSTUMES, 63 of 63; a pack on Deals keeps its own,
+    /// 7 of 7).
+    #[serde(default)]
+    pub also: Vec<String>,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
+}
+
+/// A row's targets of one `KGrantType`: one, or a list of them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Targets {
+    /// One target.
+    One(String),
+    /// Several.
+    Many(Vec<String>),
+}
+
+impl Targets {
+    /// Each target.
+    fn each(&self) -> &[String] {
+        match self {
+            Self::One(target) => std::slice::from_ref(target),
+            Self::Many(targets) => targets,
+        }
+    }
 }
 
 /// A named list of data/store.yaml: what an admin's grant of its entitlement
@@ -299,9 +333,9 @@ pub struct ListRow {
     /// What it gives: each prefab and its count.
     #[serde(default)]
     pub items: BTreeMap<String, u32>,
-    /// What else it gives: each `KGrantType` and its target.
+    /// What else it gives: each `KGrantType` and its target or targets.
     #[serde(default)]
-    pub grants: BTreeMap<i64, String>,
+    pub grants: BTreeMap<i64, Targets>,
     /// The credits it gives.
     #[serde(default)]
     pub gives_credits: u32,
@@ -442,6 +476,9 @@ impl StoreData {
                 window: window.map(Option::flatten),
                 value: row.value,
                 pack: row.pack || row.tab.as_deref() == Some(DEALS),
+                also: (row.also.iter())
+                    .map(|tab| (tab.clone(), row.home.clone().unwrap_or_else(|| tab.clone())))
+                    .collect(),
                 ..Product::default()
             });
         }
@@ -526,18 +563,51 @@ impl StoreData {
     }
 }
 
+/// `product`, when it gives a costume (8 Skin) and no style (7 Equipment), with the styles named
+/// after each of its costumes ([`super::Costumes::pieces_by_name`], INFERRED), logged; a row
+/// that lists styles keeps them as they are.
+fn with_named_pieces(mut product: Product, players: &PlayerBuilder) -> Product {
+    let kinds = || product.grants.iter().map(|(kind, ..)| *kind);
+    if !kinds().any(|kind| kind == GRANT_SKIN) || kinds().any(|kind| kind == GRANT_EQUIPMENT) {
+        return product;
+    }
+    let (costumes, looks) = (players.costumes(), players.looks());
+    let named = product
+        .grants
+        .iter()
+        .filter(|(kind, ..)| *kind == GRANT_SKIN);
+    let mut pieces: Vec<&str> = Vec::new();
+    for (_, costume, _) in named {
+        for piece in costumes.pieces_by_name(looks, costume) {
+            if !pieces.contains(&piece) {
+                pieces.push(piece);
+            }
+        }
+    }
+    if !pieces.is_empty() {
+        let named = pieces.join(", ");
+        info!(product = %product.id, pieces = %named, "a costume row without styles gets its pieces by name");
+        let grants = pieces
+            .into_iter()
+            .map(|piece| (GRANT_EQUIPMENT, piece.to_owned(), 1));
+        product.grants.extend(grants);
+    }
+    product
+}
+
 /// The grants of a row's `items`, each an Item grant of its count, then of its other `grants`, one
 /// each.
 fn row_grants(
     items: &BTreeMap<String, u32>,
-    grants: &BTreeMap<i64, String>,
+    grants: &BTreeMap<i64, Targets>,
 ) -> Vec<(i64, String, u32)> {
     let items = items
         .iter()
         .map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
-    let others = grants
-        .iter()
-        .map(|(kind, target)| (*kind, target.clone(), 1));
+    let others = grants.iter().flat_map(|(kind, targets)| {
+        let targets = targets.each().iter();
+        targets.map(|target| (*kind, target.clone(), 1))
+    });
     items.chain(others).collect()
 }
 
@@ -610,6 +680,8 @@ pub struct Product {
     /// Whether it is a pack: its row's say, or a row of the Deals tab, whose official products
     /// carry the mark too (OBSERVED, 39 of S1's 45).
     pub pack: bool,
+    /// The other tabs that list it, each with its home there.
+    pub also: Vec<(String, String)>,
 }
 
 /// What [`Catalog::claimed`] gives of a claim's items.
@@ -679,16 +751,16 @@ impl Product {
         Ok(conveyance(keys, &book, None, self.grants()?)?.encode())
     }
 
-    /// The product, an `MTXProduct`, and for one of items only its entitlement, an
-    /// `MTXEntitlement` (module docs); with months, a Patron tile's (OBSERVED, every Patron
-    /// product; its f19 `PATRON` never travels by the schema and has no reader, FACT), with a value
-    /// its sticker's in f24 (FACT).
-    fn objects(&self, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
+    /// The product of the home `home`, an `MTXProduct`, and for one of items only its
+    /// entitlement, an `MTXEntitlement` (module docs); with months, a Patron tile's (OBSERVED,
+    /// every Patron product; its f19 `PATRON` never travels by the schema and has no reader,
+    /// FACT), with a value its sticker's in f24 (FACT).
+    fn objects(&self, home: &str, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
         let [name, description] = &self.keys;
         let prices = prices_of(self.prices)?;
         let keys = [self.id.as_str(), name, description];
         let grants = self.grants()?;
-        let (home, once) = (&self.home, self.once.as_deref());
+        let once = self.once.as_deref();
         let items = self.grants.iter().all(|(kind, ..)| *kind == GRANT_ITEM);
         let (mut product, granted) = if items && !boost && !grants.is_empty() {
             let product = listed(keys, &self.image, prices, home, None, once)?;
@@ -723,8 +795,8 @@ impl Product {
     }
 }
 
-/// Why trvd serves no use of an item, by its path, as the store's load check has it for an item
-/// it sells; `None` when it serves one.
+/// Why trvd serves no use of an item, by its path; `None` when it serves one. The contests pay out
+/// only such items; the store sells any the install holds ([`Uses::served`]).
 pub(crate) fn item_refusal<'a>(
     content: &'a WorldContent,
     players: &'a PlayerBuilder,
@@ -801,11 +873,13 @@ impl<'a> Uses<'a> {
     }
 
     /// The target of the grant of `KGrantType` `kind` naming `target` as trvd serves it: an
-    /// item's path, a collectable's or a recipe's key, an exe class's enum name; or why not.
+    /// item's path, a collectable's or a recipe's key, an exe class's enum name; or why not. An
+    /// item the install holds is served whether or not trvd runs its use yet: buying it puts it
+    /// in the bag (the owner's rule, 2026-12-05: the store keeps what is not built yet).
     fn served(&self, kind: i64, target: &str) -> Result<String, &'static str> {
         let recipes = &self.content.recipes;
         let owned = match kind {
-            GRANT_ITEM => return self.refusal(target).map_or(Ok(target.to_owned()), Err),
+            GRANT_ITEM => return self.lacked(target).map_or(Ok(target.to_owned()), Err),
             GRANT_RECIPE => recipes.get(target).map(|recipe| recipe.id.as_str()),
             GRANT_PLAYER_CLASS => enum_name(target),
             GRANT_EXPANSION | GRANT_AUCTION_SLOT => Some(""),
@@ -834,7 +908,7 @@ impl<'a> Uses<'a> {
 
     /// The tradable copies of the items of `product`, which buying it for trade gives: each bound
     /// item's path without `_notrade`, an item the install holds, which trades by trvd's rule
-    /// (`libretrv_world::trade::trade_flag`) and which trvd sells; an item that trades already
+    /// (`libretrv_world::trade::trade_flag`); an item that trades already
     /// itself. None for a product of other grants or of the Deals tab (whose deals each player
     /// claims), an item with no such copy, or items that all trade already (ours: the official
     /// rule is the server's, UNKNOWN).
@@ -857,7 +931,7 @@ impl<'a> Uses<'a> {
                 item.clone()
             } else {
                 let copy = item.replacen(NOTRADE, "", 1);
-                if copy == *item || !trades(&copy) || self.refusal(&copy).is_some() {
+                if copy == *item || !trades(&copy) || self.lacked(&copy).is_some() {
                     return Vec::new();
                 }
                 copy
@@ -869,7 +943,15 @@ impl<'a> Uses<'a> {
         if bound { copies } else { Vec::new() }
     }
 
-    /// Why trvd cannot sell the item at `path`; `None` when it can.
+    /// Why the store cannot sell the item at `path`: the install lacks it; `None` when it holds
+    /// it.
+    fn lacked(&self, path: &str) -> Option<&'static str> {
+        let held = self.content.items.get(path).is_some();
+        (!held).then_some("an item the install lacks")
+    }
+
+    /// Why trvd serves no use of the item at `path`, for what pays out only items it serves (the
+    /// contests' rewards); `None` when it serves one.
     fn refusal(&self, path: &str) -> Option<&'static str> {
         let (content, book) = (self.content, &self.content.lootboxes);
         let Some(def) = content.items.get(path) else {
@@ -1037,7 +1119,7 @@ impl Catalog {
             warn!(%op, %stat, "a Patron stat trvd does not know, left out");
         }
         let offered = data.products().into_iter().chain(data.families(content));
-        let offered: Vec<Product> = offered.collect();
+        let offered: Vec<Product> = offered.map(|p| with_named_pieces(p, players)).collect();
         let uses = Uses::of(content, players, &offered);
         let (mut tabs, mut products) = (BTreeMap::<_, Vec<Listing>>::new(), BTreeMap::new());
         let mut deals = Vec::new();
@@ -1050,9 +1132,13 @@ impl Catalog {
             });
         for product in offered {
             if let Some(tab) = &product.tab {
-                let (offer, granted) = product.objects(uses.boosts(&product))?;
+                let boost = uses.boosts(&product);
                 let new = data.new.contains(&product.id).then(|| NEW.to_owned());
-                for listed in std::iter::once(tab.clone()).chain(new) {
+                let new = new.map(|new| (new, product.home.clone()));
+                let first = (tab.clone(), product.home.clone());
+                let listings = std::iter::once(first).chain(product.also.iter().cloned());
+                for (listed, home) in listings.chain(new) {
+                    let (offer, granted) = product.objects(&home, boost)?;
                     if listed == DEALS {
                         deals.push((product.id.clone(), offer.clone(), granted.clone()));
                         continue;
@@ -1235,6 +1321,47 @@ impl Catalog {
     #[must_use]
     pub(crate) fn product(&self, id: &str) -> Option<&Product> {
         self.products.get(id)
+    }
+
+    /// Each costume the products give, as trvd's players own it, with the styles they list with
+    /// it: what owning the costume owns (`crate::world::host`'s costume pieces). A product's
+    /// styles go with its one costume; a pack's each with those of its costumes it is named after
+    /// ([`super::Costumes::pieces_by_name`]: all 42 styles of data/store.yaml's packs, 103-475),
+    /// else with none.
+    #[must_use]
+    pub(crate) fn costume_pieces(
+        &self,
+        players: &PlayerBuilder,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        use libretrv_content::tables::collection_type::{EQUIPMENT_APPEARANCE, SKIN};
+        let (costumes, looks) = (players.costumes(), players.looks());
+        let mut pieces: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for product in self.products.values() {
+            let given = product.grants.iter();
+            let given =
+                given.filter_map(|(kind, target, _)| granted_collectable(players, *kind, target));
+            let (mut skins, mut styles) = (Vec::new(), Vec::new());
+            for (kind, key) in given {
+                match kind {
+                    SKIN => skins.push(key),
+                    EQUIPMENT_APPEARANCE => styles.push(key),
+                    _ => {}
+                }
+            }
+            if let [skin] = skins[..] {
+                let held = pieces.entry(skin.to_owned()).or_default();
+                held.extend(styles.into_iter().map(str::to_owned));
+                continue;
+            }
+            for skin in skins {
+                let named = costumes.pieces_by_name(looks, skin);
+                let held = styles.iter().filter(|style| named.contains(style));
+                let held = held.map(|style| (*style).to_owned());
+                pieces.entry(skin.to_owned()).or_default().extend(held);
+            }
+        }
+        pieces.retain(|_, styles| !styles.is_empty());
+        pieces
     }
 
     /// The named list `id` that passed the load check, a product of no tab: what an admin's grant
@@ -1462,7 +1589,7 @@ mod tests {
             ..Product::default()
         };
         for pack in [true, false] {
-            let (listed, granted) = product(pack).objects(false).unwrap();
+            let (listed, granted) = product(pack).objects("MORE", false).unwrap();
             let book = book_of("MORE", vec![listed], granted.into_iter().collect()).unwrap();
             let doc = binfab::parse_sections(&book);
             let listed = doc.root().unwrap().items(1).unwrap()[0]
@@ -1535,15 +1662,32 @@ mod tests {
         assert!(misfits.is_empty(), "{misfits:#?}");
     }
 
-    /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use.
+    /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use, and its More
+    /// tab every flask the official store sold (4 vials, 15 emblems) and the other progression
+    /// purchases of the wiki's Store page: the load check drops none of them.
     #[test]
-    fn the_dragons_book_sells_the_dragon_coin_boosts() {
+    fn the_install_s_books_sell_the_dragon_coin_boosts_and_the_progression_purchases() {
         let Some((.., catalog)) = install_catalog() else {
             return;
         };
-        for coins in [50, 100, 250] {
-            let id = format!("ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_{coins}");
-            assert!(catalog.product(&id).is_some(), "{id}");
+        let boosts =
+            [50, 100, 250].map(|coins| format!("ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_{coins}"));
+        let rows = &StoreData::builtin().products;
+        let flasks = rows.iter().filter_map(|row| row.id.clone());
+        let flasks: Vec<String> = flasks.filter(|id| id.starts_with("FLASK_")).collect();
+        assert_eq!(flasks.len(), 19);
+        let more = [
+            "ITEM_CRAFTING_EYE",
+            "ITEM_CRAFTING_TENTACLE",
+            "ITEM_CRAFTING_PEARL",
+            "ITEM_CRAFTING_PEARL_10",
+            "ITEM_KEY_GEARCRAFTING",
+            "ITEM_INVENTORY_EXPANSION",
+            "ITEM_INVENTORY_EXPANSION_10",
+        ];
+        let more = more.map(str::to_owned);
+        for id in boosts.iter().chain(&flasks).chain(&more) {
+            assert!(catalog.product(id).is_some(), "{id}");
         }
     }
 
@@ -1618,8 +1762,10 @@ mod tests {
         };
         // 0x1BC's field of each grant type's collection kind: the kind below 6, one more from 6
         // on (FACT, the two enums and FUN_14064ee90).
-        let types = [1, 2, 3, 8, 10, 12, 14, 15, 16];
-        let fields = types.into_iter().zip([1, 3, 2, 4, 5, 8, 10, 11, 12]);
+        let field = |kind: i64| u64::try_from(kind + i64::from(kind >= 6)).unwrap();
+        let fields = COLLECTABLES
+            .iter()
+            .map(|(_, grant, kind)| (*grant, field(*kind)));
         let fields: BTreeMap<i64, u64> = fields.collect();
         let (mut by_type, mut lacking) = (BTreeMap::new(), BTreeSet::new());
         let mut collectables = 0;
@@ -1627,7 +1773,10 @@ mod tests {
             for grant in objects(product, 11) {
                 let (kind, target) = (int(grant, 0), grant.str(1).unwrap());
                 *by_type.entry(kind).or_insert(0) += 1;
-                if owned(fields[&kind]).is_some_and(|keys| keys.contains(target)) {
+                let Some(field) = fields.get(&kind) else {
+                    continue;
+                };
+                if owned(*field).is_some_and(|keys| keys.contains(target)) {
                     continue;
                 }
                 let price = objects(product, 9).next().unwrap();
@@ -1649,7 +1798,8 @@ mod tests {
         let locked: BTreeSet<&str> = locked.map(|recipe| recipe.id.as_str()).collect();
         assert!(!locked.is_empty());
         assert_eq!(lacking, locked);
-        assert!(by_type.keys().eq(fields.keys()), "{by_type:?}");
+        let sold = |kind: &i64| *kind == GRANT_ITEM || fields.contains_key(kind);
+        assert!(by_type.keys().all(sold), "{by_type:?}");
         // The client draws a tab's tiles in one frame: the official server's longest book at
         // most, and what is cut is not sold; each tile shows its own picture, no other's.
         assert!(products.len() <= MOST_LISTED, "{}", products.len());
@@ -1664,8 +1814,8 @@ mod tests {
         let sold = catalog.products.values();
         let mut sold = sold.filter(|product| product.tab.as_deref() == Some("STYLE"));
         assert!(sold.all(|p| style.contains_key(p.id.as_str()) || new.contains_key(p.id.as_str())));
-        let costume = new["ITEM_SKIN_BARD_CYBER"];
-        assert_eq!(costume.str(20), Some("STYLE"));
+        let pack = new["CORNERSTONE_JUKEBOX_PACK_INGAME"];
+        assert_eq!(pack.str(20), Some("MORE"));
         let unlocks = book_of_tab(&catalog, "UNLOCKS");
         let unlocks = binfab::parse_sections(&unlocks);
         let expansion = by_id(unlocks.root().unwrap().items(1).unwrap())["INVENTORY_EXPANSION"];
@@ -1688,12 +1838,9 @@ mod tests {
             }
         }
         assert_eq!(hidden, 28);
-        let unsold = unsold
-            .iter()
-            .map(|id| id.strip_prefix("DEAL_WEEKLY_").unwrap_or(id));
-        // The dragon deal's Golden Dragon Effigy and the XP_750 deal's Minor Experience Coin are
-        // used from the bag, so those deals are sold.
-        assert_eq!(unsold.collect::<Vec<_>>(), ["GEODIAN", "BOOSTED"]);
+        // Every deal is sold, the Geodian deal's Silver Egg and the Boosted deal's Prestige Boxes
+        // too, though trvd runs no use of them yet.
+        assert!(unsold.is_empty(), "{unsold:?}");
         let patron = book_of_tab(&catalog, "PATRONPASS");
         let patron = binfab::parse_sections(&patron);
         let passes = by_id(patron.root().unwrap().items(1).unwrap());
@@ -1733,18 +1880,5 @@ mod tests {
             ["FRAMEWORK", "MOUNT_0", "WINGS_0", "MOUNT_1", "WINGS_1"]
         );
         assert!(still.contains("MOUNT_153") && !still.contains("MOUNT_154"));
-    }
-
-    /// The Gearcrafting Drop Booster is off sale until its loot table's contents are known; the
-    /// Enhancer, whose tag trvd's gearcrafts read, is still sold.
-    #[test]
-    fn the_drop_booster_is_not_listed() {
-        let data = StoreData::builtin();
-        let sells = |item: &str| {
-            let rows = data.products.iter();
-            rows.filter(|row| row.items.contains_key(item)).count()
-        };
-        assert_eq!(sells("item/consumable/gearcrafting_dropbooster"), 0);
-        assert_eq!(sells("item/consumable/gearcrafting_enhancer"), 3);
     }
 }

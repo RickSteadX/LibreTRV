@@ -306,7 +306,8 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     assert_eq!(health_after, 1000.0 - amount);
     let bob_health = t.registry.player_health(SessionId(2)).unwrap();
     assert_eq!(bob_health.now, health_after);
-    assert_eq!(bob_health.regen_at, Some(now + combat.regen_period));
+    // The hit leaves his regeneration's clock as it was: it runs from his first tick.
+    assert_eq!(bob_health.regen_at, None);
     // Carol stood within reach, unseen, and took nothing.
     let carol_health = t.registry.player_health(SessionId(3)).unwrap();
     assert_eq!(carol_health.now, carol_health.max);
@@ -434,7 +435,12 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
 fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
-    t.join(1, alice);
+    // trvd's base stats (tuning.yaml's), whose HealthRegen of 25 regenerates.
+    let base = libretrv_world::data::Data::builtin().player_base_stats();
+    let seed = PlayerSeed::new(alice).with_base_stats(base);
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
     let start = Instant::now();
     // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 × 1 × 5.52,
     // whole), then her side (her incoming factor 1, no Light or Dark): 66 a hit.
@@ -471,10 +477,11 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     assert!(healths.len() >= 2, "{healths:?}");
     assert_eq!(healths[0], 934.0);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
-    // Far away, health comes back by 1 % every regen_period up to the maximum, then rests.
+    // Far away, health comes back at the client's 7.5 a second (0.1 × HealthRegen 25 + 0.005 ×
+    // 1,000), told every regen_period, up to the maximum, then rests.
     step(&mut t, 1, [at[0] + 200.0, at[1], at[2]]);
     let mut regen = Vec::new();
-    let until = now + tuning().combat.regen_period * 20;
+    let until = now + tuning().combat.regen_period * 60;
     while now < until {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {

@@ -402,6 +402,16 @@ impl ColumnViews {
         true
     }
 
+    /// The player of `session` was sent the columns at `origins` out of the stream (a terraform's
+    /// area, `crate::terraform`): it holds them. Returns whether it has a view.
+    pub(crate) fn hold(&mut self, session: SessionId, origins: &[[i32; 2]]) -> bool {
+        let Some(view) = self.views.get_mut(&session) else {
+            return false;
+        };
+        view.held.extend(origins);
+        true
+    }
+
     /// The player of `session` lacks the column at `origin` (a request): one it holds
     /// goes to the end of its re-send queue, which pops first. Returns whether it was queued: not
     /// for a column it does not hold, nor without a view.

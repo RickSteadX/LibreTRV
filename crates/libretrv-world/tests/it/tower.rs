@@ -833,6 +833,182 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(arrivals.collect::<Vec<_>>(), on_hall);
 }
 
+/// A sealed room's made-up kit, two of whose rooms make a run: an 11 × 11 floor under a ceiling 4
+/// up, walled round in kit stone, and a wall along x = 4 parting its hall (x 1 to 3) from the
+/// rest. The hall holds a lone teleporter end (tag 7), its partner missing, which its players
+/// arrive beside; the rest its mini boss's and boss's spots and its next portal.
+const SEALED_END: [i32; 3] = [2, 1, 8];
+const SEALED_QUEST: [i32; 3] = [6, 1, 7];
+const SEALED_BOSS: [i32; 3] = [6, 1, 3];
+const SEALED_PORTAL: [i32; 3] = [8, 1, 9];
+
+/// The run of two sealed rooms ([`SEALED_END`]) at the made-up level 7, turned [`TURNS`] times.
+fn sealed_pads() -> Pads {
+    use libretrv_content::blueprint::BoundingBox;
+    use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells};
+    use libretrv_content::dungeon::{PieceObject, PieceShape};
+    use std::path::PathBuf;
+
+    let data = TowerData::builtin();
+    let stone = |pos| PieceCell {
+        pos,
+        kind: 21,
+        data: 0,
+    };
+    let mut cells = Vec::new();
+    for x in 0..=10 {
+        for z in 0..=10 {
+            cells.extend([stone([x, 0, z]), stone([x, 4, z])]);
+            if x == 0 || x == 4 || x == 10 || z == 0 || z == 10 {
+                cells.extend((1..4).map(|y| stone([x, y, z])));
+            }
+        }
+    }
+    let joint = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let tags = [(7, SEALED_END), (3, SEALED_QUEST), (4, SEALED_BOSS)];
+    let path = PathBuf::from("sealed.blueprint");
+    let shape = PieceShape {
+        name: "sealed".into(),
+        path: path.clone(),
+        plug: joint(0, [0, 0, 0]),
+        sockets: Vec::new(),
+        tags: tags.map(|(number, pos)| joint(number, pos)).to_vec(),
+        bounds: BoundingBox {
+            min: [0, 0, 0],
+            max: [10, 4, 10],
+        },
+        collisions: Vec::new(),
+        cells: cells.len(),
+    };
+    let objects = vec![PieceObject {
+        pos: SEALED_PORTAL,
+        prefab: data.next.open.clone(),
+        turns: 0,
+    }];
+    let mut pieces = libretrv_world::dungeons::MemoryPieces::new();
+    let piece = PieceCells {
+        cells,
+        objects,
+        ..PieceCells::default()
+    };
+    pieces.insert(path, piece);
+    let kit = Arc::new(Kit {
+        name: "sealed".into(),
+        kind: KitKind::Dungeon,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: false,
+    });
+    let layouts = (0..).filter_map(|seed| libretrv_world::dungeons::assemble(&kit, seed));
+    let mut layouts = layouts.filter(|layout| layout.placed[0].turns == TURNS);
+    let layout = layouts.next().unwrap();
+    let pads = Pads::new(vec![(kit, layout); 2], &pieces).unwrap();
+    let pads = pads.with_runs(7, vec![RoomKind::Dungeon(0); 2], data, &[]);
+    pads.of_floor(3, Difficulty::Hard, data)
+}
+
+/// A run's room whose kit's link is broken, its arrival in a hall walled off from its totems and
+/// its teleporter end's partner missing, gets our teleporter pair out of the hall
+/// (`libretrv_world::pads::room_portals`), and is completed through it: from its arrival to its
+/// totems, its boss's clear, its clear's portal to its exit and its next portal to the next
+/// room's arrival.
+#[test]
+fn a_run_room_with_a_broken_link_is_completed_through_our_teleporters() {
+    use libretrv_world::dungeon_reach::DungeonReach;
+    use libretrv_world::dungeon_runs::PortalPlan;
+
+    let pads = sealed_pads();
+    let data = libretrv_world::data::Data::builtin();
+    let (room, first, cells) = (&pads.rooms()[0], &pads.runs()[0], pads.cells(0).unwrap());
+    // The kit's own leave the hall shut: no teleporter, and a walk from the arrival meets no
+    // totem.
+    assert_eq!(PortalPlan::official(room).teleporters, []);
+    let gates = libretrv_world::traps::gated(room, cells, data);
+    let spots = room.spots().into_iter();
+    let totems: Vec<[i32; 3]> = (spots
+        .filter(|(spot, _)| matches!(spot, Spot::Quest | Spot::Boss)))
+    .map(|(_, at)| at)
+    .collect();
+    let reach = DungeonReach::of_room(room, cells, &gates, &totems);
+    let shut = reach.walk_room(
+        first.arrival,
+        &gates,
+        &totems,
+        &[],
+        &first.completions(room),
+    );
+    assert_eq!((shut.ended.len(), shut.boss), (0, Some(false)));
+    // Ours: a pair out of the hall, and the room passes its walk.
+    let ours = first.portals.teleporters.clone();
+    assert_eq!(ours.len(), 2);
+    assert!(ours.iter().all(|portal| portal.prop == Prop::Teleporter));
+    assert_eq!((ours[0].to, ours[1].to), (ours[1].at, ours[0].at));
+    assert_eq!(pads.check(0, data).unwrap().why, Vec::<String>::new());
+    let (exit, arrival1) = (first.exit, pads.runs()[1].arrival);
+    let clear: Vec<_> = first
+        .portals
+        .quest
+        .iter()
+        .map(|p| (p.prop, p.at, p.to))
+        .collect();
+
+    let (mut t, world) = run(pads);
+    let joined = t.instance(world).player(SessionId(1)).unwrap().position;
+    let arrival = t.instance(world).pads().unwrap().runs()[0].arrival;
+    assert_eq!(joined.to_array(), arrival, "beside the hall's end");
+    let (between, boss_rewards) = (
+        at(&t, world, 0, [7, 1, 5]),
+        rewards(&t, world, 0, SEALED_BOSS),
+    );
+    let next_at = at(&t, world, 0, SEALED_PORTAL);
+    let Harness {
+        store, registry, ..
+    } = &mut t;
+    let start = Instant::now();
+    registry.tick(start);
+    // Out of the hall by ours.
+    let [x, y, z] = ours[0].at;
+    stand_at(registry, 1, Position::new(x, y, z));
+    assert_eq!(registry.portal_use(SessionId(1), None), Some(ours[0].to));
+    // Its totems, the boss's last, clear it.
+    stand_at(registry, 1, between);
+    let (cleared, _) = run_skulls(registry, start + Duration::from_secs(1));
+    let cleared = props(&cleared);
+    let spawned = cleared.iter().map(|&(_, prop, position)| (prop, position));
+    let planned = clear.iter().map(|&(prop, at, _)| (prop, at));
+    let chest = (Prop::ShadowChest, boss_rewards);
+    assert_eq!(
+        spawned.collect::<Vec<_>>(),
+        std::iter::once(chest).chain(planned).collect::<Vec<_>>()
+    );
+    // Its clear's portal in reach to its exit, then its next portal to the next room's arrival.
+    let (portal, _, [x, y, z]) = cleared[clear.len()];
+    let to_exit = clear.last().unwrap().2;
+    stand_at(registry, 1, Position::new(x, y, z));
+    assert_eq!(
+        registry.portal_use(SessionId(1), Some(portal)),
+        Some(to_exit)
+    );
+    let walked = clear.iter().any(|&(_, _, to)| to == exit);
+    assert!(walked, "a portal of its clear leads to its exit");
+    let opened = to(&registry.open_next_portals(store), 1);
+    let open = &TowerData::builtin().next.open;
+    let open = |event: &WorldEvent| matches!(event, WorldEvent::ObjectPlaced(object) if object.path == *open);
+    assert_eq!(opened.iter().filter(|event| open(event)).count(), 1);
+    stand_at(registry, 1, next_at);
+    assert_eq!(registry.portal_use(SessionId(1), None), Some(arrival1));
+}
+
 /// A floor's clear counts at its difficulty and below until the week turns, Monday 11:00 UTC.
 #[test]
 fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
@@ -846,19 +1022,24 @@ fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
     assert!(!clears.opens(4, Difficulty::Normal, TURN + 60_000));
 }
 
-/// A Titan's souls come once a tower week per floor and difficulty.
+/// A Titan's souls are counted per tower week, floor and difficulty; a record kept before the
+/// count, a week end alone, reads as once that week.
 #[test]
-fn a_titans_souls_come_once_a_week_per_floor_and_difficulty() {
+fn a_titans_souls_are_counted_per_week_floor_and_difficulty() {
     use libretrv_world::locks::Souls;
 
     // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
     const TURN: i64 = 1_793_617_200_000;
     let mut souls = Souls::default();
-    assert!(souls.take(3, Difficulty::Hard, TURN - 60_000));
-    assert!(!souls.take(3, Difficulty::Hard, TURN - 1));
-    assert!(souls.take(3, Difficulty::Ultra, TURN - 1));
-    assert!(souls.take(4, Difficulty::Hard, TURN - 1));
-    assert!(souls.take(3, Difficulty::Hard, TURN + 60_000));
+    assert!(souls.take(3, Difficulty::Hard, TURN - 60_000, 1));
+    assert!(!souls.take(3, Difficulty::Hard, TURN - 1, 1));
+    assert!(souls.take(3, Difficulty::Ultra, TURN - 1, 1));
+    assert!(souls.take(4, Difficulty::Hard, TURN - 1, 1));
+    assert!(souls.take(3, Difficulty::Hard, TURN + 60_000, 1));
+    let old = serde_json::json!({"3": [0, TURN, 0]});
+    let mut old: Souls = serde_json::from_value(old).unwrap();
+    let taken = [1, 2, 3].map(|_| old.take(3, Difficulty::Hard, TURN - 1, 3));
+    assert_eq!(taken, [true, true, false]);
 }
 
 /// A floor's best time is kept for its tower week only.
@@ -1999,11 +2180,23 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         tags: Vec::new(),
         prefab: String::new(),
     };
+    // Each a style of every rarity's group, which a piece that fell draws from.
+    let rarities = &libretrv_world::data::Data::builtin()
+        .loot()
+        .gear
+        .looks
+        .rarities;
+    let groups = |kind| {
+        let groups = rarities
+            .values()
+            .map(|group| (group.clone(), vec![style(kind)]));
+        groups.collect::<BTreeMap<String, Vec<Appearance>>>()
+    };
     let styles = BTreeMap::from([
-        (item_type::HAT, vec![style(appearance_type::HAT)]),
+        (item_type::HAT, groups(appearance_type::HAT)),
         (
             item_type::WEAPON_MELEE,
-            vec![style(appearance_type::WEAPON_MELEE)],
+            groups(appearance_type::WEAPON_MELEE),
         ),
     ]);
     let wears = |kind| ClassGear {
@@ -2046,7 +2239,7 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         .with_items(items)
         .with_class_gear(class_gear)
         .with_prefabs(Prefabs::from_prefabs(prefabs));
-    content.styles = styles;
+    content.style_groups = styles;
     let (mut t, world) = run_with(pads(false), Arc::new(content));
     let (near, vault_at) = (at(&t, world, 1, [2, 1, 4]), rewards(&t, world, 1, BOSS));
     let far = at(&t, world, 0, START);
@@ -2154,8 +2347,9 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
                 floor,
                 difficulty,
                 souls: told,
+                souls_per_week,
                 at,
-            } => souls = Some((floor, difficulty, told, at)),
+            } => souls = Some((floor, difficulty, told, souls_per_week, at)),
             WorldEvent::LootSpawned(cube) if cube.owner == alice => {
                 let ItemData::Gear(gear) = cube.data else {
                     panic!("no rolled piece: {}", cube.prefab);
@@ -2177,7 +2371,8 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
     assert_eq!(item, Some((loot.clone(), alice, vault_at)));
     assert_eq!((shadow, caches), (7, 1), "its loot item's seven pieces");
     let titan_souls = vec![ItemStack::new("item/crafting/titansoul", 3)];
-    let floor = (3, Difficulty::Hard, titan_souls, vault_at);
+    let per_week = TowerData::builtin().souls_per_week;
+    let floor = (3, Difficulty::Hard, titan_souls, per_week, vault_at);
     assert_eq!(souls, Some(floor));
     let bobs = to(&through, 2).into_iter();
     let bobs = bobs.filter(|event| matches!(event, WorldEvent::VaultOpened { .. }));

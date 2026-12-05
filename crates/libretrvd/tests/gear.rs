@@ -2006,6 +2006,7 @@ fn dressed_players() -> PlayerBuilder {
             prefab: String::new(),
         },
         item_type: item_type::HAT,
+        group: String::new(),
     };
     PlayerBuilder::synthetic().with_looks(GearLooks::from_parts(entries, items, vec![crown]))
 }

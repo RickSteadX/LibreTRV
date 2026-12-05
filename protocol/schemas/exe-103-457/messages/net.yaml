@@ -34,9 +34,11 @@ NET_NM:
     type_field: 2
     inner:
       - CHANNEL_JOIN
+      - CHAT_CHANNEL_LIST
       - CHAT_ERROR
       - CHAT_MESSAGE
       - CLUB_STATE
+      - DO_NOT_DISTURB
       - NM_ACCOUNT_ID
       - NM_ACK
       - NM_CHANNEL_LEFT

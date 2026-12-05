@@ -139,14 +139,15 @@ async fn the_as_login_follows_the_official_sequence() {
     let hub = &harness.server().worlds()[0];
     assert_eq!(world_id, protocol::wire_world_id(hub.id));
 
-    // The client asks to join a global chat channel; the AS confirms it with its class key. Other
-    // session data is only logged.
+    // The client marks itself online, which the AS answers with the official line, and asks to
+    // join a global chat channel, which the AS confirms with its class key.
     let mut conn = session.conn;
     conn.send(&session_data(wire::SdSetPresence {
         unknown_0: Some(true),
         unknown_fields: Vec::new(),
     }))
     .await;
+    assert_eq!(expect_system_line(&mut conn).await, "$LS_MarkedOnline");
     conn.send(&session_data(wire::ChannelJoin {
         channel_name: "Global_Example#en".to_owned(),
         channel_class: None,

@@ -25,7 +25,10 @@ zone_aliases:
   luminopolis: neoncity
 
 # The objective types whose progress trvd sees, adventures' and the golden thread's steps alike, each with the hook
-# that moves it (ours). A type not listed is accepted and tracked but never progresses in play.
+# that moves it (ours). A type not listed is accepted and tracked but never progresses in play: walk, jump, trigger and
+# Mastery (event steps only, their meaning on the official server is unknown and no capture names one), and a metric
+# with no feed in data/metrics.yaml (Delves, 5-star dungeons, Battle Royale, PvP matches, tiny quests, the Ring Polisher,
+# hearts, invaders: content trvd does not run).
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
@@ -42,6 +45,7 @@ progress:
   cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: ours}
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
+  blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
   requestWorld: {hook: "the first move of a world entry, its kind and zone level (Event::Entered); trvd has no Delve", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}

@@ -29,7 +29,9 @@
 //! The first start after store migration 18 ([`MIGRATION_MARKER`]) replays what the rewards
 //! already paid gave each account (its claims, its badge tiers paid, its mastery rewards paid),
 //! since those once paid no collectable, and turns the switch on for the accounts of
-//! `admin.chat_accounts`, the admin's own test accounts ([`WorldHost::settle_collections`]).
+//! `admin.chat_accounts`, the admin's own test accounts ([`WorldHost::settle_collections`]). Each
+//! start gives every account that owns a store costume the styles its products list with it that
+//! the account lacks ([`WorldHost::settle_costume_pieces`]).
 //!
 //! A player's favourites, the collectables it starred (`SetFavorite`) and reordered
 //! (`SwapFavoritePositions`), are kept per kind by position ([`FAVORITES_KEY`],
@@ -128,10 +130,13 @@ pub(crate) struct RecipesHeld {
     pub(crate) unlocked: Vec<String>,
 }
 
+/// The audit action of a grant of collectables (an admin's `collection.grant`).
+pub(crate) const GRANT_ACTION: &str = "collection.grant";
+
 /// Audits an admin's change of `account`'s collections, `note` saying how many of what.
 fn audit_change(store: &mut Store, actor: Actor, account: AccountId, grant: bool, note: &str) {
     let action = if grant {
-        "collection.grant"
+        GRANT_ACTION
     } else {
         "collection.remove"
     };
@@ -156,19 +161,31 @@ fn npc_prefab(named: &str) -> String {
 }
 
 /// The modifiers of the collection bonuses of what `profile`'s player owns: those of each
-/// collectable it owns that carries one ([`libretrv_world::stats::collection_modifiers`]), in the
-/// builder's order.
+/// collectable it owns that carries one ([`libretrv_world::stats::collection_modifiers`]) and of
+/// each badge with a bonus, the Dragon Ascension tops ([`libretrv_world::stats::badge_modifiers`]),
+/// in the builder's order.
 pub(super) fn collection_bonuses(
     entry: &HubEntry,
     content: &libretrv_world::WorldContent,
     profile: &PlayerProfile,
 ) -> Vec<Modifier> {
-    entry
-        .players()
-        .owned(profile)
-        .filter_map(|path| content.items.get(path)?.collection_bonus.as_ref())
-        .filter(|bonus| !bonus.is_empty())
-        .flat_map(|bonus| libretrv_world::stats::collection_modifiers(bonus, &content.power_ranks))
+    use libretrv_world::stats::{badge_modifiers, collection_modifiers};
+    let ranks = &content.power_ranks;
+    let owned = entry.players().owned(profile);
+    owned
+        .filter_map(|path| content.items.get(path))
+        .flat_map(|def| {
+            let bonus = def
+                .collection_bonus
+                .as_ref()
+                .filter(|bonus| !bonus.is_empty());
+            let bonus = bonus.map(|bonus| collection_modifiers(bonus, ranks));
+            let badge = def
+                .badge_bonus
+                .as_ref()
+                .map(|bonus| badge_modifiers(bonus, ranks));
+            bonus.into_iter().chain(badge).flatten()
+        })
         .collect()
 }
 
@@ -839,6 +856,64 @@ impl WorldHost {
                 warn!(%error, "store migration 18's work not stored; tried at the next start")
             }
         }
+    }
+
+    /// Gives every account that owns a store costume, as a row of its own (whatever gave it: a
+    /// purchase, an unlocker, an admin's grant), the styles the store's products list with it
+    /// that it lacks ([`crate::world::content::Catalog::costume_pieces`]), with what they bring,
+    /// at each start before anyone joins (the owner, 2026-12-05: earlier buyers get the pieces).
+    /// Owning a costume owns its pieces, so a second start grants nothing. One store
+    /// transaction per account, audited as the server's [`GRANT_ACTION`]; an account the store
+    /// fails is left for the next start. Logs the accounts and the styles granted.
+    pub(crate) fn settle_costume_pieces(&self, store: &mut Store) {
+        use collection_type::{EQUIPMENT_APPEARANCE, SKIN};
+        let players = self.entry.players();
+        let pieces = self.catalog.as_deref().map(|c| c.costume_pieces(players));
+        let Some(pieces) = pieces.filter(|pieces| !pieces.is_empty()) else {
+            return;
+        };
+        let accounts = match store.accounts().list() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                warn!(%error, "the accounts not read; costume pieces wait for the next start");
+                return;
+            }
+        };
+        let (mut accounts_granted, mut styles_granted) = (0_usize, 0_usize);
+        for account in accounts.iter().map(|account| account.id) {
+            let earned = self.stored_collected(store, account);
+            let owned = pieces.iter().filter(|(skin, _)| earned.holds(SKIN, skin));
+            let given = owned.flat_map(|(_, styles)| styles);
+            let given = given.map(|style| (EQUIPMENT_APPEARANCE, style.as_str()));
+            let rows = players.collectables_given(given).into_iter();
+            let rows = rows.filter(|(kind, key)| !players.earned_of(&earned, *kind, key));
+            let rows: Vec<(&str, String)> = rows
+                .filter_map(|(kind, key)| Some((CollectionKindName::of(kind)?.as_str(), key)))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let held: Vec<(&str, &str)> =
+                rows.iter().map(|(kind, key)| (*kind, &key[..])).collect();
+            let note = format!("costume pieces: {} collectable(s)", held.len());
+            let audit = (GRANT_ACTION, note.as_str());
+            let mut profile = store.profile();
+            match profile.grant_collections_audited(Actor::server(), account, &held, audit) {
+                Ok(new) => {
+                    accounts_granted += 1;
+                    styles_granted += new;
+                }
+                Err(error) => {
+                    warn!(%error, %account, "a costume's pieces not stored; tried at the next start");
+                }
+            }
+        }
+        info!(
+            accounts = accounts_granted,
+            styles = styles_granted,
+            costumes = pieces.len(),
+            "store costumes' pieces: each account that owns a costume holds the styles its product lists"
+        );
     }
 
     /// The collectables `account`'s rewards already paid ([`WorldHost::settle_collections`]),

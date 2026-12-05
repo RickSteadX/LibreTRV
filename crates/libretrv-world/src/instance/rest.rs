@@ -47,7 +47,7 @@ impl Rest {
 }
 
 /// What a stopped world held in memory alone, given back at its next load (module docs): the
-/// fog each account has seen, the dungeons cleared and their ended quests, the rewards nobody took
+/// fog each account has seen, the dungeons found and cleared and their ended quests, the rewards nobody took
 /// yet, the traps' clock and the cells they changed, the fished pools and the dice. A cleared
 /// dungeon's completion portals and the teleporters stood are entities, not kept: the completion
 /// portals stand again at the load, from the dungeons cleared ([`Instance::come_back`]), the
@@ -56,6 +56,10 @@ impl Rest {
 pub(crate) struct Keepsake {
     explored: BTreeMap<AccountId, crate::explored::Explored>,
     cleared: BTreeSet<[i32; 3]>,
+    found: Vec<(
+        crate::zones::Hex,
+        std::sync::Arc<crate::dungeons::PlacedDungeon>,
+    )>,
     ended: BTreeSet<[i32; 3]>,
     rewards: Vec<Reward>,
     epoch: Option<Instant>,
@@ -94,6 +98,7 @@ impl Instance {
         Keepsake {
             explored: std::mem::take(&mut self.explored),
             cleared: std::mem::take(&mut runs.cleared),
+            found: std::mem::take(&mut runs.found),
             ended: std::mem::take(&mut runs.ended),
             rewards,
             epoch: runs.epoch.take(),
@@ -142,6 +147,7 @@ impl Instance {
     pub(crate) fn restore(&mut self, kept: Keepsake) {
         self.explored = kept.explored;
         self.runs.cleared = kept.cleared;
+        self.runs.found = kept.found;
         self.runs.ended = kept.ended;
         self.runs.epoch = kept.epoch;
         self.transient = kept.transient;

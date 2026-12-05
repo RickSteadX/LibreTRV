@@ -24,6 +24,7 @@ use tracing::warn;
 use super::boards::{Boards, Move, Slot, Source};
 use super::{Delivery, WorldHost, wallet};
 use crate::protocol;
+use crate::world::net_event::ProgressionAsk;
 
 const METRICS_YAML: &str = include_str!("../../../../../data/metrics.yaml");
 pub(super) const SLOTS: usize = PLAYER_METRICS.len();
@@ -69,11 +70,17 @@ enum Feed {
     MarketPurchase,
     MarketSale,
     MagicFind,
+    GemUpgraded,
+    AdventureCompleted,
+    NodeUnlocked,
+    NodeUpgraded,
+    NodeReset,
+    ClubExperience,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 32] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -100,6 +107,12 @@ impl Feed {
         Self::MarketPurchase,
         Self::MarketSale,
         Self::MagicFind,
+        Self::GemUpgraded,
+        Self::AdventureCompleted,
+        Self::NodeUnlocked,
+        Self::NodeUpgraded,
+        Self::NodeReset,
+        Self::ClubExperience,
     ];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
@@ -129,6 +142,12 @@ impl Feed {
             Self::MarketPurchase => "market_purchase",
             Self::MarketSale => "market_sale",
             Self::MagicFind => "magic_find",
+            Self::GemUpgraded => "gem_upgraded",
+            Self::AdventureCompleted => "adventure_completed",
+            Self::NodeUnlocked => "node_unlocked",
+            Self::NodeUpgraded => "node_upgraded",
+            Self::NodeReset => "node_reset",
+            Self::ClubExperience => "club_experience",
             Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
         })
     }
@@ -171,6 +190,9 @@ struct MetricRow {
     /// A `quest_chest` row's chest roles.
     #[serde(default)]
     roles: Vec<ChestRole>,
+    /// An `adventure_completed` row's activity categories.
+    #[serde(default)]
+    categories: Vec<i64>,
     /// An `item_gained` row's item prefab.
     item: Option<String>,
     /// A `tower_boss` row's floor set and `KTowerDifficulty`.
@@ -184,6 +206,7 @@ struct MetricRow {
 struct Counted {
     slot: usize,
     roles: Vec<ChestRole>,
+    categories: Vec<i64>,
     item: Option<String>,
     boss: Option<String>,
     difficulty: Option<i64>,
@@ -216,19 +239,22 @@ fn parse(text: &str) -> Result<MetricsData, String> {
         }
         let boss = row.feed == Feed::TowerBoss;
         let fits = (row.roles.is_empty() || row.feed == Feed::QuestChest)
+            && (row.categories.is_empty() == (row.feed != Feed::AdventureCompleted))
             && (row.item.is_some() == (row.feed == Feed::ItemGained))
             && row.boss.is_some() == boss
             && row.difficulty.is_some() == boss;
         if !fits {
             return Err(format!(
-                "{name}: roles go with quest_chest, an item with item_gained, a boss and \
-                 difficulty with tower_boss"
+                "{name}: roles go with quest_chest, categories with adventure_completed, an item \
+                 with item_gained, a boss and difficulty with tower_boss"
             ));
         }
         let (roles, item, boss, difficulty) = (row.roles, row.item, row.boss, row.difficulty);
+        let categories = row.categories;
         let counted = usize::try_from(metric).map(|slot| Counted {
             slot,
             roles,
+            categories,
             item,
             boss,
             difficulty,
@@ -617,7 +643,7 @@ impl WorldHost {
             WorldEvent::ExperienceGained { player, kills, .. } => (Feed::Kill, *player, *kills),
             WorldEvent::PlayerDied { victim, .. } => (Feed::Death, *victim, 1),
             WorldEvent::LockboxOpened { player, .. } => (Feed::LockboxOpened, *player, 1),
-            WorldEvent::UpgradeFinished { player, .. } => (Feed::Forged, *player, 1),
+            WorldEvent::UpgradeFinished { player, .. } => (Feed::GemUpgraded, *player, 1),
             WorldEvent::MagicFindTriggered { player } => (Feed::MagicFind, *player, 1),
             WorldEvent::PowerRankChanged { player, power_rank } => {
                 if self.members.get(&to).is_some_and(|m| m.entity == *player) {
@@ -694,6 +720,37 @@ impl WorldHost {
         }
         self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         self.count_chest_role(session, role);
+    }
+
+    /// Counts an upgrade of a piece of gear, not a gem, that `session`'s player made at a station.
+    pub(super) fn count_forged(&mut self, session: SessionId) {
+        self.feed(session, Feed::Forged, 1, |_| true);
+    }
+
+    /// Counts an adventure of `category` that `session`'s player completed.
+    pub(super) fn count_adventure(&mut self, session: SessionId, category: i64) {
+        self.feed(session, Feed::AdventureCompleted, 1, |c| {
+            c.categories.contains(&category)
+        });
+    }
+
+    /// Counts the experience `account`'s player earned its club, after the day's cap
+    /// (`crate::clubs::serve_posts`).
+    pub(crate) fn count_club_experience(&mut self, account: AccountId, gained: i64) {
+        if let Some(session) = self.session_of_account(account) {
+            self.feed(session, Feed::ClubExperience, gained, |_| true);
+        }
+    }
+
+    /// Counts `session`'s player's progression request `ask` that went through.
+    pub(super) fn count_progression(&mut self, session: SessionId, ask: &ProgressionAsk) {
+        let feed = match ask {
+            ProgressionAsk::Unlock(_) => Feed::NodeUnlocked,
+            ProgressionAsk::Upgrade(_) => Feed::NodeUpgraded,
+            ProgressionAsk::Refund | ProgressionAsk::Reset => Feed::NodeReset,
+            ProgressionAsk::Touch | ProgressionAsk::Downgrade(_) => return,
+        };
+        self.feed(session, feed, 1, |_| true);
     }
 
     /// Counts a level of an hourly challenge `session`'s player reached.
@@ -782,12 +839,20 @@ impl WorldHost {
     }
 
     /// Counts `session`'s block edit `edit` when it changed the cell: to air a block taken away,
-    /// else one placed. Only a player's own edits come here (`break_block` and `break_blocks`
-    /// always edit to air); an edit trvd makes is not routed through it.
+    /// else one placed, which moves its `blockplaced` adventures too. Only a player's own edits
+    /// come here (`break_block` and `break_blocks` always edit to air); an edit trvd makes is not
+    /// routed through it.
     pub(super) fn count_edit(&mut self, session: SessionId, edit: Option<&EditApplied>) {
         let feed = match edit.and_then(|applied| applied.change.as_ref()) {
             Some(change) if change.block == Block::Air => Feed::BlockBroken,
-            Some(_) => Feed::BlockPlaced,
+            Some(change) => {
+                let content = Arc::clone(self.registry.content());
+                let entry = change.block.id().and_then(|id| content.blocks.get(id));
+                let prefab = entry.map_or("", |entry| entry.key.path.as_str());
+                let placed = libretrv_world::adventures::Event::BlockPlaced { prefab };
+                self.adventure_event(session, &placed);
+                Feed::BlockPlaced
+            }
             None => return,
         };
         self.feed(session, feed, 1, |_| true);

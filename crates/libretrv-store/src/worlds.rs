@@ -15,7 +15,8 @@ use tracing::info;
 use crate::Store;
 use crate::audit::{self, Actor, AuditRecord};
 use crate::error::{Result, StoreError};
-use crate::ids::{AreaId, WorldId};
+use crate::ids::{AccountId, AreaId, WorldId};
+use crate::items::ItemRow;
 use crate::ts::{self, Ts};
 
 text_enum! {
@@ -98,6 +99,17 @@ pub struct PlacedDungeonRow {
     pub r: i32,
     /// The kit's name.
     pub kit: String,
+}
+
+/// A zone terraformed in a club's world ([`Worlds::terraform`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerraformRow {
+    /// The hex's axial q.
+    pub q: i32,
+    /// The hex's axial r.
+    pub r: i32,
+    /// The objective it was turned into, a terraformer's (`scenario/objective/home/<key>`).
+    pub objective: String,
 }
 
 /// Where a Shadow Tower kit's rooms take their players in (libretrv-world's `Pads::mark`): a cell of
@@ -604,6 +616,7 @@ impl Worlds<'_> {
             "chunk_edits",
             "protected_areas",
             "world_dungeons",
+            "world_terraforms",
             "dead_residents",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
@@ -702,6 +715,67 @@ impl Worlds<'_> {
         )?;
         tx.commit()?;
         info!(world = %world, q, r, kit, %actor, "dungeon placed");
+        Ok(())
+    }
+
+    /// The zones terraformed in `world` ([`Worlds::terraform`]), each hex's first terraform first.
+    pub fn terraforms(&self, world: WorldId) -> Result<Vec<TerraformRow>> {
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT q, r, objective FROM world_terraforms WHERE world_id = ?1 ORDER BY seq",
+        )?;
+        let rows = statement
+            .query_map([world], |row| {
+                Ok(TerraformRow {
+                    q: row.get(0)?,
+                    r: row.get(1)?,
+                    objective: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// `account`'s terraform of the hex of `row` in `world`, a club's, with the item rows it is
+    /// given in the same transaction (the terraformer's take, `filled` and `emptied` as
+    /// [`crate::Items`] writes them), so that a crash keeps both or neither. A hex terraformed
+    /// before keeps its place. The world's next opening records its new terrain settings without a
+    /// warning (`Worlds::set_profile`). Audited as `world.terraform` by the server.
+    pub fn terraform(
+        &mut self,
+        world: WorldId,
+        account: AccountId,
+        row: &TerraformRow,
+        (filled, emptied): (&[ItemRow], &[(u32, u32)]),
+    ) -> Result<()> {
+        if row.objective.is_empty() || row.objective.len() > 128 {
+            return Err(StoreError::InvalidInput(
+                "an objective is 1 to 128 bytes".into(),
+            ));
+        }
+        let tx = self.store.conn.transaction()?;
+        let found = load_world(&tx, world)?;
+        if !matches!(found.kind, WorldKind::Club) {
+            return Err(StoreError::InvalidInput(format!(
+                "world {world} is a {} world; only a club's world is terraformed",
+                found.kind
+            )));
+        }
+        let TerraformRow { q, r, objective } = row;
+        tx.execute(
+            "INSERT INTO world_terraforms (world_id, q, r, objective, seq, terraformed_at)
+             VALUES (?1, ?2, ?3, ?4,
+                 (SELECT coalesce(max(seq), 0) + 1 FROM world_terraforms WHERE world_id = ?1), ?5)
+             ON CONFLICT (world_id, q, r) DO UPDATE
+                 SET objective = excluded.objective, terraformed_at = excluded.terraformed_at",
+            params![world, q, r, objective, Ts(ts::now())],
+        )?;
+        tx.execute("UPDATE worlds SET profile_id = NULL WHERE id = ?1", [world])?;
+        crate::items::write(&tx, account, filled, emptied)?;
+        let note = format!("hex ({q}, {r}) to {objective}, by account:{account}");
+        let target = world.audit_target();
+        audit::note(&tx, Actor::server(), "world.terraform", &target, &note)?;
+        tx.commit()?;
+        info!(world = %world, q, r, %account, "zone terraformed");
         Ok(())
     }
 

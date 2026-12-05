@@ -64,7 +64,8 @@ CHAT_MESSAGE:
       kind: string
       optional: true
       sensitive: personal
-      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: 'a whisper''s addressee: /whisper writes the name it was given (FACT FUN_1401f7e60), and the client shows its own
+        whisper, the one whose f1 is its own name, as "To: " this name (FACT FUN_1404bf2c0)'
     - num: 6
       name: unknown_6
       kind: int

@@ -98,6 +98,10 @@ const WORLD_INFO_FIELD_7: u32 = 32;
 /// data/minigames.yaml's `capacity`).
 const WORLD_INFO_MINIGAME_FIELD_7: u32 = 10;
 
+/// `NM_WORLD_INFO` field 7 of a club's world and a vault club's (OBSERVED 60 in all 4 club world
+/// assignments of the 2026-12-05 capture, the hub's 32 beside them; INFERRED a capacity).
+const WORLD_INFO_CLUB_FIELD_7: u32 = 60;
+
 /// Prefix of a world's chat channel, followed by the world id: `$Channel_World#-81498` in S1
 /// (OBSERVED, s2b-s7a section 3.2). It is also the channel's class key, without the `#`.
 pub const WORLD_CHANNEL: &str = "$Channel_World";
@@ -132,8 +136,8 @@ pub struct WorldInfo {
 /// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6), and for the
 /// Shadow Tower's worlds (ours: the client knows type 12 works) and the Sky Realm (OBSERVED, the
 /// Radiant Ruins capture's 12), 11 Home for a club's world and
-/// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
-/// one), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`), 10 for
+/// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; OBSERVED, the
+/// 2026-12-05 capture's club worlds), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`), 10 for
 /// the geode hub (OBSERVED, its `WORLD_TRANSFER` f4); `None`, and the field left out, for the
 /// cornerstone kind, which no player enters, and for the tutorial world, kind 0, which the client
 /// reads from the field's absence (OBSERVED: the `$Tutorial` assignment had no f4 and the transfer
@@ -166,7 +170,9 @@ pub fn world_address(host: &str, port: u16) -> String {
 
 /// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (the hubs) or 4
 /// (the Sky Realm), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
-/// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep).
+/// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep); f7 is 10 in
+/// a coin game's world and 60 in a club's (OBSERVED, its f6 left out as for the two new clubs'
+/// worlds, 3 of the 4 club assignments).
 #[must_use]
 pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
     wire::NmWorldInfo {
@@ -181,6 +187,7 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         },
         unknown_7: Some(match info.kind {
             WorldKind::Minigame => WORLD_INFO_MINIGAME_FIELD_7,
+            WorldKind::Club | WorldKind::VaultClub => WORLD_INFO_CLUB_FIELD_7,
             _ => WORLD_INFO_FIELD_7,
         }),
         ..wire::NmWorldInfo::default()
@@ -442,6 +449,27 @@ pub fn world_line(text: &str) -> RawMessage {
     info_line(text).to_raw()
 }
 
+/// A system line of the install's key `key` with `args` as its `{0}`, `{1}`...: `CHAT_MESSAGE {0:
+/// -65536, 7: key, 9: "#INFO", 11: args}`, top level as a world connection carries it (the form
+/// OBSERVED once on the AS, a club invite's accept; on the world INFERRED, as [`world_line`]).
+#[must_use]
+pub fn keyed_world_line(key: &str, args: &[String]) -> RawMessage {
+    keyed_line(key, args).to_raw()
+}
+
+/// [`keyed_world_line`]'s line in `NET_NM`, as the AS carries it.
+#[must_use]
+pub fn keyed_system_line(connection: u64, key: &str, args: &[String]) -> RawMessage {
+    net_nm(connection, keyed_line(key, args))
+}
+
+fn keyed_line(key: &str, args: &[String]) -> wire::ChatMessage {
+    wire::ChatMessage {
+        unknown_11: Some(args.iter().cloned().map(Secret::new).collect()),
+        ..info_line(key)
+    }
+}
+
 fn info_line(text: &str) -> wire::ChatMessage {
     wire::ChatMessage {
         line_kind: Some(SYSTEM_LINE_KIND),
@@ -481,6 +509,112 @@ pub fn player_line(connection: u64, sender: &str, text: &str, channel: &str) -> 
             sender_name: Some(Secret::new(sender.to_owned())),
             text: Secret::new(text.to_owned()),
             channel: channel.to_owned(),
+            unknown_10: Some(true),
+            ..wire::ChatMessage::default()
+        },
+    )
+}
+
+/// `CHAT_MESSAGE` field 9 of a whisper: the channel the client makes for itself beside `#INFO`
+/// and `#BROADCAST` (FACT, `FUN_1404bd4a0`), on which `/whisper` sends (FACT, `FUN_1401f7e60`).
+pub const WHISPER_CHANNEL: &str = "#WHISPER";
+
+/// `CHAT_ERROR` code `$ChatError_PlayerOffline`, "That player does not appear to be online."
+/// (FACT, `FUN_1404bf840` and the install's language file).
+pub const CHAT_PLAYER_OFFLINE: i32 = 1;
+
+/// `CHAT_ERROR` code `$ChatError_ChannelDoesNotExist`, "{0} does not exist." (FACT, as
+/// [`CHAT_PLAYER_OFFLINE`]).
+pub const CHAT_NO_CHANNEL: i32 = 0;
+
+/// `CHAT_ERROR` code `$ChatError_TargetDND`, "{0} is in do not disturb mode." (FACT, as
+/// [`CHAT_PLAYER_OFFLINE`]).
+pub const CHAT_TARGET_DND: i32 = 2;
+
+/// `CHAT_ERROR` code `$ChatError_InvalidForChannel`, "That command cannot be used with the
+/// requested channel." (FACT, as [`CHAT_PLAYER_OFFLINE`]).
+pub const CHAT_INVALID_FOR_CHANNEL: i32 = 4;
+
+/// [`chat_error`] whose text takes `argument` as its `{0}`, field 1 (FACT, `FUN_1404bf840`).
+#[must_use]
+pub fn chat_error_about(connection: u64, code: i32, argument: &str) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChatError {
+            code: Some(code),
+            argument: Some(Secret::new(argument.to_owned())),
+            ..wire::ChatError::default()
+        },
+    )
+}
+
+/// The server's line when a client marks itself online or offline (`SD_SET_PRESENCE`), the first
+/// one per login (OBSERVED, s2b-s7a section 2.5; the offline one is its pair in the language file).
+#[must_use]
+pub fn presence_line(online: bool) -> &'static str {
+    if online {
+        "$LS_MarkedOnline"
+    } else {
+        "$LS_MarkedOffline"
+    }
+}
+
+/// The answer to `/dnd`: `NET_NM` carrying `DO_NOT_DISTURB {0: on}`, whose handler sets the mode
+/// and shows `$DNDEnabled` or `$DNDDisabled` (FACT, `FUN_14024dfa0`; carried as the other chat
+/// answers, INFERRED).
+#[must_use]
+pub fn do_not_disturb(connection: u64, on: bool) -> RawMessage {
+    net_nm(
+        connection,
+        wire::DoNotDisturb {
+            on: Some(on),
+            ..wire::DoNotDisturb::default()
+        },
+    )
+}
+
+/// The answer to `/chatlist`: `NET_NM` carrying `CHAT_CHANNEL_LIST {0: channel, 1: players}`,
+/// shown as `Players in <channel>:` and a line per name (FACT, `FUN_1404bfdc0`).
+#[must_use]
+pub fn channel_list(connection: u64, channel: &str, players: Vec<String>) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChatChannelList {
+            channel_name: Some(Secret::new(channel.to_owned())),
+            players: Some(players.into_iter().map(Secret::new).collect()),
+            ..wire::ChatChannelList::default()
+        },
+    )
+}
+
+/// The answer to `/leave`: `NET_NM` carrying `NM_CHANNEL_LEFT {0: channel}`, as at a world change
+/// (OBSERVED there, s2b-s7a section 6; [`super::channel_left`]).
+#[must_use]
+pub fn left_channel(connection: u64, channel: &str) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmChannelLeft {
+            channel_name: channel.to_owned(),
+            ..wire::NmChannelLeft::default()
+        },
+    )
+}
+
+/// The sender's copy of its whisper: [`player_line`] on [`WHISPER_CHANNEL`] from its own name
+/// `own`, with the addressee's name `to` in field 5. The client shows a whisper whose sender is
+/// itself as "To: " the addressee's name (FACT, `FUN_1404bf2c0`, `FUN_1402ffa70`); the rest of
+/// the form is the player line's (INFERRED, no capture holds a whisper).
+#[must_use]
+pub fn whisper_echo(connection: u64, own: &str, to: &str, text: &str) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChatMessage {
+            line_kind: Some(PLAYER_LINE_KIND),
+            sender_name: Some(Secret::new(own.to_owned())),
+            // Field 5, the addressee.
+            unknown_5: Some(Secret::new(to.to_owned())),
+            text: Secret::new(text.to_owned()),
+            channel: WHISPER_CHANNEL.to_owned(),
             unknown_10: Some(true),
             ..wire::ChatMessage::default()
         },

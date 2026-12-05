@@ -1327,6 +1327,9 @@ pub fn parse_net_event(msg: &RawMessage) -> NetEventInfo {
 
 // Net events
 
+/// The server's event that moves the own player, `(vec3f position, f32)`: a portal's (OBSERVED).
+pub const TELEPORT_TO: &str = "TeleportTo";
+
 /// The event that switches the player's class (msg §3.2; game §4.1 confirms it).
 pub const SET_CLASS: &str = "SetClass";
 

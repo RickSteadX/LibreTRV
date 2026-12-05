@@ -142,6 +142,7 @@ pub mod audit;
 pub mod auth;
 pub mod chunks;
 pub mod claims;
+pub mod club_fixtures;
 pub mod clubs;
 pub mod cornerstones;
 mod encoding;
@@ -167,9 +168,10 @@ pub use auth::{
 };
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use claims::{ClaimRow, ClaimWrite, Claims};
+pub use club_fixtures::{ClubFixtureRows, FixtureChange, FixturePlace, FixtureRow};
 pub use clubs::{
-    CLUB_NAME_MAX, ClubChange, ClubRecord, ClubRow, Clubs, DetachedClub, MemberRow, NewClub,
-    Purged, RankRow, ZoneRow,
+    CLUB_NAME_MAX, ClubAccount, ClubChange, ClubRecord, ClubRow, Clubs, DetachedClub, HeroRow,
+    LogEntry, LogRow, MemberRow, NewClub, ProgressRow, Purged, RankRow, ZoneRow,
 };
 pub use cornerstones::{
     Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
@@ -202,8 +204,8 @@ pub use trades::{
     ChestStorage, Held, HeldChest, HeldRows, MovedStack, TRADE_ACTION, TradeEntry, Trades,
 };
 pub use worlds::{
-    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TowerArrival, World,
-    WorldKind, WorldReset, Worlds,
+    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TerraformRow,
+    TowerArrival, World, WorldKind, WorldReset, Worlds,
 };
 
 /// Tunables for [`Store::open_with`].

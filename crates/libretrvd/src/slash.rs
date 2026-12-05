@@ -1,0 +1,567 @@
+//! The server's slash commands. The client runs most `/` lines itself; a line whose command it has
+//! none of its own for goes to the world server as `SLASH_COMMAND {0: the name, lowercased, 1: the
+//! rest of the line, trimmed}`, on the world connection (FACT, its wildcard command
+//! `FUN_14043f280`). The chat's autocomplete asks once for the server's names with
+//! `SLASH_COMMAND_LIST_REQUEST {0: 0}` and adds those of `SLASH_COMMAND_LIST {0: names}` to its own
+//! (FACT, `FUN_1403077f0`, `FUN_1403076f0`). Both arrive on the world connection
+//! (crate::world::game); no capture holds either.
+//!
+//! [`COMMANDS`] is the table: a row's names (the first is listed, the others are aliases) and its
+//! handler. A module joins by adding one row whose handler takes the [`Ask`] and returns a boxed
+//! future of the [`Answer`]; the list and `/apropos` take it up. Unknown names get [`UNKNOWN`].
+//!
+//! | Command | What trvd does | Source |
+//! |---|---|---|
+//! | `/say <text>`, `/s` | relays the text on the say channel of the player's world, as a chat line there ([`crate::chat::spread`]) | WIKI: to players within 40 blocks |
+//! | `/reply <text>`, `/r` | whispers the text to the last player who whispered to this one ([`crate::chat::reply`]) | WIKI |
+//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial or a cornerstone world ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
+//! | `/clubworld <club>` | as `/joinworld` of a club's name; with none, `$PlayerCommand_Clubworld_HowTo` | the install's key, unused by the exe; ours that it is `/joinworld`'s |
+//! | `/respawn` | a dead player respawns; a living one goes to its world's spawn; in a run or a coin game `$Respawn_NotAllowed` | WIKI "forces your character to respawn"; the key is the install's, unused by the exe |
+//! | `/kick <name>` | in a Shadow Tower run, by the player who opened it: the player of that name there leaves the run for the lobby and is no longer one of its members (it enters again only while the run has room); `$SlashCommand_Kick_KickedPlayer` to the opener, `_KickedFromWorld` to the player; in a club's world, by a member whose rank holds Kick, of a player of a lower rank: the player goes to the hub (ours, `/club kick`'s rule), the same lines, else `_Error_NotOfficer` for a rank without Kick or a visitor, `_Error_InsufficientRank` for a member not below; elsewhere `_Error_Generic`, and `_Error_PlayerNotFound`, `_Error_Self`, `_Error_GM` | WIKI; the keys are the install's, unused by the exe |
+//! | `/region` | answers the line `libretrv` | WIKI shows live-us or live-eu; the answer is ours |
+//! | `apropos_server <part>` | one line `- <name>` per listed name holding `part` | FACT, `/apropos` sends it after its own matches, which it prints so |
+//! | `wadd <prefab> [count]` | for an account of `admin.chat_accounts`, `!give`'s grant; refused for any other | FACT, `/sadd`, `/waddpath` and `/geodeloot` send it |
+//! | `/buycoins` | refused: real money | the install's `$BuyCoinsUsage` |
+//!
+//! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
+//! client shows in its language when they are keys (INFERRED, as the quest notice; no capture
+//! holds an answer); chat lines and whispers go on the AS as every chat line does. A line's text
+//! is never logged.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_codec::{Message, RawMessage, Secret};
+use libretrv_store::WorldKind;
+use libretrv_world::worlds::ZoneLevel;
+use tracing::{debug, info};
+
+use crate::protocol;
+use crate::server::Shared;
+use crate::sessions::Session;
+use crate::travel::{self, Destination};
+use crate::world::Instance;
+
+/// One command typed on the world connection of `session`'s player, in `world`.
+pub(crate) struct Ask<'a> {
+    pub(crate) shared: &'a Arc<Shared>,
+    pub(crate) session: &'a Arc<Session>,
+    pub(crate) world: &'a Arc<Instance>,
+    /// The rest of the line after the command's name, trimmed.
+    pub(crate) args: &'a str,
+}
+
+/// What goes back on the world connection.
+pub(crate) type Answer = Vec<RawMessage>;
+
+/// A row's handler.
+pub(crate) type Handler =
+    for<'a> fn(&'a Ask<'a>) -> Pin<Box<dyn Future<Output = Answer> + Send + 'a>>;
+
+/// A row of [`COMMANDS`].
+pub(crate) struct Row {
+    /// Its names, lowercase: the first is the one the list gives, the others its aliases.
+    pub(crate) names: &'static [&'static str],
+    /// Whether the list gives it: the names the exe composes itself are left out.
+    pub(crate) listed: bool,
+    pub(crate) run: Handler,
+}
+
+/// The server's commands (module docs).
+pub(crate) const COMMANDS: &[Row] = &[
+    Row {
+        names: &["say", "s"],
+        listed: true,
+        run: |ask| Box::pin(say(ask)),
+    },
+    Row {
+        names: &["reply", "r"],
+        listed: true,
+        run: |ask| Box::pin(reply(ask)),
+    },
+    Row {
+        names: &["joinworld", "gotoworld"],
+        listed: true,
+        run: |ask| Box::pin(join_world(ask)),
+    },
+    Row {
+        names: &["clubworld"],
+        listed: true,
+        run: |ask| Box::pin(club_world(ask)),
+    },
+    Row {
+        names: &["respawn"],
+        listed: true,
+        run: |ask| Box::pin(respawn(ask)),
+    },
+    Row {
+        names: &["kick"],
+        listed: true,
+        run: |ask| Box::pin(kick(ask)),
+    },
+    Row {
+        names: &["region"],
+        listed: true,
+        run: |_| Box::pin(async { line(REGION) }),
+    },
+    Row {
+        names: &["apropos_server"],
+        listed: false,
+        run: |ask| Box::pin(std::future::ready(apropos(ask.args))),
+    },
+    Row {
+        names: &["wadd"],
+        listed: false,
+        run: |ask| Box::pin(wadd(ask)),
+    },
+    Row {
+        names: &["buycoins"],
+        listed: false,
+        run: |ask| Box::pin(buy_coins(ask)),
+    },
+];
+
+/// The answer to a name no row holds (ours).
+pub(crate) const UNKNOWN: &str = "Unknown command.";
+
+/// `/region`'s answer (ours).
+pub(crate) const REGION: &str = "libretrv";
+
+/// `/buycoins`'s answer (ours): trvd takes no real money.
+pub(crate) const NO_COINS: &str = "Coins cannot be bought on this server.";
+
+/// `wadd`'s answer to an account outside `admin.chat_accounts` (ours).
+pub(crate) const ADMINS_ONLY: &str = "Only an admin may do that.";
+
+/// The key `/respawn` is refused with, "Respawning is not allowed in this location." (the
+/// install's language file; the exe never names it).
+pub(crate) const RESPAWN_NOT_ALLOWED: &str = "$Respawn_NotAllowed";
+
+/// `/kick`'s keys (the install's language file; the exe never names them).
+const KICKED_PLAYER: &str = "$SlashCommand_Kick_KickedPlayer";
+const KICKED_FROM_WORLD: &str = "$SlashCommand_Kick_KickedFromWorld";
+const KICK_GENERIC: &str = "$SlashCommand_Kick_Error_Generic";
+/// "You must be an appropriate rank to kick players from the club world."
+const KICK_NOT_OFFICER: &str = "$SlashCommand_Kick_Error_NotOfficer";
+/// "You must outrank club members to kick them from the club world."
+const KICK_RANK: &str = "$SlashCommand_Kick_Error_InsufficientRank";
+const KICK_NOT_FOUND: &str = "$SlashCommand_Kick_Error_PlayerNotFound";
+const KICK_SELF: &str = "$SlashCommand_Kick_Error_Self";
+const KICK_GM: &str = "$SlashCommand_Kick_Error_GM";
+
+/// `/clubworld`'s answer with no club named, "Format: /clubworld [clubname]" (the install's
+/// language file; the exe never names it).
+const CLUB_WORLD_HOW_TO: &str = "$PlayerCommand_Clubworld_HowTo";
+
+/// Why a command was refused, for the telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlashRefusal {
+    /// No row holds its name.
+    Unknown,
+    /// An admin's command of another account.
+    NotAdmin,
+    /// A real-money command.
+    RealMoney,
+    /// A respawn where none is allowed, a kick by another than a run's opener or a club rank that
+    /// may kick.
+    NotAllowedHere,
+    /// A kick of nobody there, of the kicker itself or of an admin.
+    BadTarget,
+}
+
+/// `SLASH_COMMAND_LIST {0: the listed names}`, the answer to `SLASH_COMMAND_LIST_REQUEST`. The
+/// official list was never captured: these are trvd's (ours), each name the wiki's.
+#[must_use]
+pub(crate) fn list() -> RawMessage {
+    let names = COMMANDS
+        .iter()
+        .filter(|row| row.listed)
+        .map(|row| row.names[0]);
+    wire::SlashCommandList {
+        commands: Some(names.map(|name| Secret::new(name.to_owned())).collect()),
+        ..wire::SlashCommandList::default()
+    }
+    .to_raw()
+}
+
+/// Runs `command`, typed by `session`'s player in `world` (module docs), and returns its answer.
+pub(crate) async fn run(
+    shared: &Arc<Shared>,
+    session: &Arc<Session>,
+    world: &Arc<Instance>,
+    command: &wire::SlashCommand,
+) -> Answer {
+    let name = command.command.as_ref().map_or("", |name| name.expose());
+    let name = name.to_ascii_lowercase();
+    let args = command
+        .arguments
+        .as_ref()
+        .map_or("", |args| args.expose().trim());
+    let row = COMMANDS
+        .iter()
+        .find(|row| row.names.contains(&name.as_str()));
+    let Some(row) = row else {
+        debug!(session = session.id, "an unknown server command");
+        shared.telemetry.refused(&SlashRefusal::Unknown);
+        return line(UNKNOWN);
+    };
+    info!(
+        session = session.id,
+        command = row.names[0],
+        "server command"
+    );
+    let ask = Ask {
+        shared,
+        session,
+        world,
+        args,
+    };
+    (row.run)(&ask).await
+}
+
+fn line(text: &str) -> Answer {
+    vec![protocol::world_line(text)]
+}
+
+fn refused(shared: &Shared, refusal: SlashRefusal, text: &str) -> Answer {
+    debug!(?refusal, "a server command refused");
+    shared.telemetry.refused(&refusal);
+    line(text)
+}
+
+/// A chat line's refusal, held to the pace and length any chat line is (`crate::chat::refusal`):
+/// its `CHAT_ERROR` goes on the AS.
+fn chat_refused(ask: &Ask<'_>, text: &str) -> bool {
+    let Some(code) = crate::chat::refusal(ask.shared, ask.session, text) else {
+        return false;
+    };
+    ask.session
+        .post_line(protocol::chat_error(ask.session.id, code));
+    true
+}
+
+async fn say(ask: &Ask<'_>) -> Answer {
+    if chat_refused(ask, ask.args) {
+        return Vec::new();
+    }
+    let world = protocol::wire_world_id(ask.session.assignment().world.0);
+    let channel = protocol::world_channel_name(protocol::SAY_CHANNEL, world);
+    if let Some(echo) = crate::chat::spread(ask.shared, ask.session, ask.args, &channel).await {
+        ask.session.post_line(echo);
+    }
+    Vec::new()
+}
+
+async fn reply(ask: &Ask<'_>) -> Answer {
+    if !ask.args.is_empty() && !chat_refused(ask, ask.args) {
+        ask.session
+            .post_line(crate::chat::reply(ask.shared, ask.session, ask.args));
+    }
+    Vec::new()
+}
+
+async fn join_world(ask: &Ask<'_>) -> Answer {
+    let id = ask.args.parse::<i64>().ok();
+    if id == Some(ask.world.wire_world_id()) {
+        return Vec::new();
+    }
+    let by_id = id.map_or(Err(protocol::WORLD_NOT_FOUND), |id| {
+        destination(ask.shared, id)
+    });
+    // A club's name, digits too (the wiki's `/joinworld 1984`), when no world has that id.
+    let to = match by_id {
+        Err(protocol::WORLD_NOT_FOUND) => by_club_name(ask),
+        found => found,
+    };
+    go(ask, to).await
+}
+
+async fn club_world(ask: &Ask<'_>) -> Answer {
+    if ask.args.is_empty() {
+        return vec![protocol::keyed_world_line(CLUB_WORLD_HOW_TO, &[])];
+    }
+    go(ask, by_club_name(ask)).await
+}
+
+/// The world change to `to`, or its refusal; nothing when the player stands in that club's world.
+async fn go(ask: &Ask<'_>, to: Result<Destination, i32>) -> Answer {
+    match to {
+        Ok(Destination::Club(club)) if ask.world.club == Some(club) => {}
+        Ok(to) => {
+            let _ = travel::change_world(ask.shared, ask.session, to).await;
+        }
+        Err(code) => travel::refuse(ask.session, code),
+    }
+    Vec::new()
+}
+
+/// The world of the live club `ask`'s arguments name, or `WORLD_NOT_FOUND`.
+fn by_club_name(ask: &Ask<'_>) -> Result<Destination, i32> {
+    club_named(&ask.shared.clubs.read(), ask.args)
+        .map(Destination::Club)
+        .ok_or(protocol::WORLD_NOT_FOUND)
+}
+
+/// The live club named `name`, its case ignored (club names are ASCII).
+pub(crate) fn club_named(
+    book: &libretrv_world::clubs::Book,
+    name: &str,
+) -> Option<libretrv_world::clubs::ClubId> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut clubs = book.clubs();
+    clubs
+        .find(|club| club.name.eq_ignore_ascii_case(name))
+        .map(|club| club.id)
+}
+
+/// Where `/joinworld` of the world with wire id `id` goes (module docs), or the refusal's code.
+fn destination(shared: &Shared, id: i64) -> Result<Destination, i32> {
+    if let Some(club) = travel::club_of_wire_world(shared, id) {
+        return Ok(Destination::Club(club));
+    }
+    let instance = (shared.worlds.all().into_iter())
+        .find(|instance| instance.wire_world_id() == id)
+        .ok_or(protocol::WORLD_NOT_FOUND)?;
+    let world = &instance.world;
+    match world.kind {
+        WorldKind::Hub => Ok(Destination::Hub),
+        WorldKind::Adventure => (world.tier.and_then(ZoneLevel::new))
+            .map(Destination::Tier)
+            .ok_or(protocol::WORLD_ACCESS_DENIED),
+        WorldKind::TowerLobby => Ok(Destination::Lobby),
+        WorldKind::SkyRealm => Ok(Destination::SkyRealm),
+        WorldKind::GeodeHub => Ok(Destination::GeodeHub),
+        WorldKind::Club | WorldKind::VaultClub => Err(protocol::WORLD_NOT_FOUND),
+        WorldKind::Run | WorldKind::Minigame | WorldKind::Tutorial | WorldKind::Cornerstone => {
+            Err(protocol::WORLD_ACCESS_DENIED)
+        }
+    }
+}
+
+async fn respawn(ask: &Ask<'_>) -> Answer {
+    if matches!(ask.world.world.kind, WorldKind::Run | WorldKind::Minigame) {
+        return refused(
+            ask.shared,
+            SlashRefusal::NotAllowedHere,
+            RESPAWN_NOT_ALLOWED,
+        );
+    }
+    let account = ask.session.account.id;
+    let host = ask.shared.host_of(account);
+    let _ = host
+        .call_world(move |_, host| host.respawn_command(account))
+        .await;
+    Vec::new()
+}
+
+async fn kick(ask: &Ask<'_>) -> Answer {
+    let shared = ask.shared;
+    let refuse = |refusal, key: &str, args: &[String]| {
+        debug!(?refusal, "a kick refused");
+        shared.telemetry.refused(&refusal);
+        vec![protocol::keyed_world_line(key, args)]
+    };
+    let run = &ask.world.world;
+    let club = ask.world.club.filter(|_| run.kind == WorldKind::Club);
+    if run.kind != WorldKind::Run && club.is_none() {
+        return refuse(SlashRefusal::NotAllowedHere, KICK_GENERIC, &[]);
+    }
+    let name = ask.args.to_owned();
+    let named = |other: &Arc<Session>| {
+        crate::chat::shown_name(other).eq_ignore_ascii_case(&name)
+            && other.assignment().world == run.id
+    };
+    let Some(target) = shared.registry.in_world_sessions().into_iter().find(named) else {
+        return refuse(SlashRefusal::BadTarget, KICK_NOT_FOUND, &[name]);
+    };
+    if target.id == ask.session.id {
+        return refuse(SlashRefusal::BadTarget, KICK_SELF, &[]);
+    }
+    if shared.chat_accounts.contains(target.account.id) {
+        return refuse(SlashRefusal::BadTarget, KICK_GM, &[]);
+    }
+    if let Some(club) = club {
+        let (kicker, kicked) = (ask.session.account.id, target.account.id);
+        let allowed = club_kick_allowed(&shared.clubs.read(), club, kicker, kicked);
+        let world_name = match allowed {
+            Ok(world_name) => world_name,
+            Err(key) => return refuse(SlashRefusal::NotAllowedHere, key, &[]),
+        };
+        info!(
+            session = ask.session.id,
+            kicked = target.id,
+            "a player kicked from a club world"
+        );
+        target.post_line(protocol::keyed_system_line(
+            target.id,
+            KICKED_FROM_WORLD,
+            &[world_name],
+        ));
+        let _ = travel::change_world(shared, &target, Destination::Hub).await;
+        return vec![protocol::keyed_world_line(
+            KICKED_PLAYER,
+            &[crate::chat::shown_name(&target)],
+        )];
+    }
+    let opener = crate::chat::shown_name(ask.session);
+    let (world, account) = (run.id, target.account.id);
+    let stations =
+        |instance: &Instance| matches!(instance.world.kind, WorldKind::TowerLobby | WorldKind::Run);
+    let mut dropped = None;
+    for host in shared.worlds.hosts_of(stations) {
+        let opener = opener.clone();
+        let asked = host.call_world(move |_, host| host.drop_run_member(world, &opener, account));
+        if let Ok(Some(by_opener)) = asked.await {
+            dropped = Some(by_opener);
+            break;
+        }
+    }
+    if dropped != Some(true) {
+        return refuse(SlashRefusal::NotAllowedHere, KICK_GENERIC, &[]);
+    }
+    info!(
+        session = ask.session.id,
+        kicked = target.id,
+        "a player kicked from a run"
+    );
+    let tower = shared.world_content.names.get("$ShadowTower").cloned();
+    let tower = tower.unwrap_or_else(|| "Shadow Tower".to_owned());
+    target.post_line(protocol::keyed_system_line(
+        target.id,
+        KICKED_FROM_WORLD,
+        &[tower],
+    ));
+    let _ = travel::change_world(shared, &target, Destination::Lobby).await;
+    vec![protocol::keyed_world_line(
+        KICKED_PLAYER,
+        &[crate::chat::shown_name(&target)],
+    )]
+}
+
+/// Whether `kicker` may kick `target` out of `club`'s world, the club's kick rule (ours, as
+/// `/club kick`'s: the kicker's rank holds Kick and the target's, a member's, is lower; a
+/// visitor's always is, WIKI): the world's shown name when it may, else the refusal's key,
+/// [`KICK_NOT_OFFICER`] for a kicker without Kick, [`KICK_RANK`] for a target not below.
+fn club_kick_allowed(
+    book: &libretrv_world::clubs::Book,
+    club: libretrv_world::clubs::ClubId,
+    kicker: libretrv_store::AccountId,
+    target: libretrv_store::AccountId,
+) -> Result<String, &'static str> {
+    let standing = book.standing(club, kicker);
+    let standing = standing
+        .filter(|standing| standing.has(libretrv_world::clubs::Permission::Kick))
+        .ok_or(KICK_NOT_OFFICER)?;
+    let kicked = book.standing(club, target).map(|standing| standing.rank);
+    if kicked.is_some_and(|rank| rank >= standing.rank) {
+        return Err(KICK_RANK);
+    }
+    let found = book.club(club).ok_or(KICK_GENERIC)?;
+    Ok(found.world_name().to_owned())
+}
+
+/// `apropos_server`'s answer (a plain function: a future of it would hold [`COMMANDS`] in its
+/// own type).
+fn apropos(part: &str) -> Answer {
+    let part = part.to_ascii_lowercase();
+    let listed = COMMANDS.iter().filter(|row| row.listed);
+    let names = listed
+        .flat_map(|row| row.names.iter())
+        .filter(|name| name.contains(&*part));
+    names
+        .map(|name| protocol::world_line(&format!("- {name}")))
+        .collect()
+}
+
+async fn wadd(ask: &Ask<'_>) -> Answer {
+    let account = ask.session.account.id;
+    if !ask.shared.chat_accounts.contains(account) {
+        return refused(ask.shared, SlashRefusal::NotAdmin, ADMINS_ONLY);
+    }
+    let answer = crate::chat::run_line(ask.shared, account, &format!("!give {}", ask.args)).await;
+    line(&answer)
+}
+
+async fn buy_coins(ask: &Ask<'_>) -> Answer {
+    refused(ask.shared, SlashRefusal::RealMoney, NO_COINS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name is lowercase and held by one row alone, as the client sends it lowercased.
+    #[test]
+    fn names_are_lowercase_and_unique() {
+        let mut names: Vec<&str> = COMMANDS
+            .iter()
+            .flat_map(|row| row.names.iter().copied())
+            .collect();
+        assert!(names.iter().all(|name| *name == name.to_ascii_lowercase()));
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    /// A club world's `/kick`: a rank holding Kick, of a lower member or a visitor; never by a
+    /// rank without it, of a higher rank, or by a visitor.
+    #[test]
+    fn a_club_world_kick_follows_the_club_kick_rule() {
+        use libretrv_store::{Actor, ClubChange, MemberRow, NewClub, Store};
+        use libretrv_world::clubs::Book;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let operator = Actor::Admin { uid: 1, pid: 1 };
+        let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
+        let [master, officer, manager, visitor] = ["zq-a", "zq-b", "zq-c", "zq-d"].map(&mut allow);
+        let new = NewClub {
+            name: "Zq Crew".to_owned(),
+            kind: 0,
+            creator: master,
+            primary: true,
+            position: 0,
+            joined_at: 1_000,
+            template: 2,
+        };
+        let club = store.clubs().create(Actor::server(), &new).unwrap().club.id;
+        let members = [(officer, 6), (manager, 5)].map(|(account, rank)| {
+            ClubChange::Member(MemberRow {
+                club,
+                account,
+                name: None,
+                rank,
+                joined_at: 1_000,
+                join_chat: true,
+                position: 0,
+                primary: true,
+                power_rank: 0,
+                last_online: None,
+            })
+        });
+        store
+            .clubs()
+            .write(Actor::server(), None, &members)
+            .unwrap();
+        let data = libretrv_world::data::Data::builtin().clubs().clone();
+        let book = Book::load(&mut store, data).unwrap();
+
+        let kick = |kicker, target| club_kick_allowed(&book, club, kicker, target);
+        let named = Ok("Zq Crew".to_owned());
+        assert_eq!(kick(officer, manager), named);
+        assert_eq!(kick(officer, visitor), named);
+        assert_eq!(kick(master, officer), named);
+        assert_eq!(
+            kick(manager, visitor),
+            Err(KICK_NOT_OFFICER),
+            "rank 5 holds no Kick"
+        );
+        assert_eq!(kick(officer, master), Err(KICK_RANK));
+        assert_eq!(kick(visitor, manager), Err(KICK_NOT_OFFICER));
+    }
+}

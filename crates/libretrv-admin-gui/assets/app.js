@@ -649,6 +649,9 @@ const TABS = {
     card({ title: 'Kill near a player', method: 'mob.kill', note: 'Each as a hit of the player\'s would: its kill, its loot, a boss\'s dungeon cleared.', fields: [
       account(), { name: 'reach', label: 'reach (blocks)', type: 'float', optional: true, placeholder: '32' }, { name: 'bosses', label: 'a dungeon\'s bosses alone', type: 'bool' }],
       confirm: 'Kill these mobs?' }),
+    card({ title: 'Tower room run', method: 'tower.run', note: 'The player into a Shadow Tower run of one kit\'s room then a floor\'s Pinnacle, as the dungeon sweep plays them; each room\'s plan and checks.', fields: [
+      account(), { name: 'kit', placeholder: 'shadowdungeon_titan' }, { name: 'floor', type: 'int', value: 1, placeholder: 'from 1' },
+      { name: 'difficulty', type: 'select', options: 'tower_difficulties', optional: true }, { name: 'seed', type: 'int', optional: true }] }),
   ],
 
   Puppets: () => [

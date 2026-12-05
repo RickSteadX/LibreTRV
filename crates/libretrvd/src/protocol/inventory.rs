@@ -7,7 +7,7 @@
 //! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
 //! | an adventure crystal's offer | 0x336 s1.0 the adventure its use gives (`libretrv_world::adventures::item_offer`), which the client's prompt needs | FACT `FUN_1405f5da0`; the form ours |
 //! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT |
-//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
+//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring), and a piece with its own look (a dropped, crafted or vault piece, which trvd rolls over a loot prefab of its type) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint (a style's over a class piece), 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its level offset, secondaries, 6 at 5, level, rolls, effects and aura, 0xD4 trvd's tag, 0x1BA a held piece's look it was made with (`{0: blueprint, 1: name, 2: description, 3: appearance type}`), else empty, every other field at the client's default; so the client draws, lists and collects the look and never the prefab | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults, 0x1BA empty; aw and na: 163 of 163 dropped pieces' cubes whole with an empty path, in this order of components, 0x1BA empty on the 148 that were no piñata's; na: the bag's updates of looted pieces carried the look again in 0x1BA, 58 times) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
 //! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
 //! | a gem slot's change | a delta of field 0's map: each changed class's entry patched in place (op 2), its `{f0}` the 12 slots' sparse form with the changed slots alone (`Val::Elements`), the map's count 18 | OBSERVED that an upgrade patched one class's entry in place (gear-items.md section 5.3); FACT the sparse form, which keeps the other slots' entities (encoding.md section 3.1) |
@@ -17,7 +17,9 @@
 
 use std::collections::BTreeMap;
 
-use libretrv_content::tables::{DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef};
+use libretrv_content::tables::{
+    Appearance, DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef,
+};
 use libretrv_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
 use libretrv_store::Wallet;
 use libretrv_world::EntityId;
@@ -59,12 +61,11 @@ pub fn empty_slot() -> Val {
     Val::Obj(Obj::new().with(0, Val::Null).with(1, Val::Int(0)))
 }
 
-/// A filled slot: `{f0: the item, f1: count}`, the item's prefab read in `items` and `extra` read
-/// over the item after its own values: the components of a style its class put over it
-/// (`crate::world::content` gives them).
+/// A filled slot: `{f0: the item, f1: count}`, the item's prefab read in `items` and `extra`, a
+/// style its class put over it (`crate::world::content` gives them), shown over its own look.
 fn slot_value_with(
     slot: &Slot,
-    extra: &[(u64, Vec<u8>)],
+    extra: Option<&Restyle>,
     items: &ItemCatalog,
 ) -> Result<Val, BuildError> {
     Ok(Val::Obj(
@@ -74,16 +75,22 @@ fn slot_value_with(
     ))
 }
 
-/// The item, as the client builds it from its prefab with the item's own values over it (module
-/// docs), then `extra`.
+/// The item, whole or as the client builds it from its prefab with the item's own values over it
+/// (module docs), showing `extra` over its own look.
 fn item_pointer(
     item: &Item,
-    extra: &[(u64, Vec<u8>)],
+    extra: Option<&Restyle>,
     items: &ItemCatalog,
 ) -> Result<Val, BuildError> {
     let id = i64::try_from(item.id.0).unwrap_or(i64::MAX);
-    if let Some(def) = items.get(&item.prefab).filter(|def| def.whole) {
-        return Ok(Val::Entity(whole_item(id, &item.data, item.locked, def)?));
+    if let Some(def) = items
+        .get(&item.prefab)
+        .filter(|def| goes_whole(def, &item.data))
+    {
+        // Held, a piece carries the look it was made with in 0x1BA (module docs).
+        let made_with = item.data.look().filter(|_| !def.whole);
+        let whole = whole_item(id, &item.data, item.locked, def, (extra, made_with))?;
+        return Ok(Val::Entity(whole));
     }
     let mut overrides = item_overrides(&item.data, item.locked, items.get(&item.prefab))?;
     if !item.decay.is_empty() {
@@ -107,8 +114,17 @@ fn item_pointer(
     if let Some(offer) = offer {
         overrides.push((super::objectives::SOURCE_COMPONENT, offer_body(offer)?));
     }
-    overrides.extend(extra.iter().cloned());
+    if let Some(extra) = extra {
+        overrides.extend(extra.components()?);
+    }
     Ok(Val::prefab_with(&item.prefab, id, overrides))
+}
+
+/// Whether the item of `def` holding `data` goes whole rather than over its prefab (module docs):
+/// one no install prefab holds, or a piece with its own look, which is the item to its player.
+#[must_use]
+pub(crate) fn goes_whole(def: &ItemDef, data: &ItemData) -> bool {
+    def.whole || data.look().is_some()
 }
 
 /// 0x336 over an item's prefab with s1.0 its `offer`.
@@ -163,8 +179,9 @@ pub(crate) fn item_overrides(
     }
 }
 
-/// The item of `def` no install prefab holds, whole under `id` with `data` and its player's lock
-/// `locked`, else its default (module docs).
+/// The item of `def` that goes whole ([`goes_whole`]) under `id` with `data` and its player's
+/// lock `locked`, else its default, showing `shown`, else its own look, with `made_with` in 0x1BA
+/// (module docs).
 ///
 /// # Errors
 ///
@@ -174,15 +191,26 @@ pub(crate) fn whole_item(
     data: &ItemData,
     locked: Option<bool>,
     def: &ItemDef,
+    (shown, made_with): (Option<&Restyle>, Option<&Appearance>),
 ) -> Result<EmbeddedEntity, BuildError> {
     let gear = match data {
         ItemData::Gear(gear) => Some(gear),
         _ => None,
     };
-    let look = gear.and_then(|gear| gear.look.as_ref());
-    let (name, description, blueprint) = look.map_or((&def.name_key[..], "", ""), |look| {
-        (&look.name_key, &look.description_key, &look.blueprint)
-    });
+    let look = data.look();
+    let (name, description, blueprint) = match (shown, look) {
+        (Some(shown), _) => (
+            &shown.name_key[..],
+            &shown.description_key[..],
+            &shown.blueprint[..],
+        ),
+        (None, Some(look)) => (
+            &look.name_key[..],
+            &look.description_key[..],
+            &look.blueprint[..],
+        ),
+        (None, None) => (&def.name_key[..], "", ""),
+    };
     let rarity = data.rarity().unwrap_or(def.rarity);
     let locked =
         locked.unwrap_or_else(|| libretrv_world::deconstruct::lock_default(Some(def), data));
@@ -209,14 +237,33 @@ pub(crate) fn whole_item(
     equip.set(0, Val::Int(slot_type))?;
     let mut rolls = Body::new(0x100)?;
     rolls.set(6, Val::Int(5))?;
+    let mut bodies = vec![model, identity];
     if let Some(gear) = gear {
         equip.set(1, Val::List(gear.stats.iter().map(modifier).collect()))?;
+        if let Some(offset) = gear.level_requirement {
+            rolls.set(1, Val::Int(offset))?;
+        }
         rolls.set(3, Val::Int(gear.secondaries))?;
         rolls
             .set(7, Val::Int(gear.level))?
             .set(8, rolls_list(gear))?;
+        for (field, text) in [(9, &gear.effects), (10, &gear.aura)] {
+            if let Some(text) = text {
+                rolls.set(field, Val::Str(text.clone()))?;
+            }
+        }
     }
-    let bodies = [model, identity, equip, rolls, Body::new(0x1ba)?];
+    bodies.extend([equip, rolls]);
+    if let Some(tag) = libretrv_world::gear::server_tag(def, data) {
+        let mut tags = Body::new(0xd4)?;
+        tags.set(1, Val::List(vec![Val::Str(tag.to_owned())]))?;
+        bodies.push(tags);
+    }
+    let mut appearance = Body::new(0x1ba)?;
+    if let Some(look) = made_with {
+        appearance.set(0, appearance_of(look))?;
+    }
+    bodies.push(appearance);
     let bodies = bodies.iter().map(|body| (body.wire(), body.encode()));
     let components = std::iter::once((0x00, super::loot::pathless_core())).chain(bodies);
     Ok(EmbeddedEntity {
@@ -255,9 +302,38 @@ const DECONSTRUCT_LOCK: u64 = 22;
 /// whole item, whose default is true (`libretrv_world::trade::trade_flag`).
 const TRADABLE: u64 = 14;
 
-/// Components read over some slots' items after their own values, by local slot: a style's look
-/// over a class inventory piece (`crate::world::content`'s look of gear).
-pub type SlotOverrides = BTreeMap<usize, Vec<(u64, Vec<u8>)>>;
+/// The looks shown over some slots' items, by local slot: a style's over a class inventory piece
+/// (`crate::world::content`'s look of gear).
+pub type SlotOverrides = BTreeMap<usize, Restyle>;
+
+/// An item's look as its components write it: 0x62 fields 1 and 5 and 0x4A field 0 (FACT,
+/// `FUN_1406cca10` rewrites them for a style).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restyle {
+    /// 0x4A field 0.
+    pub blueprint: String,
+    /// 0x62 field 1.
+    pub name_key: String,
+    /// 0x62 field 5.
+    pub description_key: String,
+}
+
+impl Restyle {
+    /// The item's components carrying it, as overrides or an in-place change: 0x4A, then 0x62
+    /// (OBSERVED order in the official own update of a style).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] when a body does not fit its component, a bug here.
+    pub fn components(&self) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+        let mut model = Body::new(0x4a)?;
+        model.set(0, Val::Str(self.blueprint.clone()))?;
+        let mut identity = Body::new(0x62)?;
+        identity.set(1, Val::Str(self.name_key.clone()))?;
+        identity.set(5, Val::Str(self.description_key.clone()))?;
+        Ok(vec![(0x4a, model.encode()), (0x62, identity.encode())])
+    }
+}
 
 /// A `ModData` object of `modifier` (its fields as the install's records hold them).
 fn modifier(modifier: &libretrv_content::tables::Modifier) -> Val {
@@ -291,6 +367,18 @@ fn rolls_list(gear: &GearData) -> Val {
     Val::List(gear.rolls.iter().enumerate().map(roll).collect())
 }
 
+/// A look as 0x1BA field 0 writes it, an `EquipmentAppearance`: its blueprint, name and
+/// description keys and appearance type.
+fn appearance_of(look: &Appearance) -> Val {
+    Val::Obj(
+        Obj::new()
+            .with(0, Val::Str(look.blueprint.clone()))
+            .with(1, Val::Str(look.name_key.clone()))
+            .with(2, Val::Str(look.description_key.clone()))
+            .with(3, Val::Int(look.appearance_type)),
+    )
+}
+
 /// A rolled piece's overrides over `identity` (module docs), with `tag` in 0xD4 field 1. Its
 /// look's tags are left as the prefab has them: `EquipmentAppearance` field 4 is an array of an
 /// element type the schema does not yet name.
@@ -321,16 +409,7 @@ fn gear_overrides(
         let mut model = Delta::new(0x4a)?;
         model.set(0, Val::Str(look.blueprint.clone()))?;
         let mut appearance = Delta::new(0x1ba)?;
-        appearance.set(
-            0,
-            Val::Obj(
-                Obj::new()
-                    .with(0, Val::Str(look.blueprint.clone()))
-                    .with(1, Val::Str(look.name_key.clone()))
-                    .with(2, Val::Str(look.description_key.clone()))
-                    .with(3, Val::Int(look.appearance_type)),
-            ),
-        )?;
+        appearance.set(0, appearance_of(look))?;
         out.push((0x4a, model.encode()));
         out.push((0x1ba, appearance.encode()));
     }
@@ -412,10 +491,7 @@ fn slots(
         .enumerate()
         .map(|(at, slot)| match slot {
             None => Ok(empty_slot()),
-            Some(slot) => {
-                let extra = extra.get(&at).map(Vec::as_slice).unwrap_or_default();
-                slot_value_with(slot, extra, items)
-            }
+            Some(slot) => slot_value_with(slot, extra.get(&at), items),
         })
         .collect()
 }
@@ -427,6 +503,17 @@ fn slots(
 /// [`BuildError`] when a body does not fit the client's class, a bug here.
 pub fn container_body(container: &Container, items: &ItemCatalog) -> Result<Body, BuildError> {
     container_body_with(container, &SlotOverrides::new(), items)
+}
+
+/// The slots of `container` as a container's field 0 holds them, each filled or empty (module
+/// docs): for a club service's storage, whose component no player holds
+/// (`crate::protocol::clubs::club_storage_body`).
+///
+/// # Errors
+///
+/// [`BuildError`] when an item does not fit the client's class, a bug here.
+pub fn slot_list(container: &Container, items: &ItemCatalog) -> Result<Val, BuildError> {
+    Ok(Val::List(slots(container, &SlotOverrides::new(), items)?))
 }
 
 /// [`container_body`] with `extra` read over the items of the slots it names.
@@ -532,13 +619,15 @@ fn container_delta_with(
 ) -> Result<Option<Delta>, BuildError> {
     let mut delta = Delta::new(container_wire(change.container))?;
     let value_of = |at: &usize, slot: &Option<Slot>| -> Result<Val, BuildError> {
-        let extra = extra.get(at).map(Vec::as_slice).unwrap_or_default();
+        let extra = extra.get(at);
         Ok(match slot {
             None => empty_slot(),
             Some(slot) if change.patched.contains(at) => {
                 let (item, def) = (&slot.item, items.get(&slot.item.prefab));
                 let mut changes = item_overrides(&item.data, item.locked, def)?;
-                changes.extend(extra.iter().cloned());
+                if let Some(extra) = extra {
+                    changes.extend(extra.components()?);
+                }
                 Val::Obj(Obj::new().with(0, Val::Patch { changes }))
             }
             Some(slot) if change.kept.contains(at) => {
@@ -772,7 +861,7 @@ fn record_value(
         Val::Obj(given.with(1, Val::Int(material.count)))
     });
     let mut value = Obj::new()
-        .with(0, item_pointer(&record.item, &[], items)?)
+        .with(0, item_pointer(&record.item, None, items)?)
         .with(1, Val::Int(i64::from(record.count)))
         .with(2, timepoint(record.at))
         .with(3, Val::List(yields.collect()));
@@ -810,7 +899,7 @@ pub fn stored_item_update(
     items: &ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
     let (made, original) = match preview {
-        Some((made, original)) => (item_pointer(made, &[], items)?, original.0),
+        Some((made, original)) => (item_pointer(made, None, items)?, original.0),
         None => (Val::Null, 0),
     };
     let mut stored = Delta::new(STORED_ITEM)?;
@@ -1123,9 +1212,12 @@ mod tests {
             face_hide: Some(8),
             head: Some(head.encode()),
         };
-        let mut model = Body::new(0x4a).unwrap();
-        model.set(0, Val::Str("zq_style.blueprint".into())).unwrap();
-        let extra: SlotOverrides = [(hat, vec![(0x4a, model.encode())])].into();
+        let style = Restyle {
+            blueprint: "zq_style.blueprint".into(),
+            name_key: "$zq_style_name".into(),
+            description_key: String::new(),
+        };
+        let extra: SlotOverrides = [(hat, style)].into();
         let message = equipment_change(
             9,
             &update,
@@ -1348,7 +1440,7 @@ mod tests {
                 },
                 count: 1,
             };
-            let Val::Obj(value) = slot_value_with(&slot, &[], &none()).unwrap() else {
+            let Val::Obj(value) = slot_value_with(&slot, None, &none()).unwrap() else {
                 panic!("not an object");
             };
             let Some(Val::Prefab { overrides, .. }) = value.get(0, 0) else {

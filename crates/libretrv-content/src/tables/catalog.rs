@@ -30,6 +30,7 @@
 //! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
 //! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
 //! | 0x19E club card (s1) | 0 the club type it makes | `club_card` ([`ClubType`]) |
+//! | 0x152 terraformer (s1) | 0 the objective its zone becomes | `terraform` |
 //! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
 //! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
@@ -65,6 +66,11 @@ pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
 /// The Club Card component (index 207): an item whose use names and makes a club of its type
 /// (FACT: `item/clubcard` and `item/clubcard_storage` of 103-457; never sent, flags 0x3).
 pub const CLUB_CARD_COMPONENT: u64 = 0x19E;
+
+/// The terraformer component (index 169): an item whose use turns a club world's zone into its
+/// objective, `scenario/objective/home/<x>` (FACT: section 1 field 0 on the 33 terraformers of
+/// 103-475; the client's flow, docs/flows.md "Terraforming").
+pub const TERRAFORMER_COMPONENT: u64 = 0x152;
 
 /// The kind of club a Club Card makes, `KClubType` (FACT: 0x19E section 1 field 0, 0 on
 /// `item/clubcard`, 1 on `item/clubcard_storage`).
@@ -622,6 +628,8 @@ pub struct ItemDef {
     pub lockbox: Option<Lockbox>,
     /// 0x19E section 1 field 0: the club a Club Card makes.
     pub club_card: Option<ClubType>,
+    /// 0x152 section 1 field 0: the objective a terraformer turns a club world's zone into.
+    pub terraform: Option<String>,
     /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
     /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
     pub spawns: Vec<String>,
@@ -637,6 +645,11 @@ pub struct ItemDef {
     pub tome: Option<TomeDef>,
     /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
     pub badge: Option<(String, i64)>,
+    /// 0x256 fields 2 and 3: what owning the badge grants, its `ModData` and a `KPowerRank` key,
+    /// the power rank modifier's label empty; `None` when it grants nothing (FACT, the authority's
+    /// `FUN_14064ded0` with `FUN_14060fa20` and `FUN_14060f470`; 103-475: the eight Dragon
+    /// Ascension tops, each `Dragon`, 500).
+    pub badge_bonus: Option<CollectionBonus>,
     /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds (FACT,
     /// the 16 `item/dragon/soul_*`).
     pub dragon_soul: Option<(i64, i64)>,
@@ -692,6 +705,7 @@ impl ItemDef {
             booster: None,
             lockbox: None,
             club_card: None,
+            terraform: None,
             spawns: Vec::new(),
             store_item: None,
             decay: Vec::new(),
@@ -699,6 +713,7 @@ impl ItemDef {
             insta_grower: None,
             tome: None,
             badge: None,
+            badge_bonus: None,
             dragon_soul: None,
             experience_coin: None,
             adventure: None,
@@ -906,6 +921,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         }),
         club_card: second(CLUB_CARD_COMPONENT)
             .and_then(|card| ClubType::from_value(int(&card, 0).unwrap_or_default())),
+        terraform: second(TERRAFORMER_COMPONENT)
+            .map(|terraformer| text(&terraformer, 0))
+            .filter(|objective| !objective.is_empty()),
         spawns: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 0)),
         store_item: second(COIN_COMPONENT)
             .map(|coin| StoreItem::Coin(text(&coin, 0)))
@@ -932,6 +950,12 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         badge: component(&entity, BADGE_COMPONENT, |o| {
             (text(o, 0), int(o, 1).unwrap_or_default())
         }),
+        badge_bonus: component(&entity, BADGE_COMPONENT, |o| CollectionBonus {
+            modifiers: Modifier::read_list(o, 2),
+            power_rank_key: int(o, 3).unwrap_or_default(),
+            power_rank_label: String::new(),
+        })
+        .filter(|bonus| !bonus.is_empty()),
         dragon_soul: second(DRAGON_SOUL_COMPONENT).map(|soul| {
             (
                 int(&soul, 0).unwrap_or_default(),

@@ -457,3 +457,337 @@ fn a_bought_slot_opens_one_more_listing() {
     let kept: u32 = f.host.stored_extra(&mut f.store, alice, BOUGHT_SLOTS_KEY);
     assert_eq!(kept, 1);
 }
+
+/// The store sells what the install holds, built or not (the owner, 2026-12-05): a product of an
+/// item trvd runs no use of yet is listed and buying it puts the item in the bag; a pack the
+/// official books list on its tab and on Deals is in both books, with its row's home in each; a
+/// product of an item the install lacks is left out.
+#[test]
+fn the_store_sells_an_item_trvd_runs_no_use_of() {
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData, item_refusal};
+    use libretrv_content::binfab::{self, Value};
+    use libretrv_store::Currency;
+
+    const EGG: &str = "item/zq_silver_egg";
+    const STORE: &str = "
+class_page: {credits: 500, cubits: 5000, order: reversed, src: made up}
+boxes: []
+products:
+  - {tab: MORE, id: ZQ_EGG, items: {item/zq_silver_egg: 1}, credits: 100, src: ours}
+  - {tab: MORE, home: MORE, id: ZQ_PACK, items: {item/zq_silver_egg: 3}, credits: 50, pack: true, also: [DAILY_DEALS], src: ours}
+  - {tab: MORE, id: ZQ_GONE, items: {item/zq_gone: 1}, credits: 10, src: ours}
+collectables: {tab: STYLE, tables: {}, observed: {}}
+new: []
+";
+    let egg = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(EGG)
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let content = content.with_items(ItemCatalog::from_items(vec![egg]));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (data, players) = (StoreData::parse(STORE).unwrap(), PlayerBuilder::synthetic());
+    let content = f.host.registry().content();
+    // No box, recipe or upgrade takes the egg: trvd runs no use of it.
+    assert!(item_refusal(content, &players)(EGG).is_some());
+    let catalog = Catalog::load(class_page(), &data, content, &players);
+    let catalog = Arc::new(catalog.unwrap());
+    f.host.set_catalog(Arc::clone(&catalog));
+    let alice = f.account("Alice");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let given = f
+        .store
+        .wallets()
+        .grant(admin, alice, Currency::Credits, 150);
+    given.unwrap();
+    f.join(1, alice, 41);
+
+    let book = |tab: &[u8]| {
+        let book = catalog.book(tab, alice, 0);
+        let doc = binfab::parse_sections(&book);
+        let products = doc.root().unwrap().items(1).unwrap();
+        let products = products.iter().filter_map(Value::as_object);
+        let homes = products.map(|p| (p.str(0).unwrap().to_owned(), p.str(20).map(str::to_owned)));
+        homes.collect::<BTreeMap<_, _>>()
+    };
+    let more = book(b"MORE");
+    assert_eq!(more.keys().collect::<Vec<_>>(), ["ZQ_EGG", "ZQ_PACK"]);
+    assert_eq!(book(b"DAILY_DEALS")["ZQ_PACK"].as_deref(), Some("MORE"));
+    assert!(catalog.product("ZQ_GONE").is_none());
+
+    for id in [&b"ZQ_EGG"[..], b"ZQ_PACK"] {
+        let bought = f
+            .host
+            .buy(&mut f.store, SessionId(1), (id, b"TWC"), Instant::now());
+        assert!(bought.is_ok(), "{bought:?}");
+    }
+    let bag = f.host.registry().inventory(SessionId(1)).unwrap();
+    assert_eq!(bag.count_of(EGG), 4);
+    assert_eq!(f.store.wallets().get(alice).unwrap().credits, 0);
+}
+
+/// A progression purchase of data/store.yaml pays in the currency the buyer names and gives what
+/// it names: an emblem bought for cubits joins the account's emblems, and an Inventory Expander
+/// bought for credits, used from the bag, grows a new account's bags by a row, as the bag window's
+/// own expansion does, and is used up.
+#[test]
+fn a_progression_purchase_pays_in_either_currency_and_gives_what_it_names() {
+    use crate::world::content::{
+        COLLECTION_KINDS, Catalog, EMBLEM_KIND, Equippable, PlayerBuilder, StoreData,
+    };
+    use libretrv_content::tables::StoreItem;
+    use libretrv_entity::ComponentView;
+    use libretrv_store::Currency;
+
+    const EMBLEM: &str = "collections/flask/effect_energyregen";
+    const EXPANDER: &str = "item/unlocker/inventory";
+    // A builder whose one collectable is the emblem, so that its row sells.
+    let collections = COLLECTION_KINDS.iter().map(|kind| {
+        let emblem = Equippable {
+            path: EMBLEM.to_owned(),
+            slot_type: Some(kind.slot_type),
+        };
+        let emblem = (kind.kind == EMBLEM_KIND).then_some(emblem);
+        emblem.into_iter().collect()
+    });
+    let players = PlayerBuilder::synthetic().with_collections(collections.collect());
+    let expander = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        store_item: Some(StoreItem::Unlocker {
+            category: "UNLOCKS".into(),
+            product: "INVENTORY_EXPANSION".into(),
+        }),
+        ..ItemDef::new(EXPANDER)
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let content = Arc::new(content.with_items(ItemCatalog::from_items(vec![expander])));
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let mut f = f.on_new_start();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    for (currency, amount) in [(Currency::Cubits, 10_000), (Currency::Credits, 500)] {
+        let given = f.store.wallets().grant(admin, alice, currency, amount);
+        given.unwrap();
+    }
+    f.join(1, alice, 41);
+
+    for (id, currency) in [
+        (&b"FLASK_EFFECT_ENERGYREGEN"[..], &b"TWP"[..]),
+        (b"ITEM_INVENTORY_EXPANSION", b"TWC"),
+    ] {
+        let bought = f
+            .host
+            .buy(&mut f.store, SessionId(1), (id, currency), Instant::now());
+        assert!(bought.is_ok(), "{bought:?}");
+    }
+    let wallet = f.store.wallets().get(alice).unwrap();
+    assert_eq!((wallet.credits, wallet.cubits), (0, 0));
+    let owned = &f.host.members[&SessionId(1)].collected;
+    assert!(owned.holds(EMBLEM_KIND, EMBLEM));
+
+    let bag = f.host.registry().inventory(SessionId(1)).unwrap();
+    let coin = bag.items().find(|(.., slot)| slot.item.prefab == EXPANDER);
+    let coin = i64::try_from(coin.unwrap().2.item.id.0).unwrap();
+    let given = (f.host).grant_from_item(&mut f.store, SessionId(1), coin, None);
+    let update = given.unwrap().update.unwrap();
+    let grown: Vec<(u64, u64)> = update_components(&update)
+        .iter()
+        .filter(|(wire, _)| [0x196, 0x368].contains(wire))
+        .map(|(wire, body)| {
+            let delta = ComponentView::parse_delta(*wire, body).unwrap();
+            (*wire, delta.patch(0, 0).unwrap().count)
+        })
+        .collect();
+    assert_eq!(grown, [(0x196, 50), (0x368, 50)]);
+    let bag = f.host.registry().inventory(SessionId(1)).unwrap();
+    assert_eq!(bag.count_of(EXPANDER), 0);
+}
+
+const LUNAR: &str = "neon_ninja_lunar";
+const LUNAR_HELM: &str = "equipment_helm_neon_ninja_lunar[Thelgmo].blueprint";
+const LUNAR_SWORD: &str = "equipment_weapon_1h_sword_neon_ninja_lunar[Thelgmo].blueprint";
+/// The Neon Ninja's costume group in the loot pools (FACT, the install).
+const NINJA_GROUP: &str = "NeonNinjaCostume";
+
+/// The synthetic builder with the Neon Ninja's (4) level skin `neon_ninja_lvl1`, whose words are
+/// the class's, its costumes `costumes` and the styles `styles`, each `(blueprint, item type,
+/// group)`.
+fn ninja_costumes(
+    costumes: &[&str],
+    styles: &[(&str, i64, &str)],
+) -> crate::world::content::PlayerBuilder {
+    use crate::world::content::{Costumes, PlayerBuilder, Style};
+    use libretrv_content::tables::{Appearance, Skin};
+    let synthetic = PlayerBuilder::synthetic();
+    let held = synthetic.costumes();
+    let mut skins: BTreeMap<String, Skin> = (held.skin_names())
+        .map(|name| (name.to_owned(), held.skin(name).unwrap().clone()))
+        .collect();
+    let ninja = |level_skin| Skin {
+        class: Some(4),
+        level_skin,
+        ..Skin::default()
+    };
+    skins.insert("neon_ninja_lvl1".to_owned(), ninja(true));
+    for costume in costumes {
+        skins.insert((*costume).to_owned(), ninja(false));
+    }
+    let mut looks = synthetic.looks().clone();
+    for (blueprint, item_type, group) in styles {
+        let appearance = Appearance {
+            blueprint: (*blueprint).into(),
+            name_key: String::new(),
+            description_key: String::new(),
+            appearance_type: -1,
+            tags: Vec::new(),
+            prefab: String::new(),
+        };
+        looks = looks.with_style(Style {
+            appearance,
+            item_type: *item_type,
+            group: (*group).into(),
+        });
+    }
+    let costumes = Costumes::from_parts(skins, BTreeMap::new(), BTreeMap::new());
+    synthetic.with_costumes(costumes).with_looks(looks)
+}
+
+/// A fixture of `players` whose store sells data/store.yaml's rows and those of `file`, a
+/// `world.store` file, with its catalogue.
+fn costume_store(
+    players: &crate::world::content::PlayerBuilder,
+    file: &str,
+) -> (Fixture, Arc<crate::world::content::Catalog>) {
+    use crate::world::content::{Catalog, StoreData};
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    // Content of some item, so that the store sells more than the class page.
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let content = content.with_items(ItemCatalog::from_items(vec![ItemDef::new("item/zq")]));
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let data = StoreData::builtin().with_file(file).unwrap();
+    let content = f.host.registry().content();
+    let catalog = Arc::new(Catalog::load(class_page(), &data, content, players).unwrap());
+    f.host.set_catalog(Arc::clone(&catalog));
+    (f, catalog)
+}
+
+/// A store costume comes with its pieces (the owner, 2026-12-05): buying the Lunar Ronin of
+/// data/store.yaml gives the skin, its helm style and its sword style in the one purchase, as the
+/// official product lists them (OBSERVED, S1's books), and an admin's grant of the product
+/// (`trvctl store grant`) gives an account in no world the same.
+#[test]
+fn the_lunar_ronin_gives_its_skin_helm_and_sword() {
+    use crate::world::content::Cost;
+    use libretrv_content::tables::item_type;
+    use libretrv_store::Currency;
+
+    let styles = [
+        (LUNAR_HELM, item_type::HAT, NINJA_GROUP),
+        (LUNAR_SWORD, item_type::WEAPON_MELEE, NINJA_GROUP),
+    ];
+    let (mut f, catalog) = costume_store(&ninja_costumes(&[LUNAR], &styles), "{}");
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let given = f
+        .store
+        .wallets()
+        .grant(admin, alice, Currency::Credits, 1250);
+    given.unwrap();
+    f.join(1, alice, 41);
+
+    let bought = f.host.buy(
+        &mut f.store,
+        SessionId(1),
+        (b"ITEM_SKIN_NINJA_LUNAR", b"TWC"),
+        Instant::now(),
+    );
+    assert!(bought.is_ok(), "{bought:?}");
+    let pieces = [(4, LUNAR), (0, LUNAR_HELM), (0, LUNAR_SWORD)];
+    let owned = &f.host.members[&SessionId(1)].collected;
+    assert!(pieces.iter().all(|(kind, key)| owned.holds(*kind, key)));
+    assert_eq!(f.store.wallets().get(alice).unwrap().credits, 0);
+
+    let product = catalog.product("ITEM_SKIN_NINJA_LUNAR").unwrap();
+    let granted = f
+        .host
+        .grant_product(&mut f.store, bob, product, Cost::Admin(admin));
+    assert!(granted.is_ok(), "{:?}", granted.err());
+    let stored = f.host.stored_collected(&mut f.store, bob);
+    assert!(pieces.iter().all(|(kind, key)| stored.holds(*kind, key)));
+}
+
+/// A store costume's earlier owners get its pieces (the owner, 2026-12-05): at trvd's start, an
+/// account that holds the Lunar Ronin without its styles gets the helm and the sword
+/// data/store.yaml's row lists, audited as the server's `collection.grant`, and a second start
+/// grants nothing. A costume row that lists no styles gives, from the load, those of its class's
+/// costume group named after it (INFERRED), and its owners get them at the start too.
+#[test]
+fn a_costume_s_earlier_owner_gets_its_pieces_at_the_start() {
+    use libretrv_admin::CollectionKindName;
+    use libretrv_content::tables::item_type;
+
+    const ZQ: &str = "neon_ninja_zq";
+    const ZQ_HELM: &str = "equipment_helm_neon_ninja_zq[Zq].blueprint";
+    let styles = [
+        (LUNAR_HELM, item_type::HAT, NINJA_GROUP),
+        (LUNAR_SWORD, item_type::WEAPON_MELEE, NINJA_GROUP),
+        (ZQ_HELM, item_type::HAT, NINJA_GROUP),
+        // Named after it in another group, and in its group after another costume.
+        (
+            "equipment_hat_neon_ninja_zq.blueprint",
+            item_type::HAT,
+            "Event",
+        ),
+        (
+            "equipment_helm_neon_ninja_zz.blueprint",
+            item_type::HAT,
+            NINJA_GROUP,
+        ),
+    ];
+    let file = "products: [{tab: STYLE, id: ITEM_SKIN_NINJA_ZQ, grants: {8: neon_ninja_zq}, \
+                credits: 750, src: ours}]";
+    let (mut f, catalog) = costume_store(&ninja_costumes(&[LUNAR, ZQ], &styles), file);
+    let zq = &catalog.product("ITEM_SKIN_NINJA_ZQ").unwrap().grants;
+    assert_eq!(zq, &[(8, ZQ.to_owned(), 1), (7, ZQ_HELM.to_owned(), 1)]);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    for skin in [LUNAR, ZQ] {
+        let costume = CollectionKindName::Costume.as_str();
+        let held = f
+            .store
+            .profile()
+            .grant_collection_local(alice, costume, skin);
+        assert!(held.unwrap());
+    }
+
+    f.host.settle_costume_pieces(&mut f.store);
+    let pieces = [(0, LUNAR_HELM), (0, LUNAR_SWORD), (0, ZQ_HELM)];
+    let stored = f.host.stored_collected(&mut f.store, alice);
+    assert!(pieces.iter().all(|(kind, key)| stored.holds(*kind, key)));
+    let others = f.host.stored_collected(&mut f.store, bob);
+    assert!(pieces.iter().all(|(kind, key)| !others.holds(*kind, key)));
+    let audited = |f: &mut Fixture| f.store.audit().tail(9, Some("collection.")).unwrap();
+    let grants = audited(&mut f);
+    let [grant] = &grants[..] else {
+        panic!("one grant audited: {grants:?}");
+    };
+    assert_eq!(grant.actor, Actor::server());
+    assert_eq!(
+        grant.target.as_deref(),
+        Some(&*format!("account:{}", alice.0))
+    );
+    assert_eq!(
+        grant.note.as_deref(),
+        Some("costume pieces: 3 collectable(s)")
+    );
+
+    let rows = f.store.profile().collection_rows(alice).unwrap();
+    f.host.settle_costume_pieces(&mut f.store);
+    assert_eq!(f.store.profile().collection_rows(alice).unwrap(), rows);
+    assert_eq!(audited(&mut f), grants);
+}

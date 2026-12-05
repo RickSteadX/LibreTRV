@@ -694,6 +694,13 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   takes the highlands' lists, ours). The shadow invasion's knights and fae stood among them in the capture (their
   three extra tags) and are left out of the residents. The strength of each is mob_tiers.yaml's, its levels 0 to 10
   and 13 OBSERVED in the same capture.
+- Its Cursed Skulls (data/biomes.yaml `dungeons.skulls`, `libretrv_world::skulls`): a lair's boss spot or a large
+  dungeon's lesser spot may hold a totem in place of its boss. The same layout held skulls in one world and a boss in
+  another (OBSERVED, aw and na: 19 lair layouts and 6 lesser pieces seen several times held both), so each spot
+  draws once, with a seed of its cell, at its biome's share: 77 of 294 lair quests and 44 of 99 lesser ones in all,
+  a biome its own where it held 10 or more (Spires 15 of 22 lairs, Giantlands 18 of 22 lesser spots); never a recipe
+  lair's or a large dungeon's boss (0 of 45 each). Its two waves, 3 then 4 mobs (110 of 122), are its biome's
+  `dungeon_mobs`, each drawn with a seed of its spot (ours).
 - A dungeon's portals are a plan of its layout (`libretrv_world::dungeon_runs::PortalPlan`), the exe's rules (FACT,
   103-457: `FUN_1407e32a0`, `FUN_14093d310`; tags by `KBlockTag`, 7 Teleporter, 8 QuestTeleporter, 11
   QuestTeleporterOutside). Its teleporters (`portal_dungeonbasic`) stand on every tag 7, none when it has fewer than
@@ -725,7 +732,20 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   out once (`AdventureGround::dungeon_portals`; a big dungeon's takes tens of ms). `trv-dungeon-sweep` (libretrv-bench)
   spawns every overworld kit in its own trvd, kills its boss with `trvctl mob kill --bosses` and checks what a test
   client is sent.
-- The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex, each of its class's
+- A Shadow Tower room keeps the same rule (ours, `libretrv_world::pads::room_portals`, worked out with its run): a walk
+  from its arrival (`DungeonReach::walk_room`; the run's world is air, so the room has no ground) ends each totem it
+  meets, the boss spot's once the others have, opens a gate once its part's totems have ended, crosses a totem's body
+  only once its quest has ended (`TOTEM_BODY`), takes its teleporters and, after the clear, the portals of the clear.
+  A spot the walk misses gets a teleporter pair from near the arrival to near the spot; a clear with no portal the walk
+  reaches gets one by its chest to the exit, and one leading beside the next portal when the walk does not reach it.
+  No room of the 103-475 kits needs one (2026-12-05: every kit, 64 seeds per floor). `trv-dungeon-sweep --tower`
+  plays each pool kit at each difficulty as a run of its room and a floor's Pinnacle (the admin socket's
+  `tower.run`): arrival, teleporters, totems, chest or vault, the clear's portals and the next portal, each
+  `TeleportTo` checked against the plan.
+- The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex from the world's load,
+  and each dungeon past them once a living player comes within 256 blocks of its record (`MAP_REACH`, ours): an update
+  inserts its cell whole, to every player, and a player who joins later gets the whole list (OBSERVED: the official map
+  grew as its players walked, a record added 85 to 300 blocks from its player, median 232). Each record is of its class's
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
   stands at the quest chest's cell), a large dungeon's at its root's plug. A boss leaves its class's chest

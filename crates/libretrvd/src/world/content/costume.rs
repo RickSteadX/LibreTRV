@@ -18,7 +18,7 @@
 //! server did (OBSERVED: eighteen parts replaced at their known keys, with 0x1AC's class, 0x178
 //! and 0x1CA, docs/research/gear-items.md section 3.4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use libretrv_content::Install;
 use libretrv_content::tables::{
@@ -28,7 +28,40 @@ use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
 use libretrv_world::inventory::CLASS_COUNT;
 
 use super::PlayerProfile;
-use super::look::Part;
+use super::look::{GearLooks, Part, Style, short_name};
+
+/// The loot pools' costume group of each class, by its wire number (FACT, the install's hat pool
+/// holds one `<class>Costume` group per class in the class enum's order, 103-475): where a
+/// costume's hat and weapon styles are ([`Costumes::pieces_by_name`]).
+const COSTUME_GROUPS: [&str; CLASS_COUNT] = [
+    "KnightCostume",
+    "GunslingerCostume",
+    "FaeTricksterCostume",
+    "DracolyteCostume",
+    "NeonNinjaCostume",
+    "CandyBarbarianCostume",
+    "IceSageCostume",
+    "ShadowHunterCostume",
+    "PirateCaptainCostume",
+    "BoomerangerCostume",
+    "TombRaiserCostume",
+    "LunarLancerCostume",
+    "RevenantCostume",
+    "ChloromancerCostume",
+    "DinoTamerCostume",
+    "VanguardianCostume",
+    "BardCostume",
+    "SolarionCostume",
+];
+
+/// Whether `word` of a level skin's name marks its level (`lvl1`, `02`), not its class.
+fn level_word(word: &str) -> bool {
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    match word.strip_prefix("lvl") {
+        Some(level) => digits(level),
+        None => !word.is_empty() && digits(word),
+    }
+}
 
 /// The costume component (index 0xD6).
 pub const COSTUME: u64 = 0x1ac;
@@ -96,6 +129,61 @@ impl Costumes {
     /// `super::PlayerBuilder::owns`).
     pub fn skin_names(&self) -> impl Iterator<Item = &str> {
         self.skins.keys().map(String::as_str)
+    }
+
+    /// The styles of the costume `name` (ASCII case ignored) by its name, for a store row that
+    /// lists none (INFERRED: it gives exactly what 72 of the 73 one-costume products of S1's
+    /// books list, 103-475, the miss a sword not named after its costume): those of its class's
+    /// costume group in the loot pools (`COSTUME_GROUPS`) whose short names, without `_`, hold
+    /// the costume's theme, its name's words but its class's (those of the class's level skins'
+    /// names, alone or two joined: `neon_ninja_lunar`'s `lunar`), in pool order, each once. None
+    /// for a level skin, a skin of no class, and a costume whose name is its class's words alone.
+    #[must_use]
+    pub fn pieces_by_name<'a>(&self, looks: &'a GearLooks, name: &str) -> Vec<&'a str> {
+        let found = self
+            .skins
+            .iter()
+            .find(|(stem, _)| stem.eq_ignore_ascii_case(name));
+        let Some((stem, skin)) = found.filter(|(_, skin)| !skin.level_skin) else {
+            return Vec::new();
+        };
+        let class = skin.class.and_then(|class| usize::try_from(class).ok());
+        let Some(group) = class.and_then(|class| COSTUME_GROUPS.get(class)) else {
+            return Vec::new();
+        };
+        let levels = self.skins.iter();
+        let levels = levels.filter(|(_, level)| level.level_skin && level.class == skin.class);
+        let mut class_words = BTreeSet::new();
+        for (level, _) in levels {
+            let level = level.to_ascii_lowercase();
+            let words = level
+                .split('_')
+                .filter(|word| !word.is_empty() && !level_word(word));
+            class_words.extend(words.map(str::to_owned));
+        }
+        let joined = |word: &str| {
+            let mut firsts = class_words.iter();
+            firsts.any(|first| {
+                let rest = word.strip_prefix(first.as_str());
+                rest.is_some_and(|rest| class_words.contains(rest))
+            })
+        };
+        let stem = stem.to_ascii_lowercase();
+        let theme: String = (stem.split('_'))
+            .filter(|word| !class_words.contains(*word) && !joined(word))
+            .collect();
+        if theme.is_empty() {
+            return Vec::new();
+        }
+        let mut pieces: Vec<&str> = Vec::new();
+        let styles = looks.styles().filter(|style| style.group == *group);
+        for style in styles.map(Style::name) {
+            let named = short_name(style).replace('_', "").contains(&theme);
+            if named && !pieces.contains(&style) {
+                pieces.push(style);
+            }
+        }
+        pieces
     }
 
     /// Every secondary skin's stem: those a player may own (0x1BC field 22).

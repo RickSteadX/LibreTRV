@@ -663,9 +663,14 @@ fn finds_foes(finder: &Finder) -> bool {
     finder.filters().map(finder_class).any(foe)
 }
 
-/// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs.
+/// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs, or, naming
+/// none, holds no 0x72 of an arc rule it runs, which aims it then (FACT `FUN_140702450`).
 fn throws_unrun(prefab: &Prefab, effects: &Prefabs) -> bool {
     prefab.throws.as_deref().is_some_and(|spawner| {
+        if spawner.is_empty() {
+            let own = prefab.thrower.as_deref();
+            return !own.is_some_and(|own| (0..=2).contains(&own.arc));
+        }
         let thrown = effects.get(spawner).and_then(Prefab::thrown);
         !thrown.is_some_and(super::ThrowTarget::runs)
     })
@@ -3615,7 +3620,10 @@ pub struct Thrower {
     /// Field 20: the fuel of field 19's type it needs and spends at the throw (`FUN_1407a98b0`);
     /// not run yet.
     pub fuel: f32,
-    /// Field 22: it calls `FUN_140786320` on the projectile (UNKNOWN).
+    /// Field 22: a brain's throw sets its projectile's life (0xAE f2) to the time its aim meets
+    /// its target in (FACT `FUN_1407a9b70` calls `FUN_140786320` with `FUN_1407aa350`'s time:
+    /// its lob's, else its distance over f1, else 10 s with no target); a player's aim sets no
+    /// time, so its throw stays off the engine ([`Thrower::runs_all`]).
     pub field_22: bool,
     /// Fields 24 and 25: `CollisionFlags` f0, to the projectile's 0xAE f6 ([`Thrower::mask`]) and
     /// f11, its bounce (`FUN_1407844d0`; OBSERVED install: the rubber bomb's), which a 0xAE does
@@ -3802,16 +3810,18 @@ impl SpawnPattern {
 }
 
 /// A brain's 0x72 (s1): its thrower and what a mob's throw reads beside it (FACT `FUN_1407aab30`,
-/// `FUN_1407a9b70`, `FUN_1407aa6b0`).
+/// `FUN_1407a9b70`, `FUN_1407aa6b0`). Fields 4 to 8, 13 and 14 are what its use plays beside: f4
+/// the state its throw plays, the others its client's sounds and effects, which the server's 0x6A
+/// leaves alone (FACT: `FUN_1407aa210` and `FUN_1407aa770` hand
+/// them to its slots 25 to 30, each a bare return in the shared vtable `0x1411369a8`, played in
+/// the client's `0x141078180`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrainThrow {
     /// Its thrower.
     pub thrower: Thrower,
     /// Field 3: the state its begin plays.
     pub state: String,
-    /// Fields 4 to 8: what its throw plays beside the projectile, all empty in hers.
-    pub plays: bool,
-    /// Fields 13, 14, 17 and 18 (UNKNOWN): whether any is set, all empty in hers.
+    /// Fields 17 and 18 (UNKNOWN): whether either is set, empty in every roster throw.
     pub unknown: bool,
     /// Field 21 (default 1): the target's velocity times this leads a mob's aim.
     pub lead: f32,
@@ -3824,8 +3834,7 @@ impl BrainThrow {
         Self {
             thrower: Thrower::read(object),
             state: text(object, 3),
-            plays: (4..=8).any(|number| !text(object, number).is_empty()),
-            unknown: [13, 14, 17, 18]
+            unknown: [17, 18]
                 .into_iter()
                 .any(|number| !text(object, number).is_empty()),
             lead: float(object, 21).unwrap_or(1.0),
@@ -3834,26 +3843,23 @@ impl BrainThrow {
     }
 
     /// Whether a mob's use runs all of it: no stack, cost or fuel, which a mob holds none of, and
-    /// no slow, f22, bounce, plays, charges or unknown field, which the engine does not run on one
-    /// (ours; the Daughter's holds none).
+    /// no bounce, charges or unknown field, which the engine does not run on one (ours). Its slow
+    /// (f10) and its f22 run (`Sim::mob_throw`, `Sim::brain_throw`); what it plays beside is its
+    /// client's.
     #[must_use]
     pub fn runs_on_mob(&self) -> bool {
         let throw = &self.thrower;
         let spends = throw.consumes || throw.cost > 0.0 || throw.fuel > 0.0;
-        let unrun = throw.field_22 || !throw.masks[1].is_empty() || self.plays || self.unknown;
-        let unrun = unrun || throw.charges != 1;
-        !spends && !unrun && (throw.slow - 1.0).abs() < f32::EPSILON && (0..=2).contains(&self.arc)
+        let unrun = !throw.masks[1].is_empty() || self.unknown || throw.charges != 1;
+        !spends && !unrun && (0..=2).contains(&self.arc)
     }
 
-    /// Whether a turret's use runs all of it: its thrower as a player's
-    /// ([`Thrower::runs_all`]), spending nothing, with one charge, no unknown field and an arc rule
-    /// a mob's aim runs; its slow moves nothing (FACT: a turret stands).
+    /// Whether a turret's use runs all of it: as a mob's ([`BrainThrow::runs_on_mob`]), its client
+    /// predicting it as a player's ([`Thrower::predicted`]); its slow moves nothing (FACT: a turret
+    /// stands).
     #[must_use]
     pub fn runs_on_turret(&self) -> bool {
-        let throw = &self.thrower;
-        let spends = throw.consumes || throw.cost > 0.0;
-        let whole = throw.runs_all() && !spends && !self.unknown && throw.charges == 1;
-        whole && (0..=2).contains(&self.arc)
+        self.thrower.predicted && self.runs_on_mob()
     }
 }
 

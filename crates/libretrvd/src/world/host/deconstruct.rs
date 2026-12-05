@@ -6,8 +6,9 @@
 //! any inventory change, and the player alone of the items that failed (the encode table's
 //! `DeconstructFailed` row). A row's lock is kept the same way ([`WorldHost::set_lock`]), and a
 //! `BuyBack` is done at the station found the same way ([`libretrv_world::Registry::buy_back`]). Each
-//! piece collected gives its player its style, its model's (FACT quest text "Collect All ... unlock
-//! styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
+//! piece collected gives its player its style, its own look's model, else its prefab's (FACT quest
+//! text "Collect All ... unlock styles"; OBSERVED style grants beside `Deconstruct`; the key
+//! INFERRED), kept as its row
 //! (`super::collections`), which pays its mastery: 10 points for a Helmet's, 1 for any other's
 //! (`super::progress`). A fish collected joins its player's Fish collection (0x1BC field 13) by its
 //! item path, the first of a species paying the Fish source's mastery (FACT the texts "Loot Collect
@@ -102,11 +103,15 @@ impl WorldHost {
     }
 
     /// The styles of the pieces a collect among `events` took: each record's item's model
-    /// (0x4A), which the player now owns as its style (module docs).
+    /// (0x4A), its own look's, else its prefab's, which the player now owns as its style (module
+    /// docs).
     fn styles_collected(&self, events: &[Outgoing]) -> Vec<String> {
         let content = self.registry.content();
-        let models = collected_records(events)
-            .filter_map(|record| content.items.get(&record.item.prefab)?.blueprint.clone());
+        let models = collected_records(events).filter_map(|record| {
+            let item = &record.item;
+            let own = item.data.look().map(|look| look.blueprint.clone());
+            own.or_else(|| content.items.get(&item.prefab)?.blueprint.clone())
+        });
         models.collect()
     }
 

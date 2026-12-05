@@ -85,6 +85,9 @@ pub struct WorldSpec<'a> {
     /// For a club's world, the version of the template it was made with
     /// ([`crate::club_world::ClubTemplate`]).
     pub club_template: Option<u32>,
+    /// For a club's world, its terraformed zones (`libretrv_store::Worlds::terraforms`), which its
+    /// template and ground take ([`crate::terraform::zones_of`]).
+    pub terraformed: &'a [libretrv_store::TerraformRow],
 }
 
 impl<'a> WorldSpec<'a> {
@@ -99,6 +102,7 @@ impl<'a> WorldSpec<'a> {
             placed: &[],
             pads: None,
             club_template: None,
+            terraformed: &[],
         }
     }
 
@@ -283,6 +287,9 @@ pub struct PlayerSeed {
     /// Modifiers of the day's Daily Bonus ([`crate::stats::Source::DailyBonus`]). None by
     /// [`PlayerSeed::new`].
     pub daily_bonus: Vec<Modifier>,
+    /// The buffs of the primary club's fixtures ([`crate::stats::Source::ClubFixtures`]). None by
+    /// [`PlayerSeed::new`].
+    pub club_fixtures: Vec<Modifier>,
     /// The player's TRV mastery level ([`crate::progress::Mastery`]), whose power rank its stats
     /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
     pub mastery: u32,
@@ -343,6 +350,7 @@ impl PlayerSeed {
             chosen: Vec::new(),
             patron: Vec::new(),
             daily_bonus: Vec::new(),
+            club_fixtures: Vec::new(),
             mastery: 0,
             privilege: 0,
             columns: true,
@@ -438,6 +446,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_daily_bonus(mut self, daily_bonus: Vec<Modifier>) -> Self {
         self.daily_bonus = daily_bonus;
+        self
+    }
+
+    /// This seed with `club_fixtures` (see [`PlayerSeed::club_fixtures`]).
+    #[must_use]
+    pub fn with_club_fixtures(mut self, club_fixtures: Vec<Modifier>) -> Self {
+        self.club_fixtures = club_fixtures;
         self
     }
 
@@ -853,7 +868,9 @@ pub struct Registry {
     /// The worlds trvd serves, in this registry or another ([`Registry::share_served`]).
     served: ServedWorlds,
     /// The club book, which names each club's world ([`Registry::share_clubs`]).
-    clubs: Option<crate::clubs::SharedClubs>,
+    pub(crate) clubs: Option<crate::clubs::SharedClubs>,
+    /// The Rally of Heroes of each loaded club world (crate::club_heroes).
+    pub(crate) rallies: BTreeMap<WorldId, crate::club_heroes::Rally>,
     /// What players did that the host counts and no event carries ([`Registry::take_acts`]).
     acts: Vec<(SessionId, Act)>,
     /// Each world's trading posts in use ([`crate::trade`]).
@@ -1229,6 +1246,7 @@ impl Registry {
             logs: crate::deconstruct::SharedLogs::default(),
             served: ServedWorlds::default(),
             clubs: None,
+            rallies: BTreeMap::new(),
             acts: Vec::new(),
             posts: BTreeMap::new(),
             trade_ends: Vec::new(),
@@ -1308,26 +1326,36 @@ impl Registry {
     }
 
     /// What the club's world `row` builds by: its live club, the book and its template's zone
-    /// grid; `None` for any other world, or one whose club or template is gone (it then keeps the
-    /// rules of a world of no club, as its definition, naming no club, tells the client).
-    fn club_world_rights(&self, row: &World) -> Option<crate::instance::ClubWorld> {
+    /// grid, with its terraformed zones `terraformed`; `None` for any other world, or one whose
+    /// club or template is gone (it then keeps the rules of a world of no club, as its
+    /// definition, naming no club, tells the client).
+    fn club_world_rights(
+        &self,
+        row: &World,
+        terraformed: &[libretrv_store::TerraformRow],
+    ) -> Option<crate::instance::ClubWorld> {
         if !row.kind.is_club() {
             return None;
         }
         let book = self.clubs.as_ref()?;
         let club = self.club_of_world(row.id)?;
         let data = self.content.data.clubs();
-        let template = crate::club_world::ClubTemplate::of(data, row.recipe.unwrap_or_default());
+        let vault = row.kind == WorldKind::VaultClub;
+        let template =
+            crate::club_world::ClubTemplate::of(data, row.recipe.unwrap_or_default(), vault);
         let template = template
             .inspect_err(
                 |error| warn!(world = %row.id, %error, "a club's world without its template"),
             )
-            .ok()?;
+            .ok()?
+            .with_terraformed(crate::terraform::zones_of(terraformed));
         Some(crate::instance::ClubWorld {
             club,
             book: Arc::clone(book),
             zones: template.zone_grid(club),
+            template,
             chests: [self.ids.next(), self.ids.next()],
+            services: std::array::from_fn(|_| self.ids.next()),
         })
     }
 
@@ -1996,11 +2024,23 @@ impl Registry {
             tier.recipe()?;
         }
         let placed = store.worlds().placed_dungeons(world)?;
+        let terraformed = if row.kind.is_club() {
+            store.worlds().terraforms(world)?
+        } else {
+            Vec::new()
+        };
         let setup = self.factory.setup(&WorldSpec {
             placed: &placed,
+            terraformed: &terraformed,
             ..WorldSpec::of_row(&row)
         })?;
-        self.open(store, row, setup)
+        self.open(store, row, setup, &terraformed)
+    }
+
+    /// The setup the factory makes of `spec` (a terraform's ground made anew,
+    /// [`crate::Registry::terraformed`]).
+    pub(crate) fn setup_of(&self, spec: &WorldSpec<'_>) -> Result<InstanceSetup, WorldError> {
+        self.factory.setup(spec)
     }
 
     /// Opens the instance of `row`'s world, made of `setup`. A world that holds no placed object,
@@ -2011,9 +2051,10 @@ impl Registry {
         store: &mut Store,
         row: World,
         setup: InstanceSetup,
+        terraformed: &[libretrv_store::TerraformRow],
     ) -> Result<(), WorldError> {
         let world = row.id;
-        let club = self.club_world_rights(&row);
+        let club = self.club_world_rights(&row, terraformed);
         if !setup.initial_objects.is_empty() {
             if store.objects().list(world)?.is_empty() {
                 store_initial_objects(store, world, &setup.initial_objects)?;
@@ -2127,10 +2168,14 @@ impl Registry {
                 row.kind
             )));
         }
-        if !self.instances.contains_key(&world) {
+        let fresh = !self.instances.contains_key(&world);
+        if fresh {
             self.define_initial_areas_once(store, &row)?;
         }
         self.load(store, world)?;
+        if fresh {
+            self.raise_rally(world);
+        }
         Ok(world)
     }
 
@@ -2222,7 +2267,7 @@ impl Registry {
             .create_with(store, actor, &spec, &setup)
             .and_then(|row| {
                 let world = row.id;
-                self.open(store, row, setup).map(|()| world)
+                self.open(store, row, setup, &[]).map(|()| world)
             });
         if made.is_err()
             && let Some(row) = store.worlds().get_by_name(&name)?
@@ -2775,6 +2820,7 @@ impl Registry {
         );
         stats.set(crate::stats::Source::Patron, seed.patron);
         stats.set(crate::stats::Source::DailyBonus, seed.daily_bonus);
+        stats.set(crate::stats::Source::ClubFixtures, seed.club_fixtures);
         // The gems' Gem Gain from the whole sheet; the own entity carries it (no patch).
         let block = self.class_block(class);
         crate::stats::rebuild_gems(&self.content, block, &mut inventory, &mut stats);
@@ -3661,7 +3707,18 @@ impl Registry {
             return Vec::new();
         };
         let floor = fell.loot.map_or(0, |loot| loot.floor);
-        let pieces_at = crate::drops::PiecesAt { kind, level, floor };
+        // The biome a piece fell in, for its look: a chest's own, else the ground's under it.
+        let [x, y, z] = fell.at;
+        let under = Position::new(x, y, z).block();
+        let ground = (self.instances.get(&world)).zip(under);
+        let biome =
+            (fell.biome).or_else(|| ground.and_then(|(instance, at)| biome_of(instance, at)));
+        let pieces_at = crate::drops::PiecesAt {
+            kind,
+            level,
+            floor,
+            biome,
+        };
         let mut events = Vec::new();
         for (turn, &looter) in (1..).zip(looters) {
             let seed = crate::worldgen::mix(seed ^ turn);
@@ -3975,6 +4032,7 @@ impl Registry {
                 floor: opened.floor,
                 difficulty: opened.difficulty,
                 souls: opened.souls,
+                souls_per_week: opened.souls_per_week,
                 at,
             };
             let souls = Outgoing { to: session, event };
@@ -4209,6 +4267,20 @@ impl Registry {
         Some((run, room))
     }
 
+    /// `/kick` in the run's world `run` by its opener `opener` (the name, without regard to case):
+    /// `account` is no longer a member of the open portal on it, so that it enters again only
+    /// while the run has room. `None` when no portal here opens on `run`, `Some(false)` when its
+    /// opener is another.
+    pub fn drop_member(&mut self, run: WorldId, opener: &str, account: AccountId) -> Option<bool> {
+        let mut portals = self.portals.values_mut();
+        let portal = portals.find(|portal| portal.run == Some(run))?;
+        if !portal.opener.eq_ignore_ascii_case(opener) {
+            return Some(false);
+        }
+        portal.members.remove(&account);
+        Some(true)
+    }
+
     /// The open portals whose run's world is gone close: each goes, its object
     /// swapped back for its station's closed prefab ([`Registry::swap_object`]); so does one whose
     /// own world, a Pinnacle's run, ended.
@@ -4265,10 +4337,11 @@ impl Registry {
         self.instances.get(&world)?.portal_use(session, named)
     }
 
-    /// The Loot key or an interaction of the player of `session` at `now` at a run's room's Cursed
-    /// Skulls ([`crate::skulls`]): the waves of the totem `named`, or without one of the nearest,
-    /// that may start within tuning.yaml's `dungeons.interact_reach` begin, their mobs told to every
-    /// player there; `None` when none does (or the player is in no world, or dead).
+    /// The Loot key or an interaction of the player of `session` at `now` at a run's room's or an
+    /// adventure dungeon's Cursed Skulls ([`crate::skulls`]): the waves of the totem `named`, or
+    /// without one of the nearest, that may start within tuning.yaml's `dungeons.interact_reach`
+    /// begin, their mobs told to every player there; `None` when none does (or the player is in no
+    /// world, or dead).
     pub fn use_skulls(
         &mut self,
         session: SessionId,

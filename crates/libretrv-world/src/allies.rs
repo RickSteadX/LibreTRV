@@ -383,6 +383,25 @@ impl Sim {
             .collect()
     }
 
+    /// Each follower standing where `inside` holds at `now` goes, and one of its NPC prefab comes
+    /// beside its player under a new id ([`Sim::remake_follower`]), told to every player present: a
+    /// terraformed zone's (`crate::terraform`; OBSERVED, the pet there despawned and came back
+    /// under a new id).
+    pub(crate) fn remake_followers_in(
+        &mut self,
+        inside: impl Fn([f32; 3]) -> bool,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let standing: Vec<(SessionId, EntityId)> = (self.players.iter())
+            .flat_map(|(&session, player)| player.followers().map(move |id| (session, id)))
+            .filter(|&(_, id)| self.at(id, now).is_some_and(&inside))
+            .collect();
+        let remade: Vec<WorldEvent> = (standing.into_iter())
+            .flat_map(|(session, id)| self.remake_follower(session, id, now))
+            .collect();
+        remade.iter().flat_map(|event| self.to_all(event)).collect()
+    }
+
     /// `session`'s follower `old` goes, and one of its NPC prefab comes beside its player under a
     /// new id in its place, at `now` ([`Sim::follow_allies`]): the old one's
     /// [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`].

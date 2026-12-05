@@ -22,6 +22,8 @@
 #   limit (the catalog's f1 map, under f6 and the reset key alike, as observed);
 #   currency, currency_kind (f9, f15: a price in a wallet currency instead of an item);
 #   requires (f17 `Stat`: the stat, its least value and the refusal text; absent = `none`).
+#   elsewhere (f4: the item goes elsewhere than the bag, true on the club fixture merchants' offers, whose fixtures go
+#   to the club's `clubfixtures` and are paid from its vault: libretrv_world::club_fixtures).
 # A catalog: shown (its f3, UNKNOWN; default false), offers. f2 is `$NPCStore_WinTitle` and f4 -1 on all of them.
 # WIKI (trove.fandom.com, Outpost Merchant) agrees with the Outpost Merchant's three trades.
 served:
@@ -104,3 +106,35 @@ placed:
           - {item: item/consumable/armor_500, price: item/crafting/gearcrafting/block_element, cost: 5000, requires: {stat: 44, min: 500, text: $NPCStoreProduct_insufficient_maxarmor}}
           - {item: item/consumable/armor_100, price: item/crafting/gearcrafting/block_element, cost: 1000, requires: {stat: 44, min: 25, text: $NPCStoreProduct_insufficient_maxarmor}}
           - {item: placeable/armorforge, price: item/crafting/gearcrafting/block_element, cost: 50000}
+  # The club fixture merchants, which the Trovian Clubit Union's blueprints stand in a club's world (FACT, every
+  # tier's). OBSERVED 1: their spawns in a club's world on 2026-12-05, each offer one fixture at its T1 cost in
+  # Clubits with f4 true; the Effigy of Familiar Friendship (`allies`) is sold by none.
+  - prefab: npc/merchant_club_male_02_clubfixture_combat
+    reason: The combat fixture merchant
+    catalogs:
+      - offers:
+          - {item: placeable/fixture/armor, price: item/currency/clubit, cost: 450, elsewhere: true}
+          - {item: placeable/fixture/critical, price: item/currency/clubit, cost: 1250, elsewhere: true}
+          - {item: placeable/fixture/damage, price: item/currency/clubit, cost: 3000, elsewhere: true}
+          - {item: placeable/fixture/endurance, price: item/currency/clubit, cost: 450, elsewhere: true}
+          - {item: placeable/fixture/healing, price: item/currency/clubit, cost: 800, elsewhere: true}
+          - {item: placeable/fixture/generator_combat, price: item/currency/clubit, cost: 450, elsewhere: true}
+  - prefab: npc/merchant_club_male_02_clubfixture_utility
+    reason: The utility fixture merchant
+    catalogs:
+      - offers:
+          - {item: placeable/fixture/dormitory, price: item/currency/clubit, cost: 3375, elsewhere: true}
+          - {item: placeable/fixture/fountain, price: item/currency/clubit, cost: 600, elsewhere: true}
+          - {item: placeable/fixture/hoard, price: item/currency/clubit, cost: 3600, elsewhere: true}
+          - {item: placeable/fixture/market, price: item/currency/clubit, cost: 1250, elsewhere: true}
+          - {item: placeable/fixture/stable, price: item/currency/clubit, cost: 900, elsewhere: true}
+          - {item: placeable/fixture/spotlight, price: item/currency/clubit, cost: 900, elsewhere: true}
+          - {item: placeable/fixture/generator_utility, price: item/currency/clubit, cost: 600, elsewhere: true}
+  - prefab: npc/merchant_club_male_02_clubfixture_ultimate
+    reason: The ultimate fixture merchant, the Effigies
+    catalogs:
+      - offers:
+          - {item: placeable/fixture/doublehit, price: item/currency/clubit, cost: 10000, elsewhere: true}
+          - {item: placeable/fixture/flask, price: item/currency/clubit, cost: 7000, elsewhere: true}
+          - {item: placeable/fixture/gem, price: item/currency/clubit, cost: 5000, elsewhere: true}
+          - {item: placeable/fixture/generator_general, price: item/currency/clubit, cost: 10000, elsewhere: true}

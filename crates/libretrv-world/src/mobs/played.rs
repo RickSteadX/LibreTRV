@@ -28,9 +28,15 @@
 //!   and of a drive only its place is told (INFERRED: its client plays the root motion itself).
 //! - An ability shadow_tower.yaml's `ability_keys` names plays its keys by its row ([`KeyRule`];
 //!   OBSERVED 103-463 capture).
-//! - A 0x72's use throws at its `throw` from the posed throw bone on its f23 lob, else at a random
-//!   heading and a rise of [`NO_TARGET_RISE`] (FACT `FUN_1407a9b70`, `FUN_1407aa350`,
-//!   `FUN_1408865d0`).
+//! - A 0x72's use plays its state's chain to its `interruptible` after its `throw` (FACT
+//!   `LAB_1407aa750`), and throws once, at its `throw`, from the posed throw bone on its f23 lob,
+//!   else at a random heading and a rise of [`NO_TARGET_RISE`] (FACT `FUN_1407a9b70`,
+//!   `FUN_1407aa350`, `FUN_1408865d0`); its f22 sets its projectile's life to the time its aim
+//!   meets its target in, [`NO_TARGET_LIFE`] with none (FACT `FUN_140786320`; OBSERVED aw, 5 of
+//!   5 air mines' lives told, one of them 10). Its f10 slows the mob from its begin to its throw,
+//!   its state's end or the next use's begin, under the label `thrown` with the ability as its
+//!   source (FACT `FUN_1407aab30`, `FUN_1407a9b70`, `FUN_1407aa770`; OBSERVED aw 26 of 26 and na
+//!   16 of 16 bomb throws).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,13 +44,14 @@ use std::time::{Duration, Instant};
 use libretrv_content::tables::{
     BRAIN_SEARCH, BrainShape, BrainThrow, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE,
     MOVESPEED, MeleeVolume, Prefab, Prefabs, ROTATE, Readiness, Shooter, SwingSample, THROW_BONE,
-    THROW_EVENTS, ThrowTarget,
+    THROW_EVENTS,
 };
 use tracing::debug;
 
 use super::leap::Leg;
-use super::sheet::MobModifier;
+use super::sheet::{self, MobModifier};
 use super::{Act, Mind};
+use crate::abilities::{THROWN_FLAGS, THROWN_LABEL};
 use crate::ability_entities::sweep::{Body, Core};
 use crate::ability_entities::{EntitySpawn, NO_AGGRO, finder, pulled_back, root_of, unit};
 use crate::combat::{Anchor, MeleeReach, Sweep, rotate, segment_segment};
@@ -62,6 +69,10 @@ const MAX_EVENTS: usize = 8;
 /// The range of a target-less mob's throw's rise against its level unit way (FACT
 /// `FUN_1407aa350`'s draws: its heading in [0, 2π), its rise in [0.25, 1]).
 const NO_TARGET_RISE: [f32; 2] = [0.25, 1.0];
+
+/// The time a target-less mob's throw meets its target in, its projectile's life where its 0x72
+/// f22 sets it (FACT `FUN_1407aa350`: 10.0).
+const NO_TARGET_LIFE: f32 = 10.0;
 
 /// The group and the mask of a `Shoot` gate's line test: it meets the bodies of the groups the
 /// mask holds, but its mob's and its target's (FACT `FUN_140700920`'s call `FUN_140885b40(world,
@@ -105,6 +116,8 @@ pub(crate) struct Playing {
     leap: Option<(usize, Leg)>,
     /// A throw's slot, whose [`THROW_EVENTS`] `throw` throws ([`Sim::mob_throw`]).
     throw: Option<usize>,
+    /// Whether its throw threw.
+    thrown: bool,
 }
 
 impl Playing {
@@ -122,7 +135,13 @@ impl Playing {
             channel: None,
             leap: None,
             throw: None,
+            thrown: false,
         }
+    }
+
+    /// Its throw's slot while it has not thrown.
+    fn unthrown(&self) -> Option<usize> {
+        self.throw.filter(|_| !self.thrown)
     }
 
     /// How far into its chain it is at `now`, in seconds of its animations.
@@ -195,6 +214,8 @@ pub(crate) struct Played {
     idle: Option<Playing>,
     /// The slots whose effect and mods a new use's begin is to take off.
     closing: Vec<usize>,
+    /// The slot of the throw whose slow is on it, until it throws (module docs).
+    throwing: Option<usize>,
 }
 
 /// What a 0x164's [`CHANNEL`] or end does to its effect and mods.
@@ -258,6 +279,9 @@ impl Sim {
         let mut channels: Vec<(EntityId, usize, Channel)> = Vec::new();
         let mut leaps: Vec<((EntityId, usize), Leg)> = Vec::new();
         let mut throws: Vec<(EntityId, usize)> = Vec::new();
+        // The throws' slows that come off, the mob and its ability's id, and go on, with its f10.
+        let mut unslowed: Vec<(EntityId, EntityId)> = Vec::new();
+        let mut slowed: Vec<(EntityId, EntityId, f32)> = Vec::new();
         let mut told: Vec<WorldEvent> = Vec::new();
         let (brains, spawned) = (&mut self.ents.brain, &self.ents.spawned);
         for (&id, mind) in brains.iter_mut().filter(|(_, mind)| !mind.ai.dead()) {
@@ -290,7 +314,11 @@ impl Sim {
                 };
                 let elapsed = on.elapsed(now);
                 let first = times.clips.first().map_or(0.0, |clip| clip.duration);
-                let end = on.lasts.unwrap_or(first);
+                let throw_end = on.throw.and_then(|_| {
+                    let [throw, end] = THROW_EVENTS.map(|event| times.first(event));
+                    Some(throw?.max(end?))
+                });
+                let end = on.lasts.or(throw_end).unwrap_or(first);
                 let due = |at: f32| at <= elapsed && (!once || at < end);
                 let last = on.fired + MAX_EVENTS;
                 while on.fired < last
@@ -310,7 +338,8 @@ impl Sim {
                         on.leap.filter(|&(_, leg)| leg.cue() == Some(event))
                     {
                         leaps.push(((id, slot), leg));
-                    } else if let Some(slot) = on.throw.filter(|_| event == THROW_EVENTS[0]) {
+                    } else if let Some(slot) = on.unthrown().filter(|_| event == THROW_EVENTS[0]) {
+                        on.thrown = true;
                         throws.extend(on.keyed.then_some((id, slot)));
                     } else if !on.fires_at(at) {
                         // A drawn use's keys at 0 s do not fire.
@@ -345,6 +374,20 @@ impl Sim {
                     }
                 }
             }
+            // Its throw's slow from its begin to its throw, end or the next use's begin.
+            let unthrown =
+                (played.using.as_ref()).and_then(|on| on.unthrown().filter(|_| on.keyed));
+            if played.throwing != unthrown {
+                let item = |slot| mind.uses.item(slot);
+                let off = played.throwing.and_then(item);
+                unslowed.extend(off.map(|(item, _)| (id, item)));
+                let on = unthrown.and_then(item).and_then(|(item, path)| {
+                    let thrower = content.prefabs.get(path)?.thrower.as_deref()?;
+                    Some((id, item, thrower.thrower.slow))
+                });
+                slowed.extend(on);
+                played.throwing = unthrown;
+            }
             // Its pace whole again, by a key, its use's end or the next use's begin: its key's
             // slow goes; and its turn word as it now stands.
             if mind.ai.pace == 1.0
@@ -372,6 +415,13 @@ impl Sim {
         }
         for (id, slot, what) in channels {
             events.extend(self.channel(blocks, (id, slot), what, now));
+        }
+        for (id, item) in unslowed {
+            events.extend(self.casting(id, item, None));
+        }
+        for (id, item, factor) in slowed {
+            let slow = sheet::slow(factor, THROWN_LABEL, THROWN_FLAGS);
+            events.extend(self.casting(id, item, Some(&[slow])));
         }
         for thrown in throws {
             events.extend(self.mob_throw(blocks, thrown, now));
@@ -589,8 +639,9 @@ impl Sim {
 
     /// Whether the 0x11E gate of `used`, of no shape, of the creature `id` finds at `now` over
     /// `blocks`: a `finder` gate's finder someone about it ([`finder::finds`]), a `Shoot` gate its
-    /// target ([`Sim::sights`]), a `Throw` gate's lob its target ([`Sim::throws`]); a gate of
-    /// another class, or none, passes.
+    /// target ([`Sim::sights`]), a `Throw` gate's lob its target ([`Sim::throws`]), by its
+    /// spawner's `ThrowTarget`, or where it names none by `used`'s own 0x72 (FACT
+    /// `FUN_140702450`); a gate of another class, or none, passes.
     pub(crate) fn aim_gate(
         &self,
         blocks: &Blocks,
@@ -605,9 +656,17 @@ impl Sim {
         if let Some(shooter) = used.shooter.as_deref().filter(|_| shoots) {
             return self.sights(blocks, id, (&used.path, shooter), now);
         }
+        let own = (used.thrower.as_deref()).filter(|_| used.throws.as_deref() == Some(""));
+        if let Some(own) = own {
+            let ways = (own.thrower.speed, own.thrower.gravity, own.lead);
+            return self.throws(blocks, id, ways, own.arc, now);
+        }
         let thrown = (used.throws.as_deref()).and_then(|path| self.content.prefabs.get(path));
         match thrown.and_then(Prefab::thrown).filter(|throw| throw.runs()) {
-            Some(throw) => self.throws(blocks, id, throw, now),
+            Some(throw) => {
+                let ways = (throw.speed, throw.gravity, 1.0);
+                self.throws(blocks, id, ways, throw.arc, now)
+            }
             None => true,
         }
     }
@@ -798,15 +857,16 @@ impl Sim {
         !met.any(|other| other.cores().any(between))
     }
 
-    /// Whether a `Throw` gate on `throw` of the creature `id` finds its target at `now` over
-    /// `blocks` (FACT `FUN_140702450`, `FUN_140886900`): the lob its rule takes from its throw bone
-    /// ([`Sim::muzzle`]), else its feet, to the target's box centre led by its velocity passes the
-    /// blocks.
+    /// Whether a `Throw` gate of the creature `id` finds its target at `now` over `blocks` (FACT
+    /// `FUN_140702450`, `FUN_140886900`): a lob at `speed` under `gravity` that its rule `arc`
+    /// takes ([`lob::finds`]) from its throw bone ([`Sim::muzzle`]), else its feet, to the
+    /// target's box centre led by `lead` times its velocity passes the blocks.
     pub(crate) fn throws(
         &self,
         blocks: &Blocks,
         id: EntityId,
-        throw: &ThrowTarget,
+        (speed, gravity, lead): (f32, f32, f32),
+        arc: i64,
         now: Instant,
     ) -> bool {
         let aimed = self.foe_of(id).and_then(|target| self.aim_at(target, now));
@@ -814,9 +874,8 @@ impl Sim {
             return false;
         };
         let from = self.muzzle(id, THROW_BONE, now).unwrap_or(here);
-        let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
-        let ways = (throw.speed, throw.gravity);
-        lob::pick(blocks, from, &lobs, ways, throw.arc).is_some()
+        let lobs = lob::lobs(from, aim, moving.map(|axis| axis * lead), speed, gravity);
+        lob::finds(blocks, from, &lobs, (speed, gravity), arc)
     }
 
     /// What the 0x72 in `slot` of the mob `id` throws at `now` over `blocks`, its state's `throw`
@@ -843,6 +902,40 @@ impl Sim {
         self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
     }
 
+    /// What the mob `id`'s thrown move of `slot` off the engine fires at `now` over `blocks`, at
+    /// its delay ([`super::Act::Fire`]; ours, where its creature does not play its use): its
+    /// shooter's bullet from its posed bone, else its box centre, led at its target, else its
+    /// thrower's throw; each lands and hits where it meets, as on the engine.
+    pub(crate) fn fallback_fire(
+        &mut self,
+        blocks: &Blocks,
+        (id, slot): (EntityId, usize),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return Vec::new();
+        };
+        let used = mind
+            .uses
+            .ability(slot)
+            .and_then(|path| content.prefabs.get(path));
+        let Some(used) = used else {
+            return Vec::new();
+        };
+        let (here, yaw, target) = (mind.ai.position(now), mind.ai.yaw(), mind.ai.target());
+        let centre = mind.ai.centre(now);
+        if let Some(shooter) = used.shooter.as_deref() {
+            let from = self.muzzle(id, &shooter.bone, now).unwrap_or(centre);
+            return self.volley_from(blocks, id, (shooter, from, 0), 1, now);
+        }
+        let Some(thrown) = used.thrower.as_deref() else {
+            return Vec::new();
+        };
+        let from = self.posed(id, THROW_BONE, now).map_or(here, |(at, ..)| at);
+        self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
+    }
+
     /// The throw of `thrown` by `id`, a mob or a turret, at `target` at `now` over `blocks`
     /// (one path for both, FACT `FUN_1407aa6b0`): from `from`,
     /// its throw bone, pulled out of a wall towards `here`, its feet, facing `yaw`.
@@ -859,7 +952,8 @@ impl Sim {
         let aimed =
             target.and_then(|target| Some((self.aim_at(target, now)?, self.at(target, now)?)));
         let ways = (throw.speed, throw.gravity);
-        let way = if let Some(((aim, moving), feet)) = aimed {
+        // Its way and the time it meets its target in (FACT `FUN_1407aa350`).
+        let (way, meets) = if let Some(((aim, moving), feet)) = aimed {
             let led = moving.map(|axis| axis * thrown.lead);
             let lobs = lob::lobs(from, aim, led, throw.speed, throw.gravity);
             let picked = match thrown.arc {
@@ -867,14 +961,14 @@ impl Sim {
                 arc => lob::pick(blocks, from, &lobs, ways, arc),
             };
             // None clear: along the line from its feet to the target's (FACT).
-            picked
-                .map(|(_, _, way)| way)
-                .or_else(|| unit([0, 1, 2].map(|k| feet[k] - here[k])))
+            let line = [0, 1, 2].map(|k| feet[k] - here[k]);
+            let along = line.iter().map(|axis| axis * axis).sum::<f32>().sqrt() / throw.speed;
+            picked.map_or((unit(line), along), |(t, _, way)| (Some(way), t))
         } else {
             let heading = std::f32::consts::TAU * self.dice.unit();
             let [low, high] = NO_TARGET_RISE;
             let rise = low + (high - low) * self.dice.unit();
-            unit([heading.sin(), rise, heading.cos()])
+            (unit([heading.sin(), rise, heading.cos()]), NO_TARGET_LIFE)
         };
         let Some(way) = way else {
             return Vec::new();
@@ -886,6 +980,7 @@ impl Sim {
             velocity: way.map(|axis| axis * throw.speed),
             gravity: Some(throw.gravity),
             mask: throw.mask(),
+            life: Some(meets).filter(|life| throw.field_22 && life.is_finite()),
             shot: true,
             ..EntitySpawn::new(&throw.bullet, origin, id)
         };

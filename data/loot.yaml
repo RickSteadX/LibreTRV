@@ -31,6 +31,25 @@ gear:
   # least two.
   crafted_stars: 1
   vault_stars: 2
+  # A made piece's look: a style of its item type's loot pool (prefabs/loot/<type>, FACT) from one of the pool's
+  # groups (libretrv_world::drops::look_of). OBSERVED, aw and na: of the 114 pieces that fell from mobs and chests
+  # (piñatas aside), 66 wore a style of the group of their 0x62 f17, the rarity drawn before Magic Find (f9 the
+  # raised one; 66 of 66), and 48 of the group of the biome they fell in. None wore
+  # one of the vault, stash, event, season, costume, promo, store, mastery, badge, hidden or in-progress groups
+  # (WIKI: those come from stashes, packs, costumes and events; "Costumes cannot be obtained through loot
+  # collecting styles"). The even odds are ours. A rarity takes the highest row at or below it, Common the first.
+  looks:
+    biome_share: 50
+    rarities: {Uncommon: Uncommon, Rare: Rare, Epic: Epic, Legendary: Legendary, Relic: Relic,
+               Resplendent: Resplendent, Shadow1: Shadow Level 1}
+    # FACT the group names; OBSERVED pieces of the Highlands, Treasure Isles, Tundra, Undead, Candy, Dragon, Fae,
+    # Forbidden Spires, Giantlands, Jurassic Jungle and Neon City groups; the Sky Realm's Radiant INFERRED.
+    biomes: {highlands: Highlands, frontier: Frontier, undead: Undead, tundra: Tundra, fae: Fae, dragon: Dragon,
+             candy: Candy, radiant: Radiant, radiant01: Radiant, radiant_bigisland: Radiant, dino: Jurassic Jungle,
+             pirate: Treasure Isles, spires: Forbidden Spires, neoncity: Neon City, giantlands: Giantlands}
+    # A gearcraft's piece: the install's only styles tagged $CollectableTag_Gearcrafting (FACT); that they dress
+    # crafted pieces is INFERRED from their models (2024/equipment/crafted_*), none seen in aw or na.
+    crafted: [GearcraftingPhysical, GearcraftingMagic]
 # The gem box a gem_box roll gives, by zone level, under item/lootbox/gems/. FACT the names ("Uber (4)" tier 2,
 # "Fallow (6)" tier 3 ... "Long Shade (15)" tier 12); OBSERVED tiers 2, 5, 7, 9 from zones 5, 8, 10, 12.
 gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,

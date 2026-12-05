@@ -461,12 +461,15 @@ const CHALLENGE: u64 = crate::protocol::challenges::CHALLENGE_SERVICE_COMPONENT;
 /// The world permissions' component, which the entry's `worldpermissions` service carries (a club's
 /// world's zone records, `crate::protocol::clubs::world_permissions_body`).
 const PERMISSIONS: u64 = crate::protocol::clubs::WORLD_PERMISSIONS;
+/// The live events' component, which the entry's `scheduledeventservice` carries
+/// ([`super::EventSchedule`]).
+const SCHEDULE: u64 = super::SCHEDULE_COMPONENT;
 /// The `ItemRestrictionService`'s `ItemRestrictionData` (FACT, component 0x3C2, index 481).
 const ITEM_RESTRICTIONS: u64 = 0x3C2;
 
 /// The index in `services` of the first that holds the component `wire` (the contests' 0x2E6, the
-/// hourly challenge's 0x24E, the world permissions' 0xE4), when it takes trvd's
-/// ([`with_component`], logged once); `None` when none holds one or it cannot.
+/// hourly challenge's 0x24E, the world permissions' 0xE4, the live events' 0x2FA), when it takes
+/// trvd's ([`with_component`], logged once); `None` when none holds one or it cannot.
 fn service_taking(services: &[Part<ServiceEntity>], wire: u64) -> Option<usize> {
     let holds = |service: &Part<ServiceEntity>| {
         let view = EntityView::parse(&service.part.entity).ok();
@@ -922,6 +925,8 @@ pub struct HubEntry {
     challenge: Option<usize>,
     /// The `worldpermissions` service's index in `services` ([`service_taking`]).
     permissions: Option<usize>,
+    /// The `scheduledeventservice`'s index in `services` ([`service_taking`]).
+    schedule: Option<usize>,
     summary: HubEntrySummary,
 }
 
@@ -1060,6 +1065,7 @@ impl HubEntry {
         let contests = service_taking(&parts.services, CONTESTS);
         let challenge = service_taking(&parts.services, CHALLENGE);
         let permissions = service_taking(&parts.services, PERMISSIONS);
+        let schedule = service_taking(&parts.services, SCHEDULE);
         let mut plots = Vec::new();
         for phase in &mut script {
             phase.retain(|slot| {
@@ -1109,6 +1115,7 @@ impl HubEntry {
             contests,
             challenge,
             permissions,
+            schedule,
             summary,
         })
     }
@@ -1199,11 +1206,59 @@ impl HubEntry {
         self.contests = service_taking(&self.services, CONTESTS);
         self.challenge = service_taking(&self.services, CHALLENGE);
         self.permissions = service_taking(&self.services, PERMISSIONS);
+        self.schedule = service_taking(&self.services, SCHEDULE);
         self
     }
 
-    /// The entry with `services` sent after its own services (a club's world's chests,
-    /// `crate::protocol::clubs::club_chest_service`).
+    /// The entry without those of its services named in `names` (what a club's world's entry
+    /// leaves out, `crate::protocol::clubs::hub_services_left_out`), every other part in its
+    /// place.
+    #[must_use]
+    pub fn without_services(mut self, names: &[&str]) -> Self {
+        let left_out = |service: &Part<ServiceEntity>| {
+            let name = service.part.name.as_deref();
+            name.is_some_and(|name| names.contains(&name))
+        };
+        if !self.services.iter().any(left_out) {
+            return self;
+        }
+        // Each service's index once the others are left out, `None` for one left out.
+        let mut moved = Vec::with_capacity(self.services.len());
+        let mut kept = Vec::with_capacity(self.services.len());
+        for service in std::mem::take(&mut self.services) {
+            if left_out(&service) {
+                moved.push(None);
+            } else {
+                moved.push(Some(kept.len()));
+                kept.push(service);
+            }
+        }
+        self.summary.services = kept.len();
+        self.services = kept;
+        for phase in &mut self.script {
+            phase.retain_mut(|slot| match slot {
+                Slot::Service(at) => match moved.get(*at).copied().flatten() {
+                    Some(to) => {
+                        *at = to;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            });
+        }
+        // Found again where the entry had them (as an adventure world's entry looks).
+        let services = &self.services;
+        self.daily_bonus = (self.daily_bonus.take()).and_then(|_| daily_bonus_days(services));
+        self.contests = (self.contests).and_then(|_| service_taking(services, CONTESTS));
+        self.challenge = (self.challenge).and_then(|_| service_taking(services, CHALLENGE));
+        self.permissions = (self.permissions).and_then(|_| service_taking(services, PERMISSIONS));
+        self.schedule = (self.schedule).and_then(|_| service_taking(services, SCHEDULE));
+        self
+    }
+
+    /// The entry with `services` sent after its own services (a club's world's,
+    /// `crate::protocol::clubs::ClubWorldServices`).
     #[must_use]
     pub fn with_services(mut self, services: Vec<ServiceEntity>) -> Self {
         for service in services {
@@ -1576,6 +1631,9 @@ impl HubEntry {
         let permissions = self
             .permissions
             .and_then(|_| service_taking(&services, PERMISSIONS));
+        let schedule = self
+            .schedule
+            .and_then(|_| service_taking(&services, SCHEDULE));
         Self {
             descriptor: Some(Part {
                 part: descriptor,
@@ -1599,6 +1657,7 @@ impl HubEntry {
             contests,
             challenge,
             permissions,
+            schedule,
             summary,
         }
     }
@@ -1704,6 +1763,16 @@ impl HubEntry {
                 .ok()?
                 .component(wire)
                 .map(|_| service.id)
+        })
+    }
+
+    /// The body of the component `wire` the first service holding one carries, as captured (the
+    /// `scheduledeventservice`'s 0x2FA, which [`super::EventSchedule`] brings up to now).
+    #[must_use]
+    pub fn service_component(&self, wire: u64) -> Option<Vec<u8>> {
+        self.services().find_map(|service| {
+            let view = libretrv_entity::EntityView::parse(&service.entity).ok()?;
+            Some(view.component(wire)?.body().to_vec())
         })
     }
 
@@ -2188,8 +2257,8 @@ impl HubEntry {
 
     /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on the
     /// context's weekday, the service holding a 0x2E6 with the context's contests, the one
-    /// holding a 0x24E with its hourly challenge and the one holding a 0xE4 with its world's zone
-    /// records.
+    /// holding a 0x24E with its hourly challenge, the one holding a 0xE4 with its world's zone
+    /// records and the one holding a 0x2FA with its live events.
     fn message(
         &self,
         slot: Slot,
@@ -2218,6 +2287,7 @@ impl HubEntry {
                     (self.contests, CONTESTS, &entry.contests),
                     (self.challenge, CHALLENGE, &entry.challenge),
                     (self.permissions, PERMISSIONS, &entry.world_permissions),
+                    (self.schedule, SCHEDULE, &entry.live_events),
                 ];
                 let mut ours: Option<Part<ServiceEntity>> = None;
                 for (holder, wire, body) in trvds {
@@ -2226,6 +2296,11 @@ impl HubEntry {
                     };
                     let base = ours.as_ref().unwrap_or(service);
                     ours = with_component(base, wire, body).or(ours);
+                }
+                let built = entry.service_bodies.iter();
+                for (_, wire, body) in built.filter(|(id, ..)| *id == service.part.id) {
+                    let base = ours.as_ref().unwrap_or(service);
+                    ours = with_component(base, *wire, body).or(ours);
                 }
                 ours.as_ref().unwrap_or(service).filled(ids).encode()
             }

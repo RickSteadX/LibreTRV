@@ -2006,7 +2006,7 @@ fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budg
 
 #[test]
 fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row() {
-    use crate::data::{Data, DungeonRow};
+    use crate::data::{Data, DungeonRow, SkullShares};
     use crate::dungeons::{KitClass, Kits, PlacedDungeon};
     use dungeons::{CLEAR_MARGIN, LARGE_SQUARE, MAP_RINGS};
     use libretrv_content::blueprint::BoundingBox;
@@ -2060,6 +2060,7 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
                 air: None,
                 mobs: true,
                 density: 1.0,
+                skulls: SkullShares::NONE,
             };
             rows.insert(Biome::Highlands, row);
             (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
@@ -2217,7 +2218,7 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
 
 #[test]
 fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_water() {
-    use crate::data::DungeonRow;
+    use crate::data::{DungeonRow, SkullShares};
     use crate::dungeons::Kits;
     use dungeons::MAP_RINGS;
     use libretrv_content::dungeon::{Kit, KitKind};
@@ -2239,6 +2240,7 @@ fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_wate
                 from_tier: ZoneLevel::new(0).unwrap(),
                 air: None,
                 mobs: true,
+                skulls: SkullShares::NONE,
             };
             rows.insert(Biome::Isles, row);
         });

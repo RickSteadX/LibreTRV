@@ -889,6 +889,54 @@ pub struct MobKillReport {
     pub killed: Vec<KilledMob>,
 }
 
+/// Result of `tower.run`: the run's world and its rooms, the kit's then the Pinnacle's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TowerRunReport {
+    /// The account whose player went in.
+    pub account: AccountLabel,
+    /// The run's world.
+    pub world: WorldId,
+    /// The rooms, in the run's order.
+    pub rooms: Vec<TowerRoom>,
+}
+
+/// A room of a `tower.run`: its plan, and what its walk found (`libretrv_world::pads::RoomCheck`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TowerRoom {
+    /// Its kit.
+    pub kit: String,
+    /// Where its players arrive.
+    pub arrival: [f32; 3],
+    /// Its Cursed Skulls' totems: its quest spots', then its boss spot's.
+    pub totems: Vec<TowerTotem>,
+    /// The prefab of the chest a totem's quest leaves at its end.
+    pub quest_chest: String,
+    /// Its teleporters, each leading to its partner's place.
+    pub teleporters: Vec<PlannedPortal>,
+    /// The portals its clear stands.
+    pub completions: Vec<PlannedPortal>,
+    /// Its next portal: where it stands, its open prefab and where it takes a player (the next
+    /// room's arrival); `None` for the run's last room.
+    pub next: Option<PlannedPortal>,
+    /// Its clear's chest: prefab and place.
+    pub chest: (String, [f32; 3]),
+    /// Why its walk finds it uncompletable; empty when it is not.
+    pub why: Vec<String>,
+}
+
+/// A totem of a `tower.run` room's Cursed Skulls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TowerTotem {
+    /// Its prefab.
+    pub prefab: String,
+    /// Its spot's cell.
+    pub at: [i32; 3],
+    /// Whether it is the boss spot's, whose quest's end clears the room.
+    pub boss: bool,
+    /// Where its quest's end leaves its rewards.
+    pub rewards: [f32; 3],
+}
+
 /// A mob `mob.kill` killed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KilledMob {

@@ -35,7 +35,7 @@
 //! | `NPCStoreCatalog` f4 | -1 on every catalog trvd sells from (a page or class index on the costume merchant's 17, UNKNOWN) |
 //! | `NPCStoreOffer` f0, f1 | the item given and how many (+0x68, +0xB0) |
 //! | `NPCStoreOffer` f2, f3 | the price's item and amount (+0xE0, +0x128) |
-//! | `NPCStoreOffer` f4 | another container than the bag (+0x158); false everywhere |
+//! | `NPCStoreOffer` f4 | another container than the bag (+0x158); false everywhere but on the club fixture merchants' (OBSERVED), whose fixtures go to the club ([`WorldHost::purchase_fixture`]) |
 //! | `NPCStoreOffer` f5 | a collectable granted in place of the item (+0x188); empty on the Celestial's |
 //! | `NPCStoreOffer` f9, f15 | a wallet currency paid instead of an item (the armor forge's refills) |
 //! | `NPCStoreOffer` f10 | the reset kind (+0x278), as FACT `FUN_140758d60` numbers them: 2 weekly on the pentapod's banner |
@@ -73,6 +73,10 @@ const MERCHANTS_YAML: &str = include_str!("../../../../../data/merchants.yaml");
 /// Where `profile_meta`'s `extra` keeps an account's NPC store purchases: offer key to count, as
 /// 0xA6 f15 shows them. An account without it has bought nothing.
 pub(crate) const NPC_PURCHASES_KEY: &str = "npc_purchases";
+
+/// The prefabs of the club fixtures, which a fixture merchant's offers give the club
+/// (`club_fixtures`).
+const FIXTURE_PREFABS: &str = "placeable/fixture/";
 
 /// The NPC store component (FACT, index 268).
 const NPC_STORE_COMPONENT: u64 = 0x218;
@@ -131,6 +135,10 @@ struct PlacedOffer {
     currency_kind: i64,
     #[serde(default)]
     requires: Option<StatRequirement>,
+    /// Its f4: the item goes elsewhere than the bag (a club fixture into the club's
+    /// `clubfixtures`).
+    #[serde(default)]
+    elsewhere: bool,
 }
 
 fn one() -> i64 {
@@ -204,7 +212,7 @@ fn placed_catalogs(placed: &Placed, now: i64) -> Vec<Obj> {
                 .with(1, Val::Int(offer.count))
                 .with(2, text(&offer.price))
                 .with(3, Val::Int(offer.cost))
-                .with(4, Val::Bool(false))
+                .with(4, Val::Bool(offer.elsewhere))
                 .with(5, empty.clone())
                 .with(6, text(&offer.key))
                 .with(7, Val::Int(-1))
@@ -288,6 +296,9 @@ struct Offer {
     /// Whether it is a plain item for its price, the one kind trvd sells (a weekly one while its
     /// key is this week's).
     plain: bool,
+    /// Whether it is a club fixture for its price, plain but for f4, which the club's vault pays
+    /// for and its `clubfixtures` gets (`club_fixtures`).
+    fixture: bool,
 }
 
 /// A catalog of a merchant's 0x218 (module docs).
@@ -377,13 +388,14 @@ fn offer_of(offer: &Val) -> Option<Offer> {
         Some(_) => "",
     };
     let reset = int(offer, 10).unwrap_or(0);
-    let plain = !matches!(offer.get(0, 4), Some(Val::Bool(true) | Val::Int(1)))
-        && empty(5)
+    let elsewhere = matches!(offer.get(0, 4), Some(Val::Bool(true) | Val::Int(1)));
+    let rest_plain = empty(5)
         && empty(9)
         && empty(16)
         && int(offer, 15).unwrap_or(0) == 0
         && [0, Reset::Weekly as i64].contains(&reset)
         && requirement == "none";
+    let fixture = elsewhere && rest_plain && text(0).starts_with(FIXTURE_PREFABS);
     // The key the counts go by (FACT `FUN_1406fdb70`).
     let key = if reset == 0 { text(6) } else { text(11) };
     Some(Offer {
@@ -396,7 +408,8 @@ fn offer_of(offer: &Val) -> Option<Offer> {
             count: int(offer, 3).unwrap_or(0),
         },
         key: key.to_owned(),
-        plain,
+        plain: rest_plain && !elsewhere,
+        fixture,
     })
 }
 
@@ -498,6 +511,9 @@ impl WorldHost {
             Ok(offer) => offer,
             Err(refusal) => return refuse(self, refusal),
         };
+        if offer.fixture {
+            return self.purchase_fixture(store, session, (own, at), &offer.item);
+        }
         let keyed = !offer.key.is_empty();
         let mut counts = member.npc_purchases.clone();
         if keyed {
@@ -553,7 +569,7 @@ impl WorldHost {
         let of = catalogs.get(index(catalog)).ok_or(Refusal::NoOffer)?;
         let offer = of.offers.get(index(at)).ok_or(Refusal::NoOffer)?;
         let this_week = offer.reset == 0 || offer.key == weekly_key(&offer.own, now);
-        if !offer.plain || !of.any || !this_week {
+        if !(offer.plain || offer.fixture) || !of.any || !this_week {
             return Err(Refusal::NotPlain);
         }
         // The authority reads the limit from the first catalog's map (FACT `FUN_1406ff3a0`).

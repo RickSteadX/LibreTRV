@@ -340,18 +340,19 @@ pub(crate) fn flight(standing: Position, at: Position) -> f32 {
     (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
 }
 
-/// The entry of the item `prefab` in its notice: its name key (its prefab's 0x62 field 1, else the
-/// path) and whether it goes to the build bag, which the entry's field 0 flags (OBSERVED: 1 for a
-/// block credit, 0 for an item from a cube, in four goldens; INFERRED for any other build-bag
-/// item, a placed object coming back among them).
-fn notice_entry(items: &ItemCatalog, prefab: &str) -> (String, bool) {
-    items.get(prefab).map_or_else(
-        || (prefab.to_owned(), false),
-        |item| {
-            let bag = ContainerKind::for_category(&item.category);
-            (item.name_key.clone(), bag == ContainerKind::Build)
-        },
-    )
+/// The entry of the item `prefab` with `data` in its notice: its name key (its own look's, as a
+/// ring's, OBSERVED S1; else its prefab's 0x62 field 1, else the path) and whether it goes to the
+/// build bag, which the entry's field 0 flags (OBSERVED: 1 for a block credit, 0 for an item from
+/// a cube, in four goldens; INFERRED for any other build-bag item, a placed object coming back
+/// among them).
+fn notice_entry(items: &ItemCatalog, prefab: &str, data: &ItemData) -> (String, bool) {
+    let def = items.get(prefab);
+    let bag =
+        def.is_some_and(|def| ContainerKind::for_category(&def.category) == ContainerKind::Build);
+    let name = (data.look().map(|look| &look.name_key))
+        .or(def.map(|def| &def.name_key))
+        .map_or_else(|| prefab.to_owned(), Clone::clone);
+    (name, bag)
 }
 
 /// Which waiting cubes a `Loot` names ([`Registry::loot`]).
@@ -548,7 +549,7 @@ impl Registry {
             }
             if at.is_none() {
                 for stack in &outcome.given {
-                    let entry = notice_entry(&content.items, &stack.prefab);
+                    let entry = notice_entry(&content.items, &stack.prefab, &stack.data);
                     instance
                         .loot_clock()
                         .notice(session, entry, stack.count, now);
@@ -559,7 +560,7 @@ impl Registry {
                 instance.loot_clock().fly(cube.cube, cube.at, until);
                 instance.loot_clock().notice(
                     session,
-                    notice_entry(&content.items, &cube.prefab),
+                    notice_entry(&content.items, &cube.prefab, &cube.data),
                     cube.count,
                     now,
                 );
@@ -678,7 +679,7 @@ impl Registry {
                 instance.loot_clock().fly(cube.cube, cube.at, until);
                 instance.loot_clock().notice(
                     session,
-                    notice_entry(&content.items, &cube.prefab),
+                    notice_entry(&content.items, &cube.prefab, &cube.data),
                     cube.count,
                     now,
                 );

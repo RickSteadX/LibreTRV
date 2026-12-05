@@ -261,7 +261,7 @@ impl WorldHost {
     /// How many map columns the player of `session` may be sent now, the host's flow control:
     /// [`columns::COLUMNS_PER_FRAME`] while its map-data outbox is below the
     /// streaming low-water marks, none while it is above them or without a map-data connection.
-    fn map_budget(&self, session: SessionId) -> usize {
+    pub(super) fn map_budget(&self, session: SessionId) -> usize {
         let room = self
             .members
             .get(&session)

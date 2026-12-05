@@ -1356,6 +1356,18 @@ impl PlacedDungeon {
         spots.collect()
     }
 
+    /// The box of its first part that holds a spot at `at`, in the world, its lowest cell and its
+    /// highest; `None` when no part does.
+    #[must_use]
+    pub fn part_box(&self, at: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
+        let parts = self.layout.placed.iter().enumerate();
+        let (_, placed) = parts
+            .into_iter()
+            .find(|&(part, _)| self.spots_of(part).iter().any(|&(_, spot)| spot == at))?;
+        let (low, high) = placed.bounds(&self.kit.pieces[placed.piece].shape);
+        Some((self.world(low), self.world(high)))
+    }
+
     /// Its spots in the world in its part `part`, the layout's piece of that index.
     #[must_use]
     pub fn spots_of(&self, part: usize) -> Vec<(Spot, [i32; 3])> {

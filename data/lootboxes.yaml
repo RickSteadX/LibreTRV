@@ -213,6 +213,21 @@ pinatas:
       thrower:
         - {p: 40, table: pinata_starbar_styles, src: ours}
         - {p: 100, table: pinata_starbar_common, n: [100, 100]}
+    # Curious Clubyatas: no odds in their text (FACT), so what one thrower's 17 throws dropped in a club's world
+    # (OBSERVED, 2026-12-05, 103-475; no one else near): a common x10 and a common x100 from each, a style 3 in 17, the
+    # mount 1 in 17, no rare ore and no egg (none in Starglint's either, whose creature bears the same egg tag, FACT).
+    # The others' chances ours, as Starglint's and Party Animals'; the thrower's with them about 3 and 1 in 17.
+    clubitpinata:
+      src: OBSERVED
+      items: [item/pinata_clubit, item/pinata_clubit_notrade]
+      anyone:
+        - {p: 0.03, item: item/mount/pinata_clubit, src: ours}
+        - {p: 5, table: pinata_clubit_styles, src: ours}
+        - {p: 100, table: pinata_clubit_common, n: [10, 10]}
+      thrower:
+        - {p: 6, item: item/mount/pinata_clubit}
+        - {p: 13, table: pinata_clubit_styles}
+        - {p: 100, table: pinata_clubit_common, n: [100, 100]}
     # Bobble Pods: the tag of all nine pods its explosion's 0x226 draws
     # (FACT); the eight hat pods also carry its _hat tag (FACT), and give their "Rare for Bobble Pods spawned with
     # Hats - 6%" (FACT, the install's odds string), the Ridable Bobble Pod mount's unlocker, to every player who rolls
@@ -1265,6 +1280,23 @@ tables:
       - {p: 1, gear: {item: equipment/staff_pinata_starbar}}
       - {p: 1, gear: {item: equipment/spear_pinata_starbar}}
       - {p: 1, gear: {item: equipment/fist_pinata_starbar}}
+  pinata_clubit_common:   # the 34 common cubes of 17 Clubyatas (OBSERVED), their counts the weights
+    src: OBSERVED
+    rows:
+      - {p: 13, item: item/crafting/flux}
+      - {p: 9, item: item/crafting/warpseed}
+      - {p: 8, item: item/crafting/ore_common}
+      - {p: 4, item: item/crafting/ore_uncommon}
+  pinata_clubit_styles:   # the install's seven tradable Clubyata styles (FACT; its untradable face left out), alike (ours)
+    src: FACT
+    rows:
+      - {p: 1, gear: {item: equipment/helm_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/sword_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/bow_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/pistol_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/staff_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/spear_pinata_clubit}}
+      - {p: 1, gear: {item: equipment/fist_pinata_clubit}}
   # The Bobble Pods' groups (the odds string, FACT), a recipe group's items alike (INFERRED).
   gardening_popper_rares:
     src: FACT

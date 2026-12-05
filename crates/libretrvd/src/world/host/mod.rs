@@ -110,8 +110,8 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
-    self, Catalog, Equippable, HubEntry, Look, MobCatalog, Override, OwnIds, Pick, PlayerProfile,
-    Schedule, boat_mappings, tower_update,
+    self, Catalog, Equippable, EventSchedule, HubEntry, Look, MobCatalog, Override, OwnIds, Pick,
+    PlayerProfile, Schedule, boat_mappings, tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -126,8 +126,12 @@ mod challenges;
 pub(crate) use barbershop::HeadEdit;
 pub(crate) use challenges::ChallengeRefusal;
 mod claims;
+mod club_fixtures;
+mod club_heroes;
+mod club_progress;
 mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
+pub(crate) use club_fixtures::{FixtureBlueprints, wanted_blueprints as wanted_fixture_blueprints};
 pub(crate) use clubs::CardTake;
 mod contests;
 pub(crate) use contests::Contests;
@@ -161,6 +165,7 @@ mod star_bar;
 mod starter;
 mod subclass;
 mod tally;
+pub(crate) mod terraform;
 mod tomes;
 mod trade;
 mod unlocks;
@@ -511,11 +516,13 @@ fn geode_setup(
     }
 }
 
-/// The setup of a club's world `spec`, made with the template of `version`
-/// ([`libretrv_world::club_world`]): its flat ground streamed as an adventure
-/// world's within `config`'s settings, no residents, dungeons or traps; a vault club's world with
-/// data/clubs.yaml's `vault_objects` placed and every block protected, as the Shadow Tower's lobby
-/// is (WIKI: a vault club's world is not modifiable).
+/// The setup of a club's world `spec`, made with the template of `version` and its terraformed
+/// zones ([`libretrv_world::club_world`], [`libretrv_world::terraform`]), streamed as an
+/// adventure world within `config`'s settings, with no residents, dungeons or traps: template 1's
+/// flat ground, template 2's land and sea from the adventure world-gen with `adventure`'s
+/// decorations and ore nodes at an adventure world's scale, or a vault club's island on empty sky.
+/// A vault club's world holds data/clubs.yaml's `vault_objects` and has every block protected, as
+/// the Shadow Tower's lobby is (WIKI: a vault club's world is not modifiable).
 fn club_setup(
     content: &WorldContent,
     adventure: &AdventureGrounds,
@@ -523,18 +530,37 @@ fn club_setup(
     spec: &WorldSpec<'_>,
     version: u32,
 ) -> Result<InstanceSetup, WorldError> {
+    use libretrv_world::club_world::{ClubTemplate, Ground};
     let data = content.data.clubs();
-    let template = libretrv_world::club_world::ClubTemplate::of(data, version)?;
-    let column = template.spawn_column();
-    let ground = template.column(&adventure.template)?;
+    let vault = spec.kind == WorldKind::VaultClub;
+    let terraformed = libretrv_world::terraform::zones_of(spec.terraformed);
+    let template = ClubTemplate::of(data, version, vault)?.with_terraformed(terraformed);
+    // A club's world's row holds its club's id as its seed (libretrv-store).
+    let club = libretrv_world::clubs::ClubId(spec.seed.unwrap_or_default());
+    let column = template.spawn_column(club);
     let entry = columns::adventure_entry(column);
-    let set = ColumnSet::flat_ground(ground, entry, adventure.template.clone())?;
+    let shell = adventure.template.clone();
+    let set = match template.ground() {
+        Ground::Flat => ColumnSet::flat_ground(template.column(&shell)?, entry, shell)?,
+        Ground::Land => {
+            let scale = (adventure.ore_scale).unwrap_or(content.data.tuning().ore.node_scale);
+            let land = template
+                .land(club, shell)
+                .with_ore_scale(scale)
+                .with_decorations(Arc::clone(&adventure.decorations));
+            ColumnSet::adventure(land, entry)?
+        }
+        Ground::Island => {
+            let mut set = ColumnSet::flat_ground(ClubTemplate::sky(&shell)?, entry, shell.clone())?;
+            set.add_captured(template.island(&shell)?.into_iter().map(Arc::new));
+            set
+        }
+    };
     let mut config = config.clone();
     let (min, max) = libretrv_world::club_world::BOUNDS;
     config.bounds = Aabb::from_corners(min, max);
     config.column_views = true;
     config.stream = Some(adventure.stream);
-    let vault = spec.kind == WorldKind::VaultClub;
     let initial_protection = if vault {
         vec![InitialArea {
             bounds: config.bounds,
@@ -544,7 +570,7 @@ fn club_setup(
         Vec::new()
     };
     let initial_objects = if vault {
-        template.objects(&data.vault_objects)
+        template.objects(club, &data.vault_objects)
     } else {
         Vec::new()
     };
@@ -584,6 +610,8 @@ pub(crate) struct HostRecipe {
     pub(crate) tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
     /// Where the world changes placed portals ask for go ([`crate::travel::serve_trips`]).
     pub(crate) trips: UnboundedSender<crate::travel::Trip>,
+    /// Where the clubs whose fixtures a host changed go ([`crate::clubs::serve_fixture_news`]).
+    pub(crate) club_news: UnboundedSender<libretrv_store::ClubId>,
     /// The Loot Collector's records, shared by every host
     /// ([`libretrv_world::Registry::share_logs`]).
     pub(crate) logs: libretrv_world::deconstruct::SharedLogs,
@@ -592,10 +620,14 @@ pub(crate) struct HostRecipe {
     pub(crate) served: libretrv_world::ServedWorlds,
     /// The club book, shared with `crate::clubs` ([`WorldHost::set_clubs`]).
     pub(crate) clubs: libretrv_world::clubs::SharedClubs,
+    /// Where the hosts' club log entries and club experience go (`crate::clubs::serve_posts`).
+    pub(crate) club_posts: UnboundedSender<crate::clubs::ClubPost>,
     /// The hourly challenges' schedule, built once at the start, and the admin's hold on it, one
     /// cell for every host.
     pub(crate) schedule: Arc<Schedule>,
     pub(crate) challenge_override: Arc<Mutex<Override>>,
+    /// The live events, built once at the start from the hub entry's; `None` without them.
+    pub(crate) live_events: Option<Arc<EventSchedule>>,
     /// The coin games trvd plays, `None` without the dungeon archive.
     pub(crate) minigames: Option<Arc<crate::world::content::Minigames>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
@@ -634,13 +666,16 @@ impl HostRecipe {
             host.set_tower(Arc::clone(tower), asks.clone());
         }
         host.set_trips(self.trips.clone());
+        host.set_club_news(self.club_news.clone());
         host.registry.share_logs(self.logs.clone());
         host.registry.share_served(self.served.clone());
         host.set_schedule(Arc::clone(&self.schedule));
         host.share_challenge_override(Arc::clone(&self.challenge_override));
+        host.set_live_events(self.live_events.clone());
         host.set_minigames(self.minigames.clone());
         host.set_telemetry(Arc::clone(&self.telemetry));
         host.set_clubs(Arc::clone(&self.clubs));
+        host.set_club_posts(self.club_posts.clone());
         Ok(host)
     }
 }
@@ -694,7 +729,7 @@ pub(crate) struct HostedWorld {
     /// (`crate::protocol::WorldDefinition::tower`).
     pub(crate) level: Option<ZoneLevel>,
     /// The world services its entry adds to the hub's: a club's world's chests
-    /// ([`WorldHost::club_chest_services`]), a coin game's game and scoreboard.
+    /// ([`WorldHost::club_services`]), a coin game's game and scoreboard.
     pub(crate) services: Vec<crate::world::content::ServiceEntity>,
     /// For a coin game's world, its map (the table's path), which its entry's definition gives
     /// ([`crate::world::minigame_entry`]).
@@ -702,6 +737,9 @@ pub(crate) struct HostedWorld {
     /// For a run's world, its Pinnacle's pad and zone name
     /// ([`libretrv_world::pads::Pads::pinnacle_zone`]), which its entry's definition gives.
     pub(crate) pinnacle: Option<(usize, String)>,
+    /// For a club's world, its terraformed zones (`libretrv_world::terraform`), which its entry's
+    /// definition lists.
+    pub(crate) terraformed: Vec<libretrv_world::club_world::ClubZone>,
 }
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's chosen collectables:
@@ -1058,6 +1096,8 @@ struct Member {
     npc_purchases: BTreeMap<String, i64>,
     /// What its own Marketplace slots were told (`market`).
     market: market::MarketView,
+    /// The fixture buffs of its primary club it was last given (`club_fixtures`).
+    club_buffs: Vec<libretrv_content::tables::Modifier>,
 }
 
 /// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
@@ -1175,6 +1215,9 @@ pub(crate) struct WorldHost {
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
     /// Where the world changes its placed portals ask for go ([`WorldHost::set_trips`]).
     trips: Option<UnboundedSender<crate::travel::Trip>>,
+    /// The terraformers' picks and the map columns of their areas still to send
+    /// ([`terraform::Terraforms`]).
+    terraforms: terraform::Terraforms,
     /// The store's catalogue, whose claims play pays ([`WorldHost::set_catalog`]).
     catalog: Option<Arc<Catalog>>,
     /// Whether the players were last told a flash deal is live ([`WorldHost::tell_flash`]).
@@ -1222,6 +1265,9 @@ pub(crate) struct WorldHost {
     schedule: Arc<Schedule>,
     challenge_override: Arc<Mutex<Override>>,
     challenge_runs: HashMap<WorldId, challenges::Told>,
+    /// The live events, which each entry shows at its time and a craft is checked by
+    /// ([`WorldHost::set_live_events`]); `None` without the entry's, when no event is on.
+    live_events: Option<Arc<EventSchedule>>,
     /// The coin games trvd plays, `None` without the dungeon archive
     /// ([`WorldHost::set_minigames`]), the game of each coin game's world here, and the portal
     /// the hub here stands for its challenge (`minigame`).
@@ -1234,6 +1280,13 @@ pub(crate) struct WorldHost {
     tally: Option<crate::telemetry::book::HostTally>,
     /// The club book (`crate::clubs`), which 0x188 shows; none before [`WorldHost::set_clubs`].
     clubs: Option<libretrv_world::clubs::SharedClubs>,
+    /// Where club log entries and club experience go ([`WorldHost::set_club_posts`]).
+    club_posts: Option<UnboundedSender<crate::clubs::ClubPost>>,
+    /// Where the clubs whose fixtures this host changed go, for `crate::clubs` to tell their
+    /// members ([`WorldHost::set_club_news`]); none in a test.
+    club_news: Option<UnboundedSender<libretrv_store::ClubId>>,
+    /// The end of the rent period the fixture buffs were last given for (`club_fixtures`).
+    fixture_period_end: Option<i64>,
     /// The last think's phases (inbox, worlds, route, flush) and the engine events it routed,
     /// for a slow think's sample ([`WorldHost::after_think`]).
     last_think: ([std::time::Duration; 4], usize),
@@ -1361,19 +1414,31 @@ fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     Some(crate::world::content::dungeon_map_body(&mapped))
 }
 
-/// [`dungeon_map_of`] with the cleared dungeons marked: the body every update of the map sends
-/// ([`WorldHost::dungeon_marks`]), the arrival still first.
+/// [`dungeon_map_of`] with the dungeons found since after it and the cleared ones marked: the
+/// body every whole update of the map sends ([`WorldHost::dungeon_marks`]), the arrival still
+/// first.
 fn marked_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
+    let (mapped, cleared) = map_now(registry, world)?;
+    Some(crate::world::content::dungeon_map_body_with(
+        &mapped, &cleared,
+    ))
+}
+
+/// The world map's records of the loaded adventure world `world` now, the dungeons found since its
+/// load after its own (`Instance::found_dungeons`), and the origins of those cleared.
+fn map_now(
+    registry: &Registry,
+    world: WorldId,
+) -> Option<(Vec<crate::world::content::MapRecord>, Vec<[i32; 3]>)> {
     let instance = registry.instance(world)?;
     let ground = instance.adventure_ground()?;
-    let mapped = crate::world::content::map_records(&ground);
+    let found = instance.found_dungeons();
+    let mapped = crate::world::content::map_records_found(&ground, found);
     let cleared: Vec<[i32; 3]> = (mapped.iter())
         .map(|record| record.origin)
         .filter(|&origin| instance.dungeon_cleared(origin))
         .collect();
-    Some(crate::world::content::dungeon_map_body_with(
-        &mapped, &cleared,
-    ))
+    Some((mapped, cleared))
 }
 
 /// The player entity an event is about, if it is about one.
@@ -1538,7 +1603,7 @@ impl WorldHost {
         // An adventure world of a tier is generated; a run's world
         // is its rooms on their pads, and the Shadow Tower's lobby the tower's lobby with its
         // objects, each streamed as an adventure world, every block protected; a club's world is
-        // its template's flat ground, streamed alike ([`club_setup`]).
+        // its template's ground, streamed alike ([`club_setup`]).
         let content = Arc::clone(&world_content);
         let geode = adventure.geode.clone();
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -1682,6 +1747,9 @@ impl WorldHost {
             pass: None,
             tower: None,
             trips: None,
+            club_news: None,
+            fixture_period_end: None,
+            terraforms: terraform::Terraforms::default(),
             catalog: None,
             flash: false,
             store_changes: None,
@@ -1703,12 +1771,14 @@ impl WorldHost {
             schedule: Arc::new(Schedule::empty()),
             challenge_override: Arc::default(),
             challenge_runs: HashMap::new(),
+            live_events: None,
             minigames: None,
             games: HashMap::new(),
             minigame_portal: None,
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
             clubs: None,
+            club_posts: None,
             last_think: Default::default(),
             columns_at_copy: 0,
         };
@@ -1778,6 +1848,7 @@ impl WorldHost {
             };
             let dungeon_map = dungeon_map_of(registry, world.id);
             worlds.push(HostedWorld {
+                terraformed: terraform::terraformed_of(registry, world.id),
                 world,
                 spawn,
                 dungeon_map,
@@ -2003,12 +2074,14 @@ impl WorldHost {
         self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
         let bonus_day = self.weekday();
+        let club_buffs = self.club_buffs_for(join.account, join.world);
         let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
         let seed = seed
             .with_mastery(mastery.level)
             .with_privilege(privilege)
             .with_patron(self.patron_stats(patron.is_some()))
             .with_daily_bonus(self.daily_bonus_stats(bonus_day, patron.is_some()))
+            .with_club_fixtures(club_buffs.clone())
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
         let favorites = self.stored_extra(store, join.account, collections::FAVORITES_KEY);
@@ -2121,6 +2194,7 @@ impl WorldHost {
                 merchant: None,
                 npc_purchases,
                 market: market::MarketView::default(),
+                club_buffs,
             },
         );
         self.keep_look(join.session);
@@ -2455,6 +2529,10 @@ impl WorldHost {
             self.route(events, None);
             return;
         }
+        // A Hero Rally Point summons heroes (`club_heroes`).
+        if self.use_rally_point(store, session, subject, counter) {
+            return;
+        }
         // A trading post lists the player, its window the client's (`trade`); a refused use is
         // cancelled.
         if let Some(post) = self.trading_post_at(session, subject) {
@@ -2462,6 +2540,13 @@ impl WorldHost {
                 self.cancel_interaction(session, entity, counter);
             }
             return;
+        }
+        // A club fixture's object: the donation box stands, the Clubit Stand pays
+        // (`club_fixtures`).
+        match self.club_fixture_interaction(store, session, subject) {
+            Some(Ok(())) => return,
+            Some(Err(_)) => return self.cancel_interaction(session, entity, counter),
+            None => {}
         }
         let content = self.registry.content();
         let chest = self
@@ -2571,11 +2656,11 @@ impl WorldHost {
             .map(|service| service.id)
     }
 
-    /// Remembers `chest` as the chest `session`'s player has open and shows it its slots: a
-    /// community chest's in the chest service's `ServiceInventory` ([`WorldHost::chest_service`];
+    /// Remembers `chest` as the chest `session`'s player has open and shows it a community
+    /// chest's slots in the chest service's `ServiceInventory` ([`WorldHost::chest_service`];
     /// ours: one service shows the chest each player opened, which the store keeps per placed
-    /// chest), a club's in its club's service ([`WorldHost::show_club_chest`]), for a rank that
-    /// opens it.
+    /// chest). A club's, for a rank that opens it, is shown nothing: its service holds its slots
+    /// since the entry (OBSERVED: no 0x1A6 at 2 of 2 uses, `WorldHost::club_entry_bodies`).
     fn show_open_chest(&mut self, store: &mut Store, session: SessionId, chest: EntityId) {
         let shown = self.registry.chest(store, session, chest);
         if let Err(error) = &shown {
@@ -2590,7 +2675,7 @@ impl WorldHost {
             return;
         };
         if kind != libretrv_world::chests::ChestKind::Community {
-            return self.show_club_chest(session, kind, &held);
+            return;
         }
         let Some(service) = self.chest_service() else {
             return;
@@ -2625,10 +2710,12 @@ impl WorldHost {
                 .ok_or(libretrv_world::InventoryRefusal::NoAccess)?,
             None => chest,
         };
+        let logged = self.chest_log(store, session, chest, &request);
         let events = self
             .registry
             .chest_move(store, session, chest, request, now)?;
         self.route(events, None);
+        self.chest_logged(logged);
         Ok(())
     }
 
@@ -2825,6 +2912,12 @@ impl WorldHost {
         asks: UnboundedSender<crate::tower::Ask>,
     ) {
         self.tower = Some((tower, asks));
+    }
+
+    /// Sends the clubs whose fixtures this host changes to `news`
+    /// ([`crate::clubs::serve_fixture_news`]).
+    pub(crate) fn set_club_news(&mut self, news: UnboundedSender<libretrv_store::ClubId>) {
+        self.club_news = Some(news);
     }
 
     /// Sends the world changes placed portals ask for to `trips` ([`crate::travel::serve_trips`]).
@@ -4636,6 +4729,7 @@ impl WorldHost {
         self.route_engine(store, events, now);
         self.count_acts();
         self.follow_adventures(store);
+        self.heroes_leave(store, now);
         self.new_login_days(store, now);
         self.pay_badges(store);
         self.pay_contests(store, now);
@@ -4643,6 +4737,7 @@ impl WorldHost {
         self.follow_listings(store, now);
         self.new_star_days(now);
         self.new_bonus_days(now);
+        self.follow_fixture_periods(now);
         self.follow_challenges(now);
         self.follow_minigames(store, now);
         let decayed = self.registry.decay(now);
@@ -4651,6 +4746,7 @@ impl WorldHost {
         self.tell_store(now);
         self.tell_tallies(now);
         self.send_bursts();
+        self.send_terraform_areas(now);
         self.stream_waiting();
         let routed = Instant::now();
         for member in self.members.values_mut() {
@@ -5632,11 +5728,7 @@ impl WorldHost {
         };
         let profile = self.shown_profile(&view, class);
         let players = self.entry.players();
-        let extra = players.restyled(&profile).unwrap_or_else(|error| {
-            // The bodies are checked by the builder's tests; this is a bug.
-            error!(%error, "a styled piece's look could not be built");
-            protocol::SlotOverrides::new()
-        });
+        let extra = players.restyled(&profile);
         let Some(after) = players.look(&profile) else {
             return (extra, protocol::LookDelta::default());
         };
@@ -6141,15 +6233,16 @@ impl WorldHost {
     }
 
     /// Gives each player through a vault among `vaults` its floor's souls at `now`,
-    /// on its first opening of the week for that floor and difficulty, which the
-    /// store keeps ([`SOULS_KEY`]): dropped at the vault, theirs, each with the install's reward
-    /// line, {0} its name and {1} its count.
+    /// on its first `souls_per_week` openings of the week for that floor and difficulty, which
+    /// the store counts ([`SOULS_KEY`]): dropped at the vault, theirs, each with the install's
+    /// reward line, {0} its name and {1} its count.
     fn give_souls(&mut self, store: &mut Store, vaults: Vec<Outgoing>, now: Instant) {
         for Outgoing { to, event } in vaults {
             let WorldEvent::VaultOpened {
                 floor,
                 difficulty,
                 souls,
+                souls_per_week,
                 at: [x, y, z],
             } = event
             else {
@@ -6160,7 +6253,8 @@ impl WorldHost {
                 continue;
             };
             let mut given: Souls = self.stored_extra(store, account, SOULS_KEY);
-            if souls.is_empty() || !given.take(floor, difficulty, crate::tower::now_ms()) {
+            let now_ms = crate::tower::now_ms();
+            if souls.is_empty() || !given.take(floor, difficulty, now_ms, souls_per_week) {
                 continue;
             }
             let content = Arc::clone(self.registry.content());

@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 105] = [
+pub const METHODS: [&str; 106] = [
     "status",
     "server.metrics",
     "server.net",
@@ -183,6 +183,7 @@ pub const METHODS: [&str; 105] = [
     "mob.titan",
     "mob.despawn",
     "mob.kill",
+    "tower.run",
     "player.where",
     "cornerstone.import",
     "garden.list",
@@ -621,6 +622,11 @@ pub enum Request {
     /// [`MobKillReport`](crate::results::MobKillReport).
     #[serde(rename = "mob.kill")]
     MobKill(MobKillParams),
+    /// `tower.run`: take an account's player into a Shadow Tower run of one room of a kit, then
+    /// its floor's Pinnacle, drawn by a seed, as the dungeon sweep's; returns
+    /// [`TowerRunReport`](crate::results::TowerRunReport), each room's plan and checks.
+    #[serde(rename = "tower.run")]
+    TowerRun(TowerRunParams),
     /// `player.where`: the world and the point an account's player stands at, as its `!where`
     /// tells it; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
     #[serde(rename = "player.where")]
@@ -940,6 +946,24 @@ pub struct MobKillParams {
     /// A dungeon's bosses alone.
     #[serde(default)]
     pub bosses: bool,
+}
+
+/// Parameters of `tower.run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TowerRunParams {
+    /// The account whose player goes in.
+    pub account: AccountRef,
+    /// The room's kit, of the tower's pool.
+    pub kit: String,
+    /// The floor, from 1, whose Pinnacle follows the room.
+    pub floor: u8,
+    /// Normal when absent.
+    #[serde(default)]
+    pub difficulty: TowerDifficulty,
+    /// The draw's seed; 0 when absent.
+    #[serde(default)]
+    pub seed: u64,
 }
 
 /// Parameters of `mob.titan`.
@@ -2308,6 +2332,7 @@ impl Request {
             Self::MobTitan(_) => "mob.titan",
             Self::MobDespawn(_) => "mob.despawn",
             Self::MobKill(_) => "mob.kill",
+            Self::TowerRun(_) => "tower.run",
             Self::PlayerWhere(_) => "player.where",
             Self::CornerstoneImport(_) => "cornerstone.import",
             Self::GardenList(_) => "garden.list",
@@ -2431,6 +2456,7 @@ impl Request {
             | Self::MobTitan(_)
             | Self::MobDespawn(_)
             | Self::MobKill(_)
+            | Self::TowerRun(_)
             | Self::CornerstoneImport(_)
             | Self::GardenAge(_)
             | Self::CraftingSkill(_)
@@ -2469,6 +2495,18 @@ impl Request {
                 Err(InvalidValue::new("slot must be 0 to 3"))
             }
             Self::CornerstoneImport(params) => check_free_text("name", &params.name),
+            Self::TowerRun(params)
+                if params.kit.is_empty()
+                    || params.kit.len() > KIT_NAME_MAX
+                    || !params
+                        .kit
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+            {
+                Err(InvalidValue::new(format!(
+                    "kit must be 1 to {KIT_NAME_MAX} letters, digits or '_'"
+                )))
+            }
             Self::WorldDungeonPlace(params)
                 if params.kit.len() > KIT_NAME_MAX
                     || !params
@@ -3290,6 +3328,16 @@ mod tests {
                 json!({"method": "mob.kill", "params": {"account": 3, "reach": 40.0, "bosses": true}}),
             ),
             (
+                Request::TowerRun(TowerRunParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    kit: "shadowdungeon_titan".to_owned(),
+                    floor: 2,
+                    difficulty: TowerDifficulty::Hard,
+                    seed: 7,
+                }),
+                json!({"method": "tower.run", "params": {"account": 3, "kit": "shadowdungeon_titan", "floor": 2, "difficulty": "hard", "seed": 7}}),
+            ),
+            (
                 Request::PlayerWhere(account(3)),
                 json!({"method": "player.where", "params": {"account": 3}}),
             ),
@@ -3730,6 +3778,7 @@ mod tests {
             "mob.titan",
             "mob.despawn",
             "mob.kill",
+            "tower.run",
             "cornerstone.import",
             "garden.age",
             "crafting.skill",

@@ -45,6 +45,11 @@ pub const WORLD_FULL: i32 = 1;
 /// [`WORLD_NOT_FOUND`]).
 pub const WORLD_ACCESS_DENIED: i32 = 2;
 
+/// `NM_WORLD_INFO` field 0 of a refusal: the player is blocked from the world,
+/// `$WorldAccessDenied_Blocked`, "You have been specifically blocked from entering this world."
+/// (FACT, as [`WORLD_NOT_FOUND`]): a club's world whose club blocked it.
+pub const WORLD_BLOCKED: i32 = 8;
+
 /// `NM_WORLD_INFO` field 0 of a refusal: the world's requirements are not met,
 /// `$WorldAccessDenied_RequirementsNotMet` (FACT, as [`WORLD_NOT_FOUND`]): a join of a tier above
 /// the player's power rank.

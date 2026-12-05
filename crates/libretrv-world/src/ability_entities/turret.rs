@@ -316,11 +316,27 @@ impl Sim {
         count: usize,
         now: Instant,
     ) -> Vec<Outgoing> {
-        let (Some(at), Some(stats)) = (self.at(id, now), self.ents.stats.get(&id)) else {
+        let Some(at) = self.at(id, now) else {
             return Vec::new();
         };
         let yaw = self.yaw(id).unwrap_or(0.0);
         let origin = turned(at, bone, yaw, self.scale_of(id));
+        self.volley_from(blocks, id, (shooter, origin, number), count, now)
+    }
+
+    /// [`Sim::volley`] from `origin`, in the world.
+    pub(crate) fn volley_from(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        (shooter, origin, number): (&Shooter, [f32; 3], usize),
+        count: usize,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(stats) = self.ents.stats.get(&id) else {
+            return Vec::new();
+        };
+        let yaw = self.yaw(id).unwrap_or(0.0);
         let speed = shooter.speed * stats.stat(PROJECTILE_SPEED);
         let aimed = self.shot_aim(id, origin, (shooter.lead, shooter.speed), now);
         let way = aimed.unwrap_or([yaw.sin(), 0.0, yaw.cos()]);

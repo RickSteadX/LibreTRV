@@ -87,9 +87,12 @@ pub fn loot_cube_spawn(
     let def = items.get(&cube.prefab);
     let overrides = super::inventory::item_overrides(&cube.data, None, def)?;
     let item_pointer = prefab_payload(&cube.prefab, cube.item.0 as i64, &overrides);
-    // An item no install prefab holds rides whole, its path empty (OBSERVED, the ring boxes').
-    let whole = def.filter(|def| def.whole);
-    let whole = whole.map(|def| whole_item(cube.item.0 as i64, &cube.data, None, def));
+    // An item no install prefab holds, and a piece with its own look, rides whole, its path empty
+    // (OBSERVED, the ring boxes' and every dropped piece's).
+    let whole = def.filter(|def| super::inventory::goes_whole(def, &cube.data));
+    // On the ground its 0x1BA is empty (OBSERVED, 148 of 148 cubes no piñata's).
+    let whole =
+        whole.map(|def| whole_item(cube.item.0 as i64, &cube.data, None, def, (None, None)));
     let whole = whole.transpose()?;
     let (path, item) = match &whole {
         Some(whole) => (&b""[..], Pointer::Entity(embedded(whole))),

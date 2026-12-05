@@ -3,10 +3,11 @@
 //! ([`crafting::serves`]); libretrv-world checks and does the upgrade
 //! ([`libretrv_world::Registry::upgrade_item`]). The world sees an item changed in place; a refusal
 //! answers nothing, and a preview goes to the player alone. Change Aura puts on only the auras
-//! the player owns (`super::collections`).
+//! the player owns (`super::collections`). A gem's upgrade counts toward GemUpgradeAttempts, a
+//! piece of gear's at a station toward ItemsForged (data/metrics.yaml).
 
 use libretrv_content::tables::collection_type;
-use libretrv_world::{ForgeRefusal, UpgradeRequest};
+use libretrv_world::{ForgeRefusal, UpgradeRequest, WorldEvent};
 
 use super::{SessionId, WorldHost, crafting};
 use crate::world::content::Collected;
@@ -58,7 +59,15 @@ impl WorldHost {
             owns_aura: &owns_aura,
         };
         let events = self.registry.upgrade_item(session, &request)?;
+        // A gem's upgrade is told with its result and counted as it is routed (`count`); a piece
+        // of gear's at a station is a forging.
+        let gem =
+            (events.iter()).any(|out| matches!(out.event, WorldEvent::UpgradeFinished { .. }));
+        let forged = !gem && station.is_some();
         self.route(events, None);
+        if forged {
+            self.count_forged(session);
+        }
         Ok(())
     }
 

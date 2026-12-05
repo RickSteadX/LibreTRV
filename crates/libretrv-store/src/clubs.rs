@@ -1,6 +1,11 @@
 //! Clubs: each club's row, its members by account with their rank, the ranks a club changed, its
-//! blocklist, its world (migration 0019), the zones of its world it changed (migration 0020) and the
-//! builders of its zones restricted by account (migration 0029).
+//! blocklist, its world (migration 0019), the zones of its world it changed (migration 0020), the
+//! builders of its zones restricted by account (migration 0029), its fixture auto-pay
+//! (migration 0030), its experience, its members' power ranks and times online, and its log
+//! (migration 0031), its fixtures, vault and donations (migration 0032,
+//! [`crate::club_fixtures`]), its Rally's heroes (migration 0033), and its Club HQ opt-out, its
+//! world's own name and each club account's last primary change (migration 0034,
+//! [`Clubs::accounts`]).
 //!
 //! The store keeps what trvd's club book (`libretrv_world::clubs`) decides; it checks only what its
 //! tables need (a live club, a name free without regard to case, a rank 1 to 8 for a member, one
@@ -51,6 +56,30 @@ pub struct ClubRow {
     pub created_at: OffsetDateTime,
     /// When it was disbanded; `None` for a live club.
     pub disbanded_at: Option<OffsetDateTime>,
+    /// Whether it pays its fixtures' upkeep itself.
+    pub fixture_auto_pay: bool,
+    /// Its experience within its level.
+    pub experience: i64,
+    /// Its level.
+    pub level: i64,
+    /// Its experience of the day that ends at `day_ends`.
+    pub experience_today: i64,
+    /// When the day of `experience_today` ends, Unix ms (0 before its first experience).
+    pub day_ends: i64,
+    /// Whether it opted out of the hub's Club HQ portals (`SetAllowInClubHQ`).
+    pub hq_opt_out: bool,
+    /// Its world's own name (`/renameworld`), `None` for the club's name.
+    pub world_name: Option<String>,
+}
+
+/// What the club book keeps of an account across restarts ([`Clubs::accounts`]): its last
+/// primary-club change, Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClubAccount {
+    /// The account.
+    pub account: AccountId,
+    /// Its last primary-club change (a member row's primary flag turned), `None` for none.
+    pub primary_at: Option<i64>,
 }
 
 /// A member of a club, or an invited player (rank 1).
@@ -73,6 +102,10 @@ pub struct MemberRow {
     pub position: i64,
     /// Whether this is the member's primary club.
     pub primary: bool,
+    /// The member's power rank when it was last seen ([`Clubs::seen`]).
+    pub power_rank: i64,
+    /// When the member was last online, Unix ms; `None` before its first logout.
+    pub last_online: Option<i64>,
 }
 
 /// What a club changed of one rank: a custom name, its own permissions.
@@ -104,6 +137,25 @@ pub struct ZoneRow {
     pub by_account: bool,
 }
 
+/// A hero at one of a club's Hero Rally Points (libretrv-world `club_heroes`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeroRow {
+    /// The club.
+    pub club: ClubId,
+    /// The Hero Rally Point, 0 to 4.
+    pub slot: u8,
+    /// The hero's prefab (`npc/fixtures/adventure_boot_muddy`).
+    pub prefab: String,
+    /// When its batch was rolled, Unix ms.
+    pub rolled_at: i64,
+    /// When it came, Unix ms.
+    pub summoned_at: i64,
+    /// How long it stays from then, in seconds.
+    pub stay_s: i64,
+    /// The member who summoned it; `None` for one that came by itself.
+    pub summoner: Option<AccountId>,
+}
+
 /// A live club whole: its row, members, changed ranks, blocked accounts and changed zones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClubRecord {
@@ -119,6 +171,112 @@ pub struct ClubRecord {
     pub zones: Vec<ZoneRow>,
     /// The accounts it named builders of a zone, by zone, then account.
     pub builders: Vec<(u32, AccountId)>,
+    /// Its log, by sequence.
+    pub log: Vec<LogRow>,
+    /// The display names of the accounts its log names, by account.
+    pub log_names: Vec<(AccountId, Option<String>)>,
+    /// Its fixtures, Clubit vault and donations (part E, migration 0032).
+    pub fixtures: crate::club_fixtures::ClubFixtureRows,
+    /// The heroes at its Rally of Heroes, by slot (part F, migration 0033).
+    pub heroes: Vec<HeroRow>,
+}
+
+/// One entry of a club's log (the record's f7 element, FACT the class `FUN_14059e0b0`; the
+/// meanings OBSERVED in the 2026-12-05 recording, research3 §3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    /// The line's type, 1 to 54 (f1).
+    pub kind: u8,
+    /// When, Unix ms (f2, sent as a FILETIME).
+    pub at_ms: i64,
+    /// Who did it, an account id; 0 for none (f3).
+    pub actor: i64,
+    /// Whom it was done to, an account id; 0 for none (f4).
+    pub target: i64,
+    /// A count or an amount; -1 for none (f5).
+    pub count: i64,
+    /// The line's text argument, an install key or text; empty for none (f7, through the log's
+    /// string table).
+    pub text: String,
+    /// A rank, a tier, a level or another small number (f8).
+    pub detail: i64,
+}
+
+impl LogEntry {
+    /// An entry of type `kind` at `at_ms`, every other field at its default.
+    #[must_use]
+    pub fn new(kind: u8, at_ms: i64) -> Self {
+        Self {
+            kind,
+            at_ms,
+            actor: 0,
+            target: 0,
+            count: -1,
+            text: String::new(),
+            detail: 0,
+        }
+    }
+
+    /// It with `actor` its actor (f3).
+    #[must_use]
+    pub fn by(mut self, actor: AccountId) -> Self {
+        self.actor = actor.0;
+        self
+    }
+
+    /// It with `target` its target (f4).
+    #[must_use]
+    pub fn on(mut self, target: AccountId) -> Self {
+        self.target = target.0;
+        self
+    }
+
+    /// It with `count` its count (f5).
+    #[must_use]
+    pub fn count(mut self, count: i64) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// It with `text` its text (f7).
+    #[must_use]
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    /// It with `detail` its detail (f8).
+    #[must_use]
+    pub fn detail(mut self, detail: i64) -> Self {
+        self.detail = detail;
+        self
+    }
+}
+
+/// A stored log entry: its club and its place in the club's sequence, from 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRow {
+    /// The club.
+    pub club: ClubId,
+    /// Its sequence number.
+    pub seq: i64,
+    /// The entry.
+    pub entry: LogEntry,
+}
+
+/// A club's experience and level ([`ClubChange::Progress`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressRow {
+    /// The club.
+    pub club: ClubId,
+    /// Its experience within its level.
+    pub experience: i64,
+    /// Its level.
+    pub level: i64,
+    /// Its experience of the day.
+    pub experience_today: i64,
+    /// When that day ends, Unix ms.
+    pub day_ends: i64,
 }
 
 /// A disbanded club the store keeps ([`Clubs::detached`]): its row and what its storage holds.
@@ -218,6 +376,38 @@ pub enum ClubChange {
         /// A builder.
         on: bool,
     },
+    /// Sets whether the club pays its fixtures' upkeep itself.
+    FixtureAutoPay {
+        /// The club.
+        club: ClubId,
+        /// Pays.
+        on: bool,
+    },
+    /// Sets the club's experience and level.
+    Progress(ProgressRow),
+    /// Adds an entry to the club's log, keeping its `kept` newest.
+    Log {
+        /// The entry.
+        row: LogRow,
+        /// How many entries the club keeps.
+        kept: u32,
+    },
+    /// A write of its fixtures, vault or donations (part E, [`crate::club_fixtures`]).
+    Fixture(crate::club_fixtures::FixtureChange),
+    /// Sets whether the club opted out of the hub's Club HQ portals.
+    HqOptOut {
+        /// The club.
+        club: ClubId,
+        /// Opted out.
+        out: bool,
+    },
+    /// Names the club's world, or gives it the club's name again (`None`).
+    WorldName {
+        /// The club.
+        club: ClubId,
+        /// The world's name.
+        name: Option<String>,
+    },
     /// Disbands the club; its row, world and chests stay.
     Disband {
         /// The club.
@@ -226,15 +416,17 @@ pub enum ClubChange {
 }
 
 /// The tables of a club's own rows, which a disband empties.
-const CHILD_TABLES: [&str; 5] = [
+const CHILD_TABLES: [&str; 6] = [
     "club_members",
     "club_ranks",
     "club_blocks",
     "club_zones",
     "club_zone_builders",
+    "club_heroes",
 ];
 
-const CLUB_COLUMNS: &str = "id, name, kind, motd, world_id, created_at, disbanded_at";
+const CLUB_COLUMNS: &str = "id, name, kind, motd, world_id, created_at, disbanded_at, fixture_auto_pay, \
+     experience, level, experience_today, day_ends, hq_opt_out, world_name";
 
 fn club_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClubRow> {
     Ok(ClubRow {
@@ -245,6 +437,13 @@ fn club_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClubRow> {
         world: row.get(4)?,
         created_at: row.get::<_, Ts>(5)?.0,
         disbanded_at: row.get::<_, Option<Ts>>(6)?.map(|ts| ts.0),
+        fixture_auto_pay: row.get(7)?,
+        experience: row.get(8)?,
+        level: row.get(9)?,
+        experience_today: row.get(10)?,
+        day_ends: row.get(11)?,
+        hq_opt_out: row.get(12)?,
+        world_name: row.get(13)?,
     })
 }
 
@@ -258,11 +457,14 @@ fn member_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRow> {
         join_chat: row.get(5)?,
         position: row.get(6)?,
         primary: row.get(7)?,
+        power_rank: row.get(8)?,
+        last_online: row.get(9)?,
     })
 }
 
 const MEMBER_SELECT: &str = "SELECT m.club_id, m.account_id, a.display_name, m.rank, m.joined_at, \
-     m.join_chat, m.position, m.is_primary FROM club_members m JOIN accounts a ON a.id = m.account_id";
+     m.join_chat, m.position, m.is_primary, m.power_rank, m.last_online \
+     FROM club_members m JOIN accounts a ON a.id = m.account_id";
 
 /// The name's key: names are unique without regard to case.
 fn name_key(name: &str) -> String {
@@ -410,6 +612,8 @@ impl Clubs<'_> {
             join_chat: true,
             position: new.position,
             primary: new.primary,
+            power_rank: 0,
+            last_online: None,
         };
         put_member(&tx, &member)?;
         let note = format!(
@@ -436,13 +640,16 @@ impl Clubs<'_> {
         let tx = self.store.conn.transaction()?;
         for change in changes {
             let (club, action, note) = apply(&tx, change)?;
-            audit::note(
-                &tx,
-                actor,
-                action,
-                &club.audit_target(),
-                &by_note(by, &note),
-            )?;
+            // A log entry and an experience change are play's own record, not audited.
+            if !action.is_empty() {
+                audit::note(
+                    &tx,
+                    actor,
+                    action,
+                    &club.audit_target(),
+                    &by_note(by, &note),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -511,6 +718,8 @@ impl Clubs<'_> {
             join_chat: true,
             position,
             primary,
+            power_rank: 0,
+            last_online: None,
         };
         put_member(&tx, &member)?;
         let note = format!("world {}, master account:{master}", row.world);
@@ -553,12 +762,17 @@ impl Clubs<'_> {
             tx.execute(&format!("DELETE FROM {table} WHERE club_id = ?1"), [club])?;
         }
         tx.execute("DELETE FROM club_chest_items WHERE club_id = ?1", [club])?;
+        tx.execute("DELETE FROM club_log WHERE club_id = ?1", [club])?;
+        for table in crate::club_fixtures::FIXTURE_TABLES {
+            tx.execute(&format!("DELETE FROM {table} WHERE club_id = ?1"), [club])?;
+        }
         tx.execute("DELETE FROM clubs WHERE id = ?1", [club])?;
         for table in [
             "placed_objects",
             "chunk_edits",
             "protected_areas",
             "world_dungeons",
+            "world_terraforms",
             "dead_residents",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
@@ -610,6 +824,41 @@ impl Clubs<'_> {
             .collect()
     }
 
+    /// Puts `hero` at its club's Hero Rally Point, in place of the one there: a gameplay write,
+    /// not audited. Refused for a club that is not live.
+    pub fn put_hero(&mut self, hero: &HeroRow) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        live_club(&tx, hero.club)?;
+        tx.execute(
+            "INSERT INTO club_heroes (club_id, slot, prefab, rolled_at, summoned_at, stay_s, summoner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (club_id, slot) DO UPDATE SET prefab = excluded.prefab,
+                 rolled_at = excluded.rolled_at, summoned_at = excluded.summoned_at,
+                 stay_s = excluded.stay_s, summoner = excluded.summoner",
+            params![
+                hero.club,
+                hero.slot,
+                hero.prefab,
+                hero.rolled_at,
+                hero.summoned_at,
+                hero.stay_s,
+                hero.summoner,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes the hero at `club`'s Hero Rally Point `slot` away, a gameplay write; none there is no
+    /// error.
+    pub fn remove_hero(&mut self, club: ClubId, slot: u8) -> Result<()> {
+        self.store.conn.execute(
+            "DELETE FROM club_heroes WHERE club_id = ?1 AND slot = ?2",
+            params![club, slot],
+        )?;
+        Ok(())
+    }
+
     /// The live club with this name, without regard to case.
     pub fn by_name(&self, name: &str) -> Result<Option<ClubRow>> {
         Ok(self
@@ -625,6 +874,23 @@ impl Clubs<'_> {
             .optional()?)
     }
 
+    /// Every account's [`ClubAccount`], by id.
+    pub fn accounts(&self) -> Result<Vec<ClubAccount>> {
+        let mut statement = self
+            .store
+            .conn
+            .prepare("SELECT account_id, primary_at FROM club_accounts ORDER BY account_id")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ClubAccount {
+                    account: row.get(0)?,
+                    primary_at: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// `account`'s memberships and invites in live clubs, in its order.
     pub fn clubs_of(&self, account: AccountId) -> Result<Vec<MemberRow>> {
         let mut statement = self.store.conn.prepare(&format!(
@@ -635,6 +901,25 @@ impl Clubs<'_> {
             .query_map([account], member_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Notes what was seen of `account` in every live club it holds a place in: its power rank, and
+    /// when it was last online (Unix ms), each left as it is when `None`. Not audited: presence,
+    /// not a change of the club.
+    pub fn seen(
+        &mut self,
+        account: AccountId,
+        power_rank: Option<i64>,
+        last_online: Option<i64>,
+    ) -> Result<()> {
+        self.store.conn.execute(
+            "UPDATE club_members SET power_rank = coalesce(?2, power_rank),
+                 last_online = coalesce(?3, last_online)
+             WHERE account_id = ?1
+               AND club_id IN (SELECT id FROM clubs WHERE disbanded_at IS NULL)",
+            params![account, power_rank, last_online],
+        )?;
+        Ok(())
     }
 }
 
@@ -706,6 +991,53 @@ fn record(conn: &Connection, club: ClubRow) -> Result<ClubRecord> {
     let builders = builders
         .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut log = conn.prepare_cached(
+        "SELECT seq, kind, at_ms, actor, target, count, text, detail FROM club_log
+         WHERE club_id = ?1 ORDER BY seq",
+    )?;
+    let log = log
+        .query_map([id], |row| {
+            Ok(LogRow {
+                club: id,
+                seq: row.get(0)?,
+                entry: LogEntry {
+                    kind: row.get(1)?,
+                    at_ms: row.get(2)?,
+                    actor: row.get(3)?,
+                    target: row.get(4)?,
+                    count: row.get(5)?,
+                    text: row.get(6)?,
+                    detail: row.get(7)?,
+                },
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut log_names = conn.prepare_cached(
+        "SELECT a.id, a.display_name FROM accounts a WHERE a.id IN
+             (SELECT actor FROM club_log WHERE club_id = ?1 UNION SELECT target FROM club_log WHERE club_id = ?1)
+         ORDER BY a.id",
+    )?;
+    let log_names = log_names
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let fixtures = crate::club_fixtures::rows(conn, id)?;
+    let mut heroes = conn.prepare_cached(
+        "SELECT club_id, slot, prefab, rolled_at, summoned_at, stay_s, summoner FROM club_heroes
+         WHERE club_id = ?1 ORDER BY slot",
+    )?;
+    let heroes = heroes
+        .query_map([id], |row| {
+            Ok(HeroRow {
+                club: row.get(0)?,
+                slot: row.get(1)?,
+                prefab: row.get(2)?,
+                rolled_at: row.get(3)?,
+                summoned_at: row.get(4)?,
+                stay_s: row.get(5)?,
+                summoner: row.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(ClubRecord {
         club,
         members,
@@ -713,16 +1045,22 @@ fn record(conn: &Connection, club: ClubRow) -> Result<ClubRecord> {
         blocked,
         zones,
         builders,
+        log,
+        log_names,
+        fixtures,
+        heroes,
     })
 }
 
 fn put_member(tx: &Transaction<'_>, member: &MemberRow) -> Result<()> {
     tx.execute(
-        "INSERT INTO club_members (club_id, account_id, rank, joined_at, join_chat, position, is_primary)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO club_members (club_id, account_id, rank, joined_at, join_chat, position, is_primary,
+             power_rank, last_online)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (club_id, account_id) DO UPDATE SET rank = excluded.rank,
              joined_at = excluded.joined_at, join_chat = excluded.join_chat,
-             position = excluded.position, is_primary = excluded.is_primary",
+             position = excluded.position, is_primary = excluded.is_primary,
+             power_rank = excluded.power_rank, last_online = excluded.last_online",
         params![
             member.club,
             member.account,
@@ -730,7 +1068,9 @@ fn put_member(tx: &Transaction<'_>, member: &MemberRow) -> Result<()> {
             unix(member.joined_at)?,
             member.join_chat,
             member.position,
-            member.primary
+            member.primary,
+            member.power_rank,
+            member.last_online
         ],
     )?;
     Ok(())
@@ -741,6 +1081,20 @@ fn apply(tx: &Transaction<'_>, change: &ClubChange) -> Result<(ClubId, &'static 
     let done = match change {
         ClubChange::Member(member) => {
             live_club(tx, member.club)?;
+            let was: Option<bool> = tx
+                .query_row(
+                    "SELECT is_primary FROM club_members WHERE club_id = ?1 AND account_id = ?2",
+                    params![member.club, member.account],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if was.unwrap_or(false) != member.primary {
+                tx.execute(
+                    "INSERT INTO club_accounts (account_id, primary_at) VALUES (?1, ?2)
+                     ON CONFLICT (account_id) DO UPDATE SET primary_at = excluded.primary_at",
+                    params![member.account, ts::now().unix_timestamp()],
+                )?;
+            }
             put_member(tx, member)?;
             let primary = if member.primary { ", primary" } else { "" };
             let note = format!("account:{} rank {}{primary}", member.account, member.rank);
@@ -857,6 +1211,76 @@ fn apply(tx: &Transaction<'_>, change: &ClubChange) -> Result<(ClubId, &'static 
             let note = format!("zone {zone:#x} account:{account} builder {on}");
             (*club, "club.zone_builder", note)
         }
+        ClubChange::FixtureAutoPay { club, on } => {
+            live_club(tx, *club)?;
+            tx.execute(
+                "UPDATE clubs SET fixture_auto_pay = ?1 WHERE id = ?2",
+                params![on, club],
+            )?;
+            (*club, "club.fixture_auto_pay", format!("{on}"))
+        }
+        ClubChange::Progress(progress) => {
+            live_club(tx, progress.club)?;
+            tx.execute(
+                "UPDATE clubs SET experience = ?1, level = ?2, experience_today = ?3, day_ends = ?4
+                 WHERE id = ?5",
+                params![
+                    progress.experience,
+                    progress.level,
+                    progress.experience_today,
+                    progress.day_ends,
+                    progress.club
+                ],
+            )?;
+            (progress.club, "", String::new())
+        }
+        ClubChange::Log { row, kept } => {
+            live_club(tx, row.club)?;
+            let entry = &row.entry;
+            tx.execute(
+                "INSERT INTO club_log (club_id, seq, kind, at_ms, actor, target, count, text, detail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    row.club,
+                    row.seq,
+                    entry.kind,
+                    entry.at_ms,
+                    entry.actor,
+                    entry.target,
+                    entry.count,
+                    entry.text,
+                    entry.detail
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM club_log WHERE club_id = ?1 AND seq <= ?2",
+                params![row.club, row.seq - i64::from(*kept)],
+            )?;
+            (row.club, "", String::new())
+        }
+        ClubChange::Fixture(change) => {
+            live_club(tx, change.club())?;
+            crate::club_fixtures::apply(tx, change)?
+        }
+        ClubChange::HqOptOut { club, out } => {
+            live_club(tx, *club)?;
+            tx.execute(
+                "UPDATE clubs SET hq_opt_out = ?1 WHERE id = ?2",
+                params![out, club],
+            )?;
+            (*club, "club.hq_opt_out", format!("{out}"))
+        }
+        ClubChange::WorldName { club, name } => {
+            if let Some(name) = name {
+                check_name(name)?;
+            }
+            live_club(tx, *club)?;
+            tx.execute(
+                "UPDATE clubs SET world_name = ?1 WHERE id = ?2",
+                params![name, club],
+            )?;
+            (*club, "club.world_name", String::new())
+        }
         ClubChange::Disband { club } => {
             let row = live_club(tx, *club)?;
             tx.execute(
@@ -915,6 +1339,8 @@ mod tests {
                 join_chat: false,
                 position: 0,
                 primary: true,
+                power_rank: 0,
+                last_online: None,
             };
             let rank = RankRow {
                 club,

@@ -699,15 +699,11 @@ impl WorldHost {
                     }
                 }
             }
-            // On the club's service of its kind, to the players who have a chest of that kind
-            // open and whose rank opens it still (libretrv_world::chests).
+            // On the club's service of its kind, to every player of the world, whose entry
+            // showed it the club's slots whatever its rank (OBSERVED: 4 deltas to a player who
+            // moved nothing; `WorldHost::club_entry_bodies`).
             WorldEvent::ClubChestChanged { kind, change } => {
-                let open = (self.members.get(&to))
-                    .and_then(|member| member.open_chest)
-                    .and_then(|open| self.registry.chest_kind(to, open));
-                let shown = open == Some(*kind) && self.registry.opens_club_chest(to, *kind);
-                let service = self.club_chest_service(to, *kind);
-                let Some(service) = service.filter(|_| shown) else {
+                let Some(service) = self.club_chest_service(to, *kind) else {
                     return Vec::new();
                 };
                 match protocol::chest_update(service, change, &self.registry.content().items) {
@@ -1015,6 +1011,16 @@ impl WorldHost {
                 };
                 one(spawn, world)
             }
+            WorldEvent::KillQuestShown(quest) => {
+                let trigger = data.prop_prefab(libretrv_world::dungeon_runs::Prop::Skulls);
+                one(
+                    protocol::kill_spawn(quest, data.prop_prefab(quest.chest), trigger),
+                    world,
+                )
+            }
+            WorldEvent::KillQuestEnded { quest, granted } => {
+                vec![(protocol::kill_end(quest, *granted), world)]
+            }
             WorldEvent::HeartShown(quest) => {
                 let trigger = data.prop_prefab(libretrv_world::dungeon_runs::Prop::DarkHeart);
                 let prism = data.prop_prefab(libretrv_world::dungeon_runs::Prop::Prism);
@@ -1082,6 +1088,10 @@ impl WorldHost {
             )],
             WorldEvent::DungeonsCleared => self
                 .dungeon_marks(to)
+                .map(|message| one(message, world))
+                .unwrap_or_default(),
+            WorldEvent::DungeonsFound { hexes } => self
+                .dungeon_cells(to, hexes)
                 .map(|message| one(message, world))
                 .unwrap_or_default(),
             WorldEvent::QuestCompleted { player } if own(*player) => {
@@ -1608,6 +1618,25 @@ impl WorldHost {
         let body = super::marked_map_of(&self.registry, world)?;
         let mut run = libretrv_entity::UpdateBuilder::new();
         run.push_raw(crate::world::content::DUNGEON_MAP, body);
+        Some(protocol::entity_update(service, &[run.bytes()]))
+    }
+
+    /// The world map's cells of `hexes` again, each whole with the dungeons found
+    /// ([`WorldEvent::DungeonsFound`]): a change of the service, its cells inserted
+    /// (`dungeon_map_cells`); `None` without that service.
+    fn dungeon_cells(
+        &self,
+        to: SessionId,
+        hexes: &[libretrv_world::zones::Hex],
+    ) -> Option<RawMessage> {
+        let world = self.registry.world_of(to)?;
+        let service = self
+            .entry
+            .service_holding(crate::world::content::DUNGEON_MAP)?;
+        let (mapped, cleared) = super::map_now(&self.registry, world)?;
+        let cells = crate::world::content::dungeon_map_cells(&mapped, &cleared, hexes);
+        let mut run = libretrv_entity::UpdateBuilder::new();
+        run.push_delta(&cells);
         Some(protocol::entity_update(service, &[run.bytes()]))
     }
 

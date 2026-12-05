@@ -22,9 +22,10 @@
 //! ([`crate::clubs::ClubData::chest_size`]); the window shows and the moves name the world service
 //! `clubchest` or `officerchest` and its 0x1A6 (index 211, [`ContainerKind::ClubService`]; FACT
 //! `FUN_14073bdd0`). Only in its club's world, and only for a rank holding ClubChest or OfficerChest
-//! ([`ChestError::Rank`]; the client asks the same, FACT `FUN_14073bcf0`); a move is told to every
-//! player of the world ([`WorldEvent::ClubChestChanged`]). Taking a club chest away keeps what its
-//! club stored. The moves' form is the community chest's with 211 (INFERRED).
+//! ([`ChestError::Rank`]; the client asks the same, FACT `FUN_14073bcf0`); every player of the world
+//! is shown both at its entry ([`Registry::club_chest_held`]) and told each move
+//! ([`WorldEvent::ClubChestChanged`]), whatever its rank (OBSERVED). Taking a club chest away keeps
+//! what its club stored. The moves' form is the community chest's with 211 (OBSERVED 2).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -593,22 +594,39 @@ impl Registry {
         Ok(Some((named.kind, held.clone())))
     }
 
-    /// Whether `session`'s player's rank in its world's club opens a club chest of `kind` there
-    /// (module docs); `false` for a community chest's kind and outside a club's world.
-    #[must_use]
-    pub fn opens_club_chest(&self, session: SessionId, kind: ChestKind) -> bool {
-        let Some(permission) = kind.permission() else {
-            return false;
+    /// The slots of the club chest of `kind` of the club whose world `world` is, loaded from the
+    /// store the first time, whatever chests stand there: what every player entering the world
+    /// is shown in its service (OBSERVED: both chests filled at a new member's entry); `None`
+    /// outside a club's world and for a community chest's kind.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::Store`] when the chest cannot be read.
+    pub fn club_chest_held(
+        &mut self,
+        store: &mut Store,
+        world: libretrv_store::WorldId,
+        kind: ChestKind,
+    ) -> Result<Option<Container>, WorldError> {
+        let Some(instance) = self.instance(world) else {
+            return Ok(None);
         };
-        let Some(instance) = self
-            .world_of(session)
-            .and_then(|world| self.instance(world))
-        else {
-            return false;
+        let (Some(club), Some(club_kind)) = (instance.club(), instance.club_kind()) else {
+            return Ok(None);
         };
-        (instance.player(session))
-            .and_then(|player| instance.club_standing(player.account))
-            .is_some_and(|standing| standing.has(permission))
+        if kind.permission().is_none() {
+            return Ok(None);
+        }
+        let (ids, content) = (instance.ids().clone(), Arc::clone(instance.content()));
+        let key = Storage::Club {
+            club,
+            officer: kind == ChestKind::Officer,
+        };
+        let slots = content.data.clubs().chest_size(club_kind);
+        let held = (self.chests)
+            .load(store, key, slots, &ids, &content.gem_tiers)
+            .map_err(WorldError::from)?;
+        Ok(Some(held.clone()))
     }
 
     /// The kind of the chest shown as `chest` in `session`'s player's world, whatever its rank;

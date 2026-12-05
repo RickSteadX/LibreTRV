@@ -2,7 +2,7 @@
 //! use (`BeginOrQueueInteraction`) and the LOOT BOX window's OPEN (`Upgrade (0)` on the box's
 //! 0x1E2). The boxes and their tags are made up, and so are the tables ([`TABLES`]) but in the
 //! first test, whose are data/lootboxes.yaml's, and the two install-gated ones, which open and
-//! use the install's own boxes. A recipe stash's `Consume` is sent too.
+//! use the install's own boxes. A recipe stash's and a dragon soul's `Consume` are sent too.
 
 mod support;
 
@@ -13,10 +13,12 @@ use libretrv_client::{NetEvent, NetParam, Session};
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
 use libretrv_content::tables::{
-    Gem, GemTier, GemTiers, ItemCatalog, ItemDef, Lockbox, Material, RandomUnlock, Recipe,
-    RecipeBook, UnlockRule, collection_type, item_rarity, item_type, lockbox_rule,
+    BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable, CollectionBonus, Gem, GemTier,
+    GemTiers, Goal, ItemCatalog, ItemDef, Lockbox, Material, Modifier, PowerRankTable,
+    RandomUnlock, Recipe, RecipeBook, UnlockRule, collection_type, item_rarity, item_type,
+    lockbox_rule,
 };
-use libretrv_entity::{Change, ComponentView, EntityView, Obj, UpdateView, Val};
+use libretrv_entity::{Change, ComponentView, EntityView, Obj, ObjectBuilder, UpdateView, Val};
 use libretrv_store::ItemRow;
 use libretrv_world::WorldContent;
 use libretrv_world::inventory::ContainerKind;
@@ -949,4 +951,230 @@ async fn a_recipe_stash_teaches_the_one_recipe_of_its_groups_the_player_lacks() 
     drop(session);
     harness.wait_for_sessions(0).await;
     harness.stop().await;
+}
+
+/// A dragon soul used from the bag as the client uses it (OBSERVED 4 of 4, the hub golden): its
+/// `BeginOrQueueInteraction` goes unanswered; its `Consume` on 0x25A uses it up for its souls,
+/// answered `OnConsumed (i64 own)` on 0x25A, the own 0x258 then holding the dragon's souls; its
+/// badge tier pays at a think, and the tier's bonus adds its modifiers and the `Dragon` power rank
+/// to the stats, with no owned-class flag (FACT `FUN_14064ded0`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dragon_soul_used_from_the_bag_counts_its_souls_and_its_tier_adds_its_stats() {
+    const SOUL: &str = "item/dragon/soul_zq";
+    const TOP: &str = "collections/badge/dragon_zq_trovium";
+    const GROUP: &str = "dragon_zq_badge";
+    const REWARD: &str = "dragon_zq_trovium";
+    const CLAIM: &str = "badge_dragon_zq_trovium";
+    const COUNTER: i64 = 26;
+    // Magic find, as the install's tops add it.
+    let magic_find = Modifier {
+        stat: 13,
+        op: 1,
+        amount: 50.0,
+        label: "zq_mf".into(),
+        flags: 1,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let soul = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        dragon_soul: Some((4, 1)),
+        ..ItemDef::new(SOUL)
+    };
+    let top = ItemDef {
+        badge: Some((GROUP.into(), 0)),
+        badge_bonus: Some(CollectionBonus {
+            modifiers: vec![magic_find.clone()],
+            power_rank_key: 500,
+            power_rank_label: String::new(),
+        }),
+        ..ItemDef::new(TOP)
+    };
+    let placeholder = Arc::unwrap_or_clone(libretrvd::world::tables::placeholder());
+    let mut content = placeholder
+        .with_items(ItemCatalog::from_items(vec![soul, top]))
+        .with_power_ranks(PowerRankTable {
+            rows: BTreeMap::from([(500, 30)]),
+        });
+    let tier = BadgeTier {
+        rank: 0,
+        rewards: vec![REWARD.into()],
+        class: "dragonsouls".into(),
+        goal: Goal::DragonSouls {
+            dragon: 4,
+            souls: 1,
+        },
+    };
+    let group = BadgeGroup {
+        id: GROUP.into(),
+        tiers: vec![tier],
+    };
+    let prefabs = [((GROUP.to_owned(), 0), TOP.to_owned())];
+    let rewards = [(REWARD.to_owned(), CLAIM.to_owned())];
+    content.badges = BadgeTable::from_parts(vec![group], rewards, prefabs);
+    let mut object = ObjectBuilder::new("claimcollectable").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let claim = Claim {
+        kind: "claimcollectable".into(),
+        object: object.encode(),
+        auto: true,
+        collectables: vec![Collectable {
+            kind: 14,
+            key: TOP.into(),
+        }],
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([(CLAIM.to_owned(), claim)]);
+    let players = PlayerBuilder::synthetic().with_owned_only(14, vec![TOP.into()]);
+    let hub = Some(Arc::new(
+        libretrvd::HubEntry::synthetic_with(players, None).unwrap(),
+    ));
+    let rows = vec![row(ContainerKind::Adventure, 0, SOUL, 1)];
+    let (mut harness, tap, mut session, own) =
+        start_with_hub(Arc::new(content), rows, (json!({}), &[]), hub).await;
+    let soul = first_in_bag(&tap);
+
+    // The begin and the `Consume (i64, i64 own)` on 0x25A, as one use sends them.
+    let before = tap.messages(Leg::World, Dir::ToClient).len();
+    let begin = NetEvent {
+        name: "BeginOrQueueInteraction".into(),
+        params: vec![
+            NetParam::Int64(soul),
+            NetParam::Int64(COUNTER),
+            NetParam::text(SOUL),
+        ],
+        constant: None,
+    };
+    let own_id = i64::try_from(own).unwrap();
+    let consume = NetEvent {
+        name: "ReceiveItemRPCFromClient".into(),
+        params: vec![
+            NetParam::Int64(soul),
+            NetParam::text("Consume"),
+            NetParam::Int(301),
+            NetParam::Int64(COUNTER),
+            payload(&[NetParam::Int64(-14_728), NetParam::Int64(own_id)]),
+        ],
+        constant: Some(ContainerKind::Adventure.index()),
+    };
+    session.send_net_event(&begin).await.unwrap();
+    session.send_net_event(&consume).await.unwrap();
+    // The own entity's component `wire` in each update since `before`.
+    let bodies = |wire: u64| -> Vec<Vec<u8>> {
+        let since = tap.messages(Leg::World, Dir::ToClient).split_off(before);
+        let to_own = since.into_iter().filter(|message| {
+            message.type_id == wire::WorldEntityUpdate::TYPE_ID
+                && message.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(own))
+        });
+        let bodies = to_own.filter_map(|message| {
+            let run = message.field(1)?.value.as_bytes()?.to_vec();
+            let update = UpdateView::parse(&run).ok()?;
+            Some(update.component(wire)?.body().to_vec())
+        });
+        bodies.collect()
+    };
+    // The modifiers the stats' deltas add.
+    let added = || -> Vec<Modifier> {
+        let deltas = bodies(0x0e).into_iter();
+        let deltas = deltas.filter_map(|body| {
+            let delta = ComponentView::parse_delta(0x0e, &body).ok()?;
+            Some(delta.patch(0, 1)?.entries)
+        });
+        let entries = deltas.flatten().filter_map(|(_, change)| match change {
+            Change::Replace(Val::Obj(obj)) | Change::Update(Val::Obj(obj)) => Some(obj),
+            _ => None,
+        });
+        entries.map(|obj| modifier_of(&obj)).collect()
+    };
+    let badge =
+        |told: &Told| matches!(told, Told::Event(_, (_, name, _)) if name == "OnCompletedBadge");
+    wait_for_record(&tap, "the tier's stats", |_| {
+        told(&tap, own, before).iter().any(badge) && added().len() >= 2
+    })
+    .await;
+
+    let told = told(&tap, own, before);
+    let named =
+        |told: &Told, wanted: &str| matches!(told, Told::Event(_, (_, name, _)) if name == wanted);
+    assert!(
+        !told.iter().any(|t| named(t, "CancelInteraction")),
+        "{told:?}"
+    );
+    let [consumed, Told::Update(run), ..] = &told[..] else {
+        panic!("not OnConsumed then the bag: {told:?}");
+    };
+    let answer = vec![
+        NetParam::Int64(soul),
+        NetParam::text("OnConsumed"),
+        NetParam::Int(301),
+        payload(&[NetParam::Int64(own_id)]),
+    ];
+    let bag = Some(ContainerKind::Adventure.index());
+    assert_eq!(
+        consumed,
+        &Told::Event(bag, (own, "ReceiveItemRPC".into(), answer))
+    );
+    let update = UpdateView::parse(run).unwrap();
+    let slots = update
+        .component(0x196)
+        .unwrap()
+        .patch(0, 0)
+        .unwrap()
+        .entries;
+    let emptied = Change::Update(libretrvd::protocol::empty_slot());
+    assert_eq!(slots, [(0, emptied)]);
+    // The dragon's souls in 0x258, `{4: {0: 1}}`.
+    let souls = bodies(0x258);
+    let delta = ComponentView::parse_delta(0x258, souls.first().expect("0x258")).unwrap();
+    let entries = delta.patch(0, 0).unwrap().entries;
+    let [(4, Change::Replace(Val::Obj(count)) | Change::Update(Val::Obj(count)))] = &entries[..]
+    else {
+        panic!("not the dragon's souls: {entries:?}");
+    };
+    assert_eq!(count.get(0, 0), Some(&Val::Int(1)));
+    let paid = told.iter().find(|t| named(t, "OnCompletedBadge"));
+    let Some(Told::Event(_, (_, _, params))) = paid else {
+        panic!("no tier paid: {told:?}");
+    };
+    assert_eq!(params, &[NetParam::text(GROUP), NetParam::Int(0)]);
+    // The tier's modifiers as the file holds them, then 30 power rank, flags 0x33 alone.
+    let power_rank = Modifier {
+        stat: 25,
+        amount: 30.0,
+        label: String::new(),
+        flags: 0x33,
+        ..magic_find.clone()
+    };
+    assert_eq!(added(), [magic_find, power_rank]);
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// A `ModData` the client reads from a map entry, its absent fields at their defaults.
+fn modifier_of(obj: &Obj) -> Modifier {
+    let int = |num| match obj.get(0, num) {
+        Some(Val::Int(v)) => *v,
+        _ => 0,
+    };
+    let float = |num| match obj.get(0, num) {
+        Some(Val::F32(v)) => *v,
+        _ => 0.0,
+    };
+    let label = match obj.get(0, 3) {
+        Some(Val::Str(label)) => label.clone(),
+        _ => String::new(),
+    };
+    Modifier {
+        stat: int(0),
+        op: int(1),
+        amount: float(2),
+        label,
+        flags: int(5),
+        depth_factor: float(6),
+        depth_mode: int(7),
+        added: float(8),
+    }
 }

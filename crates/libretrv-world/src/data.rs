@@ -224,6 +224,37 @@ pub struct DungeonRow {
     /// many draws by `lairs`, the last one at the factor's fraction, its large dungeon's chance and
     /// its most recipe lairs this many times theirs.
     pub density: f64,
+    /// The shares of its dungeons' spots that hold Cursed Skulls in place of a boss
+    /// ([`crate::skulls`]).
+    pub skulls: SkullShares,
+}
+
+/// The shares of a biome's dungeon spots that hold Cursed Skulls in place of a boss
+/// (biomes.yaml's `dungeons.skulls`, [`crate::skulls`]): each spot draws once, with a seed of its
+/// own, so a dungeon keeps them for its world's life. A recipe lair's boss and a large dungeon's
+/// never hold them (OBSERVED, 0 of 45 each).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkullShares {
+    /// Of its lairs' boss spots.
+    pub lair: f64,
+    /// Of its large dungeons' lesser boss spots (tag 3).
+    pub lesser: f64,
+}
+
+impl SkullShares {
+    /// No skulls at any spot.
+    pub const NONE: Self = Self {
+        lair: 0.0,
+        lesser: 0.0,
+    };
+}
+
+/// A `dungeons.skulls` of biomes.yaml as written, each share the top row's where it is left out.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkullsRow {
+    lair: Option<f64>,
+    lesser: Option<f64>,
 }
 
 /// A `dungeons` row of biomes.yaml as written.
@@ -237,6 +268,7 @@ struct DungeonsRow {
     air: Option<[f64; 11]>,
     mobs: Option<bool>,
     density: Option<f64>,
+    skulls: Option<SkullsRow>,
 }
 
 impl DungeonsRow {
@@ -261,6 +293,14 @@ impl DungeonsRow {
             air: self.air.or(today.air),
             mobs: self.mobs.or(today.mobs).unwrap_or(true),
             density: self.density.or(today.density).unwrap_or(1.0),
+            skulls: SkullShares {
+                lair: (self.skulls.and_then(|own| own.lair))
+                    .or(today.skulls.and_then(|top| top.lair))
+                    .unwrap_or(0.0),
+                lesser: (self.skulls.and_then(|own| own.lesser))
+                    .or(today.skulls.and_then(|top| top.lesser))
+                    .unwrap_or(0.0),
+            },
         };
         let rising = |air: &[f64; 11]| {
             let inside = air.iter().all(|y| (4.0..=255.0).contains(y));
@@ -283,6 +323,10 @@ impl DungeonsRow {
         }
         if !share(row.large) || !row.recipe.is_none_or(share) {
             let what = format!("biomes.yaml: {biome} dungeons.large or recipe is not a share");
+            return Err(DataError(what));
+        }
+        if !share(row.skulls.lair) || !share(row.skulls.lesser) {
+            let what = format!("biomes.yaml: {biome} dungeons.skulls are not shares");
             return Err(DataError(what));
         }
         Ok(row)
@@ -645,7 +689,6 @@ pub struct Ai {
     #[serde(rename = "attack_period_ms", deserialize_with = "millis")]
     pub attack_period: Duration,
     pub hit_reach: f32,
-    pub hit_height: f32,
     #[serde(rename = "transform_period_ms", deserialize_with = "millis")]
     pub transform_period: Duration,
     #[serde(rename = "steer_period_ms", deserialize_with = "millis")]
@@ -761,6 +804,8 @@ pub struct Dungeons {
     pub portal_reach: f32,
     pub interact_reach: f32,
     pub cells_budget: usize,
+    pub skull_waves: [usize; 2],
+    pub skull_reach: i32,
 }
 
 /// Hits and health (tuning.yaml's `combat`).
@@ -772,7 +817,6 @@ pub struct Combat {
     pub ability_factor: f64,
     #[serde(rename = "remove_after_death_ms", deserialize_with = "millis")]
     pub remove_after_death: Duration,
-    pub regen_share: f64,
     #[serde(rename = "regen_period_ms", deserialize_with = "millis")]
     pub regen_period: Duration,
     #[serde(rename = "respawn_delay_ms", deserialize_with = "millis")]
@@ -1457,6 +1501,57 @@ pub struct LootGear {
     pub crafted_stars: i64,
     /// The stars of a gearcraft's vault piece.
     pub vault_stars: i64,
+    /// The loot pool groups a made piece's look comes from.
+    pub looks: LootLooks,
+}
+
+/// loot.yaml's `gear.looks`: the groups of the loot pools (`prefabs/loot/<item type>`) a made
+/// piece's look is drawn from ([`crate::drops::look_of`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootLooks {
+    /// The percent chance that a piece which fell in a biome of `biomes` takes that biome's
+    /// group rather than its rarity's.
+    pub biome_share: f32,
+    /// The group of each rarity row, a rarity taking the highest row at or below it (the first
+    /// row below them all).
+    pub rarities: BTreeMap<DropRarity, String>,
+    /// The group of each biome that has one.
+    pub biomes: BTreeMap<Biome, String>,
+    /// A gearcraft's piece's groups.
+    pub crafted: Vec<String>,
+}
+
+impl LootLooks {
+    /// The group of a piece drawn at `rarity`: the highest row's at or below it, else the
+    /// first's; `None` with no rows.
+    #[must_use]
+    pub fn of_rarity(&self, rarity: i64) -> Option<&str> {
+        let rows = self.rarities.iter().filter_map(|(key, group)| match key {
+            DropRarity::Is(own) => Some((*own, group.as_str())),
+            DropRarity::Shadow => None,
+        });
+        let below = rows.clone().rfind(|(own, _)| *own <= rarity);
+        below
+            .or_else(|| rows.clone().next())
+            .map(|(_, group)| group)
+    }
+
+    /// The first fault: a share off 0 to 100, a `Shadow` row, no rarity row, no crafted group.
+    fn fault(&self) -> Option<String> {
+        if !(0.0..=100.0).contains(&self.biome_share) {
+            return Some(String::from("gear.looks.biome_share is not from 0 to 100"));
+        }
+        if self.rarities.contains_key(&DropRarity::Shadow) {
+            return Some(String::from("gear.looks.rarities: Shadow is no rarity"));
+        }
+        if self.rarities.is_empty() || self.crafted.is_empty() {
+            return Some(String::from(
+                "gear.looks: no rarity row or no crafted group",
+            ));
+        }
+        None
+    }
 }
 
 impl LootGear {
@@ -1549,7 +1644,8 @@ impl LootGear {
             ("gear.stars", self.stars.total()),
         ]);
         let empty = sums.find(|(_, total)| *total == 0);
-        empty.map(|(key, _)| format!("{key}: weights that sum to 0"))
+        let empty = empty.map(|(key, _)| format!("{key}: weights that sum to 0"));
+        empty.or_else(|| self.looks.fault())
     }
 }
 
@@ -1982,6 +2078,16 @@ impl Data {
     #[must_use]
     pub fn dungeon_row(&self, biome: Biome) -> &DungeonRow {
         &self.dungeons[&biome]
+    }
+
+    /// The data with `shares` of Cursed Skulls in every biome's dungeons: [`SkullShares::NONE`]
+    /// keeps every boss a boss.
+    #[must_use]
+    pub fn with_skulls(mut self, shares: SkullShares) -> Self {
+        for row in self.dungeons.values_mut() {
+            row.skulls = shares;
+        }
+        self
     }
 
     /// The share of the starting zones' map columns that are cornerstone lots.
@@ -2666,16 +2772,32 @@ mod tests {
             .for_each(|weight| *weight = 0);
         let refused = Data::clone(data).with_loot(none).unwrap_err();
         assert_eq!(refused.0, "loot.yaml: gear.stars: weights that sum to 0");
-        // clubs.yaml: the Master's `all` is the 24 named permissions, never a deprecated id.
+        // clubs.yaml: the official lists (OBSERVED), the Master's the 24 named permissions and the
+        // deprecated 1, in the official order.
         use crate::clubs::{ClubData, Permissions, Rank};
-        let master = data.clubs().default_permissions(Rank::MASTER);
-        assert_eq!((master, master.iter().count()), (Permissions::ALL, 24));
-        assert!(
-            [1, 20, 22, 24]
-                .iter()
-                .all(|id| master.bits() & (1 << id) == 0)
+        let clubs = data.clubs();
+        let master = clubs.default_permissions(Rank::MASTER);
+        assert_eq!(master.iter().count(), 24);
+        assert_eq!(master.bits(), Permissions::ALL.bits() | 1 << 1);
+        let order = [
+            0, 1, 25, 2, 5, 10, 13, 14, 11, 9, 8, 7, 6, 3, 15, 4, 12, 16, 17, 18, 19, 21, 26, 27,
+            23,
+        ];
+        assert_eq!(clubs.permission_order(Rank::MASTER, master), order);
+        let member = clubs.default_permissions(Rank::MEMBER);
+        assert_eq!(
+            clubs.permission_order(Rank::MEMBER, member),
+            [1, 25, 2, 5, 10, 13, 26, 27, 17]
         );
-        let typo = CLUBS_YAML.replacen("Gardening]", "Gardenin]", 1);
+        // An added permission goes on the end, a removed one closes the gap (OBSERVED).
+        let edited = member
+            .with(crate::clubs::Permission::Invite, true)
+            .with(crate::clubs::Permission::Craft, false);
+        assert_eq!(
+            clubs.permission_order(Rank::MEMBER, edited),
+            [1, 25, 2, 10, 13, 26, 27, 17, 6]
+        );
+        let typo = CLUBS_YAML.replacen("Gardening,", "Gardenin,", 1);
         let refused = ClubData::parse(&typo).unwrap_err();
         assert_eq!(refused.0, "clubs.yaml: ranks.3: Gardenin is no permission");
         let kits = KitData::builtin();

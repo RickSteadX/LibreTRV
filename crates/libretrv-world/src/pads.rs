@@ -14,7 +14,8 @@ use libretrv_content::kiwi::Cell;
 use libretrv_store::{Aabb, TowerArrival};
 
 use crate::columns::{AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ShellTemplate};
-use crate::dungeon_runs::{stand, start_of};
+use crate::dungeon_reach::{DungeonReach, RoomWalk};
+use crate::dungeon_runs::{Portal, PortalPlan, Prop, boss_of, stand, start_of};
 use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, Placed, PlacedDungeon, Spot};
 use crate::dungeons::{inverse, turn};
 use crate::error::WorldError;
@@ -52,6 +53,214 @@ pub struct RoomRun {
     pub level: u8,
     /// Its next portal as it stands, closed, and the prefab it opens to at the room's clear.
     pub next: Option<(ObjectSpec, String)>,
+    /// Its teleporters, and the portals its clear stands ([`RoomRun::completions`]), with ours
+    /// where they leave it uncompletable ([`room_portals`]).
+    pub portals: PortalPlan,
+}
+
+impl RoomRun {
+    /// Where the clear of `room`, its room, stands its chest (a floor's last room's, its vault):
+    /// at its boss spot's quest's rewards ([`Skulls::rewards_at`]), else at its exit.
+    #[must_use]
+    pub fn chest_at(&self, room: &PlacedDungeon) -> [f32; 3] {
+        boss_of(room).map_or(self.exit, |at| self.skulls.rewards_at(at))
+    }
+
+    /// The completion portals the clear of `room`, its room, stands ([`Prop::Completion`]): on
+    /// each completion spot (tag 8), leading to its exit, in a quiet part to its arrival; with
+    /// none, one 3 blocks along x from its chest, to its exit (ours).
+    #[must_use]
+    pub fn completions(&self, room: &PlacedDungeon) -> Vec<Portal> {
+        let spots = room.spots().into_iter();
+        let spots = spots.filter(|(spot, _)| *spot == Spot::Completion);
+        let mut portals: Vec<Portal> = spots
+            .map(|(_, at)| Portal {
+                prop: Prop::Completion,
+                at: stand(at),
+                to: if self.quiet.contains(&at) {
+                    self.arrival
+                } else {
+                    self.exit
+                },
+            })
+            .collect();
+        if portals.is_empty() {
+            let [x, y, z] = self.chest_at(room);
+            portals.push(Portal {
+                prop: Prop::Completion,
+                at: [x + 3.0, y, z],
+                to: self.exit,
+            });
+        }
+        portals
+    }
+}
+
+/// The portals of `room`, whose cells are `cells`, for its run `run`, its gates of `data`'s
+/// traps: its teleporters (tag 7, FACT, [`PortalPlan::official`]) and the portals its clear
+/// stands ([`RoomRun::completions`]: tag 8, FACT, else ours), with ours where a walk from its
+/// arrival ([`DungeonReach::walk_room`], its totems' bodies standing) finds it cannot be
+/// completed, the owner's rule that players are never locked out of a room (ours, as
+/// [`PortalPlan::of`]'s for an adventure dungeon; the exe adds none, FACT):
+/// - each quest spot (tag 3), then the boss spot (tag 4), that the walk does not meet: a
+///   teleporter pair, one where the walk goes nearest the arrival, one nearest the spot where a
+///   walk from it meets the spot, leading to each other, beside the official ring;
+/// - when no portal of its clear stands where the walk goes after it: one nearest its chest,
+///   leading to its exit;
+/// - when its next portal is not where the walk goes after its clear: one nearest its chest,
+///   leading beside the next portal.
+///
+/// Each stands on a cell's centre with air at feet and head over a floor, nearest the place it
+/// serves, a climb costing more than a walk ([`DungeonReach::stands_near`]).
+#[must_use]
+pub fn room_portals(
+    room: &PlacedDungeon,
+    cells: &crate::dungeons::DungeonCells,
+    run: &RoomRun,
+    data: &crate::data::Data,
+) -> PortalPlan {
+    let gates = crate::traps::gated(room, cells, data);
+    let spots = room.spots();
+    let quests = spots.iter().filter(|(spot, _)| *spot == Spot::Quest);
+    let mut totems: Vec<[i32; 3]> = quests.map(|&(_, at)| at).collect();
+    totems.extend(room.boss_spot().map(|(at, _)| at));
+    let reach = DungeonReach::of_room(room, cells, &gates, &totems);
+    let mut plan = PortalPlan {
+        teleporters: PortalPlan::official(room).teleporters,
+        quest: run.completions(room),
+    };
+    let mut taken: Vec<[i32; 3]> = spots.iter().map(|&(_, at)| at).collect();
+    let portals = plan.teleporters.iter().chain(&plan.quest);
+    taken.extend(portals.map(|portal| cell_of(portal.at)));
+    let walk_of = |plan: &PortalPlan| {
+        reach.walk_room(run.arrival, &gates, &totems, &plan.teleporters, &plan.quest)
+    };
+    let ended = |walk: &RoomWalk| walk.ended.len() + usize::from(walk.boss == Some(true));
+    let mut walk = walk_of(&plan);
+    // A way to each spot the walk misses, in turn: of the cells nearest it, the first a pair to
+    // which makes the walk meet more.
+    while let Some(spot) = walk.unreached.first().copied().or_else(|| {
+        room.boss_spot()
+            .map(|(at, _)| at)
+            .filter(|_| walk.boss == Some(false))
+    }) {
+        let from = reach.stands_near(cell_of(run.arrival), &taken);
+        let Some(from) = from.into_iter().find(|&at| reach.walked(&walk, stand(at))) else {
+            break;
+        };
+        let mut joined = None;
+        for to in reach.stands_near(spot, &taken).into_iter().take(SPOT_TRIES) {
+            let mut tried = plan.clone();
+            tried.teleporters.extend(pair(from, to));
+            let after = walk_of(&tried);
+            if ended(&after) > ended(&walk) {
+                joined = Some((to, tried, after));
+                break;
+            }
+        }
+        let Some((to, tried, after)) = joined else {
+            break;
+        };
+        taken.extend([from, to]);
+        (plan, walk) = (tried, after);
+    }
+    // A way on from its clear.
+    let chest = cell_of(run.chest_at(room));
+    let by_chest = |taken: &[[i32; 3]], walk: &RoomWalk| {
+        let near = reach.stands_near(chest, taken).into_iter();
+        near.map(stand).find(|&at| reach.walked(walk, at))
+    };
+    if !plan
+        .quest
+        .iter()
+        .any(|portal| reach.walked(&walk, portal.at))
+        && let Some(at) = by_chest(&taken, &walk)
+    {
+        taken.push(cell_of(at));
+        let exit = Portal {
+            prop: Prop::Completion,
+            at,
+            to: run.exit,
+        };
+        plan.quest.push(exit);
+        walk = walk_of(&plan);
+    }
+    let next = run.next.as_ref().map(|(closed, _)| closed.cell.to_array());
+    if let Some(next) = next.filter(|&next| !reach.walked(&walk, stand(next))) {
+        for beside in reach.stands_near(next, &taken).into_iter().take(SPOT_TRIES) {
+            let Some(at) = by_chest(&[taken.as_slice(), &[beside]].concat(), &walk) else {
+                break;
+            };
+            let mut tried = plan.clone();
+            let on = Portal {
+                prop: Prop::Completion,
+                at,
+                to: stand(beside),
+            };
+            tried.quest.push(on);
+            if reach.walked(&walk_of(&tried), stand(next)) {
+                plan = tried;
+                break;
+            }
+        }
+    }
+    plan
+}
+
+/// How many of the cells nearest a spot the walk misses [`room_portals`] tries a pair to.
+const SPOT_TRIES: usize = 16;
+
+/// A teleporter pair standing at `a` and `b`, leading to each other.
+fn pair(a: [i32; 3], b: [i32; 3]) -> [Portal; 2] {
+    let (a, b) = (stand(a), stand(b));
+    [
+        Portal {
+            prop: Prop::Teleporter,
+            at: a,
+            to: b,
+        },
+        Portal {
+            prop: Prop::Teleporter,
+            at: b,
+            to: a,
+        },
+    ]
+}
+
+/// The cell of the place `at`.
+fn cell_of(at: [f32; 3]) -> [i32; 3] {
+    at.map(|v| v.floor() as i32)
+}
+
+/// What the players of a Shadow Tower run's room meet on their way through it ([`Pads::check`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomCheck {
+    /// Where its players arrive.
+    pub arrival: [f32; 3],
+    /// Its totems' spots, each with whether it is its boss spot (tag 4): its quest spots', then
+    /// its boss spot's.
+    pub totems: Vec<([i32; 3], bool)>,
+    /// Its teleporters, and the portals its clear stands ([`RoomRun::portals`]).
+    pub portals: PortalPlan,
+    /// Its next portal's place and where it leads, the next room's arrival (`None` in a run's last
+    /// room).
+    pub next: Option<([f32; 3], Option<[f32; 3]>)>,
+    /// Where its clear stands its chest, a floor's last room's its vault.
+    pub chest: [f32; 3],
+    /// That chest: [`Prop::Vault`] in a floor's last room, else [`Prop::ShadowChest`].
+    pub chest_prop: Prop,
+    /// How a walk from its arrival goes ([`DungeonReach::walk_room`]).
+    pub walk: RoomWalk,
+    /// Each check it fails, said; empty when it passes.
+    pub why: Vec<String>,
+}
+
+impl RoomCheck {
+    /// Whether it passes every check.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.why.is_empty()
+    }
 }
 
 /// A lobby's station: a switchable portal's cell, standing with its
@@ -346,7 +555,7 @@ impl Pads {
             let arrival = mark.and_then(|mark| marked(room, mark));
             let arrival = arrival.or_else(|| beside(cells, objects, end?)).or(exit);
             let arrival = arrival.unwrap_or_else(|| start_of(room));
-            let run = RoomRun {
+            let mut run = RoomRun {
                 arrival,
                 exit: exit.unwrap_or(arrival),
                 quiet,
@@ -354,10 +563,106 @@ impl Pads {
                 skulls: Skulls::of(kind, tower),
                 level,
                 next,
+                portals: PortalPlan::default(),
             };
+            run.portals = room_portals(room, cells, &run, crate::data::Data::builtin());
             self.runs.push(run);
         }
         self
+    }
+
+    /// What the players of room `room`, a run's, meet on their way through it with its portals
+    /// ([`RoomRun::portals`]), its gates of `data`'s traps (ours): where they arrive is a place to
+    /// stand; a walk from there ([`DungeonReach::walk_room`], its totems' bodies standing) reaches
+    /// each of its totems in turn, its boss spot's last; each of its teleporters lands in no block;
+    /// its next portal stands, in reach after its clear and leading to the next room, but in a
+    /// Pinnacle; its clear's portals stand and lead in no block, one in reach; and its chest, a
+    /// floor's last room's vault, is in reach. `None` for a room with no run.
+    #[must_use]
+    pub fn check(&self, room: usize, data: &crate::data::Data) -> Option<RoomCheck> {
+        let (run, dungeon, cells) = (self.runs.get(room)?, &self.rooms[room], &self.cells[room]);
+        let gates = crate::traps::gated(dungeon, cells, data);
+        let quests = dungeon.spots().into_iter();
+        let quests = quests.filter(|(spot, _)| *spot == Spot::Quest);
+        let mut totems: Vec<([i32; 3], bool)> = quests.map(|(_, at)| (at, false)).collect();
+        totems.extend(dungeon.boss_spot().map(|(at, _)| (at, true)));
+        let bodies: Vec<[i32; 3]> = totems.iter().map(|&(at, _)| at).collect();
+        let reach = DungeonReach::of_room(dungeon, cells, &gates, &bodies);
+        let plan = run.portals.clone();
+        let walk = reach.walk_room(run.arrival, &gates, &bodies, &plan.teleporters, &plan.quest);
+        let next = run.next.as_ref().map(|(closed, _)| {
+            let after = self.runs.get(room + 1).map(|after| after.arrival);
+            (stand(closed.cell.to_array()), after)
+        });
+        let chest = run.chest_at(dungeon);
+        let vault = self.vault.is_some() && self.cleared_by(room).is_some();
+        let chest_prop = if vault {
+            Prop::Vault
+        } else {
+            Prop::ShadowChest
+        };
+        let mut why = Vec::new();
+        if !reach.stands(run.arrival) {
+            why.push("its arrival is no place to stand".to_owned());
+        }
+        for portal in &plan.teleporters {
+            if !reach.passes(portal.to) {
+                why.push(format!(
+                    "its teleporter at {:?} lands in a block",
+                    portal.at
+                ));
+            }
+        }
+        for at in &walk.unreached {
+            why.push(format!("its quest spot at {at:?} is out of reach"));
+        }
+        if walk.boss == Some(false) {
+            why.push("its boss spot is out of reach".to_owned());
+        }
+        let pinnacle = run.skulls.is_pinnacle();
+        match next {
+            None if !pinnacle => why.push("it places no next portal".to_owned()),
+            Some((at, _)) if !reach.walked(&walk, at) => {
+                why.push("its next portal is out of reach".to_owned());
+            }
+            Some((_, None)) => why.push("its next portal leads to no room".to_owned()),
+            _ => {}
+        }
+        for portal in &plan.quest {
+            if !reach.passes(portal.at) {
+                why.push(format!(
+                    "its exit portal at {:?} stands in a block",
+                    portal.at
+                ));
+            }
+            if !reach.passes(portal.to) {
+                why.push(format!(
+                    "its exit portal at {:?} leads into a block",
+                    portal.at
+                ));
+            }
+        }
+        if !plan
+            .quest
+            .iter()
+            .any(|portal| reach.walked(&walk, portal.at))
+        {
+            why.push("no exit portal of its clear is in reach".to_owned());
+        }
+        if !reach.walked(&walk, chest) {
+            let what = if vault { "vault" } else { "chest" };
+            why.push(format!("its {what} is out of reach"));
+        }
+        Some(RoomCheck {
+            arrival: run.arrival,
+            totems,
+            portals: plan,
+            next,
+            chest,
+            chest_prop,
+            walk,
+            why,
+        })
     }
 
     /// The rooms, by pad.

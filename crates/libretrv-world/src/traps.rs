@@ -143,6 +143,34 @@ impl Touching {
     }
 }
 
+/// The parts of `dungeon` that hold gate rows' cells (`data`'s traps) among its `cells` (module
+/// docs): those cells, and the part's quest spots, or the dungeon's for a part with none.
+#[must_use]
+pub fn gated(
+    dungeon: &PlacedDungeon,
+    cells: &DungeonCells,
+    data: &crate::data::Data,
+) -> Vec<Gated> {
+    let mut parts: BTreeMap<usize, Vec<BlockPos>> = BTreeMap::new();
+    for &([x, y, z], part) in cells.traps() {
+        let cell = cells.at(x, y, z).flatten();
+        if cell.is_some_and(|cell| matches!(data.trap(cell.kind), Some(Trap::Gate))) {
+            parts.entry(part).or_default().push(BlockPos::new(x, y, z));
+        }
+    }
+    let quests = |spots: Vec<(Spot, [i32; 3])>| -> Vec<[i32; 3]> {
+        let spots = spots.into_iter().filter(|(spot, _)| *spot == Spot::Quest);
+        spots.map(|(_, at)| at).collect()
+    };
+    let all = quests(dungeon.spots());
+    let parts = parts.into_iter().map(|(part, cells)| {
+        let own = quests(dungeon.spots_of(part));
+        let quests = if own.is_empty() { all.clone() } else { own };
+        Gated { cells, quests }
+    });
+    parts.collect()
+}
+
 /// What a player's box meets of the touch rows (module docs).
 #[derive(Default)]
 struct Met {
@@ -546,10 +574,8 @@ impl Instance {
         self.tell_changes(changes, None)
     }
 
-    /// The parts of `dungeon`, the run's room `room` or without one an adventure dungeon, that
-    /// hold gate rows' cells among its `cells` (module docs): those cells, and its quest spots, or
-    /// the dungeon's for a part with none; none for an adventure dungeon whose kit
-    /// data/shadow_tower.yaml's `kits` lacks.
+    /// The gated parts of `dungeon` ([`gated`]), the run's room `room` or without one an adventure
+    /// dungeon; none for an adventure dungeon whose kit data/shadow_tower.yaml's `kits` lacks.
     pub(crate) fn gates_of(
         &self,
         dungeon: &PlacedDungeon,
@@ -560,25 +586,7 @@ impl Instance {
         if room.is_none() && !shadow.contains(&dungeon.kit.name) {
             return Vec::new();
         }
-        let data = &self.content().data;
-        let mut parts: BTreeMap<usize, Vec<BlockPos>> = BTreeMap::new();
-        for &([x, y, z], part) in cells.traps() {
-            let cell = cells.at(x, y, z).flatten();
-            if cell.is_some_and(|cell| matches!(data.trap(cell.kind), Some(Trap::Gate))) {
-                parts.entry(part).or_default().push(BlockPos::new(x, y, z));
-            }
-        }
-        let quests = |spots: Vec<(Spot, [i32; 3])>| -> Vec<[i32; 3]> {
-            let spots = spots.into_iter().filter(|(spot, _)| *spot == Spot::Quest);
-            spots.map(|(_, at)| at).collect()
-        };
-        let all = quests(dungeon.spots());
-        let parts = parts.into_iter().map(|(part, cells)| {
-            let own = quests(dungeon.spots_of(part));
-            let quests = if own.is_empty() { all.clone() } else { own };
-            Gated { cells, quests }
-        });
-        parts.collect()
+        gated(dungeon, cells, &self.content().data)
     }
 
     /// The parts of the dungeon woken at `origin` whose quests have all ended open,

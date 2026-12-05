@@ -253,7 +253,7 @@ impl WorldHost {
             return Err(Refusal::Unknown);
         };
         let accepted = adventurer.accept(&book, activity, (source, offered), now, metric);
-        let (held, was_done) = match accepted {
+        let (mut held, was_done) = match accepted {
             Ok(accepted) => accepted,
             Err(refusal) => {
                 debug!(?refusal, "an adventure request refused");
@@ -261,6 +261,11 @@ impl WorldHost {
                 return Err(refusal);
             }
         };
+        // A club adventure is the club's whose world it was taken in (module club_progress).
+        self.club_of_adventure(session, &mut held);
+        if let Some(kept) = adventurer.held.last_mut() {
+            kept.club = held.club;
+        }
         if !self.keep_adventures(store, account, &adventurer) {
             self.count_refused(&Refused::Store);
             return Err(Refusal::Unknown);
@@ -549,6 +554,7 @@ impl WorldHost {
             None
         };
         info!(account = %account, adventure = done.id, paid = done.paid, "an adventure completed");
+        self.club_adventure_done(session, &done);
         self.step_experience(store, session, &done.id);
         // The tracked one after it, when it changed: the next step tracked with it, or none for
         // a tracked one that nothing replaces, in the same delta (OBSERVED, module docs).
@@ -587,7 +593,7 @@ impl WorldHost {
             member.adventures_moved = false;
         }
         self.deliver_doubled(session, frame, doubled);
-        self.count_act(session, "adventure_completed", 1);
+        self.count_adventure(session, done.category);
         let event = Event::Completed {
             id: &done.id,
             category: done.category,

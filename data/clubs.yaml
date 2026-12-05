@@ -14,45 +14,107 @@ motd_most: 200
 # ($ClubCommand_Invite_Cooldown). A decline starts none: the client declines pending invites itself when its club
 # cache is torn down (FACT FUN_140236da0, when UNKNOWN).
 invite_cooldown_s: 10
-# ours: seconds between two changes of the primary club (0x188 f2).
-primary_cooldown_s: 0
+# WIKI (devposts 2017-18): seconds between two changes of the primary club (0x188 f2), 24 h; any turn of a member's
+# primary flag starts it, and it is kept over a restart.
+primary_cooldown_s: 86400
+# WIKI (8/7/18): seconds a Master (President) may stay offline before a member whose rank holds PresidentialCandidate
+# takes the club over, 30 days; the old Master becomes a Leader (VP). Who takes it among several is ours: one online
+# or seen within this time, the highest rank, then the earliest joined.
+president_awol_s: 2592000
 # The rank new members get (FACT: the client counts rank > 2 a member; ours: Member, not Initiate).
 joined_rank: 3
 # ours: the lowest rank a demotion reaches (clubs.swf's grid edits ranks 3 to 8, FACT).
 demote_floor: 3
 
-# Each rank's permissions until a club changes them (not in the files; ours, after the tooltips and WIKI
-# 11/14/17). Names are KClubRankPermissions'. A rank lists only its own additions: each rank also holds every
-# permission of the ranks below it from Member up. Master (President) holds `all`: the 24 named permissions, never
-# the deprecated ids 1, 20, 22, 24.
+# Each rank's permissions until a club changes them, and what a reset gives back (OBSERVED 4 clubs of the 2026-12-05
+# capture, identical in all four, and a reset of ranks 3 to 8 restored the same lists; research3 2.1). Each list is
+# whole and in the official order, which the club record's f11 shows. Names are KClubRankPermissions' (FACT
+# 0x141361E00): the official lists hold the deprecated id 1 from Member up. Clubs stored before migration 0031 keep
+# the old defaults as their own settings until a rank is reset.
 ranks:
   0: []   # Nonmember
   1: []   # Invited
-  2: [ClubChatSpeak, ClubChatListen]   # Initiate: no path gives this rank (joined_rank and demote_floor are 3); kept for a stored row
-  3: [Modify, ZoneRestrictLow, ClubChatSpeak, ClubChatListen, Craft, ClubChest, FixtureInteract, Gardening]
-  4: [Bomb, ZoneRestrictHigh, Invite]   # Captain
-  5: [Kick, Promote, Demote, Blocklist]   # Manager (Enforcer)
-  6: [OfficerChest, AccessControl, EditMOTD, Terraform, FixtureAddRemove, FixturePurchaseUpgrade, ControlNPC]
-  7: [EditPermissions, PresidentialCandidate]   # Leader (VP)
-  8: all   # Master (President)
+  2: []   # Initiate: no path gives this rank (joined_rank and demote_floor are 3); kept for a stored row
+  3: [DEPRECATED_Interact, ClubChatListen, ClubChatSpeak, Craft, ClubChest, ZoneRestrictLow, PresidentialCandidate,
+      Gardening, FixtureInteract]   # Member
+  4: [Modify, DEPRECATED_Interact, ClubChatListen, ClubChatSpeak, Craft, ClubChest, ZoneRestrictLow,
+      PresidentialCandidate, Gardening, FixtureInteract]   # Captain
+  5: [Modify, DEPRECATED_Interact, ClubChatListen, ClubChatSpeak, Craft, ClubChest, ZoneRestrictLow, ZoneRestrictHigh,
+      FixtureInteract, PresidentialCandidate, Gardening, Bomb]   # Manager (Enforcer)
+  6: [Modify, DEPRECATED_Interact, ClubChatListen, ClubChatSpeak, Craft, ClubChest, ZoneRestrictLow, ZoneRestrictHigh,
+      OfficerChest, Kick, Demote, Promote, Invite, Bomb, EditMOTD, AccessControl, FixtureInteract, FixtureAddRemove,
+      ControlNPC, PresidentialCandidate, Gardening, Blocklist]   # Officer
+  7: &top [Modify, DEPRECATED_Interact, ClubChatListen, ClubChatSpeak, Craft, ClubChest, ZoneRestrictLow,
+      ZoneRestrictHigh, OfficerChest, Kick, Demote, Promote, Invite, Bomb, EditMOTD, Terraform, AccessControl,
+      EditPermissions, FixtureInteract, FixtureAddRemove, FixturePurchaseUpgrade, ControlNPC, PresidentialCandidate,
+      Gardening, Blocklist]   # Leader (VP): the 24 named permissions and 1
+  8: *top   # Master (President)
+
+# WIKI: a club's Club Power Rank (board 1100) is the sum of its 50 best members' power ranks, each the power rank
+# of the class the member last played (trvd: its live class in a world, else the class whose power rank last rose).
+power_rank_members: 50
 
 # Club chests (WIKI Club Chest, Vault Club: 40 slots, 15 more in a vault club; the files give no size).
 chest_slots: 40
 vault_chest_bonus: 15
 
-# A club's world (the install holds none; every value ours). Flat ground as the adventure plan's, the
-# adventure worlds' streamed bounds, a hex grid of the adventure recipes' size with no jitter (zones = hexes for
-# zone rights), every zone the look of `biome` (a data/biomes.yaml row: the hub's meadows), spawn at the centre
-# column's top, level 0, no residents, dungeons or traps. `template` is written into each new club world's row;
-# a world keeps the template it was made with, so a later change never moves an existing club's builds.
+# A club's world (the install holds none). `template` is written into each new club world's row; a world keeps the
+# template it was made with, so a later change never moves an existing club's builds (decision 2, ours until the
+# owner answers: libretrv_world::club_world::served_version). Template 2 is the official club worlds' grid and
+# zones (OBSERVED, the 2026-12-05 capture): a highlands hex in an unmodifiable sea from trvd's world-gen, a vault
+# club's an island on empty sky. Template 1 (every value ours): flat ground of `biome` (a data/biomes.yaml row) on
+# a hex grid of the adventure recipes' size with no jitter, one zone over `rings` rings and past them, spawn at the
+# centre column's top. No residents, dungeons or traps in either; `linger_s` the seconds an empty world stays.
+# `capacity` is the players a club's world holds, visitors and members (WIKI patch 03/03/15: 60; OBSERVED its
+# NM_WORLD_INFO f7 60), and `members_over` how many members may still come in when it is full (WIKI 03/24/15: ten).
 world:
   biome: peaceful
   rings: 2
   linger_s: 300
-  template: 1
-# A vault club's world (WIKI: not modifiable): the same ground, every zone's mask 0, and these protected
-# objects around the spawn (ours: offsets in blocks from the spawn column).
+  template: 2
+  capacity: 60
+  members_over: 10
+# A vault club's world (WIKI: not modifiable): every block protected, and in template 2 these objects around the
+# spawn, each an offset in blocks from the spawn column on the floor, turned `turns` quarter turns (OBSERVED, the
+# capture's vault: its seven objects, their cells and facings). Template 1's vaults keep their own three chests.
 vault_objects:
-  - {prefab: placeable/chest_club_interactive, at: [-3, 0, 2]}
-  - {prefab: placeable/chest_club_officer_interactive, at: [3, 0, 2]}
-  - {prefab: placeable/chest_personal_basic_interactive, at: [0, 0, 3]}
+  - {prefab: placeable/chest_personal_basic_interactive, at: [4, 0, 4], turns: 2}
+  - {prefab: placeable/chest_club_interactive, at: [0, 0, 5], turns: 2}
+  - {prefab: placeable/tradingpost_interactive, at: [-6, 0, -1], turns: 3}
+  - {prefab: placeable/chest_club_officer_interactive, at: [-4, 0, 4], turns: 2}
+  - {prefab: placeable/refiller_healthflask_interactive, at: [4, 0, -5], turns: 1}
+  - {prefab: placeable/portal/hub_interactive, at: [0, 0, -16]}
+  - {prefab: placeable/crafting/deconstructor_interactive, at: [6, 0, -1], turns: 1}
+
+# The club log, the record's f7 (FACT the class; OBSERVED the forms, the 2026-12-05 recording). The store keeps a
+# club's newest `kept` entries (ours: WIKI 2015 "2,000 lines"); its record carries the newest `shown` (ours: a
+# mature club's record held its last 203, OBSERVED 1), as trvd sends the whole record at each change.
+log:
+  kept: 2000
+  shown: 200
+
+# Club experience, the record's f15 (within the level), f16 (the level, by the install's prefabs/club/levels),
+# f21 (the day's) and f25 (the daily cap applies). A club adventure's experience (its activity's field 11, FACT
+# 300) is raised by the claimer's ClubExperienceBoost: amount x (boost_base + stat) / boost_base (ours, as
+# data/adventures.yaml's; FACT the stat is +50 on Saturday's Daily Bonus). The day's experience stops at
+# `daily_cap` (WIKI 2025; FACT FUN_14058e940 gives 100000 while f25 is set) and starts anew at 11:00 UTC
+# (WIKI devpost); `capped` is f25 (OBSERVED 1 in four clubs).
+experience:
+  daily_cap: 100000
+  capped: true
+  boost_base: 100
+
+# The Rally of Heroes (libretrv_world::club_heroes). `points`: each Rally tier's Hero Rally Points by number, their
+# cells from the Rally's anchor before it turns (FACT, the blueprints fixtures/fixture_adventure_01 to _03; WIKI: 3,
+# 4 and 5 heroes). `rally`: where a club world's Rally stands until fixtures are placed, from the spawn's cell, its
+# quarter turns and its tier (ours). `arrival_s`: the least and most seconds from a batch's roll to each hero's
+# coming (OBSERVED 1, the adventure board's f2 and f3). `refill_after_stay`: a hero whose stay ended is followed at
+# once by a new one (ours; otherwise a member summons again).
+heroes:
+  points:
+    - [[-4, 2, 5], [0, 1, 7], [4, 2, 5]]
+    - [[-6, 1, 7], [-2, 1, 8], [2, 1, 8], [6, 1, 7]]
+    - [[-3, 2, 5], [-2, 1, 8], [0, 2, 4], [2, 1, 8], [3, 2, 5]]
+  rally: {at: [0, -1, -16], turns: 0, tier: 1}
+  arrival_s: [8, 30]
+  refill_after_stay: true

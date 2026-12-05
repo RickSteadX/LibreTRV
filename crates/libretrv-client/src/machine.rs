@@ -123,6 +123,8 @@ pub(crate) struct Machine {
     entity: Option<u64>,
     /// Where the player is: from `WORLD_LOCAL_PLAYER_LOADED`, then from its own movement.
     position: Option<Vec3>,
+    /// Where the last `TeleportTo` the server sent the own player takes it.
+    teleported: Option<Vec3>,
     /// The own player's containers, as `WORLD_LOCAL_PLAYER_LOADED` gave them.
     containers: BTreeMap<u64, Vec<HeldSlot>>,
     last_movement: Option<Instant>,
@@ -195,6 +197,7 @@ impl Machine {
             ready_sent: false,
             entity: None,
             position: None,
+            teleported: None,
             containers: BTreeMap::new(),
             last_movement: None,
             pending_class: None,
@@ -244,6 +247,10 @@ impl Machine {
 
     pub(crate) fn own_position(&self) -> Option<Vec3> {
         self.position
+    }
+
+    pub(crate) fn take_teleport(&mut self) -> Option<Vec3> {
+        self.teleported.take()
     }
 
     pub(crate) fn own_container(&self, wire: u64) -> Option<&[HeldSlot]> {
@@ -1151,6 +1158,17 @@ impl Machine {
             Some((_, ClassReply::SubclassComplete)) | None => {}
         }
         let info = choices::parse_net_event(raw);
+        // A portal's `TeleportTo (vec3f position, f32)`: where it takes the player, which moves
+        // itself there.
+        if info.name.as_deref() == Some(choices::TELEPORT_TO) {
+            let blob = raw.field(1).and_then(|field| field.value.as_bytes());
+            let params = blob.and_then(|blob| libretrv_codec::netevent::parse_params(blob).ok());
+            if let Some(libretrv_codec::netevent::Param::Vec3f([x, y, z])) =
+                params.as_ref().and_then(|params| params.first())
+            {
+                self.teleported = Some(Vec3::new(*x, *y, *z));
+            }
+        }
         Event::NetEvent {
             entity_id: info.entity_id,
             name: info.name,

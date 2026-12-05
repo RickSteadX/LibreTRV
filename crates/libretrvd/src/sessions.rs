@@ -104,6 +104,14 @@ pub(crate) struct Session {
     club_channels: Mutex<BTreeMap<ClubId, String>>,
     /// When its chat pace is whole again ([`Session::pace_chat_line`]); `None` while it is.
     chat_paced_until: Mutex<Option<Instant>>,
+    /// The account whose whisper reached its client last, whom `/reply` answers
+    /// (`crate::chat::whisper`).
+    last_whisperer: Mutex<Option<AccountId>>,
+    /// Whether its client asked for do-not-disturb (`/dnd`): whispers to it are refused.
+    dnd: AtomicBool,
+    /// Whether its client marked itself offline (`/hide`, `SD_SET_PRESENCE {0: 0}`): it is
+    /// offline to the others' whispers and channel lists.
+    hidden: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -295,6 +303,45 @@ impl Session {
         }
         *until = Some(next);
         true
+    }
+
+    /// The account whose whisper reached its client last ([`Session::whispered_by`]).
+    pub(crate) fn last_whisperer(&self) -> Option<AccountId> {
+        *lock(&self.last_whisperer)
+    }
+
+    /// Notes that `account`'s whisper reached its client.
+    pub(crate) fn whispered_by(&self, account: AccountId) {
+        *lock(&self.last_whisperer) = Some(account);
+    }
+
+    /// Whether its client is in do-not-disturb mode ([`Session::set_dnd`]).
+    pub(crate) fn dnd(&self) -> bool {
+        self.dnd.load(Ordering::Relaxed)
+    }
+
+    /// Notes its client's do-not-disturb mode.
+    pub(crate) fn set_dnd(&self, on: bool) {
+        self.dnd.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether its client marked itself offline ([`Session::set_hidden`]).
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden.load(Ordering::Relaxed)
+    }
+
+    /// Notes whether its client marked itself offline.
+    pub(crate) fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Relaxed);
+    }
+
+    /// Notes that its client left the global chat channel `name`: `false` when it had not joined
+    /// it.
+    pub(crate) fn leave_channel(&self, name: &str) -> bool {
+        let mut channels = lock(&self.channels);
+        let before = channels.len();
+        channels.retain(|joined| joined != name);
+        channels.len() != before
     }
 
     /// Notes that its client joined the global chat channel `name`: `false`, and nothing is
@@ -636,6 +683,9 @@ impl Registry {
             channels: Mutex::new(Vec::new()),
             club_channels: Mutex::new(BTreeMap::new()),
             chat_paced_until: Mutex::new(None),
+            last_whisperer: Mutex::new(None),
+            dnd: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),

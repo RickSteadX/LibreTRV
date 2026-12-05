@@ -107,14 +107,16 @@ pub use auth::{
     world_channel_name, world_info,
 };
 pub(crate) use auth::{
+    CHAT_INVALID_FOR_CHANNEL, CHAT_NO_CHANNEL, CHAT_PLAYER_OFFLINE, CHAT_TARGET_DND,
     CHAT_TEXT_TOO_LONG, CHAT_TOO_MANY_MESSAGES, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices,
-    MAX_CHANNEL_NAME, PLAYER_LINE_KIND, SYSTEM_LINE_KIND, WorldInfo, account_name,
-    global_channel_joined, world_kind_number, world_line,
+    MAX_CHANNEL_NAME, PLAYER_LINE_KIND, SYSTEM_LINE_KIND, WHISPER_CHANNEL, WorldInfo, account_name,
+    channel_list, chat_error_about, do_not_disturb, global_channel_joined, keyed_system_line,
+    keyed_world_line, left_channel, presence_line, whisper_echo, world_kind_number, world_line,
 };
 pub(crate) use boards::{
     BOARD_OK, BOARD_THROTTLED, BOARD_UNAVAILABLE, BoardRow, CONTESTS_COMPONENT, ContestTier,
     LEADERBOARDS_COMPONENT, board_entries, board_favorites_body, board_favorites_delta,
-    contests_body,
+    club_board_entries, contests_body,
 };
 pub(crate) use claims::{
     ADHOC_CLASS, GIFT_TEXTS, PURCHASE_TEXT, adhoc_element, claim_all_answer, claim_answer,
@@ -132,7 +134,7 @@ pub(crate) use cornerstones::{
 pub use crafting::CRAFTING_COMPONENT;
 pub(crate) use crafting::{
     CraftingChange, crafting_body, crafting_complete, crafting_update, random_collectable,
-    recipe_learnt, recipe_unlock_fail, station_spawn,
+    recipe_learnt, recipe_unlock_fail, soul_consumed, station_spawn,
 };
 pub(crate) use daily_bonus::{DAILY_BONUS_SERVICE, daily_bonus_body, login_bonus};
 pub(crate) use entities::BOAT_KIND;
@@ -188,9 +190,9 @@ pub(crate) use inventory::{
     DECONSTRUCTED, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
     container_body, container_body_with, container_delta, container_wire, deconstructed_body,
     deconstructed_update, equipment_change, inventory_update, karma_body, lockbox_update,
-    quick_slots_body, service_inventory, stored_item_update,
+    quick_slots_body, service_inventory, slot_list, stored_item_update,
 };
-pub use inventory::{KARMA, custom_item_notices, empty_slot};
+pub use inventory::{KARMA, Restyle, custom_item_notices, empty_slot};
 pub use loot::{LOOT_KIND_BYTE, MAGIC_FIND_LINE, QUEUED_TEXT, magic_find_line, queued_text};
 pub(crate) use loot::{loot_cube_collected, loot_cube_spawn};
 pub use mapdata::{
@@ -218,7 +220,8 @@ pub(crate) use progression::{
     refresh_progression,
 };
 pub use quests::{
-    QUEST_COMPLETE_LINE, heart_change, heart_spawn, prism_lifetime, quest_change, quest_spawn,
+    QUEST_COMPLETE_LINE, heart_change, heart_spawn, kill_end, kill_spawn, prism_lifetime,
+    quest_change, quest_spawn,
 };
 pub use star_bar::{
     STAR_BAR_COMPONENT, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, star_bar_body,
@@ -238,15 +241,15 @@ pub use store::{
 pub use tomes::{TOMES_COMPONENT, Tomes, tome_filled, tome_nag, tomes_body, tomes_delta};
 pub use travel::{
     GEODE_PORTAL_KEY, TRANSFER_FROM_GEODE_HUB, TRANSFER_GEODE_HUB, TRANSFER_KIND,
-    WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
+    WORLD_ACCESS_DENIED, WORLD_BLOCKED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
     WORLD_REQUIREMENTS_NOT_MET, channel_left, world_change_notices, world_change_refused,
     world_transfer,
 };
 pub use world_clock::{WORLD_DAY_SECONDS, WorldTime, with_world_time, world_clock};
 pub use world_data::{
-    ADVENTURE_DISPLAY, ADVENTURE_MODE, CLUB_SCENARIO, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS,
-    SKY_DISPLAY, SKY_RESPAWN, SKY_SCENARIO, Scenario, TOWER_DISPLAY, TWO_LEVELS,
-    WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone, world_data,
+    ADVENTURE_DISPLAY, ADVENTURE_MODE, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS, SKY_DISPLAY,
+    SKY_RESPAWN, SKY_SCENARIO, Scenario, TOWER_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS,
+    WorldDefinition, ZONE_CLASS, Zone, world_data,
 };
 pub use world_login::{
     PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,

@@ -17,7 +17,7 @@
 //! - Each member opens it once; nobody else can. Members are accounts: one who comes back to the
 //!   world is shown by its new entity (ours).
 //! - Through, the member is told its floor's souls, which the host gives at the vault on
-//!   their first opening of the week for the floor and difficulty ([`Souls`]).
+//!   their first `souls_per_week` openings of the week for the floor and difficulty ([`Souls`]).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -39,20 +39,48 @@ use crate::tower::{Difficulty, TowerData};
 /// item's name, {1} its count, shown for the souls).
 pub const EARNED: &str = "$ShadowTower_EarnedRewardFormat";
 
-/// The weeks a player was given a floor's souls at its vault (WIKI, the Titans' pages:
-/// "for the first time each week"): by floor, from 1, and difficulty, when the week
-/// of the last ends ([`crate::tower::week_end`]).
+/// The souls a player was given at floors' vaults (WIKI, the Titans' pages: "for the first time
+/// each week"; how many times a week is shadow_tower.yaml's `souls_per_week`): by floor, from 1,
+/// and difficulty, when the week of the last ends ([`crate::tower::week_end`]) and how many times
+/// they came that week.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Souls(BTreeMap<usize, [i64; 3]>);
+pub struct Souls(BTreeMap<usize, [Given; 3]>);
+
+/// A floor's souls at a difficulty: the end of the week they last came and how many times they
+/// came that week, kept as the pair. A record kept before the count, the week end alone, reads as
+/// once that week.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Kept")]
+struct Given(i64, u32);
+
+/// [`Given`] as the store may hold it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Counted(i64, u32),
+    Once(i64),
+}
+
+impl From<Kept> for Given {
+    fn from(kept: Kept) -> Self {
+        match kept {
+            Kept::Counted(week, times) => Self(week, times),
+            Kept::Once(week) => Self(week, 1),
+        }
+    }
+}
 
 impl Souls {
-    /// Whether floor `floor`'s souls at `difficulty` are due at `now`, not given this week; given
-    /// from then on when they are.
-    pub fn take(&mut self, floor: usize, difficulty: Difficulty, now: i64) -> bool {
+    /// Whether floor `floor`'s souls at `difficulty` are due at `now`, given fewer than `per_week`
+    /// times this week; counted when they are.
+    pub fn take(&mut self, floor: usize, difficulty: Difficulty, now: i64, per_week: u32) -> bool {
         let given = &mut self.0.entry(floor).or_default()[difficulty as usize];
-        let due = *given <= now;
+        if given.0 <= now {
+            *given = Given(crate::tower::week_end(now), 0);
+        }
+        let due = given.1 < per_week;
         if due {
-            *given = crate::tower::week_end(now);
+            given.1 += 1;
         }
         due
     }
@@ -77,8 +105,8 @@ pub struct Lock {
 
 /// What a floor's run's vault is at its difficulty (shadow_tower.yaml;
 /// [`crate::pads::Pads::of_floor`]): its lock but its prefab's key and its members, its floor's
-/// weekly souls, how near its player the client offers a key to it, and how long after a begin
-/// trvd shows the opening.
+/// weekly souls and how many times a week they come, how near its player the client offers a key
+/// to it, and how long after a begin trvd shows the opening.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VaultKit {
     /// The lock.
@@ -89,6 +117,8 @@ pub struct VaultKit {
     pub difficulty: Difficulty,
     /// The souls ([`Souls`]).
     pub souls: Vec<ItemStack>,
+    /// How many of a member's openings a week pay the souls.
+    pub souls_per_week: u32,
     /// The reach, in blocks.
     pub reach: f32,
     /// The answer.
@@ -117,6 +147,7 @@ impl VaultKit {
             floor,
             difficulty,
             souls,
+            souls_per_week: tower.souls_per_week,
             reach,
             answer,
         })
@@ -181,6 +212,7 @@ pub(crate) struct Opened {
     pub(crate) floor: usize,
     pub(crate) difficulty: Difficulty,
     pub(crate) souls: Vec<ItemStack>,
+    pub(crate) souls_per_week: u32,
     pub(crate) taken: InventoryUpdate,
     pub(crate) quick_slots: Option<serde_json::Value>,
 }
@@ -347,6 +379,7 @@ impl Instance {
                         floor: held.kit.floor,
                         difficulty: held.kit.difficulty,
                         souls: held.kit.souls.clone(),
+                        souls_per_week: held.kit.souls_per_week,
                         taken,
                         quick_slots,
                     });

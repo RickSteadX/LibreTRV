@@ -662,6 +662,7 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
         Act::Swing { .. }
         | Act::Use { .. }
         | Act::Hit { .. }
+        | Act::Fire { .. }
         | Act::Home
         | Act::Pace { .. }
         | Act::Cast { .. }

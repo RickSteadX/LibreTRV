@@ -5235,3 +5235,288 @@ fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() 
     assert!((30.0..=70.0).contains(&median), "{median}");
     assert!((15_000.0..=24_000.0).contains(&per), "one per {per:.0}");
 }
+
+// what a mob's hit reaches
+
+/// The fae of [`landed_content`].
+const LANDED_FAE: &str = "npc/fae_shadow_mwarrior";
+
+/// A roster `meleeBasic` fae's one sequence of `ability`, with `more` of what its chain reaches
+/// and the fae's `keys`: of no swing read, a strong melee move trvd lands itself (a trex's stun),
+/// or a bomb ([`bomb_content`]). The fixture content with its kind.
+fn landed_content(
+    ability: libretrv_content::tables::Prefab,
+    more: Vec<libretrv_content::tables::Prefab>,
+    keys: libretrv_content::tables::CreatureKeys,
+) -> Arc<WorldContent> {
+    use libretrv_content::tables::{
+        Behaviour, BlockAttacks, CreatureShots, CreatureSwings, Prefab, Prefabs, Sequence,
+    };
+    const FAE: &str = LANDED_FAE;
+    let mut stats = vec![0.0; 47];
+    (stats[11], stats[12], stats[24]) = (1.0, 1.0, 1.0);
+    let creature = Prefab {
+        path: FAE.into(),
+        kind: libretrv_world::mobs::CREATURE_KIND,
+        behaviour: Some(Behaviour {
+            class: "meleeBasic".into(),
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![Sequence {
+            abilities: vec![ability.path.clone()],
+            weight: 1,
+            condition: None,
+        }],
+        action_time: Some(1.3),
+        search: Some(14.0),
+        stats: Some(stats),
+        ..Prefab::default()
+    };
+    let prefabs = Prefabs::from_prefabs([creature.clone(), ability].into_iter().chain(more));
+    let mut content = Arc::unwrap_or_clone(crate::common::content()).with_prefabs(prefabs.clone());
+    let (id, mob) = (content.data.roster())
+        .find(|(_, mob)| mob.prefab == FAE)
+        .unwrap();
+    let tables = (
+        BlockAttacks::default(),
+        CreatureSwings::default(),
+        CreatureShots::default(),
+    );
+    let tables = (&tables.0, &tables.1, &keys, &tables.2);
+    let kind = libretrv_world::MobKind::of(mob, &creature, &prefabs, tables, &content.data);
+    content.mob_kinds.insert(id, kind);
+    content.keys = keys;
+    Arc::new(content)
+}
+
+/// [`landed_content`] of a bomb as a roster's (FACT the install, the mushroom bomb's): thrown by
+/// its own 0x72 at 30 under −36, aimed by its `Throw` gate of no spawner, slowing its thrower to
+/// 0.5 from its begin to its throw, its state's `throw` at 0.4 s from its `VFX_spawn` bone; the
+/// bomb lands nothing and bursts on what it meets, here in a blast of 2 blocks (made up).
+fn bomb_content() -> Arc<WorldContent> {
+    use libretrv_content::tables::{
+        BRAIN_USE_COMPONENT, BrainThrow, Clip, CreatureKeys, Explosion, KeyTimes, MeleeShape,
+        Prefab, Projectile, Spawner, SwingSample, THROW_BONE, THROW_EVENTS, Thrower,
+    };
+    const BOMB: &str = "abilities/test/n9_bomb_projectile";
+    const BLAST: &str = "abilities/test/n9_bomb_explosion";
+    let thrower = Thrower {
+        bullet: BOMB.into(),
+        speed: 30.0,
+        gravity: -36.0,
+        consumes: false,
+        slow: 0.5,
+        cost: 0.0,
+        predicted: true,
+        cooldown: 0.0,
+        fuel: 0.0,
+        field_22: false,
+        masks: [Vec::new(), Vec::new()],
+        charges: 1,
+        charge: None,
+    };
+    let throw = Prefab {
+        path: "abilities/test/n9_bomb".into(),
+        components: vec![0x72, BRAIN_USE_COMPONENT],
+        brain_use: Some("Throw".into()),
+        throws: Some(String::new()),
+        thrower: Some(Box::new(BrainThrow {
+            thrower,
+            state: "throw_begin".into(),
+            unknown: false,
+            lead: 1.0,
+            arc: 0,
+        })),
+        ..Prefab::default()
+    };
+    let mut projectile = Projectile::default();
+    (projectile.group, projectile.mask) = (64, 1039);
+    projectile.impact_at_contact = true;
+    projectile.hit.hit.damage_type = -1;
+    let mut hit = projectile.hit.clone();
+    (hit.hit.flat, hit.hit.damage_type) = (15, 0);
+    let bomb = Prefab {
+        path: BOMB.into(),
+        components: vec![0x2E, 0xAE, 0x146],
+        projectile: Some(Box::new(projectile)),
+        spawner: Some(Box::new(Spawner {
+            prefab: BLAST.into(),
+            ..Spawner::default()
+        })),
+        ..Prefab::default()
+    };
+    let blast = Prefab {
+        path: BLAST.into(),
+        components: vec![0x2E, 0xB2],
+        explosion: Some(Box::new(Explosion {
+            hit,
+            shape: Some(MeleeShape::Sphere { radius: 2.0 }),
+            offset: [0.0; 3],
+            max_targets: 100,
+            removes: true,
+        })),
+        ..Prefab::default()
+    };
+    let clip = Clip {
+        duration: 1.0,
+        keys: [(0.4, THROW_EVENTS[0]), (0.77, THROW_EVENTS[1])]
+            .map(|(at, key)| (at, key.to_owned()))
+            .into(),
+        ..Clip::default()
+    };
+    let state = (
+        (LANDED_FAE.to_owned(), "throw_begin".to_owned()),
+        KeyTimes { clips: vec![clip] },
+    );
+    let bone = SwingSample {
+        time: 0.0,
+        position: [0.0, 1.5, 0.0],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let keys: CreatureKeys = [state].into_iter().collect();
+    let keys = keys.with_rest(LANDED_FAE, THROW_BONE, bone);
+    landed_content(throw, vec![bomb, blast], keys)
+}
+
+/// A mob under a one-block roof never hits Alice standing on it, by its plain swing, a move it
+/// lands itself (whose draw and landing reach only a body overlapping its height on the ground
+/// plane, ours) or a bomb it throws (whose `Throw` gate finds no lob through the roof by its own
+/// 0x72, FACT `FUN_140702450`); level with it and in reach, each still hits. No case behind a
+/// wall: the exe's melee hit tests no blocks (FACT 0x6C, `FUN_14076f060`).
+#[test]
+fn a_mob_under_a_roof_never_hits_the_player_on_it_and_one_level_in_reach_still_does() {
+    use libretrv_content::tables::Prefab;
+    use libretrv_world::mobs::MobRole;
+    let stun = Prefab {
+        path: "abilities/test/n8_stun".into(),
+        ..Prefab::default()
+    };
+    let stun = landed_content(stun, Vec::new(), Default::default());
+    let bomb = bomb_content();
+    let roster = |content: &Arc<WorldContent>| {
+        let kind = content.data.by_prefab("npc/fae_shadow_mwarrior").unwrap();
+        (
+            Arc::clone(content),
+            content.mob_seed(kind, 1, MobRole::Normal),
+        )
+    };
+    let mobs = [
+        ("plain", (crate::common::content(), fae())),
+        ("stun", roster(&stun)),
+        ("bomb", roster(&bomb)),
+    ];
+    let stone = crate::common::STONE;
+    for (name, (content, seed)) in mobs {
+        // Walled in two high, the roof over its cell and the walls, Alice on the roof over it.
+        let mut roofed = Ml4::born(Arc::clone(&content), 0, seed.clone());
+        let around = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| [dx, dz]));
+        let cells = around.flat_map(|[dx, dz]| {
+            let walls = [[dx, 0, dz], [dx, 1, dz]].into_iter();
+            walls
+                .filter(move |_| [dx, dz] != [0, 0])
+                .chain([[dx, 2, dz]])
+        });
+        roofed.lay(&cells.collect::<Vec<_>>(), stone);
+        roofed.alice_at(0, 3);
+        let told = roofed.told_within(8_000);
+        assert!(
+            !told.iter().any(|(_, what)| *what == "hit"),
+            "{name}: {told:?}"
+        );
+        // Beside it on open ground.
+        let mut level = Ml4::born(content, 0, seed);
+        level.alice_at(1, 0);
+        let told = level.told_within(8_000);
+        assert!(
+            told.iter().any(|(_, what)| *what == "hit"),
+            "{name}: {told:?}"
+        );
+    }
+}
+
+/// A roster bomb thrower's bomb runs on the engine (FACT `FUN_1407a9b70`): at its state's `throw`
+/// it flies from its throw bone, its thrower slowed to 0.5 under `thrown` from its use to the
+/// throw (FACT `FUN_1407aab30`; OBSERVED aw 26 of 26, na 16 of 16), lands by Alice, the player it
+/// was thrown at, and its blast hurts her, never Bob 5 blocks from her.
+#[test]
+fn a_roster_bomb_throwers_bomb_flies_lands_and_hurts_the_player_where_it_lands_alone() {
+    use libretrv_world::mobs::MobRole;
+    let content = bomb_content();
+    let mut t = stage(&content);
+    let zone = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let [alice, bob] = players(&mut t, Some(world), ["Alice", "Bob"], Some(1e9));
+    let kind = content.data.by_prefab(LANDED_FAE).unwrap();
+    let start = Instant::now();
+    let born = spawn_one(&mut t, content.mob_seed(kind, 1, MobRole::Normal), start);
+    let (fae, [x, y, z]) = (born.entity, born.position);
+    let her = [x + 6.0, y, z];
+    put(&mut t, 1, her, [0.0; 3]);
+    put(&mut t, 2, [x + 6.0, y, z + 5.0], [0.0; 3]);
+    let (mut now, mut told, mut bombs, mut slows) = (start, Vec::new(), Vec::new(), Vec::new());
+    while now - start < Duration::from_secs(6) {
+        now += TICK;
+        let events = t.registry.tick(now);
+        let ms = (now - start).as_millis();
+        for event in to(&events, 1) {
+            let what = match event {
+                WorldEvent::MobAttack { mob, .. } if mob == fae => "use".to_owned(),
+                WorldEvent::MobSheetChanged { mob, change } if mob == fae => {
+                    let thrown = change
+                        .added
+                        .iter()
+                        .filter(|(_, e)| e.modifier.label == "thrown");
+                    for (key, entry) in thrown {
+                        told.push((ms, format!("slow {}", entry.modifier.amount)));
+                        slows.push(*key);
+                    }
+                    let removed = change.removed.iter().filter(|key| slows.contains(key));
+                    told.extend(removed.map(|_| (ms, "unslowed".to_owned())));
+                    continue;
+                }
+                WorldEvent::BulletFired {
+                    bullet,
+                    owner,
+                    prefab,
+                    ..
+                } if owner == fae => {
+                    bombs.push(bullet);
+                    format!("thrown {prefab}")
+                }
+                WorldEvent::AbilityEntityGone { entity, position } if bombs.contains(&entity) => {
+                    let off = (position[0] - her[0]).hypot(position[2] - her[2]);
+                    format!("landed {}", off <= 1.5)
+                }
+                WorldEvent::PlayerHurt { victim, .. } if victim == alice => "Alice hurt".to_owned(),
+                _ => continue,
+            };
+            told.push((ms, what));
+        }
+        let bob_hurt =
+            |e: &WorldEvent| matches!(e, WorldEvent::PlayerHurt { victim, .. } if *victim == bob);
+        told.extend(
+            to(&events, 2)
+                .iter()
+                .filter(|e| bob_hurt(e))
+                .map(|_| (ms, "Bob hurt".to_owned())),
+        );
+    }
+    let at = |what: &str| {
+        told.iter()
+            .find(|(_, told)| told == what)
+            .map(|(ms, _)| *ms)
+    };
+    let used = at("use").unwrap_or_else(|| panic!("{told:?}"));
+    let thrown = at("thrown abilities/test/n9_bomb_projectile");
+    let thrown = thrown.unwrap_or_else(|| panic!("{told:?}"));
+    assert!((400..440).contains(&(thrown - used)), "{told:?}");
+    assert_eq!(at("slow 0.5"), Some(used), "{told:?}");
+    assert_eq!(at("unslowed"), Some(thrown), "{told:?}");
+    let landed = at("landed true").unwrap_or_else(|| panic!("{told:?}"));
+    assert!(
+        !told.iter().any(|(_, what)| what == "landed false"),
+        "{told:?}"
+    );
+    assert!(at("Alice hurt") >= Some(landed), "{told:?}");
+    assert!(at("Bob hurt").is_none(), "{told:?}");
+}

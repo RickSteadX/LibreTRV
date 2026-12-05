@@ -20,7 +20,11 @@ metrics:
   DaysLoggedIn:    {feed: login_day}
   ConsecutiveDaysLoggedIn:    {feed: login_streak}
   MaxConsecutiveDaysLoggedIn: {feed: login_best}
-  ItemsForged:     {feed: forged, src: "ours: each gem upgrade"}
+  # The Forge's step asks to "use it to upgrade your equipment", the gem steps to upgrade a gem, "any
+  # attempts ... will count, even if they do not succeed" (FACT, the language of goldenthread forge and
+  # event_june2019_05).
+  ItemsForged:     {feed: forged, src: "INFERRED: each upgrade of a piece of gear at a station"}
+  GemUpgradeAttempts: {feed: gem_upgraded, src: "INFERRED: each upgrade of a gem"}
   MagicFindTriggers: {feed: magic_find, src: "INFERRED: each piece Magic Find raised, one line each (the titles' \"triggering MAGIC FIND\")"}
   Purchases:       {feed: purchase, src: "OBSERVED: index 17 moved with purchases"}
   SecondsLoggedIn: {feed: seconds_in_world}
@@ -32,6 +36,27 @@ metrics:
   ShapestoneMined: {feed: item_gained, item: item/crafting/ore_common, src: "FACT: Shapestone Ore (the language); the golden thread's step 16 counts 10"}
   GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: trvd's Glim"}
   FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "OBSERVED: moved with Deconstruct"}
+  # Each ore's item, as its cube falls (libretrv_world::drops); the install's name of each item.
+  FormiciteMined:  {feed: item_gained, item: item/crafting/ore_uncommon, src: "FACT: Formicite Ore; OBSERVED aw: 6672 to 6723 over a run that mined it"}
+  CinnabarMined:   {feed: item_gained, item: item/crafting/ore_cinnabar, src: "FACT: Cinnabar"}
+  PrimordialFlameMined: {feed: item_gained, item: item/crafting/ore_fire, src: "FACT: Primordial Flame"}
+  GlacialShardMined: {feed: item_gained, item: item/crafting/ore_ice, src: "FACT: Glacial Shard; OBSERVED na: 0 to 19, aw: 1260 to 1280"}
+  CrystallizedCloudMined: {feed: item_gained, item: item/crafting/ore_sky, src: "FACT: Crystallized Cloud"}
+  DarkSoulMined:   {feed: item_gained, item: item/crafting/darksoul, src: "FACT: Somber Soul"}
+  GoldenSoulMined: {feed: item_gained, item: item/crafting/goldensoul, src: "FACT: Golden Soul"}
+  GlUpperMined:    {feed: item_gained, item: item/crafting/ore_gl_upper, src: "INFERRED: Irradium Ore, the ore model gl_upper"}
+  GlLowerMined:    {feed: item_gained, item: item/crafting/ore_gl_lower, src: "INFERRED: Emberslag Ore, the ore model gl_lower"}
+  # Each completed adventure of these categories (activity_category): +1 per Agency (5) and auto (8)
+  # one, none per quest step (1) or tutorial step (4); the rest INFERRED, tiny quests left out.
+  AdventuresCompleted: {feed: adventure_completed, categories: [0, 2, 3, 5, 6, 7, 8], src: "OBSERVED: aw 3, na 1; about 30 golden-thread steps in na moved nothing"}
+  # The Star Chart's and the Depths of the Angler's requests that went through (FACT, the
+  # language: "Unlock a Big Bubble" with a key, "Upgrade a Minor Star", "Reset the Star Chart").
+  # The experience each club adventure earned the player's club, after the club's daily cap (WIKI: board 21012,
+  # the week's club experience, reads it; ours that the cap applies).
+  ClubXPGained: {feed: club_experience}
+  ProgressionNodeUnlocked: {feed: node_unlocked}
+  ProgressionNodeUpgraded: {feed: node_upgraded}
+  ProgressionNodeReset:    {feed: node_reset, src: "INFERRED: a reset counts as a refund does"}
   GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}
   GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
   TotalPrestigeLevels: {feed: paragon_total, src: "ours: every class's Paragon levels"}

@@ -233,6 +233,12 @@ impl Session {
         self.machine.own_position()
     }
 
+    /// Where the last portal the own player took (the server's `TeleportTo`) takes it, once:
+    /// `None` until another. The player is not moved: its caller sends its movement there.
+    pub fn take_teleport(&mut self) -> Option<Vec3> {
+        self.machine.take_teleport()
+    }
+
     /// The slots of the own player's container `wire` (a component of
     /// [`crate::choices::OWN_CONTAINERS`]) as `WORLD_LOCAL_PLAYER_LOADED` gave them; `None`
     /// before it came, or for a container its entity does not hold.

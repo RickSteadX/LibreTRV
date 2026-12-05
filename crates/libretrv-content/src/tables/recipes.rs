@@ -246,9 +246,14 @@ pub struct Recipe {
     pub needs_station: bool,
     /// Field 5: whether it needs unlocking; every player knows those that do not.
     pub needs_unlock: bool,
-    /// Field 9: the live event it needs (FACT, `FUN_1407586d0`: one the world lists in its
-    /// component 0x2FA); empty for none.
+    /// Field 9: the event it needs; empty for none. The client lists it while the world's
+    /// component 0x2FA holds that event, live or past ([`Recipe::live_only`]; FACT,
+    /// `FUN_1407586d0`).
     pub event: String,
+    /// Field 11: whether its event must be live, in 0x2FA's map of the events on now; without
+    /// it, an event 0x2FA holds anywhere does (FACT, `FUN_1407586d0`: `FUN_14069ce10` against
+    /// `FUN_14069cf50`).
+    pub live_only: bool,
     /// Field 10: what the player must meet; `None` for the type `null`.
     pub requirement: Option<Requirement>,
     /// Field 13, its `KResetType`: the period its limit counts over (FACT, the table at
@@ -276,6 +281,7 @@ impl Recipe {
             needs_station: boolean(&root, 3, false),
             needs_unlock: boolean(&root, 5, false),
             event: text(&root, 9),
+            live_only: boolean(&root, 11, false),
             requirement: root
                 .get(10)
                 .and_then(Requirement::read)

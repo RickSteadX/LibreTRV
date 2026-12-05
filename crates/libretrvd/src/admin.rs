@@ -2581,6 +2581,7 @@ impl Backend {
             Request::MobTitan(params) => self.mob_titan(actor, params).await,
             Request::MobDespawn(params) => self.mob_despawn(actor, params.account).await,
             Request::MobKill(params) => self.mob_kill(actor, params).await,
+            Request::TowerRun(params) => self.tower_run(actor, params).await,
             Request::PlayerWhere(params) => {
                 let (id, account) = self.online_account(params.account).await?;
                 let found = self
@@ -2941,6 +2942,33 @@ impl Backend {
             account,
             world: admin_world(world),
             killed: killed.collect(),
+        })
+    }
+
+    /// `tower.run`: the account's player into a run of a kit's room then its floor's Pinnacle
+    /// (`crate::tower::sweep_run`), audited.
+    async fn tower_run(
+        &self,
+        actor: Actor,
+        params: libretrv_admin::TowerRunParams,
+    ) -> Result<Value, AdminError> {
+        let (id, account) = self.online_account(params.account).await?;
+        let difficulty = crate::chat::tower_difficulty(params.difficulty);
+        let floor = usize::from(params.floor);
+        let kit = params.kit.clone();
+        let (world, rooms) =
+            crate::tower::sweep_run(&self.shared, id, kit, floor, difficulty, params.seed)
+                .await
+                .map_err(AdminError::invalid_state)?;
+        let note = format!(
+            "kit:{} floor:{floor} difficulty:{} seed:{} world:{}",
+            params.kit, params.difficulty, params.seed, world.0
+        );
+        self.audit_account(actor, "tower.run", id, note).await;
+        to_result(&libretrv_admin::results::TowerRunReport {
+            account,
+            world: admin_world(world),
+            rooms,
         })
     }
 

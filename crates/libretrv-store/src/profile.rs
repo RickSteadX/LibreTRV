@@ -446,6 +446,33 @@ pub(crate) fn map_account_fk(err: rusqlite::Error, account: AccountId) -> StoreE
     }
 }
 
+/// Holds each of `granted` (a collection kind and key) as a gameplay row of `account` unlocked
+/// now, a row held already kept; for each, whether it was new.
+fn insert_collections(
+    conn: &Connection,
+    account: AccountId,
+    granted: &[(&str, &str)],
+) -> Result<Vec<bool>> {
+    let now = ts::now();
+    let mut new = Vec::with_capacity(granted.len());
+    for &(kind, key) in granted {
+        let entry = CollectionEntry {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+            unlocked_at: Some(now),
+        };
+        validate_collection(&entry)?;
+        let added = conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO collections (account_id, kind, key, unlocked_at, modified_locally)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+            )?
+            .execute(params![account, kind, key, Ts(now)])?;
+        new.push(added > 0);
+    }
+    Ok(new)
+}
+
 /// Profile reads and gameplay writes; obtained from [`Store::profile`].
 pub struct Profiles<'s> {
     pub(crate) store: &'s mut Store,
@@ -783,28 +810,43 @@ impl Profiles<'_> {
         granted: &[(&str, &str)],
         (filled, emptied): (&[ItemRow], &[(u32, u32)]),
     ) -> Result<Vec<bool>> {
-        let now = ts::now();
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
-        let mut new = Vec::with_capacity(granted.len());
-        for &(kind, key) in granted {
-            let entry = CollectionEntry {
-                kind: kind.to_owned(),
-                key: key.to_owned(),
-                unlocked_at: Some(now),
-            };
-            validate_collection(&entry)?;
-            let added = tx
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO collections (account_id, kind, key, unlocked_at, modified_locally)
-                     VALUES (?1, ?2, ?3, ?4, 1)",
-                )?
-                .execute(params![account, kind, key, Ts(now)])?;
-            new.push(added > 0);
-        }
+        let new = insert_collections(&tx, account, granted)?;
         items::write(&tx, account, filled, emptied)?;
         tx.commit()?;
         Ok(new)
+    }
+
+    /// Gameplay grants of `granted` (each a collection kind and key, as
+    /// [`Profiles::grant_collection_local`] writes one) with `actor`'s audit row of `action` and
+    /// `note` on `account`, in one transaction, all or none: what trvd settles at its start (a
+    /// store costume's pieces). Returns how many of `granted` the account did not have before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Profiles::grant_collection_local`], and [`StoreError::InvalidInput`] for an empty
+    /// action; nothing is written then.
+    pub fn grant_collections_audited(
+        &mut self,
+        actor: Actor,
+        account: AccountId,
+        granted: &[(&str, &str)],
+        (action, note): (&str, &str),
+    ) -> Result<usize> {
+        let tx = self.store.conn.transaction()?;
+        accounts::ensure_exists(&tx, account)?;
+        let new = insert_collections(&tx, account, granted)?;
+        let target = account.audit_target();
+        let record = AuditRecord {
+            action,
+            target: Some(&target),
+            note: Some(note),
+            ..AuditRecord::default()
+        };
+        audit::append(&tx, actor, &record)?;
+        tx.commit()?;
+        Ok(new.into_iter().filter(|added| *added).count())
     }
 
     /// Gameplay removal of `key` of collection kind `kind`. Returns whether the account had it.

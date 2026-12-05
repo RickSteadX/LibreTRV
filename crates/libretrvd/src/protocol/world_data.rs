@@ -33,7 +33,7 @@
 //! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
 //! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list, layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
-//! | scenario | f0, f1, f6 | the Sky Realm's: its name, the global loot tables and its respawn service; left out elsewhere | OBSERVED |
+//! | scenario | f0, f1, f6 | the Sky Realm's, the tutorial's, a coin game's and a club world's: its name, the global loot tables and its services; left out elsewhere | OBSERVED |
 //! | scenario | f18 | a coin game's combat mode, 2 Minigame; left out elsewhere | FACT, OBSERVED |
 //! | world | f26 | a coin game's map; left out elsewhere | OBSERVED |
 //!
@@ -75,16 +75,20 @@
 //! five services, mode 14, level 0 with no requirement level, hexes of 200, its three empty zones,
 //! combat mode 2 and its map in f26.
 //!
-//! A club's world ([`WorldDefinition::club`]) names its club in f17,
-//! which the client's club checks compare (FACT); its mode is its world type, 11 Home or 15
-//! Storage for a vault club's (FACT, the exe's world types). Its name and display are the install's
-//! texts with the club's name (FACT keys), its scenario name ours, its grid and its one zone of the
-//! template's biome ours ([`libretrv_world::club_world`]), its level 0 (no capture shows one).
+//! A club's world ([`WorldDefinition::club`]) is the official one's (OBSERVED, the 2026-12-05
+//! capture's three club world entries): the club's name in f7, its club in f17, which the
+//! client's club checks compare (FACT), `clubworld_deepsea` its scenario name and portal key
+//! (a vault club's `clubworld_storage`), `First Scenario` the scenario's f0 and `$FirstScenario`
+//! its display (`Storage Club`, `$StorageClub`), the global loot tables, its respawn service, mode
+//! 11 Home (15 Storage), level 0 with no requirement level, and the float cell seeds (f13 false).
+//! Its grid and zones are its template's ([`libretrv_world::club_world`]): template 2's the
+//! official ones, each zone with every field the capture shows; template 1's (ours) one ring zone
+//! of its biome on hexes of 128 with no jitter and the integer cell seeds.
 
 use libretrv_codec::{Message, RawMessage};
 use libretrv_entity::{ObjectBuilder, Val};
 use libretrv_store::WorldKind;
-use libretrv_world::club_world::ClubTemplate;
+use libretrv_world::club_world::{ClubTemplate, ClubZone, Ground};
 use libretrv_world::worlds::{Realm, Recipe, TierWorld, ZoneLevel};
 use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
 
@@ -131,13 +135,9 @@ pub const LOBBY_SCENARIO: (&str, &str) = (
 /// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
 pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
 
-/// A run's hexes along z when its Pinnacle has a zone of its own: far deeper than a pad, so that
-/// every room lies in the row of hexes at r = 0 (ours).
-const PINNACLE_HEX_DEPTH: f32 = 100_000.0;
-
-/// The scenario name of a club's world, world definition f10 and the world change's portal key
-/// (ours: the install has no club world).
-pub const CLUB_SCENARIO: &str = "club_world";
+/// The least depth of a run's hexes when its Pinnacle has a zone of its own, in pads: with it,
+/// every block of the row of pads is nearest a site of the row of hexes at r = 0 (ours).
+const PINNACLE_HEX_MIN_DEPTH: f32 = 2.0;
 
 /// The Sky Realm's name and display key, world definition f7 and scenario f19 (OBSERVED).
 pub const SKY_DISPLAY: &str = "$SkyRealm";
@@ -352,6 +352,27 @@ pub struct Zone {
 }
 
 impl Zone {
+    /// A template-2 club world's zone `zone` with every field the official one holds (OBSERVED).
+    fn of_club(zone: &ClubZone) -> Self {
+        let strings = |list: &[&str]| list.iter().map(|&item| item.to_owned()).collect();
+        Self {
+            biome: zone.path.to_owned(),
+            music: zone.music.to_owned(),
+            lighting: zone.lighting.to_owned(),
+            colour: zone.colour,
+            sprite: zone.sprite,
+            on_map: zone.on_map,
+            effects: zone.effects.to_owned(),
+            key: zone.key.to_owned(),
+            dungeon_list: zone.dungeon_list.to_owned(),
+            layers: strings(zone.layers),
+            loot: strings(zone.loot),
+            clouds: zone.clouds.to_owned(),
+            unknown: Some((zone.f22, 0.0)),
+            ..Self::bare(zone.rule, zone.name.to_owned())
+        }
+    }
+
     /// A zone named `name` of the placement `rule` and nothing else, every other field left
     /// out or at its default.
     fn bare(rule: ZoneRule, name: String) -> Self {
@@ -505,13 +526,17 @@ impl WorldDefinition {
             // A run of a Pinnacle alone: the world is its zone.
             Some((0, name)) => (vec![named(first, name)], [290.0; 2]),
             // The rooms stand in a row of pads along x from 0 (`libretrv_world::pads::PAD`). Hexes
-            // two Pinnacle offsets wide and far deeper than a pad put the rooms before it in hex
-            // (0, 0) and its pad in hex (1, 0), a fixed zone's (ours; FACT the cells, w2 section 3).
+            // two Pinnacle offsets wide put the rooms before it in hex (0, 0) and its pad in hex
+            // (1, 0), a fixed zone's (ours; FACT the cells, w2 section 3). They are as deep as wide,
+            // as every official world's (OBSERVED 115 and 150), and two pads deep at least: the
+            // client cuts each cell from the sites around it in f32 (FUN_1408ad050), and hexes
+            // far deeper than wide come out of it with edges missing or doubled (INFERRED).
             Some((pad, name)) => {
-                let width = 2.0 * pad as f32 * libretrv_world::pads::PAD as f32;
+                let pad_size = libretrv_world::pads::PAD as f32;
+                let wide = 2.0 * pad as f32 * pad_size / 3f32.sqrt();
                 let fixed = ZoneRule::new(Placement::Fixed, 1, 0);
                 let zones = vec![named(first, zone), named(fixed, name)];
-                (zones, [width / 3f32.sqrt(), PINNACLE_HEX_DEPTH])
+                (zones, [wide, wide.max(PINNACLE_HEX_MIN_DEPTH * pad_size)])
             }
             // One zone: the grid's numbers do not matter (ours).
             None => (vec![named(first, zone)], [290.0; 2]),
@@ -544,53 +569,60 @@ impl WorldDefinition {
     }
 
     /// The definition of the world of the club `club`, whose id on the wire is `id`, made of
-    /// `template`, of world type `mode`, named `name` and shown as `display`, with its spawn's
-    /// column at `spawn` (module docs).
+    /// `template`, of world type `mode`, named `name`, with its spawn's column at `spawn` (module
+    /// docs).
     #[must_use]
     pub fn club(
         id: i64,
         club: i64,
         mode: i32,
-        (name, display): (String, String),
+        name: String,
         template: &ClubTemplate,
         spawn: [i32; 2],
     ) -> Self {
-        let look = &template.biome.row().look;
-        let zone = Zone {
-            biome: format!("biome/{}", template.biome),
-            lighting: look.lighting.clone(),
-            music: look.music.clone(),
-            colour: look.colour,
-            sprite: look.sprite,
-            on_map: true,
-            effects: look.weather.clone().unwrap_or_default(),
-            key: format!("club/{}", template.biome),
-            ..Zone::bare(template.zone(), look.objective.clone())
+        let zones = match template.ground() {
+            Ground::Flat => {
+                let look = &template.biome.row().look;
+                vec![Zone {
+                    biome: format!("biome/{}", template.biome),
+                    lighting: look.lighting.clone(),
+                    music: look.music.clone(),
+                    colour: look.colour,
+                    sprite: look.sprite,
+                    on_map: true,
+                    effects: look.weather.clone().unwrap_or_default(),
+                    key: format!("club/{}", template.biome),
+                    ..Zone::bare(template.zone(), look.objective.clone())
+                }]
+            }
+            Ground::Land | Ground::Island => template.zones().map(Zone::of_club).collect(),
         };
         let layout = template.layout();
+        let scenario = template.scenario();
+        let (respawn, kind) = scenario.respawn;
         Self {
             id,
             name,
-            scenario_name: CLUB_SCENARIO.to_owned(),
+            scenario_name: scenario.portal_key.to_owned(),
             // The club's id, as the store's world row holds it (ours).
             seed: u32::try_from(club).unwrap_or_default(),
             cell_seeds: layout.cell_seeds,
             level: 0,
             spawn: [spawn[0], -1, spawn[1]],
-            requirement_level: 0,
+            requirement_level: NO_ZONE_LEVEL,
             club,
             map: String::new(),
             scenario: Scenario {
-                name: String::new(),
-                loot_tables: Vec::new(),
-                services: Vec::new(),
-                display,
+                name: scenario.name.to_owned(),
+                loot_tables: GLOBAL_LOOT_TABLES.iter().map(|&t| t.to_owned()).collect(),
+                services: vec![(respawn.to_owned(), kind.to_owned())],
+                display: scenario.display.to_owned(),
                 mode,
                 hex_size: layout.hex_size,
                 jitter_factor: layout.jitter_factor,
                 noise_scale: layout.noise_scale,
                 ring_random: layout.ring_random,
-                zones: vec![zone],
+                zones,
                 combat: 0,
             },
         }

@@ -1615,12 +1615,16 @@ impl Actions {
             true
         } else if text.is_some_and(|item| {
             let def = context.items.get(item);
-            def.is_some_and(|def| def.lockbox.is_some() || def.club_card.is_some())
+            def.is_some_and(|def| {
+                def.lockbox.is_some() || def.club_card.is_some() || def.dragon_soul.is_some()
+            })
         }) {
             // A lockbox: the client opens its window and sends an `Upgrade` per open
             // (crate::world::game); the official server sent nothing for the begin (OBSERVED). A
             // Club Card: the client prompts for the club's name and sends `Consume` with it
-            // (FACT `FUN_140230a30`, `FUN_1402308f0`; crate::clubs).
+            // (FACT `FUN_140230a30`, `FUN_1402308f0`; crate::clubs). A dragon soul: the client
+            // sends `Consume` on its 0x25A with the begin, which the official server left
+            // unanswered (OBSERVED 4 of 4, the hub golden; crate::world::game).
             true
         } else if text.is_some_and(|item| {
             let def = context.items.get(item);

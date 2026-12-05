@@ -503,8 +503,8 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
         })
     );
 
-    // A hit and its regeneration's schedule stay with the player, and with it alone: Alice's
-    // ability of 50 in a PvP world, both on the spawn.
+    // A hit stays with the player, and with it alone, and leaves its regeneration's clock, which
+    // runs from its first tick: Alice's ability of 50 in a PvP world, both on the spawn.
     let at = std::time::Instant::now();
     let hub = t.hub;
     t.registry
@@ -531,7 +531,7 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
     let hurt = Health {
         now: after,
         max: 250.0,
-        regen_at: Some(at + crate::common::tuning().combat.regen_period),
+        regen_at: None,
     };
     assert_eq!(after, 200.0);
     assert_eq!(t.registry.player_health(SessionId(2)), Some(hurt));

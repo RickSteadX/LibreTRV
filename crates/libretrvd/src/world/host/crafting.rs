@@ -36,6 +36,7 @@ use tracing::{debug, error, warn};
 
 use super::{Delivery, ProgressRefusal, SessionId, WorldEvent, WorldHost, unlocks};
 use crate::protocol::{self, CraftingChange, messages as wire};
+use crate::world::content::EventSchedule;
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's crafting.
 pub(crate) const CRAFTING_KEY: &str = "crafting";
@@ -113,6 +114,11 @@ impl WorldHost {
         let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
         let completed = |id: &str| super::golden_thread::completed(member, id);
         let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
+        let events =
+            (self.live_events.as_deref()).map(|events| events.at(self.registry.wall_ms(now)));
+        let scheduled = |event: &str, live_only| {
+            (events.as_ref()).is_some_and(|events| events.holds(event, live_only))
+        };
         let request = CraftRequest {
             recipe,
             count,
@@ -122,6 +128,7 @@ impl WorldHost {
             lacks: &lacks,
             completed: &completed,
             tagged: &tagged,
+            scheduled: &scheduled,
         };
         match self.registry.begin_craft(session, &request, now) {
             Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),
@@ -130,6 +137,19 @@ impl WorldHost {
                 self.count_refused(&refusal);
             }
         }
+    }
+
+    /// Sets the live events ([`EventSchedule`]): each entry shows them at its time
+    /// ([`WorldHost::live_events_body`]) and a craft of an event's recipe is checked by them.
+    pub(crate) fn set_live_events(&mut self, events: Option<Arc<EventSchedule>>) {
+        self.live_events = events;
+    }
+
+    /// The `scheduledeventservice`'s 0x2FA at `now`, the entry's events brought up to it; `None`
+    /// without them, when the entry's goes as captured.
+    pub(crate) fn live_events_body(&self, now: std::time::Instant) -> Option<Vec<u8>> {
+        let events = self.live_events.as_deref()?;
+        Some(events.at(self.registry.wall_ms(now)).body())
     }
 
     /// `session`'s player's `Interrupt ()` at `now`: its craft ends after the items due

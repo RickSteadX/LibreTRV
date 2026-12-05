@@ -69,11 +69,14 @@ pub struct WorldContent {
     /// given.
     pub multipliers: Multipliers,
     /// The loot pools' styles by item type, each appearance's type its item type's where it
-    /// names none, which a made piece draws its look from ([`crate::drops::piece`]); empty unless
-    /// read or given.
+    /// names none, which an admin's random piece draws its look from; empty unless read or given.
     pub styles: BTreeMap<i64, Vec<Appearance>>,
-    /// The display names of the items and the loot pools' looks, the tower's texts and the clubs'
-    /// answers, from the language table; empty unless given ([`WorldContent::find_items`] then
+    /// The same styles by item type and by their group in the pool (`Legendary`, `Highlands`,
+    /// `Hat Style Vault`, ...), which a made piece draws its look from
+    /// ([`crate::drops::look_of`]); empty unless read or given.
+    pub style_groups: BTreeMap<i64, BTreeMap<String, Vec<Appearance>>>,
+    /// The display names of the items and the loot pools' looks, the tower's texts and the names
+    /// of a club's world, from the language table; empty unless given ([`WorldContent::find_items`] then
     /// matches prefabs alone).
     pub names: BTreeMap<String, String>,
     /// What each mob of the data's roster is from its prefab ([`crate::mobs::MobKind::of`]),
@@ -141,6 +144,8 @@ pub struct WorldContent {
     pub star_bar: StarBarTiers,
     /// The weekdays' Daily Bonus stat rows ([`DailyBonuses`]); empty unless read or given.
     pub daily_bonus: DailyBonuses,
+    /// The club levels (`prefabs/club/levels`); none unless read or given.
+    pub club_levels: libretrv_content::tables::ClubLevels,
     /// The hourly challenges and their daily claims ([`Challenges`]); empty unless read or given.
     pub challenges: Challenges,
     /// The New Player Rewards' days ([`LoginSchedule`]); none unless read or given.
@@ -210,6 +215,7 @@ impl WorldContent {
             mastery: MasteryTable::default(),
             multipliers: Multipliers::default(),
             styles: BTreeMap::new(),
+            style_groups: BTreeMap::new(),
             names: BTreeMap::new(),
             mob_kinds: BTreeMap::new(),
             abilities: AbilityUses::default(),
@@ -234,6 +240,7 @@ impl WorldContent {
             claims: Claims::default(),
             star_bar: StarBarTiers::default(),
             daily_bonus: DailyBonuses::default(),
+            club_levels: libretrv_content::tables::ClubLevels::default(),
             challenges: Challenges::default(),
             new_player: None,
             floor_sets: FloorSets::default(),
@@ -507,7 +514,7 @@ impl WorldContent {
         // LibreTRV's own items over their prefabs (data/custom_items.yaml).
         let catalog = crate::custom_items::CustomItems::builtin().apply(catalog);
         let pools = AppearancePools::load(install)?;
-        let styles = styles_by_item_type(&pools);
+        let (styles, style_groups) = styles_by_item_type(&pools);
         let looks = pools
             .pools
             .iter()
@@ -525,18 +532,12 @@ impl WorldContent {
             .list
             .iter()
             .flat_map(|challenge| &challenge.levels);
-        // The clubs' answers, whose text the server sends.
-        let clubs = crate::clubs::line_keys().into_iter();
-        // And the names of a club's world.
-        let clubs = clubs.chain(crate::club_world::keys::ALL).map(str::to_owned);
-        let clubs: Vec<String> = clubs.collect();
         let names = catalog
             .items
             .iter()
             .map(|item| &item.name_key)
             .chain(looks)
             .chain(&tower)
-            .chain(&clubs)
             .chain(tiers.map(|level| &level.name))
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .chain(crate::custom_items::CustomItems::builtin().english_names(&catalog))
@@ -602,7 +603,7 @@ impl WorldContent {
             let mob = data.mob(id).name.as_str();
             tracing::warn!(
                 mob,
-                "a roster mob's move the engine does not run swings as today's"
+                "a roster mob's move the engine does not run: trvd lands it, or fires its projectile"
             );
         }
         let throw_points = ThrowPoints::load(install)?;
@@ -664,6 +665,7 @@ impl WorldContent {
             mastery,
             multipliers: Multipliers::load(install)?,
             styles,
+            style_groups,
             names,
             mob_kinds,
             abilities,
@@ -688,6 +690,7 @@ impl WorldContent {
             claims,
             star_bar,
             daily_bonus: DailyBonuses::load(install)?,
+            club_levels: libretrv_content::tables::ClubLevels::load(install)?,
             challenges,
             new_player: LoginSchedule::load(install)?,
             floor_sets,
@@ -905,28 +908,41 @@ fn world_prefabs(
 }
 
 /// The styles of `pools` by the item type each pool is of, its file named after the type's
-/// `KItemType` name (`hat`, `weapon_staff`), each appearance's type the item type's where it
-/// names none, the appearance type of the same name (FACT, `FUN_1407d4990`): the styles every
-/// made piece draws from, dropped, crafted, from a vault or an admin's grant.
-fn styles_by_item_type(pools: &AppearancePools) -> BTreeMap<i64, Vec<Appearance>> {
+/// `KItemType` name (`hat`, `weapon_staff`), each appearance's type the item type's where it names
+/// none, the appearance type of the same name (FACT, `FUN_1407d4990`): every style of a type in
+/// its pool's order, and the same by group.
+#[allow(clippy::type_complexity)] // the two fields' own types
+fn styles_by_item_type(
+    pools: &AppearancePools,
+) -> (
+    BTreeMap<i64, Vec<Appearance>>,
+    BTreeMap<i64, BTreeMap<String, Vec<Appearance>>>,
+) {
     let named = |all: &[(i64, &str)], name: &str| {
         let mut all = all.iter();
         all.find(|(_, own)| own.eq_ignore_ascii_case(name))
             .map(|(value, _)| *value)
     };
-    let mut styles = BTreeMap::new();
+    let (mut styles, mut grouped) = (BTreeMap::new(), BTreeMap::new());
     for pool in &pools.pools {
         let Some(kind) = named(item_type::ALL, &pool.name) else {
             continue;
         };
         let own = item_type::name(kind).and_then(|name| named(appearance_type::ALL, name));
-        let looks = pool.appearances().cloned().map(|mut look| {
-            if look.appearance_type == appearance_type::NONE {
-                look.appearance_type = own.unwrap_or(appearance_type::NONE);
-            }
-            look
-        });
-        styles.insert(kind, looks.collect());
+        let mut all = Vec::new();
+        let groups: &mut BTreeMap<String, Vec<Appearance>> = grouped.entry(kind).or_default();
+        for group in &pool.groups {
+            let looks = group.appearances.iter().cloned().map(|mut look| {
+                if look.appearance_type == appearance_type::NONE {
+                    look.appearance_type = own.unwrap_or(appearance_type::NONE);
+                }
+                look
+            });
+            let looks: Vec<Appearance> = looks.collect();
+            all.extend(looks.iter().cloned());
+            groups.entry(group.name.clone()).or_default().extend(looks);
+        }
+        styles.insert(kind, all);
     }
-    styles
+    (styles, grouped)
 }

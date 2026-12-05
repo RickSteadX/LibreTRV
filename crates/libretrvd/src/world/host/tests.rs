@@ -1513,58 +1513,85 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
     assert_eq!(sent, expected.map(|frame| vec![(frame, world)]));
 }
 
-/// A Hard vault's Titan Souls come with its first opening of the week alone.
+/// A Hard vault's Titan Souls come with a member's first `souls_per_week` openings of its floor
+/// in a week: three with shadow_tower.yaml's key at 3, the first alone without the key, and again
+/// the next week.
 #[test]
-fn a_members_first_vault_of_the_week_drops_its_souls_and_a_second_that_week_none() {
+fn a_vaults_souls_come_with_a_members_first_souls_per_week_openings_of_the_week() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_world::ItemStack;
+    use libretrv_world::locks::VaultKit;
     use libretrv_world::tower::Difficulty;
 
-    const SOUL: &str = "item/crafting/zq_soul";
+    // The shipped file without the key, and with it at 3; floor 3's vault at Hard of each.
+    const TOWER: &str = include_str!("../../../../../data/shadow_tower.yaml");
+    const SOUL: &str = "item/crafting/titansoul";
+    let keyed = |line: &&str| line.starts_with("souls_per_week:");
+    assert_eq!(TOWER.lines().filter(keyed).count(), 1);
+    let absent = TOWER.lines().filter(|line| !keyed(line));
+    let absent: String = absent.map(|line| format!("{line}\n")).collect();
+    let three = format!("{absent}souls_per_week: 3\n");
+    let vault = |text: &str| {
+        let data = TowerData::parse(text).unwrap();
+        VaultKit::of(&data, 3, Difficulty::Hard).unwrap()
+    };
+    let (three, absent) = (vault(&three), vault(&absent));
+    assert_eq!(three.souls, vec![ItemStack::new(SOUL, 3)]);
     let soul = ItemDef {
         category: "Currency".into(),
         stackable: true,
-        name_key: "$zq_soul".into(),
+        name_key: "$titansoul".into(),
         ..ItemDef::new(SOUL)
     };
     let content = Arc::unwrap_or_clone(tables::placeholder());
     let mut content = content.with_items(ItemCatalog::from_items(vec![soul]));
     let names = &mut content.names;
     names.insert(EARNED.into(), "Earned: {0} ({1})".into());
-    names.insert("$zq_soul".into(), "Zq Soul".into());
+    names.insert("$titansoul".into(), "Titan Soul".into());
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let alice = f.account("Alice");
-    let (mut reader, _) = f.join(1, alice, 41);
-    let event = WorldEvent::VaultOpened {
-        floor: 3,
-        difficulty: Difficulty::Hard,
-        souls: vec![ItemStack::new(SOUL, 3)],
-        at: f.spawn,
-    };
-    let line = protocol::world_line("Earned: Zq Soul (3)");
-    let mut open = |f: &mut Fixture| {
-        drain(&mut reader);
+    let (alices, bobs) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alices, 41);
+    let (mut to_bob, _) = f.join(2, bobs, 42);
+    let line = protocol::world_line("Earned: Titan Soul (3)");
+    // Session `n`'s member through `kit`'s vault: whether it was told the souls, and how many it
+    // holds.
+    let open = |f: &mut Fixture, to: &mut OutboxReader, n: u64, kit: &VaultKit| {
+        drain(to);
+        let event = WorldEvent::VaultOpened {
+            floor: kit.floor,
+            difficulty: kit.difficulty,
+            souls: kit.souls.clone(),
+            souls_per_week: kit.souls_per_week,
+            at: f.spawn,
+        };
         let opened = Outgoing {
-            to: SessionId(1),
-            event: event.clone(),
+            to: SessionId(n),
+            event,
         };
         let host = &mut f.host;
         host.route_engine(&mut f.store, vec![opened], Instant::now());
-        let lined = drain(&mut reader).contains(&line);
-        let held = f.host.registry().inventory(SessionId(1)).unwrap();
+        let lined = drain(to).contains(&line);
+        let held = f.host.registry().inventory(SessionId(n)).unwrap();
         (lined, held.count_of(SOUL))
     };
 
-    assert_eq!(open(&mut f), (true, 3));
-    assert_eq!(open(&mut f), (false, 3), "once a week");
+    let mut alice = |f: &mut Fixture| open(f, &mut to_alice, 1, &three);
+    let mut bob = |f: &mut Fixture| open(f, &mut to_bob, 2, &absent);
+
+    assert_eq!(alice(&mut f), (true, 3));
+    assert_eq!(alice(&mut f), (true, 6));
+    assert_eq!(alice(&mut f), (true, 9));
+    assert_eq!(alice(&mut f), (false, 9), "three a week");
     // The week turned: the store holds the souls given the week before.
     let mut given = Souls::default();
     let week_ago = crate::tower::now_ms() - 7 * 24 * 3_600_000;
-    assert!(given.take(3, Difficulty::Hard, week_ago));
+    assert!(given.take(3, Difficulty::Hard, week_ago, 3));
     f.host
-        .store_extra(&mut f.store, alice, SOULS_KEY, &given)
+        .store_extra(&mut f.store, alices, SOULS_KEY, &given)
         .unwrap();
-    assert_eq!(open(&mut f), (true, 6));
+    assert_eq!(alice(&mut f), (true, 12));
+    assert_eq!(bob(&mut f), (true, 3));
+    assert_eq!(bob(&mut f), (false, 3), "once a week");
 }
 
 /// The own 0x272 holds the week's clears with their times (OBSERVED, 103-463 capture).
@@ -3674,6 +3701,109 @@ fn crafting_fields(update: &RawMessage) -> Vec<(u64, libretrv_entity::Val)> {
         .collect()
 }
 
+/// The live events at an entry are the captured ones brought up to it: on 2026-12-05 the week's
+/// Chaos Chest is the Chaos Crafter's next item, after the weeks the captures show, and its recipe
+/// crafts then, not the week before.
+#[test]
+fn the_weeks_chaos_chest_is_live_and_its_recipe_crafts() {
+    use crate::world::content::live_events_testing::{body, event, lists, null};
+    use crate::world::content::{CHAOS_CRAFTER, EventSchedule};
+    use libretrv_content::tables::{Category, Recipe, RecipeItem, Station, StationBook};
+
+    const WEEK: i64 = 7 * 86_400_000;
+    // Tuesdays 11:00 UTC: S1's week (2026-10-20), and 2026-12-01.
+    const CAPTURED: i64 = 1_792_494_000_000;
+    const DEC_1: i64 = CAPTURED + 6 * WEEK;
+    let goldfish = "chaos_chest_pet_zq_goldfish";
+    let recipe = Recipe {
+        id: "recipe_zq_goldfish".into(),
+        inputs: vec![RecipeItem {
+            prefab: ZQ_ORE.into(),
+            count: 1,
+            ..RecipeItem::default()
+        }],
+        results: vec![RecipeItem {
+            prefab: ZQ_RING.into(),
+            count: 1,
+            ..RecipeItem::default()
+        }],
+        needs_station: true,
+        batch_max: 1,
+        event: goldfish.into(),
+        ..Recipe::default()
+    };
+    let bench = Station {
+        profession: -1,
+        categories: vec![Category {
+            name: "zq".into(),
+            recipes: vec![recipe.id.clone()],
+        }],
+        ..Station::default()
+    };
+    let mut f = crafting_fixture_with(bench.clone(), vec![recipe]);
+    let poop = "chaos_chest_pet_zq_poop";
+    let week = || event("ChaosChest", poop, [CAPTURED, CAPTURED + WEEK], "zq/poop");
+    let captured = body(vec![null(), week()], vec![week()], Vec::new());
+    let stations = StationBook::from_stations([(CHAOS_CRAFTER.to_owned(), bench)]);
+    let recipes = &f.host.registry.content().recipes;
+    let schedule = EventSchedule::new(&captured, recipes, &stations).unwrap();
+    f.host.set_live_events(Some(Arc::new(schedule)));
+    let (station, _to_alice, _) = at_station(&mut f, 1);
+    let held = |f: &Fixture| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        (inventory.count_of(ZQ_ORE), inventory.count_of(ZQ_RING))
+    };
+    let start = Instant::now();
+    let craft = |f: &mut Fixture, wall: i64| {
+        f.host.registry.set_wall_clock(start, wall);
+        f.host.begin_craft(
+            &mut f.store,
+            SessionId(1),
+            "recipe_zq_goldfish",
+            1,
+            station as i64,
+            start,
+        );
+        f.host
+            .think(&mut f.store, start + Duration::from_millis(40));
+        f.host.live_events_body(start).map(|body| lists(&body))
+    };
+
+    // Friday 2026-11-20: the capture's last week, its item not yet out.
+    let lists = craft(&mut f, DEC_1 - 2 * WEEK + 3 * 86_400_000).unwrap();
+    let carpet = (
+        "chaos_chest_mount_carpet_ace".to_owned(),
+        DEC_1 - 2 * WEEK,
+        DEC_1 - WEEK,
+    );
+    assert_eq!(lists[1], [carpet]);
+    assert_eq!(held(&f), (1, 0), "refused: its event never ran");
+
+    // Saturday 2026-12-05: the Chaos Crafter's first item, after the Megacore's week.
+    let lists = craft(&mut f, DEC_1 + 4 * 86_400_000 + 3_600_000).unwrap();
+    let live = (goldfish.to_owned(), DEC_1, DEC_1 + WEEK);
+    assert_eq!(lists[1], std::slice::from_ref(&live), "the events on");
+    assert_eq!(lists[0], [(String::new(), 0, 0), live], "the Welcome slots");
+    let past: Vec<(&str, i64)> = lists[2]
+        .iter()
+        .map(|(id, at, _)| (id.as_str(), *at))
+        .collect();
+    let megacore = "chaos_chest_lootbox_chaos_megacore";
+    let ran = [poop, megacore, "chaos_chest_mount_blastflower_bell"];
+    let ran = ran.into_iter().chain([
+        "chaos_chest_pet_caterpillar_duck",
+        "chaos_chest_mount_carpet_ace",
+        megacore,
+    ]);
+    let weeks = (0..).map(|week| CAPTURED + week * WEEK);
+    assert_eq!(
+        past,
+        ran.zip(weeks).collect::<Vec<_>>(),
+        "the weeks that ran"
+    );
+    assert_eq!(held(&f), (0, 1), "made: its event is on");
+}
+
 /// A craft starts at the next tick and ends with its notice, as S1's portal craft did.
 #[test]
 fn a_craft_starts_at_the_next_tick_and_ends_with_its_notice() {
@@ -4522,6 +4652,7 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
             prefab: String::new(),
         },
         item_type: item_type::HAT,
+        group: String::new(),
     };
     let players = PlayerBuilder::synthetic();
     let looks = players.looks().clone().with_style(style);
@@ -4574,6 +4705,196 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
         .deconstruct(&mut f.store, SessionId(1), &request)
         .unwrap();
     assert_eq!(granted(drain(&mut to_alice)), wanted[1..]);
+}
+
+/// A dropped piece is its look all the way (the owner's report of 2026-12-05: the pick-up line,
+/// the bag and the Collections each named another item). Rolled over a loot prefab of its type,
+/// its cube and its bag slot carry it whole with an empty path and the look's model and name, as
+/// the official server sent every dropped piece; its pick-up line names the look, and the Loot
+/// Collector collects the look's style, not the prefab's.
+#[test]
+fn a_dropped_piece_is_its_look_on_the_ground_in_the_line_in_the_bag_and_in_the_collection() {
+    use crate::world::content::{PlayerBuilder, Style};
+    use libretrv_content::tables::upgrade_station::DECONSTRUCTOR;
+    use libretrv_content::tables::{Appearance, Equip, Gear, ItemCatalog, ItemDef, Material};
+    use libretrv_content::tables::{Station, UpgradeStation, YieldRule, appearance_type};
+    use libretrv_content::tables::{collection_type, item_rarity, item_type, slot_type};
+    use libretrv_entity::{Change, ComponentView, EmbeddedEntity, EntityView, UpdateView, Val};
+    use libretrv_world::drops::LookFrom;
+    use libretrv_world::inventory::{ContainerKind, global_slot};
+
+    const PIECE: &str = "equipment/zq_loot_hat";
+    let collector = Station {
+        profession: -1,
+        upgrades: Some(UpgradeStation {
+            kind: DECONSTRUCTOR,
+            offers: Vec::new(),
+        }),
+        ..Station::default()
+    };
+    let mut content = crafting_content(collector, Vec::new());
+    // A loot prefab of the hat type with its own name and model, and a style of the Legendary
+    // group the pieces it carries wear.
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_zq_hat_name".into(),
+        blueprint: Some("zq_prefab.blueprint".into()),
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new(PIECE)
+    };
+    let appearance = |blueprint: &str, name: &str| Appearance {
+        blueprint: blueprint.into(),
+        name_key: name.into(),
+        description_key: String::new(),
+        appearance_type: appearance_type::HAT,
+        tags: Vec::new(),
+        prefab: String::new(),
+    };
+    let look = appearance("zq_look.blueprint", "$zq_look_name");
+    let items = content.items.items.iter().cloned().chain([hat]).collect();
+    content = content.with_items(ItemCatalog::from_items(items));
+    let legendary = [("Legendary".to_owned(), vec![look.clone()])].into();
+    content.style_groups = [(item_type::HAT, legendary)].into();
+    let rule = YieldRule {
+        fixed: vec![Material {
+            prefab: ZQ_ORE.into(),
+            count: 1,
+        }],
+        ..YieldRule::default()
+    };
+    content.deconstruct =
+        (content.deconstruct).with_table(item_type::HAT, DECONSTRUCTOR, "hat", vec![rule]);
+    let content = Arc::new(content);
+    // Both models are styles players may own.
+    let style = |appearance| Style {
+        appearance,
+        item_type: item_type::HAT,
+        group: String::new(),
+    };
+    let players = PlayerBuilder::synthetic();
+    let looks = players.looks().clone().with_style(style(look.clone()));
+    let looks = looks.with_style(style(appearance("zq_prefab.blueprint", "")));
+    let entry = Arc::new(HubEntry::synthetic_with(players.with_looks(looks), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::clone(&content));
+    let (station, mut to_alice, _) = at_station(&mut f, 1);
+
+    // What a whole item shows: its path, model and name.
+    let shows = |item: &EmbeddedEntity| {
+        let body = |wire| {
+            &item
+                .components
+                .iter()
+                .find(|(at, _)| *at == wire)
+                .unwrap()
+                .1
+        };
+        let core = libretrv_content::binfab::parse_sections(body(0x00));
+        let path = core.sections[0]
+            .get(0)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let text = |wire, field| match ComponentView::parse(wire, body(wire))
+            .unwrap()
+            .get(0, field)
+        {
+            Some(Val::Str(text)) => text,
+            other => panic!("{wire:#x} f{field}: {other:?}"),
+        };
+        (path.unwrap(), text(0x4a, 0), text(0x62, 1))
+    };
+    let looked = (String::new(), look.blueprint.clone(), look.name_key.clone());
+
+    // The roll: a Legendary hat drawn outside any biome, in its rarity's style.
+    let def = content.items.get(PIECE).unwrap();
+    let from = LookFrom::Fell {
+        drawn: item_rarity::LEGENDARY,
+        biome: None,
+    };
+    let piece = libretrv_world::drops::piece(&content, def, (item_rarity::LEGENDARY, 0), from, 1);
+    let piece = piece.unwrap();
+    assert_eq!(piece.data.look(), Some(&look));
+    // It falls at Alice's feet and waits: its cube carries it whole.
+    let at = [f.spawn[0] + 40.0, f.spawn[1], f.spawn[2]];
+    let drop = libretrv_world::LootDrop {
+        owner: SessionId(1),
+        at: libretrv_world::Position::new(at[0], at[1], at[2]),
+        items: vec![piece],
+    };
+    let now = Instant::now();
+    let dropped = f.host.registry.drop_loot(f.hub, drop, now).unwrap();
+    f.host.route(dropped.events, None);
+    let told = drain(&mut to_alice);
+    let spawn = told
+        .iter()
+        .find(|m| m.type_id == wire::WorldSpawnEntity::TYPE_ID)
+        .unwrap();
+    let cube =
+        EntityView::parse_lenient(spawn.field(1).unwrap().value.as_bytes().unwrap()).unwrap();
+    let Some(Val::Entity(inside)) = cube.component(0x00).unwrap().get(1, 6) else {
+        panic!("not a cube of a whole item");
+    };
+    assert_eq!(shows(&inside), looked, "the cube");
+
+    // Looted, it lands in the bag whole, and the line a moment later names the look.
+    let later = now + Data::builtin().tuning().loot.pickup_after + Duration::from_millis(10);
+    assert_eq!(f.host.loot(SessionId(1), 0, later), 1);
+    let bag = protocol::container_wire(ContainerKind::Adventure);
+    let slots = drain(&mut to_alice).into_iter().filter_map(|m| {
+        let run = m.field(1)?.value.as_bytes()?.to_vec();
+        let update = UpdateView::parse(&run).ok()?;
+        Some(update.component(bag)?.patch(0, 0)?.entries)
+    });
+    let held = slots.flatten().find_map(|(_, change)| match change {
+        Change::Update(Val::Obj(slot)) => match slot.get(0, 0) {
+            Some(Val::Entity(item)) => Some(item.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(
+        shows(&held.expect("no whole item in the bag")),
+        looked,
+        "the bag"
+    );
+    let noticed = later + Data::builtin().tuning().loot.notice_after + Duration::from_millis(10);
+    f.host.think(&mut f.store, noticed);
+    let line = protocol::queued_text(41, &[(look.name_key.clone(), 1, false)]);
+    assert!(
+        drain(&mut to_alice).contains(&line),
+        "no line naming the look"
+    );
+
+    // At the Loot Collector it gives the look's style.
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (kind, at, _) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == PIECE)
+        .unwrap();
+    let request = Deconstruct {
+        operation: Operation::Collect,
+        items: vec![(global_slot(kind, at).unwrap(), 1)],
+        station: station as i64,
+    };
+    f.host
+        .deconstruct(&mut f.store, SessionId(1), &request)
+        .unwrap();
+    let collected = &f.host.members[&SessionId(1)].collected;
+    let owns = |key| collected.holds(collection_type::EQUIPMENT_APPEARANCE, key);
+    assert!(owns("zq_look.blueprint") && !owns("zq_prefab.blueprint"));
 }
 
 /// A fish at the Loot Collector pays its `_ver1` rule (and a trophy's warp seeds), joins the Fish
@@ -9063,6 +9384,17 @@ fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
     assert_eq!(drain(&mut to_bob), [cancel]);
 }
 
+/// `content` with its dungeons' bosses all bosses: no spot draws Cursed Skulls in place of one
+/// (`libretrv_world::skulls`).
+pub(crate) fn without_skulls(
+    content: Arc<libretrv_world::WorldContent>,
+) -> Arc<libretrv_world::WorldContent> {
+    use libretrv_world::data::SkullShares;
+    let mut content = Arc::unwrap_or_clone(content);
+    content.data = Arc::new(Data::clone(&content.data).with_skulls(SkullShares::NONE));
+    Arc::new(content)
+}
+
 /// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle.
 pub(crate) fn one_room_kits() -> libretrv_world::dungeons::Kits {
     let (kit, source) = one_room("room", 4);
@@ -9217,7 +9549,7 @@ fn a_lair_clear_tells_those_in_it_the_quest_is_complete_before_its_experience() 
         dungeons: one_room_kits(),
         ..AdventureGrounds::blank()
     };
-    let content = tables::placeholder();
+    let content = without_skulls(tables::placeholder());
     let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let adept = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
@@ -9266,6 +9598,111 @@ fn a_lair_clear_tells_those_in_it_the_quest_is_complete_before_its_experience() 
         bob_told.extend(drain(&mut to_bob));
     }
     assert!(!bob_told.contains(&line));
+}
+
+/// A lair's boss quest is spawned with its dungeon, its region round its boss's cell holding the
+/// player beside it, so the HUD lists it there (FACT `FUN_1403c7490`), its objective naming its
+/// boss; its boss's death ends it in one frame, after the chest at its rewards point:
+/// `QuestRewardsGranted` there and the controller's end (OBSERVED, the na capture's lair ends; the
+/// owner's item 6: no quest showed in a dungeon).
+#[test]
+fn a_lairs_boss_quest_shows_round_its_boss_and_ends_with_its_death() {
+    use libretrv_entity::{ComponentView, EntityView, Val};
+    use libretrv_world::dungeon_runs::stand;
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = without_skulls(tables::placeholder());
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let cell = dungeon.spots()[0].1;
+    let here = stand(cell);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.moved(1, [here[0] + 1.5, here[1], here[2]]);
+    drain(&mut to_alice);
+    let mut now = Instant::now();
+    f.host.think(&mut f.store, now);
+    let woke = drain(&mut to_alice);
+    // The quest: kind 0x4E, its controller's region a cylinder (2) round the boss's cell, its
+    // objective the boss's prefab and name key, born.
+    let spawns: Vec<Vec<u8>> = woke
+        .iter()
+        .filter_map(|m| Some(wire::WorldSpawnEntity::from_raw(m).ok()?.entity.to_vec()))
+        .collect();
+    let quests: Vec<EntityView> = (spawns.iter())
+        .filter_map(|blob| EntityView::parse(blob).ok())
+        .filter(|entity| entity.kind() == 0x4e && entity.component(0xc2).is_some())
+        .collect();
+    let [entity] = &quests[..] else {
+        panic!("one quest: {}", quests.len());
+    };
+    let quest = &entity.id().cast_unsigned();
+    let controller = entity.component(0xc0).unwrap();
+    let Some(Val::Obj(region)) = controller.field(9) else {
+        panic!("{:?}", controller.field(9));
+    };
+    assert_eq!(region.get(0, 2), Some(&Val::Int(2)));
+    let centre: Vec<f32> = cell.iter().map(|&v| v as f32).collect();
+    assert_eq!(region.get(0, 3), Some(&Val::Floats(centre)));
+    assert_eq!(controller.field(10), Some(Val::Int(6)));
+    let kill = entity.component(0xc2).unwrap();
+    let boss = kill.field(0);
+    assert!(
+        matches!(&boss, Some(Val::Str(path)) if path.starts_with("npc/")),
+        "{boss:?}"
+    );
+    assert!(matches!(kill.field(1), Some(Val::Str(name)) if name.starts_with('$')));
+    assert_eq!(kill.field(3), Some(Val::Bool(true)));
+    // Struck down: the chest at the rewards point, then `QuestRewardsGranted` there and the
+    // controller's end.
+    let mut told = Vec::new();
+    for _ in 0..5_000 {
+        now += Duration::from_millis(10);
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+        f.host.think(&mut f.store, now);
+        told.extend(drain(&mut to_alice));
+        if told.contains(&protocol::world_line(protocol::QUEST_COMPLETE_LINE)) {
+            break;
+        }
+    }
+    let rewards = [cell[0] as f32 + 0.5, cell[1] as f32, cell[2] as f32 - 0.5];
+    let granted = told.iter().position(|m| {
+        let Ok(event) = wire::WorldNetEvent::from_raw(m) else {
+            return false;
+        };
+        let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+        event.entity_id == *quest
+            && event.event_name == net_event::QUEST_REWARDS_GRANTED
+            && params == [Param::Vec3f(rewards)]
+    });
+    let granted = granted.expect("the rewards granted");
+    let chest = told.iter().position(|m| {
+        let Ok(spawn) = wire::WorldSpawnEntity::from_raw(m) else {
+            return false;
+        };
+        spawn.asset_path.as_deref() == Some("gameplay/chest_quest_standard_small")
+    });
+    assert!(
+        chest.is_some_and(|chest| chest < granted),
+        "the chest first"
+    );
+    let ended = deltas(&told[granted..], *quest, 0xc0).iter().any(|body| {
+        let delta = ComponentView::parse_delta(0xc0, body).unwrap();
+        delta.get(0, 12) == Some(Val::Bool(true))
+    });
+    assert!(ended, "the controller's end");
 }
 
 #[test]
@@ -9370,6 +9807,111 @@ fn the_sky_realms_map_keeps_its_arrival_in_every_update() {
     assert_eq!(records(&entry).first(), Some(&outpost));
     let update = marked_map_of(&f.host.registry, world).unwrap();
     assert_eq!(records(&update).first(), Some(&outpost));
+}
+
+/// A dungeon past the world map's first rings (`MAP_RINGS` of the spawn's hex) joins the map as a
+/// player comes near it: an update of the map service inserts its cell with its record, and a
+/// player who comes later has it in the whole map (the owner's ghost dungeons: a boss and a chest,
+/// no record on the map).
+#[test]
+fn a_dungeon_past_the_maps_first_rings_joins_the_map_as_a_player_comes_near() {
+    use crate::world::content::{DUNGEON_LAIR, DUNGEON_MAP};
+    use libretrv_entity::{Body, Change, ComponentView, EntityBuilder, Val};
+    use libretrv_world::adventure::dungeons::{MAP_REACH, MAP_RINGS};
+    use libretrv_world::dungeon_runs::stand;
+    // The official map service's entity (OBSERVED, aw and na), its body empty.
+    const SERVICE: u64 = 22;
+    let mut service = EntityBuilder::new(0x36, SERVICE.cast_signed());
+    service.push_raw(DUNGEON_MAP, Body::new(DUNGEON_MAP).unwrap().encode());
+    let entry = HubEntry::synthetic(None).unwrap();
+    let entry = Arc::new(entry.with_sent_service(SERVICE, service.assemble().into()));
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = tables::placeholder();
+    let mut f = Fixture::start_with_grounds(None, entry, None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    // A lair one ring past the map's first rings.
+    let instance = f.host.registry.instance(f.hub).unwrap();
+    let ground = instance.adventure_ground().unwrap();
+    let size = ground.layout().hex_size();
+    let far = ground.spawn_hex().ring(MAP_RINGS + 1);
+    let dungeon = far.into_iter().find_map(|hex| {
+        let [x, z] = hex.centre(size);
+        let at = Some([x as i32, z as i32]);
+        let placed = f.host.place_dungeon(&mut f.store, admin, f.hub, "lair", at);
+        placed.ok().map(|(_, dungeon, _)| dungeon)
+    });
+    let dungeon = dungeon.expect("a hex past the rings that takes a lair");
+    let spot = dungeon.record_spot();
+    let record = (
+        Some(Val::Int(DUNGEON_LAIR)),
+        Some(Val::Ints(spot.iter().map(|&v| i64::from(v)).collect())),
+    );
+    let records_of = |cell: &Val| -> Vec<(Option<Val>, Option<Val>)> {
+        let Val::Obj(cell) = cell else {
+            return Vec::new();
+        };
+        let Some(Val::List(records)) = cell.get(0, 0) else {
+            return Vec::new();
+        };
+        let records = records.iter().filter_map(|record| match record {
+            Val::Obj(record) => Some((record.get(0, 0).cloned(), record.get(0, 1).cloned())),
+            _ => None,
+        });
+        records.collect()
+    };
+    let whole = |body: &[u8]| -> Vec<(Option<Val>, Option<Val>)> {
+        let view = ComponentView::parse(DUNGEON_MAP, body).unwrap();
+        let Some(Val::Map(cells)) = view.field(0) else {
+            return Vec::new();
+        };
+        cells
+            .iter()
+            .flat_map(|(_, cell)| records_of(cell))
+            .collect()
+    };
+    let before = marked_map_of(&f.host.registry, f.hub).unwrap();
+    assert!(
+        !whole(&before).contains(&record),
+        "the map lists it from the load"
+    );
+    // Alice comes within the map's reach of its record: the update inserts its cell with it.
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let here = stand(spot);
+    let off = MAP_REACH - 40.0;
+    f.moved(1, [here[0] + off, here[1], here[2]]);
+    drain(&mut to_alice);
+    f.host.think(&mut f.store, Instant::now());
+    let told = drain(&mut to_alice);
+    let inserted: Vec<(Option<Val>, Option<Val>)> = deltas(&told, SERVICE, DUNGEON_MAP)
+        .iter()
+        .filter_map(|body| {
+            ComponentView::parse_delta(DUNGEON_MAP, body)
+                .ok()?
+                .patch(0, 0)
+        })
+        .flat_map(|patch| patch.entries)
+        .flat_map(|(_, change)| match change {
+            Change::Replace(cell) => records_of(&cell),
+            Change::Update(_) => Vec::new(),
+        })
+        .collect();
+    assert!(inserted.contains(&record), "{inserted:?}");
+    // Bob, who comes later, has it in the whole map his entry sends.
+    let bob = f.account("Bob");
+    let (mut to_bob, joined) = f.join(2, bob, 42);
+    let mut told = joined;
+    told.extend(drain(&mut to_bob));
+    let bodies = deltas(&told, SERVICE, DUNGEON_MAP);
+    assert!(bodies.iter().any(|body| whole(body).contains(&record)));
 }
 
 /// `world.place_object`: an admin places a community chest, by its item or its object, as the
@@ -20938,7 +21480,8 @@ fn souls_boss_clears_and_known_recipes_pay_their_badges() {
         .item
         .id;
     drain(&mut to_alice);
-    f.host.consume_item(&mut f.store, SessionId(1), id.0 as i64);
+    f.host
+        .consume_soul_item(&mut f.store, SessionId(1), id.0 as i64);
     let shown = think(&mut f, &mut to_alice);
     let consumed = shown
         .iter()

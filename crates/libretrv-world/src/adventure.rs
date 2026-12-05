@@ -1070,6 +1070,22 @@ impl AdventureGround {
     pub fn new(world: TierWorld, template: ShellTemplate) -> Result<Self, WorldError> {
         let recipe = world.recipe()?;
         recipe.validate()?;
+        let spawn = recipe.spawn(world.seed);
+        Ok(Self::of_recipe(world, recipe, spawn, template))
+    }
+
+    /// The ground of `recipe` with `world`'s seed and tier, players arriving at `spawn` (x and z
+    /// in blocks), its columns' chunks taking their fixed parts from `template`: a ground no
+    /// adventure world's recipe makes, a club's world's ([`crate::club_world`]). The recipe is
+    /// taken as it is, unchecked; its layout's cell seeds are the recipe's
+    /// ([`Recipe::layout`]).
+    #[must_use]
+    pub fn of_recipe(
+        world: TierWorld,
+        recipe: Recipe,
+        spawn: [f32; 2],
+        template: ShellTemplate,
+    ) -> Self {
         let layout = ZoneLayout::new(&recipe.layout(), world.seed);
         let seed = mix(u64::from(world.seed) ^ 0xAD7E_4E70_0000_0001);
         let rows: Vec<&'static BiomeGen> = recipe.zones.iter().map(ZoneRecipe::row).collect();
@@ -1118,8 +1134,7 @@ impl AdventureGround {
             }
         }
         let spawn_hex = recipe.spawn_hex(world.seed);
-        let [sx, sz] = recipe.spawn(world.seed);
-        let spawn = [f64::from(sx), f64::from(sz)];
+        let spawn = spawn.map(f64::from);
         let mut ground = Self {
             world,
             recipe,
@@ -1176,10 +1191,10 @@ impl AdventureGround {
             let island = sky::SkyGround::new(land, ore, row.surface, row.stone, spawn_column);
             ground.plateau = island.spawn_floor();
             ground.sky = Some(Arc::new(island));
-            return Ok(ground);
+            return ground;
         }
         ground.settle_plateau();
-        Ok(ground)
+        ground
     }
 
     /// Works out the plateau's base and its arrival floor from the spawn zone's shape.

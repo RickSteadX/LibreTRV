@@ -145,6 +145,9 @@ pub struct Held {
     pub parts: BTreeMap<String, i64>,
     /// Whether it was completed (base f2 = 1, OBSERVED); kept until the next entry.
     pub done: bool,
+    /// The club whose world a club adventure was taken in, which its completion raises
+    /// (`crate::clubs` module `xp`); 0 for none (ours, kept with the record).
+    pub club: i64,
 }
 
 /// A player's adventures: those it holds, its completions, the one tracked and the day's counts.
@@ -296,6 +299,11 @@ pub enum Event<'a> {
         /// The rank now.
         rank: i64,
     },
+    /// It placed a block of this prefab: `blockplaced`, by its prefabs where it names some.
+    BlockPlaced {
+        /// The block's prefab.
+        prefab: &'a str,
+    },
     /// It summoned a mount: `mounttype`.
     Mounted,
     /// It claimed a cornerstone plot: `cornerstoneClaimed`.
@@ -327,6 +335,10 @@ pub struct Completion {
     pub counted: bool,
     /// The category's count today after it.
     pub count: i64,
+    /// The club it was taken for ([`Held::club`]); 0 for none.
+    pub club: i64,
+    /// Its experience (the activity's field 11, whole).
+    pub experience: i64,
 }
 
 /// Whether `name` is `list`'s, ASCII case ignored.
@@ -382,7 +394,10 @@ fn advanced(
                 i64::from(listed(&objective.targets, id))
             }
         }
-        ("interacted", Event::Interacted { prefab }) => i64::from(takes(objective, prefab, &[])),
+        ("interacted", Event::Interacted { prefab })
+        | ("blockplaced", Event::BlockPlaced { prefab }) => {
+            i64::from(takes(objective, prefab, &[]))
+        }
         ("activeui", Event::ActiveUi { name }) => {
             let ui = objective.ui.as_deref().unwrap_or_default();
             i64::from(ui.eq_ignore_ascii_case(name))
@@ -670,7 +685,7 @@ impl Adventurer {
         let activity = book.get(id)?;
         let held = self.get_mut(id).filter(|held| !held.done)?;
         held.done = true;
-        let category = held.category;
+        let (category, club) = (held.category, held.club);
         let id = held.id.clone();
         let limit_of = if category == activity_category::CLUB_GUEST {
             activity_category::CLUB
@@ -698,6 +713,8 @@ impl Adventurer {
             paid: cap.is_none_or(|cap| before < cap),
             counted,
             count: self.count(category),
+            club,
+            experience: activity.experience.max(0.0) as i64,
         })
     }
 

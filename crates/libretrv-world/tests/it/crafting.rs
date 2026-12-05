@@ -142,6 +142,7 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
+        scheduled: &|_, _| false,
     };
     let held = |t: &Harness, prefab| t.registry.inventory(SessionId(1)).unwrap().count_of(prefab);
 
@@ -206,6 +207,7 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
+        scheduled: &|_, _| false,
     };
     let now = Instant::now();
     for (refused, why) in [
@@ -334,6 +336,7 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
+        scheduled: &|_, _| false,
     };
 
     let (veteran, once) = (craft("recipe_zq_veteran"), craft("recipe_zq_daily"));
@@ -400,6 +403,7 @@ fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
             lacks: &|_| None,
             completed,
             tagged: &|_| false,
+            scheduled: &|_, _| false,
         };
         t.registry
             .begin_craft(SessionId(1), &request, Instant::now())
@@ -584,7 +588,8 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
         .with_class_gear(BTreeMap::from([("icemage".into(), wears.clone())]))
         .with_prefabs(Prefabs::from_prefabs(gearcraft_tree()));
     content.recipes = RecipeBook::from_recipes([recipe.clone()]);
-    content.styles = BTreeMap::from([(item_type::WEAPON_STAFF, styles.clone())]);
+    let crafted = BTreeMap::from([("GearcraftingMagic".into(), styles.clone())]);
+    content.style_groups = BTreeMap::from([(item_type::WEAPON_STAFF, crafted)]);
     let content = Arc::new(content);
     let factory = flat_worlds(&content.blocks);
     let store = Store::open_in_memory().unwrap();
@@ -603,6 +608,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
+        scheduled: &|_, _| false,
     };
     for (session, rank) in [(1, 2000), (2, 100)] {
         let (account, at) = (t.account(&format!("Mage{session}")), SessionId(session));
@@ -668,7 +674,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
 }
 
 /// The install's Radiant hat gearcraft at power rank 2,000 and Brightforge gives an ice mage a
-/// Radiant 3, 4 or 5 hat at the crafted stars, and a made hat a style of the hat pool.
+/// Radiant 3, 4 or 5 hat at the crafted stars, and a made hat one of the Gearcrafting styles.
 #[test]
 fn the_installs_radiant_hat_gearcraft_gives_a_radiant_3_to_5_hat() {
     let Some(root) = crate::common::install_root() else {
@@ -710,12 +716,17 @@ fn the_installs_radiant_hat_gearcraft_gives_a_radiant_3_to_5_hat() {
         );
     }
     let hat = content.pick_piece(Some(item_type::HAT), 1).unwrap();
-    let made =
-        libretrv_world::drops::piece(&content, hat, item_rarity::RADIANT3, stars, 1).unwrap();
+    let crafted = libretrv_world::drops::LookFrom::Crafted;
+    let rarity = (item_rarity::RADIANT3, stars);
+    let made = libretrv_world::drops::piece(&content, hat, rarity, crafted, 1).unwrap();
     let ItemData::Gear(piece) = made.data else {
         panic!("no rolled hat");
     };
-    assert!(content.styles[&item_type::HAT].contains(&piece.look.unwrap()));
+    let look = piece.look.unwrap();
+    assert!(
+        look.blueprint.starts_with("2024/equipment/crafted_hat_"),
+        "{look:?}"
+    );
 }
 
 const VAULT: &str = "item/lootbox/zq_vault";
@@ -1019,6 +1030,7 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
             lacks: &|_| None,
             completed: &|_| false,
             tagged: &|_| false,
+            scheduled: &|_, _| false,
         };
         assert_eq!(
             t.registry.begin_craft(SessionId(1), &request, now),
@@ -1120,6 +1132,7 @@ fn the_enhancer_puts_the_gearcraft_tag_on() {
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
+        scheduled: &|_, _| false,
     };
     assert_eq!(t.registry.begin_craft(at, &craft, start), Ok(1));
     t.registry.tick(start + ms(40));

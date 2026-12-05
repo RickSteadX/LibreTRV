@@ -355,7 +355,8 @@ pub(crate) fn made(
                 };
                 let def = content.pick_piece_of(wears, seed);
                 let made = def.and_then(|def| {
-                    crate::drops::piece(content, def, rarity, stars, seed.rotate_left(17))
+                    let from = crate::drops::LookFrom::Crafted;
+                    crate::drops::piece(content, def, (rarity, stars), from, seed.rotate_left(17))
                 });
                 pieces.extend(made);
             }

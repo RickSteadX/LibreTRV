@@ -9,16 +9,20 @@
 # writes the per-message notes and cite again.
 CHAT_CHANNEL_LIST:
   fields:
-    - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
-    - {num: 1, name: unknown_1, kind: list, items: {kind: string}, optional: true, sensitive: personal}
+    - {num: 0, name: channel_name, kind: string, optional: true, sensitive: personal, notes: 'the channel, the {0} of $Chat_ListHeading
+        (FACT FUN_1404bfdc0)'}
+    - {num: 1, name: players, kind: list, items: {kind: string}, optional: true, sensitive: personal, notes: 'the names in it, a line
+        each (FACT FUN_1404bfdc0)'}
 CHAT_CHANNEL_LIST_REQUEST:
-  fields: [{num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}]
+  fields:
+    - {num: 0, name: channel_name, kind: string, optional: true, sensitive: personal, notes: 'the channel /chatlist names, else the
+        chat''s current one (FACT FUN_1401f73d0)'}
 CHAT_ERROR:
   fields:
     - {num: 0, name: code, kind: int, int: i32, optional: true, notes: 'the error the client shows in #INFO: 0 ChannelDoesNotExist,
         1 PlayerOffline, 2 TargetDND, 3 MasteryRequiredForChat, 4 InvalidForChannel, 5 SpamReported, 6 TooManyChannels,
         7 MasteryRequiredToJoin, 8 TooManyMessages, 9 MuteInChannel, 10 TextTooLong, 11 UnknownError (FACT FUN_1404bf840)'}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
+    - {num: 1, name: argument, kind: string, optional: true, sensitive: personal, notes: 'the {0} of the error''s text (FACT FUN_1404bf840)'}
     - {num: 2, name: unknown_2, kind: int, int: i32, optional: true}
 CLUB_COMMAND:
   fields:
@@ -43,7 +47,8 @@ CLUB_STATE:
     - {num: 2, name: removed, kind: bool, optional: true, notes: 'true: the local player is out of the club, which the client
         drops with $Club_LocalPlayerRemoved; false or absent: the club is added or replaced in the cache (FACT FUN_1402357c0)'}
 DO_NOT_DISTURB:
-  fields: [{num: 0, name: unknown_0, kind: bool, optional: true}]
+  fields: [{num: 0, name: on, kind: bool, optional: true, notes: 'the mode asked (/dnd sends the opposite of the client''s), and
+        the mode the answer sets (FACT FUN_14046acb0, FUN_14024dfa0)'}]
 DO_NOT_DISTURB_STATUS:
   fields:
     - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
@@ -436,10 +441,6 @@ EXE_03918F8D:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
     - {num: 2, name: unknown_2, kind: bool, optional: true}
-EXE_0396F19F:
-  fields:
-    - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
 EXE_03A01A55:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1889,12 +1890,19 @@ REQUEST_FAILED:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: result, optional: true, sensitive: personal}
+SLASH_COMMAND:
+  fields:
+    - {num: 0, name: command, kind: string, optional: true, sensitive: personal, notes: 'the typed command''s name, lowercased;
+        one the client has no command of its own for, so any word typed after a slash (FACT FUN_14043f280, FUN_140404650)'}
+    - {num: 1, name: arguments, kind: string, optional: true, sensitive: personal, free_text: true, notes: 'the rest of the
+        typed line after the name, trimmed (FACT FUN_14043f280)'}
 SLASH_COMMAND_LIST:
   fields:
-    - {num: 0, name: unknown_0, kind: list, items: {kind: string}, optional: true, sensitive: personal}
-    - {num: 1, name: unknown_1, kind: list, items: {kind: struct}, optional: true}
+    - {num: 0, name: commands, kind: list, items: {kind: string}, optional: true, sensitive: personal, notes: 'the server''s command names, which
+        the chat autocomplete adds to the client''s own (FACT FUN_1403076f0)'}
+    - {num: 1, name: unknown_1, kind: list, items: {kind: struct}, optional: true, notes: not read by the client (FACT FUN_1403076f0)}
 SLASH_COMMAND_LIST_REQUEST:
-  fields: [{num: 0, name: unknown_0, kind: int, int: i32, optional: true}]
+  fields: [{num: 0, name: unknown_0, kind: int, int: i32, optional: true, notes: 0 (FACT FUN_1403077f0)}]
 SOCIAL_ACTION_BY_NAME:
   fields: [{num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}]
 SOCIAL_CHANGE:

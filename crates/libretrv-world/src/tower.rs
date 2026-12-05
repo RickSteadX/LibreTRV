@@ -308,6 +308,10 @@ pub struct TowerData {
     pub floor_types: Vec<FloorType>,
     pub dream_monster: String,
     pub vault: Vault,
+    /// How many of a member's openings of a floor's vault at a difficulty pay its souls in a tower
+    /// week ([`crate::locks::Souls`]); 1 without the key, the official count.
+    #[serde(default = "official_souls_per_week")]
+    pub souls_per_week: u32,
     /// By difficulty, the key its vault takes beside its prefab's, and its sign's two keys.
     pub keys: [String; 3],
     pub signs: [[String; 2]; 3],
@@ -343,6 +347,11 @@ pub struct TowerData {
 }
 
 const TOWER_YAML: &str = include_str!("../../../data/shadow_tower.yaml");
+
+/// A floor's souls once a week (WIKI, the Titans' pages: "for the first time each week").
+fn official_souls_per_week() -> u32 {
+    1
+}
 
 impl TowerData {
     /// The data file built into the binary.
@@ -673,6 +682,47 @@ impl Tower {
         } else {
             pads.with_stations(self.source.as_ref(), 0)
         }
+    }
+
+    /// A run of floor `floor` at `difficulty` whose one dungeon is of the pool's kit `name` (ASCII
+    /// case ignored), drawn by `seed` as [`TowerPlan::of`] draws a room's, then the floor's
+    /// Pinnacle, as [`Tower::run`] makes a floor's run: the dungeon sweep's (`tower.run`).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for a kit the pool lacks, a floor the tower lacks, or a kit
+    /// or Pinnacle that gives no room, and as [`Pads::new`].
+    pub fn kit_floor_run(
+        &self,
+        name: &str,
+        floor: usize,
+        difficulty: Difficulty,
+        seed: u64,
+        marks: &[TowerArrival],
+    ) -> Result<Pads, WorldError> {
+        let invalid = |what: &str| WorldError::InvalidContent(format!("tower kit {name}: {what}"));
+        let kit = self
+            .pool
+            .iter()
+            .find(|kit| kit.name.eq_ignore_ascii_case(name));
+        let kit = kit.ok_or_else(|| invalid("not the pool's"))?;
+        let at = floor.checked_sub(1).filter(|&at| at < self.pinnacles.len());
+        let at = at.ok_or_else(|| invalid("no such floor"))?;
+        let mut draw = draws(seed);
+        let layout = drawn_layout(kit, &mut draw, 1).ok_or_else(|| invalid("gives no room"))?;
+        let types = self.data.floor_types.len() as u64;
+        let kind = draw().checked_rem(types).map_or(0, |kind| kind as usize);
+        let pinnacle = &self.pinnacles[at];
+        let top = drawn_layout(pinnacle, &mut draw, 0);
+        let top = top.ok_or_else(|| invalid("its floor's Pinnacle gives no room"))?;
+        let level = self.levels[at][difficulty as usize].levels[0];
+        let level = u8::try_from(level).unwrap_or(0);
+        let rooms = [(Arc::clone(kit), layout), (Arc::clone(pinnacle), top)];
+        let pads = Pads::new(rooms, self.source.as_ref())?;
+        let kinds = vec![RoomKind::Dungeon(kind), RoomKind::Pinnacle(floor)];
+        let pads = pads.with_runs(level, kinds, &self.data, marks);
+        let pads = pads.with_stations(self.source.as_ref(), 1)?;
+        Ok(pads.of_floor(floor, difficulty, &self.data))
     }
 
     /// The arrival a player at `at` in a room of `pads`, a run of this tower's, marks

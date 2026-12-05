@@ -55,6 +55,12 @@ const MIGRATIONS: &[Migration] = &[
     migration!(27, "0027_tutorial.sql"),
     migration!(28, "0028_signup.sql"),
     migration!(29, "0029_club_zone_builders.sql"),
+    migration!(30, "0030_club_fixture_auto_pay.sql"),
+    migration!(31, "0031_club_progress.sql"),
+    migration!(32, "0032_club_fixtures.sql"),
+    migration!(33, "0033_club_heroes.sql"),
+    migration!(34, "0034_club_gaps.sql"),
+    migration!(35, "0035_world_terraforms.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -161,10 +167,16 @@ mod tests {
                 "chest_items",
                 "chunk_edits",
                 "claims",
+                "club_accounts",
                 "club_blocks",
                 "club_chest_items",
+                "club_donations",
+                "club_fixtures",
+                "club_heroes",
+                "club_log",
                 "club_members",
                 "club_ranks",
+                "club_vaults",
                 "club_zone_builders",
                 "club_zones",
                 "clubs",
@@ -188,6 +200,7 @@ mod tests {
                 "wallet_ledger",
                 "wallets",
                 "world_dungeons",
+                "world_terraforms",
                 "worlds",
             ]
         );

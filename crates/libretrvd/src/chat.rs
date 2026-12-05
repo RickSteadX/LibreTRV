@@ -23,6 +23,19 @@
 //! A line on any other channel, and a line from a player in no world, is not relayed. A line is
 //! never logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
 //!
+//! A whisper (`/whisper` and its aliases w, t and tell, FACT `FUN_1401f7e60`) is a line on
+//! [`protocol::WHISPER_CHANNEL`] with its addressee's name in `CHAT_MESSAGE` field 5: it goes to
+//! the player online of that name, without regard to case, as a player's line on that channel,
+//! and back to the sender as its copy, which the client shows as `To: <name>: <text>`
+//! ([`whisper`]; FACT `FUN_1404bf2c0`). A name online nowhere gets `$ChatError_PlayerOffline`.
+//! The addressee's session notes the sender, whom its `/reply` answers ([`reply`], crate::slash).
+//! A player marked offline (`/hide`, `SD_SET_PRESENCE {0: 0}`, answered `$LS_MarkedOffline`) is
+//! offline to whispers and lists; one in do-not-disturb mode (`/dnd`) refuses them with
+//! `$ChatError_TargetDND` (WIKI: "players cannot whisper or invite you").
+//!
+//! `/chatlist` lists the players on a channel ([`channel_list`]), `/leave` leaves a global one
+//! ([`leave`]).
+//!
 //! | Command | What it does |
 //! |---|---|
 //! | `!help` | lists the commands and the names `!spawn` takes |
@@ -56,6 +69,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use libretrv_admin::{PrefabPath, TowerDifficulty};
+use libretrv_codec::RawMessage;
 use libretrv_content::kiwi::Cell;
 use libretrv_store::{AccountId, Actor};
 use libretrv_world::clubs::ClubId;
@@ -1151,7 +1165,7 @@ pub(crate) async fn spawn_titan(
 }
 
 /// The tower's difficulty an admin named.
-fn tower_difficulty(difficulty: TowerDifficulty) -> Difficulty {
+pub(crate) fn tower_difficulty(difficulty: TowerDifficulty) -> Difficulty {
     match difficulty {
         TowerDifficulty::Normal => Difficulty::Normal,
         TowerDifficulty::Hard => Difficulty::Hard,
@@ -1293,13 +1307,27 @@ pub(crate) async fn relay(
     text: &str,
     channel: &str,
 ) -> Result<(), ConnError> {
+    match spread(shared, session, text, channel).await {
+        Some(echo) => conn.send(&echo).await,
+        None => Ok(()),
+    }
+}
+
+/// [`relay`]'s line to those who hear it; returns the speaker's copy, `None` for a line not
+/// relayed.
+pub(crate) async fn spread(
+    shared: &Shared,
+    session: &Session,
+    text: &str,
+    channel: &str,
+) -> Option<RawMessage> {
     if text.trim().is_empty() {
         debug!("an empty chat line; not relayed");
-        return Ok(());
+        return None;
     }
     let Some(audience) = audience(session, channel) else {
         debug!("a chat line on a channel trvd does not relay");
-        return Ok(());
+        return None;
     };
     let account = session.account.id;
     let speaker = shared
@@ -1311,7 +1339,7 @@ pub(crate) async fn relay(
         .await;
     let Ok(Some(speaker)) = speaker else {
         debug!("a chat line from a player in no world; not relayed");
-        return Ok(());
+        return None;
     };
     let mut heard = 0;
     match &audience {
@@ -1358,9 +1386,7 @@ pub(crate) async fn relay(
             }
         }
         Audience::Club(club) => {
-            let Some(listeners) = crate::clubs::chat_listeners(shared, session, *club) else {
-                return Ok(());
-            };
+            let listeners = crate::clubs::chat_listeners(shared, session, *club)?;
             for listener in listeners {
                 if listener.post_line(protocol::player_line(
                     listener.id,
@@ -1379,13 +1405,117 @@ pub(crate) async fn relay(
         heard,
         "chat line relayed"
     );
-    conn.send(&protocol::player_line(
+    Some(protocol::player_line(
         session.id,
         &speaker.name,
         text,
         channel,
     ))
-    .await
+}
+
+/// `session`'s whisper `text` to the player online named `to` (module docs): the addressee's
+/// client gets it, and this returns what the sender's gets, its copy or
+/// `$ChatError_PlayerOffline`. Never logs the text or the names.
+pub(crate) fn whisper(shared: &Shared, session: &Session, to: &str, text: &str) -> RawMessage {
+    let named = |other: &Arc<Session>| shown_name(other).eq_ignore_ascii_case(to.trim());
+    let addressee = shared.registry.in_world_sessions().into_iter().find(named);
+    match addressee {
+        Some(addressee) => whisper_to(session, &addressee, text),
+        None => {
+            debug!(session = session.id, "a whisper to nobody online");
+            protocol::chat_error(session.id, protocol::CHAT_PLAYER_OFFLINE)
+        }
+    }
+}
+
+/// `/reply`'s whisper `text` (crate::slash): to the account whose whisper reached `session`'s
+/// client last, while it is online; else `$ChatError_PlayerOffline` (ours: the wiki's "will
+/// begin a new whisper" has no form trvd knows).
+pub(crate) fn reply(shared: &Shared, session: &Session, text: &str) -> RawMessage {
+    let addressee =
+        (session.last_whisperer()).and_then(|account| shared.registry.in_world(account));
+    match addressee {
+        Some(addressee) => whisper_to(session, &addressee, text),
+        None => {
+            debug!(session = session.id, "a reply to nobody online");
+            protocol::chat_error(session.id, protocol::CHAT_PLAYER_OFFLINE)
+        }
+    }
+}
+
+fn whisper_to(session: &Session, addressee: &Session, text: &str) -> RawMessage {
+    let own = shown_name(session);
+    let name = shown_name(addressee);
+    if addressee.id != session.id {
+        if addressee.hidden() {
+            debug!(session = session.id, "a whisper to a player marked offline");
+            return protocol::chat_error(session.id, protocol::CHAT_PLAYER_OFFLINE);
+        }
+        if addressee.dnd() {
+            debug!(
+                session = session.id,
+                "a whisper to a player in do-not-disturb mode"
+            );
+            return protocol::chat_error_about(session.id, protocol::CHAT_TARGET_DND, &name);
+        }
+        let line = protocol::player_line(addressee.id, &own, text, protocol::WHISPER_CHANNEL);
+        if !addressee.post_line(line) {
+            debug!(
+                session = session.id,
+                "a whisper could not be queued; dropped"
+            );
+        }
+        addressee.whispered_by(session.account.id);
+    }
+    debug!(session = session.id, "whisper delivered");
+    protocol::whisper_echo(session.id, &own, &name, text)
+}
+
+/// `/chatlist`'s answer for `channel` (`CHAT_CHANNEL_LIST_REQUEST`, module docs): the names of
+/// the players online on it, by name, those marked offline left out but the asker; its world's
+/// say and world channels hold every player of its world (ours: the official reach of say is
+/// UNKNOWN). A club's channel gets `$ChatError_InvalidForChannel` (ours), one trvd does not relay
+/// for the player `$ChatError_ChannelDoesNotExist`.
+pub(crate) fn channel_list(shared: &Shared, session: &Session, channel: &str) -> RawMessage {
+    let Some(audience) = audience(session, channel) else {
+        return protocol::chat_error_about(session.id, protocol::CHAT_NO_CHANNEL, channel);
+    };
+    let world = session.assignment().world;
+    let on = |other: &Session| match &audience {
+        Audience::Say | Audience::World => other.assignment().world == world,
+        Audience::Global(language) => other.global_channel(language).is_some(),
+        Audience::Club(_) => false,
+    };
+    if matches!(audience, Audience::Club(_)) {
+        return protocol::chat_error(session.id, protocol::CHAT_INVALID_FOR_CHANNEL);
+    }
+    let online = shared.registry.in_world_sessions().into_iter();
+    let shown = online.filter(|other| other.id == session.id || !other.hidden());
+    let mut names: Vec<String> = shown
+        .filter(|other| on(other))
+        .map(|o| shown_name(&o))
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    protocol::channel_list(session.id, channel, names)
+}
+
+/// `/leave`'s answer for `channel` (`NM_CHANNEL_LEFT`): a global channel the player joined is
+/// left and confirmed as a world change confirms one (module docs); its world's channels and a
+/// club's get `$ChatError_InvalidForChannel` (ours), any other `$ChatError_ChannelDoesNotExist`.
+pub(crate) fn leave(session: &Session, channel: &str) -> RawMessage {
+    if session.leave_channel(channel) {
+        debug!(session = session.id, "global chat channel left");
+        return protocol::left_channel(session.id, channel);
+    }
+    match audience(session, channel) {
+        Some(_) => protocol::chat_error(session.id, protocol::CHAT_INVALID_FOR_CHANNEL),
+        None => protocol::chat_error_about(session.id, protocol::CHAT_NO_CHANNEL, channel),
+    }
+}
+
+/// The name `session`'s player goes by, as `NM_USERNAME` gave it to its client.
+pub(crate) fn shown_name(session: &Session) -> String {
+    protocol::account_name(session.account.label.as_deref(), session.account.id.0)
 }
 
 /// Answers a `!` line of an account in `admin.chat_accounts`: carries the command out, logs its

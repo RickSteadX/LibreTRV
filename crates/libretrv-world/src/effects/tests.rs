@@ -1591,6 +1591,8 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
         vec![
             modifier(8, op::ADD, 50.0, "testhaste"),
             modifier(2, op::MULTIPLY, 2.0, "testhaste"),
+            // The rig's players have no HealthRegen, without which none comes back.
+            modifier(4, op::ADD, 10.0, "testhaste"),
         ],
         false,
     )]);
@@ -1648,6 +1650,89 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
             .effects()
             .is_empty()
     );
+}
+
+/// The client predicts a player's health between the server's updates by its own health tick
+/// (FACT `FUN_1408c2810`): a second gives 0.1 × HealthRegen plus, with HealthRegen above 0, 0.005
+/// × its most, each an f32 product, and a HealthRegen held at 0 gives nothing. Every update
+/// trvd sends lands on that prediction, from the hit on, through a hold and up to the most.
+#[test]
+fn a_hurt_players_updates_land_on_its_clients_prediction_and_stand_while_its_regen_is_held_at_0() {
+    let mut rig = Rig::new([
+        stats(
+            "abilities/test/regen",
+            NEVER,
+            vec![modifier(4, op::ADD, 250.0, "testregen")],
+            true,
+        ),
+        stats(
+            "abilities/test/still",
+            2.0,
+            vec![modifier(4, op::MULTIPLY, 0.0, "teststill")],
+            true,
+        ),
+    ]);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.apply(alice, alice, None, "abilities/test/regen", Via::Applier, 0);
+    let regen = (rig.registry.stats(SessionId(1)).unwrap()).value(crate::stats::HEALTH_REGEN);
+    let most = rig.registry.player_health(SessionId(1)).unwrap().max;
+    assert_eq!((regen, most), (250.0, 1000.0));
+    // The client's second: 25 + 5.
+    let per_second = f64::from(regen * 0.1_f32) + f64::from(most.trunc() as f32 * 0.005_f32);
+    assert_eq!(per_second, 30.0);
+    // Its first tick starts its clock; Bob's 300 at once leaves it at 700.
+    rig.registry.tick(rig.at(0));
+    rig.hurt_by_bob(0);
+    let hurt = rig.registry.player_health(SessionId(1)).unwrap().now;
+    assert_eq!(hurt, 700.0);
+    // Every tick of 40 ms for 14 s; the hold of HealthRegen × 0 from 2.2 s, for 2 s.
+    let (mut updates, mut lifted, still) = (Vec::new(), None, "abilities/test/still");
+    for ms in (40..=14_000).step_by(40) {
+        if ms == 2_240 {
+            rig.apply(alice, alice, None, still, Via::Applier, 2_200);
+        }
+        for event in to(&rig.registry.tick(rig.at(ms)), 1) {
+            match event {
+                WorldEvent::HealthRegenerated {
+                    entity,
+                    health,
+                    full,
+                } if *entity == alice => updates.push((ms, *health, *full)),
+                WorldEvent::EffectRemoved { holder, .. } if *holder == alice => lifted = Some(ms),
+                _ => {}
+            }
+        }
+    }
+    let lifted = lifted.expect("the hold ended");
+    assert_eq!(lifted, 4_240, "the first tick past its end");
+    // Where the client is at `ms`: its regeneration ran from the hit to the hold and from the
+    // hold's end, up to its most.
+    let held = hurt + per_second * 2.2;
+    let predicted = |ms: u64| {
+        let ran = |from: u64, to: u64| to.saturating_sub(from) as f64 / 1000.0;
+        (hurt + per_second * (ran(0, ms.min(2_200)) + ran(lifted, ms))).min(most)
+    };
+    assert!(updates.len() >= 8, "{updates:?}");
+    for &(ms, health, full) in &updates {
+        assert!(
+            (health - predicted(ms)).abs() < 1e-6,
+            "{ms} ms: {health} where the client is at {}",
+            predicted(ms)
+        );
+        assert_eq!(full, health == most);
+        // Nothing comes back while held.
+        if (2_200..=lifted).contains(&ms) {
+            assert!((health - held).abs() < 1e-6);
+        }
+    }
+    // One update a regen period at most, the last the step to its most, then none.
+    let period = rig.registry.content().data.tuning().combat.regen_period;
+    let apart = |pair: &[(u64, f64, bool)]| pair[1].0 - pair[0].0 >= period.as_millis() as u64;
+    assert!(updates.windows(2).all(apart));
+    assert_eq!(updates.iter().filter(|update| update.2).count(), 1);
+    assert_eq!(updates.last().map(|update| update.2), Some(true));
+    assert_eq!(rig.registry.player_health(SessionId(1)).unwrap().now, most);
 }
 
 // intercepts at a removal, and class-bound effects

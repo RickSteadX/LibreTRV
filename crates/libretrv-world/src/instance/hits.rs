@@ -191,13 +191,20 @@ const DRAIN_LEAST: f64 = 1.0;
 const SAVE_GAP: Duration = Duration::from_secs(10);
 /// A death save comes at any time from at least this share of the most (FACT `FUN_1408c2750`).
 const SAVE_SHARE: f64 = 0.5;
+/// Health regenerates by stat 4 HealthRegen times this a second (FACT, the f32 0.1 of
+/// `FUN_1408c2810`).
+const REGEN_SCALE: f32 = 0.1;
+/// A player with HealthRegen above 0 also regenerates this share of its most a second (FACT, the
+/// f32 0.005 of `FUN_1408c2810`).
+const REGEN_MOST_SCALE: f32 = 0.005;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
 /// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
 /// it, as does a minion's drain (`Sim::drain_minion`), the death tails (`Sim::mob_dies`,
 /// `Sim::wound`, `Sim::prop_hit`, `Sim::minion_falls`) write 0, a knockout and a respawn make it
-/// the most, `restore` and `regen` raise it and `follow` clamps it. `max` is written by the
-/// birth, `follow` and the respawn alone.
+/// the most, `restore`, `regen` and `regenerate` raise it (`regenerate` lowers it too, for a
+/// HealthRegen below 0) and `follow` clamps it. `max` is written by the birth, `follow` and the
+/// respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
@@ -287,13 +294,38 @@ impl Vitals {
         }
     }
 
-    /// Raises `now` by `share` of its most, up to it: a player's regeneration, a mob's heal at home.
-    /// Only while it lives.
+    /// Raises `now` by `share` of its most, up to it: a mob's heal at home. Only while it lives.
     pub(crate) fn regen(&mut self, share: f64) -> f64 {
         debug_assert!(self.alive());
         self.now = (self.now + self.max * share).min(self.max);
         debug_assert!(self.alive(), "regenerated to 0 or less");
         self.now
+    }
+
+    /// `seconds` of a player's regeneration, as the client predicts it (FACT `FUN_1408c2810`, the
+    /// health tick every side runs each frame while health is above 0): `now` gains `seconds` ×
+    /// (`regen` × 0.1), `regen` its stat 4 HealthRegen, and while `regen` is above 0 also
+    /// `seconds` × (its most truncated × 0.005), each product an f32 as the exe's; below 1 it is
+    /// then 1, above its most its most. The exe's player kind alone gets the second term (its
+    /// entity's slot 14 returns 0; every other kind's a number above 0). A `regen` at 0, an
+    /// effect's HealthRegen × 0 for one, stops it; one below 0 wears it down to 1. Its most is
+    /// stat 2 itself where the exe's is truncated (ours: the client shows the whole number either
+    /// way). Whether `now` changed; nothing while it is dead.
+    pub(crate) fn regenerate(&mut self, seconds: f64, regen: f32) -> bool {
+        if !self.alive() {
+            return false;
+        }
+        let mut health = self.now + seconds * f64::from(regen * REGEN_SCALE);
+        if regen > 0.0 {
+            health += seconds * f64::from(self.max.trunc() as f32 * REGEN_MOST_SCALE);
+        }
+        let before = self.now;
+        self.now = if health < PLAYER_LEAST {
+            PLAYER_LEAST
+        } else {
+            health.min(self.max)
+        };
+        self.now != before
     }
 
     /// `amount` (none below 0) off `now`: what is left while it lives, which is above 0 and at
@@ -1388,8 +1420,8 @@ impl Sim {
     /// block (FACT `FUN_1408c2750`, whose 0x02 f12 world entry clears and a 0x2C4 sets). Else it
     /// dies (0, its regeneration stopped, its death begun), or with the deaths switch off it is
     /// knocked out, whole again and shown at 1; either forgets its last save (FACT `FUN_1408bfb90`:
-    /// f11 back to −10). A hurt or a save starts its regeneration `combat.regen_period_ms` on,
-    /// unless one is due sooner, and one that took 1 or more opens its hit window for
+    /// f11 back to −10). Its regeneration goes on through a hurt or a save, as the client's does
+    /// (`Instance::regenerate`), and one that took 1 or more opens its hit window for
     /// `combat.hit_window_ms` (module docs), unless a damage share `moved` it. A hit `saveless`, a
     /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
     /// chain's stays as it was). `None` for one not here.
@@ -1403,6 +1435,7 @@ impl Sim {
         let deaths = self.deaths;
         let player = self.players.get_mut(&session)?;
         let vitals = self.ents.vitals.get_mut(&player.entity)?;
+        player.regenerate(vitals, now);
         let before = vitals.now;
         let lived = vitals
             .lower(amount, PLAYER_LEAST)
@@ -1423,9 +1456,6 @@ impl Sim {
                 })
             });
         if let Some((after, wounded)) = lived {
-            if player.regen_at.is_none_or(|at| at <= now) {
-                player.regen_at = Some(now + combat.regen_period);
-            }
             if before - after >= 1.0 && !moved {
                 player.hit_window = Some(now + combat.hit_window);
             }
@@ -1437,7 +1467,6 @@ impl Sim {
             return Some((before, 1.0, Wounded::KnockedOut));
         }
         vitals.now = 0.0;
-        player.regen_at = None;
         player.death = Some(Death {
             at: now,
             allowed: false,
@@ -1617,6 +1646,13 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let mut events = Vec::new();
+        // A player's regeneration first, so that the heal adds to where its client is.
+        if let Some(&session) = self.ents.session.get(&target)
+            && let Some(player) = self.players.get_mut(&session)
+            && let Some(vitals) = self.ents.vitals.get_mut(&target)
+        {
+            player.regenerate(vitals, now);
+        }
         if let Some(vitals) = self.ents.vitals.get_mut(&target) {
             let amount = f64::from(heal.health_share) * vitals.max + heal.health as f64;
             let before = vitals.now();

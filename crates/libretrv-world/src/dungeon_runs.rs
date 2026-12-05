@@ -445,9 +445,10 @@ pub(crate) struct Run {
     pub(crate) boss: Option<EntityId>,
     /// Its mobs, the boss and its waves' among them.
     pub(crate) mobs: Vec<EntityId>,
-    /// A run's room's totems standing ([`crate::skulls`]).
+    /// Its totems standing: a run's room's, an adventure dungeon's skull spots'
+    /// ([`crate::skulls`]).
     pub(crate) totems: Vec<crate::skulls::Totem>,
-    /// Those gone whose quests ended, the quests kept.
+    /// A run's room's totems gone whose quests ended, the quests kept.
     pub(crate) ended_quests: Vec<crate::skulls::Totem>,
     /// A mob-less lair's Dark Heart ([`crate::dark_hearts`]).
     pub(crate) heart: Option<crate::dark_hearts::Heart>,
@@ -463,12 +464,14 @@ pub(crate) struct Run {
     pub(crate) quiet_since: Option<Instant>,
 }
 
-/// A part of a dungeon whose gates stand ([`crate::traps`]): their cells, and the quest spots
-/// whose quests open them once all have ended.
-#[derive(Debug, Clone)]
-pub(crate) struct Gated {
-    pub(crate) cells: Vec<BlockPos>,
-    pub(crate) quests: Vec<[i32; 3]>,
+/// A part of a dungeon whose gates stand ([`crate::traps::gated`]): their cells, and the quest
+/// spots whose quests open them once all have ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gated {
+    /// The gate cells.
+    pub cells: Vec<BlockPos>,
+    /// The quest spots (tag 3) whose quests open them; none, and they never open.
+    pub quests: Vec<[i32; 3]>,
 }
 
 /// A dungeon's prop, its prop store entry (`entities.rs`): what it is, its run and where a
@@ -488,6 +491,15 @@ pub(crate) struct RunProp {
 pub(crate) struct Runs {
     pub(crate) runs: BTreeMap<[i32; 3], Run>,
     pub(crate) cleared: BTreeSet<[i32; 3]>,
+    /// The adventure dungeons' bosses' quests, by the cell of their root's plug, each dungeon's
+    /// boss's first, standing until the world goes ([`crate::kill_quests`]).
+    pub(crate) quests: BTreeMap<[i32; 3], Vec<crate::kill_quests::Kill>>,
+    /// The dungeons past the map's first rings that players came near, with their hexes, in the
+    /// order found: the world map lists them after its own ([`crate::Instance::found_dungeons`]).
+    pub(crate) found: Vec<(
+        crate::zones::Hex,
+        std::sync::Arc<crate::dungeons::PlacedDungeon>,
+    )>,
     /// The dungeons whose teleporters stand ([`PortalPlan`]), by the cell of their root's plug.
     pub(crate) teleporters: BTreeSet<[i32; 3]>,
     /// The spots whose quests ended: a totem's, at its last wave's end ([`crate::skulls`]), or in

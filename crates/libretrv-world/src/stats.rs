@@ -26,6 +26,7 @@
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`]), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (trvd: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
+//! | [`Source::ClubFixtures`] | each fixture effect's own (`armor1fixturemods`) | the 0x110 mods of the primary club's active fixtures' tiers, outside world types 10, 12 and 17 ([`Granted::ClubFixtures`], [`crate::club_fixtures`]) | the effects' 0x110 (FACT inst); INFERRED that the server adds them, as gear's |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! The conveyance its player rides adds the movement modifiers of the kind it moves as
@@ -207,6 +208,9 @@ pub enum Source {
     Patron,
     /// The day's Daily Bonus stat rows; the host gives them ([`Granted::DailyBonus`]).
     DailyBonus,
+    /// The buffs of the player's primary club's active fixtures; the host gives them
+    /// ([`Granted::ClubFixtures`], [`crate::club_fixtures::buffs_of`]).
+    ClubFixtures,
     // The interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
@@ -238,7 +242,8 @@ impl Source {
             | Self::Gems
             | Self::Armor
             | Self::Patron
-            | Self::DailyBonus => true,
+            | Self::DailyBonus
+            | Self::ClubFixtures => true,
             Self::Cast(_) | Self::Effect(_) => false,
         }
     }
@@ -548,17 +553,6 @@ impl StatSheet {
             v = set;
         }
         limit(((v + b.add) * b.mul * b.sum).bound())
-    }
-
-    /// Whether an effect's modifiers ([`Source::Effect`]) bear on `stat` and hold it at 0 or below.
-    #[must_use]
-    pub(crate) fn held_down(&self, stat: usize) -> bool {
-        let on = |key: &u64| (self.modifiers.get(key)).is_some_and(|m| m.stat == stat as i64);
-        let by_effects = self
-            .sources
-            .iter()
-            .filter(|(s, _)| matches!(s, Source::Effect(_)));
-        by_effects.flat_map(|(_, keys)| keys).any(on) && self.value(stat) <= 0.0
     }
 
     /// Every stat ([`StatSheet::value`]).
@@ -881,6 +875,20 @@ pub fn collection_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> 
     modifiers
 }
 
+/// What owning a badge with a bonus adds (FACT, `FUN_14064ded0`, its list built by
+/// `FUN_14060fa20` and `FUN_14060f470`): its 0x256 modifiers with their own flags, then a power
+/// rank modifier of its key with an empty label, when it names a key. Unlike a collection
+/// bonus, nothing adds [`OWNED_CLASS`]: `FUN_1408f1fe0` ORs in 0 for a badge, 8 for a collectable.
+#[must_use]
+pub fn badge_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> Vec<Modifier> {
+    let mut modifiers = bonus.modifiers.clone();
+    if bonus.power_rank_key != 0 {
+        let rank = ranks.get(bonus.power_rank_key);
+        modifiers.push(power_rank_modifier(rank, &bonus.power_rank_label));
+    }
+    modifiers
+}
+
 /// What the gems socketed in a class's slots add (FACT, `FUN_140690ef0`): each gem's 0x82 field 1
 /// under [`GEM_LABEL`], in slot order, then one power rank modifier of `power_rank`, the sum of
 /// their gem power ranks (`FUN_140692290`), which the authority adds even when it is 0.
@@ -962,6 +970,8 @@ pub enum Granted {
     Patron,
     /// The day's Daily Bonus ([`Source::DailyBonus`]).
     DailyBonus,
+    /// The primary club's fixture buffs ([`Source::ClubFixtures`]).
+    ClubFixtures,
 }
 
 impl Granted {
@@ -971,6 +981,7 @@ impl Granted {
             Self::Chosen => Source::Chosen,
             Self::Patron => Source::Patron,
             Self::DailyBonus => Source::DailyBonus,
+            Self::ClubFixtures => Source::ClubFixtures,
         }
     }
 }
