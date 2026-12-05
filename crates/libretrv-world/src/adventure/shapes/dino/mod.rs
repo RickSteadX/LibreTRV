@@ -156,6 +156,10 @@ impl Shape for Dino {
         (self.canopy).map(|canopy| natural.height + canopy.top())
     }
 
+    fn canopy(&self) -> bool {
+        self.canopy.is_some()
+    }
+
     fn plants(&self, level: Level) -> Option<&'static [Plant]> {
         let plants = self.row.plants.as_ref()?;
         Some(match level {

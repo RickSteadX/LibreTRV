@@ -27,12 +27,12 @@ use serde::Deserialize;
 use self::levels::Levels;
 use self::water::{Carve, Water};
 use super::data::Soil;
-use super::toolbox::fbm::fbm_at;
+use super::toolbox::fbm::Fractal;
 use super::toolbox::{borders, soil};
 use super::{Build, ComposeAt, Layers, LiquidKind, SettleAt, Settled, Shape, ShapeRow};
 use crate::adventure::{AdventureGround, MAX_GROUND};
 use crate::columns::column_origin;
-use crate::worldgen::{mix, smoothstep};
+use crate::worldgen::smoothstep;
 
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
@@ -45,28 +45,6 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     match build.row.shape.as_str() {
         "levels" => Ok(Arc::new(LevelGround::new(build)?)),
         other => Err(format!("{}: no spires shape named {other}", build.key)),
-    }
-}
-
-/// One of trvd's value-noise fractals: `octaves` octaves from the wavelength `wave` (blocks),
-/// each next one at half the wavelength and half the weight, the sum over the weights' (-1 to 1;
-/// three octaves are the legacy ground's `fractal`, the survey's).
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fractal {
-    wave: f64,
-    #[serde(default = "three")]
-    octaves: u32,
-}
-
-fn three() -> u32 {
-    3
-}
-
-impl Fractal {
-    /// Its value at the point `(x, z)` in blocks, its lattice drawn from `seed` and `salt`.
-    fn at(&self, seed: u64, salt: u64, x: f64, z: f64) -> f64 {
-        fbm_at(mix(seed ^ salt), x, z, self.wave, self.octaves, 0.5)
     }
 }
 
@@ -209,6 +187,7 @@ impl Shape for LevelGround {
     }
 
     /// Flat levels and walls step by design.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }
@@ -229,19 +208,4 @@ impl Shape for LevelGround {
     fn tunnels(&self) -> f64 {
         self.row.tunnels()
     }
-}
-
-/// The cosine and sine of the turn `π·(u − ½)`, an ellipse's axis anywhere in a half turn, by
-/// their Taylor polynomials (within 5e-7 over the half turn; exactly rounded operations only).
-/// A copy of the frontier's (design wg2 section 5: shared code stays the family's).
-fn turn(u: f64) -> (f64, f64) {
-    let t = std::f64::consts::PI * (u - 0.5);
-    let t2 = t * t;
-    let sin = t
-        * (1.0
-            - t2 / 6.0
-                * (1.0 - t2 / 20.0 * (1.0 - t2 / 42.0 * (1.0 - t2 / 72.0 * (1.0 - t2 / 110.0)))));
-    let cos = 1.0
-        - t2 / 2.0 * (1.0 - t2 / 12.0 * (1.0 - t2 / 30.0 * (1.0 - t2 / 56.0 * (1.0 - t2 / 90.0))));
-    (cos, sin)
 }

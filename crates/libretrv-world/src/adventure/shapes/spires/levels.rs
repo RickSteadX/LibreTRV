@@ -7,7 +7,8 @@
 
 use serde::Deserialize;
 
-use super::{Fractal, turn};
+use super::Fractal;
+use crate::adventure::shapes::toolbox::detmath::turn;
 use crate::worldgen::{mix, smoothstep};
 
 /// The salts of its noises and lattice (ours).

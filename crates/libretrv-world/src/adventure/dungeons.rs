@@ -110,7 +110,7 @@ pub const NEAR_MARGIN: i32 = 64;
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
 /// ([`AdventureGround::profile`]); ours.
-pub const PLACING_VERSION: u32 = 7;
+pub const PLACING_VERSION: u32 = 8;
 
 /// The hexes the map's dungeon list covers: this many rings around the spawn's hex (ours).
 pub const MAP_RINGS: u32 = 6;
@@ -194,10 +194,12 @@ pub(super) struct DungeonPlan {
     /// Each hex's own draw worked out so far ([`Drawn`]).
     draws: Mutex<HashMap<Hex, Arc<Drawn>>>,
     /// Each hex's large dungeon as its draw places it, worked out so far
-    /// ([`AdventureGround::large_drawn`]).
+    /// ([`AdventureGround::large_sited`]).
     larges: Mutex<HashMap<Hex, Option<Arc<PlacedDungeon>>>>,
     /// Each hex's large dungeon that stands, worked out so far ([`AdventureGround::large_of`]).
     kept: Mutex<HashMap<Hex, Option<Arc<PlacedDungeon>>>>,
+    /// Each hex's square worked out so far ([`AdventureGround::large_square`]).
+    squares: Mutex<HashMap<Hex, Option<[i32; 2]>>>,
     near: Mutex<HashMap<(i32, i32), Nearby>>,
     cells: Mutex<CellsMemo>,
     /// The portals of each placed dungeon worked out so far, by its origin.
@@ -236,6 +238,7 @@ impl DungeonPlan {
             draws: Mutex::default(),
             larges: Mutex::default(),
             kept: Mutex::default(),
+            squares: Mutex::default(),
             near: Mutex::default(),
             cells: Mutex::default(),
             portals: Mutex::default(),
@@ -754,37 +757,46 @@ impl AdventureGround {
     }
 
     /// The large dungeon that stands in `hex` (module docs), worked out once a ground: the one its
-    /// draw places ([`AdventureGround::large_drawn`]) unless a hex within two rings draws one of a
-    /// higher rank within the tuning's `gap` of it ([`far_apart`]). An admin's kit placed in a hex
-    /// always stands and ranks above every draw; between draws, a draw of each hex's, then the
-    /// hexes' order. Only a hex whose square comes within the gap is worked out.
+    /// draw sites in its square ([`AdventureGround::large_sited`]) unless a hex within two rings
+    /// sites one of a higher rank within the tuning's `gap` of it ([`far_apart`]), then on its
+    /// ground ([`AdventureGround::grounded`]). The ranks weigh where the squares' layouts stand,
+    /// before any ground is read, so a large dungeon gives way even where the higher one's ground
+    /// then holds none (ours: half of those drawn give way, and reading their ground would cost a
+    /// world's load). An admin's kit placed in a hex always stands and ranks above every draw;
+    /// between draws, a draw of each hex's, then the hexes' order. Only a hex whose square comes
+    /// within the gap is worked out.
     pub(super) fn large_of(&self, hex: Hex) -> Option<Arc<PlacedDungeon>> {
         let memo = || (self.dungeons.kept.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = memo().get(&hex) {
             return found.clone();
         }
-        let gap = self.dungeons.tuning.gap;
-        let found = self.large_drawn(hex).filter(|large| {
-            if self.dungeons.placed.contains_key(&hex) {
-                return true;
-            }
-            let ([x0, z0], [x1, z1]) = large.extent();
-            let rank = self.large_rank(hex);
-            !hex.within_two().into_iter().skip(1).any(|other| {
-                let Some(low) = self.large_square(other) else {
-                    return false;
-                };
-                let high = low.map(|v| v + LARGE_SQUARE - 1);
-                let near = x1 + gap >= low[0]
-                    && x0 - gap <= high[0]
-                    && z1 + gap >= low[1]
-                    && z0 - gap <= high[1];
-                near && self.large_rank(other) > rank
-                    && (self.large_drawn(other)).is_some_and(|their| !far_apart(large, &their, gap))
-            })
-        });
+        let found = self
+            .large_sited(hex)
+            .filter(|large| self.dungeons.placed.contains_key(&hex) || !self.gives_way(hex, large))
+            .and_then(|large| self.grounded(PlacedDungeon::clone(&large)))
+            .map(Arc::new);
         memo().insert(hex, found.clone());
         found
+    }
+
+    /// Whether `large`, sited in `hex`, gives way to a large dungeon sited within the tuning's
+    /// `gap` of it by a hex within two rings, of a higher rank ([`AdventureGround::large_of`]).
+    fn gives_way(&self, hex: Hex, large: &PlacedDungeon) -> bool {
+        let gap = self.dungeons.tuning.gap;
+        let ([x0, z0], [x1, z1]) = large.extent();
+        let rank = self.large_rank(hex);
+        hex.within_two().into_iter().skip(1).any(|other| {
+            let Some(low) = self.large_square(other) else {
+                return false;
+            };
+            let high = low.map(|v| v + LARGE_SQUARE - 1);
+            let near = x1 + gap >= low[0]
+                && x0 - gap <= high[0]
+                && z1 + gap >= low[1]
+                && z0 - gap <= high[1];
+            near && self.large_rank(other) > rank
+                && (self.large_sited(other)).is_some_and(|their| !far_apart(large, &their, gap))
+        })
     }
 
     /// The rank of `hex`'s large dungeon among those near ([`AdventureGround::large_of`]).
@@ -794,10 +806,10 @@ impl AdventureGround {
         (self.dungeons.placed.contains_key(&hex), draw, hex)
     }
 
-    /// The large dungeon `hex`'s own draw places, worked out once a ground: an admin's kit placed
-    /// in it, else its biome's draw at its row's chance, `density` times, from the row's first
-    /// tier on.
-    fn large_drawn(&self, hex: Hex) -> Option<Arc<PlacedDungeon>> {
+    /// The large dungeon `hex`'s own draw sites in its square, its ground not yet read, worked out
+    /// once a ground: an admin's kit placed in it, else its biome's draw at its row's chance,
+    /// `density` times, from the row's first tier on.
+    fn large_sited(&self, hex: Hex) -> Option<Arc<PlacedDungeon>> {
         let memo = || (self.dungeons.larges.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = memo().get(&hex) {
             return found.clone();
@@ -807,7 +819,7 @@ impl AdventureGround {
         found
     }
 
-    /// [`AdventureGround::large_drawn`], worked out.
+    /// [`AdventureGround::large_sited`], worked out.
     fn place_large(&self, hex: Hex) -> Option<PlacedDungeon> {
         let zone = &self.recipe.zones[self.zone_of(hex)?];
         let (biome, plan) = (zone.biome, &*self.dungeons);
@@ -847,8 +859,20 @@ impl AdventureGround {
     /// dungeon stands in: of the squares whose middle lies in the hex's cell, no farther than
     /// [`SQUARE_REACH`] from its site, the one whose middle lies nearest the site (OBSERVED: 42
     /// of the aw capture's 43 large dungeons; the other's square lay 2 blocks farther than the
-    /// nearest). `None` where no square's middle lies so (ours).
+    /// nearest). `None` where no square's middle lies so (ours). Worked out once a ground: each
+    /// point a lair site tries reads its neighbours'.
     pub(super) fn large_square(&self, hex: Hex) -> Option<[i32; 2]> {
+        let memo = || (self.dungeons.squares.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = memo().get(&hex) {
+            return *found;
+        }
+        let found = self.square_of(hex);
+        memo().insert(hex, found);
+        found
+    }
+
+    /// [`AdventureGround::large_square`], worked out.
+    fn square_of(&self, hex: Hex) -> Option<[i32; 2]> {
         let [sx, sz] = self.layout.site(hex).map(f64::from);
         let side = f64::from(LARGE_SQUARE);
         // Within a few hundred blocks of a site of the layout: the conversions are exact.
@@ -871,9 +895,8 @@ impl AdventureGround {
     }
 
     /// A kit of `kits` as `hex`'s large dungeon in its square ([`AdventureGround::large_square`]),
-    /// its root's plug over the square's middle one cell above the median natural ground around
-    /// its footprints (module docs), or on the sea where the middle lies under it
-    /// ([`PlacedDungeon::on_sea`]): the first of the hex's layouts that keeps inside the square.
+    /// its root's plug over the square's middle (module docs): the first of the hex's layouts that
+    /// keeps inside the square. Its ground is not read ([`AdventureGround::grounded`]).
     fn at_site(
         &self,
         hex: Hex,
@@ -895,9 +918,18 @@ impl AdventureGround {
             .filter_map(|n| assemble(kit, draw(3 + n)))
             .map(|layout| PlacedDungeon::new(Arc::clone(kit), layout, [x, 0, z]).with_class(class))
             .find(inside)?;
+        Some(placed)
+    }
+
+    /// `placed`, a large dungeon sited in its square ([`AdventureGround::at_site`]), on its ground:
+    /// its root's plug one cell above the median natural ground around its footprints, where that
+    /// is dry, or on the sea where its ring lies under it ([`PlacedDungeon::on_sea`]), and in the
+    /// square's bounds ([`AdventureGround::in_square`]).
+    fn grounded(&self, placed: PlacedDungeon) -> Option<PlacedDungeon> {
         let placed = if self.on_the_sea(&placed) {
             placed.on_sea(SEA_LEVEL)
         } else {
+            let [x, _, z] = placed.origin;
             let (placed, _) = self.on_ground(placed)?;
             if !placed.upper() && self.wet(x, z) {
                 return None;
@@ -1098,21 +1130,41 @@ impl AdventureGround {
     ) -> Result<PlacedDungeon, Refusal> {
         let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
             .with_class(self.dungeons.kits.class_of(kit));
-        // Its cell and the gaps first, which its floor leaves as they are: the ground's reads
-        // cost more.
+        // What its floor leaves as it is first, the cheapest first: the hex's gaps, its cell, the
+        // large dungeons' gaps, the water; the ground's reads cost more.
+        let tuning = &self.dungeons.tuning;
+        if !others
+            .iter()
+            .all(|other| far_apart(&lair, other, tuning.gap))
+        {
+            return Err(Refusal::Gap);
+        }
         if !self.in_cell(hex, &lair) {
             return Err(Refusal::Cell);
         }
-        let tuning = &self.dungeons.tuning;
-        let clear = others
-            .iter()
-            .all(|other| far_apart(&lair, other, tuning.gap));
-        if !clear || !self.clear_of_larges(hex, &lair) {
+        if !self.clear_of_larges(hex, &lair) {
             return Err(Refusal::Gap);
         }
         // Water under an upper level's lair is no matter.
         if !upper && self.wet(x, z) {
             return Err(Refusal::Sea);
+        }
+        // A 3 × 3 grid over its footprint's box, and the ring around it, on its level (a lair
+        // drawn on the upper level stands there or nowhere): the grid alone, read first, may
+        // already rise and fall too far.
+        let ([x0, z0], [x1, z1]) = lair.extent();
+        let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
+        let mut heights: Vec<i32> = (grid(x0, x1).into_iter())
+            .flat_map(|x| grid(z0, z1).map(move |z| (x, z)))
+            .filter_map(|(x, z)| on_level(self.levels_planned(x, z), upper))
+            .collect();
+        let spread = |heights: &[i32]| {
+            let (low, high) = (heights.iter().min(), heights.iter().max());
+            low.zip(high)
+                .is_some_and(|(low, high)| high - low > tuning.site_spread)
+        };
+        if spread(&heights) {
+            return Err(Refusal::Spread);
         }
         let around = self.levels_around(&lair);
         if upper && !self.stands_upper(&lair, &around) {
@@ -1121,21 +1173,8 @@ impl AdventureGround {
         let (lair, around) = self.placed_on(lair, upper, around).ok_or(Refusal::Sea)?;
         self.in_height(&lair)?;
         self.off_plateau(&lair)?;
-        // A 3 × 3 grid over its footprint's box, and the ring around it, on its level.
-        let ([x0, z0], [x1, z1]) = lair.extent();
-        let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
-        let upper = lair.upper();
-        let heights = grid(x0, x1).into_iter().flat_map(|x| {
-            grid(z0, z1)
-                .into_iter()
-                .filter_map(move |z| on_level(self.levels_planned(x, z), upper))
-        });
-        let (low, high) = heights
-            .chain(around)
-            .fold((i32::MAX, i32::MIN), |(low, high), y| {
-                (low.min(y), high.max(y))
-            });
-        if high - low > tuning.site_spread {
+        heights.extend(around);
+        if spread(&heights) {
             return Err(Refusal::Spread);
         }
         Ok(lair)

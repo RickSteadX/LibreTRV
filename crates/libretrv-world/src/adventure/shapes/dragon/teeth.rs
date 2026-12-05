@@ -401,6 +401,7 @@ impl Shape for Teeth {
     }
 
     /// Facets step by a block, spikes by whole walls.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

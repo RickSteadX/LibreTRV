@@ -180,11 +180,6 @@ impl Ridges {
         let d = (self.line).contour(mix(seed ^ RIDGES), fx, fz, self.half_width);
         self.amp * g * (1.0 - d / self.half_width).max(0.0)
     }
-
-    /// Its crest's height.
-    pub(super) fn amp(&self) -> f64 {
-        self.amp
-    }
 }
 
 /// A network of channels (survey 3.2, 5.2, 7.0): within `half_width` blocks of either of two

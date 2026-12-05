@@ -31,23 +31,22 @@ pub(super) fn ground(tier: u8, seed: u32) -> AdventureGround {
     .unwrap()
 }
 
-/// The surface cells a column of `zone` may show: its row's, its soil under water, its stone
-/// dry below the sea, its patches', its sub-biome's and the shore's sand.
-fn allowed(ground: &AdventureGround, zone: usize) -> Vec<Cell> {
-    let row = &ground.recipe().zones[zone].row().ground;
-    let mut cells = vec![row.surface, row.soil, row.stone, SAND];
-    cells.extend(row.patches.iter().map(|patch| patch.cell));
-    cells.extend(row.sub.map(|sub| sub.surface));
-    cells
+/// A world of `tier` stored with trvd's first recipe (one zone per biome): its Radiant Ruins'
+/// land, which no shape family holds, keeps the legacy shape and digs its tunnels
+/// (data/biomes.yaml `caves`). The legacy caves' world.
+fn legacy_caves_ground(tier: u8, seed: u32) -> AdventureGround {
+    let world = TierWorld {
+        recipe: 1,
+        ..TierWorld::new(ZoneLevel::new(tier).unwrap(), seed)
+    };
+    AdventureGround::new(world, template()).unwrap()
 }
 
-/// Whether every zone of `g` whose row is `row` keeps the legacy shape. The per-biome expectations
-/// of the tests below are the legacy ground's; a family's own tests take its paths over as its
-/// shape lands (design wg2 section 9).
-fn legacy_row(g: &AdventureGround, row: &str) -> bool {
-    (g.recipe().zones.iter().zip(&g.shapes))
-        .filter(|(zone, _)| zone.row_name() == row)
-        .all(|(_, shape)| shape.legacy.is_some())
+/// The surface cells a column of `zone` may show: its row's, its soil under water, its stone
+/// dry below the sea and the shore's sand.
+fn allowed(ground: &AdventureGround, zone: usize) -> Vec<Cell> {
+    let row = &ground.recipe().zones[zone].row().ground;
+    vec![row.surface, row.soil, row.stone, SAND]
 }
 
 /// Block columns along rows and columns of the world, `span` blocks either side of the spawn,
@@ -102,10 +101,6 @@ fn every_biome_grows_the_installs_blocks() {
         }
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
-        if let Some(sub) = ground.sub {
-            assert_eq!((sub.surface.kind, sub.surface.data), (3, 17));
-            assert!(sub.base + 40.0 < ground.base);
-        }
     }
     // Land lies above the sea, the sea's floor and the Lost Isles' below it, on sand.
     for biome in Biome::ALL {
@@ -196,7 +191,7 @@ fn the_surface_switches_where_the_zone_does() {
                     // A border between two biomes: the surface switches on it.
                     assert_ne!(a_surface, b_surface, "tier {tier}");
                     borders += 1;
-                } else if a.row_name() == b.row_name() && a.row().ground.sub.is_none() {
+                } else if a.row_name() == b.row_name() {
                     // Nowhere else.
                     assert_eq!(a_surface, b_surface, "tier {tier}");
                 }
@@ -256,59 +251,6 @@ fn heights_run_on_across_zone_borders() {
             steep_at_borders * 20 <= at_borders,
             "tier {tier}: {steep_at_borders} of {at_borders} steps at borders steeper than two"
         );
-    }
-}
-
-#[test]
-fn the_ground_has_hills_ridges_and_cliffs() {
-    // Per land biome the goldens hold, the surface over a world spreads and peaks as the
-    // official worlds' do (OBSERVED, docs/worldgen.md section 6: the tenth percentile to the
-    // ninetieth 7 to 41 blocks apart, the highest 30 to 80 above the median), with cliffs.
-    for (tier, seed) in [(0, 9), (3, 77)] {
-        let g = ground(tier, seed);
-        let mut heights: BTreeMap<Biome, Vec<i32>> = BTreeMap::new();
-        let mut cliffs: BTreeMap<Biome, u32> = BTreeMap::new();
-        for x in (-1_100..1_100).step_by(9) {
-            for z in (-1_100..1_100).step_by(9) {
-                let Some(zone) = g.zone_at(x, z) else {
-                    continue;
-                };
-                let biome = g.recipe().zones[zone].biome;
-                let height = g.height(x, z);
-                let legacy = g.shapes[zone].legacy.is_some();
-                if biome == Biome::Sea || height <= SEA_LEVEL || !legacy {
-                    continue;
-                }
-                heights.entry(biome).or_default().push(height);
-                if (height - g.height(x + 1, z)).abs() >= 9 {
-                    *cliffs.entry(biome).or_default() += 1;
-                }
-            }
-        }
-        for (biome, mut found) in heights {
-            if found.len() < 2_000 {
-                continue;
-            }
-            found.sort_unstable();
-            let at = |share: f64| found[((found.len() - 1) as f64 * share) as usize];
-            let (low, median, high, top) = (at(0.1), at(0.5), at(0.9), at(1.0));
-            assert!(high - low >= 7, "tier {tier} {biome}: {low} to {high}");
-            assert!(top - median >= 25, "tier {tier} {biome}: {median}, {top}");
-            // Cliffs in the biomes the goldens hold; a swamp may lack them.
-            let held = [
-                Biome::Highlands,
-                Biome::Peaceful,
-                Biome::Frontier,
-                Biome::Tundra,
-                Biome::Candy,
-            ];
-            if held.contains(&biome) {
-                assert!(
-                    cliffs.get(&biome).is_some_and(|&n| n > 0),
-                    "tier {tier} {biome}"
-                );
-            }
-        }
     }
 }
 
@@ -421,116 +363,6 @@ fn columns_of(g: &AdventureGround, row: &str, most: usize) -> Vec<(i32, i32)> {
     }
     found.truncate(most);
     found
-}
-
-#[test]
-fn the_official_paths_grow_their_own_ground() {
-    // Uber 5 holds the swamp and the Primal Preserve, Frigga's Fjord, the Volcanic Fields, Neon
-    // City and the Lost Isles (OBSERVED, its zone list). Each path's part while it keeps the legacy
-    // shape ([`legacy_row`]).
-    let g = ground(8, 4242);
-    // The Primal Preserve's canopy (kind 30) stands well clear of its floor over most of it; the
-    // swamp has none.
-    let canopy = |&(x, z): &(i32, i32)| {
-        let height = g.height(x, z);
-        (height + 1..height + 60)
-            .find(|&y| g.cell(x, y, z).kind == 30)
-            .map(|y| y - height)
-    };
-    if legacy_row(&g, "dinosaur_forest_01") && legacy_row(&g, "dino") {
-        let forest = columns_of(&g, "dinosaur_forest_01", 600);
-        let covered: Vec<i32> = forest.iter().filter_map(canopy).collect();
-        assert!(
-            covered.len() * 10 > forest.len() * 6,
-            "{} of {}",
-            covered.len(),
-            forest.len()
-        );
-        assert!(covered.iter().all(|&gap| gap > 12));
-        let swamp = columns_of(&g, "dino", 400);
-        assert!(swamp.len() >= 300 && swamp.iter().all(|at| canopy(at).is_none()));
-    }
-    // The fjord's lakes: water to y 106 in beds 6 deep, each held by ground as high or more
-    // water of its own beside it.
-    if legacy_row(&g, "highlands_oxbow") {
-        let mut lake = 0;
-        for (x, z) in columns_of(&g, "highlands_oxbow", 20_000) {
-            let height = g.height(x, z);
-            if g.water_top(x, z) != 106 || height >= 106 {
-                continue;
-            }
-            lake += 1;
-            assert!(106 - height <= 6, "({x}, {z}): {height}");
-            assert_eq!(
-                (g.cell(x, 106, z).kind, g.cell(x, 107, z)),
-                (WATER_KIND, AIR_CELL)
-            );
-            for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
-                let held = g.height(nx, nz) >= 106 || g.water_top(nx, nz) == 106;
-                assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
-            }
-        }
-        assert!(lake > 20, "{lake}");
-    }
-    // The Volcanic Fields' caverns: air some 20 under much of their surface (OBSERVED 62 %).
-    if legacy_row(&g, "dragon03") {
-        let fields = columns_of(&g, "dragon03", 400);
-        let hollow = fields
-            .iter()
-            .filter(|&&(x, z)| g.cell(x, g.height(x, z) - 20, z) == CAVE_AIR);
-        assert!(hollow.count() * 10 > fields.len() * 3);
-    }
-    // The Lost Isles' water on sand, its edge against ground as high or water as high, the
-    // land's beside them too; Neon City's own ground holds no water.
-    if legacy_row(&g, "pirate") {
-        let isles = columns_of(&g, "pirate", 400);
-        let wet = isles
-            .iter()
-            .filter(|&&(x, z)| g.height(x, z) < SEA_LEVEL)
-            .collect::<Vec<_>>();
-        assert!(
-            wet.len() * 10 > isles.len() * 7,
-            "{} of {}",
-            wet.len(),
-            isles.len()
-        );
-        for &&(x, z) in &wet {
-            let height = g.height(x, z);
-            assert_eq!(
-                (g.cell(x, height, z), g.cell(x, SEA_LEVEL, z)),
-                (SAND, water(0))
-            );
-        }
-        let mut shore = 0;
-        for hex in Hex::ORIGIN.ring(11).into_iter().take(24) {
-            let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
-            let around = (sx - 64..sx + 64).step_by(2);
-            for (x, z) in around.flat_map(|x| (sz - 64..sz + 64).step_by(2).map(move |z| (x, z))) {
-                if g.water_top(x, z) != SEA_LEVEL || g.height(x, z) >= SEA_LEVEL {
-                    continue;
-                }
-                for (nx, nz) in [(x + 1, z), (x, z + 1)] {
-                    let other = g.zone_at(nx, nz) != g.zone_at(x, z);
-                    shore += usize::from(other);
-                    let held = g.height(nx, nz) >= SEA_LEVEL || g.water_top(nx, nz) == SEA_LEVEL;
-                    assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
-                }
-            }
-        }
-        assert!(shore > 10, "{shore}");
-    }
-    if legacy_row(&g, "neoncity") {
-        let neon = columns_of(&g, "neoncity", 400);
-        let dry = neon
-            .iter()
-            .filter(|&&(x, z)| g.water_top(x, z) == DRY)
-            .count();
-        assert!(
-            neon.len() >= 300 && dry * 10 > neon.len() * 9,
-            "{dry} of {}",
-            neon.len()
-        );
-    }
 }
 
 #[test]
@@ -1125,12 +957,11 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 fn caves_and_ore_lie_where_they_belong() {
     // The Novice's ground keeps no legacy caves since its zones took their own shapes: its ore
     // only. Tier 5's zones all have their own shapes too: the layers' ore mixes are read there.
-    // The legacy tunnels are measured in a tier-8 world whose Dragonfire Peaks and Neon City
-    // keep their legacy shapes ([`AdventureGround::with_legacy_tunnels`]); its zones with caverns are left
-    // out, their voids have their own rules.
-    for (tier, seed, tunnels) in [(5, 7, false), (8, 8, true), (0, 5, false)] {
+    // The legacy tunnels are measured in a world of the first recipe, whose Radiant Ruins keep
+    // the legacy shape ([`legacy_caves_ground`]).
+    for (tier, seed, tunnels) in [(5, 7, false), (3, 16, true), (0, 5, false)] {
         let g = if tunnels {
-            ground(tier, seed).with_legacy_tunnels()
+            legacy_caves_ground(tier, seed)
         } else {
             ground(tier, seed)
         };
@@ -1151,8 +982,7 @@ fn caves_and_ore_lie_where_they_belong() {
                         let (biome, caves) = (zone.biome, zone.row().caves);
                         // The legacy caves' rules: a redone zone's voids are its shape's bands,
                         // which its family's tests check.
-                        let legacy = (g.shapes[index].legacy.as_ref())
-                            .is_some_and(|legacy| legacy.ground().caverns.is_none());
+                        let legacy = g.shapes[index].legacy.is_some();
                         let water = g.water_top(x, z);
                         let at = |y: i32| column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                         // The floor stays whole.
@@ -1414,10 +1244,10 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 
 #[test]
 fn a_cave_opens_only_a_hillside_and_leads_in() {
-    // Two worlds with legacy caves: tier 8's, their dragon and neon zones on the legacy shape
-    // ([`AdventureGround::with_legacy_tunnels`]).
-    for (tier, seed) in [(8, 7), (8, 9)] {
-        let g = ground(tier, seed).with_legacy_tunnels();
+    // Two worlds with legacy caves: tier 3's and tier 8's of the first recipe
+    // ([`legacy_caves_ground`]).
+    for (tier, seed) in [(3, 16), (8, 17)] {
+        let g = legacy_caves_ground(tier, seed);
         let mut found = 0;
         'search: for x in (-1_000..1_000).step_by(3) {
             for z in (-1_000..1_000).step_by(3) {
@@ -1524,8 +1354,8 @@ fn nothing_floats_over_the_caves() {
     // openings, joins the ground: a fill through solid cells from it reaches 200 cells or the
     // edge of the columns read. The legacy caves' rule, in a window of a legacy zone's.
     let mut windows = 0;
-    for (tier, seed) in [(0, 9), (0, 5), (8, 7), (8, 9)] {
-        let g = ground(tier, seed).with_legacy_tunnels();
+    for (tier, seed) in [(3, 9), (3, 5), (8, 7), (8, 9)] {
+        let g = legacy_caves_ground(tier, seed);
         let Some(origin) = legacy_cave_window(&g) else {
             continue;
         };
@@ -2405,6 +2235,7 @@ fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_wate
                 lairs: vec![1.0],
                 recipe: None,
                 large: 1.0,
+                density: 1.0,
                 from_tier: ZoneLevel::new(0).unwrap(),
                 air: None,
                 mobs: true,
@@ -3662,7 +3493,8 @@ fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
                 // On its spot: the canopy in the Primal Preserve, a cave's floor, else the ground
                 // or a two-level ground's upper level.
                 let upper = g.levels(px, pz).upper;
-                if zone.row().ground.canopy.is_some() {
+                let index = g.zone_at(px, pz).unwrap();
+                if g.shapes[index].shape.canopy() {
                     assert_eq!(Some(py - 1), upper, "{}", plant.plant.path);
                 } else if plant.cave {
                     assert!(g.solid(px, py - 1, pz) && py <= g.height(px, pz));

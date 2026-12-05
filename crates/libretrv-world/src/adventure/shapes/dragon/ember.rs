@@ -302,6 +302,7 @@ impl Shape for Ember {
     }
 
     /// The pillars stand as walls.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

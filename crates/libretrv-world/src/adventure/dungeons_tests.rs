@@ -100,7 +100,10 @@ fn no_two_dungeons_stand_within_the_gap_in_one_hex_or_two() {
         })
         .sum();
     assert!(outranked > 0);
-    assert!(hexes().any(|hex| g.large_drawn(hex).is_some() && g.large_of(hex).is_none()));
+    assert!(hexes().any(|hex| {
+        g.large_sited(hex)
+            .is_some_and(|large| g.gives_way(hex, &large))
+    }));
 }
 
 #[test]

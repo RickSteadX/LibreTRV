@@ -141,7 +141,8 @@ own look; D5, old edits behind the plaza stay.
 Built for adventure worlds: `libretrv_world::adventure`,
 whose `AdventureGround` makes every map column of a world of a tier, and `ColumnSet::adventure`, which puts it
 behind a `ColumnTerrain` as the hub's generated ground is (section 3). The ground is a pure function of the world's
-tier, seed and recipe version and the position; its profile id is `adventure/1 tier=... seed=... recipe=...`.
+tier, seed and recipe version and the position; its profile id is `adventure/<version> tier=... seed=... recipe=...`
+with digests of the decorations and of the shapes (data/shapes/ and each family's code version).
 
 ### The zone list
 
@@ -156,11 +157,9 @@ Uber 9 is the hub-world golden's mixed eight; Uber 8, Uber 11 and Long Shade, no
 (INFERRED). Players arrive at the centre of a starting hex of ring 8 drawn by the seed (OBSERVED the ring; the draw
 ours). The lists are the base, every event off; a live event (`world.live_events`, `turkeytopia`, `shadowseve`,
 `wild_mana_<biome>`, `scavenger_hunt_<biome>`) swaps its layers into the zones it changes, as the November and October
-captures show them. A zone's ground is its biome path's row of data/biomes.yaml where the official ground of the path
-differs from its family's (`spires02`, `dinosaur_forest_01`, `dragon01`, `dragon03`, `highlands_oxbow`, `tundra03`,
-`faewilds02`, `frontier01`), else its family's trvd biome's; the Lost Isles (`pirate`), the Forbidden Spires
-(`spires`) and Neon City (`neoncity`, Luminopolis too) have biomes of their own. Versions 1 to 3, trvd's own (a sea
-ring at 9 around seven peaceful hexes at the origin and one zone per biome), still make the worlds stored with them.
+captures show them. A zone's ground is its biome's shape family's (below); the Lost Isles (`pirate`), the Forbidden
+Spires (`spires`) and Neon City (`neoncity`, Luminopolis too) have biomes of their own. Versions 1 to 3, trvd's own (a
+sea ring at 9 around seven peaceful hexes at the origin and one zone per biome), still make the worlds stored with them.
 
 ### What decides a block column
 
@@ -170,117 +169,72 @@ the biome its ground. The map draws the same zones (w2 section 5), so the ground
 that cell's zone's: parity by construction. The client's borders are not the straight Voronoi edges: it cuts each
 cell's edges into points at most 20 blocks apart and moves each by a seed-free simplex warp of up to 10 blocks in x
 and in z (FACT, `FUN_140952c40`, ported bit for bit; `ZoneLayout::warped_cell_at`), so every border is a wavy line
-with features of about 70 blocks. A column takes the cell whose warped outline holds it, in every world kind; in a
-world of legacy rows alone the height blend below still measures straight distances to sites. OBSERVED, the Radiant
+with features of about 70 blocks. A column takes the cell whose warped outline holds it. OBSERVED, the Radiant
 Ruins capture: of the columns the straight border gives the islands but the warped one the big island, 94.9 % are
 land, the big island's share; of those it gives the other way, 30.7 %, the islands'.
 
-- **Height**: each biome (or path row) has a field, its base plus its relief times three octaves of value noise of its wavelength
-  (the hub ground's noise, section 2), the rolling ground, plus its hills (`adventure::Hills`): where a slower noise
-  of their own passes a level they rise over the rolling ground to their height, ridges rise along their crests where
-  a third noise lies near 0, and where a cliff noise runs high they step in terraces of 12 blocks, each ending in a
-  cliff of 9; where the hills' noise falls as far below the level's negative, dells sink, smoothly. Each noise is
-  seeded by the world and the biome. The fields of the cells near a column blend: a cell whose site lies `e` blocks
-  farther than the nearest weighs `smoothstep(1 - e / 96)`, so the blend reaches 48 blocks into each side of a zone
-  border, on the line through the two sites, and the height is continuous across it; a sea's field (the sea's and the
-  Lost Isles', the grounds with a shore) reaches only 24 blocks into the land, which rises from the shore as the
-  official land does (the highlands a median of 68 within 4 blocks of the isles, 77 within 8, 88 within 16, OBSERVED;
-  trvd's 69, 73 and 89). In a world holding a redone zone (section 6's shapes) a column's own zone weighs 1 and each
-  other zone `exp(-5 d / R)` (taken to 0 at `R`), `d` its distance along the warped outline and `R` the column's own
-  row's reach (`blend:`, 24 by default), mixed with its neighbours' within 4 blocks of the outline: a border's profile
-  is a logistic about the outline, steepest on it, as the official coasts (OBSERVED: the Lost Isles' side falls 62,
-  59, 55, 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks). A row's lakes sink its ground to beds under their own water's
-  top where a noise of their own passes a level, banks easing to a rim around them, away from the zone's border and
-  the spawn; its caverns open a void under a crust; its canopy is a sheet high over it. The block columns of one map
-  column share their cells' sites, so a column and its cells read one by one agree to the bit. Within 12 blocks of
-  the spawn the ground is flat at the spawn zone's base, ramping to the blend over 24 more. Heights stay within 8
-  and 240.
-- **Cells**: they follow the column's own zone, not the blend, so the surface switches on the client's border and
-  nowhere else. From the top: the biome's surface; its soil down to 5 to 9 blocks (7 and a noise of ±2); its stone; a
-  patch's cell instead of the surface where its noise passes its level and the ground steps enough (the exposed dirt
-  and stone of the official slopes). A sea's ground at most one block above the sea, and under its water, is sand
-  (kind 20, value 1, the install's only sand), two blocks deep; another bed under water shows its soil, and dry ground
-  below y 60 its stone (OBSERVED: 62 to 100 % of the official land's dry tops under y 60 are stone, the candy lands'
-  bedrock). Water (kind 19) fills the ground up to y 60 where the zone floods (the sea, the Lost Isles, the peaceful
-  hills) or a flooding zone's field reaches across the border (OBSERVED: beside the Lost Isles the land's columns hold
-  water as often as the isles' beside them, and no water stands against dry ground across a border), and a lake's bed
-  up to its top; its top cell of value 0 and light 11, each below of value 16 (the install's `deepwater`, where the
-  client swims at gravity −4) and 4 less light. The floor: bedrock (kind 15) at y 0 and 1, at y 2 in half the columns
-  by a hash, then one cell of kind 35, then stone. Air above is `AIR_CELL`, light 15.
-- **The two-level biome** (w2 section 9): its upper level, grass of value 9 over giantlands stone, lies near y 129;
-  where a noise of its own falls below its threshold, and along its zones' borders, its sub-biome takes the
-  ground: the lower level, giantlands stone near y 66. Measured on our noise (five Uber 12 worlds, 70,924 columns
-  8 blocks apart), the lower level holds 23.8 % of the biome's columns. Near its zones' borders the sub-biome
-  holds the ground, 16 blocks in, so the fields its neighbours blend with hold none of its cliffs.
+Each zone's ground is a **shape** (`adventure::shapes`): one module and one data file per family
+(data/shapes/<family>.yaml), the row of the zone's official biome path, else its family's row. The shapes are fitted to
+the official ground's statistics per path (the aw capture of 2026-11-26), not copies of the official node trees, which
+are the server's. The sea and the Radiant Ruins' land (recipes 1 and 2 only) have no family: they keep the legacy
+ground of their data/biomes.yaml `ground` row, rolling value noise plus hills (`adventure::Hills`), with tunnels
+(section 8) in the Radiant Ruins. data/biomes.yaml gives every biome its cells, the install's natural blocks (FACT,
+section 2), which the shapes take.
 
-The biome table (ours, but for the cells, which are the install's natural blocks of each biome, FACT, section 2;
-the official surfaces are OBSERVED, below). Base, relief and wavelength are the rolling ground's; the hills'
-height, dells' depth, wavelength, level, rise (the noise past the level over which they reach their height),
-ridges' height and cliffs' share (the cliff noise's level lies 0.4 less this) are the hills', every terrace 12
-blocks:
+A block column, in order:
+1. **Blend.** Each zone's field reaches into its neighbours as far as the column's own row allows (`blend`, 24
+   blocks by default, 14 to 32 by row; a sea's 24). The column's own zone weighs 1 and another
+   `exp(-5 d / R)`, `d` its distance along the warped outline, so a border's profile is a logistic about the outline,
+   steepest on it, as the official coasts are (OBSERVED: the Lost Isles' side falls 62, 59, 55, 49, 45, 42 at 1, 2, 4,
+   8, 12, 16 blocks). Every weight runs on across columns, where three zones meet too.
+2. **Plateau.** Within 12 blocks of the spawn the ground is flat at the spawn zone's base, ramping to the blend over
+   24 more.
+3. **Settle.** The column's own zone's shape gives its height and its own liquid: carves to the sky (dells, gorges,
+   sinkholes, rivers), mesas, hex offsets, lake tops. Every change fades to nothing at the warped outline and the
+   plateau. Heights stay within 8 and 240. What planners read (dungeons, lots, shrines) is this natural column, never
+   the cells, so planning cannot recurse.
+4. **Floors.** Dungeons, lots and shrines flatten the ground under them (sections 9 and 10); on a two-level ground a
+   floor on the upper level flattens that level.
+5. **Cells.** The shape composes the column, from the top: its surface (or a top cell of its own: plasma, mesa rock),
+   its soil to the soil tree's depth (the exe's sampler, OBSERVED exact on 20 of the 25 paths, an offset on the
+   spires'), its stone, a run of stone 3:0 under the soil along hex borders where its family's measured rate says
+   (`wedge`), the candy strata by height. Bands under the surface are air voids (lenses, halls, caverns) or liquid
+   (the fae03 caverns' water); runs over it are a second level (the Uplands' plates and ramp treads, the Primal
+   Preserve's canopy) or solid features (dragon pillars and cover, candy frosting). Water (kind 19) fills ground
+   under y 60 where a flooding zone's field reaches (the sea, the Lost Isles), and a shape's own liquid stands at its
+   level: water, lava 67, plasma 70, chocolate 80. Liquids are no block to players and mobs. Lava and plasma spill
+   from their still cells through the world's liquid flow when a column first goes out.
+6. **The floor and the air.** Bedrock (kind 15) at y 0 and 1, at y 2 in half the columns by a hash, then one cell of
+   kind 35, then stone. The sea's top water cell holds value 0 and light 11, each below value 16 (the install's
+   `deepwater`) and 4 less light. Air above is `AIR_CELL`, light 15.
 
-| Biome | Base | Relief | Wavelength | Hills: height, dells, wavelength, level, rise, ridges, cliffs | Surface, soil, stone |
-|---|---:|---:|---:|---|---|
-| sea (the edge ring) | 40 | 6 | 128 | none | sand, sand, stone 0 |
-| highlands | 104 | 12 | 112 | 40, 0, 160, 0.15, 0.4, 30, 0.5 | grass 0, dirt 0, stone 0 |
-| peaceful hills | 84 | 6 | 128 | 54, 18, 96, 0.37, 0.3, 0, 1.0 | grass 2, dirt 2, stone 2 |
-| cursed vale | 90 | 12 | 96 | 36, 10, 144, 0.15, 0.35, 20, 0.3 | grass 1, dirt 1, stone 1 |
-| fae forest | 94 | 14 | 96 | 36, 0, 128, 0.10, 0.4, 0, 0.15 | grass 4, dirt 3, stone 3 |
-| desert frontier | 91 | 8 | 96 | 22, 10, 128, 0.15, 0.15, 0, 0.6 | grass 6, dirt 5, stone 5 |
-| permafrost | 104 | 6 | 128 | 50, 0, 144, 0.36, 0.3, 20, 1.0 | snow (kind 100), tundra dirt (kind 102), stone 6 |
-| candoria | 102 | 14 | 48 | 50, 0, 144, 0.20, 0.35, 10, 0.7 | grass 7, dirt 6, stone 7 |
-| dragonfire peaks (Dragon's Teeth) | 70 | 6 | 144 | 40, 0, 192, 0.25, 0.4, 20, 0.5; dirt and stone patches, caverns 15 down | grass 5, dirt 4, stone 4 |
-| radiant ruins | 92 | 12 | 96 | as the cursed vale's | grass 9, dirt 8, stone 9 |
-| saurian swamp | 61.2 | 1.6 | 64 | 30, 0, 160, 0.52, 0.3, 0, 0.3; pools a block deep at 60 | grass 12, dirt 10, stone 0 |
-| sundered uplands, upper / lower | 129 / 66 | 3 / 3 | 96 / 72 | none | grass 9, stone 17, stone 17 / stone 17 |
-| the Lost Isles | 30 | 16 | 192 | 32, 0, 128, 0.42, 0.06, 14, 0; floods, sand shore | grass 10, dirt 9, stone 0 |
-| Forbidden Spires (Ancient Heights) | 63 | 4 | 96 | 30, 6, 160, 0.25, 0.3, 10, 0.4; lakes at 60, 6 deep | grass 14, dirt 12, stone 0 |
-| Neon City | 65.5 | 2.5 | 128 | 24, 0, 160, 0.5, 0.2, 0, 0.6; dirt, stone, hard dirt patches | grass 8, dirt 7, stone 8 |
+A cell read alone equals the column's at every height, memos or not; tests/fixtures/ground_pins.txt pins three worlds'
+reads and columns (rewritten with `TRV_REPIN=1` after a change meant to change the ground).
 
-The path rows, each over its family's: Restless Range (`spires02`) base 99, dells 26, no lakes; Primal Preserve
-(`dinosaur_forest_01`) a dirt floor near 65 with hard dirt and stone patches under a canopy of kind 30 from about
-y 97, 9.5 thick, holed over 14 %; Blazing Emberlands (`dragon01`) base 69, no caverns; Volcanic Fields (`dragon03`)
-base 82, caverns 9 down and up to 22 high; Frigga's Fjord (`highlands_oxbow`) base 112, lakes at 106, 6 deep; Frozen
-Wastes (`tundra03`) base 119; Spellbound Thicket (`faewilds02`) lakes at 76, 3 deep, in gorges; Alkali Flats and the
-Abandoned Boneyard (`frontier01`) base 77, hills 16.
+The shapes, by path (OBSERVED: what the official ground is):
 
-The rolling ground's relief over its wavelength stays small, so its steps are a block or none; the hills' flanks
-step two blocks and more here and there and their terraces end in cliffs. Before the hills the ground was the
-rolling field alone, its relief 3 to 18: trvd's surfaces spread 8 to 17 blocks from their tenth percentile to
-their ninetieth, their highest 10 to 27 above the median, with no step over two blocks, where the official
-worlds' spread 7 to 41 and peak 24 to 95 above it, with cliffs.
-Measured with a scratch probe on trvd's own ground (version 18: eight worlds of zone levels 0, 2, 4, 5, 7, 8, 9 and
-13, every twelfth block column out to the sea ring, land only), as the private measurement reads the official ones
-(the adventure worlds' capture, counts only), the surfaces' tenth percentile, median, ninetieth and highest
-and the columns under water; steps of a block or none 92 to 99.8 % of neighbour pairs (official 87 to 99 %), of nine
-or more 0 to 1.6 % (official 0 to 4.4 %):
-
-| Path | trvd | Official (OBSERVED) |
+| Path | Shape | The official ground |
 |---|---|---|
-| pirate01, the Lost Isles | 61, 67-69, 79-82, 120-129; water 86-90 %, 28 deep at the median | 36-60, 61-66, 64-89, 76-133; 81-98 %, 18-32 |
-| spires01 | 60-61, 63-66, 80-90, 111-138; 9-14 % | 54-60, 60-64, 73-85, 100-107; 4-14 % |
-| spires02 | 76-80, 97-99, 112-122, 143-151; under 1 % | 66, 100, 113, 138; 1.6 % |
-| neoncity01 | 64-65, 66, 72-77, 119-133; 4-7 % | 31-61, 64-67, 69-76, 105-150; under 1 % |
-| dinosaur_swamp_01 | 61, 62, 73-78, 111-130; 8-11 % | 60, 60-61, 63-68, 90-98; 4-6 %, a block deep |
-| dinosaur_forest_01 | 65, 66, 72-77, 121-135; canopy over 86 %, 97 to 106 | 63-64, 65-66, 67-68, 76-127; 86 %, 97 to 105 |
-| dragon01 / 02 / 03 | 66 / 67 / 77-79, 69 / 71 / 83, 82 / 84-93 / 101-106, 128 / 135 / 160; air under 1 / 19 / 56-74 % at 14 to 20 deep | 56 / 67 / 55, 69 / 73 / 85, 78 / 85 / 99, 133 / 136 / 159; 16 / 60 % |
-| faewilds01 / 02 / 03 | 83-88, 91-97, 106-123, 135-158; 02's lakes at 76 on 3-8 % | 34-84, 79-96, 96-110, 112-130; 02's at 76 on 5-6 % |
-| frontier01 / 02 | 66-68 / 78-79, 77-79 / 89-91, 90-93 / 105-107, 113-152 | 67-78 / 79-86, 74-83 / 92, 78-88 / 101-105, 87-150 |
-| highlands02 | 89-96, 104-105, 129-140, 179-182 | 23-110, 96-125, 105-133, 124-194 |
-| highlands_oxbow | 92-102, 111-112, 126-143, 181-185; lakes at 106 on 6-13 % | 92-105, 110-116, 112-159, 132-255; 9-11 % |
-| highlands_undead | 78-82, 89-91, 115-120, 150-155 | 78-87, 87-92, 105-113, 116-161 |
-| peaceful hills | 75-80, 84, 89-96, 142-150; 1 % | 70-78, 81-83, 87-89, 93-144; 0-2.5 % |
-| tundra01, 02 / 03 | 87-97 / 95-107, 103-104 / 117-119, 107-114 / 124-145, 169 / 181 | 75-94 / 105-110, 98-102 / 118-121, 106-116 / 129-152, 183 / 181 |
-| candy01 to 03 | 85-94, 101-103, 111-131, 156-171 | 77-89, 92-111, 105-127, 116-159; holes to the bedrock on 2 to 12 % |
-| giantlands_01 | 67-75, 126-128, 130, 140-152 | 61-63, 127-128, 131-132, 136-140 |
+| giantlands_01 | `giantlands` | a rolling floor at 50 to 75 under a slab of domed plates near 124-134 that never touches it; a helical stone ramp in most 128-block cells |
+| highlands02 | `rolling_band` | smooth rolling ground (median 108), a cave band from y 72 under it |
+| highlands_oxbow | `hexfjord` | a plain at 110-112, flat-topped hex columns over it, rivers with water at 106 |
+| peacefulhills_falltrees(_caves) | `simplex_lens`, `simplex` | one simplex mapped to 75-90, a lens of air from 58 up under it, dells |
+| highlands_undead | `vale` | a plain at 82-95, plateaus 108-117, a lens from 56-60, sinkholes |
+| faewilds01-03 | `fae` | one surface for all three (76-116, a shelf at 96); 01 a hall, 02 a flooded hall and gorges, 03 caverns with water at 51 |
+| frontier01 | `mesa_plain` | a plain at 73-86, flat-topped rock mesas, bowls, a rock stratum, caves |
+| frontier02 | `ridge_plateau` | a plateau at 87-96, straight-flanked ridges to 150, a cave layer |
+| tundra01-03 | `clamped_fbm` | noise clamped to each path's band, one cave lens at a fixed height |
+| candy01-03 | `steppes`, `canyon`, `craters` | coloured strata by height; terraces, tilted mesas, plateaus and chocolate lakes at 100 |
+| dragon01-03 | `ember`, `teeth`, `volcanic` | a plain at 69 with lava channels and a pillar lattice; facets, cover and springs; a crust over a cavern floor at 50 |
+| dinosaur_swamp_01, dinosaur_forest_01 | `dino` | one stepped level field (bases 60 and 65), the swamp's water at 60, the forest's canopy 31-40 over its floor |
+| pirate01 | `isles` | two sea floors (19 and 42-45) and elliptical islands with tops at 60-64 |
+| spires01, spires02 | `levels` | flat levels flush with water at 60, terraces, walls up to uplands of cone domes |
+| neoncity01 | `neon` | plots at ten levels on a 40-block lattice, raised squares, plasma channels flush with the top |
 
-Gaps (ours or not yet modelled): the low lands beside the isles hold a little more water than the official (their
-band 20 blocks deep, the official's 8 to 16); the official land's dry pits below y 60 (2 to 13 % of a path's ground)
-and the candy lands' holes to the bedrock are not made; trvd's isles lie dry nowhere below y 60, where the official
-water stops inside the isles here and there against dry ground.
-
-The zone borders hold no step of their own: on lines across tiers 0, 3 and 15, at most one step in twenty at a
-border is steeper than two blocks (the unit tests), the cliffs of the hills either side fading with the blend.
+Each family's acceptance file (crates/libretrv-world/tests/fixtures/biome_acceptance/<family>.yaml) holds its paths'
+OBSERVED statistics, statistics only. The harness (`adventure::shapes::harness`) samples trvd's ground as the official
+columns were sampled: its per-column rules run in every `cargo test`, its distributions with
+`TRV_BIOME_FULL=1 cargo test -p libretrv-world --lib shapes::`.
 
 ### What the official worlds hold
 
@@ -293,8 +247,7 @@ path together; the surface is a column's highest cell of a ground kind or water:
   candy biomes at 102 to 104, the two-level biome at 128 to 131 and 63 to 69. One candy biome lies on nothing at
   27 % of its columns: they show the bedrock.
 - Under the surface: the first stone lies a median 7 or 8 blocks down in every land biome (tenth percentile 4
-  or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock; trvd's
-  candy ground has the install's candy stone instead.
+  or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock.
 - Steps between neighbouring surfaces: one block or none at 92 to 98 % of the pairs, two or fewer at 95 to 99 %,
   nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome. The surfaces per biome, the tenth
   percentile, median, ninetieth and highest, are in the table above (the
@@ -312,10 +265,9 @@ path together; the surface is a column's highest cell of a ground kind or water:
 
 ### What stays ours or the server's
 
-No overhangs but a cave's mouth. Trees and decorations came with W5 (section 7), caves and ore with W6 (section
-8). The official two-level biome's upper level overhangs its lower one; trvd's is a heightmap with cliffs. The
-hills' shapes are ours: the official generator's are the server's, and trvd matches what the goldens count, not
-their shapes. The client's alternate biomes (zone f20) stay unused, as in the official worlds.
+The official generator's node trees and seeds are the server's: the shapes match the official ground's distributions
+and its look in plan, not its features one for one. Trees and decorations are section 7's, caves and ore section 8's.
+The client's alternate biomes (zone f20) stay unused, as in the official worlds.
 
 ### The open ground's mobs
 
@@ -585,9 +537,9 @@ A zone's layers are its official template's that have a row (a zone of trvd's ow
 - **Node size option**: `ore.node_scale` in data/tuning.yaml (1), or a world's `world.ore_node_scale`, 0.25 to 8.
   At a scale `s` a cap and a mean are `s` times as large; the walks, the band and the spacing grow by the cube root
   of `s`. A scale other than 1 is in the ground's profile id (` ore=2`).
-- **Caves**: each path's `caves` radius in data/biomes.yaml is refitted to its official covered air, at most 0.25
-  (wider tunnels join into halls); the highlands keep theirs, since a wider one leaves floating slabs on their
-  hills (`nothing_floats_over_the_caves`).
+- **Caves**: each shape's voids are its own bands (section 6), fitted to its path's official voids. The tunnels
+  (`underground`, data/biomes.yaml `caves` their radius) run only in the zones on the legacy ground, the Radiant
+  Ruins' land of recipes 1 and 2.
 
 Measured with a scratch probe over ten worlds (levels 0 to 13, 128 × 128 patches every 512 blocks, 2 to 11 M land
 columns a layer), as the capture was measured; nodes per 1,000 land columns on the ground and in caves:
@@ -609,19 +561,15 @@ Full big nodes on the ground: 3 layers 57 %, 4 layers 40 %, a footprint of 11, 1
 column's top -2 11 %, -1 20 %, +1 39 %, +2 20 %, +3 7 %; 31 to 43 % at the cap (official 24 to 55 %). Golden
 soul in 6 to 15 % of the big nodes (dark 0 to 4 %), the somber soul in 26 to 33 % and fire in 18 to 24 % of the
 dark ones. Ore cells per land column run 0.8 to 1.7 times the official by path, mostly above it: trvd's nodes are
-fuller, the official ones hold more broken pieces of a cell or two. Covered air: within 0.3 points of the official
-in 11 paths; candy02 3.7 % (4.3), the highlands 2.2 (4.2), and under the radius cap the Bewitching Wood 3.0
-(4.6), frontier02 2.9 (4.8), dragon02 3.5 (4.9), dragon01 1.1 (2.0) and dragon03 16.6 (22.2).
+fuller, the official ones hold more broken pieces of a cell or two.
 `private_underground_of_the_official_worlds` prints the official nodes by path, main value and place for the next
 capture.
 
 ### What stays ours
 
-The carving and every cave shape: trvd's caves are fewer and larger (0.1 to 3.2 a 10,000 columns, against 2.5 to 22),
-none under ground lower than 72 (Neon City, the swamp, the spires, the Primal Preserve hold 0.3 to 3.4 % officially).
-Not made: the recipe ore,
-the somber and cinnabar nodes lying past their own biomes (about 0.3 % of the nodes), the Long Shade ores (no
-capture), and the Iridescent and Wrathflame egg fragments from mining (no rate seen).
+Every cave's shape: the shapes' bands match each path's voids in their statistics, not the official caves one for
+one. Not made: the recipe ore, the somber and cinnabar nodes lying past their own biomes (about 0.3 % of the nodes),
+the Long Shade ores (no capture), and the Iridescent and Wrathflame egg fragments from mining (no rate seen).
 
 ## 9. Dungeons
 
@@ -637,8 +585,9 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   50 blocks apart): the hex draws its sites that many times by the weights, the last draw at the factor's fraction,
   and its large dungeon's chance and its most recipe lairs are that many times the row's. Each biome's density is
   tuned so that its count over the dungeon sweep's 16 tier worlds is about 2.5 times the count at factor 1 with
-  the 6-block gap before; Candy (2.1) and Frontier (1.75) reach less at the cap of 10, the gap leaving no room,
-  and the Sky Realm keeps the official count (1). A value is the biome's own where its captures reach the line, else the top row's (a large
+  the 6-block gap before; Candy (2.1), Frontier (1.75) and the Lost Isles (1.5) reach less at the cap of 10, the
+  gap leaving no room (in the Isles, for more large dungeons on the sea's squares), and the Sky Realm keeps the
+  official count (1). A value is the biome's own where its captures reach the line, else the top row's (a large
   dungeon at 0.18, OBSERVED: 50 of the aw capture's 274 well-covered biome hexes hold one, a lower bound; today's
   one site at 0.5 and recipe lairs drawn among the lairs): Frontier, Candy and Dragon (but its empty share) have their own,
   from the Shadows Eve weeks, Highlands its lairs, mostly from Novice, and its recipe share, from those weeks,
@@ -687,7 +636,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   `dungeons.gap`; ours, the owner's), counted along the straight line between their footprints' nearest cells,
   their hexes' or not: a lair keeps the gap from its hex's dungeons and from every large dungeon that stands; each
   dungeon a hex draws has a rank, a draw of its hex's, and of two large dungeons, or two lairs of two hexes, drawn
-  nearer than that, the lower gives way (an admin's placed kit always stands). A Sky Realm lair in the air keeps 6
+  nearer than that, the lower gives way (an admin's placed kit always stands; two large dungeons are weighed on
+  where their squares' layouts stand, before their ground is read). A Sky Realm lair in the air keeps 6
   blocks from its hex's others and tries 8 points (`air_gap`, `air_tries`), as before. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
   (below) reaches the spawn's plateau, or one past the world's height holds none. A redone ground's dry land under
   the sea's level is no shore: the Uplands' floor holds lairs there. But a large dungeon whose ring (below) lies

@@ -310,6 +310,7 @@ impl Shape for Candy {
     }
 
     /// Mesa cliffs, terrace risers and lake banks step by whole walls.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

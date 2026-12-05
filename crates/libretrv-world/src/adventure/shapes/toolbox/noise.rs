@@ -1,17 +1,17 @@
-//! The exe's noise nodes the families use (design wg2 3.14): the `simplex` node's octaves over the
-//! 2D and 3D kernels, the `sampler` (offset, scale, output range, ramp), `bomb` (rotated copies of
-//! a child stamped around jittered points) and the `parametric` `spiral`. Ported from the worldgen
-//! probe's port of the 103-457 exe (target/agents/worldgen-probe/src/noise.rs, itself checked bit
-//! for bit against the exe's own code), in the exe's operation order and `f32`/`f64` split. The
-//! other node types (flow, cellular, quantized, merge, texture, the chunk caches) are left out.
+//! The exe's noise nodes the families use (design wg2 3.14): the 2D and 3D simplex kernels, the
+//! `simplex` node's summed octaves on the plane, the `sampler` with its linear ramp (offset, scale,
+//! output range), the `smoothtwostep2x` ramp's curve, `bomb` (rotated copies of a child stamped
+//! around jittered points) and the `parametric` `spiral`. Ported from the worldgen probe's port of
+//! the 103-457 exe (target/agents/worldgen-probe/src/noise.rs, itself checked bit for bit against
+//! the exe's own code), in the exe's operation order and `f32`/`f64` split. The other node types,
+//! modes and ramps are left out: no family takes them.
 //!
 //! The kernels are exact arithmetic and stay bit-exact with the exe. Where the exe calls the C
-//! runtime (`sinf`/`cosf` in `bomb`, `atan2f` and `sinf` in `spiral`, `logf`/`expf`/`powf` in the
-//! ramps and `spiral`), this port calls [`super::detmath32`], so those nodes are the same on every
-//! machine but not bit-exact with the exe's. No node takes a seed: a shape moves its input by a
-//! seeded offset.
+//! runtime (`sinf`/`cosf` in `bomb`, `atan2f`, `sinf` and `powf` in `spiral`), this port calls
+//! [`super::detmath32`], so those nodes are the same on every machine but not bit-exact with the
+//! exe's. No node takes a seed: a shape moves its input by a seeded offset.
 
-use super::detmath32::{atan2f, cosf, expf, logf, powf, sinf};
+use super::detmath32::{atan2f, cosf, powf, sinf};
 
 /// Perlin's permutation, which the exe reads twice over (FACT, `0x141364580`).
 const PERM: [u8; 256] = [
@@ -77,25 +77,6 @@ const BOMB_RADIUS: f32 = f32::from_bits(0x3FB5_04F3);
 /// `spiral`'s 1/π (FACT, `0x141147740`).
 const INV_PI: f32 = f32::from_bits(0x3EA2_F983);
 
-/// The ramps' `log` factor e − 1 and `exp` factor 1/(e − 1) (FACT, `0x141164ad0`, `0x141164ac8`).
-const LOG_K: f32 = f32::from_bits(0x3FDB_F0A8);
-const EXP_K: f32 = f32::from_bits(0x3F14_FC6D);
-
-/// The `island` ramp's base and its change per unit of the ramp's parameter (FACT,
-/// `0x141164af0`, `0x141164b00`).
-const ISLAND_BASE: [f32; 4] = [
-    0.5,
-    f32::from_bits(0x3F33_3333),
-    12.0,
-    f32::from_bits(0x3EAA_AAAB),
-];
-const ISLAND_DELTA: [f32; 4] = [
-    f32::from_bits(0x3ECC_CCCC),
-    f32::from_bits(0x3E4C_CCCC),
-    13.0,
-    f32::from_bits(0xBE08_8889),
-];
-
 /// `CVTTSD2SI`: truncation, `i32::MIN` when the result does not fit or the input is NaN.
 fn cvtt(v: f64) -> i32 {
     if v > -2_147_483_649.0 && v < 2_147_483_648.0 {
@@ -123,11 +104,6 @@ fn perm(i: i32) -> i32 {
 fn clamp01(v: f32) -> f32 {
     let x = if v > 0.0 { v } else { 0.0 };
     if x < 1.0 { x } else { 1.0 }
-}
-
-/// `MAXSS t, 0`: 0 for NaN and for −0.
-fn at_least_0(t: f32) -> f32 {
-    if t > 0.0 { t } else { 0.0 }
 }
 
 /// 2D simplex, `FUN_140907e10` (Gustavson's), in -1 to 1.
@@ -217,34 +193,23 @@ pub(crate) fn simplex3(x: f64, y: f64, z: f64) -> f64 {
     (((n1 + n0) + n2) + n3) * S3_SCALE
 }
 
-/// How a `simplex` node adds its octaves (`KOctaveMode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Octaves {
-    #[default]
-    Sum,
-    /// Each octave's absolute value: ridged sums.
-    SumAbs,
-}
-
 /// The `simplex` node: `octaves` octaves of the kernel, each at `lacunarity` times the last's
-/// frequency and its amplitude divided by `divisor` once more; in -1 to 1 whatever the count (the
-/// exe does not normalise the sum, so more octaves overshoot a little).
+/// frequency and its amplitude divided by `divisor` once more, summed (`KOctaveMode` sum); in -1 to
+/// 1 whatever the count (the exe does not normalise the sum, so more octaves overshoot a little).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Simplex {
     pub(crate) octaves: i32,
     pub(crate) divisor: f32,
     pub(crate) lacunarity: f32,
-    pub(crate) mode: Octaves,
 }
 
 impl Default for Simplex {
-    /// The exe's defaults: one octave, divisor 1.88, lacunarity 2.1379, summed.
+    /// The exe's defaults: one octave, divisor 1.88, lacunarity 2.1379.
     fn default() -> Self {
         Self {
             octaves: 1,
             divisor: DIVISOR,
             lacunarity: LACUNARITY,
-            mode: Octaves::Sum,
         }
     }
 }
@@ -258,141 +223,32 @@ impl Simplex {
         }
     }
 
-    /// The octaves' sum, `kernel` reading the point the lacunarity has moved so far (`scale` moves
-    /// it on).
-    fn sum(&self, mut kernel: impl FnMut() -> f64, mut scale: impl FnMut(f32)) -> f32 {
+    pub(crate) fn eval2(&self, x: f32, y: f32) -> f32 {
+        let (mut x, mut y) = (x, y);
         let (mut acc, mut amp) = (0.0f64, 1.0f64);
         for _ in 0..self.octaves.max(0) {
-            let mut v = (kernel() / amp) as f32;
-            if self.mode == Octaves::SumAbs {
-                v = v.abs();
-            }
+            let v = (simplex2(f64::from(x), f64::from(y)) / amp) as f32;
             acc += f64::from(v);
-            scale(self.lacunarity);
+            (x, y) = (x * self.lacunarity, y * self.lacunarity);
             amp *= f64::from(self.divisor);
         }
         acc as f32
     }
-
-    pub(crate) fn eval2(&self, x: f32, y: f32) -> f32 {
-        let p = std::cell::Cell::new((x, y));
-        self.sum(
-            || {
-                let (x, y) = p.get();
-                simplex2(f64::from(x), f64::from(y))
-            },
-            |l| {
-                let (x, y) = p.get();
-                p.set((x * l, y * l));
-            },
-        )
-    }
-
-    pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
-        let p = std::cell::Cell::new((x, y, z));
-        self.sum(
-            || {
-                let (x, y, z) = p.get();
-                simplex3(f64::from(x), f64::from(y), f64::from(z))
-            },
-            |l| {
-                let (x, y, z) = p.get();
-                p.set((x * l, y * l, z * l));
-            },
-        )
-    }
 }
 
-/// A `sampler`'s ramp (`KRampShape`), with its parameters: the curve its child's value, mapped
-/// to 0..1 by the child's range, takes before the output range.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) enum Ramp {
-    #[default]
-    Linear,
-    Smoothstep,
-    /// `ln(t (e − 1) + 1)`.
-    Log,
-    /// `(e^t − 1) / (e − 1)`.
-    Exp,
-    /// The quintic `6t⁵ − 15t⁴ + 10t³`.
-    Smoothstep2x,
-    /// Two smoothsteps, one over each half.
-    SmoothTwoStep,
-    /// Two quintics, one over each half.
-    SmoothTwoStep2x,
-    /// `t^p` to each side of the middle, mirrored.
-    MirrorCurve(f32),
-    /// `t − t mod quantum`: terraces.
-    Quantized(f32),
-    Pow(f32),
-    /// The exe's island curve of parameter `p`.
-    Island(f32),
-    /// Up to 1 at `axis`, back to 0 at 1, each side `^p`.
-    MedialAxis {
-        p: f32,
-        axis: f32,
-    },
-}
-
-impl Ramp {
-    /// `FUN_140905fa0`: the curve at `t`, unclamped unless the shape clamps.
-    pub(crate) fn at(self, t: f32) -> f32 {
-        match self {
-            Self::Linear => t,
-            Self::Smoothstep => (3.0 - (t + t)) * (t * t),
-            Self::Log => logf(at_least_0(t) * LOG_K + 1.0),
-            Self::Exp => (expf(at_least_0(t)) - 1.0) * EXP_K,
-            Self::Smoothstep2x => (((t * 6.0 - 15.0) * t) + 10.0) * ((t * t) * t),
-            Self::SmoothTwoStep => {
-                let u = t + t;
-                if t > 0.5 {
-                    let u = u - 1.0;
-                    ((3.0 - (u + u)) * (u * u) + 1.0) * 0.5
-                } else {
-                    ((3.0 - (u + u)) * (u * u)) * 0.5
-                }
-            }
-            Self::SmoothTwoStep2x => {
-                let high = t > 0.5;
-                let u = if high { (t + t) - 1.0 } else { t + t };
-                let v = (((u * 3.0 - 7.5) * u) + 5.0) * ((u * u) * u);
-                if high { v + 0.5 } else { v }
-            }
-            Self::MirrorCurve(p) => {
-                if t > 0.5 {
-                    1.0 - powf(clamp01((1.0 - t) + (1.0 - t)), p) * 0.5
-                } else {
-                    powf(clamp01(t + t), p) * 0.5
-                }
-            }
-            Self::Quantized(quantum) => t - t % quantum,
-            Self::Pow(p) => powf(t, p),
-            Self::Island(p) => {
-                let c = |n: usize| ISLAND_DELTA[n] * p + ISLAND_BASE[n];
-                let (a, knee, e1, e2) = (c(0), c(1), c(2), c(3));
-                if t > knee {
-                    powf(clamp01((t - knee) / (1.0 - knee)), e2) * (1.0 - a) + a
-                } else {
-                    powf(clamp01(t / knee), e1) * a
-                }
-            }
-            Self::MedialAxis { p, axis } => {
-                if t > axis {
-                    powf(clamp01((1.0 - t) / (1.0 - axis)), p)
-                } else {
-                    powf(clamp01(t / axis), p)
-                }
-            }
-        }
-    }
+/// The `sampler` ramp `smoothtwostep2x` (`KRampShape`, `FUN_140905fa0`): a quintic over each half
+/// of 0..1.
+pub(crate) fn smooth_two_step_2x(t: f32) -> f32 {
+    let high = t > 0.5;
+    let u = if high { (t + t) - 1.0 } else { t + t };
+    let v = (((u * 3.0 - 7.5) * u) + 5.0) * ((u * u) * u);
+    if high { v + 0.5 } else { v }
 }
 
 /// A node of the trees the families build.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Node {
     Simplex(Simplex),
-    Sampler(Box<Sampler>),
-    Bomb(Box<Bomb>),
     Spiral(Spiral),
 }
 
@@ -401,8 +257,7 @@ impl Node {
     pub(crate) fn range(&self) -> (f32, f32) {
         match self {
             Self::Simplex(_) => (-1.0, 1.0),
-            Self::Sampler(sampler) => (sampler.min, sampler.max),
-            Self::Bomb(_) | Self::Spiral(_) => (0.0, 1.0),
+            Self::Spiral(_) => (0.0, 1.0),
         }
     }
 
@@ -410,49 +265,32 @@ impl Node {
     pub(crate) fn eval2(&self, a: f32, b: f32) -> f32 {
         match self {
             Self::Simplex(n) => n.eval2(a, b),
-            Self::Sampler(n) => n.eval2(a, b),
-            Self::Bomb(n) => n.eval2(a, b),
             Self::Spiral(n) => n.eval2(a, b),
-        }
-    }
-
-    /// Its value in space (slot 12); `bomb` has none (0).
-    pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
-        match self {
-            Self::Simplex(n) => n.eval3(x, y, z),
-            Self::Sampler(n) => n.eval3(x, y, z),
-            Self::Bomb(_) => 0.0,
-            Self::Spiral(n) => n.eval3(x, y, z),
         }
     }
 }
 
-/// The `sampler` node: its child read at `(p + offset) / scale` (each axis; the input quantised
-/// first when `quantum` is set), mapped from the child's range to 0..1, through the ramp, to `min`
-/// to `max`.
+/// The `sampler` node with a linear ramp: its child read at `(p + offset) / scale` (each axis),
+/// mapped from the child's range to 0..1, then to `min` to `max`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sampler {
     pub(crate) min: f32,
     pub(crate) max: f32,
-    pub(crate) offset: [f32; 3],
-    pub(crate) scale: [f32; 3],
-    pub(crate) ramp: Ramp,
-    pub(crate) quantum: Option<f32>,
+    pub(crate) offset: [f32; 2],
+    pub(crate) scale: [f32; 2],
     child: Node,
     /// The child's range, kept when it is set (as the exe's holder does).
     child_range: (f32, f32),
 }
 
 impl Sampler {
-    /// A sampler of `child` with the exe's defaults: output 0..1, offset 0, scale 100, linear.
+    /// A sampler of `child` with the exe's defaults: output 0..1, offset 0, scale 100.
     pub(crate) fn new(child: Node) -> Self {
         Self {
             min: 0.0,
             max: 1.0,
-            offset: [0.0; 3],
-            scale: [100.0; 3],
-            ramp: Ramp::Linear,
-            quantum: None,
+            offset: [0.0; 2],
+            scale: [100.0; 2],
             child_range: child.range(),
             child,
         }
@@ -463,50 +301,24 @@ impl Sampler {
         Self { min, max, ..self }
     }
 
-    /// The same scale on every axis.
+    /// The same scale on both axes.
     pub(crate) fn scale(self, scale: f32) -> Self {
         Self {
-            scale: [scale; 3],
+            scale: [scale; 2],
             ..self
         }
     }
 
-    pub(crate) fn offset(self, offset: [f32; 3]) -> Self {
+    pub(crate) fn offset(self, offset: [f32; 2]) -> Self {
         Self { offset, ..self }
     }
 
-    pub(crate) fn ramp(self, ramp: Ramp) -> Self {
-        Self { ramp, ..self }
-    }
-
-    pub(crate) fn child(&self) -> &Node {
-        &self.child
-    }
-
-    fn input<const N: usize>(&self, p: [f32; N]) -> [f32; N] {
-        let mut p = std::array::from_fn(|n| (p[n] + self.offset[n]) / self.scale[n]);
-        if let Some(quantum) = self.quantum {
-            for c in &mut p {
-                *c -= *c % quantum;
-            }
-        }
-        p
-    }
-
-    fn output(&self, n: f32) -> f32 {
-        let (low, high) = self.child_range;
-        let t = self.ramp.at((n - low) / (high - low));
-        (self.max - self.min) * t + self.min
-    }
-
     pub(crate) fn eval2(&self, a: f32, b: f32) -> f32 {
-        let [a, b] = self.input([a, b]);
-        self.output(self.child.eval2(a, b))
-    }
-
-    pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
-        let [x, y, z] = self.input([x, y, z]);
-        self.output(self.child.eval3(x, y, z))
+        let a = (a + self.offset[0]) / self.scale[0];
+        let b = (b + self.offset[1]) / self.scale[1];
+        let (low, high) = self.child_range;
+        let t = (self.child.eval2(a, b) - low) / (high - low);
+        (self.max - self.min) * t + self.min
     }
 }
 
@@ -605,8 +417,6 @@ pub(crate) enum SpiralStyle {
     Sin,
     /// A sawtooth rising across each arm: `frac(phase / π)`.
     Inwards,
-    /// The sawtooth falling: `1 − frac(phase / π)`.
-    Outwards,
 }
 
 /// The `parametric` node's `spiral` (`140802380`): phase `θ · arms/2 + r · radial` around the
@@ -643,14 +453,9 @@ impl Spiral {
         let phase = theta * (self.arms * 0.5) + r * self.radial;
         let v = match self.style {
             SpiralStyle::Sin => sinf(phase),
-            style => {
+            SpiralStyle::Inwards => {
                 let w = phase * INV_PI;
-                let frac = w - fastfloor(f64::from(w)) as f32;
-                if style == SpiralStyle::Inwards {
-                    frac
-                } else {
-                    1.0 - frac
-                }
+                w - fastfloor(f64::from(w)) as f32
             }
         };
         let o = if self.abs {
@@ -665,10 +470,6 @@ impl Spiral {
 
     pub(crate) fn eval2(&self, x: f32, y: f32) -> f32 {
         self.core((x * x + y * y).sqrt(), atan2f(y, x))
-    }
-
-    pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
-        self.core(((x * x + y * y) + z * z).sqrt(), atan2f(z, x))
     }
 }
 
@@ -696,15 +497,12 @@ mod tests {
             assert_eq!(simplex3(x, y, z).to_bits(), bits, "simplex3 {x} {y} {z}");
         }
         let octaves = Simplex::octaves(3);
-        let ridged = Simplex {
-            mode: Octaves::SumAbs,
-            ..Simplex::octaves(4)
-        };
-        let fae = simplex_sampler(1, 280.0, 76.0, 116.0).ramp(Ramp::SmoothTwoStep2x);
-        for (x, z, [a, b, c]) in NODES {
+        // The fae surface's sampler: 76 to 116 through `smoothtwostep2x`, as fae takes it.
+        let unit = simplex_sampler(1, 280.0, 0.0, 1.0);
+        let fae = |x, z| (116.0 - 76.0) * smooth_two_step_2x(unit.eval2(x, z)) + 76.0;
+        for (x, z, [a, c]) in NODES {
             assert_eq!(octaves.eval2(x, z).to_bits(), a, "octaves {x} {z}");
-            assert_eq!(ridged.eval3(x, 0.5, z).to_bits(), b, "ridged {x} {z}");
-            assert_eq!(fae.eval2(x, z).to_bits(), c, "sampler {x} {z}");
+            assert_eq!(fae(x, z).to_bits(), c, "sampler {x} {z}");
         }
     }
 
@@ -742,13 +540,13 @@ mod tests {
         (5.0, 3.5, 9.25, 0x3FE3_D8F4_F597_689C),
         (-0.4, 0.6, -0.8, 0xBFB3_C4EC_ED92_A92F),
     ];
-    const NODES: [(f32, f32, [u32; 3]); 6] = [
-        (0.3, 0.7, [0x3E97_9AB1, 0x3F36_393A, 0x42BF_FFFD]),
-        (12.4, -3.3, [0x3F1D_3F76, 0x3F6A_2398, 0x42BD_F6D8]),
-        (-50.25, 81.5, [0xBE94_7815, 0x3F91_B3EA, 0x42CD_744F]),
-        (1000.0, -1000.0, [0x3ED6_BA58, 0x3F3A_4DD5, 0x42D0_4444]),
-        (-1234.0, 567.0, [0x3EF2_8234, 0x3E47_E073, 0x42B3_8D72]),
-        (89.0, -4410.0, [0x3F2D_E7CA, 0x3F67_CB83, 0x42E0_A27B]),
+    const NODES: [(f32, f32, [u32; 2]); 6] = [
+        (0.3, 0.7, [0x3E97_9AB1, 0x42BF_FFFD]),
+        (12.4, -3.3, [0x3F1D_3F76, 0x42BD_F6D8]),
+        (-50.25, 81.5, [0xBE94_7815, 0x42CD_744F]),
+        (1000.0, -1000.0, [0x3ED6_BA58, 0x42D0_4444]),
+        (-1234.0, 567.0, [0x3EF2_8234, 0x42B3_8D72]),
+        (89.0, -4410.0, [0x3F2D_E7CA, 0x42E0_A27B]),
     ];
     const BOMBS: [(f32, f32, [f32; 2]); 6] = [
         (0.3, 0.4, [0.148_343_95, 0.532_328_5]),

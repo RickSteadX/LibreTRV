@@ -151,7 +151,7 @@ impl Plates {
                 }
                 let radius = d.radius * (1.0 + d.radius_spread * (2.0 * draws.at(2) - 1.0));
                 let stretch = (1.0 + d.aspect * draws.at(3)).sqrt();
-                let (cos, sin) = turn(draws.at(4));
+                let (cos, sin) = detmath::turn(draws.at(4));
                 let along = (ex * cos + ez * sin) / (radius * stretch);
                 let across = (ez * cos - ex * sin) * stretch / radius;
                 let rho2 = along * along + across * across;
@@ -188,20 +188,6 @@ impl Draws {
     }
 }
 
-/// The cosine and sine of the turn `π·(u − ½)`, an ellipse's axis anywhere in a half turn, by
-/// their Taylor polynomials (within 5e-7 over the half turn; exactly rounded operations only).
-fn turn(u: f64) -> (f64, f64) {
-    let t = std::f64::consts::PI * (u - 0.5);
-    let t2 = t * t;
-    let sin = t
-        * (1.0
-            - t2 / 6.0
-                * (1.0 - t2 / 20.0 * (1.0 - t2 / 42.0 * (1.0 - t2 / 72.0 * (1.0 - t2 / 110.0)))));
-    let cos = 1.0
-        - t2 / 2.0 * (1.0 - t2 / 12.0 * (1.0 - t2 / 30.0 * (1.0 - t2 / 56.0 * (1.0 - t2 / 90.0))));
-    (cos, sin)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,18 +208,5 @@ mod tests {
             assert!(slab.top(slab.thickness_to(tops[k])) == tops[k]);
         }
         assert_eq!(slab.top(slab.arrival), 132);
-    }
-
-    #[test]
-    fn a_turn_is_a_unit_vector_over_the_half_turn() {
-        for k in 0..=1_000 {
-            let u = f64::from(k) / 1_000.0;
-            let (cos, sin) = turn(u);
-            let t = std::f64::consts::PI * (u - 0.5);
-            assert!(
-                (cos - t.cos()).abs() < 5e-7 && (sin - t.sin()).abs() < 5e-7,
-                "{u}"
-            );
-        }
     }
 }

@@ -16,6 +16,7 @@ use serde::Deserialize;
 use super::caves::Caves;
 use super::{Fractal, Ground, Plain, ROCK, clear_of_spawn, sea_distance};
 use crate::adventure::Natural;
+use crate::adventure::shapes::toolbox::detmath;
 use crate::adventure::shapes::toolbox::lattice::Lattice;
 use crate::adventure::shapes::{
     AltStone, Band, BandKind, Build, ComposeAt, Layers, SettleAt, Settled, Shape, ShapeRow,
@@ -148,7 +149,7 @@ impl Mesas {
             if lattice.draw(cell, 4) >= rate {
                 continue;
             }
-            let (cos, sin) = turn(lattice.draw(cell, 5));
+            let (cos, sin) = detmath::turn(lattice.draw(cell, 5));
             let along = (dx * cos + dz * sin) / (radius * stretch);
             let across = (dz * cos - dx * sin) * stretch / radius;
             let w = *wobble.get_or_insert_with(|| {
@@ -376,6 +377,7 @@ impl Shape for MesaPlain {
     }
 
     /// Mesa walls step by design.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }
@@ -396,19 +398,4 @@ impl Shape for MesaPlain {
     fn tunnels(&self) -> f64 {
         self.row.tunnels()
     }
-}
-
-/// The cosine and sine of the turn `π·(u − ½)`, an ellipse's axis anywhere in a half turn, by
-/// their Taylor polynomials (within 5e-7 over the half turn; exactly rounded operations only).
-/// A copy of the giantlands slab's (design wg2 section 5: shared code stays the family's).
-fn turn(u: f64) -> (f64, f64) {
-    let t = std::f64::consts::PI * (u - 0.5);
-    let t2 = t * t;
-    let sin = t
-        * (1.0
-            - t2 / 6.0
-                * (1.0 - t2 / 20.0 * (1.0 - t2 / 42.0 * (1.0 - t2 / 72.0 * (1.0 - t2 / 110.0)))));
-    let cos = 1.0
-        - t2 / 2.0 * (1.0 - t2 / 12.0 * (1.0 - t2 / 30.0 * (1.0 - t2 / 56.0 * (1.0 - t2 / 90.0))));
-    (cos, sin)
 }

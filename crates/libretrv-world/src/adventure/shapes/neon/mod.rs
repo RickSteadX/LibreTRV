@@ -197,6 +197,7 @@ impl Shape for Neon {
     }
 
     /// Plots and blocks step by design.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

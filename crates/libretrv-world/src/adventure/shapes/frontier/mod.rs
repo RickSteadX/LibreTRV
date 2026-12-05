@@ -25,11 +25,10 @@ use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
 use super::data::{Soil, Wedge};
-use super::toolbox::fbm::fbm_at;
+use super::toolbox::fbm::{self, Fractal};
 use super::toolbox::{soil, wedge};
 use super::{Build, ComposeAt, GroundCtx, Layers, Shape};
 use crate::adventure::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL, Sites, solid};
-use crate::worldgen::mix;
 
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
@@ -51,28 +50,6 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     }
 }
 
-/// One of trvd's value-noise fractals: `octaves` octaves from the wavelength `wave` (blocks),
-/// each next one at half the wavelength and half the weight, the sum over the weights' (-1 to 1;
-/// three octaves are the legacy ground's `fractal`, the survey's `f`).
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fractal {
-    wave: f64,
-    #[serde(default = "three")]
-    octaves: u32,
-}
-
-fn three() -> u32 {
-    3
-}
-
-impl Fractal {
-    /// Its value at the point `(x, z)` in blocks, its lattice drawn from `seed` and `salt`.
-    fn at(&self, seed: u64, salt: u64, x: f64, z: f64) -> f64 {
-        fbm_at(mix(seed ^ salt), x, z, self.wave, self.octaves, 0.5)
-    }
-}
-
 /// A level: `base` plus each term's `amp` times its fractal (survey 6.1.1, 6.2.1).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,7 +64,7 @@ struct Plain {
 struct Term {
     amp: f64,
     wave: f64,
-    #[serde(default = "three")]
+    #[serde(default = "fbm::three")]
     octaves: u32,
 }
 

@@ -67,11 +67,11 @@ pub(super) struct Floor {
 
 /// A noise's offset of `seed`'s world: whole blocks, within 32,768 either way on each axis (the
 /// mask carries a world offset, OBSERVED: no seedless sampler matches it).
-pub(super) fn offset(seed: u64, salt: u64) -> [f32; 3] {
+pub(super) fn offset(seed: u64, salt: u64) -> [f32; 2] {
     let word = mix(seed ^ salt);
     // 16 bits each: the conversions are exact.
     let along = |bits: u64| (bits & 0xFFFF) as f32 - 32_768.0;
-    [along(word), along(word >> 16), 0.0]
+    [along(word), along(word >> 16)]
 }
 
 impl Floor {

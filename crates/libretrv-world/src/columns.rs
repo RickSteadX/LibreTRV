@@ -4112,6 +4112,11 @@ mod tests {
     /// The ground of the world of `tier` and `seed`.
     fn adventure_ground_of(tier: u8, seed: u32) -> crate::AdventureGround {
         use crate::worlds::{TierWorld, ZoneLevel};
+        adventure_ground_in(TierWorld::new(ZoneLevel::new(tier).unwrap(), seed))
+    }
+
+    /// The ground of `world`.
+    fn adventure_ground_in(world: crate::worlds::TierWorld) -> crate::AdventureGround {
         let column = crate::worldgen::tests::captured(
             [0, 0],
             None,
@@ -4119,7 +4124,6 @@ mod tests {
             crate::worldgen::tests::layered(40),
         );
         let template = ShellTemplate::from_shells(&[column.shell()]);
-        let world = TierWorld::new(ZoneLevel::new(tier).unwrap(), seed);
         crate::AdventureGround::new(world, template).unwrap()
     }
 
@@ -4190,9 +4194,14 @@ mod tests {
 
     #[test]
     fn an_adventure_worlds_caves_are_air_and_its_ore_a_block() {
-        // A world whose caves open some hillsides near the spawn: tier 8's, its dragon and neon
-        // zones on the legacy caves' shape ([`crate::AdventureGround::with_legacy_tunnels`]).
-        let (terrain, ground) = terrain_over(adventure_ground_of(8, 9).with_legacy_tunnels());
+        // A world whose caves open some hillsides near the spawn: tier 3's of trvd's first recipe,
+        // whose Radiant Ruins keep the legacy shape and its tunnels.
+        use crate::worlds::{TierWorld, ZoneLevel};
+        let world = TierWorld {
+            recipe: 1,
+            ..TierWorld::new(ZoneLevel::new(3).unwrap(), 16)
+        };
+        let (terrain, ground) = terrain_over(adventure_ground_in(world));
         let block = Block::Palette(BlockId(1));
         let (mut cave, mut ore, mut opening) = (None, None, None);
         for i in 0..400 {

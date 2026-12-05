@@ -171,6 +171,7 @@ impl Shape for Isles {
 
     /// Two flat floors with walls between (OBSERVED: a block or none between 91.5 % of
     /// neighbours, nine or more between 1.3 %).
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

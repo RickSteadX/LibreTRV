@@ -385,14 +385,8 @@ fn the_ground_takes_the_installs_natural_blocks() {
     let paths = libretrv_world::worlds::BiomeGen::paths().map(|(key, _, row)| (key, row));
     for (name, row) in rows.chain(paths) {
         let ground = &row.ground;
-        // Its grass, dirt and stone, its sub-biome's and its patches' (the hard dirt and stone,
-        // kinds 50 and 51, are no item's).
-        let patches = ground.patches.iter().map(|patch| patch.cell);
-        for cell in [ground.surface, ground.soil, ground.stone]
-            .into_iter()
-            .chain(ground.sub.map(|sub| sub.surface))
-            .chain(patches.filter(|cell| cell.kind <= 3))
-        {
+        // Its grass, dirt and stone.
+        for cell in [ground.surface, ground.soil, ground.stone] {
             // The Lost Isles' grass and dirt: no item of the 103-457 install, OBSERVED in the
             // official worlds' ground (the adventure worlds' capture, client 103-473).
             let observed = [(2, 10), (1, 9)].contains(&(cell.kind, cell.data));

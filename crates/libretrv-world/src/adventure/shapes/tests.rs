@@ -154,7 +154,6 @@ fn a_columns_natural_is_kept_whole() {
             liquid: Some((49, LiquidKind::Lava)),
             sea: true,
         },
-        sub: true,
         extra: 0xDEAD_BEEF,
     };
     let g = ground(0, 1);
@@ -228,7 +227,6 @@ fn a_stamp_is_decided_once_per_lattice_cell() {
     let cache = StampCache::default();
     let reading = GroundCtx {
         local: Some(&cache),
-        plans: true,
         ..ctx
     };
     for ctx in [ctx, reading, ctx] {

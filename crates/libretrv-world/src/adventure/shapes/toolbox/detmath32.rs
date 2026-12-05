@@ -1,6 +1,6 @@
 //! `f32` transcendentals the same on every machine (design wg2 3.14, 3.15) for the port of the
-//! exe's noise nodes ([`super::noise`]), which calls `sinf`, `cosf`, `atan2f`, `powf`, `expf` and
-//! `logf` from the C runtime. Each is worked out in `f64` from exactly rounded operations (the
+//! exe's noise nodes ([`super::noise`]), which calls `sinf`, `cosf`, `atan2f` and `powf` from the
+//! C runtime. Each is worked out in `f64` from exactly rounded operations (the
 //! `f64` set of [`super::detmath`], and a sine and cosine of our own here) and rounded once to
 //! `f32`: within an `f32` unit in the last place of the true value, and never libm's, whose last
 //! bits differ between platforms. So the nodes that call them are no longer bit-exact with the
@@ -82,16 +82,6 @@ pub(crate) fn powf(base: f32, power: f32) -> f32 {
     detmath::pow(f64::from(base), f64::from(power)) as f32
 }
 
-/// `expf(x)`.
-pub(crate) fn expf(x: f32) -> f32 {
-    detmath::exp(f64::from(x)) as f32
-}
-
-/// `logf(x)`: NaN below 0, −∞ at 0.
-pub(crate) fn logf(x: f32) -> f32 {
-    detmath::ln(f64::from(x)) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,9 +118,6 @@ mod tests {
             }
         }
         for x in spread.clone().map(|x| x * 2.9) {
-            assert!(close(expf(x), x.exp(), f32::MIN_POSITIVE), "exp {x}");
-            let positive = x.abs() + 1e-3;
-            assert!(close(logf(positive), positive.ln(), 1.0), "ln {positive}");
             for power in [0.4, 1.0, 1.4, 2.0, 7.5] {
                 let base = x.abs() * 0.1;
                 let (ours, truth) = (powf(base, power), base.powf(power));
@@ -141,6 +128,5 @@ mod tests {
         assert_eq!(cosf(0.0), 1.0);
         assert_eq!(powf(0.0, 1.4), 0.0);
         assert!(powf(-1.0, 0.5).is_nan());
-        assert_eq!(logf(0.0), f32::NEG_INFINITY);
     }
 }

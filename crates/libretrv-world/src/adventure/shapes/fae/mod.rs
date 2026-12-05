@@ -22,7 +22,7 @@ use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
 use super::data::{Soil, Wedge};
-use super::toolbox::noise::{Ramp, simplex2};
+use super::toolbox::noise::{simplex2, smooth_two_step_2x};
 use super::toolbox::{soil, wedge};
 use super::{
     Band, BandKind, Build, ComposeAt, Layers, LiquidKind, SettleAt, Settled, Shape, ShapeRow,
@@ -103,7 +103,7 @@ impl Surface {
         let s = simplex2((f64::from(x) + ox) / scale, (f64::from(z) + oz) / scale);
         let t = ((s + 1.0) / 2.0).clamp(0.0, 1.0);
         // The ramp in f32, as the exe's sampler; t within 0..1.
-        let ramp = f64::from(Ramp::SmoothTwoStep2x.at(t as f32));
+        let ramp = f64::from(smooth_two_step_2x(t as f32));
         let mut h = low + (high - low) * ramp;
         if (t - 0.5).abs() < self.row.shelf {
             let b = self.curls.at(x, z);

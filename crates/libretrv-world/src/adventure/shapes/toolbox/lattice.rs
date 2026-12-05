@@ -18,6 +18,7 @@ pub(crate) struct Lattice {
 
 impl Lattice {
     /// The square holding the block column `(x, z)`.
+    #[cfg(test)]
     pub(crate) fn cell_of(&self, x: i32, z: i32) -> [i32; 2] {
         [x.div_euclid(self.cell), z.div_euclid(self.cell)]
     }

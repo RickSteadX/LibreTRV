@@ -61,8 +61,11 @@ const TIER_MAX: u8 = libretrv_admin::WORLD_TIER_MAX;
 const GLYPH: u64 = 900_000_000_004_001;
 /// How long trvd may take to start: it reads every kit.
 const START: Duration = Duration::from_secs(600);
-/// How long a dungeon may take to wake once its player stands at its boss.
-const WAKE: Duration = Duration::from_secs(12);
+/// How long a dungeon may take to wake once its player stands at its boss: past the 60 s a dungeon
+/// stays awake once its player left (data/tuning.yaml `dungeons.sleep_after_ms`), since a boss
+/// that finds no room under the world's `max_mobs` waits for the dungeons the sweep left awake to
+/// sleep (`libretrv_world::instance`, the dungeon's wake).
+const WAKE: Duration = Duration::from_secs(75);
 /// How long its quest portals may take after its boss's death: the dungeons are looked at
 /// every `dungeons.check` (data/tuning.yaml).
 const CLEAR: Duration = Duration::from_secs(6);
@@ -596,11 +599,12 @@ impl Seen {
         })
     }
 
-    /// Whether any entity was sent standing within a block of `at`.
-    fn stands_at(&self, at: [f32; 3]) -> bool {
-        self.entities
-            .values()
-            .any(|(_, place)| (0..3).all(|axis| (place[axis] - at[axis]).abs() <= 1.0))
+    /// Whether a mob (a prefab of `npc/`, as every one of data/mobs.yaml's) was sent standing within
+    /// a block of `at`: not a teleporter or prop of a dungeon that stood there before it woke.
+    fn mob_stands_at(&self, at: [f32; 3]) -> bool {
+        self.entities.values().any(|(path, place)| {
+            path.starts_with("npc/") && (0..3).all(|axis| (place[axis] - at[axis]).abs() <= 1.0)
+        })
     }
 }
 
@@ -634,7 +638,7 @@ async fn check(
     }
     let at = [boss[0] as f32 + 0.5, boss[1] as f32, boss[2] as f32 + 0.5];
     go(admin, session, seen, account, world, at).await?;
-    let woke = stay(session, seen, at, WAKE, |seen| seen.stands_at(at)).await?;
+    let woke = stay(session, seen, at, WAKE, |seen| seen.mob_stands_at(at)).await?;
     if !woke {
         why.push("its boss was not sent".to_owned());
     }

@@ -43,7 +43,7 @@ biomes:
     large_bosses: {mushroom_boss: 1}                 # ours: the highlands'
     dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # ours: the highlands'
     lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 6.5}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 8.5}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
   undead:
     open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
     bosses: {death_knight_boss: 8, mushroom_cave_boss: 4, shadow_knight: 3, wraith_boneblade_boss: 2}   # OBSERVED aw: 17 lair bosses at 2 to 10
@@ -118,7 +118,7 @@ biomes:
     mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # OBSERVED aw
     dungeon_mobs: {pirate_melee: 59, tail_shark_basic: 33, tail_shark_caster: 29, crab_blue: 28, pirate_cannoneer: 24, crab_coralshell: 12, pirate_undead_melee: 11, pirate_undead_cannoneer: 6, viking_skeleton: 5, skeleton: 2, wight_king: 2}   # OBSERVED aw: 211 residents of ships and towers, and deep
     lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones (aw)
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.24}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); large: 9 of the aw capture's 38 well-covered pirate01 hexes hold one, on the sea (a lower bound)
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.24, density: 10}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); large: 9 of the aw capture's 38 well-covered pirate01 hexes hold one, on the sea (a lower bound); density ours, the cap: the gap leaves the sea's squares no room past about 1.5 times
   spires:
     open_ground: [spider, mushroom, fae, skeleton]   # ours, as the highlands' until a row of its own
     bosses: {beetle_jade_boss: 3}                    # OBSERVED aw: 3 lair bosses at 0 and 9
@@ -201,12 +201,14 @@ props:
 # their weights, in order (the draw takes them by index): where a capture holds the biome what grows there
 # in the official worlds, the objects above the ground matched to a blueprint by colour and size, counted
 # (OBSERVED, docs/worldgen.md section 7); elsewhere ours, from the install's blueprints of the biome's
-# family. A ground that `floods` holds the sea's water up to y 60, and so does the land its field reaches across a
-# border; a ground with a `shore` is a sea's, its sand on its shore and floor (none: a bed under water shows its soil),
-# its field reaching only 24 blocks into the land beside it (libretrv_world::adventure::SHORE_BLEND); dry ground below
-# y 60 shows its stone (OBSERVED, docs/worldgen.md section 6). `patches` are other cells on its surface where a noise
-# passes a level and the ground steps `steep` blocks or more; `lakes` water at their own top in basins of a noise,
-# `caverns` a void under a crust, `canopy` a sheet over the ground (libretrv_world::adventure).
+# family. `ground` gives a biome's cells (`surface`, `soil`, `stone`), which its shape family takes (data/shapes/,
+# docs/worldgen.md section 6); its heights (`base`, `relief`, `wavelength`, `hills`) and `caves` (the tunnels' radius)
+# are the legacy shape's, which only the zones no family holds take: the sea's and the Radiant Ruins' land's
+# (libretrv_world::adventure, `shapes::legacy`), and `base` a club world's surface. A ground that `floods` holds the
+# sea's water up to y 60, and so does the land its field reaches across a border; a ground with a `shore` is a sea's,
+# its sand on its shore and floor (none: a bed under water shows its soil), its field reaching only 24 blocks into the
+# land beside it (libretrv_world::adventure::SHORE_BLEND); dry ground below y 60 shows its stone (OBSERVED,
+# docs/worldgen.md section 6).
 # A row whose key names no biome is an official biome path's (its last part, `dinosaur_forest_01`): its zones take it
 # where their path's official ground differs from its family's (OBSERVED, docs/worldgen.md section 6), each value it
 # leaves out its family's row's; the numbers are tuned so that trvd's ground measures as the official one does.
@@ -328,14 +330,8 @@ worldgen:
     caves: 0.235                   # OBSERVED covered air 4.3 to 4.8 % of candy01's and candy02's ground (resources research, aw); the radius tuned to it
   dragon:
     look: {objective: $Objective_DragonfirePeaks, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26, music: Set_State_mus_biome_06}
-    # Dragon's Teeth (biome/dragon02; OBSERVED, one world): a median of 73 (67 to 85), dirt of value 4 bare on 37 % of
-    # its tops, most on its slopes, its stone on 11 %; caverns 14 to 25 under the surface, air on a fifth of the columns
-    # at 18 to 22 deep.
     ground: {base: 70, relief: 6, wavelength: 144, surface: [2, 5], soil: [1, 4], stone: [3, 4],
-      hills: {height: 40, dells: 0, wavelength: 192, level: 0.25, rise: 0.4, ridges: 20, terrace: 12, cliffs: 0.5},
-      patches: [{cell: [3, 4], steep: 4}, {cell: [1, 4], steep: 2}, {cell: [1, 4], level: 0.1, wave: 24},
-        {cell: [3, 4], level: 0.34, wave: 48}],
-      caverns: {crust: 15, height: 10, wavelength: 96, level: 0.25, rise: 0.2}}
+      hills: {height: 40, dells: 0, wavelength: 192, level: 0.25, rise: 0.4, ridges: 20, terrace: 12, cliffs: 0.5}}
     # OBSERVED (aw, the three dragon paths): grass and bushes 0.43 to 0.46, 0.32 to 0.36, 0.20 and 0.10 to 0.12 %.
     plants: [[34, 7, 0.0045], [34, 8, 0.0034], [34, 9, 0.0020], [34, 10, 0.0011]]
     # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 423 objects of
@@ -359,14 +355,10 @@ worldgen:
       [e_radiant_tree_06, 3], [e_radiant_rock_01, 2], [e_radiant_tree_05, 1]]}
   dino:
     look: {objective: $Objective_SaurianSwamp, lighting: prefabs/zonelighting/dinosaur, colour: 0x217434ff, sprite: 29, music: Set_State_mus_biome_10}
-    # The swamp (biome/dinosaur_swamp_01; OBSERVED, two worlds): grass of value 12 at the sea's level, a median of 60 or
-    # 61, pools a block deep on 4 to 6 % of it (their water's top at 60, hundreds of them, a median 8 columns, the
-    # largest 600), mounds to 90 and more; stone of value 0 under dirt of value 10; hard dirt (kind 50) on 4 % of its
-    # tops, stone on 2 to 5 %.
+    # The swamp (biome/dinosaur_swamp_01; OBSERVED, two worlds): grass of value 12 over dirt of value 10 over stone of
+    # value 0.
     ground: {base: 61.2, relief: 1.6, wavelength: 64, surface: [2, 12], soil: [1, 10], stone: [3, 0],
-      hills: {height: 30, dells: 0, wavelength: 160, level: 0.52, rise: 0.3, ridges: 0, terrace: 12, cliffs: 0.3},
-      patches: [{cell: [50, 10], level: 0.5, wave: 16}, {cell: [3, 0], level: 0.5, wave: 24}],
-      lakes: {top: 60, depth: 1, wavelength: 32, level: 0.4, banks: 0.06, edge: 0.02, rim: 1, pull: 1}}
+      hills: {height: 30, dells: 0, wavelength: 160, level: 0.52, rise: 0.3, ridges: 0, terrace: 12, cliffs: 0.3}}
     # OBSERVED (aw, the swamp): its plants 1.25 and 0.49 % (the lily pads on its water, 0.03 and 0.01 %, left out).
     plants: [[8, 23, 0.0125], [8, 24, 0.0049]]
     # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1181 objects of
@@ -381,15 +373,9 @@ worldgen:
     # lighting the official two-level biome's (OBSERVED in the capture of 2026-10-26).
     look: {objective: $Objective_Giantlands, lighting: prefabs/zonelighting/dinosaur, colour: 0x289b85ff, sprite: 35, music: Set_State_mus_biome_12}
     two_levels: true
-    # The upper level: grass of value 9 over the install's giantlands stone (value 17); OBSERVED, the capture's
-    # two-level biome: a median of 128 to 131. Its `sub`, the lower level, is giantlands stone some 60 blocks down
-    # (OBSERVED: a median of 63 to 69, 24 % of the biome's terrain-top ground columns); below the threshold its noise
-    # gives the lower level (ours): with the rim along its zones' borders (libretrv_world::adventure's SUB_RIM), it takes
-    # 23.8 % of the biome's ground in five Uber 12 worlds' zones, measured on 70,924 columns 8 blocks apart, as the
-    # official biome's lower level holds 24 % of its terrain-top ground columns (OBSERVED).
+    # The plates: grass of value 9 over the install's giantlands stone (value 17), the floor giantlands stone (OBSERVED).
     ground: {base: 129, relief: 3, wavelength: 96, surface: [2, 9], soil: [3, 17], stone: [3, 17],
-      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0},
-      sub: {threshold: -0.30, wavelength: 72, base: 66, relief: 3, surface: [3, 17], soil: [3, 17]}}
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     # OBSERVED (aw, two worlds): the radiant grass and flowers 0.52, 0.46 and 0.44 % (the upper level), the giantlands
     # grasses and reeds 0.25 % each (the lower), its small rocks and shrooms (`giantlands_smalldeco`) 0.16 % each.
     plants: [[8, 11, 0.0052], [8, 13, 0.0046], [8, 12, 0.0044], [8, 28, 0.0025], [8, 29, 0.0025], [106, 4, 0.0025], [34, 235, 0.0016],
@@ -418,16 +404,10 @@ worldgen:
     ore: []                         # OBSERVED: no ore layer in its zones (a levelbanded one only)
   spires:
     # Ancient Heights (biome/spires01; OBSERVED, four worlds): grass of value 14 over dirt of value 12 and stone of value
-    # 0, low (a median of 60 to 64, the tenth percentile 54 to 60, the ninetieth 73 to 85), lakes at the sea's level on
-    # 4 to 14 % of it, 4 to 6 deep (a median of a few columns, the largest 10,000 to 27,000), their banks flush with the
-    # water; stone bare on 4 to 9 % of its tops, dirt on 4 to 8 %, most on the slopes; dry hollows below the sea's level
-    # on 13 % of its ground.
+    # 0.
     look: {objective: $Objective_ForbiddenSpires, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/pollen, colour: 0xefb82f00, sprite: 30, music: Set_State_mus_biome_11}
     ground: {base: 63, relief: 4, wavelength: 96, surface: [2, 14], soil: [1, 12], stone: [3, 0],
-      hills: {height: 30, dells: 6, wavelength: 160, level: 0.25, rise: 0.3, ridges: 10, terrace: 12, cliffs: 0.4},
-      patches: [{cell: [3, 0], steep: 4}, {cell: [1, 12], steep: 2}, {cell: [3, 0], level: 0.42, wave: 32},
-        {cell: [1, 12], level: 0.45, wave: 24}],
-      lakes: {top: 60, depth: 6, wavelength: 128, level: 0.4, banks: 0.08, edge: 0.03, rim: 1, pull: 0.5}}
+      hills: {height: 30, dells: 6, wavelength: 160, level: 0.25, rise: 0.3, ridges: 10, terrace: 12, cliffs: 0.4}}
     plants: [[8, 25, 0.0074], [106, 0, 0.0069]]   # OBSERVED (aw, spires01): 0.74 and 0.69 %
     # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1834 objects of
     # spires01; the density tuned so that as many stand per block column.
@@ -456,14 +436,10 @@ worldgen:
     caves: 0.04                     # ours: some 0.2 to 0.6 % covered air (OBSERVED)
     ore: [ore_spires]               # OBSERVED: the Forbidden Spires' (a Novice zone's ore_commononly or ore_spires)
   neoncity:
-    # Neon City (biome/neoncity01; OBSERVED, four worlds): flat, a median of 64 to 67 (the ninetieth 69 to 76), grass
-    # of value 8 over dirt of value 7 and stone of value 8, dirt bare on 11 to 13 % of its tops, stone on 6 to 14 %, hard
-    # dirt (kind 50) on 4 or 5 %.
+    # Neon City (biome/neoncity01; OBSERVED, four worlds): grass of value 8 over dirt of value 7 and stone of value 8.
     look: {objective: $Objective_NeonCity, lighting: prefabs/zonelighting/neon, weather: prefabs/zonefx/matrix_rain, colour: 0x303337ff, sprite: 23, music: Set_State_mus_biome_07}
     ground: {base: 65.5, relief: 2.5, wavelength: 128, surface: [2, 8], soil: [1, 7], stone: [3, 8],
-      hills: {height: 24, dells: 0, wavelength: 160, level: 0.5, rise: 0.2, ridges: 0, terrace: 12, cliffs: 0.6},
-      patches: [{cell: [3, 8], steep: 4}, {cell: [1, 7], level: 0.37, wave: 24}, {cell: [3, 8], level: 0.42, wave: 48},
-        {cell: [50, 7], level: 0.48, wave: 16}]}
+      hills: {height: 24, dells: 0, wavelength: 160, level: 0.5, rise: 0.2, ridges: 0, terrace: 12, cliffs: 0.6}}
     plants: [[34, 19, 0.0015], [34, 21, 0.0005], [34, 20, 0.0005], [34, 22, 0.0003], [34, 18, 0.0002]]   # OBSERVED (aw, four worlds)
     # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1050 objects of
     # neoncity01; the density tuned so that as many stand per block column.
@@ -489,11 +465,8 @@ worldgen:
       [e_china_small_mtncover_02, 53], [e_china_medium_mtncover_01, 49], [e_china_small_mtncover_05, 43],
       [e_china_small_mtncover_07, 32], [e_china_small_mtncover_08, 27], [e_china_large_mtncover_01, 18],
       [e_china_large_mtncover_02, 12], [e_china_medium_mtncover_02, 2]]}
-    # Restless Range (one world): high, a median of 100 (66 to 113), dirt bare on 10 % of its tops, a little water (none
-    # here: no lakes at the sea's level).
-    ground: {base: 99, relief: 8, lakes: null, hills: {height: 30, dells: 26, level: 0.2},
-      patches: [{cell: [1, 12], steep: 2}, {cell: [1, 12], level: 0.45, wave: 24}, {cell: [3, 0], steep: 5},
-        {cell: [3, 0], level: 0.5, wave: 32}]}
+    # Restless Range (one world): high, a median of 100 (66 to 113).
+    ground: {base: 99, relief: 8, hills: {height: 30, dells: 26, level: 0.2}}
   dinosaur_forest_01:
     plants: [[8, 23, 0.0092]]       # OBSERVED (aw): 0.92 % (half of it on the canopy, which trvd's plants do not take)
     # OBSERVED (the wg2 capture stores, objects matched to their blueprints), on 109,767 block columns
@@ -511,44 +484,28 @@ worldgen:
       [e_delve_stalactites_dino_branches_003, 29], [e_delve_stalactites_dino_liana_001, 14],
       [e_delve_stalactites_dino_branches_002, 13], [e_delve_stalactites_dino_liana_002, 7]]}}
     # Primal Preserve (two worlds): a floor of dirt of value 10 (75 to 95 % of the tops) at a median of 65 or 66 (63 to
-    # 68), hard dirt (kind 50) on 1 to 17 % and hard stone (kind 51) of value 15 on 2 to 4 %; under a canopy (kind 30,
-    # value 0) over 86 % of it, its underside a median 97 (95 to 100), its top 105 (103 to 107), 10 cells thick (6 at the
-    # tenth percentile).
-    ground: {base: 65.4, relief: 1.6, surface: [1, 10], lakes: null, hills: {height: 16, level: 0.62, rise: 0.25, terrace: 0},
-      patches: [{cell: [50, 10], level: 0.3, wave: 24}, {cell: [51, 15], level: 0.5, wave: 16}],
-      canopy: {cell: [30, 0], bottom: 97.5, thickness: 9.5, relief: 3, wavelength: 96, level: -0.38, clear: 12}}
+    # 68), under a canopy (data/shapes/dino.yaml).
+    ground: {base: 65.4, relief: 1.6, surface: [1, 10], hills: {height: 16, level: 0.62, rise: 0.25, terrace: 0}}
   dragon01:
-    # Blazing Emberlands (one world): a median of 69 (56 to 78), stone of value 0 bare on 12 % of its tops and of value 4
-    # on 10 %, dirt on 12 %, on the slopes; no caverns.
-    ground: {base: 69, relief: 8, hills: {height: 30, level: 0.3, ridges: 16},
-      patches: [{cell: [3, 0], steep: 4}, {cell: [1, 4], steep: 2}, {cell: [1, 4], level: 0.38, wave: 24},
-        {cell: [3, 4], level: 0.4, wave: 48}, {cell: [3, 0], level: 0.38, wave: 32}],
-      caverns: null}
+    # Blazing Emberlands (one world): a median of 69 (56 to 78).
+    ground: {base: 69, relief: 8, hills: {height: 30, level: 0.3, ridges: 16}}
     growth: {density: 8, kinds: *dragon_growth}   # OBSERVED 5.1 objects a 10,000 block columns; tuned
     caves: 0.25                    # OBSERVED covered air 2.0 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   dragon03:
-    # Volcanic Fields (one world): a median of 85 (55 to 99), dirt bare on 17 % of its tops, stone on 12 %, hard stone of
-    # value 4 on 4 %; caverns under 60 % of it, their ceiling a median 10 under the surface, their floor 33.
-    ground: {base: 82, relief: 10, hills: {height: 45, level: 0.2, ridges: 30},
-      patches: [{cell: [3, 4], steep: 4}, {cell: [1, 4], steep: 2}, {cell: [1, 4], level: 0.3, wave: 24},
-        {cell: [3, 4], level: 0.38, wave: 64}, {cell: [51, 4], level: 0.5, wave: 32}],
-      caverns: {crust: 9, height: 22, wavelength: 128, level: -0.15, rise: 0.35}}
+    # Volcanic Fields (one world): a median of 85 (55 to 99).
+    ground: {base: 82, relief: 10, hills: {height: 45, level: 0.2, ridges: 30}}
     growth: {density: 10.5, kinds: *dragon_growth}   # OBSERVED 7.0 objects a 10,000 block columns; tuned
     caves: 0.25                    # OBSERVED covered air 22.2 % of the ground with its caverns (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
   highlands_oxbow:
-    # Frigga's Fjord (four worlds): higher than the highlands, a median of 110 to 116, lakes on 9 to 11 % of it, their
-    # water's top at 106, 4 to 6 deep, their banks a median 4 or 5 over the water.
-    ground: {base: 112, relief: 6,
-      lakes: {top: 106, depth: 6, wavelength: 160, level: 0.3, banks: 0.12, edge: 0.04, rim: 3, pull: 0.6}}
+    # Frigga's Fjord (four worlds): higher than the highlands, a median of 110 to 116.
+    ground: {base: 112, relief: 6}
     caves: 0.126                   # OBSERVED covered air 1.2 % of the ground (resources research, aw); the radius tuned to it
   tundra03:
     # Frozen Wastes (two worlds): higher than the tundra's other paths, a median of 118 to 121 (105 to 152).
     ground: {base: 119, hills: {height: 40, level: 0.2}}
     caves: 0.213                   # OBSERVED covered air 2.5 % of the ground (resources research, aw); the radius tuned to it
   faewilds02:
-    # Spellbound Thicket (two worlds): lakes on 5 or 6 % of it at the bottom of gorges, their water's top at 76, 3 deep,
-    # their walls a median 18 to 21 over the water.
-    ground: {lakes: {top: 76, depth: 3, wavelength: 128, level: 0.33, banks: 0.04, edge: 0.02, rim: 2, pull: 0}}
+    # Spellbound Thicket (two worlds).
     caves: 0.213                   # OBSERVED covered air 3.3 % of the ground (resources research, aw); the radius tuned to it
   frontier01:
     # Alkali Flats and the Abandoned Boneyard (four worlds): lower and flatter than the Desert of Secrets, a median of 74

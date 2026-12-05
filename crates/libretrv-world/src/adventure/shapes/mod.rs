@@ -1,8 +1,9 @@
 //! Per-biome ground shapes (the wg2 redo, docs/worldgen.md section 6): each zone's ground comes
-//! from a [`Shape`], built from its row of `data/shapes/<family>.yaml` ([`data`]), else the legacy
-//! shape of its data/biomes.yaml `ground` row ([`legacy::Legacy`]).
+//! from a [`Shape`], built from its row of `data/shapes/<family>.yaml` ([`data`]); a zone no
+//! family holds (the sea, the Radiant Ruins' land) takes the legacy shape of its data/biomes.yaml
+//! `ground` row ([`legacy::Legacy`]).
 //!
-//! A block column runs: zone (warped) -> blend of the sites' [`Shape::field`]s -> legacy lakes ->
+//! A block column runs: zone (warped) -> blend of the sites' [`Shape::field`]s ->
 //! plateau -> [`Shape::settle`] (height, liquid, `extra`, stored in the column's `Natural`) ->
 //! floors ([`Pad`]) -> [`Shape::compose`] ([`Layers`]) -> the profile. Whatever plans (dungeons,
 //! lots, shrines, [`Shape::spawn_floor`]) reads only the stored `Natural`, through
@@ -11,10 +12,6 @@
 //!
 //! Determinism (as the rest of the ground): integer draws through `mix`, `f64` operations each
 //! exactly rounded or [`toolbox::detmath`], no libm transcendental, no hash-map order in any output.
-#![allow(
-    dead_code,
-    reason = "the contract the wave-1 shape units build on (design wg2 section 7); unit X drops it"
-)]
 
 use std::any::Any;
 use std::cell::{OnceCell, RefCell};
@@ -30,7 +27,6 @@ use super::{
 use crate::columns::{FNV_START, column_origin, fnv};
 use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, BiomeGen, ZoneRecipe};
-use crate::zones::ZoneLayout;
 
 pub(crate) mod data;
 pub(crate) mod legacy;
@@ -783,16 +779,14 @@ pub(crate) type StampKey = (u64, i32, i32);
 /// The stamps a reading kept, so that it takes the ground's lock once per lattice cell.
 pub(crate) type StampCache = RefCell<PointMap<StampKey, Stamp>>;
 
-/// What a shape may read of the ground besides its own parameters: the zones, the layout, the
-/// borders, the spawn, the stamps and the seeds; never a height, a cell, a profile or a floor,
-/// so a shape's reads cannot recurse into the column being made.
+/// What a shape may read of the ground besides its own parameters: the zones, the borders, the
+/// spawn and the stamps; never a height, a cell, a profile or a floor, so a shape's reads cannot
+/// recurse into the column being made.
 #[derive(Clone, Copy)]
 pub(crate) struct GroundCtx<'a> {
     ground: &'a AdventureGround,
     zone: Option<usize>,
     local: Option<&'a StampCache>,
-    /// Whether it serves a compose, which may read the dungeons', lots' and shrines' plans.
-    plans: bool,
 }
 
 impl<'a> GroundCtx<'a> {
@@ -801,16 +795,6 @@ impl<'a> GroundCtx<'a> {
             ground,
             zone,
             local: None,
-            plans: false,
-        }
-    }
-
-    /// What an overlay reads ([`Shape::overlay`]): the plans too, as nothing that plans reads an
-    /// overlay.
-    pub(crate) fn overlaying(ground: &'a AdventureGround, zone: Option<usize>) -> Self {
-        Self {
-            plans: true,
-            ..Self::new(ground, zone)
         }
     }
 
@@ -824,24 +808,9 @@ impl<'a> GroundCtx<'a> {
         self.ground.zone_at(x, z)
     }
 
-    /// The zones' layout.
-    pub(crate) fn layout(&self) -> &'a ZoneLayout {
-        &self.ground.layout
-    }
-
-    /// The zone's seeds.
-    pub(crate) fn seeds(&self) -> Option<Seeds> {
-        self.zone.map(|zone| self.ground.shapes[zone].seeds)
-    }
-
     /// The spawn, `x` and `z` in blocks.
     pub(crate) fn spawn(&self) -> [f64; 2] {
         self.ground.spawn
-    }
-
-    /// The plateau's weight at the block column `(x, z)`: 0 within its radius, 1 past its ramp.
-    pub(crate) fn plateau_weight(&self, x: i32, z: i32) -> f64 {
-        self.ground.plateau_weight(x, z)
     }
 
     /// The block column `(x, z)`'s distances to its borders ([`toolbox::borders`]).
@@ -876,14 +845,6 @@ impl<'a> GroundCtx<'a> {
             local.borrow_mut().insert(key, stamp.clone());
         }
         stamp.and_then(|stamp| stamp.downcast::<T>().ok())
-    }
-
-    /// Whether the box of block columns from `low` to `high` comes within `margin` of a dungeon's
-    /// or a spawn shrine's footprint or lies in a lot. Compose-level stamps only: a settle-level
-    /// one would recurse, as planning reads what settle gives (design wg2 3.9 rule 2).
-    pub(crate) fn meets_footprint(&self, low: [i32; 2], high: [i32; 2], margin: i32) -> bool {
-        debug_assert!(self.plans, "settle-level stamps never read the plans");
-        self.ground.meets_footprint(low, high, margin)
     }
 }
 
@@ -945,9 +906,7 @@ pub(crate) struct ComposeAt<'a, 'b> {
     pub(crate) upper: Option<Pad>,
     /// The column's liquid top (`DRY` for none).
     pub(crate) water: i32,
-    /// Within a dungeon's clear margin.
-    pub(crate) bare: bool,
-    /// Bare, or in a lot: nothing natural grows or digs there.
+    /// Within a dungeon's clear margin or in a lot: nothing natural grows or digs there.
     pub(crate) cleared: bool,
     pub(crate) heights: &'a mut Heights<'b>,
 }
@@ -959,7 +918,6 @@ impl ComposeAt<'_, '_> {
             ground: self.heights.ground,
             zone: self.natural.zone,
             local: Some(&self.heights.stamps),
-            plans: true,
         }
     }
 
@@ -1054,6 +1012,7 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
 
     /// Whether its ground steps by design (flat levels, lattices): the generic smoothness tests
     /// skip it.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         false
     }
@@ -1076,7 +1035,13 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     /// The radius of its tunnels in the cave fields' units, 0 for none.
     fn tunnels(&self) -> f64;
 
-    /// The legacy shape behind it, whose rows keep their own code paths (lakes, sub-biome, caverns).
+    /// Whether its upper level is a canopy over the ground: a harvest layer's top spots stand on
+    /// it (OBSERVED, the Primal Preserve's resource plants on its canopy, data/harvest.yaml).
+    fn canopy(&self) -> bool {
+        false
+    }
+
+    /// The legacy shape behind it, which the ground calls without dispatch.
     fn legacy(&self) -> Option<&Legacy> {
         None
     }
@@ -1090,7 +1055,6 @@ pub(crate) struct ZoneShape {
     pub(crate) legacy: Option<Legacy>,
     pub(crate) seeds: Seeds,
     pub(crate) floods: bool,
-    pub(crate) shore: bool,
     pub(crate) reach: f64,
     pub(crate) tunnels: f64,
 }
@@ -1101,7 +1065,6 @@ impl ZoneShape {
             legacy: shape.legacy().copied(),
             seeds,
             floods: shape.floods(),
-            shore: shape.shore().is_some(),
             reach: shape.reach(),
             tunnels: shape.tunnels(),
             shape,

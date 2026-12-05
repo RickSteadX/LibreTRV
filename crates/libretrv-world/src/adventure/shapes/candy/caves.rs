@@ -6,6 +6,7 @@
 use serde::Deserialize;
 
 use super::heights::Noise;
+use crate::adventure::shapes::toolbox::fbm::value_noise_grad;
 use crate::worldgen::mix;
 
 /// The salts of the band's noises (ours).
@@ -89,7 +90,7 @@ fn fbm_grad(seed: u64, x: f64, z: f64, noise: &Noise) -> (f64, [f64; 2]) {
     let (mut sum, mut grad, mut weight, mut total, mut wave) =
         (0.0, [0.0; 2], 1.0, 0.0, noise.wave);
     for octave in 0..noise.octaves {
-        let (v, [gx, gz]) = value_grad(seed, octave, x, z, wave);
+        let (v, [gx, gz]) = value_noise_grad(seed, octave, x, z, wave);
         sum += weight * v;
         grad[0] += weight * gx;
         grad[1] += weight * gz;
@@ -103,31 +104,6 @@ fn fbm_grad(seed: u64, x: f64, z: f64, noise: &Noise) -> (f64, [f64; 2]) {
         noise.amp * (sum / total),
         [grad[0] * scale, grad[1] * scale],
     )
-}
-
-/// One octave of value noise and its gradient.
-fn value_grad(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> (f64, [f64; 2]) {
-    let lattice = |ix: i64, iz: i64| {
-        // The two's complement bits of the coordinates.
-        let hash = mix(seed ^ mix(u64::from(octave) ^ mix(ix as u64 ^ mix(iz as u64))));
-        (hash >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-    };
-    let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let slope = |t: f64| 30.0 * t * t * (t - 1.0) * (t - 1.0);
-    let (fx, fz) = (x / wave, z / wave);
-    let (cx, cz) = (fx.floor(), fz.floor());
-    let (sx, sz) = (fx - cx, fz - cz);
-    let (tx, tz) = (fade(sx), fade(sz));
-    // Whole numbers far inside the range of an i64: the conversion is exact.
-    let (ix, iz) = (cx as i64, cz as i64);
-    let (a, b) = (lattice(ix, iz), lattice(ix + 1, iz));
-    let (c, d) = (lattice(ix, iz + 1), lattice(ix + 1, iz + 1));
-    let near = a + (b - a) * tx;
-    let far = c + (d - c) * tx;
-    let value = near + (far - near) * tz;
-    let along_x = ((b - a) + ((d - c) - (b - a)) * tz) * slope(sx) / wave;
-    let along_z = (far - near) * slope(sz) / wave;
-    (value, [along_x, along_z])
 }
 
 #[cfg(test)]

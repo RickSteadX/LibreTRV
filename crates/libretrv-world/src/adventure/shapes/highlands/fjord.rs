@@ -13,6 +13,7 @@
 use serde::Deserialize;
 
 use super::{Ground, octaves};
+use crate::adventure::shapes::toolbox::fbm::value_noise_grad;
 use crate::adventure::shapes::{
     Add, Band, BandKind, Build, ComposeAt, Layers, LiquidKind, SettleAt, Settled, Shape, ShapeRow,
 };
@@ -264,14 +265,14 @@ impl Fjord {
     fn centreline(&self, x: f64, z: f64) -> (f64, [f64; 2]) {
         let rv = &self.rivers;
         let [amp, wave] = rv.warp;
-        let (wx, gwx) = noise_grad(mix(self.seed ^ WARP), 0, x, z, wave);
-        let (wz, gwz) = noise_grad(mix(self.seed ^ WARP), 1, x, z, wave);
+        let (wx, gwx) = value_noise_grad(mix(self.seed ^ WARP), 0, x, z, wave);
+        let (wz, gwz) = value_noise_grad(mix(self.seed ^ WARP), 1, x, z, wave);
         let (px, pz) = (x + amp * wx, z + amp * wz);
         let seed = mix(self.seed ^ RIVER);
         let (mut n, mut g) = (0.0, [0.0; 2]);
         for (k, &[weight, wave]) in rv.octaves.iter().enumerate() {
             // A handful of octaves: the conversion is exact.
-            let (v, gv) = noise_grad(seed, k as u32, px, pz, wave);
+            let (v, gv) = value_noise_grad(seed, k as u32, px, pz, wave);
             n += weight * v;
             g[0] += weight * gv[0];
             g[1] += weight * gv[1];
@@ -297,32 +298,6 @@ fn cube_round(q: f64, r: f64) -> [i64; 2] {
     }
     // Lattice indices of a world's hexes: the conversions are exact.
     [rq as i64, rr as i64]
-}
-
-/// trvd's value noise ([`crate::worldgen::value_noise`], the same value bit for bit) and its
-/// gradient.
-fn noise_grad(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> (f64, [f64; 2]) {
-    let lattice = |ix: i64, iz: i64| {
-        // The two's complement bits of the coordinates.
-        let hash = mix(seed ^ mix(u64::from(octave) ^ mix(ix as u64 ^ mix(iz as u64))));
-        (hash >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-    };
-    let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let slope = |t: f64| 30.0 * t * t * (t - 1.0) * (t - 1.0);
-    let (fx, fz) = (x / wave, z / wave);
-    let (cx, cz) = (fx.floor(), fz.floor());
-    let (sx, sz) = (fx - cx, fz - cz);
-    let (tx, tz) = (fade(sx), fade(sz));
-    // Whole numbers far inside the range of an i64: the conversion is exact.
-    let (ix, iz) = (cx as i64, cz as i64);
-    let (a, b) = (lattice(ix, iz), lattice(ix + 1, iz));
-    let (c, d) = (lattice(ix, iz + 1), lattice(ix + 1, iz + 1));
-    let near = a + (b - a) * tx;
-    let far = c + (d - c) * tx;
-    let value = near + (far - near) * tz;
-    let along_x = ((b - a) + ((d - c) - (b - a)) * tz) * slope(sx) / wave;
-    let along_z = (far - near) * slope(sz) / wave;
-    (value, [along_x, along_z])
 }
 
 impl Shape for Fjord {
@@ -450,6 +425,7 @@ impl Shape for Fjord {
     }
 
     /// Hex edges are walls, river banks drops.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }
@@ -485,15 +461,7 @@ mod unit {
     use super::*;
 
     #[test]
-    fn the_noises_gradient_matches_its_values_and_trvds_noise() {
-        for (x, z) in [(0.0, 0.0), (17.5, -300.25), (-1234.0, 987.0), (55.5, 55.5)] {
-            let (v, [gx, gz]) = noise_grad(42, 3, x, z, 72.0);
-            assert_eq!(v, crate::worldgen::value_noise(42, 3, x, z, 72.0));
-            let at = |x: f64, z: f64| crate::worldgen::value_noise(42, 3, x, z, 72.0);
-            let h = 1e-4;
-            assert!((gx - (at(x + h, z) - at(x - h, z)) / (2.0 * h)).abs() < 1e-6);
-            assert!((gz - (at(x, z + h) - at(x, z - h)) / (2.0 * h)).abs() < 1e-6);
-        }
+    fn a_hex_centre_rounds_into_its_hex() {
         // Cube rounding keeps a hex's centre in it and picks a corner's nearest.
         assert_eq!(cube_round(0.2, -0.1), [0, 0]);
         assert_eq!(cube_round(1.0, 0.0), [1, 0]);

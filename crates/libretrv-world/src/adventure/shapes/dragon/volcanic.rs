@@ -294,6 +294,7 @@ impl Shape for Volcanic {
     }
 
     /// The crust's edge overhangs its trench.
+    #[cfg(test)]
     fn stepped(&self) -> bool {
         true
     }

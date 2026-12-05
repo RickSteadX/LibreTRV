@@ -269,8 +269,8 @@ fn a_zone_takes_its_paths_row_where_the_official_ground_differs() {
         assert!(paths.contains(key), "{key}");
         assert_eq!(Biome::of_official_path(key), Some(biome), "{key}");
     }
-    // Uber 4's swamp keeps the dinosaurs' row, its Primal Preserve takes its own, a canopy over
-    // dirt; each seeds its noises by its own name.
+    // Uber 4's swamp keeps the dinosaurs' row, its Primal Preserve takes its own, dirt for its
+    // floor; each seeds its noises by its own name.
     let recipe = Recipe::newest(ZoneLevel::new(7).unwrap());
     let zone = |key: &str| recipe.zones.iter().find(|zone| zone.key() == key).unwrap();
     let (swamp, forest) = (
@@ -279,7 +279,6 @@ fn a_zone_takes_its_paths_row_where_the_official_ground_differs() {
     );
     assert_eq!((swamp.biome, forest.biome), (Biome::Dino, Biome::Dino));
     assert!(std::ptr::eq(swamp.row(), Biome::Dino.row()));
-    assert!(swamp.row().ground.canopy.is_none() && forest.row().ground.canopy.is_some());
     assert_eq!(forest.row().ground.surface.kind, 1);
     assert_eq!(
         (swamp.row_name(), forest.row_name()),
