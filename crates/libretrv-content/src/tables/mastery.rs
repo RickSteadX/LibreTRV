@@ -21,6 +21,22 @@
 //! +1 MagicFind (Add); 15 named levels from 8 to 99 add +1 MaxFlasks, +40 Mining or +20
 //! CraftingSpeed ([`MasteryTable::stats`]).
 //!
+//! The Geode mastery track, `prefabs/meta/geodemeta.binfab`, reads the same (FACT, the 103-475
+//! file): the levels 0 to 100, the cap 100, each level's recurring rewards power rank key 201
+//! (`GeodeMetaLevel`) and +10 Light (stat 39, Add), 35 rewards of kind 0 (the
+//! `geodemeta_rewardId_<id>` claims), and source points of its own. Its multipliers,
+//! `geode_multipliers.binfab`, give a key in no group 0 (its root's field 1), so only the
+//! collectables it lists pay Geode mastery: the companions at 1, 2 and 5 by rarity, which makes the
+//! WIKI's 50, 100 and 250 a companion.
+//!
+//! The PvP track, Battle Level, `prefabs/meta/pvpmeta.binfab`, reads the same (FACT, the
+//! 103-457 and 103-475 files): the levels 0 to 50 (700 from level 1 to 2, 27,000 from 49 to 50),
+//! no cap and no recurring rewards, the sources 23 to 27 (`KMetaExperienceType` PVPWin 750,
+//! PVPLoss 500, PVPAFK 250, PVPWinBase 600, PVPLossBase 500; INFERRED the numbers, as the five
+//! names follow each other in the enum's strings), +2 BattleFactor (stat 23, Add) at levels 5, 10,
+//! 15, 25, 35 and 45, and the claims its field 4 names at 20, 30, 40 and 50
+//! (`pvpmeta_rewardId_<id>_revival`, [`MasteryReward::claim`]).
+//!
 //! OBSERVED, the five goldens (counts only): every own entity's `metamods` power rank
 //! modifier equalled [`MasteryTable::power_rank`] at its 0x1C4 level (13 of 13 that held one), and
 //! every other player's (244 of 244).
@@ -47,6 +63,15 @@ pub const MASTERY_PATH: &str = "prefabs/meta/meta.binfab";
 
 /// Where the collectables' mastery multipliers live.
 pub const MULTIPLIERS_PATH: &str = "prefabs/meta/multipliers.binfab";
+
+/// Where the Geode mastery track lives (module docs).
+pub const GEODE_MASTERY_PATH: &str = "prefabs/meta/geodemeta.binfab";
+
+/// Where the collectables' Geode mastery multipliers live (module docs).
+pub const GEODE_MULTIPLIERS_PATH: &str = "prefabs/meta/geode_multipliers.binfab";
+
+/// Where the PvP track, Battle Level, lives (module docs).
+pub const PVP_MASTERY_PATH: &str = "prefabs/meta/pvpmeta.binfab";
 
 /// The source (`KMetaExperienceType`) each `KCollectionType` pays under, by kind from 0, a style
 /// that is no helmet's first (module docs).
@@ -101,8 +126,21 @@ impl Multipliers {
     ///
     /// [`Error`] when the file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
-        match install.entry(MULTIPLIERS_PATH) {
-            Some(_) => Ok(Self::parse(&install.read(MULTIPLIERS_PATH)?)),
+        Self::load_at(install, MULTIPLIERS_PATH)
+    }
+
+    /// Reads [`GEODE_MULTIPLIERS_PATH`]; every key at 1 when the install lacks it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file cannot be read.
+    pub fn load_geode(install: &Install) -> Result<Self, Error> {
+        Self::load_at(install, GEODE_MULTIPLIERS_PATH)
+    }
+
+    fn load_at(install: &Install, path: &str) -> Result<Self, Error> {
+        match install.entry(path) {
+            Some(_) => Ok(Self::parse(&install.read(path)?)),
             None => Ok(Self::default()),
         }
     }
@@ -155,6 +193,9 @@ pub mod reward_kind {
 pub struct MasteryReward {
     /// [`reward_kind`].
     pub kind: i64,
+    /// Field 4, the key of the claim that pays it, empty for none: the track's prefix and the
+    /// reward's id in the TRV and Geode files (FACT), a key of its own in the PvP one's.
+    pub claim: String,
     /// Field 6, the power rank key of a [`reward_kind::POWER_RANK`] reward.
     pub power_rank_key: i64,
     /// Field 5, the stat records of a [`reward_kind::STATS`] reward.
@@ -199,6 +240,7 @@ fn reward_list(list: Option<&[Value<'_>]>) -> Vec<MasteryReward> {
 fn reward(object: &Object<'_>) -> MasteryReward {
     MasteryReward {
         kind: object.get(3).and_then(Value::as_zigzag).unwrap_or_default(),
+        claim: text(object, 4),
         power_rank_key: object.get(6).and_then(Value::as_zigzag).unwrap_or_default(),
         stats: Modifier::read_list(object, 5),
     }
@@ -287,6 +329,32 @@ impl MasteryTable {
         Ok(Self::parse(&install.read(MASTERY_PATH)?).unwrap_or_default())
     }
 
+    /// Reads [`GEODE_MASTERY_PATH`]; an empty table when the install lacks the file or it does
+    /// not parse.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file cannot be read.
+    pub fn load_geode(install: &Install) -> Result<Self, Error> {
+        if install.entry(GEODE_MASTERY_PATH).is_none() {
+            return Ok(Self::default());
+        }
+        Ok(Self::parse(&install.read(GEODE_MASTERY_PATH)?).unwrap_or_default())
+    }
+
+    /// Reads [`PVP_MASTERY_PATH`]; an empty table when the install lacks the file or it does not
+    /// parse.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file cannot be read.
+    pub fn load_pvp(install: &Install) -> Result<Self, Error> {
+        if install.entry(PVP_MASTERY_PATH).is_none() {
+            return Ok(Self::default());
+        }
+        Ok(Self::parse(&install.read(PVP_MASTERY_PATH)?).unwrap_or_default())
+    }
+
     /// The highest level: the number of level entries less one, 0 for an empty table.
     #[must_use]
     pub fn max_level(&self) -> u32 {
@@ -330,6 +398,16 @@ impl MasteryTable {
         };
         let levels = self.level_rewards.iter().take(at(level)).skip(at(from));
         levels.flatten().copied().collect()
+    }
+
+    /// The claim keys ([`MasteryReward::claim`]) of the rewards the levels above `from` up to
+    /// `level` name, level by level; a reward that names none is left out.
+    #[must_use]
+    pub fn claims_above(&self, from: u32, level: u32) -> Vec<String> {
+        let ids = self.rewards_above(from, level);
+        let rewards = ids.iter().filter_map(|id| self.rewards.get(id));
+        let claims = rewards.filter(|reward| !reward.claim.is_empty());
+        claims.map(|reward| reward.claim.clone()).collect()
     }
 
     /// The rewards of the levels 1 to `level` (module docs), level by level: its named ones, then
@@ -531,6 +609,61 @@ mod tests {
         assert_eq!(first, [(2, 0, 0.006), (0, 0, 0.002), (1, 0, 0.002)]);
         assert_eq!(table.stats(99).count(), 99 * 3 + 15);
         assert_eq!(table.stats(501).last().map(record), Some((13, 1, 1.0)));
+    }
+
+    /// The Geode track and its multipliers (module docs): +5 power rank and +10 Light a level,
+    /// a companion 50, 100 or 250 by rarity, an unlisted collectable nothing.
+    #[test]
+    fn the_installs_geode_track_when_one_is_named() {
+        use crate::tables::{collection_type as kind, power_rank_key};
+
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = Install::open(root).unwrap();
+        let table = MasteryTable::load_geode(&install).unwrap();
+        let by = Multipliers::load_geode(&install).unwrap();
+        let ranks = PowerRankTable::load(&install).unwrap();
+        assert_eq!(
+            (table.max_level(), table.cap, table.rewards.len()),
+            (100, 100, 35)
+        );
+        let rank = ranks.get(power_rank_key::GEODE_META_LEVEL);
+        assert_eq!((rank, table.power_rank(100, &ranks)), (5, 500));
+        let light: f32 = table.stats(100).map(|m| m.amount).sum();
+        assert_eq!(table.stats(1).map(|m| (m.stat, m.op)).next(), Some((39, 1)));
+        assert!((light - 1_000.0).abs() < f32::EPSILON);
+        let paid = |key: &str| {
+            let grant = table.for_collectable(kind::GEODE_COMPANION, key, false, &by, 1.0);
+            grant.map(|grant| grant.points)
+        };
+        let companions =
+            ["common", "uncommon", "rare"].map(|r| paid(&format!("item/companion/froleek_{r}")));
+        assert_eq!(companions, [Some(50), Some(100), Some(250)]);
+        assert_eq!(paid("item/companion/no_such_companion"), None);
+    }
+
+    /// Battle Level (module docs): 50 levels, 700 to level 2, the win and loss points, +2
+    /// BattleFactor at six levels, and the claims of 20, 30, 40 and 50.
+    #[test]
+    fn the_installs_battle_track_when_one_is_named() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = Install::open(root).unwrap();
+        let table = MasteryTable::load_pvp(&install).unwrap();
+        assert_eq!((table.max_level(), table.needed(1)), (50, Some(700)));
+        assert_eq!(
+            (table.points.get(&23), table.points.get(&24)),
+            (Some(&750), Some(&500))
+        );
+        let factor: f32 = table.stats(50).map(|m| m.amount).sum();
+        assert_eq!(table.stats(50).map(|m| m.stat).max(), Some(23));
+        assert!((factor - 12.0).abs() < f32::EPSILON);
+        let claims = table.claims_above(0, 50);
+        let at = [20, 30, 40, 50].map(|level| format!("pvpmeta_rewardId_{level}_revival"));
+        assert_eq!(claims, at);
+        assert_eq!(table.claims_above(20, 39), at[1..2]);
     }
 
     /// The grants of every OBSERVED kind (module docs) and of a hat style and a ×0 wings, each

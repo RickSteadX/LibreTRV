@@ -223,7 +223,7 @@ async fn unanswered_calls_count_once_per_kind_with_their_shape_and_an_answered_r
     let fps = world_event(&report, "LogFps").expect("LogFps counted");
     assert_eq!(fps.n, 3, "{fps:?}");
     assert_eq!(fps.f4, Some(84));
-    assert_eq!(fps.out.get("unhandled"), Some(&3), "{fps:?}");
+    assert_eq!(fps.out.get("ignored:by_design"), Some(&3), "{fps:?}");
     assert_eq!(
         (fps.area.as_str(), fps.expects.as_str()),
         ("diagnostics", "none")

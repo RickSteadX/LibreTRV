@@ -27,6 +27,9 @@ use crate::moves::inventory_events;
 use crate::registry::Registry;
 use crate::stats::{Restat, StatSheet};
 
+/// A gem's class (0x2D2 f2) when any class sockets it (FACT, `FUN_140691180`).
+const ALL_CLASSES: i64 = -1;
+
 /// A slot swap a player holds ([`Registry::slot_swaps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldSwap {
@@ -101,7 +104,7 @@ pub fn check(
     if level < slot.unlock_level {
         return Err(SocketRefusal::SlotLocked);
     }
-    if gem.class != -1 && gem.class != class {
+    if gem.class != ALL_CLASSES && gem.class != class {
         return Err(SocketRefusal::WrongClass);
     }
     if slot.colour != -1 && !gem.colours.contains(&slot.colour) {
@@ -461,10 +464,27 @@ impl Registry {
         instance.sim.form(player.entity).cloned()
     }
 
-    /// The class gems socketed in `session`'s player's active class's slots, those bound to it
-    /// (0x2D2 f2), each by its id and prefab, in slot order: items it wears ([`Registry::wear`];
-    /// the all-class gems wait until each is checked); none for a player in
-    /// no world.
+    /// Whether `session`'s player holds every effect its conveyance form put on
+    /// ([`Registry::form_effects`]): false with none, and once its death or any end took one.
+    #[must_use]
+    pub fn holds_form(&self, session: SessionId) -> bool {
+        let Ok((_, instance)) = self.located(session) else {
+            return false;
+        };
+        let Some(player) = instance.player_state(session) else {
+            return false;
+        };
+        let held = &player.form.1;
+        !held.is_empty()
+            && held
+                .iter()
+                .all(|id| instance.sim.effects.get(*id).is_some())
+    }
+
+    /// The gems with a power socketed in `session`'s player's active class's slots, those bound
+    /// to it (0x2D2 f2) and the empowered all-class ones (f2 −1: the elemental and cosmic powers,
+    /// FACT the install's large gems), each by its id and prefab, in slot order: items it wears
+    /// ([`Registry::wear`], which keeps those the engine runs); none for a player in no world.
     #[must_use]
     pub fn class_gems(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(player) = self.player(session) else {
@@ -477,12 +497,61 @@ impl Registry {
                 .items
                 .get(&item.prefab)
                 .and_then(|def| def.gem.as_ref());
-            gem.is_some_and(|gem| usize::try_from(gem.class) == Ok(block))
+            gem.is_some_and(|gem| {
+                gem.class == ALL_CLASSES || usize::try_from(gem.class) == Ok(block)
+            })
         };
         socketed(&player.inventory, block)
             .filter(|(_, item)| bound(item))
             .map(|(_, item)| (item.id.0, item.prefab.clone()))
             .collect()
+    }
+
+    /// The food `session`'s player's active class has equipped, its class inventory's Edible slot
+    /// ([`crate::inventory::class_slot`]), by its id and prefab: an item it wears
+    /// ([`Registry::wear`]; its 0x12A, Alchemystic's Insight's reveal tag); none for an empty slot
+    /// or a player in no world.
+    #[must_use]
+    pub fn class_food(&self, session: SessionId) -> Option<(u64, String)> {
+        let player = self.player(session)?;
+        let block = self.class_block(player.class);
+        let edible = libretrv_content::tables::slot_type::EDIBLE;
+        let at = crate::inventory::class_slot(block, edible)?;
+        let slot = player.inventory.container(ContainerKind::Class)?.get(at)?;
+        Some((slot.item.id.0, slot.item.prefab.clone()))
+    }
+
+    /// Whether what `session`'s player wears of foods is not its equipped food with item effects
+    /// ([`Registry::class_food`]): one equipped and not worn, or one worn that left the slot (an
+    /// unequip, or its clock used it up); false in no world.
+    #[must_use]
+    pub fn food_changed(&self, session: SessionId) -> bool {
+        let Ok((_, instance)) = self.located(session) else {
+            return false;
+        };
+        let Some(player) = instance.player_state(session) else {
+            return false;
+        };
+        let content = self.content();
+        let edible = libretrv_content::tables::slot_type::EDIBLE;
+        let food = |path: &str| {
+            let def = content.items.get(path);
+            def.and_then(|def| def.equip.as_ref())
+                .is_some_and(|equip| equip.slot_type == edible)
+        };
+        let eats = |path: &str| {
+            let ability = content.abilities.get(path);
+            ability.is_some_and(|ability| ability.worn_effects().is_some())
+        };
+        let worn = player.worn.iter().filter(|on| food(&on.path));
+        let worn: Vec<(u64, &str)> = worn.map(|on| (on.item, on.path.as_str())).collect();
+        let equipped = self.class_food(session);
+        let equipped = equipped.as_ref().filter(|(_, path)| eats(path));
+        let wanted: Vec<(u64, &str)> = equipped
+            .map(|(id, p)| (*id, p.as_str()))
+            .into_iter()
+            .collect();
+        worn != wanted
     }
 
     /// What a change of `session`'s player's gems, `update`, tells the players present: one

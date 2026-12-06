@@ -256,10 +256,13 @@ impl WorldHost {
             data.exit_s as f32,
         ];
         let mut services = wire::game_service(game_service, &game.map, times)
-            .and_then(|service| Ok(vec![service, wire::scoreboard_service(board, &game.key)?]))
+            .and_then(|service| {
+                let board = wire::scoreboard_service(board, &game.key, wire::COIN_BOARD)?;
+                Ok(vec![service, board])
+            })
             .map_err(|error| WorldError::InvalidContent(error.to_string()))?;
         if self.entry.service_holding(wire::TEAMS_COMPONENT).is_none() {
-            let teams = wire::teams_service(self.registry.next_entity_id().0);
+            let teams = wire::teams_service(self.registry.next_entity_id().0, &wire::COIN_TEAMS);
             services.extend(teams.inspect_err(|e| error!(%e, "no team for a coin game")));
         }
         info!(world = %id, key = game.key, coins = coins.len(), spawns = spawns.len(), "a coin game's world is made");
@@ -271,7 +274,11 @@ impl WorldHost {
         self.games.insert(id, made);
         Ok(HostedWorld {
             services,
-            map: Some(game.map.clone()),
+            map: Some(super::GameMap {
+                path: game.map.clone(),
+                pvp: None,
+                teams: wire::COIN_TEAMS.to_vec(),
+            }),
             ..hosted
         })
     }
@@ -300,7 +307,7 @@ impl WorldHost {
     }
 
     /// The world's clock at `now`, 0 before a client joined it.
-    fn clock_at(&self, world: WorldId, now: Instant) -> f64 {
+    pub(super) fn clock_at(&self, world: WorldId, now: Instant) -> f64 {
         self.clocks.get(&world).map_or(0.0, |clock| clock.at(now))
     }
 
@@ -458,7 +465,7 @@ impl WorldHost {
         let row = Row::default().scored(player.score, &counts);
         let board = Board::default()
             .patch(entity, row)
-            .team_score(game.team_score())
+            .team_score(GAME_TEAM, game.team_score())
             .update(game.board);
         let sessions: Vec<SessionId> = game.players.keys().copied().collect();
         let changes = coin_changes(&bodies);
@@ -519,24 +526,9 @@ impl WorldHost {
             .registry
             .take_objects(store, hub, |path| minigames.is_portal(path));
         if let Some(portal) = &wanted {
-            let [x, y, z] = minigames.data.portal_at;
-            // On the ground there: a hub whose ground stands higher lifts it, one whose ground
-            // stands lower, as the plaza blueprint's, lowers it (ours).
-            let solid = |y: i32| {
-                let instance = self.registry.instance(hub);
-                let cell = instance.and_then(|at| at.cell_at(BlockPos::new(x, y, z), false));
-                cell.is_some_and(|cell| cell.is_solid())
-            };
-            let y = (y..y + PORTAL_RISE).find(|&y| !solid(y)).unwrap_or(y);
-            let y = (y - PORTAL_RISE..=y)
-                .rev()
-                .take_while(|&y| !solid(y))
-                .last()
-                .filter(|&y| solid(y - 1))
-                .unwrap_or(y);
             let spec = ObjectSpec {
                 path: portal.clone(),
-                cell: BlockPos::new(x, y, z),
+                cell: self.on_ground(hub, minigames.data.portal_at),
                 rotation: 0,
             };
             events.extend(self.registry.stand_object(store, hub, &spec));
@@ -544,6 +536,25 @@ impl WorldHost {
         }
         self.route(events, None);
         self.minigame_portal = Some(wanted);
+    }
+
+    /// Where a hub portal of the cell `cell` of `hub` stands: on the ground there, a hub whose
+    /// ground stands higher lifting it, one whose ground stands lower, as the plaza blueprint's,
+    /// lowering it (ours).
+    pub(super) fn on_ground(&self, hub: WorldId, [x, y, z]: [i32; 3]) -> BlockPos {
+        let solid = |y: i32| {
+            let instance = self.registry.instance(hub);
+            let cell = instance.and_then(|at| at.cell_at(BlockPos::new(x, y, z), false));
+            cell.is_some_and(|cell| cell.is_solid())
+        };
+        let y = (y..y + PORTAL_RISE).find(|&y| !solid(y)).unwrap_or(y);
+        let y = (y - PORTAL_RISE..=y)
+            .rev()
+            .take_while(|&y| !solid(y))
+            .last()
+            .filter(|&y| solid(y - 1))
+            .unwrap_or(y);
+        BlockPos::new(x, y, z)
     }
 
     /// Whether a coin game here has started its lobby's clock and has beats left.
@@ -653,15 +664,16 @@ impl WorldHost {
                 });
                 all.extend(ready.update(board).ok().flatten());
                 all.extend(state(State::Spawned));
-                let teamed = (entities.iter()).fold(Board::default().team(), |board, &(_, e)| {
-                    board.patch(
-                        e,
-                        Row::default().with(1, libretrv_entity::Val::I64(GAME_TEAM)),
-                    )
-                });
+                let teamed =
+                    (entities.iter()).fold(Board::default().team(GAME_TEAM), |board, &(_, e)| {
+                        board.patch(
+                            e,
+                            Row::default().with(1, libretrv_entity::Val::I64(GAME_TEAM)),
+                        )
+                    });
                 all.extend(teamed.update(board).ok().flatten());
                 for (index, &(session, entity)) in entities.iter().enumerate() {
-                    all.extend(wire::team_change(entity).ok());
+                    all.extend(wire::team_change(entity, GAME_TEAM).ok());
                     all.push(wire::player_spawned(entity));
                     let spawn = game.spawns[index % game.spawns.len()];
                     if let Some(player) = game.players.get_mut(&session) {
@@ -727,10 +739,10 @@ impl WorldHost {
             .ok()
             .into_iter()
             .collect();
-        let mut ended = Board::default().timer(None).over();
+        let mut ended = Board::default().timer(None).over(GAME_TEAM);
         let mut paid = Vec::new();
         for (&session, player) in &game.players {
-            frame.push(wire::team_victory(player.entity));
+            frame.push(wire::team_victory(player.entity, GAME_TEAM));
             let reached = levels_reached(&game.thresholds, player.score);
             let level = i64::try_from(reached).unwrap_or(0) + 1;
             let row = Row::default()
@@ -752,13 +764,15 @@ impl WorldHost {
         }
     }
 
-    /// The coin games' worlds that have had no player for data's `linger_s` at `now`, ended
-    /// (`libretrv_world::Registry::end_idle_runs`) with their games.
+    /// The coin games' and PvP matches' worlds that have had no player for data's `linger_s` at
+    /// `now`, ended (`libretrv_world::Registry::end_idle_runs`) with their games; an opened
+    /// match's lobby waits for its first players longer (`pvp`).
     pub(crate) fn end_idle_minigames(&mut self, store: &mut Store, now: Instant) -> Vec<WorldId> {
         let Some(linger) = self.minigames.as_ref().map(|m| m.data.linger_s) else {
             return Vec::new();
         };
         let linger = Duration::from_secs(linger);
+        self.keep_open_lobbies(now);
         let ended = self
             .registry
             .end_idle_runs(store, now, linger, WorldKind::Minigame);
@@ -766,6 +780,7 @@ impl WorldHost {
             self.games.remove(world);
             self.clocks.remove(world);
             self.forget_challenge(*world);
+            self.forget_match(*world);
         }
         ended
     }
@@ -778,7 +793,7 @@ impl WorldHost {
 
 /// Where a player stands on top of a map with no spawn tag: over the highest block of the
 /// column at its origin `offset`, else the origin itself (ours).
-fn centre_top(pads: &Pads, offset: [i32; 3]) -> [f32; 3] {
+pub(super) fn centre_top(pads: &Pads, offset: [i32; 3]) -> [f32; 3] {
     let [x, oy, z] = offset;
     let top = (oy..256).rev().find(|&y| pads.cell(x, y, z).is_solid());
     let y = top.map_or(oy, |y| y + 1);

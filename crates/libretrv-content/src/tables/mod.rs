@@ -46,11 +46,15 @@ mod shots;
 mod stations;
 mod swing;
 mod throw_points;
+mod titles;
 mod tower;
 mod unlocks;
 mod upgrades;
 
 pub use abilities::Picker;
+pub use abilities::{
+    ALLY_PREFABS, ALLY_SLOT_TYPE, FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges,
+};
 pub use abilities::{ANIMATED_USE, Animated, BLINK_USE, Blink, GRAPPLE_USE, Grapple};
 pub use abilities::{
     AbilityUse, AbilityUses, BRAIN_CLASSES, FAN_USE, FINDER_CLASSES, Fan, IGNORED,
@@ -65,8 +69,7 @@ pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPORT_MOVEMENT};
-pub use abilities::{CHARGED_THROW_USE, ThrowCharge, ThrowTier};
-pub use abilities::{FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges};
+pub use abilities::{CHARGED_THROW_USE, NET_USE, ThrowCharge, ThrowTier};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use abilities::{PATTERN_USE, PatternShape, SpawnPattern};
 pub use activities::{
@@ -92,8 +95,9 @@ pub use catalog::{
     TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
 };
 pub use catalog::{
-    BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT,
-    ExperienceCoin, TERRAFORMER_COMPONENT,
+    BADGE_COMPONENT, BROADCAST_COMPONENT, BroadcastItem, CONSUMABLE_COMPONENT,
+    DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT, ExperienceCoin, TERRAFORMER_COMPONENT,
+    TITLE_ITEM_COMPONENT, TitleItem,
 };
 pub use challenges::{
     CHALLENGE_PATH, Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges,
@@ -103,7 +107,9 @@ pub use claims::{
     template_claim,
 };
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
-pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
+pub use class_gear::{
+    ArmorStat, AttachPoint, ClassGear, ParagonRewards, class_gear, load_class_gear,
+};
 pub use club_levels::{CLUB_LEVELS_PATH, ClubLevelRow, ClubLevels};
 pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer};
 pub use deconstruct::{
@@ -116,8 +122,13 @@ pub use effects::Returner;
 pub use effects::SLOW_FALL_COMPONENT;
 pub use effects::USE_SLOT_COMPONENT;
 pub use effects::{
-    ABSORB_COMPONENT, Absorb, FUEL_POOLS_COMPONENT, LEECH_COMPONENT, Leech, REDIRECT_COMPONENT,
-    REMOVABLE_COMPONENT, Redirect,
+    ABSORB_COMPONENT, Absorb, FUEL_POOLS_COMPONENT, LEECH_COMPONENT, Leech,
+    METRIC_INCREMENT_COMPONENT, OBJECTIVE_TRACK_COMPONENT, OBJECTIVE_TRIGGER_COMPONENT,
+    ObjectiveChange, REDIRECT_COMPONENT, REMOVABLE_COMPONENT, Redirect, THREAD_REMOVAL_COMPONENT,
+};
+pub use effects::{
+    ALLY_TAG, CANDIDATE_TYPES, CHUNK_ENTITY, COMPONENT_NAMES, Filter, HAS_COMPONENT, HAS_TAG,
+    PREVENT_FILTER_TAG, SERVER_ENTITY, component_named,
 };
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
@@ -126,12 +137,13 @@ pub use effects::{
     EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
     HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT,
     Model, NAMED_MODE, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT,
-    Periodic, PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity,
-    Reach, Refreshes, Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT,
-    SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
-    STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner,
-    StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
-    TOWN_PORTAL_COMPONENT, TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
+    Periodic, PlayAnimation, Prefab, PrefabRig, Prefabs, Projectile, Pulse, RANDOM_VELOCITY,
+    RandomVelocity, Reach, Refreshes, Requirements, RigidBody, SCALE_COMPONENT,
+    SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT,
+    SPAWNER_COMPONENT, STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield,
+    SpawnPrefabs, Spawner, StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT,
+    TIMED_REMOVAL_COMPONENT, TOWN_PORTAL_COMPONENT, TRANSFORM_COMPONENT, TRIGGER_COMPONENT,
+    TextKey, Trigger, prefab_key,
 };
 pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
@@ -142,10 +154,6 @@ pub use effects::{
     RIDE_TRIGGER_COMPONENT,
 };
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
-pub use effects::{
-    CANDIDATE_TYPES, CHUNK_ENTITY, COMPONENT_NAMES, Filter, HAS_COMPONENT, HAS_TAG,
-    PREVENT_FILTER_TAG, SERVER_ENTITY, component_named,
-};
 pub use effects::{CLAIM_MODIFIER_COMPONENT, ClaimModifier};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
@@ -169,7 +177,11 @@ pub use effects::{
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
-pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES, Polymorph};
+pub use effects::{LOOT_MODIFIER_COMPONENT, LootModifier};
+pub use effects::{
+    POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES, POLYMORPH_WEAPON_HIDE,
+    Polymorph,
+};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{RANDOM_LISTENER_COMPONENT, USE_TRIGGER_COMPONENT, UseTrigger};
 pub use effects::{REMOVE_COMPONENT, Remove};
@@ -182,9 +194,11 @@ pub use enums::{
     upgrade_station, upgrade_type,
 };
 pub use fishing::{
-    BAIT_COMPONENT, BAITS_DIR, BOBBER_COMPONENT, Bait, CANDIDATES, FISH_CATCH_COMPONENT, FISH_DIR,
-    FISH_SIZES_PATH, Fish, FishingBook, LURE_CHECK_COMPONENT, POLE_COMPONENT, POLES_DIR, POOLS_DIR,
-    Pole, Pool, RARITY_PATH, SPEED_PATH, TROPHY_PATH, WEIGHT_PATH,
+    BAIT_COMPONENT, BAITS_DIR, BOBBER_COMPONENT, Bait, BaitBonus, CANDIDATES, CATCH_PROC_COMPONENT,
+    CAUGHT, CatchProc, DAILY_PROCS, FISH_CATCH_COMPONENT, FISH_DIR, FISH_SIZES_PATH, Fish,
+    FishingBook, LURE_CHECK_COMPONENT, NET_CATCH_COMPONENT, NET_COMPONENT, NETS_DIR, Net,
+    OPEN_CATCH, POLE_COMPONENT, POLES_DIR, POOL_CATCH, POOLS_DIR, PROCS_DIR, Pole, Pool, ProcLink,
+    ProcPrefab, RARITY_PATH, SPEED_PATH, TROPHY_PATH, WEIGHT_PATH,
 };
 pub use fuel::{FUEL_NAMES, FuelDef, FuelDefs, FuelMode};
 pub use gems::{
@@ -210,7 +224,10 @@ pub use loot::{
     AppearanceGroup, AppearancePool, AppearancePools, DAILY_BONUS_PATH, DailyBonuses, LOOT_DIR,
     appearance_pool,
 };
-pub use mastery::{MASTERY_PATH, MULTIPLIERS_PATH, MasteryGrant, MasteryReward, MasteryTable};
+pub use mastery::{
+    GEODE_MASTERY_PATH, GEODE_MULTIPLIERS_PATH, MASTERY_PATH, MULTIPLIERS_PATH, MasteryGrant,
+    MasteryReward, MasteryTable, PVP_MASTERY_PATH,
+};
 pub use mastery::{Multipliers, reward_kind};
 pub use melee::{
     BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,
@@ -251,6 +268,7 @@ pub use swing::{
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };
+pub use titles::{Title, TitleBook, TitleLocation, text_object};
 pub use tower::{FLOOR_SETS_PATH, FloorLevel, FloorSet, FloorSets};
 pub use unlocks::{UNLOCKS_PATH, Unlocks};
 pub use upgrades::{

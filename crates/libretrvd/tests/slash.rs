@@ -3,7 +3,7 @@
 //! sender as "To:" its addressee, `/r` answers it, `/s` speaks on the say channel,
 //! `apropos_server` answers with its matches and an unknown command with a line, on the world
 //! connection; `/dnd` refuses whispers, `/chatlist` lists a channel and `/hide` takes a player
-//! out of both, on the AS.
+//! out of both, on the AS; a GM's `clear<tab>inventorynoconfirm` is an admin's.
 
 mod support;
 
@@ -110,7 +110,12 @@ fn owned(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_server_lists_its_commands_and_answers_whispers_replies_and_say() {
-    let harness = Harness::start().await;
+    // Alpha, the first account, is a chat admin.
+    let harness = Harness::start_with(Options {
+        chat_accounts: vec![1],
+        ..Options::default()
+    })
+    .await;
     harness.allow_and_skip(ALPHA, "Alpha").await;
     harness.allow_and_skip(BETA, "Beta").await;
     let mut alpha = enter(&harness, ALPHA, EMAIL_A, 1).await;
@@ -138,7 +143,8 @@ async fn the_server_lists_its_commands_and_answers_whispers_replies_and_say() {
             "clubworld",
             "respawn",
             "kick",
-            "region"
+            "region",
+            "chaosfactor"
         ]
     );
 
@@ -168,6 +174,30 @@ async fn the_server_lists_its_commands_and_answers_whispers_replies_and_say() {
     assert_eq!(world_line(&mut alpha.world).await, "- joinworld");
     alpha.world.send(&typed("frobnicate", "")).await;
     assert_eq!(world_line(&mut alpha.world).await, "Unknown command.");
+
+    // A GM's `clear<tab>inventorynoconfirm`: an admin's tab is emptied, anyone else refused.
+    alpha
+        .world
+        .send(&typed("clearcurrencyinventorynoconfirm", ""))
+        .await;
+    let cleared = loop {
+        let message = alpha.world.next().await;
+        if message.type_id == wire::ChatMessage::TYPE_ID {
+            break wire::ChatMessage::from_raw(&message)
+                .unwrap()
+                .text
+                .expose()
+                .clone();
+        }
+    };
+    assert!(cleared.starts_with("Cleared "), "{cleared}");
+    beta.world
+        .send(&typed("clearallinventorynoconfirm", ""))
+        .await;
+    assert_eq!(
+        world_line(&mut beta.world).await,
+        "Only an admin may do that."
+    );
 
     // A whisper to nobody online: `$ChatError_PlayerOffline`.
     beta.as_conn.send(&whisper("Gamma", "anyone?")).await;

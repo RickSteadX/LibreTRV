@@ -396,6 +396,12 @@ impl Puppets {
         Ok(report(id, account, entity, world, visible, &view))
     }
 
+    /// The puppet playing `account`, if one does.
+    pub(crate) fn of_account(&self, account: AccountId) -> Option<u32> {
+        let board = lock(&self.board);
+        (board.iter()).find_map(|(&id, handle)| (handle.spec.account == account).then_some(id))
+    }
+
     /// Has puppet `id` do `action`, and reports it.
     pub(crate) async fn act(
         &self,
@@ -1104,6 +1110,7 @@ impl Routing {
             prefabs: &libretrv_content::tables::Prefabs::default(),
             lootboxes: &libretrv_world::lootbox::LootboxBook::default(),
             recipes: &libretrv_content::tables::RecipeBook::default(),
+            loot_tags: libretrv_world::loot_tags::LootTags::builtin(),
             engine: &self.engine,
             component: None,
             catalog: None,
@@ -1192,7 +1199,7 @@ impl Routing {
         if self.counter == 0 {
             return;
         }
-        self.face(yaw, keys, &shared.world_content.objects, now);
+        self.face(yaw, keys, &shared.world_content.get().objects, now);
         let attacks = self.actions.attacks(now);
         self.actions.post_strikes(shared, host, session, attacks);
     }
@@ -1460,7 +1467,14 @@ impl Puppet {
             let inputs = self.pilot.halt();
             self.send_inputs(inputs);
         }
-        let delay = self.shared.world_content.data.tuning().combat.respawn_delay;
+        let delay = self
+            .shared
+            .world_content
+            .get()
+            .data
+            .tuning()
+            .combat
+            .respawn_delay;
         let due = now.saturating_duration_since(at) >= delay;
         if !due
             || self
@@ -1677,7 +1691,7 @@ impl Puppet {
         now: Instant,
     ) -> Result<String, String> {
         let shared = Arc::clone(&self.shared);
-        let content = &shared.world_content;
+        let content = shared.world_content.get();
         // Its bar as it is now: a held swap may have put another item on it (the Bard's Crystal
         // Pop).
         let session = self.session;
@@ -2198,7 +2212,7 @@ impl Puppet {
             self.jumps += 1;
             frame.extend(protocol::jump_begin_relay(self.entity, self.jumps));
             self.jump_key = Some(now + JUMP_KEY);
-            let objects = &self.shared.world_content.objects;
+            let objects = &self.shared.world_content.get().objects;
             (self.routing).jumped((&self.host, self.session), self.jumps, objects, now);
         }
         self.send(frame, inputs.yaw);

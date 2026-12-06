@@ -68,6 +68,10 @@ impl KindState {
                 shield_hits: Some(0),
                 ..Self::default()
             },
+            EffectDetail::DamageModifier(modifier) if modifier.capacity > 0.0 => Self {
+                absorbed: Some(0.0),
+                ..Self::default()
+            },
             EffectDetail::Periodic(periodic) => Self {
                 next_fire: super::periodic::first_fire(periodic, start),
                 ..Self::default()
@@ -84,8 +88,18 @@ impl KindState {
                 scale: Some(scale.factor),
                 ..Self::default()
             },
-            EffectDetail::Resize { factor, .. } => Self {
+            EffectDetail::Resize {
+                factor,
+                other_parts: false,
+            } => Self {
                 scale: Some(*factor),
+                ..Self::default()
+            },
+            EffectDetail::Resize {
+                factor,
+                other_parts: true,
+            } => Self {
+                head_scale: Some(*factor),
                 ..Self::default()
             },
             _ => Self::default(),

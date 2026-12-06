@@ -46,12 +46,13 @@ use crate::combat::{
     STABILITY, class_preferred, damage_dealt, damage_taken, knockback,
 };
 use crate::content::WorldContent;
+use crate::converters::MINIGAME_WORLD_TYPE;
 use crate::data::Xp;
 use crate::dungeons::KitClass;
 use crate::effects::{
     EFFECT_HIT_FLAG, EffectHit, Heard, Incoming, MAX_EFFECT_HITS, NO_CASTER, SpawnRequest, Via,
 };
-use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, Tombstone, WorldEvent};
 use crate::mobs::base_stats;
 use crate::stats::MAX_HEALTH;
 use crate::worlds::ZoneLevel;
@@ -699,9 +700,9 @@ impl Sim {
         // (INFERRED: f6 lets a hostile hit in, and the sides are the roots', FACT
         // `FUN_140784200`).
         let foe = self.ents.brain.contains_key(&root)
-            || (self.pvp
-                && self.ents.session.contains_key(&root)
-                && root != root_of(&self.ents, target));
+            || (self.ents.session.contains_key(&root)
+                && root != root_of(&self.ents, target)
+                && self.rivals(root, root_of(&self.ents, target)));
         let fought = minion && foe && self.fought(target);
         let own = dealer.entity == target
             && self.ents.minion.contains_key(&target)
@@ -1095,6 +1096,10 @@ impl Sim {
         mind.sheet.follow(&mut event);
         // To those shown the mob (`super::sight`).
         out.events.extend(self.to_all(&event));
+        if !died {
+            out.events
+                .extend(self.knock_mob(struck, (before - health_after, max)));
+        }
         // Its 0x12C's f3 hears a hit of at least 1 it lives through ([`Hit::heard`]).
         if !died && amount >= 1.0 && struck.hit.heard() {
             let fell = Heard::Fell {
@@ -1107,6 +1112,36 @@ impl Sim {
             self.hear(target, fell);
         }
         died
+    }
+
+    /// The knockback of `struck`, a hit that took `taken` of `most` off the mob it struck, which
+    /// lives on: a player's chain's hit pushes it away from its dealer by the exe's formula
+    /// ([`knockback`], FACT `FUN_1408bfb90`), on from its own velocity, unless a stun, a drive or a
+    /// leap locks it ([`crate::mobs::Brain::knockable`]). It flies off at once, its course gone,
+    /// until it lands; its client hears the push alone, `AddExternalVelocityLocal` after the hit
+    /// (OBSERVED na: 773 on mobs, each right after its `DamageReceived`; 723 the formula's, 41 of
+    /// them with the mob's last velocity added), not the move.
+    fn knock_mob(&mut self, struck: &Struck<'_>, (taken, most): (f64, f64)) -> Vec<Outgoing> {
+        let (target, dealer) = (struck.target, &struck.hit.dealer);
+        if dealer.session.is_none() || struck.moved {
+            return Vec::new();
+        }
+        let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
+        let (Some(away), Some(stats)) = (dealer.along.or(away), self.combat_stats(target)) else {
+            return Vec::new();
+        };
+        let velocity = self.velocity_of(target);
+        let stability = stats.stat(STABILITY);
+        let push = knockback(&struck.hit.damage, taken, most, stability, away, velocity);
+        let mind = self.ents.brain.get_mut(&target);
+        let (Some(push), Some(mind)) = (push, mind.filter(|mind| mind.ai.knockable())) else {
+            return Vec::new();
+        };
+        let _untold = mind.ai.launch(struck.now, push);
+        self.to_all(&WorldEvent::MobKnocked {
+            mob: target,
+            velocity: push,
+        })
     }
 
     /// The 0x02 clamp of the minion or fuse `id` that `hit` goes through, as a mob's, but on a hit
@@ -1389,7 +1424,7 @@ impl Sim {
             cast.hit = true;
         }
         let from = dealer.at.unwrap_or(struck.feet);
-        let died = self.fell(wounded, session, dealer.entity, from);
+        let died = self.fell(wounded, (session, &struck.sessions), dealer.entity, from);
         out.events.extend(tell(&struck.sessions, hurt, died));
         if saved {
             self.hear(struck.target, Heard::Saved);
@@ -1467,35 +1502,50 @@ impl Sim {
             return Some((before, 1.0, Wounded::KnockedOut));
         }
         vitals.now = 0.0;
-        player.death = Some(Death {
-            at: now,
-            allowed: false,
-        });
+        player.death = Some(Death::at(now));
+        player.died_at = Some(now);
         Some((before, 0.0, Wounded::Killed))
     }
 
     /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
-    /// its death, or its knockout to the spawn ([`Sim::comeback`]).
+    /// its death, which leaves a tombstone where it fell that `told` are told of (none for a
+    /// Pinnacle's dead, whom the server raises, or in a minigame; ours), or its knockout to the
+    /// spawn ([`Sim::comeback`]).
     fn fell(
-        &self,
+        &mut self,
         wounded: Wounded,
-        session: SessionId,
+        (session, told): (SessionId, &[SessionId]),
         killer: EntityId,
         from: [f32; 3],
     ) -> Option<WorldEvent> {
         let player = self.players.get(&session)?;
         match wounded {
             Wounded::Hurt | Wounded::Saved => None,
-            Wounded::Killed => Some(WorldEvent::PlayerDied {
-                victim: player.entity,
-                killer,
-                away: away(from, player.position.to_array()),
-                raised: self.in_pinnacle(player.position),
-            }),
+            Wounded::Killed => {
+                let raised = self.in_pinnacle(player.position);
+                let stone = !raised && self.world_type != MINIGAME_WORLD_TYPE;
+                let tombstone = stone.then(|| Tombstone {
+                    entity: self.ids.next(),
+                    position: player.position.to_array(),
+                    yaw: player.rotation.yaw,
+                });
+                let died = WorldEvent::PlayerDied {
+                    victim: player.entity,
+                    killer,
+                    away: away(from, player.position.to_array()),
+                    raised,
+                    tombstone,
+                };
+                let death = self.players.get_mut(&session)?.death.as_mut();
+                if let (Some(death), Some(tombstone)) = (death, tombstone) {
+                    death.tombstone = Some((tombstone, told.to_vec()));
+                }
+                Some(died)
+            }
             Wounded::KnockedOut => Some(WorldEvent::Knockout {
                 victim: player.entity,
                 health: self.ents.vitals.get(&player.entity)?.max,
-                spawn: self.comeback(player.position),
+                spawn: self.comeback(player.entity, player.position),
             }),
         }
     }
@@ -1558,7 +1608,7 @@ impl Sim {
         let Some(player) = self.players.get(&session) else {
             return Vec::new();
         };
-        let boosted = official * player.stats.experience_factor();
+        let boosted = official * self.experience_factor(player);
         let amount = (self.content.data.tuning().xp).slowed(boosted);
         if amount == 0 && kills == 0 {
             return Vec::new();
@@ -1593,7 +1643,7 @@ impl Sim {
         let counted = Xp::counted(zone, class.level, capped);
         let official = f64::from(row[usize::from(counted.get())]) * times;
         let amount =
-            (self.content.data.tuning().xp).slowed(official * player.stats.experience_factor());
+            (self.content.data.tuning().xp).slowed(official * self.experience_factor(player));
         if amount == 0 && kills == 0 {
             return Vec::new();
         }
@@ -1603,13 +1653,20 @@ impl Sim {
         self.to_all(&gained)
     }
 
+    /// `player`'s experience factor: its ExperienceBoost modifiers'
+    /// ([`crate::stats::StatSheet::experience_factor`]), +1 in a Bonus XP week ([`Sim::bonus_xp`]).
+    fn experience_factor(&self, player: &super::Player) -> f64 {
+        player.stats.experience_factor() + if self.bonus_xp { 1.0 } else { 0.0 }
+    }
+
     /// `amount` experience of `kills` for the active class of `session`'s player
-    /// (crate::progress): its [`WorldEvent::ExperienceGained`]; `None` when it is not here.
+    /// (crate::progress), none past a trial's cap ([`crate::Progress::earned`]): its
+    /// [`WorldEvent::ExperienceGained`] with what counted; `None` when it is not here.
     fn grant(&mut self, session: SessionId, amount: u32, kills: u32) -> Option<WorldEvent> {
         let player = self.players.get_mut(&session)?;
         let class = player.class;
         let before = player.progress.get(&class).copied().unwrap_or_default();
-        let (progress, levels) = before.gain(amount);
+        let (progress, levels, amount) = before.earned(amount, player.trial);
         player.progress.insert(class, progress);
         Some(WorldEvent::ExperienceGained {
             player: player.entity,
@@ -1695,6 +1752,32 @@ impl Sim {
             }
         }
         events
+    }
+
+    /// The player `target` loses `amount` energy at `now`, an effect hit's
+    /// ([`libretrv_content::tables::DamageInfo::energy`]), down to 0 at most (ours): what it is
+    /// told.
+    fn lose_energy(&mut self, target: EntityId, amount: i64, now: Instant) -> Vec<Outgoing> {
+        let session = self.ents.session.get(&target).copied();
+        let player = session.and_then(|session| Some((session, self.players.get_mut(&session)?)));
+        let Some((session, player)) = player.filter(|(_, player)| player.death.is_none()) else {
+            return Vec::new();
+        };
+        let stats = player.energy_stats();
+        let energy = player.energy(now);
+        let whole = energy.integer();
+        let left = i64::from(whole)
+            .saturating_sub(amount)
+            .max(i64::from(whole.min(0)));
+        let Some(energy) = energy.set(i32::try_from(left).unwrap_or(0), stats) else {
+            return Vec::new();
+        };
+        self.hear_energy(target, energy, stats.max_integer());
+        let set = WorldEvent::EnergySet {
+            player: target,
+            energy,
+        };
+        vec![Outgoing::new(session, set)]
     }
 
     /// Lands every effect hit waiting in the store at `now`, in order, those their landings queue
@@ -1784,6 +1867,11 @@ impl Sim {
             Rolls::Own
         };
         let owner = self.second_holder(&params, hit.holder, hit.caster);
+        if info.energy != 0 && player {
+            landed
+                .events
+                .extend(self.lose_energy(hit.holder, info.energy, now));
+        }
         let Some(landing) = self.land(hit.holder, &blow, now, rolls) else {
             return landed;
         };

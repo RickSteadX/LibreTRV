@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::request::ListingStateName;
+use crate::request::{KickTo, ListingStateName, MuteChannelName};
 use crate::types::{
     Aabb, AccountId, AreaId, ContainerName, ImportState, MergeMode, Timestamp, WorldId, WorldKind,
 };
@@ -1063,6 +1063,43 @@ pub struct BadgeHeld {
     pub next: Option<String>,
 }
 
+/// Result of `titles.list` and `titles.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitlesReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player is in a world, which was shown the change at once.
+    pub online: bool,
+    /// The titles it owns, oldest first.
+    pub titles: Vec<TitleHeld>,
+    /// The name colours it holds, by colour.
+    pub colours: Vec<NameColourHeld>,
+    /// The name colour it prefers: -1 the default, 0 the staff colour, else 1 to 9.
+    pub preferred: i64,
+}
+
+/// A title of a [`TitlesReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleHeld {
+    /// Its id in the world's `TitleService`.
+    pub title: String,
+    /// Where it is worn: `prefix`, `suffix`, `both`; none when it is not.
+    pub worn: Option<String>,
+    /// Whether its player starred it.
+    pub favorite: bool,
+    /// Whether its player saw it (no longer new).
+    pub seen: bool,
+}
+
+/// A name colour of a [`TitlesReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameColourHeld {
+    /// Its `KPlayerTitleColorType`, 1 (Loyalty) to 9 (FishyBlue).
+    pub colour: i64,
+    /// When it expires, Unix ms.
+    pub expires_at: i64,
+}
+
 /// Result of `boards.show` and `boards.clear`: a leaderboard's rows in one period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardReport {
@@ -1143,6 +1180,38 @@ pub struct ChallengeRun {
     pub hub: bool,
     /// The zone levels of the adventure worlds it runs in, 0 Novice to 15 Uber 12.
     pub zone_levels: Vec<u8>,
+}
+
+/// Result of `pvp.open`, and each of `pvp.show`'s: a PvP match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PvpReport {
+    /// Its world.
+    pub world: WorldId,
+    /// Its mode's key.
+    pub mode: String,
+    /// Its map, the archive file's stem.
+    pub map: String,
+    /// Where it is: `lobby`, `starting`, `playing`, `over` or `going home`.
+    pub phase: String,
+    /// The kills that win.
+    pub kills: u32,
+    /// Its longest play, in seconds.
+    pub seconds: u32,
+    /// Its players' entities and kills, in the order they came.
+    pub players: Vec<PvpPlayer>,
+}
+
+/// A player of [`PvpReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PvpPlayer {
+    /// Its account.
+    pub account: AccountId,
+    /// Its team, a lone player's own.
+    pub team: i64,
+    /// Its kills.
+    pub kills: u32,
+    /// Its deaths.
+    pub deaths: u32,
 }
 
 /// Result of `tome.set`: the tome bars in this week.
@@ -1410,6 +1479,9 @@ pub struct PlayerWhereabouts {
     pub players: u32,
     /// Spawned mobs the world keeps.
     pub mobs: u32,
+    /// Its moves past its speed in this world (the movement checks, log-only).
+    #[serde(default)]
+    pub move_strikes: u32,
 }
 
 /// Result of `world.place_object`.
@@ -2337,4 +2409,275 @@ mod tests {
         assert!(bare.mobs.is_empty() && bare.received.is_empty());
         assert_eq!((bare.health_percent, bare.note), (None, None));
     }
+}
+
+/// What an admin did to an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SanctionKindName {
+    /// Kept from logging in.
+    Ban,
+    /// Kept from speaking in chat.
+    Mute,
+    /// Logged off or sent to the hub once.
+    Kick,
+    /// Kept from trading at a trading post or in the Marketplace.
+    Trade,
+}
+
+/// One ban, mute, trade block or kick of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SanctionInfo {
+    /// Its id.
+    pub id: u64,
+    /// The account.
+    pub account: AccountLabel,
+    /// Ban, mute, trade block or kick.
+    pub kind: SanctionKindName,
+    /// The one kind of chat a mute covers; every kind when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<MuteChannelName>,
+    /// Why.
+    pub reason: String,
+    /// When it was made.
+    pub created_at: Timestamp,
+    /// When it ends; for good when absent (a kick ends when made).
+    pub ends_at: Option<Timestamp>,
+    /// When an admin lifted it.
+    pub lifted_at: Option<Timestamp>,
+    /// Whether it holds now.
+    pub in_force: bool,
+}
+
+/// Result of `account.ban`, `account.mute` and `account.trade_block`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sanctioned {
+    /// The ban or mute made.
+    pub sanction: SanctionInfo,
+    /// Whether the player was online: a banned one left, a muted one was told.
+    pub online: bool,
+}
+
+/// Result of `account.unban`, `account.unmute` and `account.trade_unblock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lifted {
+    /// The account.
+    pub account: AccountLabel,
+    /// The bans or mutes in force that were lifted.
+    pub lifted: u32,
+}
+
+/// Result of `account.sanctions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSanctions {
+    /// The account.
+    pub account: AccountLabel,
+    /// Its bans, mutes and kicks, newest first.
+    #[serde(default)]
+    pub sanctions: Vec<SanctionInfo>,
+    /// Spam reports against it still open.
+    pub reports_open: u32,
+    /// Spam reports against it in all.
+    pub reports_all: u32,
+}
+
+/// Result of `session.kick`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kicked {
+    /// The account.
+    pub account: AccountLabel,
+    /// Off or to the hub.
+    pub to: KickTo,
+    /// The kick's id in the account's history.
+    pub sanction: u64,
+}
+
+/// One spam report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportInfo {
+    /// Its id.
+    pub id: u64,
+    /// The player who filed it.
+    pub reporter: AccountLabel,
+    /// The player reported.
+    pub reported: AccountLabel,
+    /// When it was filed.
+    pub created_at: Timestamp,
+    /// When an admin resolved it.
+    pub resolved_at: Option<Timestamp>,
+    /// What came of it.
+    pub outcome: Option<String>,
+    /// Open reports against the reported player, this one among them while open.
+    pub against_open: u32,
+}
+
+/// Result of `server.say`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announced {
+    /// Players the line went to.
+    pub players: u32,
+}
+
+/// A shutdown counting down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownInfo {
+    /// When trvd stops.
+    pub at: Timestamp,
+    /// Seconds left.
+    pub seconds_left: u64,
+    /// Whether trvd exits for its service to start it again.
+    pub restart: bool,
+}
+
+/// Result of `server.state`, `server.lock`, `server.motd` and `server.shutdown`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerState {
+    /// Whether logins are kept to staff and chat admins, by `server.lock` or a countdown's last
+    /// minute.
+    pub locked: bool,
+    /// The message of the day.
+    pub motd: Option<String>,
+    /// The countdown, when one runs.
+    pub shutdown: Option<ShutdownInfo>,
+    /// Spam reports still open.
+    pub open_reports: u32,
+    /// The most players logged in at once (`limits.max_players`); `None` without a cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_players: Option<u32>,
+    /// Logins waiting in the login queue for a place under that cap.
+    #[serde(default)]
+    pub login_queue: u32,
+}
+
+/// Result of `account.rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renamed {
+    /// The account as it is now: its new name, or none while its player chooses one.
+    pub account: AccountLabel,
+    /// The sessions logged off for the player to come back under it.
+    pub ended: u32,
+}
+
+/// Result of `account.reclaim_names`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reclaimed {
+    /// The days without a login it took.
+    pub days: u32,
+    /// Whether the names were freed, or only listed.
+    pub applied: bool,
+    /// The accounts, by their names before.
+    pub accounts: Vec<AccountLabel>,
+}
+
+/// Result of `server.backup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupReport {
+    /// The copy's file.
+    pub path: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Copies the folder keeps now, this one among them.
+    pub kept: u32,
+    /// Older copies removed.
+    pub removed: u32,
+}
+
+/// Result of `admin.role`: what the connection may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleInfo {
+    /// Every method, or the moderation methods alone.
+    pub role: crate::access::Role,
+    /// The methods it may call, in [`crate::METHODS`]'s order.
+    pub methods: Vec<String>,
+}
+
+/// A note on an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteInfo {
+    /// Its id.
+    pub id: u64,
+    /// Who wrote it: `uid 1000` through the admin socket, `account 3` in chat.
+    pub author: String,
+    /// What it says.
+    pub text: String,
+    /// When.
+    pub created_at: Timestamp,
+}
+
+/// Another account that logged in from an address the account did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AltInfo {
+    /// The other account.
+    pub account: AccountLabel,
+    /// How many addresses the two share.
+    pub shared: u32,
+    /// Its last login from one of them.
+    pub last_seen: Timestamp,
+}
+
+/// Result of `account.record`: what moderation knows of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRecord {
+    /// The account.
+    pub account: AccountLabel,
+    /// Its last login.
+    pub last_login: Option<Timestamp>,
+    /// The world its player is in, when online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_in: Option<String>,
+    /// Its bans, mutes, trade blocks and kicks, newest first.
+    #[serde(default)]
+    pub sanctions: Vec<SanctionInfo>,
+    /// Spam reports against it still open.
+    pub reports_open: u32,
+    /// Spam reports against it in all.
+    pub reports_all: u32,
+    /// The notes on it, newest first.
+    #[serde(default)]
+    pub notes: Vec<NoteInfo>,
+    /// The accounts that logged in from one of its addresses within the days kept.
+    #[serde(default)]
+    pub alts: Vec<AltInfo>,
+    /// The days a login's address is kept (`admin.address_days`); 0 keeps none.
+    pub address_days: u32,
+}
+
+/// One address ban.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressBanInfo {
+    /// Its id.
+    pub id: u64,
+    /// The address, or the network with its prefix.
+    pub network: String,
+    /// The account it was an address of, when made from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountLabel>,
+    /// Why.
+    pub reason: String,
+    /// When it was made.
+    pub created_at: Timestamp,
+    /// When it ends; for good when absent.
+    pub ends_at: Option<Timestamp>,
+    /// When an admin lifted it.
+    pub lifted_at: Option<Timestamp>,
+    /// Whether it holds now.
+    pub in_force: bool,
+}
+
+/// Result of `access.deny`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Denied {
+    /// The bans made: one, or one per address of the account.
+    pub bans: Vec<AddressBanInfo>,
+    /// Players online from a banned address, logged off.
+    pub ended: u32,
+}
+
+/// Result of `player.command`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandReply {
+    /// The account whose player ran it.
+    pub account: AccountLabel,
+    /// The command's answer, as its chat line reads.
+    pub reply: String,
 }

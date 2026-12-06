@@ -41,7 +41,7 @@ impl Parts {
 
     /// Those of a minion of `prefab`, whose rig `owner`'s skin may dress.
     pub(crate) fn of_minion(prefab: &Prefab, owner: EntityId) -> Option<Self> {
-        let skeleton = prefab.rig.as_ref().map(|(skeleton, _)| skeleton.clone());
+        let skeleton = prefab.rig.as_ref().map(|rig| rig.skeleton.clone());
         let dressed = skeleton.map(|skeleton| (owner, skeleton));
         Self::of(prefab).map(|parts| Self { dressed, ..parts })
     }

@@ -523,6 +523,10 @@ pub struct AbilityEntityView {
     /// Whether a trap cell spawned it, which sets its life and mask before its birth, so they go
     /// in the spawn (FACT, exe 103-457 `FUN_14055cf30`, `FUN_140555740`, `FUN_140558cd0`).
     pub trap: bool,
+    /// The gravity a trap cell set over its prefab's, 0x2E f3: an aimed trap's entry's (FACT
+    /// `FUN_1401ebd30`'s +0x24, set by `FUN_1408fbaa0` before its birth, as its life and mask;
+    /// INFERRED that it goes in the spawn, a flat shot's 0 not seen); `None` for any other.
+    pub gravity: Option<f32>,
     /// The stats it inherited from its caster.
     pub stats: Option<InheritedStats>,
     /// A fuse's health at its birth, 0x02 f22 (OBSERVED 2 of 2: its MaxHealth).
@@ -945,7 +949,7 @@ impl Sim {
     }
 
     /// Whether what the chain rooted at `root`, a mob's when `mob`, casts hurts `target`:
-    /// by the sides of the chains' roots, never by team (ours), one
+    /// by the sides of the chains' roots, players by a PvP match's teams ([`Sim::rivals`]; ours), one
     /// chain's own entities friends (FACT `FUN_140784200`).
     pub(crate) fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
@@ -963,7 +967,7 @@ impl Sim {
         }
         match (mob, self.ents.brain.contains_key(&target)) {
             (true, true) => false,
-            (false, false) => self.pvp,
+            (false, false) => self.rivals(root, target),
             _ => true,
         }
     }
@@ -1423,6 +1427,7 @@ impl Sim {
         } else {
             self.soak(id);
             self.lure(id);
+            self.net(id);
             // A turret and a walker act from the tick after its activation (module docs).
             let mut events = self.turret(blocks, id, now);
             events.extend(self.walker(blocks, (id, taunts), now));
@@ -1903,9 +1908,10 @@ impl Sim {
             }
             // f3 hands on the caster as owner, f12 the spawner's team, f9 the loot (module docs).
             let [owner, loot, team] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
-            // The caster's stats go with f12 too (ours: the exe copies only f17's list into the
-            // impact's 0x146 f7, FACT `FUN_140795d90`; the stats' gate was left as it was).
-            let stats = team;
+            // The caster's stats go with f12, and with f17's list whatever f12 says (FACT
+            // `FUN_140795d90` copies f17's list alone into the impact's 0x146 f7; ours the f12
+            // gate for a spawn that lists none).
+            let stats = team || !spawn.stats.is_empty();
             let held_by_mob = (self.ents.spawned.get(&request.holder)).is_some_and(|s| s.mob());
             // A player's chain's spawn of f9 false drops no loot (module docs).
             let player = self
@@ -1927,11 +1933,17 @@ impl Sim {
             let facing = self.yaw(request.holder);
             let (at, yaw, turn) =
                 posed.map_or((at, facing, UNTURNED), |(at, y, turn)| (at, Some(y), turn));
+            // A clone spawner (f13) that lists no prefab spawns its holder's own (INFERRED: the
+            // affixes' `spawn_clone_effect`, its f16 empty).
+            let holder_own = (self.ents.spawned.get(&request.holder))
+                .filter(|_| spawn.prefabs.is_empty() && spawn.flags[3])
+                .map(|own| vec![own.prefab.clone()]);
+            let listed = holder_own.as_ref().unwrap_or(&spawn.prefabs);
             // A `Ring`'s first entry heads its holder's way (FACT `FUN_14086c630`).
             let start = facing.unwrap_or(0.0);
-            let gap = TAU / spawn.prefabs.len().max(1) as f32;
+            let gap = TAU / listed.len().max(1) as f32;
             // A `ThrowTarget`'s entries, one a prefab it lists at most.
-            let most = spawn.prefabs.len();
+            let most = listed.len();
             let throws = (spawn.throw.as_deref())
                 .map(|throw| self.throws_at(blocks, throw, (request.caster, at), most, now));
             // A `Target`'s entries, at what its finder finds about the holder, in its order
@@ -1944,7 +1956,7 @@ impl Sim {
             });
             let count = throws.as_ref().map_or(most, Vec::len);
             let count = targeted.as_ref().map_or(count, |at| at.len().min(count));
-            for (place, prefab) in spawn.prefabs.iter().enumerate().take(count) {
+            for (place, prefab) in listed.iter().enumerate().take(count) {
                 let throw = throws.as_ref().map(|throws| throws[place]);
                 let marked = targeted.as_ref().map(|found| found[place]);
                 // An `Arc`'s entry heads its fan's way (module docs).
@@ -2063,7 +2075,8 @@ impl Sim {
         // other ordinary, an affix's and a small summon by their prefab rows (mob_tiers.yaml).
         let own = content.prefabs.get(prefab).map(|own| &own.tags);
         let mut tags = (own.into_iter().flatten()).chain(&spawn.tags);
-        let role = if tags.any(|tag| tag.eq_ignore_ascii_case(CLONE_TAG)) {
+        let cloned = spawn.flags[3];
+        let role = if cloned || tags.any(|tag| tag.eq_ignore_ascii_case(CLONE_TAG)) {
             MobRole::Clone
         } else {
             MobRole::Normal
@@ -2086,6 +2099,15 @@ impl Sim {
             yaw
         };
         seed.tags.extend(spawn.tags.iter().cloned());
+        // f13 adds the `clone` tag (FACT `FUN_140795d90`).
+        if cloned
+            && !seed
+                .tags
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(CLONE_TAG))
+        {
+            seed.tags.push(CLONE_TAG.to_owned());
+        }
         // A Titan's zone summon carries its world tags too, those of its tags a floor set names
         // (FACT names; OBSERVED 103-463 capture by length: snakes, Spikebots, eyes and
         // Pinata minions; none on the ranked pistol and Sawblade).
@@ -2177,6 +2199,24 @@ impl Sim {
         events
     }
 
+    /// The piñata creature `prefab` born for the player `player` at `at` facing `yaw` at `now`
+    /// over `blocks`, as one they threw is ([`Sim::pinata_born`]): a reward's
+    /// ([`crate::Registry::give_pinata`]). Nothing for a prefab that is no piñata.
+    pub(crate) fn pinata_given(
+        &mut self,
+        blocks: &Blocks,
+        prefab: &str,
+        player: EntityId,
+        (at, yaw): ([f32; 3], f32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(pinata) = self.pinata_of(prefab, player) else {
+            debug!(prefab, "a piñata given that is no piñata; not born");
+            return Vec::new();
+        };
+        self.pinata_born(blocks, (prefab, pinata), player, (at, yaw), now)
+    }
+
     /// A sponge's 0x1A0 on `id` at its first tick (module docs): where it stands, for its thrower's
     /// world to take up ([`crate::instance::Soak`]); then it goes, as an explosion does.
     fn soak(&mut self, id: EntityId) {
@@ -2226,6 +2266,32 @@ impl Sim {
             self.lures.push(crate::fishing::Lure {
                 fisher,
                 explosion,
+                at,
+            });
+        }
+        self.ents.stopped.insert(id, at);
+    }
+
+    /// A net's explosion's 0x7F6 on `id` at its first tick: where it stands, for its thrower's
+    /// world to fish ([`crate::nets::NetAsk`]); then it goes, as an explosion does.
+    fn net(&mut self, id: EntityId) {
+        let ents = &self.ents;
+        let (Some(spawned), Some(&caster), Some(place)) = (
+            ents.spawned.get(&id),
+            ents.owner.get(&id),
+            ents.place.get(&id),
+        ) else {
+            return;
+        };
+        let own = self.content.prefabs.get(&spawned.prefab);
+        if !own.is_some_and(|own| own.has(libretrv_content::tables::NET_CATCH_COMPONENT)) {
+            return;
+        }
+        let at = place.at;
+        if let Some(&fisher) = ents.session.get(&root_of(ents, caster)) {
+            self.nets.push(crate::nets::NetAsk {
+                fisher,
+                explosion: prefab_key(&spawned.prefab),
                 at,
             });
         }
@@ -2538,6 +2604,7 @@ impl Sim {
                 mask: spawn.mask,
                 life: spawn.life,
                 trap: spawn.trap,
+                gravity: (spawn.gravity).filter(|&g| spawn.trap && Some(g) != prefab.gravity),
                 stats: inherited.filter(|stats| !stats.listed.is_empty()),
                 health: sheet.map(|sheet| f64::from(sheet[2])),
                 effects: self.held_from_birth(id),

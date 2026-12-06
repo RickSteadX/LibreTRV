@@ -371,6 +371,11 @@ pub struct EffectAdd<'a> {
     /// A no-ride's s1.f0 in its player's own copy: it rode at the start, so its client mounts again
     /// at the end (FACT `FUN_14066f9b0`, `FUN_14066fa30`); `false` leaves it out.
     pub rode: bool,
+    /// A polymorph's s1.f16, the prefab whose whole look it copies (FACT `FUN_14072add0`); `None`
+    /// leaves the prefab's.
+    pub look_of: Option<&'a str>,
+    /// A 0x156's s1.f3, its size factor; `None` leaves the prefab's.
+    pub factor: Option<f32>,
 }
 
 /// A copy of an effect refreshed in place: op 2, patching the effect component (OBSERVED: f1 and
@@ -431,6 +436,12 @@ fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
     }
     if add.rode {
         effect.set_in(1, 0, Val::Bool(true))?;
+    }
+    if let Some(look) = add.look_of {
+        effect.set_in(1, 16, Val::Str(look.to_owned()))?;
+    }
+    if let Some(factor) = add.factor {
+        effect.set_in(1, 3, Val::F32(factor))?;
     }
     if !add.slot_types.is_empty() {
         let slot_types = add.slot_types.iter().map(|&slot| Val::Int(slot)).collect();
@@ -829,6 +840,9 @@ pub struct AbilityEntitySpawn<'a> {
     /// A fishing pole's projectile's gravity, 0x2E f3, or a bobber's 0x206 f8 to f11; `None` leaves them
     /// at the prefab's.
     pub fishing: Option<FishingSpawn>,
+    /// A trap's shot's gravity over its prefab's, 0x2E f3 (an aimed trap's entry's, INFERRED in the
+    /// spawn as its life and mask are); `None` leaves it at the prefab's.
+    pub gravity: Option<f32>,
 }
 
 /// The 0x0E of an ability entity's inherited stats.
@@ -879,6 +893,8 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         transform.set(1, Val::Floats(velocity.to_vec()))?;
     }
     if let Some(FishingSpawn::Projectile { gravity }) = spawn.fishing {
+        transform.set(3, Val::F32(gravity))?;
+    } else if let Some(gravity) = spawn.gravity.filter(|_| spawn.trap) {
         transform.set(3, Val::F32(gravity))?;
     }
     let unturned = yaw_quaternion(0.0);

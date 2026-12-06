@@ -23,6 +23,9 @@ rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The word list's test holds its encoding to the captured digest.
+sha2.workspace = true
+hex.workspace = true
 proptest.workspace = true
 # The flush test makes the store refuse one write through a second connection.
 rusqlite.workspace = true

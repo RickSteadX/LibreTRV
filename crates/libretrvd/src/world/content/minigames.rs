@@ -1,6 +1,7 @@
 //! data/minigames.yaml and the coin games trvd can play: the install's `minigame` challenges of
 //! the collect prefix whose map the dungeon archive holds ([`Minigames::new`]), which join the
-//! hourly rotation ([`super::Schedule::new`]).
+//! hourly rotation ([`super::Schedule::new`]); and the PvP matches an admin opens on the
+//! archive's PvP maps ([`PvpData`], [`Minigames::pvp_map`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,136 @@ pub struct MinigamesData {
     pub offset: [i32; 3],
     /// The cell of the hub's portal.
     pub portal_at: [i32; 3],
+    /// The PvP matches.
+    pub pvp: PvpData,
+}
+
+/// data/minigames.yaml's `pvp:`, the PvP matches an admin opens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpData {
+    /// The modes, by key.
+    pub modes: BTreeMap<String, PvpMode>,
+    /// The map a match takes when the admin names none.
+    pub map: String,
+    /// The players a match needs to start.
+    pub min_players: usize,
+    /// The TRV mastery the hub portal asks.
+    pub mastery: u32,
+    /// The cell of the hub's portal while a match's lobby takes players.
+    pub portal_at: [i32; 3],
+    /// How long an opened match's lobby waits for its first player.
+    pub open_s: f64,
+    /// How long the lobby takes players from its first, then until enough are in.
+    pub lobby_s: f64,
+    /// How often the lobby tells its players its line.
+    pub waiting_every_s: f64,
+    /// "GET READY" after the lobby's end.
+    pub announce_s: f64,
+    /// The spawn and the countdown's first number after the lobby's end.
+    pub spawn_s: f64,
+    /// The countdown's first number, a second each.
+    pub countdown_s: u32,
+    /// How long the match plays at most.
+    pub play_s: f64,
+    /// The warning before the time is up.
+    pub warning_s: f64,
+    /// After the end, when the players go back to the hub.
+    pub exit_s: f64,
+    /// The Battle XP sources a match's end pays.
+    #[serde(default)]
+    pub xp: PvpXp,
+    /// The placement claims a match's end pays.
+    #[serde(default)]
+    pub placement: PvpPlacement,
+    /// The claims of the day's first match completed and won.
+    #[serde(default)]
+    pub daily: PvpDaily,
+    /// The teams' colours, team 0 first.
+    pub colours: Vec<u32>,
+    /// The colour of a player on a team of its own.
+    pub lone_colour: u32,
+}
+
+/// The Battle XP of [`PvpData`]: the PvP track's sources (`KMetaExperienceType`) of a win and
+/// a loss; none, 0, pays nothing.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpXp {
+    /// A winner's.
+    pub win: i64,
+    /// Every other player's.
+    pub loss: i64,
+}
+
+/// The placement claims of [`PvpData`], each a claim key; an empty one pays nothing.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpPlacement {
+    /// The winners'.
+    pub win: String,
+    /// A free-for-all's runner-up's.
+    pub second: String,
+    /// Every other player's.
+    pub rest: String,
+    /// The player of the match's first kill's, beside its place's.
+    pub first_blood: String,
+}
+
+/// The claims of [`PvpData`] of a player's first match of a game day completed and won.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpDaily {
+    /// The day's first match completed.
+    pub complete: String,
+    /// The day's first match won.
+    pub win: String,
+}
+
+/// A PvP mode of [`PvpData`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpMode {
+    /// Its scenario key, the world's and the portal's.
+    pub scenario: String,
+    /// The hub portal while a match's lobby takes players.
+    pub portal: String,
+    /// Its name.
+    pub name: String,
+    /// The header the announcer shows at the start.
+    pub info: String,
+    /// Its teams; 0 when every player plays for itself.
+    pub teams: usize,
+    /// The most players.
+    pub capacity: usize,
+    /// The kills, of a player or a team, that win.
+    pub kills: u32,
+}
+
+impl PvpData {
+    /// What is wrong with it, in words; `None` when nothing is.
+    fn wrong(&self) -> Option<&'static str> {
+        if self.lobby_s <= 0.0 || self.play_s <= 0.0 || self.countdown_s == 0 {
+            Some("a match's lobby, play and countdown must last")
+        } else if self.warning_s <= 0.0 || self.warning_s >= self.play_s {
+            Some("a match's warning must come within its play")
+        } else if self.announce_s > self.spawn_s || self.waiting_every_s <= 0.0 {
+            Some("a match's announcement must come before its spawn")
+        } else if self.min_players < 2 || self.open_s <= 0.0 {
+            Some("a match needs two players and some time to find them")
+        } else if (self.modes.values()).any(|mode| {
+            mode.teams > self.colours.len()
+                || mode.teams == 1
+                || mode.capacity < self.min_players
+                || mode.kills == 0
+        }) {
+            Some(
+                "a mode needs no team or 2 or more with colours, room for a match and kills to win",
+            )
+        } else {
+            None
+        }
+    }
 }
 
 impl MinigamesData {
@@ -90,7 +221,7 @@ impl MinigamesData {
         } else if data.sync_every_s <= 0.0 || data.collect_prefix.is_empty() {
             Some("the timer must sync every so often, and the coin games need a prefix")
         } else {
-            None
+            data.pvp.wrong()
         };
         wrong.map_or(Ok(data), |wrong| Err(wrong.to_owned()))
     }
@@ -124,12 +255,14 @@ pub struct Game {
     pub thresholds: Vec<f32>,
 }
 
-/// The coin games trvd can play, by challenge key, and the data they run by.
+/// The coin games trvd can play, by challenge key, and the data they run by; and the archive's
+/// folder, whose PvP maps a match is played on.
 #[derive(Debug, Clone)]
 pub struct Minigames {
     /// The data they run by.
     pub data: MinigamesData,
     games: BTreeMap<String, Game>,
+    root: PathBuf,
 }
 
 impl Minigames {
@@ -185,7 +318,15 @@ impl Minigames {
         Self {
             data: data.clone(),
             games,
+            root: root.to_owned(),
         }
+    }
+
+    /// The archive file of the PvP map `map`, a file stem of the archive's `poi` folder in any
+    /// case (`e_g_pvp_arena[teekaym]`), when it is there.
+    #[must_use]
+    pub fn pvp_map(&self, map: &str) -> Option<PathBuf> {
+        map_file(&self.root, map)
     }
 
     /// The game of the challenge `key`, in any case.

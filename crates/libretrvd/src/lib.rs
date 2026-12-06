@@ -43,19 +43,27 @@
 
 pub(crate) mod admin;
 pub(crate) mod auth;
+pub(crate) mod broadcasts;
 pub(crate) mod chat;
+pub(crate) mod chat_moderation;
 pub mod cli;
 pub(crate) mod clubs;
 pub mod config;
 pub mod content_pack;
+pub(crate) mod friends;
 pub(crate) mod identity;
 pub(crate) mod kx;
 pub mod logging;
+pub mod moderation;
 pub(crate) mod net;
 pub mod notify;
+pub(crate) mod operations;
 pub(crate) mod pending;
 pub mod protocol;
+pub(crate) mod queue;
 pub mod reading;
+pub mod reload;
+pub(crate) mod renames;
 pub mod server;
 pub(crate) mod sessions;
 pub(crate) mod signup;
@@ -81,6 +89,7 @@ pub use identity::kit::write_kit as write_launch_kit;
 pub use identity::{AuthSettings, TICKET_KEY_FILE, init_secrets as identity_init};
 /// The world logic trvd hosts; its types appear in [`WorldOps`].
 pub use libretrv_world;
+pub use moderation::{BackupPlan, EXIT_RESTART};
 pub use net::canonical_ip;
 pub use notify::{NoopNotifier, Notification, Notifier, RecordingNotifier, SystemdNotifier};
 pub use server::{

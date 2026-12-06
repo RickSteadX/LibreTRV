@@ -4,10 +4,12 @@
 # gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
 # two (going up by its step, 1 when left out), its gem_box a count between the two of data/loot.yaml's gem_boxes box for
 # the zone level, its biomes the dungeon chest's biomes it holds in alone (any when left out), its found what its
-# finder is told when it hits. A dungeon chest's prefab's tags roll too (a Radiant
+# finder is told when it hits, its days the game weekdays it holds on alone (Monday 0; every day in a Bonus Week), its
+# daily the most times a player finds it a game day and a Patron's, counted by its first item across worlds (a chest's
+# and a mob's loot only). A dungeon chest's prefab's tags roll too (a Radiant
 # prism's among them), and a dead mob's for its killer and each player near it (but a noloot mob, one with no 0x4E and
 # one in a Shadow Tower room). Tags the file lacks give nothing:
-# chaoschestdroplong, astralechoesdroplong, foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
+# chaoschestdroplong, astralechoesdroplong, later eras' tables, and the Daughter's rareloot, her
 # page naming no mount (WIKI).
 #
 # WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
@@ -16,26 +18,24 @@ shadowchest:
   - {difficulty: 0, gear: [Relic, Relic], items: {item/crafting/shadowshard: [3, 5]}}
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
-# Ours: dungeon and lair chests from Uber 1, and the vaults' loot items, drop a Chaos Chest, its found
-# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects). OBSERVED 7 %: 2 of 30
-# small chests at zones 4 and up (the goldens 2 of 6, 103-455 to 459, one a Sunday's; aw 0 of 24, 103-473, a
-# Thursday). Below Uber 1 none, ours: the goldens' 2 of 7 at Novice against the new-account capture's 0 of 10 at zones
-# 0 to 2. WIKI-x: the chance falls after each Chaos Chest and Sunday raises it, neither kept.
-chaoschestdrop:
-  - zones: [4, 15]
-    chance: 7
-    items: {item/lootbox/chaoschest_notrade: [1, 1]}
-    found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
-            text: $ChaosChestDrop}
-  # And a Credit Pouch (250 credits on use, FACT), 5 % the owner's choice (shop Q2), not official: none in aw's and
-  # the new-account capture's 37 chests.
-  - {zones: [4, 15], chance: 5, items: {item/consumable/credits250_noauction: [1, 1]}}
+# The install's Chaos Chest drop, on the dungeon and lair chests and the vaults' loot items, gives nothing: the owner
+# turned it off (2026-12-06), so a dungeon's Chaos Chests come from the Chaos Factor alone, and the Credit Pouch that
+# rode it is now an upgrade to the Chaos Factor's chest (data/store.yaml chaos_factor). Its OBSERVED rate, for a switch
+# back: 7 %, 2 of 30 small chests at zones 4 and up (the goldens 2 of 6, 103-455 to 459; aw 0 of 24, 103-473), its
+# found the particles character_common_chaoschest_acquire_01, the sound Play_ui_magic_find and the text
+# $ChaosChestDrop (c1, hub-world).
+chaoschestdrop: []
 # Astral Echoes, the Celestial's currency for the star chart's spheres:
 # FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4). OBSERVED
 # 2 of 37 chests, one cube each, of 20 and 35: 1 of 13 at zones 0 to 2 (the new-account capture's 10, aw's 3) and 1 of
-# 24 at zones 4 to 13 (aw); one rate for every zone, the amounts between the two seen.
+# 24 at zones 4 to 13 (aw); one rate for every zone, the amounts between the two seen. Its found: OBSERVED the text (aw
+# 1, na 1, an ApplyEffects at the cube like the Chaos Chest's), INFERRED the sound (the masked one's length); the
+# particles' name was masked, so the Chaos Chest's (ours).
 astralechoesdrop:
-  - {chance: 5, items: {item/currency/progression/progression_essence: [20, 35]}}
+  - chance: 5
+    items: {item/currency/progression/progression_essence: [20, 35]}
+    found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
+            text: $AstralEchoesDrop}
 # A lair's and a dungeon's chest: each prefab carries raredrop,
 # chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); ours: no Radiant Cache
 # from chests. A lair chest gives three cubes of Glim and 2 to 4 Delve Key Fragments (one cube each there; one stack
@@ -58,7 +58,7 @@ dungeonchest:
 # Lair; the 5 % ours). OBSERVED none: no recipe lair was cleared in aw or na (aw's 44 Shadow Knights never fought). The
 # Sundered Uplands' upper level takes this chest and its lower one chest_quest_recipe_gl_lower (OBSERVED, aw's offers: 6
 # of 7 and 7 of 7), whose recipe_gllower is the Ashen Recipe; the Peaceful Hills have no recipe lair (WIKI). The event
-# tags give nothing.
+# tags give nothing: a yearly event's drops are data/events.yaml `loot`, beside every chest's and mob's own.
 recipe:
   - {biomes: [highlands], items: {item/unlocker/recipe_highlands: [1, 1]}}
   - {biomes: [undead], items: {item/unlocker/recipe_undead: [1, 1]}}
@@ -73,6 +73,9 @@ recipe:
   - {biomes: [pirate], items: {item/unlocker/recipe_isletreasure: [1, 1]}}
   - {biomes: [spires], items: {item/unlocker/recipe_spires: [1, 1]}}
   - {biomes: [neoncity], items: {item/unlocker/recipe_neoncity: [1, 1]}}
+  # A Spires recipe lair's Advanced Framework recipe (WIKI; FACT the item, its group's 8 recipes), the chance ours. The
+  # Luminopolis Recipe (recipe_neoncity_resistor) is left out: its group "Luminopolis" names no recipe (FACT).
+  - {biomes: [spires], chance: 10, items: {item/unlocker/recipe_spires_advanced: [1, 1]}}
   - {chance: 5, items: {item/unlocker/recipe_block_led: [1, 1]}}
 recipe_gllower:
   - {items: {item/unlocker/recipe_giantlands_lower: [1, 1]}}
@@ -83,6 +86,38 @@ recipe_gllower:
 fluxrockcommon: [{chance: 10, items: {item/fluxrock_01: [1, 1]}}]
 fluxrockuncommon: [{chance: 2, items: {item/fluxrock_02: [1, 1]}}]
 fluxrockrare: [{chance: 2, items: {item/fluxrock_03: [1, 1]}}]
+# The Lustrous Gem Box, Wednesday's Gem Day: the tag on every lair and dungeon chest, key vault and world boss chest
+# (FACT 0xD4, 44 holders); "3 drops maximum on Wednesday. 6 if you have Patron Pass active" (WIKI Lustrous Gem Box,
+# Daily Bonus); "You found a Lustrous Gem Box!" (FACT $SparkChestDrop), with the Chaos Chest's particles and sound
+# (INFERRED: the install's only acquire particles). The chance a chest ours, until Wednesday's capture.
+foci_gem_box_timer:
+  - days: [2]
+    chance: 20
+    daily: [3, 6]
+    items: {item/lootbox/gems/foci: [1, 1]}
+    found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
+            text: $SparkChestDrop}
+# The world bosses' egg fragments, by zone level (WIKI Dracocolatl, Thallasion: Uber 2 to 4 one, 5 and 6 two, 7 three,
+# 8 four, 9 five; Uber N zone N + 3), always; below Uber 2 one and past Uber 9 five (ours), Flakbeard's as
+# Dracocolatl's (ours: its page gives "1-5" alone). The tags on the bosses and their dungeon chests (FACT).
+candydragonfragment:
+  - {zones: [0, 7], items: {item/dragon/egg/choko_notrade_fragment: [1, 1]}}   # Candorian Dragon Egg Fragment
+  - {zones: [8, 9], items: {item/dragon/egg/choko_notrade_fragment: [2, 2]}}
+  - {zones: [10, 10], items: {item/dragon/egg/choko_notrade_fragment: [3, 3]}}
+  - {zones: [11, 11], items: {item/dragon/egg/choko_notrade_fragment: [4, 4]}}
+  - {zones: [12, 15], items: {item/dragon/egg/choko_notrade_fragment: [5, 5]}}
+piratedragonfragment:
+  - {zones: [0, 7], items: {item/dragon/egg/pirate_notrade_fragment: [1, 1]}}
+  - {zones: [8, 9], items: {item/dragon/egg/pirate_notrade_fragment: [2, 2]}}
+  - {zones: [10, 10], items: {item/dragon/egg/pirate_notrade_fragment: [3, 3]}}
+  - {zones: [11, 11], items: {item/dragon/egg/pirate_notrade_fragment: [4, 4]}}
+  - {zones: [12, 15], items: {item/dragon/egg/pirate_notrade_fragment: [5, 5]}}
+waterdragonfragment:   # Deep Sea Dragon Egg Fragment; Uber 3 one, 4 to 6 two
+  - {zones: [0, 6], items: {item/dragon/egg/deepsea_notrade_fragment: [1, 1]}}
+  - {zones: [7, 9], items: {item/dragon/egg/deepsea_notrade_fragment: [2, 2]}}
+  - {zones: [10, 10], items: {item/dragon/egg/deepsea_notrade_fragment: [3, 3]}}
+  - {zones: [11, 11], items: {item/dragon/egg/deepsea_notrade_fragment: [4, 4]}}
+  - {zones: [12, 15], items: {item/dragon/egg/deepsea_notrade_fragment: [5, 5]}}
 # A mob's drops, rolled for its killer and each player near
 # it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
 # chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
@@ -111,6 +146,22 @@ raredrop:
 # A gearcraft's progression leaf (libretrv_world::gearcraft): FACT text that crafting at the
 # Gearcrafting Forge sometimes gives a Gearcrafter's Vault; ours the 5 %.
 gearcrafting_lootbox_oncraft_default: [{chance: 5, items: {item/lootbox/gearcrafting: [1, 1]}}]
+# The Gearcrafting progression's Vault leaves (libretrv_world::gearcraft): the Forge's, a dungeon chest's and a Lucky!
+# Vault's, each needing its upgrade. Chances and the Lucky! counts FACT (the upgrades' texts); ours the dungeon's
+# "1 or more" as 1 or 2.
+gearcrafting_lootbox_oncraft_prog_01: [{chance: 2, items: {item/lootbox/gearcrafting: [1, 1]}}]
+gearcrafting_lootbox_oncraft_prog_02: [{chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}]
+gearcrafting_lootbox_oncraft_prog_03: [{chance: 0.5, items: {item/lootbox/gearcrafting: [1, 1]}}]
+gearcrafting_lootbox_dungeon_prog_01: [{chance: 2, items: {item/lootbox/gearcrafting: [1, 2]}}]
+gearcrafting_lootbox_dungeon_prog_02: [{chance: 1, items: {item/lootbox/gearcrafting: [1, 2]}}]
+gearcrafting_lootbox_dungeon_prog_03: [{chance: 0.5, items: {item/lootbox/gearcrafting: [1, 2]}}]
+gearcrafting_lootbox_lootbox_prog_01: [{items: {item/lootbox/gearcrafting: [1, 1]}}]
+gearcrafting_lootbox_lootbox_prog_02: [{items: {item/lootbox/gearcrafting: [1, 1]}}]
+gearcrafting_lootbox_lootbox_prog_03: [{items: {item/lootbox/gearcrafting: [2, 2]}}]
+# The Drop Booster's table: its effect (effects/gearcrafting/gearcrafting_dropbooster, 3,600 s) adds it to lairchest and
+# dungeonchest loot while it runs (FACT, its 0x394); the official table was the server's (UNKNOWN). Ours, the owner's
+# choice: one Gearcrafter's Vault a chest, at any zone.
+LootTable_Gearcrafting_Dropbooster: [{items: {item/lootbox/gearcrafting: [1, 1]}}]
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
 shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
@@ -225,6 +276,14 @@ commondrop: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
 # from the weeds 2 of 3 times.
 harvestingwildtrovianmana: [{items: {item/currency/mysticism/wild_trovian_mana: [2, 2]}}]
 harvesting_good_karma_weeds: [{chance: 67, items: {item/currency/martialarts/karma_positive: [1, 1]}}]
+# The event plants' (data/harvest.yaml): each the item of its plant's name (FACT the names; INFERRED the 2024 Lunar
+# Drops, the install's only ones), one each (ours).
+harvesting_lunarstar_spin: [{items: {item/crafting/events/august2024_lunar_drop: [1, 1]}}]
+harvesting_lunarstar_tainted: [{items: {item/crafting/events/august2024_tainted_lunar_drop: [1, 1]}}]
+harvesting_vial_2022: [{items: {item/crafting/events/oct2022_vial: [1, 1]}}]
+harvesting_wolfsbane_2022: [{items: {item/crafting/events/oct2022_wolfsbane: [1, 1]}}]
+harvesting_ash_trail_01: [{items: {item/crafting/ash_trail: [1, 1]}}]
+harvesting_ash_trail_02: [{items: {item/crafting/ash_trail: [1, 1]}}]
 # FACT texts, one each (WIKI one Steed Feed); the fertilizers' and primal blocks' texts name the item, the count ours.
 harvestingmushroomsmall: [{items: {item/crafting/mushroomparts: [1, 1]}}]
 harvestingcupcake: [{items: {item/crafting/cupcake: [1, 1]}}]
@@ -241,3 +300,12 @@ harvestingyellowblock: [{items: {placeable/block/primal/yellow: [1, 1]}}]
 harvestinggreenblock: [{items: {placeable/block/primal/green: [1, 1]}}]
 harvestingblueblock: [{items: {placeable/block/primal/blue: [1, 1]}}]
 harvestingpurpleblock: [{items: {placeable/block/primal/purple: [1, 1]}}]
+# The Nautical Assembler's donations (libretrv_world::lootbox::donation): the Basic Canned Fish donation's use
+# (500 Basic Canned Fish, FACT the recipe) gives Marks of the Angler, one (WIKI). The Marks donations for lures,
+# Premium Canned Fish and Turtle Shells (1,500 Marks, FACT) name tags no source gives a count for
+# (fishing_progression_donation_bait, _crafting, _liquids): their use is refused and keeps the item.
+item_consumable_donation_auto_fishing_progression_coin: [{items: {item/currency/progression/fishing_coin: [1, 1]}}]
+# The weekly net boxes of the Depths' recipes (FACT recipe_item_fishing_net_weekly_01..03, 500 Marks each, and the
+# boxes' drop tag): one Master Angler's Fishing Net (WIKI the weekly recipes give a net), the bound one as the box is
+# bound (ours).
+item_lootbox_weekly_fishing_net: [{items: {item/fishing/nets/all_liquids_all_pools/net_notrade: [1, 1]}}]

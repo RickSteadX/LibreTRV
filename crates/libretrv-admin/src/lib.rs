@@ -24,13 +24,14 @@ pub mod access;
 pub mod client;
 pub mod grants;
 pub mod http;
+pub mod operations;
 pub mod request;
 pub mod results;
 pub mod server;
 pub mod types;
 pub mod wire;
 
-pub use access::{Access, AccessPolicy};
+pub use access::{Access, AccessPolicy, MODERATOR_METHODS, Role};
 pub use client::{AdminClient, ClientError};
 pub use grants::{
     GearType, GemAbility, GemElement, GemShorthand, GemSize, MAX_GEM_ABILITY_CHARS, RARITY_NAMES,
@@ -45,12 +46,12 @@ pub use request::{
     ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
     ItemSearchKind, ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX,
     MASTERY_LEVEL_MAX, METHODS, MOB_KILL_REACH, MOB_SPAWN_MAX, MasteryGrantParams,
-    MasterySetParams, MobKillParams, MobSpawnParams, MobTitanParams, PUPPET_ATTACK_MAX_SECONDS,
-    PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX,
-    PrivilegeName, ProgressionAction, ProgressionSetParams, PuppetActParams, PuppetAction,
-    PuppetAddParams, PuppetParams, RARITY_MAX, Request, SubclassSetParams, TowerRunParams,
-    WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams, WorldParams,
-    WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
+    MasterySetParams, MasteryTrackName, MobKillParams, MobSpawnParams, MobTitanParams,
+    PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
+    PUPPET_WANDER_MAX, PrivilegeName, ProgressionAction, ProgressionSetParams, PuppetActParams,
+    PuppetAction, PuppetAddParams, PuppetParams, RARITY_MAX, Request, SubclassSetParams,
+    TowerRunParams, WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams,
+    WorldParams, WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
     WorldRegenParams, WorldResetParams, WorldTpParams, WorldUnprotectParams, WorldZoneParams,
     XP_GRANT_MAX, XpGrantParams,
 };
@@ -62,6 +63,11 @@ pub use request::{
     AuthSessionsParams, AuthSignupParams, CODE_DAYS_MAX, INVITE_NOTE_MAX, INVITE_USES_MAX,
     InviteCreateParams, InviteRevokeParams, SetupCodeParams, SignupMode,
 };
+pub use request::{
+    BanParams, KickParams, KickTo, LockParams, MotdParams, MuteChannelName, MuteParams,
+    ReportResolveParams, ReportsListParams, SANCTION_MINUTES_MAX, SANCTION_REASON_MAX,
+    SHUTDOWN_SECONDS_DEFAULT, SHUTDOWN_SECONDS_MAX, ServerSayParams, ShutdownParams,
+};
 pub use request::{CHALLENGE_MINUTES_MAX, ChallengeStartParams, GoldenThreadParams};
 pub use request::{
     ClubIdParams, ClubParams, ClubRestoreParams, CraftingSkillParams, GARDEN_AGE_MAX,
@@ -70,12 +76,20 @@ pub use request::{
 pub use request::{
     DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, TOME_CHARGE_MAX, TomeSetParams,
 };
+pub use request::{
+    DeniedListParams, DenyParams, NOTE_TEXT_MAX, NoteParams, PlayerCommandParams, UndenyParams,
+    check_network,
+};
 pub use request::{LISTING_ID_CHARS, ListingStateName, MarketCancelParams, MarketListParams};
+pub use request::{NAME_COLOUR_DAYS_MAX, TitlesGrantParams};
+pub use request::{PVP_KILLS_MAX, PVP_MINUTES_MAX, PvpOpenParams};
+pub use request::{RECLAIM_DAYS_DEFAULT, RECLAIM_DAYS_MIN, ReclaimParams, RenameParams};
 pub use request::{
     TelemetryExportParams, TelemetryReportParams, TelemetrySection, TelemetryWindow,
 };
 pub use server::{
-    Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,
+    Actor, AdminBackend, DEFAULT_MOD_SOCKET_PATH, DEFAULT_SOCKET_PATH, SOCKET_MODE,
+    bind_admin_socket, serve, to_result,
 };
 pub use types::{
     Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectableKey,

@@ -1,6 +1,7 @@
 //! What a class may equip, where its gear hangs, what each level adds to its stats, what its
-//! armor stat follows, the damage type its hits of type 4 take and what it gives as another class's
-//! subclass: the class prefab's fields 3, 9, 7, 29, 18, 20 and 21.
+//! armor stat follows, the damage type its hits of type 4 take, what it gives as another class's
+//! subclass and what its Paragon levels pay: the class prefab's fields 3, 9, 7, 29, 18, 20 and 21,
+//! and 24 to 26 and 28 ([`ParagonRewards`]).
 //!
 //! FACT, the 103-457 install and the exe (docs/research/gear-items.md sections 2.1, 3.2 and 7.2):
 //!
@@ -41,7 +42,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::Modifier;
-use super::catalog::{float, int, objects, text};
+use super::catalog::{float, int, objects, strings, text};
 use super::class::CLASS_DIR;
 use super::effects::paths;
 use crate::binfab::{self, Object, Value};
@@ -104,6 +105,59 @@ pub struct ClassGear {
     pub subclass_stats: BTreeMap<u64, Vec<Modifier>>,
     /// The subclass's passive item: field 20 level 1's field 1, else field 21 (module docs).
     pub subclass_item: Option<String>,
+    /// Fields 24 to 26 and 28: the claims of its Paragon levels ([`ParagonRewards`]).
+    pub paragon: ParagonRewards,
+}
+
+/// What a class's Paragon levels pay (FACT, the 103-457 exe's `PlayerClassData` field table
+/// `FUN_14080ff40`: field 24 at +0x438, 25 at +0x598, 26 at +0x518, 28 at +0x6f8; the install's 18
+/// classes alike). Each reward is a `PlayerClassPrestigeLevelData` `{0: text, 1: claim keys, 2: int}`.
+///
+/// - Field 24 maps a level to its own reward and field 25 is every other level's:
+///   `FUN_14080fba0` looks the level up in 24 and falls back to 25. On every class 24 lists the 168
+///   primes below 1000, each with 25's `prestige_levelup_reward_basic` (a Trovian Loop).
+/// - Field 28 is `prestige_levelup_reward_prime_<class>` (a Primal Loop). That it is paid at the
+///   levels field 24 lists is INFERRED: its texts name a PRIME Paragon level, and 24's keys are the
+///   primes.
+/// - Field 26 lists `{0: experience, 1: claim}`, the `prestige_xp_cap_<class>_*` claims for "past
+///   service" from 12,119,649 experience (level 30) up: the one-time grant of the patch that brought
+///   Paragon levels (WIKI, Polished Paragon), of the experience a class held.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ParagonRewards {
+    /// Field 24: the levels with a reward of their own.
+    pub levels: BTreeMap<u64, Vec<String>>,
+    /// Field 25: every other level's claims.
+    pub every: Vec<String>,
+    /// Field 28: a prime level's claims, besides its own.
+    pub prime: Vec<String>,
+    /// Field 26: the past-service claims, each with the experience it asks, in file order.
+    pub past_service: Vec<(u64, String)>,
+}
+
+impl ParagonRewards {
+    /// Whether `level` (shown modulo 1,000, as the HUD shows it) is one field 24 lists: a prime.
+    #[must_use]
+    pub fn is_prime(&self, level: u64) -> bool {
+        self.levels.contains_key(&level)
+    }
+
+    /// The claims of Paragon level `level` (modulo 1,000): field 24's or 25's, then 28's at a prime
+    /// (type docs).
+    #[must_use]
+    pub fn claims_at(&self, level: u64) -> Vec<&str> {
+        let own = self.levels.get(&level).unwrap_or(&self.every);
+        let prime = self.prime.iter().filter(|_| self.is_prime(level));
+        own.iter().chain(prime).map(String::as_str).collect()
+    }
+
+    /// The past-service claim of the most experience `total` reaches; `None` below them all.
+    #[must_use]
+    pub fn past_service_at(&self, total: u64) -> Option<&str> {
+        let reached = self.past_service.iter().filter(|(asks, _)| total >= *asks);
+        reached
+            .max_by_key(|(asks, _)| *asks)
+            .map(|(_, claim)| claim.as_str())
+    }
 }
 
 impl ClassGear {
@@ -219,7 +273,29 @@ pub fn class_gear(data: &[u8]) -> Option<ClassGear> {
         preferred_damage_type: int(root, 18),
         subclass_stats,
         subclass_item,
+        paragon: paragon_rewards(root),
     })
+}
+
+/// Fields 24 to 26 and 28 ([`ParagonRewards`]).
+fn paragon_rewards(root: &Object<'_>) -> ParagonRewards {
+    let claims = |number| {
+        let reward = root.get(number).and_then(Value::as_object);
+        reward.map(|reward| strings(reward, 1)).unwrap_or_default()
+    };
+    let levels = levels(root, 24).into_iter();
+    let past_service = objects(root, 26).filter_map(|entry| {
+        let asks = u64::try_from(int(entry, 0)?).ok()?;
+        Some((asks, text(entry, 1)))
+    });
+    ParagonRewards {
+        levels: levels
+            .map(|(level, entry)| (level, strings(entry, 1)))
+            .collect(),
+        every: claims(25),
+        prime: claims(28),
+        past_service: past_service.collect(),
+    }
 }
 
 /// Whether a field holds anything but its default: a list or map with entries, a non-empty

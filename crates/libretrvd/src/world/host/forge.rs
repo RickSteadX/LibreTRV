@@ -4,7 +4,8 @@
 //! ([`libretrv_world::Registry::upgrade_item`]). The world sees an item changed in place; a refusal
 //! answers nothing, and a preview goes to the player alone. Change Aura puts on only the auras
 //! the player owns (`super::collections`). A gem's upgrade counts toward GemUpgradeAttempts, a
-//! piece of gear's at a station toward ItemsForged (data/metrics.yaml).
+//! piece of gear's at a station toward ItemsForged (data/metrics.yaml), and each moves the
+//! `itemUpgrade` and `upgradematerial` objectives by its type and the materials it took.
 
 use libretrv_content::tables::collection_type;
 use libretrv_world::{ForgeRefusal, UpgradeRequest, WorldEvent};
@@ -57,7 +58,9 @@ impl WorldHost {
             arg: item.arg,
             seed: crate::admin::roll_seed(),
             owns_aura: &owns_aura,
+            chaos_event: self.chaos_event(),
         };
+        let materials = self.registry.upgrade_materials(session, &request);
         let events = self.registry.upgrade_item(session, &request)?;
         // A gem's upgrade is told with its result and counted as it is routed (`count`); a piece
         // of gear's at a station is a forging.
@@ -68,6 +71,11 @@ impl WorldHost {
         if forged {
             self.count_forged(session);
         }
+        let upgraded = libretrv_world::adventures::Event::Upgraded {
+            kind: item.upgrade,
+            materials: &materials,
+        };
+        self.adventure_event(session, &upgraded);
         Ok(())
     }
 
@@ -94,6 +102,7 @@ impl WorldHost {
             arg: item.arg,
             seed: crate::admin::roll_seed(),
             owns_aura: &owns_aura,
+            chaos_event: self.chaos_event(),
         };
         let events = self.registry.preview_upgrade(session, &request)?;
         self.route(events, None);

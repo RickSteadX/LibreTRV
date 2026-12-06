@@ -93,6 +93,9 @@ pub(crate) struct Sim {
     /// The mobs whose health their zone spawn's effects changed at their births, each with when
     /// it is told (`Sim::mob_born`).
     pub(crate) health_due: Vec<(Instant, EntityId)>,
+    /// The modded mobs whose health a hit took since the last tick, each with its striker
+    /// (`Sim::tick_affixes`).
+    pub(crate) affix_struck: Vec<(EntityId, EntityId)>,
     /// The piñatas broken, where they fell, whose loot waits for the registry's dice
     /// ([`crate::lootbox`]).
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
@@ -108,6 +111,8 @@ pub(crate) struct Sim {
     pub(crate) town_portals: Vec<crate::town_portal::PortalDue>,
     /// The pole explosions' asks, which the fishing takes up at its tick
     /// ([`crate::fishing::Lure`]).
+    /// The net explosions' asks since the last tick ([`crate::nets`]).
+    pub(crate) nets: Vec<crate::nets::NetAsk>,
     pub(crate) lures: Vec<crate::fishing::Lure>,
     /// The reels that landed a catch, which the registry draws and drops
     /// ([`crate::fishing::Landed`]).
@@ -127,6 +132,11 @@ pub(crate) struct Sim {
     pub(crate) quiet_slots: bool,
     /// Which mobs each player is shown (`super::sight`).
     pub(crate) sights: super::sight::Sights,
+    /// A Bonus XP week's +100 % experience ([`crate::Bonuses::bonus_xp`]).
+    pub(crate) bonus_xp: bool,
+    /// A PvP match's sides, by player entity ([`crate::Registry::set_side`]): one team's players do
+    /// not hurt each other ([`Sim::rivals`]), and each comes back at its side's spawns.
+    pub(crate) sides: BTreeMap<EntityId, crate::minigame::Side>,
 }
 
 impl Sim {
@@ -168,11 +178,13 @@ impl Sim {
             zone_born: Vec::new(),
             leaving: Vec::new(),
             health_due: Vec::new(),
+            affix_struck: Vec::new(),
             broken_pinatas: Vec::new(),
             thrown_pinatas: Vec::new(),
             mob_deaths: Vec::new(),
             soaks: Vec::new(),
             lures: Vec::new(),
+            nets: Vec::new(),
             town_portals: Vec::new(),
             catches: Vec::new(),
             pools: BTreeMap::new(),
@@ -181,24 +193,49 @@ impl Sim {
             taken: BTreeMap::new(),
             quiet_slots: false,
             sights,
+            bonus_xp: false,
+            sides: BTreeMap::new(),
         }
     }
 
     /// The zone of the adventure ground at `at`; `None` off one.
     pub(crate) fn zone_at(&self, at: [f32; 3]) -> Option<&ZoneRecipe> {
-        let ground = self.ground.as_deref()?;
-        let zone = ground.zone_at(at[0].floor() as i32, at[2].floor() as i32)?;
-        ground.recipe().zones.get(zone)
+        self.zone_recipe(self.zone_index_at(at)?)
     }
 
-    /// Where a player at `at` comes back after a knockout or a death: in a run's world the arrival
-    /// of the room it is in ([`crate::pads::RoomRun::arrival`]), else the world's spawn.
-    pub(crate) fn comeback(&self, at: Position) -> Position {
+    /// The recipe's index of the zone of the adventure ground at `at`; `None` off one.
+    pub(crate) fn zone_index_at(&self, at: [f32; 3]) -> Option<usize> {
+        let ground = self.ground.as_deref()?;
+        ground.zone_at(at[0].floor() as i32, at[2].floor() as i32)
+    }
+
+    /// The adventure ground's zone of the recipe's index `zone`.
+    pub(crate) fn zone_recipe(&self, zone: usize) -> Option<&ZoneRecipe> {
+        self.ground.as_deref()?.recipe().zones.get(zone)
+    }
+
+    /// Where the player `player` at `at` comes back after a knockout or a death: in a PvP match
+    /// the spawn of its side farthest from `at` ([`crate::minigame::farthest`]), in a run's world
+    /// the arrival of the room it is in ([`crate::pads::RoomRun::arrival`]), else the world's
+    /// spawn.
+    pub(crate) fn comeback(&self, player: EntityId, at: Position) -> Position {
+        let side = self.sides.get(&player);
+        let spawns = side.map_or(&[][..], |side| &side.spawns[..]);
+        if let Some([x, y, z]) = crate::minigame::farthest(spawns, at.to_array()) {
+            return Position::new(x, y, z);
+        }
         let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
         room.map_or(self.spawn, |room| {
             let [x, y, z] = room.arrival;
             Position::new(x, y, z)
         })
+    }
+
+    /// Whether a hit of the player entity `from` may hurt the player entity `to`: in a PvP world,
+    /// unless a match put both on one team ([`Sim::sides`]).
+    pub(crate) fn rivals(&self, from: EntityId, to: EntityId) -> bool {
+        let team = |player: EntityId| self.sides.get(&player).map(|side| side.team);
+        self.pvp && (team(from).is_none() || team(from) != team(to))
     }
 
     /// Whether `at` lies in a run's Pinnacle, whose dead the server raises ([`crate::skulls`]).

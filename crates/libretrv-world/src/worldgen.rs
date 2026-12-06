@@ -8,10 +8,13 @@
 //! hashing, exact `f64` arithmetic only (no `sin`, `exp`, `powf` or `mul_add`) and sorted loops; a
 //! change to the algorithm bumps [`GEN_VERSION`].
 //!
-//! The height: `h = round(Hs + s * (H0 + A * n(x, z) - Hs))`, `s = smoothstep(min(d, R) / R)`, with
-//! `n` [`OCTAVES`] octaves of value noise ([`WAVELENGTH`], [`AMPLITUDE`], [`RAMP`]; ours,
-//! docs/worldgen.md decision D3), `H0` the plaza edge's median ground and `d`, `Hs` from the seam
-//! field.
+//! The height: `h = round(Hs + s * (H0 + rise + A * n(x, z) - Hs))`, `s = smoothstep(min(d, R) /
+//! R)`, with `n` octaves of value noise, `H0` the plaza edge's median ground and `d`, `Hs` from the
+//! seam field. The relief's numbers, the soil, the decorations, the lots and the tint's noise are
+//! the plaza's season's row of data/hub_ground.yaml ([`crate::hub_ground`]), picked by the edge's
+//! ground cell; the default row's relief is [`WAVELENGTH`], [`AMPLITUDE`], [`RAMP`] and
+//! [`OCTAVES`] (ours, docs/worldgen.md decision D3), its soil the edge's layers, and it has no
+//! decorations, lots or tint noise.
 //!
 //! The seam field ([`SeamField`]): 1. the edge cells, the plaza's columns next to a generated one;
 //! 2. their ground, the top solid cell past [`DECORATION_KINDS`] when unprotected and of
@@ -28,7 +31,8 @@
 //! client's tint of its blocks (FACT, docs/research/protocol-map/world.md section 2.4), which
 //! neighbouring chunks share (OBSERVED: 99.6 % of the sideways pairs of the hub capture); generated
 //! corners take the plaza's values or their `1/d^4` mean (OBSERVED in the hub capture: 0.02 to 0.03
-//! per corner sideways, up to 0.24 between two heights).
+//! per corner sideways, up to 0.24 between two heights), blended into the row's noise over its
+//! ramp when it has one.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -38,15 +42,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::kiwi::Cell;
 
+use crate::adventure::decorations::Decorations;
 use crate::columns::{
     AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, FNV_START, KiwiShell, SKY_LIGHT, SOLID_LIGHT,
     ShellTemplate, column_origin, fnv, is_protected_cell,
 };
+use crate::cornerstone::PlotSpec;
 use crate::error::WorldError;
+use crate::hub_ground::{
+    GROWTH_GRID, HubGround, HubGrowth, HubLot, HubPlaced, Relief, SoilRule, TintNoise, lots,
+};
 
-/// The generator's version, in the terrain's profile id (`beyond=gen/1`): a change to the
-/// algorithm bumps it, since stored edits sit on the ground it makes.
-pub const GEN_VERSION: u32 = 1;
+/// The generator's version, in the terrain's profile id (`beyond=gen/2`): a change to the
+/// algorithm bumps it, since stored edits sit on the ground it makes (2: data/hub_ground.yaml's
+/// rows).
+pub const GEN_VERSION: u32 = 2;
 
 /// λ, the longest wavelength of the noise, in blocks: hills about 100 blocks apart; ours (D3).
 pub const WAVELENGTH: f64 = 96.0;
@@ -146,14 +156,14 @@ pub(crate) fn value_noise(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> 
     near + (far - near) * tz
 }
 
-/// `n(x, z)` (module docs): [`OCTAVES`] octaves of value noise, in -1 to 1.
-fn noise(seed: u64, x: i32, z: i32) -> f64 {
+/// `n(x, z)` (module docs): `relief`'s octaves of value noise, in -1 to 1.
+fn noise(seed: u64, x: i32, z: i32, relief: &Relief) -> f64 {
     let (x, z) = (f64::from(x), f64::from(z));
-    let (mut sum, mut weight, mut total, mut wave) = (0.0, 1.0, 0.0, WAVELENGTH);
-    for octave in 0..OCTAVES {
+    let (mut sum, mut weight, mut total, mut wave) = (0.0, 1.0, 0.0, relief.wavelength);
+    for octave in 0..relief.octaves {
         sum += weight * value_noise(seed, octave, x, z, wave);
         total += weight;
-        weight *= 0.5;
+        weight *= relief.persistence;
         wave *= 0.5;
     }
     sum / total
@@ -810,6 +820,25 @@ impl Recipe {
         }
     }
 
+    /// [`Recipe::cell`] with the soil tree's depth `soil` (the surface and the soil together,
+    /// [`SoilRule::Tree`]): the surface cell at the ground, the first soil cell under it down to
+    /// `soil`, the deep cell from there.
+    pub fn cell_with_soil(&self, height: i32, y: i32, soil: i32) -> Cell {
+        if y > height || y < 0 {
+            return self.air;
+        }
+        if let Some(&cell) = usize::try_from(y).ok().and_then(|y| self.bottom.get(y))
+            && cell != self.deep
+        {
+            return cell;
+        }
+        match height - y {
+            0 => self.depths[0],
+            k if k < soil => self.depths[1],
+            _ => self.deep,
+        }
+    }
+
     /// FNV-1a over every cell, in slot order.
     fn digest(&self) -> u64 {
         let mut digest = FNV_START;
@@ -843,10 +872,33 @@ pub struct Generator {
     seam: SeamField,
     template: ShellTemplate,
     tint: TintField,
-    /// The highest ground of the map columns read lately ([`Generator::column_top`]): a body in
-    /// the air over the generated ground reads it at every cell.
+    /// The row of data/hub_ground.yaml its plaza's ground cell picks.
+    row: &'static HubGround,
+    /// The plaza's map columns.
+    plaza: Arc<BTreeSet<[i32; 2]>>,
+    /// Its empty cornerstone lots, by origin ([`crate::hub_ground::lots`]).
+    lots: Arc<BTreeMap<[i32; 2], HubLot>>,
+    /// Its decorations, when the install's blueprints were given ([`Generator::with_decorations`]).
+    growth: Option<Arc<HubGrowth>>,
+    /// The decorations of the grid squares read lately.
+    placed: Arc<Mutex<PlacedMemo>>,
+    /// The highest solid cell of the map columns read lately ([`Generator::column_top`]): a body
+    /// in the air over the generated ground reads it at every cell.
     tops: Arc<Mutex<HashMap<[i32; 2], i32>>>,
 }
+
+/// Adds the cells of `column` over `floor` within the column's height to `cells`, but where it
+/// holds one at that `y`: the first decoration's where two meet.
+fn add_cells(cells: &mut Vec<(i32, Cell)>, column: impl Iterator<Item = (i32, Cell)>, floor: i32) {
+    for (y, cell) in column {
+        if y > floor && y < COLUMN_HEIGHT && cells.iter().all(|&(at, _)| at != y) {
+            cells.push((y, cell));
+        }
+    }
+}
+
+/// The decorations of grid squares a generator read, by square.
+type PlacedMemo = HashMap<(i32, i32), Arc<[HubPlaced]>>;
 
 /// The map columns whose highest ground a generator keeps before it starts anew (ours).
 const TOPS_MEMO: usize = 4_096;
@@ -859,6 +911,8 @@ impl fmt::Debug for Generator {
             .field("ground", &self.ground)
             .field("ground_from_edge", &self.ground_from_edge)
             .field("recipe_sources", &self.recipe.sources)
+            .field("row", &self.row.name)
+            .field("lots", &self.lots.len())
             .field("seam", &self.seam)
             .finish_non_exhaustive()
     }
@@ -868,7 +922,9 @@ impl Generator {
     /// The generator behind the plaza `columns` (module docs), with `fallback` as `H0` when fewer
     /// than [`MIN_EDGE_GROUND`] edge cells have ground (trvd: the flat column's top), the lowest
     /// ground without one. The shells' fixed parts come from the plaza's columns, the one with the
-    /// most edge ground first ([`ShellTemplate::from_shells`], no records first).
+    /// most edge ground first ([`ShellTemplate::from_shells`], no records first). Its row is the
+    /// one of the recipe's ground cell ([`HubGround::of`]); it grows no decorations until
+    /// [`Generator::with_decorations`].
     ///
     /// # Errors
     ///
@@ -894,6 +950,11 @@ impl Generator {
             })
             .collect();
         let recipe = Recipe::from_edge(&cells, &edges);
+        let row = if recipe.sources == 0 {
+            HubGround::default_row()
+        } else {
+            HubGround::of(recipe.depths[0])
+        };
         let lowest = recipe.lowest();
         let mut grounds: Vec<i32> = edges.iter().filter_map(|edge| edge.ground).collect();
         grounds.sort_unstable();
@@ -920,8 +981,12 @@ impl Generator {
             .collect();
         let template = ShellTemplate::from_shells(&shells);
         let seam = SeamField::new(columns, edges, ground);
-        let tint = TintField::from_columns(columns);
-        Ok(Self {
+        let mut tint = TintField::from_columns(columns);
+        if let Some(rule) = &row.tint {
+            tint.noise = Some(TintNoise::new(rule, settings.seed));
+        }
+        let plaza: BTreeSet<[i32; 2]> = columns.keys().copied().collect();
+        let mut generator = Self {
             settings,
             recipe,
             ground,
@@ -930,16 +995,39 @@ impl Generator {
             seam,
             template,
             tint,
+            row,
+            plaza: Arc::new(plaza),
+            lots: Arc::default(),
+            growth: None,
+            placed: Arc::default(),
             tops: Arc::default(),
-        })
+        };
+        let lots = lots(row, settings.seed, &generator.plaza, |x, z| {
+            generator.height(x, z)
+        });
+        generator.lots = Arc::new(lots);
+        Ok(generator)
     }
 
-    /// The ground's height at the block column `(x, z)` (module docs, the height).
+    /// The generator growing its row's decorations of `decorations`, the install's blueprints
+    /// ([`Decorations::load`]); as before when its row names none or none is found.
+    #[must_use]
+    pub fn with_decorations(mut self, decorations: &Decorations) -> Self {
+        self.growth = HubGrowth::new(self.row, decorations).map(Arc::new);
+        self.placed = Arc::default();
+        self.tops = Arc::default();
+        self
+    }
+
+    /// The ground's height at the block column `(x, z)` (module docs, the height), lots and
+    /// decorations aside.
     pub fn height(&self, x: i32, z: i32) -> i32 {
-        let target = f64::from(self.ground) + AMPLITUDE * noise(self.settings.seed, x, z);
+        let relief = &self.row.relief;
+        let target = f64::from(self.ground + relief.rise)
+            + relief.amplitude * noise(self.settings.seed, x, z, relief);
         let blended = match self.seam.at(x, z) {
-            Some((d, seam)) if d < RAMP => {
-                let s = smoothstep(f64::from(d) / f64::from(RAMP));
+            Some((d, seam)) if d < relief.ramp => {
+                let s = smoothstep(f64::from(d) / f64::from(relief.ramp));
                 seam + s * (target - seam)
             }
             _ => target,
@@ -948,34 +1036,174 @@ impl Generator {
         (blended.round() as i32).clamp(self.lowest, MAX_GROUND)
     }
 
+    /// The lot whose map column holds the block column `(x, z)`.
+    fn lot_of(&self, x: i32, z: i32) -> Option<HubLot> {
+        self.lots.get(&column_origin(x, z)).copied()
+    }
+
+    /// The top of the ground at the block column `(x, z)`: a lot's base's, else the height.
+    fn ground_top(&self, x: i32, z: i32) -> i32 {
+        self.lot_of(x, z)
+            .map_or_else(|| self.height(x, z), |lot| lot.top)
+    }
+
+    /// The ground's cell at `y` of the block column `(x, z)` of height `height`, at or under its
+    /// top: a lot's base, the air over it, else the recipe's by the row's soil.
+    fn ground_cell(&self, x: i32, y: i32, z: i32, height: i32) -> Cell {
+        if let Some(lot) = self.lot_of(x, z) {
+            if let Some(base) = lot.base(y) {
+                return base;
+            }
+            if y > lot.top {
+                return self.recipe.air;
+            }
+        }
+        match self.row.soil {
+            SoilRule::Edge => self.recipe.cell(height, y),
+            SoilRule::Tree => {
+                // 4 to 12: the conversion is exact.
+                let soil = crate::adventure::soil_tree(x, z).floor() as i32;
+                self.recipe.cell_with_soil(height, y, soil)
+            }
+        }
+    }
+
+    /// The decorations of the grid square `(gx, gz)`, kept for the next reads: each stands on
+    /// generated ground, its footprint's map columns clear of the plaza, its origin and base out
+    /// of the lots, which it may reach over (OBSERVED: 37 of the 2026-12-05 hub's 73 lots hold
+    /// ice over their base) ([`HubGrowth::square`]).
+    fn placed(&self, gx: i32, gz: i32) -> Arc<[HubPlaced]> {
+        let Some(growth) = &self.growth else {
+            return Arc::from(Vec::new());
+        };
+        let memo = || self.placed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(placed) = memo().get(&(gx, gz)) {
+            return Arc::clone(placed);
+        }
+        let stand = |x: i32, z: i32, chosen: &crate::adventure::decorations::Decoration, turns| {
+            let ([x0, z0], [x1, z1]) = crate::hub_ground::footprint([x, z], chosen, turns);
+            let edge = COLUMN_EDGE;
+            let meets_plaza = (x0.div_euclid(edge)..=x1.div_euclid(edge)).any(|cx| {
+                (z0.div_euclid(edge)..=z1.div_euclid(edge))
+                    .any(|cz| self.plaza.contains(&[cx * edge, cz * edge]))
+            });
+            let in_lot = |&(bx, bz): &(i32, i32)| {
+                let (ox, oz) = crate::hub_ground::turned(bx, bz, turns);
+                self.lot_of(x + ox, z + oz).is_some()
+            };
+            if meets_plaza || self.lot_of(x, z).is_some() || chosen.base().iter().any(in_lot) {
+                return None;
+            }
+            HubGrowth::origin_y(x, z, chosen, turns, |px, pz| self.height(px, pz))
+        };
+        let placed: Arc<[HubPlaced]> = growth.square(self.settings.seed, gx, gz, stand).into();
+        let mut kept = memo();
+        if kept.len() >= TOPS_MEMO {
+            kept.clear();
+        }
+        kept.insert((gx, gz), Arc::clone(&placed));
+        placed
+    }
+
+    /// Visits the decorations whose footprints may reach the box from `low` to `high` (block
+    /// columns, both inclusive), in grid order.
+    fn visit_placed(&self, low: [i32; 2], high: [i32; 2], mut visit: impl FnMut(&HubPlaced)) {
+        let Some(growth) = &self.growth else {
+            return;
+        };
+        let reach = growth.reach;
+        let square = |v: i32| v.div_euclid(GROWTH_GRID);
+        for gx in square(low[0].saturating_sub(reach))..=square(high[0].saturating_add(reach)) {
+            for gz in square(low[1].saturating_sub(reach))..=square(high[1].saturating_add(reach)) {
+                for placed in self.placed(gx, gz).iter() {
+                    let ([x0, z0], [x1, z1]) = placed.bounds();
+                    if x1 >= low[0] && x0 <= high[0] && z1 >= low[1] && z0 <= high[1] {
+                        visit(placed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The decorations' cells of the block column `(x, z)`, by `y`, the first decoration's where
+    /// two meet; over its base in a lot.
+    fn decoration_cells(&self, x: i32, z: i32) -> Vec<(i32, Cell)> {
+        let floor = self.lot_of(x, z).map_or(-1, |lot| lot.top);
+        let mut cells: Vec<(i32, Cell)> = Vec::new();
+        self.visit_placed([x, z], [x, z], |placed| {
+            add_cells(&mut cells, placed.column(x, z), floor);
+        });
+        cells
+    }
+
     /// The generated cell at the world position `(x, y, z)` (0 to 255), as the column there holds
-    /// it ([`Generator::column`]): the recipe's below and at the ground, its air above it, and
-    /// [`crate::AIR_CELL`] in a chunk of the column without a block, which has no cells
+    /// it ([`Generator::column`]): a decoration's, which the official stamper writes into the
+    /// ground too (OBSERVED: the 2026-12-05 hub's ice spikes stand whole, 131 of 154 of the
+    /// 243-cell one, on ground that rises a block within their footprints); else the ground's at
+    /// and below its top (a lot's base, the recipe's by the row's soil), the recipe's air in a
+    /// chunk with a block and [`crate::AIR_CELL`] in a chunk without one, which has no cells
     /// ([`ColumnData::generated`]).
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
+        if let Some(&(_, cell)) = (self.decoration_cells(x, z).iter()).find(|&&(at, _)| at == y) {
+            return cell;
+        }
         let height = self.height(x, z);
-        if y <= height || y.div_euclid(COLUMN_EDGE) == height.div_euclid(COLUMN_EDGE) {
-            return self.recipe.cell(height, y);
+        let top = self.lot_of(x, z).map_or(height, |lot| lot.top);
+        if y <= top {
+            return self.ground_cell(x, y, z, height);
         }
         let bottom = y.div_euclid(COLUMN_EDGE) * COLUMN_EDGE;
-        if self.column_top(column_origin(x, z)) >= bottom {
+        if y.div_euclid(COLUMN_EDGE) == top.div_euclid(COLUMN_EDGE)
+            || self.column_top(column_origin(x, z)) >= bottom
+        {
             self.recipe.air
         } else {
             AIR_CELL
         }
     }
 
-    /// The highest ground of the column at `origin`, kept for the next reads.
+    /// Whether the cell `(x, y, z)` holds a block: a decoration's that does, else the ground's
+    /// at and under its top.
+    pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
+        match (self.decoration_cells(x, z).iter()).find(|&&(at, _)| at == y) {
+            Some((_, cell)) => cell.is_solid(),
+            None => y <= self.ground_top(x, z),
+        }
+    }
+
+    /// The highest cell holding a block in the block column `(x, z)` ([`Generator::is_solid`]).
+    pub fn top_solid(&self, x: i32, z: i32) -> i32 {
+        let top = self.ground_top(x, z);
+        let cells = self.decoration_cells(x, z);
+        let solid = |y: i32| match cells.iter().find(|&&(at, _)| at == y) {
+            Some((_, cell)) => cell.is_solid(),
+            None => y <= top,
+        };
+        let high = (cells.iter())
+            .filter(|(_, cell)| cell.is_solid())
+            .map(|&(y, _)| y)
+            .fold(top, i32::max);
+        (0..=high).rev().find(|&y| solid(y)).unwrap_or(top)
+    }
+
+    /// The highest solid cell of the column at `origin`, kept for the next reads: its ground's,
+    /// its lots' and its decorations'.
     fn column_top(&self, origin: [i32; 2]) -> i32 {
         let tops = || self.tops.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(&top) = tops().get(&origin) {
             return top;
         }
-        let top = (0..COLUMN_EDGE)
+        let mut top = (0..COLUMN_EDGE)
             .flat_map(|dx| (0..COLUMN_EDGE).map(move |dz| (dx, dz)))
-            .map(|(dx, dz)| self.height(origin[0].saturating_add(dx), origin[1].saturating_add(dz)))
+            .map(|(dx, dz)| {
+                self.ground_top(origin[0].saturating_add(dx), origin[1].saturating_add(dz))
+            })
             .max()
             .unwrap_or(self.lowest);
+        let last = COLUMN_EDGE - 1;
+        self.visit_placed(origin, [origin[0] + last, origin[1] + last], |placed| {
+            top = top.max(placed.top().min(COLUMN_HEIGHT - 1));
+        });
         let mut kept = tops();
         if kept.len() >= TOPS_MEMO {
             kept.clear();
@@ -984,35 +1212,75 @@ impl Generator {
         top
     }
 
-    /// The generated column at `origin` (a multiple of 16 on both axes): its 16 × 16 heights, then
-    /// [`ColumnData::generated`] with the recipe's cells and the template's fixed parts.
+    /// The generated column at `origin` (a multiple of 16 on both axes): its 16 × 16 heights,
+    /// lots and decorations, then [`ColumnData::generated`] with their cells and the template's
+    /// fixed parts.
     ///
     /// # Errors
     ///
     /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, or the template has
     /// no fixed part of the sort a chunk needs.
     pub fn column(&self, origin: [i32; 2]) -> Result<ColumnData, WorldError> {
+        let edge = COLUMN_EDGE as usize;
         let mut heights = [[0i32; COLUMN_EDGE as usize]; COLUMN_EDGE as usize];
-        for (dx, row) in (0..COLUMN_EDGE).zip(heights.iter_mut()) {
-            for (dz, height) in (0..COLUMN_EDGE).zip(row.iter_mut()) {
-                *height = self.height(origin[0].saturating_add(dx), origin[1].saturating_add(dz));
+        let mut tops = heights;
+        let mut decorated: Vec<Vec<(i32, Cell)>> = vec![Vec::new(); edge * edge];
+        for (dx, (row, top_row)) in (0..COLUMN_EDGE).zip(heights.iter_mut().zip(tops.iter_mut())) {
+            for (dz, (height, top)) in (0..COLUMN_EDGE).zip(row.iter_mut().zip(top_row.iter_mut()))
+            {
+                let (x, z) = (origin[0].saturating_add(dx), origin[1].saturating_add(dz));
+                *height = self.height(x, z);
+                *top = self.lot_of(x, z).map_or(*height, |lot| lot.top);
             }
+        }
+        if self.growth.is_some() {
+            let last = COLUMN_EDGE - 1;
+            self.visit_placed(origin, [origin[0] + last, origin[1] + last], |placed| {
+                for (i, cells) in decorated.iter_mut().enumerate() {
+                    // Within the column: the conversions are exact.
+                    let (dx, dz) = ((i / edge) as i32, (i % edge) as i32);
+                    let (x, z) = (origin[0] + dx, origin[1] + dz);
+                    let floor = self.lot_of(x, z).map_or(-1, |lot| lot.top);
+                    add_cells(cells, placed.column(x, z), floor);
+                }
+            });
         }
         ColumnData::generated(origin, &self.template, Some(&self.tint), |x, y, z| {
             let y = i32::try_from(y).unwrap_or(i32::MAX);
-            self.recipe.cell(heights[x][z], y)
+            let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+            if let Some(&(_, cell)) = decorated[x * edge + z].iter().find(|&&(at, _)| at == y) {
+                return cell;
+            }
+            if y <= tops[x][z] {
+                return self.ground_cell(wx, y, wz, heights[x][z]);
+            }
+            self.recipe.air
         })
     }
 
-    /// The generator's part of the terrain's profile id: its version, seed, `H0` and digests of
-    /// its recipe and its seam field.
+    /// The plots of its lots, by their columns' origins: each on its base's top.
+    pub fn plots(&self) -> Vec<PlotSpec> {
+        (self.lots.iter())
+            .map(|(&origin, lot)| PlotSpec {
+                origin,
+                floor: lot.top + 1,
+                facing: lot.facing,
+            })
+            .collect()
+    }
+
+    /// The generator's part of the terrain's profile id: its version, seed, `H0`, its row and
+    /// digests of its row, its recipe and its seam field; `decor` when it grows decorations.
     pub fn profile(&self) -> String {
         format!(
-            "gen/{GEN_VERSION} seed={} h0={} recipe={:016x} seam={:016x}",
+            "gen/{GEN_VERSION} seed={} h0={} row={}:{:016x} recipe={:016x} seam={:016x}{}",
             self.settings.seed,
             self.ground,
+            self.row.name,
+            self.row.digest(),
             self.recipe.digest(),
-            self.seam.digest
+            self.seam.digest,
+            if self.growth.is_some() { " decor" } else { "" }
         )
     }
 
@@ -1041,6 +1309,16 @@ impl Generator {
         &self.recipe
     }
 
+    /// Its row of data/hub_ground.yaml.
+    pub fn row(&self) -> &'static HubGround {
+        self.row
+    }
+
+    /// How many blueprints of its row's decorations it grows; 0 without them.
+    pub fn decorations_found(&self) -> usize {
+        self.growth.as_ref().map_or(0, |growth| growth.found())
+    }
+
     /// Its seam field.
     pub fn seam(&self) -> &SeamField {
         &self.seam
@@ -1064,6 +1342,8 @@ impl Generator {
 pub struct TintField {
     /// Per corner height, 0 to 16: the plaza's corners by `(x, z)`, each with the two values.
     known: Vec<BTreeMap<(i64, i64), [f32; 2]>>,
+    /// The row's noise the corners away from the plaza take ([`crate::hub_ground`]).
+    noise: Option<TintNoise>,
 }
 
 impl fmt::Debug for TintField {
@@ -1074,6 +1354,7 @@ impl fmt::Debug for TintField {
                 "known",
                 &self.known.iter().map(BTreeMap::len).sum::<usize>(),
             )
+            .field("noise", &self.noise.is_some())
             .finish()
     }
 }
@@ -1100,7 +1381,7 @@ impl TintField {
                 }
             }
         }
-        Self { known }
+        Self { known, noise: None }
     }
 
     /// A field of 0.5 at every corner, both values: the tint of generated ground without a plaza
@@ -1127,25 +1408,38 @@ impl TintField {
 
     /// The two values at the corner `(x, y, z)`: the plaza's when it has the corner, else the
     /// mean of the plaza's at height `y` weighted by `1/d^4`, `d` the distance in corners (module
-    /// docs); 0.5 each at a height the plaza has no corner at.
+    /// docs), blended into the row's noise over its ramp from the nearest when it has one; 0.5
+    /// each at a height the plaza has no corner at, or the noise.
     pub fn at(&self, x: i64, y: usize, z: i64) -> [f32; 2] {
+        let noise = self.noise.map(|noise| (noise, noise.at(x, y, z)));
         let Some(layer) = self.known.get(y).filter(|layer| !layer.is_empty()) else {
-            return [0.5; 2];
+            // Values in 0 to 1: the conversions keep them so.
+            return noise.map_or([0.5; 2], |(_, values)| values.map(|v| v as f32));
         };
         if let Some(values) = layer.get(&(x, z)) {
             return *values;
         }
-        let (mut sums, mut weights) = ([0f64; 2], 0f64);
+        let (mut sums, mut weights, mut nearest) = ([0f64; 2], 0f64, i64::MAX);
         for (&(kx, kz), values) in layer {
             let d2 = (x - kx).saturating_mul(x - kx) + (z - kz).saturating_mul(z - kz);
+            nearest = nearest.min(d2);
             // At least 1: (x, z) is not a known corner. Exact in f64 below 2^53.
             let w = 1.0 / (d2 as f64 * d2 as f64);
             sums[0] += w * f64::from(values[0]);
             sums[1] += w * f64::from(values[1]);
             weights += w;
         }
+        let mean = [sums[0] / weights, sums[1] / weights];
+        let values = match noise {
+            Some((noise, values)) => {
+                // Exact in f64 below 2^53.
+                let s = noise.share(nearest as f64);
+                [0, 1].map(|i| mean[i] + s * (values[i] - mean[i]))
+            }
+            None => mean,
+        };
         // Weighted means of values in 0 to 1: the conversions keep them so.
-        [(sums[0] / weights) as f32, (sums[1] / weights) as f32]
+        values.map(|v| v as f32)
     }
 
     /// The sixteen floats of the fixed part of chunk `k` of the column at `origin`, in the order
@@ -1220,6 +1514,12 @@ pub struct PlazaSummary {
     pub stamped: usize,
     /// Of those, the ones no captured column held, made of the generated ground first.
     pub stamp_generated: usize,
+    /// The row of data/hub_ground.yaml the ground follows ([`crate::hub_ground`]).
+    pub row: &'static str,
+    /// The empty cornerstone lots of the generated ground.
+    pub lots: usize,
+    /// The blueprints of the row's decorations it grows ([`Generator::with_decorations`]).
+    pub decorations: usize,
 }
 
 impl fmt::Display for PlazaSummary {
@@ -1280,6 +1580,11 @@ impl fmt::Display for PlazaSummary {
             } else {
                 "the default".to_owned()
             }
+        )?;
+        write!(
+            f,
+            "; ground row {}: {} lots, {} decoration blueprints",
+            self.row, self.lots, self.decorations
         )
     }
 }
@@ -1525,13 +1830,155 @@ pub(crate) mod tests {
         )
     }
 
+    /// The winter hub's plaza ground: bedrock at y 0, stone (variant 6) to 7 below the ground,
+    /// permafrost to 1 below, snow at the ground, air with sky light above.
+    fn snowy(ground: usize) -> impl Fn(usize, usize, usize) -> Cell {
+        move |_, y, _| {
+            let (kind, data, light) = match y {
+                0 => (15, 0, 0),
+                y if y + 6 < ground => (3, 6, 0),
+                y if y < ground => (102, 0, 0),
+                y if y == ground => (100, 0, 0),
+                _ => (0, 0, 15),
+            };
+            Cell { kind, data, light }
+        }
+    }
+
+    #[test]
+    fn a_winter_plaza_grows_the_winter_rows_soil_lots_and_decorations() {
+        use crate::adventure::decorations::Decoration;
+        use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
+
+        // The default row keeps gen/1's relief and soil (decision D3); a snowy plaza edge, its
+        // rotation bits aside, picks the winter row.
+        let default = HubGround::default_row();
+        let relief = Relief {
+            amplitude: AMPLITUDE,
+            wavelength: WAVELENGTH,
+            octaves: OCTAVES,
+            persistence: 0.5,
+            rise: 0,
+            ramp: RAMP,
+        };
+        assert_eq!((&default.relief, default.soil), (&relief, SoilRule::Edge));
+        assert!(default.growth.is_none() && default.lots.is_none() && default.tint.is_none());
+        let snow = Cell {
+            kind: 100,
+            data: 0x0300_0000,
+            light: 0,
+        };
+        assert_eq!(HubGround::of(snow).name, "winter");
+
+        let origins = [[48, 64], [64, 64], [48, 80], [64, 80]];
+        let plaza = columns_of(
+            (origins.iter())
+                .map(|&origin| captured(origin, Some(1), true, snowy(60)))
+                .collect(),
+        );
+        // Spikes of five cells over their origin, named as two of the winter row's.
+        let ice = Cell {
+            kind: 18,
+            data: 7,
+            light: 0,
+        };
+        let spike = |name: &str| Decoration::new(name, (0..5).map(|y| ([0, y, 0], ice)));
+        let decorations = Decorations::new([spike("e_s_ice_spike_01"), spike("e_s_ice_spike_02")]);
+        let make = || {
+            Generator::new(GenSettings { seed: 5 }, &plaza, None)
+                .unwrap()
+                .with_decorations(&decorations)
+        };
+        let generator = make();
+        assert_eq!(generator.row().name, "winter");
+        assert_eq!(generator.decorations_found(), 2);
+        let profile = generator.profile();
+        assert!(
+            profile.starts_with("gen/2 seed=5 h0=60 row=winter:"),
+            "{profile}"
+        );
+        assert!(profile.ends_with(" decor"), "{profile}");
+
+        // Far out: snow over permafrost down to the soil tree's depth, stone under it.
+        for (x, z) in [(4100, -4100), (-9000, 333), (77, 5000)] {
+            let h = generator.height(x, z);
+            // 4 to 12: the conversion is exact.
+            let soil = crate::adventure::soil_tree(x, z).floor() as i32;
+            let kind = |y| generator.cell(x, y, z).kind;
+            assert_eq!(
+                [kind(h), kind(h - 1), kind(h - soil + 1), kind(h - soil)],
+                [100, 102, 102, 3],
+                "{x},{z}"
+            );
+        }
+
+        // Lots beside the plaza, no two sharing an edge, each a pit of the cornerstone base with
+        // its plot on it, alike for the same seed.
+        let plots = generator.plots();
+        assert!(plots.len() > 20, "{} lots", plots.len());
+        assert_eq!(plots, make().plots());
+        let held: BTreeSet<[i32; 2]> = plots.iter().map(|plot| plot.origin).collect();
+        for plot in &plots {
+            let [x, z] = plot.origin;
+            assert!(!plaza.contains_key(&plot.origin));
+            assert!(!held.contains(&[x + 16, z]) && !held.contains(&[x, z + 16]));
+        }
+        for plot in plots.iter().take(6) {
+            let column = generator.column(plot.origin).unwrap();
+            let floor = usize::try_from(plot.floor).unwrap();
+            let depth = usize::try_from(LOT_DEPTH).unwrap();
+            for (x, z) in [(0, 0), (8, 8), (15, 3)] {
+                assert_eq!(column.cell(x, floor - 1, z), Some(LOT_BASE));
+                assert_eq!(column.cell(x, floor - depth, z), Some(LOT_BASE));
+                assert_ne!(column.cell(x, floor - depth - 1, z), Some(LOT_BASE));
+                let (wx, wz) = (plot.origin[0] + x as i32, plot.origin[1] + z as i32);
+                assert_eq!(generator.top_solid(wx, wz), plot.floor - 1);
+            }
+        }
+
+        // Whole spikes standing on the ground near the plaza, which the column and a cell read
+        // alone hold alike.
+        let mut spikes = 0;
+        for ox in (0..=128).step_by(16) {
+            for oz in (16..=144).step_by(16) {
+                if plaza.contains_key(&[ox, oz]) || held.contains(&[ox, oz]) {
+                    continue;
+                }
+                let column = generator.column([ox, oz]).unwrap();
+                for (lx, lz) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                    let (wx, wz) = (ox + lx as i32, oz + lz as i32);
+                    let h = generator.height(wx, wz);
+                    let cells: Vec<i32> = (h - 2..h + 9)
+                        .filter(|&y| {
+                            let at = usize::try_from(y).unwrap();
+                            column.cell(lx, at, lz).is_some_and(|cell| cell.kind == 18)
+                        })
+                        .collect();
+                    let Some(&low) = cells.first() else {
+                        continue;
+                    };
+                    spikes += 1;
+                    assert_eq!(cells, (h + 1..h + 6).collect::<Vec<_>>(), "{wx},{wz}");
+                    assert_eq!(generator.top_solid(wx, wz), low + 4);
+                    assert!(generator.is_solid(wx, low + 2, wz));
+                    let at = usize::try_from(low + 2).unwrap();
+                    assert_eq!(
+                        Some(generator.cell(wx, low + 2, wz)),
+                        column.cell(lx, at, lz)
+                    );
+                }
+            }
+        }
+        assert!(spikes > 5, "{spikes} spikes");
+    }
+
     #[test]
     fn generated_ground_is_deterministic() {
         let plaza = owned_plaza(&[[48, 64], [64, 64], [48, 80], [64, 80]], |_| 60);
         let make = |seed| Generator::new(GenSettings { seed }, &plaza, None).unwrap();
         let (a, b) = (make(0), make(0));
         assert_eq!(a.profile(), b.profile());
-        assert!(a.profile().starts_with("gen/1 seed=0 h0=60 recipe="));
+        assert!(a.profile().starts_with("gen/2 seed=0 h0=60 row=default:"));
         let points = [
             (-4096, -4096),
             (-4081, 4095),

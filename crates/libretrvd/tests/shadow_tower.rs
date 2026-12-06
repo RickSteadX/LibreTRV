@@ -415,6 +415,7 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
         Request::MasterySet(MasterySetParams {
             account: AccountRef::Id(libretrv_admin::AccountId(account)),
             level,
+            track: Default::default(),
         })
     };
     let grant = |account, count: i64| {
@@ -583,6 +584,7 @@ async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins
     let mastery = Request::MasterySet(MasterySetParams {
         account: account.clone(),
         level: 1,
+        track: Default::default(),
     });
     admin.call(&mastery).await.unwrap();
     let grant = Request::InventoryGrant(InventoryGrantParams {
@@ -638,6 +640,7 @@ async fn a_pinnacles_station_opens_the_next_floor_and_its_lobby_button_leads_bac
     let mastery = Request::MasterySet(MasterySetParams {
         account: account.clone(),
         level: 1,
+        track: Default::default(),
     });
     admin.call(&mastery).await.unwrap();
     let grant = Request::InventoryGrant(InventoryGrantParams {

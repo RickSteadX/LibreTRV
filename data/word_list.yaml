@@ -1,0 +1,27 @@
+# The profanity filter's words. trvd sends them to the client at every login (NM_WORD_LIST,
+# encoded by libretrv-world's words.rs), and the client stars them in chat when its profanity
+# filter is on. trvd also refuses player names by them. Each list is sorted; add words freely.
+language: en
+# Words filtered as whole words.
+whole: [
+  anal, anus, arse, ass, asshole, bastard, bollocks, boob, boobs, chink, coon, cum, cunt, dick,
+  dyke, fag, fags, hitler, jizz, nazi, piss, porn, prick, rapist, retard, slag, spic, tit, tits,
+  twat, wank, wanker
+]
+# Words filtered wherever they appear.
+inside: [
+  bitch, blowjob, bukkake, cocksucker, dildo, faggot, fuck, handjob, kike, motherfucker, nigga,
+  nigger, pedophile, penis, pussy, shit, slut, swastika, vagina, wetback, whore
+]
+# Words filtered at the start of a word.
+starts: [
+  cunt, twat, wank
+]
+# Words filtered at the end of a word.
+ends: [
+  cunt, twat
+]
+# Staff tags: no player name may hold one.
+reserved: [
+  admin, moderator, "GM_", "_GM", "DEV_", "_DEV", "MOD_", "_MOD"
+]

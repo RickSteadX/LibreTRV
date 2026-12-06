@@ -2,12 +2,14 @@
 //! a configuration, `trvd content-pack --out DIR` writes a content pack of its install, `trvd
 //! auth init` writes the keys of trvd's own accounts. The work is in the `trvd` library.
 //!
-//! Exit status: 0 after SIGTERM or SIGINT, 1 when startup failed or trvd stopped on its own
-//! (its admin endpoint failed; systemd's `Restart=on-failure` then restarts it), 2 for a
-//! configuration or command-line problem.
+//! Exit status: 0 after SIGTERM or SIGINT or an admin's shutdown, 1 when startup failed or trvd
+//! stopped on its own (its admin endpoint failed; systemd's `Restart=on-failure` then restarts
+//! it), 2 for a configuration or command-line problem, 75 after an admin's shutdown that asked
+//! for a restart (`trvctl server shutdown --restart`; systemd restarts it too).
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use libretrvd::cli::{AuthCommand, Cli, Command};
@@ -111,9 +113,15 @@ fn run(cli: &Cli) -> ExitCode {
     };
     let version_check = prepared.profile.version_check.value.clone();
     let build = prepared.profile.build.clone();
+    let source = libretrvd::reload::ConfigSource {
+        path: cli.config.clone(),
+        config: config.clone(),
+        build: libretrvd::reload::Build::of(&prepared.fingerprint, &build),
+    };
     let outcome = runtime.block_on(async move {
         let mut builder =
             ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
+                .reload_from(source)
                 .auth(prepared.auth)
                 .world_content(prepared.content)
                 .hub_entry(entry)
@@ -153,10 +161,16 @@ fn run(cli: &Cli) -> ExitCode {
         }
         let server = builder.start().await?;
         drop(grace);
-        Ok::<_, libretrvd::StartError>(server.run_until(shutdown_signal()).await)
+        let restart = server.restart_flag();
+        let stopped = server.run_until(shutdown_signal()).await;
+        Ok::<_, libretrvd::StartError>(stopped.map(|()| restart.load(Ordering::Relaxed)))
     });
     match outcome {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(true)) => {
+            info!("trvd stopped for a restart");
+            ExitCode::from(libretrvd::EXIT_RESTART)
+        }
+        Ok(Ok(false)) => ExitCode::SUCCESS,
         Ok(Err(stopped)) => {
             error!("trvd stopped on its own: {stopped}");
             ExitCode::from(EXIT_FAILURE)

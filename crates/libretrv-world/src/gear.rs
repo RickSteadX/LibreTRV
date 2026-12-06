@@ -220,6 +220,23 @@ pub(crate) struct Wearer {
     unbound: BTreeSet<i64>,
 }
 
+#[cfg(test)]
+impl Wearer {
+    /// A level-30 class that may wear `item_types` besides any class's.
+    pub(crate) fn of_types(item_types: &[i64]) -> Self {
+        let gear = ClassGear {
+            item_types: item_types.to_vec(),
+            ..ClassGear::default()
+        };
+        Self {
+            class: 0,
+            level: 30,
+            gear: Some(gear),
+            unbound: BTreeSet::new(),
+        }
+    }
+}
+
 impl Registry {
     /// The slot types whose class inventory piece `session`'s player unbound
     /// ([`Registry::unequip`]); `None` when it is in no world. A class switch binds them all
@@ -291,13 +308,18 @@ impl Registry {
             .player(session)
             .ok_or(EquipRefusal::NotInWorld)?
             .account;
+        let wall = self.wall_ms(std::time::Instant::now());
         let update = if (kind, at) == (ContainerKind::Class, target) {
             InventoryUpdate::default()
         } else {
             let player = self.player_mut(session).ok_or(EquipRefusal::NotInWorld)?;
-            player
-                .inventory
-                .move_across((kind, at), (ContainerKind::Class, target), count, &ids)?
+            // An equipped food's clock follows it in and the swapped piece's out (`decay`).
+            let inventory = &mut player.inventory;
+            if kind != ContainerKind::Class {
+                inventory.follow_equipped((ContainerKind::Class, target), wall, false);
+                inventory.follow_equipped((kind, at), wall, true);
+            }
+            inventory.move_across((kind, at), (ContainerKind::Class, target), count, &ids)?
         };
         if let Some(player) = self.player_mut(session) {
             player.unbound.remove(&slot_type);
@@ -362,7 +384,9 @@ impl Registry {
             .player(session)
             .ok_or(EquipRefusal::NotInWorld)?
             .account;
+        let wall = self.wall_ms(std::time::Instant::now());
         let player = self.player_mut(session).ok_or(EquipRefusal::NotInWorld)?;
+        player.inventory.follow_equipped((kind, at), wall, false);
         let update = player.inventory.return_to_bag(kind, at, &items, &ids)?;
         player.unbound.remove(&slot_type);
         let quick = self.quick_slots_of(session, &update);

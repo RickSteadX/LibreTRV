@@ -195,6 +195,9 @@ fn enter(
     if !admission.open {
         return Ok(Entry::Wrong);
     }
+    if let Some(refusal) = crate::auth::inappropriate(typed) {
+        return Ok(Entry::NameRefused(refusal));
+    }
     let named = store
         .auth()
         .name_open_sign_up(actor, account.id, typed, admission, now);
@@ -432,7 +435,7 @@ pub(crate) fn keepalive(shared: &Shared) -> Interval {
 }
 
 /// Answers `message` if it is an `AUTH_PING`; anything else is skipped.
-async fn answer_ping(
+pub(crate) async fn answer_ping(
     conn: &mut Conn,
     message: &libretrv_codec::RawMessage,
 ) -> Result<(), ConnError> {

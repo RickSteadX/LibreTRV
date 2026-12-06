@@ -19,6 +19,7 @@
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0xB0 town portal | 0 the portal's seconds | [`Prefab::town_portal`] |
+//! | 0x392 objective trigger, 0x854 thread removal, 0x856 objective track (103-475) | 1 the key; s1 0 the objective ids; s1 0 the id | [`Prefab::objective`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 6, 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::hittable`], [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
@@ -59,6 +60,33 @@ pub const EFFECT_COMPONENTS: [u64; 96] = [
     0x3C6, 0x3CA, 0x3D0, 0x3D8, 0x3E6, 0x7D8, 0x7DA, 0x7EA, 0x7F0, 0x7F2, 0x7FA, 0x80E, 0x814,
     0x81A, 0x81C, 0x834, 0x836,
 ];
+
+/// The objective trigger, `{0: bool, 1: key}`: its holder's `trigger` objectives naming the key
+/// move (FACT, the install: `mantra_sleep_healthregeneration` on the Mantra of Regeneration's quest
+/// effect, `expertise_martialarts_08` names it).
+pub const OBJECTIVE_TRIGGER_COMPONENT: u64 = 0x392;
+/// The metric increment, `{0: metric, 1: amount}`, no effect base: a use's spawn adds `amount` to
+/// its player's counter `metric` (FACT, the install: Warm Fuzzy Feeling's
+/// `snowfest_lb_trigger_effect` adds 1 to metric 132 `EventsDailyLeaderboard`, and
+/// `effects/event/soccer_2026_trigger`; ours the reading, the exe's handler was not read).
+pub const METRIC_INCREMENT_COMPONENT: u64 = 0x810;
+/// The thread removal (103-475, beyond the 457 registry): s1 f0 the objective ids its holder gives
+/// up (FACT, the install: `welcome_back_removethread` alone).
+pub const THREAD_REMOVAL_COMPONENT: u64 = 0x854;
+/// The objective track (103-475): s1 f0 the objective its holder tracks (FACT, the install:
+/// `welcome_back_objectivetrack` alone).
+pub const OBJECTIVE_TRACK_COMPONENT: u64 = 0x856;
+
+/// What an effect asks of its holder's objectives ([`Prefab::objective`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectiveChange {
+    /// 0x392: the `trigger` objectives naming this key move.
+    Trigger(String),
+    /// 0x854: these held objectives are given up.
+    Remove(Vec<String>),
+    /// 0x856: this held objective is tracked.
+    Track(String),
+}
 
 /// The stat effect (index 136; the note's sections 2.1 and 3.6: the snares).
 pub const STAT_EFFECT_COMPONENT: u64 = 0x110;
@@ -104,6 +132,9 @@ pub const RESIZE_COMPONENT: u64 = 0x156;
 /// The claim modifier, `ClaimModifier` (index 461; FACT `FUN_1405d4810`, `FUN_14063e540`):
 /// [`EffectDetail::ClaimModifier`], the Dragon Coin Boosts'.
 pub const CLAIM_MODIFIER_COMPONENT: u64 = 0x39A;
+/// The loot modifier (index 458; FACT, the exe's `LootModifer` type): [`EffectDetail::LootModifier`],
+/// the Drop Booster's, the Crystal Gathering Potion's and three prismatic essences'.
+pub const LOOT_MODIFIER_COMPONENT: u64 = 0x394;
 /// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
 /// The heal (index 235; FACT `FUN_1406e5e90`).
@@ -396,6 +427,12 @@ impl Prefabs {
         held.nth(index.parse::<usize>().ok()?).flatten()
     }
 
+    /// The prefab at `path` ([`prefab_key`] is applied), for a data file's change at load
+    /// (`libretrv_world::conveyance_forms`).
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut Prefab> {
+        self.by_path.get_mut(&prefab_key(path))
+    }
+
     /// What the turret minion `creature` uses when it throws its own: its
     /// first sequence's first ability, a brain's 0x72 whose `Throw` names no spawner
     /// ([`Prefab::throws`]); `None` for a mob, any other brain or use.
@@ -575,6 +612,19 @@ pub struct Reach<'a> {
     pub absent: Vec<String>,
 }
 
+/// A prefab's rig ([`Prefab::rig`]): what a polymorph's f16 copies of it ([`Polymorph::copying`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PrefabRig {
+    /// 0x50 f0: its skeleton, under `models/`.
+    pub skeleton: String,
+    /// 0x52 f0: its animation set, under `models/`.
+    pub set: String,
+    /// 0x50 f1: its parts, in key order.
+    pub parts: Vec<super::SkinPart>,
+    /// 0xB8 f0: its footsteps' kind.
+    pub footsteps: Option<i64>,
+}
+
 /// One prefab: an effect, an ability entity, a mob, a prop, or several of them (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prefab {
@@ -619,10 +669,21 @@ pub struct Prefab {
     /// 0xB0 f0: the seconds the town portal it opens stands ([`TOWN_PORTAL_COMPONENT`]; default
     /// 90).
     pub town_portal: Option<f64>,
+    /// What it asks of its holder's objectives: 0x392's trigger, 0x854's removal or 0x856's track
+    /// ([`ObjectiveChange`]; boxed, few prefabs hold one).
+    pub objective: Option<Box<ObjectiveChange>>,
+    /// 0x810: the player counter it adds to and by how much ([`METRIC_INCREMENT_COMPONENT`]; boxed,
+    /// few prefabs hold one).
+    pub metric_increment: Option<Box<(i64, i64)>>,
     /// 0x220 f0: the seconds after which it has its holder removed (default −1, never).
     pub sets_removal: Option<f64>,
     /// 0x1DE, which an effect's CanApply checks of its holder.
     pub requirements: Option<Requirements>,
+    /// 0x1DE: each condition's failure text (its f1's f0, a key such as the Downfeather's
+    /// `$prefabs_item_consumable_meta_800_use_requirement`), in the order of
+    /// [`Requirements::conditions`], empty where it names none; a 0x31C use refused by them names
+    /// those of the conditions that fail (FACT `FUN_140735250`).
+    pub requirement_texts: Vec<String>,
     /// 0x162.
     pub area_cap: Option<AreaCap>,
     /// 0x122 f0.
@@ -693,8 +754,9 @@ pub struct Prefab {
     pub sees_to: bool,
     /// 0x56 f4: its brain's name key, empty where it holds none.
     pub name: Option<String>,
-    /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
-    pub rig: Option<(String, String)>,
+    /// 0x50 and 0x52: its rig and animation set, with its footsteps; boxed, as most prefabs hold
+    /// none.
+    pub rig: Option<Box<PrefabRig>>,
     /// 0x19A f0: the owner's bone the client puts it on every frame (FACT `FUN_1406d3080`).
     pub attached: Option<String>,
     /// 0x1B2 f0: its parts that come off as its health falls, with their rig pieces.
@@ -769,6 +831,19 @@ impl Requirements {
             of_controller: boolean(object, 2, false),
         }
     }
+
+    /// Each condition's failure text, its f1's f0, in the order [`Requirements::read`] reads
+    /// them ([`Prefab::requirement_texts`]).
+    pub(crate) fn failure_texts(object: &Object<'_>) -> Vec<String> {
+        let failure = |item: &Value<'_>| {
+            let first = item.as_sections().and_then(<[_]>::first);
+            let text_of = first.and_then(|first| first.get(1)?.as_object());
+            text_of.map(|failure| text(failure, 0)).unwrap_or_default()
+        };
+        let items = [0, 1].into_iter();
+        let items = items.flat_map(|number| object.items(number).unwrap_or_default());
+        items.map(failure).collect()
+    }
 }
 
 /// The cap 0x162 (FACT `FUN_1406f4960`): at its entity's birth, while
@@ -829,9 +904,25 @@ pub enum Condition {
     /// `setall`: every one of f0's conditions holds, none holding too (FACT `FUN_14083ad50`). Read
     /// when all of them are; one over a class not read never holds (ours).
     SetAll(Vec<Condition>),
+    /// `setany`: one of f0's conditions holds, none of an empty one (INFERRED from its name and
+    /// the finders' `SetAny`, FACT `0x1406c2b80`; milk's player effect's gate). Read when all of
+    /// them are.
+    SetAny(Vec<Condition>),
     /// `ZoneTag`: f0 is empty, or the zone at the actor carries one of its tags (FACT
     /// `FUN_14083e5a0`).
     ZoneTag(Vec<String>),
+    /// `ZoneLevel`: the level of the zone at the actor against f0 and f1 by the mode f2, as
+    /// [`Condition::PowerRank`]'s; never outside a zone (INFERRED from its name and the
+    /// Sundered Uplands' glide reduction tiers, 0 to 10, 11 to 13 and 14 to 100: OBSERVED aw, the
+    /// low one in a level-10 world and the middle one in a level-13 world).
+    ZoneLevel {
+        /// Field 0.
+        low: i64,
+        /// Field 1.
+        high: i64,
+        /// Field 2.
+        mode: i64,
+    },
     /// `WorldType`: the world's type is among f0's when it lists any, and not among f1's (FACT
     /// `FUN_14083d470`).
     WorldType {
@@ -927,6 +1018,9 @@ impl Condition {
         } else if class.eq_ignore_ascii_case("subclasslevel") {
             let (low, high, mode) = band(&own);
             Self::SubclassLevel { low, high, mode }
+        } else if class.eq_ignore_ascii_case("ZoneLevel") {
+            let (low, high, mode) = band(&own);
+            Self::ZoneLevel { low, high, mode }
         } else if class.eq_ignore_ascii_case("Tags") {
             Self::Tags(strings(&own, 0))
         } else if class.eq_ignore_ascii_case("healthPercent") {
@@ -945,6 +1039,9 @@ impl Condition {
         } else if class.eq_ignore_ascii_case("setall") {
             let inner = own.items(0).unwrap_or_default();
             Self::SetAll(inner.iter().map(Self::held).collect())
+        } else if class.eq_ignore_ascii_case("setany") {
+            let inner = own.items(0).unwrap_or_default();
+            Self::SetAny(inner.iter().map(Self::held).collect())
         } else if class.eq_ignore_ascii_case("ZoneTag") {
             Self::ZoneTag(strings(&own, 0))
         } else if class.eq_ignore_ascii_case("WorldType") {
@@ -1001,11 +1098,14 @@ impl Condition {
             Self::PowerRank { mode, .. }
             | Self::SubclassPowerRank { mode, .. }
             | Self::SubclassLevel { mode, .. }
+            | Self::ZoneLevel { mode, .. }
             | Self::HealthPercent { mode, .. }
             | Self::EnergyPercent { mode, .. }
             | Self::Fuel { mode, .. }
             | Self::Profession { mode, .. } => (0..=2).contains(mode),
-            Self::SetNone(inner) | Self::SetAll(inner) => inner.iter().all(Self::is_read),
+            Self::SetNone(inner) | Self::SetAll(inner) | Self::SetAny(inner) => {
+                inner.iter().all(Self::is_read)
+            }
             Self::Tags(_)
             | Self::Phase(_)
             | Self::Always
@@ -1334,10 +1434,30 @@ impl Prefab {
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             town_portal: first_of(TOWN_PORTAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(90.0)),
+            metric_increment: first_of(METRIC_INCREMENT_COMPONENT).map(|object| {
+                Box::new((
+                    whole(&object, 0).unwrap_or(0),
+                    whole(&object, 1).unwrap_or(0),
+                ))
+            }),
+            objective: first_of(OBJECTIVE_TRIGGER_COMPONENT)
+                .map(|object| ObjectiveChange::Trigger(text(&object, 1)))
+                .or_else(|| {
+                    let doc = doc(THREAD_REMOVAL_COMPONENT)?;
+                    Some(ObjectiveChange::Remove(strings(doc.sections.get(1)?, 0)))
+                })
+                .or_else(|| {
+                    let doc = doc(OBJECTIVE_TRACK_COMPONENT)?;
+                    Some(ObjectiveChange::Track(text(doc.sections.get(1)?, 0)))
+                })
+                .map(Box::new),
             sets_removal: first_of(SET_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             requirements: first_of(super::REQUIREMENTS_COMPONENT)
                 .map(|object| Requirements::read(&object)),
+            requirement_texts: first_of(super::REQUIREMENTS_COMPONENT)
+                .map(|object| Requirements::failure_texts(&object))
+                .unwrap_or_default(),
             area_cap: first_of(AREA_CAP_COMPONENT).map(|object| AreaCap {
                 count: whole(&object, 0).unwrap_or(0),
                 radius: float(&object, 1).unwrap_or(0.0),
@@ -1401,7 +1521,15 @@ impl Prefab {
             name: first_of(BRAIN).map(|object| text(&object, 4)),
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
-                .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
+                .map(|(rig, set)| {
+                    Box::new(PrefabRig {
+                        skeleton: text(&rig, 0),
+                        set: text(&set, 0),
+                        parts: super::look::rig_parts(&rig),
+                        footsteps: first_of(FOOTSTEPS_COMPONENT)
+                            .and_then(|object| whole(&object, 0)),
+                    })
+                }),
             attached: first_of(ATTACHED_COMPONENT).map(|object| text(&object, 0)),
             parts: entries,
             pieces,
@@ -1440,7 +1568,7 @@ impl Prefab {
                 .and_then(|doc| Some(Box::new(super::ChannelUse::read(doc.sections.get(1)?)))),
             leap: doc(super::DASH_COMPONENT)
                 .and_then(|doc| Some(Box::new(super::LeapUse::read(doc.sections.get(1)?)))),
-            thrower: doc(super::THROWER_USE)
+            thrower: (doc(super::THROWER_USE).or_else(|| doc(super::NET_USE)))
                 .and_then(|doc| Some(Box::new(super::BrainThrow::read(doc.sections.get(1)?)))),
             pattern: doc(super::PATTERN_USE)
                 .and_then(|doc| Some(Box::new(super::SpawnPattern::read(doc.sections.get(1)?)))),
@@ -1920,6 +2048,8 @@ pub const BRAIN_SEARCH: f32 = 11.0;
 
 pub(super) const BEHAVIOUR_HOST: u64 = 0xDE;
 const RIG: u64 = 0x50;
+/// The footsteps component, its f0 the steps' kind (FACT, the polymorph's start writes it).
+const FOOTSTEPS_COMPONENT: u64 = 0xb8;
 const ANIMATION_SET: u64 = 0x52;
 /// The attachment to its owner's bone (FACT `FUN_1406d3080`, `FUN_14024b270`).
 pub const ATTACHED_COMPONENT: u64 = 0x19A;
@@ -2090,6 +2220,8 @@ impl Effect {
             BARE_EFFECT_COMPONENT => EffectDetail::Bare,
             CLAIM_MODIFIER_COMPONENT => ClaimModifier::read(section(1))
                 .map_or(EffectDetail::Other, EffectDetail::ClaimModifier),
+            LOOT_MODIFIER_COMPONENT => LootModifier::read(section(1))
+                .map_or(EffectDetail::Other, EffectDetail::LootModifier),
             PERIODIC_COMPONENT => EffectDetail::Periodic(Periodic {
                 applies: Applies::read(section(1)),
                 period: float(section(2), 0).unwrap_or(10.0),
@@ -2449,6 +2581,7 @@ impl Effect {
             | EffectDetail::ForcedUse { .. }
             | EffectDetail::Reflect(_)
             | EffectDetail::ClaimModifier(_)
+            | EffectDetail::LootModifier(_)
             | EffectDetail::Other => {}
         }
     }
@@ -2730,8 +2863,45 @@ pub enum EffectDetail {
     },
     /// 0x39A, with at least one entry.
     ClaimModifier(ClaimModifier),
+    /// 0x394, with at least one entry: the loot tables it adds while held.
+    LootModifier(Vec<LootModifier>),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// One `LootModifer` of a 0x394's s1 f0 (FACT, the exe's type of that name, `FUN_1406f25a0`):
+/// while its effect is held, loot from a source carrying `tag` (any, when empty) also rolls the
+/// server's table `table`. The Drop Booster's adds `LootTable_Gearcrafting_Dropbooster` to
+/// `lairchest` and `dungeonchest`, the prismatic essences' `LootTable_Prismatic` to a plant
+/// (FACT, the install); every table is server-side, data/loot_tags.yaml holds trvd's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LootModifier {
+    /// Field 0: the source's tag, empty for any.
+    pub tag: String,
+    /// Field 1: the table.
+    pub table: String,
+    /// Field 2 (default 1; 0 on every install entry), its meaning UNKNOWN.
+    pub factor: f32,
+    /// Field 3 (default false), its meaning UNKNOWN (true on the Crystal Gathering Potion's
+    /// lockbox and piñata entries).
+    pub flag: bool,
+}
+
+impl LootModifier {
+    /// The entries of a 0x394's s1; `None` when it lists none with a table.
+    fn read(s1: &Object<'_>) -> Option<Vec<Self>> {
+        let entry = |entry: &Object<'_>| {
+            let table = text(entry, 1);
+            (!table.is_empty()).then(|| Self {
+                tag: text(entry, 0),
+                table,
+                factor: float(entry, 2).unwrap_or(1.0),
+                flag: boolean(entry, 3, false),
+            })
+        };
+        let entries: Vec<Self> = objects(s1, 0).filter_map(entry).collect();
+        (!entries.is_empty()).then_some(entries)
+    }
 }
 
 /// The 0x39A's s1 (FACT): while it is held, a claim paid
@@ -3177,6 +3347,10 @@ impl HolderHide {
 /// their 0x84 f2 elements (FACT, the start's `FUN_1407c1db0` calls at `0x14072b29d`).
 pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 
+/// The slot type a polymorph with f17 hides, the weapon, and the reason bit it sets (FACT, the
+/// start's `FUN_1407c1db0 (0x84, 0, 1, 0x20)`).
+pub const POLYMORPH_WEAPON_HIDE: (i64, i64) = (0, 0x20);
+
 /// The slot types whose running use leaves a polymorph past its duration to end; a use of any
 /// other holds it, as its player's mount does (FACT `FUN_14072b8d0`, `FUN_140764c10`, which
 /// flags these when the use's +0xD8 is set, INFERRED a class bar's use).
@@ -3185,7 +3359,7 @@ pub const POLYMORPH_FREE_USE_SLOTS: [i64; 11] = [1, 2, 3, 17, 18, 19, 23, 24, 39
 /// The 0x1AA (s1; FACT `FUN_14072afc0`, `FUN_14072b450`): while held,
 /// its player wears this rig and animation set, its footsteps' kind, and with f5 its hat and face
 /// hidden ([`POLYMORPH_HIDES`]); its end gives the class's back and ends the use in progress.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Polymorph {
     /// Field 1: the animation set, under `models/`.
     pub animations: String,
@@ -3200,8 +3374,16 @@ pub struct Polymorph {
     pub hides: bool,
     /// Field 8: the footsteps' kind, 0xB8 f0.
     pub footsteps: i64,
+    /// Field 16: the prefab whose look it copies, empty for none (a [`prefab_key`]); trvd sends
+    /// it as the effect's s1 f16, so that an empty 0x1AA [`Polymorph::copying`] made copies too.
+    pub look_of: String,
+    /// Field 17: it hides the weapon too ([`POLYMORPH_WEAPON_HIDE`]).
+    pub weapon_hidden: bool,
+    /// Field 18: the parts its rig and 0x178 take in place of the skin's body; set by
+    /// [`Polymorph::copying`] alone.
+    pub parts: Vec<super::SkinPart>,
     /// Not run: an empty skeleton or set, f16 (a look copied from another prefab) set, f17 (the
-    /// weapon hidden too) true, or f18 (parts of its own) listed.
+    /// weapon hidden too) true, or f18 (parts of its own) listed, as the install has them.
     pub unread: bool,
 }
 
@@ -3220,18 +3402,55 @@ impl Polymorph {
             animations,
             skeleton,
             costume,
+            look_of: Some(text(s1, 16))
+                .filter(|key| !key.is_empty())
+                .map(|key| prefab_key(&key))
+                .unwrap_or_default(),
+            weapon_hidden: boolean(s1, 17, false),
+            parts: Vec::new(),
         }
+    }
+
+    /// The form an empty 0x1AA takes with `look_of` (a prefab key) as its f16, `template` the
+    /// prefab there: its 0x52 f0 set, its rig's skeleton (no costume key) and parts, its 0xB8 f0
+    /// (the schema's 1 without one), with hat, face and weapon hidden (FACT `FUN_14072add0`, the
+    /// copy the start makes on every copy of its holder); `None` for a template without a rig and
+    /// a set.
+    #[must_use]
+    pub fn copying(look_of: &str, template: &Prefab) -> Option<Self> {
+        let rig = template.rig.as_deref()?;
+        if rig.skeleton.is_empty() || rig.set.is_empty() {
+            return None;
+        }
+        Some(Self {
+            animations: rig.set.clone(),
+            skeleton: rig.skeleton.clone(),
+            costume: rig.skeleton.clone(),
+            hides: true,
+            footsteps: rig.footsteps.unwrap_or(1),
+            look_of: prefab_key(look_of),
+            weapon_hidden: true,
+            parts: rig.parts.clone(),
+            unread: false,
+        })
     }
 
     /// The slot types it hides while held, each with its reason bit.
     pub fn slot_hides(&self) -> impl Iterator<Item = SlotHide> + '_ {
         let (slots, reason) = POLYMORPH_HIDES;
         let slots = slots.into_iter().filter(|_| self.hides);
-        slots.map(move |slot| SlotHide {
+        let hides = slots.map(move |slot| SlotHide {
             slot,
             reason,
             hides: true,
-        })
+        });
+        let (slot, reason) = POLYMORPH_WEAPON_HIDE;
+        let weapon = self.weapon_hidden.then_some(SlotHide {
+            slot,
+            reason,
+            hides: true,
+        });
+        hides.chain(weapon)
     }
 }
 
@@ -3275,6 +3494,14 @@ impl Drain {
     #[must_use]
     pub fn takes_health(&self) -> bool {
         self.health != 0 || self.health_share != 0.0
+    }
+
+    /// Whether what it takes of health is a heal, its amount and share neither above 0, which
+    /// any holder takes (plasma's heal of robots and milk's of mobs, FACT the install's
+    /// `plasma_heal` and `milk_effect_npc`).
+    #[must_use]
+    pub fn heals(&self) -> bool {
+        self.takes_health() && self.health <= 0 && self.health_share <= 0.0
     }
 
     /// Whether it takes energy, which a player alone has.
@@ -4481,7 +4708,7 @@ pub struct ArcPlace {
 }
 
 impl ArcPlace {
-    fn read(numbers: &Object<'_>) -> Self {
+    pub(super) fn read(numbers: &Object<'_>) -> Self {
         Self {
             radius: float(numbers, 0).unwrap_or(1.0),
             launch: floats(numbers, 1, [0.0; 3]),
@@ -4997,6 +5224,17 @@ impl Finder {
             .any(|node| matches!(node, Filter::Class { owner, .. } if *owner != TagOwner::Any))
     }
 
+    /// Whether it finds a player's allies: its filter holds a `HasTag` of [`ALLY_TAG`] (FACT, the
+    /// install: Ally Up's `big_ally_aoe` and the dogs' `dogs_increased_bones_aoe_ally_aoe`, the
+    /// only two that name it, both with a searcher test).
+    #[must_use]
+    pub fn finds_allies(&self) -> bool {
+        (self.filter.nodes().iter()).any(|node| {
+            matches!(node, Filter::Class { name, tag, .. }
+                if super::finder_class(name) == Some(HAS_TAG) && tag.eq_ignore_ascii_case(ALLY_TAG))
+        })
+    }
+
     /// Its filter's classes, a set's members at any depth but not the sets.
     pub fn filters(&self) -> impl Iterator<Item = &str> {
         let nodes = self.filter.nodes().into_iter();
@@ -5123,6 +5361,10 @@ pub const CHUNK_ENTITY: i64 = 39;
 
 /// The filter class of the candidates whose tags hold its tag (FACT `FUN_1406c5b10`).
 pub const HAS_TAG: &str = "HasTag";
+
+/// The tag a player's ally or familiar holds (FACT, the client tests entities for it; trvd's
+/// spawns of both carry it in their 0xD4).
+pub const ALLY_TAG: &str = "playerally";
 
 /// The filter class of the candidates that hold tags but not its tag (FACT `0x1406c2960`).
 pub const PREVENT_FILTER_TAG: &str = "preventfiltertag";

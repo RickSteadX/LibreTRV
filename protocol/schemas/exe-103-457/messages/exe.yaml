@@ -684,15 +684,6 @@ EXE_06595C5E:
   fields: [{num: 0, name: unknown_0, kind: int, int: i64, optional: true}]
 EXE_066DD714:
   fields: [{num: 0, name: unknown_0, kind: int, int: i64, optional: true}]
-EXE_06722E4A:
-  fields:
-    - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
-    - {num: 2, name: unknown_2, kind: string, optional: true, sensitive: personal}
-    - {num: 3, name: unknown_3, kind: string, optional: true, sensitive: personal}
-    - {num: 4, name: unknown_4, kind: int, int: i64, optional: true}
-    - {num: 5, name: unknown_5, kind: int, int: i32, optional: true}
-    - {num: 6, name: unknown_6, kind: int, int: i32, optional: true}
 EXE_067D5D77:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
@@ -1798,20 +1789,17 @@ EXE_0FFE76A6:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
-FRIEND_ACKNOWLEDGE:
-  fields: [{num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}]
+FRIEND_ADD:
+  fields: [{num: 0, name: name, kind: string, optional: true, sensitive: personal, notes: the name the player typed or clicked}]
 FRIEND_ERROR:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
-FRIEND_REMOVE:
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '0 $FriendError_AddFriendTargetDND, 1 _TargetDoesNotExist, 2
+        _RelationshipExists, 3 _AlreadyFriends, 4 _PendingAccept, 5 _AddedIgnore, 6 _SelfFriend1 to 6 at random (FACT FUN_14024e050)'}
+    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the line''s {0}, the player named'}
+FRIEND_SET_STATE:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
-    - {num: 1, name: unknown_1, kind: int, int: i32, optional: true}
-FRIEND_REQUEST:
-  fields:
-    - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
+    - {num: 0, name: account, kind: int, int: i64, optional: true, notes: 'the entry''s SOCIAL_ENTRY f1'}
+    - {num: 1, name: state, kind: int, int: i32, optional: true, notes: '3 accept, 4 decline or cancel, 5 remove (FACT)'}
 FRIEND_STATUS:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1819,6 +1807,8 @@ FRIEND_STATUS:
     - {num: 2, name: unknown_2, kind: int, int: i32, optional: true}
     - {num: 3, name: unknown_3, kind: bool, optional: true}
     - {num: 4, name: unknown_4, kind: list, items: {kind: string}, optional: true, sensitive: personal}
+IGNORE_BY_NAME:
+  fields: [{num: 0, name: name, kind: string, optional: true, sensitive: personal, notes: the name of the player to ignore}]
 KEY_EXCHANGE:
   fields: []
 KEY_EXCHANGE_DATA:
@@ -1886,6 +1876,11 @@ RENAME_WORLD_RESULT:
     - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
     - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
     - {num: 2, name: unknown_2, kind: string, optional: true, sensitive: personal}
+REPORT_SPAM:
+  fields:
+    - {num: 0, name: name, kind: string, optional: true, sensitive: personal, notes: the reported player's name}
+    - {num: 1, name: line, kind: string, optional: true, sensitive: personal, free_text: true, notes: 'a second string the chat menu
+        keeps of the clicked line (FACT FUN_1404c0190); INFERRED the line itself'}
 REQUEST_FAILED:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1903,8 +1898,6 @@ SLASH_COMMAND_LIST:
     - {num: 1, name: unknown_1, kind: list, items: {kind: struct}, optional: true, notes: not read by the client (FACT FUN_1403076f0)}
 SLASH_COMMAND_LIST_REQUEST:
   fields: [{num: 0, name: unknown_0, kind: int, int: i32, optional: true, notes: 0 (FACT FUN_1403077f0)}]
-SOCIAL_ACTION_BY_NAME:
-  fields: [{num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}]
 SOCIAL_CHANGE:
   fields:
     - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
@@ -1934,9 +1927,24 @@ WORLD_FULL:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
+WORLD_INVITE:
+  fields:
+    - {num: 0, name: inviter, kind: int, int: i64, optional: true, notes: 'the inviter''s social id, the queue''s key (FACT FUN_140256690)'}
+    - {num: 1, name: inviter_name, kind: string, optional: true, sensitive: personal, notes: 'the prompt''s {0}, and the name its
+        JOIN sends in JoinPlayer (FACT FUN_140254a30)'}
+    - {num: 2, name: world_name, kind: string, optional: true, sensitive: personal, notes: 'the prompt''s {1}, localized when a key
+        (FACT FUN_140254a30)'}
+    - {num: 3, name: unknown_3, kind: string, optional: true, sensitive: personal}
+    - {num: 4, name: unknown_4, kind: int, int: i64, optional: true, notes: INFERRED the world's id}
+    - {num: 5, name: difficulty, kind: int, int: i32, optional: true, notes: 'a Shadow Tower difficulty named after the world (FACT
+        FUN_140254a30)'}
+    - {num: 6, name: unknown_6, kind: int, int: i32, optional: true}
 WORLD_JOIN_RESULT:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '1 $JoinInvitationSent, 0 2 14 $CannotJoinTarget, 3 a cooldown
+        ($AbilityCooldown with f3 above 0, else $ActionDisabled), 4 $FailForDND, 5 $WorldAccessDenied, 6 $WorldFullError, 7 no line,
+        8 $ServersLocked, 9 _Blocked, 10 _RequirementsNotMet, 11 _LacksPrivilege, 12 _NotInvited, 13 $WorldPVPRestricted, 16 and
+        17 delve restrictions, 18 $Delve_TargetCannotPvPWhileDelveQueued, 19 $WorldAccessDenied_TutorialWorld (FACT FUN_1402568e0)'}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
     - {num: 2, name: unknown_2, kind: int, int: i64, optional: true}
     - {num: 3, name: unknown_3, kind: int, int: i32, optional: true}

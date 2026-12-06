@@ -14,11 +14,16 @@ use serde_json::{Value, json};
 
 /// Methods that take something away for good or put many players out: the page asks before it
 /// sends one, and this server refuses one that does not say `"confirmed": true`. `world.reset`,
-/// `world.regen`, `account.reset_profile` and `import.skip` also need their own `confirm`
-/// parameter, which libretrv-admin checks.
-pub const DESTRUCTIVE: [&str; 15] = [
+/// `world.regen`, `account.reset_profile`, `account.restore`, `account.delete` and `import.skip`
+/// also need their own `confirm` parameter, which libretrv-admin checks.
+pub const DESTRUCTIVE: [&str; 22] = [
     "account.reset_profile",
+    "account.restore",
+    "account.delete",
     "account.deny",
+    "account.ban",
+    "session.kick",
+    "server.shutdown",
     "import.skip",
     "import.apply",
     "world.reset",
@@ -32,6 +37,8 @@ pub const DESTRUCTIVE: [&str; 15] = [
     "club.disband",
     "club.purge",
     "gear.restat",
+    "account.reclaim_names",
+    "access.deny",
 ];
 
 /// One call from the page.
@@ -77,6 +84,7 @@ fn is_dry_run(request: &Request) -> bool {
     match request {
         Request::ImportApply(params) => params.dry_run,
         Request::GearRestat(params) => !params.apply,
+        Request::AccountReclaimNames(params) => !params.apply,
         _ => false,
     }
 }

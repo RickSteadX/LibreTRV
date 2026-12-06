@@ -189,6 +189,12 @@ impl Obj {
             .find(|(n, _)| *n == num)
             .map(|(_, v)| v)
     }
+
+    /// The fields of section `section` in the order read, a number repeated where a polymorphic
+    /// holder's own fields follow its base's (none past the last section).
+    pub fn fields(&self, section: usize) -> &[(u64, Val)] {
+        self.sections.get(section).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// Why a body cannot be built.

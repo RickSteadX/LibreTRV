@@ -89,6 +89,9 @@ pub struct UpgradeRequest<'a> {
     /// Whether the player owns the aura of a collectable (`collections/aura/...`), which Change
     /// Aura puts on only then ([`AuraBook::next`]).
     pub owns_aura: &'a dyn Fn(&str) -> bool,
+    /// The field 0 of the Chaos Forge's event (`itemupgradepicknewstats`) its client was shown
+    /// live, which moves the Chaos Forge's kept rows (`gear::rerolled_from`); `None` without it.
+    pub chaos_event: Option<i64>,
 }
 
 /// Why an upgrade changed nothing.
@@ -146,7 +149,13 @@ impl Registry {
         let mut tried = player.inventory.clone();
         let mut update = take(&mut tried, &cost, &content)?;
         let gem = matches!(data, ItemData::Gem(_));
+        let full = |data: &ItemData| match data {
+            ItemData::Gem(gem) => crate::gems::counts_full(gem, def, &content),
+            _ => (0, false),
+        };
+        let before = full(&data);
         let result = apply(&mut data, def, request, &content);
+        let after = full(&data);
         let replaced = tried.replace_data(kind, at, data);
         update.merge(replaced.map_err(|_| ForgeRefusal::NoItem)?);
         let (account, entity, item) = (player.account, player.entity, held.id);
@@ -172,7 +181,38 @@ impl Registry {
             again.upgrade = upgrade;
             events.extend(self.preview_upgrade(session, &again).unwrap_or_default());
         }
+        let (stats, whole) = (after.0.saturating_sub(before.0), after.1 && !before.1);
+        if stats > 0 || whole {
+            self.note_act(session, crate::Act::GemStatsFull { stats, whole });
+        }
         Ok(events)
+    }
+
+    /// The prefabs of the materials [`Registry::upgrade_item`] of `request` would take of
+    /// `session`'s player now (what an `upgradematerial` objective names); none where it would
+    /// refuse.
+    #[must_use]
+    pub fn upgrade_materials(
+        &self,
+        session: SessionId,
+        request: &UpgradeRequest<'_>,
+    ) -> Vec<String> {
+        let Some(player) = self.player(session) else {
+            return Vec::new();
+        };
+        let content = self.content();
+        let Ok(offer) = offer(player.position, request, content) else {
+            return Vec::new();
+        };
+        let Some(at) = resolve(request.slot, request.container) else {
+            return Vec::new();
+        };
+        let Ok((_, def, data)) = checked(&player.inventory, at, request, content) else {
+            return Vec::new();
+        };
+        let efficiency = player.stats.value(crate::stats::GEM_EFFICIENCY);
+        let cost = cost(request, (def, &data), offer, efficiency, content);
+        cost.into_iter().map(|material| material.prefab).collect()
     }
 
     /// `PreviewUpgradeItem` of `session`'s player for the types that roll nothing (FACT,
@@ -394,7 +434,8 @@ fn allows(
 ) -> bool {
     match data {
         ItemData::Gear(piece) => {
-            gear::allows(piece, def, (request.upgrade, request.owns_aura), content)
+            let upgrade = (request.upgrade, request.owns_aura, request.chaos_event);
+            gear::allows(piece, def, upgrade, content)
         }
         ItemData::Gem(gem) => gems::allows(gem, def, request, content),
         ItemData::Plain | ItemData::Fish(_) => false,
@@ -413,7 +454,7 @@ fn apply(
     let mut dice = Dice(request.seed);
     match data {
         ItemData::Gear(piece) => {
-            let upgrade = (request.upgrade, request.owns_aura);
+            let upgrade = (request.upgrade, request.owns_aura, request.chaos_event);
             gear::apply(piece, def, upgrade, &mut dice, content);
         }
         ItemData::Gem(gem) if request.upgrade == upgrade_type::ADD_GEM_QUALITY => {

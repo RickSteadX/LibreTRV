@@ -32,9 +32,11 @@ stand: [100, 200, 300]
 
 # Each fixture: `kind` its KFixtureType, `blueprint` the stem of its tiers' blueprints (`<stem>_0N.blueprint`),
 # `sold` false for one no fixture merchant sells (OBSERVED: the merchants' catalogs; WIKI "not available"),
-# `stats` per tier, `upkeep` the generators' {types, factors}. The flask's refill (0x1E0 on a flask's use) and the
-# fixtures without stats act elsewhere or not yet: the dormitory and the Rally through the heroes (part F), the
-# market through the stand, the spotlight's beams and the stable's leashes as switches (not built).
+# `stats` per tier, `effects` per tier the effect beyond stats its members wear (the flask's consume listener,
+# `abilities/fixture/flask_effect_N`: a charge back on 1, 2 or 3 % of drinks, FACT inst), `upkeep` the generators'
+# {types, factors}. The fixtures without stats act elsewhere or not yet: the dormitory and the Rally through the heroes
+# (part F), the market through the stand and its merchants (data/merchants.yaml), the spotlight's beams and the
+# stable's leashes as switches (not built).
 fixtures:
   - {prefab: placeable/fixture/vault, kind: 0, level: 1, costs: [0, 1000, 5000], rents: [0, 0, 0], blueprint: fixtures/fixture_vault, sold: false}
   - {prefab: placeable/fixture/adventure, kind: 0, level: 1, costs: [0, 2500, 10000], rents: [0, 0, 0], blueprint: fixtures/fixture_adventure, sold: false}
@@ -156,7 +158,13 @@ fixtures:
       - [[33, 1, 10.0, gem2fixturemods, 51]]
       # FACT: the install's T3 effect keeps T2's label.
       - [[33, 1, 20.0, gem2fixturemods, 51]]
-  - {prefab: placeable/fixture/flask, kind: 3, level: 7, costs: [7000, 9400, 12800], rents: [525, 700, 1050], blueprint: fixtures/fixture_flask}
+  - prefab: placeable/fixture/flask
+    kind: 3
+    level: 7
+    costs: [7000, 9400, 12800]
+    rents: [525, 700, 1050]
+    blueprint: fixtures/fixture_flask
+    effects: [abilities/fixture/flask_effect_1, abilities/fixture/flask_effect_2, abilities/fixture/flask_effect_3]
   - prefab: placeable/fixture/doublehit
     kind: 3
     level: 9

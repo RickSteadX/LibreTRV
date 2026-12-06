@@ -19,10 +19,16 @@
 //! ([`Adventurer::untrack_hidden`]).
 //!
 //! An account is given each thread's state once ([`Adventurer::give_thread`]): a new player holds
-//! the start step with the steps before it done; an older account has the whole thread done, so
-//! that no guide starts for it (ours); an admin may give either back. data/golden_thread.yaml
+//! the start step with the steps before it done; an older account has the guide's threads
+//! (`old_done`) done, so that no guide starts for it, and begins the others, the expertise threads
+//! and tips, at their first step (ours); an admin may give either back. data/golden_thread.yaml
 //! holds what no file says: the threads run, the start, the steps' experience and the steps that
 //! complete as soon as held.
+//!
+//! An expertise thread opens with a nameless gate, an `adventurecompleted` of a golden-thread step;
+//! a gate whose step was completed before is met at once ([`Adventurer::due`]), and a step of a
+//! reached type (a class level, the mastery, a profession rank, a stat) is held at the player's
+//! standing, so one already reached completes at once too.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -30,7 +36,7 @@ use std::sync::LazyLock;
 use libretrv_content::tables::{Activities, Objective};
 use serde::Deserialize;
 
-use crate::adventures::{Adventurer, Held};
+use crate::adventures::{Adventurer, Held, REACHED};
 
 const GOLDEN_THREAD_YAML: &str = include_str!("../../../data/golden_thread.yaml");
 
@@ -44,6 +50,8 @@ pub struct ThreadData {
     pub threads: Vec<String>,
     /// The threads run whose steps the client neither lists nor tracks.
     pub hidden: Vec<String>,
+    /// The threads an account older than the guide is given whole (the others it begins).
+    pub old_done: Vec<String>,
     /// The step a new-start account begins holding.
     pub start: String,
     /// The step whose completion ends the tutorial.
@@ -124,6 +132,12 @@ impl ThreadData {
             .any(|row| row.step.eq_ignore_ascii_case(step))
     }
 
+    /// Whether an account older than the guide is given `thread` whole.
+    #[must_use]
+    pub fn old_done(&self, thread: &str) -> bool {
+        (self.old_done.iter()).any(|of| of.eq_ignore_ascii_case(thread))
+    }
+
     /// Whether trvd runs `thread`.
     #[must_use]
     pub fn runs(&self, thread: &str) -> bool {
@@ -132,12 +146,18 @@ impl ThreadData {
             .any(|of| of.eq_ignore_ascii_case(thread))
     }
 
-    /// Whether the objective `id` is a step of a `hidden` thread, which the client neither lists
-    /// nor tracks (module docs).
+    /// Whether the objective `id` is a step the client neither lists nor tracks: a step of a
+    /// `hidden` thread (module docs), or another thread's than the tracked one with no name (ours:
+    /// the expertise threads open with one, `expertise_fishing_00_adventurecompleted` waiting for
+    /// `golden_thread_22_quest`, which would show as a card with no title).
     #[must_use]
     pub fn hides(&self, book: &Activities, id: &str) -> bool {
-        let thread = book.thread_of(id).map(|(thread, _)| thread);
-        thread.is_some_and(|thread| self.hidden.iter().any(|of| of.eq_ignore_ascii_case(thread)))
+        let Some((thread, _)) = book.thread_of(id) else {
+            return false;
+        };
+        let gate = !thread.eq_ignore_ascii_case(&self.tracked);
+        let nameless = gate && book.get(id).is_some_and(|step| step.name.is_empty());
+        nameless || self.hidden.iter().any(|of| of.eq_ignore_ascii_case(thread))
     }
 }
 
@@ -161,6 +181,20 @@ impl Adventurer {
         self.threads.contains(thread)
     }
 
+    /// Whether it holds `thread` only as an older account was once given it whole, every step done
+    /// at `done_ms` and none held: what trvd gave before the thread was begun instead (`old_done`).
+    #[must_use]
+    pub fn given_whole(&self, book: &Activities, thread: &str, done_ms: i64) -> bool {
+        let Some(steps) = book.threads.get(thread) else {
+            return false;
+        };
+        let done = |step: &String| {
+            (self.completed.iter()).any(|(id, at)| id.eq_ignore_ascii_case(step) && *at == done_ms)
+        };
+        let held = |step: &String| self.get(step).is_some();
+        self.has_thread(thread) && steps.iter().all(done) && !steps.iter().any(held)
+    }
+
     /// Whether it completed the objective `id`.
     #[must_use]
     pub fn reached(&self, id: &str) -> bool {
@@ -180,18 +214,28 @@ impl Adventurer {
     ) -> Option<Held> {
         let activity = book.get(id)?;
         let objective = &activity.objective;
-        let stands = standing(objective);
-        let (baseline, progress) = match objective.kind_folded().as_str() {
-            "metric" => (stands, 0),
-            "professionrank" | "stattotal" => (0, stands.min(objective.count)),
+        let reached = |part: &Objective| REACHED.contains(&part.kind_folded().as_str());
+        let (mut baseline, progress) = match objective.kind_folded().as_str() {
+            "metric" => (standing(objective), 0),
+            _ if reached(objective) => (0, standing(objective).min(objective.count)),
             _ => (0, 0),
         };
+        // A set's parts likewise: a reached type's standing, a metric's counter the baseline.
+        let mut parts = BTreeMap::new();
+        for (name, part) in &objective.any {
+            if part.kind_folded() == "metric" {
+                baseline = standing(part);
+            } else if reached(part) {
+                parts.insert(name.clone(), standing(part).min(part.count));
+            }
+        }
         let held = Held {
             id: activity.id.clone(),
             category: activity.category,
             started: now,
             baseline,
             progress,
+            parts,
             ..Held::default()
         };
         self.held.retain(|old| !old.id.eq_ignore_ascii_case(id));
@@ -407,6 +451,7 @@ mod tests {
         let hub = Event::Entered {
             kind: "Hub",
             zone: 0,
+            place: None,
         };
         assert_eq!(me.progress(&book, &hub, &[]), [(HUB.to_owned(), 1)]);
         assert_eq!(settle(&mut me, &book, 3, NOON + 1), [HUB]);
@@ -428,6 +473,7 @@ mod tests {
         let novice = Event::Entered {
             kind: "Adventure",
             zone: 0,
+            place: None,
         };
         me.progress(&book, &novice, &["highlands"]);
         assert_eq!(settle(&mut me, &book, 3, NOON + 3), [HIGHLANDS]);
@@ -853,5 +899,49 @@ mod tests {
             &at_75,
         );
         assert_eq!(strong.due(&book, |_| 0), [RANK]);
+    }
+
+    /// The fishing expertise thread runs beside the golden thread (data/golden_thread.yaml): its
+    /// nameless gate is hidden and its named steps shown; its pool step counts only a catch whose
+    /// fish carries the pool tag it asks (FACT: `pools_<liquid>_<rarity>` on the pool fish).
+    #[test]
+    fn the_fishing_expertise_thread_hides_its_gate_and_counts_pool_fish_by_tag() {
+        const GATE: &str = "expertise_fishing_00_adventurecompleted";
+        const POOLS: &str = "expertise_fishing_14_itemfished";
+        const THREAD: &str = "expertise_fishing";
+        let data = ThreadData::builtin();
+        assert!(data.runs(THREAD));
+        let mut book = book();
+        let gate = step(GATE, "adventureCompleted", "", Objective::default());
+        let pools = Objective {
+            tags: vec!["pools_water_common".into()],
+            ..Objective::default()
+        };
+        let named = Activity {
+            name: "$prefabs_meta_activities_expertise_fishing_14_name".into(),
+            ..step(POOLS, "itemFished", THREAD, pools)
+        };
+        book.by_id.insert(GATE.into(), gate);
+        book.by_id.insert(POOLS.into(), named);
+        book.threads
+            .insert(THREAD.into(), vec![GATE.into(), POOLS.into()]);
+        assert!(data.hides(&book, GATE) && !data.hides(&book, POOLS));
+        let mut me = Adventurer::new(NOON);
+        let none = |_: &Objective| 0;
+        let at = (THREAD, data.tracked.as_str());
+        me.give_thread(&book, at, ThreadStart::At(POOLS), NOON, &none)
+            .unwrap();
+        let open = ["common_01".to_owned(), "pool_coral".to_owned()];
+        let pooled = ["common_03".to_owned(), "pools_water_common".to_owned()];
+        let caught = Event::Fished {
+            prefab: "item/fish/water/common_01",
+            tags: &open,
+        };
+        assert!(me.progress(&book, &caught, &[]).is_empty());
+        let caught = Event::Fished {
+            prefab: "item/fish/water/common_03",
+            tags: &pooled,
+        };
+        assert_eq!(me.progress(&book, &caught, &[]), [(POOLS.to_owned(), 1)]);
     }
 }

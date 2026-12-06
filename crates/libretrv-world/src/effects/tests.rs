@@ -202,9 +202,13 @@ impl Rig {
 
     /// Makes the rig's world, which later players join, a novice adventure world on its ground.
     fn adventure(&mut self) {
-        let novice = crate::worlds::ZoneLevel::NOVICE;
-        let seed = crate::worlds::TierWorld::seed_for(0, novice);
-        let made = self.registry.tier_world(&mut self.store, novice, 0, seed);
+        self.adventure_at(crate::worlds::ZoneLevel::NOVICE);
+    }
+
+    /// [`Rig::adventure`] of the zone level `level`.
+    fn adventure_at(&mut self, level: crate::worlds::ZoneLevel) {
+        let seed = crate::worlds::TierWorld::seed_for(0, level);
+        let made = self.registry.tier_world(&mut self.store, level, 0, seed);
         self.world = made.unwrap();
     }
 
@@ -2157,6 +2161,207 @@ fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
     assert_eq!(zoned(&mut rig), [false, true]);
 }
 
+/// The Sundered Uplands' glide reduction under the install's paths and numbers
+/// (`crate::zone_effects`): its zone's periodic, every 1.5 s, applies a 0x5C of the three levels'
+/// Glide sets, each for a band of zone levels and a holder without the immunity tag.
+fn glide_reduction() -> Vec<Prefab> {
+    let gl = |name: &str| format!("effects/giantlands/{name}");
+    let immune = "gl_glide_reduction_immunity";
+    let reduction = |name: &str, glide: f32, (low, high)| {
+        let set = vec![modifier(26, op::SET, glide, "")];
+        let level = Condition::ZoneLevel { low, high, mode: 2 };
+        let free = Condition::SetNone(vec![Condition::Tags(vec![immune.to_owned()])]);
+        let reduction = stats(&gl(name), 5.0, set, false);
+        refreshable(gated_by(reduction, vec![level, free]), false)
+    };
+    let levels = ["low", "med", "high"].map(|level| gl(&format!("glide_reduction_{level}")));
+    let removal = EffectDetail::Remove(Remove {
+        paths: levels.iter().map(|path| prefab_key(path)).collect(),
+        tags: Vec::new(),
+    });
+    let levels = levels.each_ref().map(String::as_str);
+    vec![
+        timer(
+            &gl("periodic_glide_reduction"),
+            &gl("glide_reduction_chooser"),
+            1.5,
+        ),
+        applier(&gl("glide_reduction_chooser"), &levels),
+        reduction("glide_reduction_low", 15.0, (0, 10)),
+        reduction("glide_reduction_med", 10.0, (11, 13)),
+        reduction("glide_reduction_high", 5.0, (14, 100)),
+        tagged(bare(&gl("glide_reduction_immunity"), NEVER), &[immune]),
+        prefab(&gl("remove_glide_reduction"), 0x2F6, base(0.1), removal),
+    ]
+}
+
+/// The plan's test: in an Uplands world a player wears its zone's periodic from its join, and
+/// its glide drops to its zone level's at each 1.5 s period, to 15 at level 10, 10 at 13 and 5
+/// at 14, unless it is immune: a ride whose abilities hold the tag ends the reduction at once,
+/// and the dismount lets it back at the next period. Out of the Uplands the periodic ends.
+#[test]
+fn an_uplands_players_glide_drops_at_its_zones_period_unless_immune() {
+    use crate::worlds::ZoneLevel;
+    let gl = |name: &str| prefab_key(&format!("effects/giantlands/{name}"));
+    for (level, glide, name) in [(10, 15.0, "low"), (13, 10.0, "med"), (14, 5.0, "high")] {
+        let mut rig = Rig::new(glide_reduction());
+        rig.adventure_at(ZoneLevel::new(level).unwrap());
+        let alice = rig.join(1);
+        let start = rig.registry.stats(SessionId(1)).unwrap().value(26);
+        // The periodic, a 0x13C, is the server's alone and untold (`SERVER_ONLY`).
+        rig.registry.put_on_zone(SessionId(1), rig.at(0));
+        assert!(rig.held(alice).contains(&gl("periodic_glide_reduction")));
+        let glide_at = |rig: &mut Rig, ms| {
+            rig.tick_timers(ms);
+            rig.registry.stats(SessionId(1)).unwrap().value(26)
+        };
+        assert_eq!(
+            glide_at(&mut rig, 1000),
+            start,
+            "level {level}: before the first period"
+        );
+        assert_eq!(glide_at(&mut rig, 1500), glide, "level {level}");
+        assert!(
+            rig.held(alice)
+                .contains(&gl(&format!("glide_reduction_{name}")))
+        );
+        // Refreshed at each period, so it holds past its 5 s.
+        assert_eq!(glide_at(&mut rig, 7500), glide);
+        // A ride with the immunity: the reduction ends with the mount's removal, and the
+        // periods put none back while it rides.
+        let ride = vec![gl("glide_reduction_immunity"), gl("remove_glide_reduction")];
+        rig.registry
+            .ride_abilities(SessionId(1), ride, rig.at(7600));
+        assert_eq!(glide_at(&mut rig, 7700), start);
+        assert_eq!(glide_at(&mut rig, 12_000), start);
+        // The dismount: back at the next period.
+        rig.registry
+            .ride_abilities(SessionId(1), Vec::new(), rig.at(12_100));
+        assert_eq!(glide_at(&mut rig, 13_500), glide);
+    }
+    // Out of the Uplands, into another biome's zone of the level-10 world, the periodic ends.
+    let mut rig = Rig::new(glide_reduction());
+    rig.adventure_at(ZoneLevel::new(10).unwrap());
+    let alice = rig.join(1);
+    rig.registry.put_on_zone(SessionId(1), rig.at(0));
+    let ground = rig.view().adventure_ground().unwrap();
+    let [x, z] = ground.spawn_column();
+    let mut around = (-48..48).flat_map(|i| (-48..48).map(move |j| [x + i * 64, z + j * 64]));
+    let away = around.find(|&[x, z]| {
+        let zone = ground
+            .zone_at(x, z)
+            .map(|zone| &ground.recipe().zones[zone]);
+        zone.is_some_and(|zone| zone.biome != crate::worlds::Biome::Giantlands)
+    });
+    let [x, z] = away.expect("a zone beyond the Uplands about the spawn");
+    let there = Position::new(x as f32 + 0.5, 80.0, z as f32 + 0.5);
+    let moved = rig.registry.move_player_at(
+        SessionId(1),
+        there,
+        Rotation::default(),
+        [0.0; 3],
+        rig.at(100),
+    );
+    assert!(moved.is_ok());
+    assert!(!rig.held(alice).contains(&gl("periodic_glide_reduction")));
+}
+
+/// The Uplands' Jump++ scrolls under the install's paths (FACT, the chain of
+/// `item/consumable/giantlands/scroll_mod_jump_*`): an item spawning the kind's removal and its
+/// tier's apply list is used by its effects alone; the list goes on in the Uplands alone and
+/// under no higher tier, and the periodic it puts on is kept as a boost to its end, a lower tier
+/// it replaced forgotten (`crate::boosts`).
+#[test]
+fn an_uplands_scroll_goes_on_in_the_uplands_alone_and_is_kept_to_its_end() {
+    use crate::worlds::ZoneLevel;
+    use libretrv_content::tables::ItemDef;
+    let gl = |name: &str| format!("effects/giantlands/{name}");
+    let tier = |name: &str, seconds: f32, tag: &str, higher: &[&str]| {
+        let mut scroll = timer(
+            &gl(&format!("scroll_mod_jump_{name}")),
+            &gl("buff_mod_jump"),
+            1.5,
+        );
+        if let Some(effect) = &mut scroll.effect {
+            effect.base.duration = seconds;
+        }
+        let scroll = tagged(scroll, &[tag]);
+        let higher = (higher.iter())
+            .map(|tag| Condition::Tags(vec![(*tag).to_owned()]))
+            .collect();
+        let gate = Condition::SetAll(vec![
+            Condition::ZoneTag(vec!["Giantlands".to_owned()]),
+            Condition::SetNone(higher),
+        ]);
+        let list = gl(&format!("scroll_mod_jump_{name}"));
+        let apply = applier(&gl(&format!("apply_scroll_mod_jump_{name}")), &[&list]);
+        [scroll, gated_by(apply, vec![gate])]
+    };
+    let jump = vec![modifier(9, op::ADD, 50.0, "gl_miscbuff")];
+    let zoned = Condition::ZoneTag(vec!["Giantlands".to_owned()]);
+    let removal = EffectDetail::Remove(Remove {
+        paths: ["1hour", "1day"]
+            .map(|name| prefab_key(&gl(&format!("scroll_mod_jump_{name}"))))
+            .to_vec(),
+        tags: Vec::new(),
+    });
+    let mut prefabs = vec![
+        gated_by(stats(&gl("buff_mod_jump"), 5.0, jump, true), vec![zoned]),
+        prefab(&gl("remove_misc_mods"), 0x2F6, base(0.0), removal),
+    ];
+    prefabs.extend(tier("1hour", 3600.0, "gl_misc_bronze", &["gl_misc_silver"]));
+    prefabs.extend(tier("1day", 86_400.0, "gl_misc_silver", &[]));
+    let item = |name: &str| ItemDef {
+        spawns: vec![
+            gl("remove_misc_mods"),
+            gl(&format!("apply_scroll_mod_jump_{name}")),
+        ],
+        ..ItemDef::new(&format!("item/consumable/giantlands/zq_{name}"))
+    };
+    let table = Prefabs::from_prefabs(prefabs.clone());
+    let tables = crate::loot_tags::LootTags::builtin();
+    assert!(crate::boosts::effect_use(&table, tables, &item("1day")));
+    let mut rig = Rig::new(prefabs);
+    // A use as the authority's: every spawn's CanApply first, then all of them put on.
+    let use_item = |rig: &mut Rig, holder, name: &str, ms| {
+        let path = gl(&format!("apply_scroll_mod_jump_{name}"));
+        if super::use_refusal(rig.view(), holder, &path, rig.at(ms)).is_some() {
+            return false;
+        }
+        rig.apply(
+            holder,
+            holder,
+            None,
+            &gl("remove_misc_mods"),
+            Via::Applier,
+            ms,
+        );
+        rig.apply(holder, holder, None, &path, Via::Applier, ms);
+        rig.instance().keep_offline(SessionId(1));
+        true
+    };
+    // Outside the Uplands, a novice world, its list is refused.
+    rig.adventure();
+    let alice = rig.join(1);
+    assert!(!use_item(&mut rig, alice, "1hour", 0));
+    // In a level-10 world, on the Uplands' arrival: the bronze, then the silver over it.
+    let mut rig = Rig::new(table.iter().cloned());
+    rig.adventure_at(ZoneLevel::new(10).unwrap());
+    let alice = rig.join(1);
+    assert!(use_item(&mut rig, alice, "1hour", 0));
+    let left = |rig: &Rig, ms| rig.registry.boosts(SessionId(1), rig.at(ms)).unwrap();
+    let hour = prefab_key(&gl("scroll_mod_jump_1hour"));
+    let day = prefab_key(&gl("scroll_mod_jump_1day"));
+    let kept = |path: &String, ms| std::collections::BTreeMap::from([(path.clone(), ms)]);
+    assert_eq!(left(&rig, 1000), kept(&hour, 3_599_000));
+    assert!(use_item(&mut rig, alice, "1day", 2000));
+    assert_eq!(left(&rig, 2000), kept(&day, 86_400_000));
+    assert!(!rig.held(alice).contains(&hour));
+    // The bronze under the silver is refused, the silver kept.
+    assert!(!use_item(&mut rig, alice, "1hour", 3000));
+    assert_eq!(left(&rig, 3000), kept(&day, 86_399_000));
+}
+
 /// `prefab`, a 0x5C, with its list `delay` seconds on and its s1.f7 `ends_with`.
 fn delayed(mut prefab: Prefab, delay: f64, ends_with: &[&str]) -> Prefab {
     if let Some(Component {
@@ -2990,4 +3195,39 @@ fn the_holders_index_answers_as_a_walk_of_every_effect() {
         let walked = store.iter().filter(|held| held.holder == holder);
         assert_eq!(indexed, walked.map(|held| held.id).collect::<Vec<_>>());
     }
+}
+
+/// A MaxHealth mod of f5 bit 2 rescales a mob's health keeping its share, one without leaves it
+/// where it was within its most, and an 0x102 HealthRegen × 0 holds its heal at home (U13).
+#[test]
+fn a_rescaling_max_health_mod_keeps_a_mobs_share_and_a_regen_x0_holds_its_heal() {
+    use crate::mobs::sheet::RESCALES_HEALTH;
+    let mut buff = modifier(2, op::MULTIPLY, 3.0, "testbuff");
+    buff.flags |= RESCALES_HEALTH;
+    let plain = modifier(2, op::MULTIPLY, 3.0, "testplain");
+    let hold = modifier(4, op::MULTIPLY, 0.0, "testhold");
+    let mut rig = Rig::new([
+        stats("abilities/test/buff", 10.0, vec![buff], false),
+        stats("abilities/test/plain", 10.0, vec![plain], false),
+        stats("abilities/test/hold", 10.0, vec![hold], false),
+    ]);
+    let alice = rig.join(1);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 2);
+    let healths = |rig: &mut Rig| {
+        let vitals = &rig.instance().sim.ents.vitals;
+        (mobs.iter())
+            .map(|mob| (vitals[mob].now(), vitals[mob].max))
+            .collect::<Vec<_>>()
+    };
+    for &mob in &mobs {
+        let vitals = rig.instance().sim.ents.vitals.get_mut(&mob).unwrap();
+        *vitals = Vitals::born(500.0, 1000.0).unwrap();
+    }
+    rig.apply(mobs[0], alice, None, "abilities/test/buff", Via::Hit, 0);
+    rig.apply(mobs[1], alice, None, "abilities/test/plain", Via::Hit, 0);
+    assert_eq!(healths(&mut rig), [(1500.0, 3000.0), (500.0, 3000.0)]);
+    let heal = |rig: &mut Rig, mob: EntityId| rig.instance().sim.ents.brain[&mob].heal_factor();
+    assert_eq!(heal(&mut rig, mobs[0]), 1.0);
+    rig.apply(mobs[0], alice, None, "abilities/test/hold", Via::Hit, 0);
+    assert_eq!(heal(&mut rig, mobs[0]), 0.0);
 }

@@ -36,6 +36,9 @@ struct Waiting {
     /// Whether a held no-ride blocks the player's rides, for the connection that answers them
     /// (`libretrv_world`'s `RideBlocked`).
     rides_blocked: bool,
+    /// The conveyance kinds the player's world bars, a bit each (a PvP match's map rules,
+    /// `libretrv_world::minigame::barred_rides`).
+    rides_barred: u8,
 }
 
 impl Inbox {
@@ -83,9 +86,20 @@ impl Inbox {
         lock(&self.0).rides_blocked = on;
     }
 
-    /// Whether a held no-ride blocks the player's rides.
-    pub(crate) fn rides_blocked(&self) -> bool {
-        lock(&self.0).rides_blocked
+    /// The world host's word of the conveyance kinds the player's world bars, a bit each.
+    pub(crate) fn bar_rides(&self, barred: u8) {
+        lock(&self.0).rides_barred = barred;
+    }
+
+    /// The conveyance kinds the player may not ride, a bit each: every one while a held no-ride
+    /// blocks its rides, else those its world bars.
+    pub(crate) fn barred_rides(&self) -> u8 {
+        let waiting = lock(&self.0);
+        if waiting.rides_blocked {
+            libretrv_world::minigame::ALL_RIDES
+        } else {
+            waiting.rides_barred
+        }
     }
 
     /// How many inputs were dropped since the inbox was made.

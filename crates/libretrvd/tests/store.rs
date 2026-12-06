@@ -969,7 +969,11 @@ async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
     let mut admin = harness.admin().await;
     let set = |level| {
         let account = AccountRef::Id(libretrv_admin::AccountId(id));
-        Request::MasterySet(MasterySetParams { account, level })
+        Request::MasterySet(MasterySetParams {
+            account,
+            level,
+            track: Default::default(),
+        })
     };
     let _: MasteryReport = admin.call_as(&set(30)).await.unwrap();
     let tap = Tap::start(&harness, untouched()).await;

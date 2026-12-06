@@ -8,7 +8,7 @@
 //! [`Store`] owns exactly one [`rusqlite::Connection`] and has a synchronous API. trvd keeps a
 //! single `Store` behind a `std::sync::Mutex` and calls it only from `tokio::task::spawn_blocking`,
 //! and nothing else writes the database while trvd runs (trvctl goes through trvd's admin
-//! socket, the nightly backup reads with `sqlite3 .backup`). Every mutating method commits before
+//! socket, and [`backup`] reads a snapshot on a connection of its own). Every mutating method commits before
 //! returning, a multi-statement change in one `BEGIN IMMEDIATE` transaction with its audit row.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
@@ -140,6 +140,7 @@ macro_rules! text_enum {
 pub mod accounts;
 pub mod audit;
 pub mod auth;
+pub mod backup;
 pub mod chunks;
 pub mod claims;
 pub mod club_fixtures;
@@ -147,20 +148,26 @@ pub mod clubs;
 pub mod cornerstones;
 mod encoding;
 mod error;
+pub mod friends;
 mod ids;
 pub mod import;
 pub mod items;
+pub mod ledger;
+pub mod likes;
 pub mod market;
 pub mod metrics;
 mod migrate;
+pub mod moderation;
 pub mod objects;
+pub mod operations;
 pub mod profile;
 pub mod shop;
+pub mod titles;
 pub mod trades;
 mod ts;
 pub mod worlds;
 
-pub use accounts::{Account, Accounts, CHOSEN_NAME_LEN, NameRefusal, mask_glyph_id};
+pub use accounts::{Account, Accounts, CHOSEN_NAME_LEN, NameRefusal, RenameBy, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use auth::{
     Admission, Auth, AuthRefusal, Awaiting, CodeKind, CodeRow, LIBRE_ID_BASE, Login, NewCode,
@@ -177,6 +184,7 @@ pub use cornerstones::{
     Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
 };
 pub use error::{ErrorClass, Result, StoreError};
+pub use friends::{FriendRow, Friends, Relation, Removed};
 pub use ids::{AccountId, AreaId, ClubId, ObjectId, WorldId};
 pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
@@ -185,12 +193,19 @@ pub use import::{
 pub use items::{
     ChestItems, ChestRow, ClubChestItems, ItemHolder, ItemRow, Items, MAX_ITEM_PREFAB, StoredData,
 };
+pub use ledger::{Flows, ItemFlow, ItemSource, Ledger, WalletFlow};
+pub use likes::Likes;
 pub use market::{
     Expect, LISTING_SLOTS, ListFilter, Listing, ListingState, MARKET_CANCEL_ACTION, MARKET_REASON,
     MAX_LISTING_COUNT, MAX_LISTING_PRICE, Market, MarketError, Query, Reclaim,
 };
 pub use metrics::{Metrics, Ranked, Score, Standing};
+pub use moderation::{
+    AddressBanRow, AltRow, Moderation, MuteChannel, NOTE_MAX, NewSanction, NoteRow, ReportRow,
+    SanctionKind, SanctionRow, ServerSetting,
+};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
+pub use operations::{ERASE_ACTION, EraseReport, GIFT_ALL_ACTION, RESTORE_ACTION, RestoreReport};
 pub use profile::{
     BADGE_COLLECTION, CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, MarkerWork,
     Profile, ProfileMeta, ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport,
@@ -200,12 +215,13 @@ pub use shop::{
     BALANCE_MAX, CLAIM_REASON, Currency, ITEM_REASON, PURCHASE_REASON, Purchase,
     STORE_GRANT_ACTION, Timed, WALLET_GRANT_ACTION, Wallet, Wallets,
 };
+pub use titles::{TitleRow, Titles, WORN_PREFIX, WORN_SUFFIX};
 pub use trades::{
     ChestStorage, Held, HeldChest, HeldRows, MovedStack, TRADE_ACTION, TradeEntry, Trades,
 };
 pub use worlds::{
-    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TerraformRow,
-    TowerArrival, World, WorldKind, WorldReset, Worlds,
+    Aabb, GardenRow, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea,
+    TerraformRow, TowerArrival, World, WorldKind, WorldReset, Worlds,
 };
 
 /// Tunables for [`Store::open_with`].
@@ -344,6 +360,11 @@ impl Store {
         Items { store: self }
     }
 
+    /// Each account's item and currency moves ([`ledger`]).
+    pub fn ledger(&mut self) -> Ledger<'_> {
+        Ledger { store: self }
+    }
+
     /// The shop's wallets and their ledger.
     pub fn wallets(&mut self) -> Wallets<'_> {
         Wallets { store: self }
@@ -397,6 +418,26 @@ impl Store {
     /// Clubs, their members, ranks and blocklists ([`clubs`]).
     pub fn clubs(&mut self) -> Clubs<'_> {
         Clubs { store: self }
+    }
+
+    /// Friends and ignores ([`friends`]).
+    pub fn friends(&mut self) -> Friends<'_> {
+        Friends { store: self }
+    }
+
+    /// Titles and name colours ([`titles`]).
+    pub fn titles(&mut self) -> Titles<'_> {
+        Titles { store: self }
+    }
+
+    /// The club worlds each account liked ([`likes`]).
+    pub fn likes(&mut self) -> Likes<'_> {
+        Likes { store: self }
+    }
+
+    /// Bans, mutes, kicks, spam reports and the server switches ([`moderation`]).
+    pub fn moderation(&mut self) -> Moderation<'_> {
+        Moderation { store: self }
     }
 
     /// Persisted chunk edits.

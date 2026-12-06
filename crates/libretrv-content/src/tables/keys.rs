@@ -266,7 +266,7 @@ impl CreatureKeys {
             let set = creature
                 .rig
                 .as_ref()
-                .map(|(_, set)| format!("models/{set}"));
+                .map(|rig| format!("models/{}", rig.set));
             let data = set.and_then(|set| install.read(&set).ok());
             let Some(file) = data.and_then(|data| GrannyFile::parse(&data).ok()) else {
                 continue;
@@ -299,7 +299,7 @@ impl CreatureKeys {
                 .collect();
             // Its own's skeleton, the bones it follows and their rest pose.
             let skeleton = (creature.rig.as_ref().filter(|_| own))
-                .and_then(|(skeleton, _)| install.read(&format!("models/{skeleton}")).ok())
+                .and_then(|rig| install.read(&format!("models/{}", rig.skeleton)).ok())
                 .and_then(|data| Skeleton::read(&GrannyFile::parse(&data).ok()?).ok());
             let bones = (skeleton.as_ref()).map_or_else(BTreeMap::new, |skeleton| {
                 followed(creature, prefabs, skeleton)

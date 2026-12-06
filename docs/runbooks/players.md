@@ -23,7 +23,7 @@ and for official play, which the kit does not touch.
    the code you were given in this box." Type your code there (the box takes letters and digits
    only; leave out the dash) and press OK. A wrong code says so and the box stays; the fifth
    wrong one ends the login, and logging in again gives five more tries.
-5. "Invite accepted! Now type the name you want in game.": type your name in game (3 to 16
+5. "Invite accepted! Now type the name you want in game.": type your name in game (3 to 19
    letters, digits or `_`). Then you start in the tutorial. With open sign-up there is no code:
    the box asks for your name at once. If the admin approves each sign-up, the loading screen
    shows "Waiting for Session" after the code until the admin does; the box then asks your name.

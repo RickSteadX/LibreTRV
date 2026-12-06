@@ -24,6 +24,11 @@
 //! ([`PlacedDungeon::afloat`]). An admin may place a kit in a hex ([`AdventureGround::with_placed`],
 //! `trvctl world dungeon place`), alone and by the large dungeon's rules.
 //!
+//! A biome's outposts ([`DungeonRow::outposts`], the Uplands' shroom outposts) stand in each of its
+//! hexes first, each its row's `per_hex` times on its own level, at lair sites' points by the
+//! lairs' rules; they are lone kits placed by name, their map records of type 6 at their
+//! blueprints' origins ([`PlacedDungeon::record_spot`]), and no mob stands in them.
+//!
 //! A biome whose row places its lairs in the air ([`DungeonRow::air`], the Sky Realm's islands)
 //! draws a hex's lair count by the same weights, each a design not yet used in the hex at a point
 //! of the hex, its record (its boss spot) at a height drawn from the row's deciles, with no floor
@@ -110,7 +115,7 @@ pub const NEAR_MARGIN: i32 = 64;
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
 /// ([`AdventureGround::profile`]); ours.
-pub const PLACING_VERSION: u32 = 8;
+pub const PLACING_VERSION: u32 = 9;
 
 /// The hexes the map's dungeon list covers from the world's load: this many rings around the
 /// spawn's hex (ours). The dungeons past them join it as players come near
@@ -278,6 +283,11 @@ impl DungeonPlan {
             fnv(&mut digest, &[row.from_tier.get(), u8::from(row.mobs)]);
             for height in row.air.iter().flatten() {
                 fnv(&mut digest, &height.to_le_bytes());
+            }
+            for outpost in &row.outposts {
+                fnv(&mut digest, outpost.kit.as_bytes());
+                fnv(&mut digest, &[u8::from(outpost.upper)]);
+                fnv(&mut digest, &outpost.per_hex.to_le_bytes());
             }
         }
         let t = &self.tuning;
@@ -638,6 +648,25 @@ impl AdventureGround {
         let recipes = plan.drawn(biome, KitClass::Recipe);
         let (mut used, mut recipe_lairs) = (BTreeSet::new(), 0);
         let two_levels = zone.two_levels();
+        // Its outposts first, each on its level, so that its lairs keep off them (module docs).
+        for (n, outpost) in row.outposts.iter().enumerate() {
+            let Some(kit) = plan.kits.named(&outpost.kit) else {
+                continue;
+            };
+            let draw = |salt: u64| draw(mix(0x0B_9057 ^ n as u64) ^ salt);
+            // A few at most: the conversion is exact.
+            let whole = outpost.per_hex.floor() as u64;
+            let count = whole + u64::from(unit(draw(0)) < outpost.per_hex.fract());
+            let upper = two_levels && outpost.upper;
+            for k in 0..count {
+                let draw = |salt: u64| draw(mix(0x5172 ^ k) ^ salt);
+                let site = self.lair_site(hex, kit, draw, &placed, upper, &mut drawn.refused);
+                if let Some(site) = site.map(Arc::new) {
+                    drawn.lairs.push((draw(0x4A4E), Arc::clone(&site)));
+                    placed.push(site);
+                }
+            }
+        }
         // A few at most: the conversion is exact.
         let recipe_most = (plan.tuning.recipe_most as f64 * row.density).ceil() as usize;
         for site in 0..site_count(row, draw) {

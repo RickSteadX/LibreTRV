@@ -65,6 +65,10 @@ pub struct RecipeItem {
     pub collectable: Collectable,
     /// Field 4, [`super::recipe_item_type`].
     pub kind: i64,
+    /// Field 5: the title a title result grants, by the TitleService's id (FACT, the install's
+    /// 198 title results: `recipe_title_class_knight_30` names `class_knight_30`, its field 0 the
+    /// title's item for the window to show).
+    pub title: String,
     /// Field 6: the factor [`RecipeItem::op`] applies for each craft counted.
     pub factor: f32,
     /// Field 7, [`repeat_increase_type`].
@@ -83,6 +87,7 @@ impl RecipeItem {
                 .map(Collectable::read)
                 .unwrap_or_default(),
             kind: int(object, 4).unwrap_or_default(),
+            title: text(object, 5),
             factor: float(object, 6).unwrap_or_default(),
             op: int(object, 7).unwrap_or_default(),
         }

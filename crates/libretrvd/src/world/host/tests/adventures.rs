@@ -603,7 +603,7 @@ fn shrine_pads() -> libretrv_world::adventure::shrines::ShrinePads {
 const OUTPOST: &str = "npc/outpost/highlands_adventure";
 const OUTPOST_MERCHANT: &str = "npc/outpost/adventurine_merchant";
 /// A store prefab with no catalog of its own nor in data/merchants.yaml.
-const UNSERVED_STORE: &str = "npc/giantlands/merchant_startingzone_buffs";
+const UNSERVED_STORE: &str = "npc/depths/merchant_adventureworld";
 const STRONGBOX_KEY: &str = "item/key/adventurine";
 
 /// A Novice world with the made-up spawn pads ([`shrine_pads`]), its outpost giver's pool `pool`,
@@ -1060,4 +1060,294 @@ fn mined_formicite_counts_toward_its_adventure_and_the_completion_counts_too() {
     );
     let record = f.host.members[&session].adventurer.as_ref().unwrap();
     assert!(record.reached(FORMICITE));
+}
+
+/// During an event its daily adventure is offered and completing it pays its claim: in Snowfest
+/// (data/adventures.yaml `events`) the player's completions hold the givers' gate, the hub stands
+/// the Candoria giver as the server's object with its adventure in its 0x336, the request takes
+/// it, two snowmen complete it and its 25 Pristine Snow are paid; once Snowfest ended the gate and
+/// the giver go.
+#[test]
+fn during_an_event_its_daily_adventure_is_offered_and_completing_it_pays_its_claim() {
+    use crate::world::content::calendar_testing::at;
+    use crate::world::content::{Calendar, CalendarData};
+    const EVENT_GIVER: &str = "npc/events/2024/december_hub_quest_candy";
+    const DAILY: &str = "dec_2024_daily_candy";
+    const DAILY_CLAIM: &str = "dec_2024_daily";
+    const SNOW: &str = "item/crafting/events/december2024_pristine_snow";
+    const SNOWMAN: &str = "npc/events/2024/december_adv_biped_snowman";
+    const GATE: &str = "event_december2026_10";
+    const HOUR: i64 = 3_600_000;
+    let mut content = content();
+    let mut items = content.items.items.clone();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(SNOW)
+    });
+    content = content.with_items(ItemCatalog::from_items(items));
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let claim = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(SNOW.into(), 25)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([(DAILY_CLAIM.to_owned(), claim)]);
+    let mut book = Activities::clone(&content.activities);
+    let daily = Activity {
+        id: DAILY.into(),
+        category: libretrv_content::tables::activity_category::AUTO,
+        claim: DAILY_CLAIM.into(),
+        duration: 64_800.0,
+        objective: Objective {
+            kind: "npckilled".into(),
+            count: 2,
+            targets: vec![SNOWMAN.into()],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(DAILY.into(), daily);
+    let pool = AdventureSource {
+        pool: vec![(DAILY.into(), 1.0)],
+        ..AdventureSource::default()
+    };
+    book.sources.insert(EVENT_GIVER.into(), pool);
+    content.activities = Arc::new(book);
+    let calendar = Calendar::new(
+        CalendarData::builtin(),
+        true,
+        Vec::new(),
+        Default::default(),
+    );
+    let grounds = AdventureGrounds {
+        calendar: Arc::new(calendar),
+        ..AdventureGrounds::blank()
+    };
+    let entry = Arc::new(HubEntry::synthetic(None).unwrap());
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, entry, None, FIRST_ID, content, grounds);
+    // Wednesday 2026-12-16 12:00 UTC: Snowfest runs from the 15th to the 29th.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), at(2026, 12, 16) + HOUR);
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let gated = |f: &Fixture| {
+        let member = &f.host.members[&session];
+        member
+            .adventurer
+            .as_ref()
+            .unwrap()
+            .completed
+            .contains_key(GATE)
+    };
+    assert!(gated(&f));
+
+    // The tick stands the giver, shown with its offer.
+    f.host.follow_adventures(&mut f.store);
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    let giver = instance.objects().find(|object| object.path == EVENT_GIVER);
+    let giver = i64::try_from(giver.unwrap().entity.unwrap().0).unwrap();
+    let spawned = drain(&mut to_alice);
+    let spawn = spawn_in(&spawned, giver);
+    assert!(
+        spawn
+            .entity
+            .windows(DAILY.len())
+            .any(|w| w == DAILY.as_bytes())
+    );
+
+    // Its request takes the adventure; two snowmen meet it; the tick pays the claim.
+    f.host
+        .request_adventure(&mut f.store, session, DAILY, giver);
+    let frames = drain_frames(&mut to_alice);
+    let [accept] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    let body = &deltas(accept, 41, protocol::objectives::OBJECTIVES_COMPONENT)[0];
+    assert!(body.windows(DAILY.len()).any(|w| w == DAILY.as_bytes()));
+    let kill = Event::Killed {
+        prefab: SNOWMAN,
+        tags: &[],
+    };
+    f.host.adventure_event(session, &kill);
+    f.host.adventure_event(session, &kill);
+    drain(&mut to_alice);
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    let [done] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    assert_eq!(names(done)[0], "OnCompletedObjective");
+    let inventory = f.host.registry().inventory(session).unwrap();
+    assert_eq!(inventory.crafting_count(SNOW), 25);
+
+    // The day after Snowfest: the gate goes, the giver with it.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), at(2026, 12, 30) + HOUR);
+    f.host.think(&mut f.store, Instant::now());
+    f.host.think(&mut f.store, Instant::now());
+    assert!(!gated(&f));
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    assert!(instance.objects().all(|object| object.path != EVENT_GIVER));
+}
+
+/// With the calendar on, a game day's first entry holds the weekday's 24-hour adventure (a
+/// Wednesday's, the gem upgrades) and pays its crystal's claim, both in the entry; a second entry
+/// that day holds nothing more, and the next Wednesday's start, the player still in, tells them in
+/// one frame.
+#[test]
+fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
+    use crate::world::content::calendar_testing::at;
+    use crate::world::content::{Calendar, CalendarData};
+    const ADVENTURE: &str = "adv_auto_24hour_gemupgrades_01";
+    const BONUS: &str = "adventurecrystal_adv_auto_24h_gemupgrades_01_bonus_login";
+    const CRYSTAL: &str = "item/consumable/adventurecrystal/auto_24h_gemupgrades_01";
+    let mut content = content();
+    let crystal = ItemDef {
+        category: "Items".into(),
+        adventure: Some(AdventureSource {
+            pool: vec![(ADVENTURE.into(), 1.0)],
+            ..AdventureSource::default()
+        }),
+        ..ItemDef::new(CRYSTAL)
+    };
+    let mut items = content.items.items.clone();
+    items.push(crystal);
+    content = content.with_items(ItemCatalog::from_items(items));
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let claim = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(CRYSTAL.into(), 1)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([(BONUS.to_owned(), claim)]);
+    let mut book = Activities::clone(&content.activities);
+    let adventure = Activity {
+        id: ADVENTURE.into(),
+        category: libretrv_content::tables::activity_category::AUTO,
+        duration: 86_400.0,
+        objective: Objective {
+            kind: "metric".into(),
+            metric: Some(30),
+            count: 1,
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(ADVENTURE.into(), adventure);
+    content.activities = Arc::new(book);
+    let calendar = Calendar::new(
+        CalendarData::builtin(),
+        true,
+        Vec::new(),
+        Default::default(),
+    );
+    let grounds = AdventureGrounds {
+        calendar: Arc::new(calendar),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    // Wednesday 2026-12-02 12:00 UTC, between November's event and December's.
+    let noon = at(2026, 12, 2) + 3_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), noon);
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let crystals = |f: &Fixture| (f.host.registry().inventory(session).unwrap()).count_of(CRYSTAL);
+    assert_eq!(crystals(&f), 1);
+    let member = &f.host.members[&session];
+    let ends = member
+        .adventurer
+        .as_ref()
+        .unwrap()
+        .get(ADVENTURE)
+        .unwrap()
+        .ends;
+    let lasts = ends.unwrap() - noon - 86_400_000;
+    assert!((0..60_000).contains(&lasts), "{lasts}");
+    let shown = f.host.objectives_shown(session).unwrap();
+    assert!(
+        shown
+            .windows(ADVENTURE.len())
+            .any(|w| w == ADVENTURE.as_bytes())
+    );
+
+    // Another entry that day: nothing more.
+    f.host.leave(&mut f.store, session);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    f.host.follow_adventures(&mut f.store);
+    assert!(drain(&mut to_alice).is_empty());
+    assert_eq!(crystals(&f), 1);
+
+    // The next Wednesday's start, Alice still in: told in one frame, the last.
+    let week = noon + 7 * 86_400_000;
+    f.host.registry.set_wall_clock(Instant::now(), week);
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    let held = deltas(
+        frames.last().unwrap(),
+        41,
+        protocol::objectives::OBJECTIVES_COMPONENT,
+    );
+    assert!(
+        held[0]
+            .windows(ADVENTURE.len())
+            .any(|w| w == ADVENTURE.as_bytes())
+    );
+    assert_eq!(crystals(&f), 2);
+}
+
+/// With the install `TRV_INSTALL` names: every event giver of data/adventures.yaml offers one
+/// adventure the book holds, with a claim, and every day's 24-hour adventure and crystal claim
+/// are the install's.
+#[test]
+fn the_installs_event_givers_and_login_crystals_are_whole() {
+    use libretrv_world::adventures::AdventuresData;
+    let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no TRV install at {}: skipped", root.display());
+        return;
+    }
+    let content = tables::from_install(&root).expect("the content loads");
+    let (book, claims) = (&content.activities, &content.claims);
+    let data = AdventuresData::builtin();
+    for giver in data.events.values().flat_map(|row| &row.givers) {
+        let source = book.source(&giver.prefab);
+        let pool = source.map_or(&[][..], |source| &source.pool[..]);
+        let [(offer, _)] = pool else {
+            panic!("{}: pool {pool:?}", giver.prefab);
+        };
+        let claim = &book.get(offer).unwrap().claim;
+        assert!(claims.get(claim).is_some(), "{offer}: {claim}");
+    }
+    for row in &data.login_crystal {
+        assert!(book.get(&row.adventure).is_some(), "{}", row.adventure);
+        assert!(claims.get(&row.claim).is_some(), "{}", row.claim);
+    }
 }

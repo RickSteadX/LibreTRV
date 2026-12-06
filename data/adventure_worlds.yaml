@@ -16,7 +16,9 @@ biomes:
 # A template is a zone as WORLD_DATA holds it: `path` f1, `look` f0, f5, f6, f11, f13, f15, f18 (data/biomes.yaml's
 # form), `dungeons` f8, `loot` f10, `tags` f17, `layers` f9, `f22`, `f26`, `two_levels` f29, `on_map` f14. Left out:
 # on_map true, no dungeons, loot, tags or layers, f22 2, f26 0.0, two_levels false. A `dungeons` or `layers` name
-# without a slash is under biome/gen/. Every value is the template's source's, the comment beside its key.
+# without a slash is under biome/gen/. `invaders` is f27 (InvaderData: an npc and its tags) and `player_effects` f28
+# (`playereffects` objects: the effects every player in the zone wears, put on as it enters and ended as it leaves, and
+# an f1 of UNKNOWN role); none when left out. Every value is the template's source's, the comment beside its key.
 templates:
   seaofregret:                                 # OBSERVED (aw)
     path: biome/endoftheworld
@@ -308,6 +310,8 @@ templates:
     dungeons: dungeonlist_giantlands
     loot: [LootTable_Biome_Giantlands]
     tags: [Giantlands]
+    invaders: [{npc: npc/giantlands/giant_radiant_admiral, tags: [nokillcredit]}]
+    player_effects: [{effects: [effects/giantlands/periodic_glide_reduction]}]
     two_levels: true
     layers: [empty_event_overland_harvests, ore_giantlands, lair_giantlands_underside, lair_giantlands_topside,
       giantlands_underside_ugc_props, giantlands_tag_placeable_00, giantlands_topside_ugc_props,
@@ -457,6 +461,8 @@ templates:
     loot: [LootTable_Biome_Giantlands]
     tags: [Giantlands, startingzone]
     f26: 1.0
+    invaders: [{npc: npc/giantlands/giant_radiant_admiral, tags: [nokillcredit]}]
+    player_effects: [{effects: [effects/giantlands/periodic_glide_reduction]}]
     two_levels: true
     layers: [lair_giantlands_underside, lair_giantlands_topside, giantlands_tag_placeable_00, giantlands_tag_placeable_09,
       giantlands_tag_overhang, giantlands_tag_groundclutter]
@@ -561,6 +567,17 @@ events:
       highlands_skeleton_spawns: highlands_skeleton_spawns_oct2026
       highlands_viking_spawns: highlands_viking_spawns_oct2026
       spawns_event_october_inactive: spawns_event_october2026_active
+      empty_event_overland_harvests: event_shadowseve_harvests    # ours (data/harvest.yaml)
+  lunar_drops:                   # ours: the August event's Lunar Drops (data/harvest.yaml), in every land zone
+    swap: {empty_event_overland_harvests: event_lunar_harvests}
+  ember_trails:                  # FACT text: all adventure biomes but Dragonfire Peaks and Peaceful Hills
+    zones: [highlands_fireflyparty_novice, highlands_deepforest_novice, spires01_novice, spires02_novice, tundra_deadofwinter,
+      tundra_icyhills, tundra_frozenwastes, spires01, spires02, highlands_deepforest, highlands_fireflyparty,
+      highlands_friggasfjord, undead_cursedvale, undead_vikingburialgrounds, frontier_desertofsecrets, frontier_alkaliflats,
+      frontier_abandonedboneyard, fae_uncannyvalley, fae_spellboundthicket, fae_bewitchingwood, giantlands,
+      candy_cocoacraters, candy_sugarsteppes, candy_cupcakecanyon, neoncity_dataspires, neoncity_luminopolis,
+      dinosaur_swamplands, dinosaur_forest]
+    swap: {empty_event_overland_harvests: event_ember_harvests}
   wild_mana_candy: {swap: {mana_candy_inactive: mana_active}}                       # INFERRED (its inactive layer OBSERVED)
   wild_mana_dinosaur: {swap: {mana_dinosaur_inactive: mana_active}}                 # OBSERVED (aw)
   wild_mana_dragon: {swap: {mana_dragon_inactive: mana_active}}                     # OBSERVED (aw)

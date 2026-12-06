@@ -647,6 +647,7 @@ fn the_login_notices_follow_the_official_order() {
         named: false,
         world: &world,
         clubs: &[],
+        muted: [false; 2],
     });
     let inner: Vec<Vec<u32>> = frames
         .iter()
@@ -1099,7 +1100,10 @@ fn system_lines_are_chat_messages_on_the_info_channel() {
         parse_system_line(&line).as_deref(),
         Some("Spawned 2 dummy beside you.")
     );
-    assert_eq!(parse_system_line(&global_channel_joined(7, "x")), None);
+    assert_eq!(
+        parse_system_line(&global_channel_joined(7, "x", false)),
+        None
+    );
     assert_eq!(parse_system_line(&keepalive()), None);
     // A world connection's: the same line at top level, as the official dungeon clear's.
     let world = round_trip(&world_line("Spawned 2 dummy beside you."));
@@ -1435,16 +1439,6 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
         ("OnDeathSave".to_owned(), 41, Some(1), vec![])
     );
     assert_eq!(
-        event_parts(&show_death_ui(41, true)),
-        (
-            "ShowDeathUI".to_owned(),
-            41,
-            Some(346),
-            vec![Param::Uint(1)]
-        )
-    );
-    assert_eq!(event_parts(&show_death_ui(41, false)).3, [Param::Uint(0)]);
-    assert_eq!(
         event_parts(&on_player_death(41)),
         ("OnPlayerDeath".to_owned(), 41, None, vec![])
     );
@@ -1452,11 +1446,9 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
         event_parts(&on_player_resurrect(41)),
         ("OnPlayerResurrect".to_owned(), 41, None, vec![])
     );
-    // A Pinnacle's death, which the server raises, ends 4.0 (OBSERVED 103-463 capture).
-    let raised = event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8], true)).3;
-    assert_eq!(raised[3], Param::F32(4.0));
+    // Every PC death's ends 4.0 (OBSERVED: the club world's, the minigame's, the Pinnacle's).
     assert_eq!(
-        event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8], false)),
+        event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8])),
         (
             "PlayDyingEffects".to_owned(),
             41,
@@ -1465,7 +1457,7 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
                 Param::Uint(2),
                 Param::Vec3f([0.6, 0.0, 0.8]),
                 Param::F32(1.0),
-                Param::F32(2.0),
+                Param::F32(4.0),
             ]
         )
     );
@@ -1610,30 +1602,47 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
             .collect::<Vec<_>>(),
         [wires::EQUIPMENT, wires::RIGID_BODY]
     );
-    // The gate open, then closed again at the respawn.
-    let open = read(&respawn_gate_open(41));
-    let view = UpdateView::parse(&open).unwrap();
-    let gate = view.component(wires::RESPAWN_GATE).unwrap();
-    assert_eq!(gate.get(0, 1), Some(Val::Bool(true)));
-    assert_eq!(gate.get(0, 2), Some(Val::F64(0.0)));
-    let closed = read(&respawn_gate_closed(41));
-    let view = UpdateView::parse(&closed).unwrap();
-    let gate = view.component(wires::RESPAWN_GATE).unwrap();
-    assert_eq!(gate.get(0, 0), Some(Val::F64(0.0)));
-    assert_eq!(gate.get(0, 1), Some(Val::Bool(false)));
-    // The ground kind, and what a respawn puts back.
-    let ground = read(&ground_update(41, RESPAWN_GROUND_KIND));
-    assert_eq!(hex(&ground), "26 03 10 76 1e");
+    // The gate as an entry opens it, a hold closes it and a respawn resets the death's f0, each
+    // alone (OBSERVED: an entry's `10 02 1e`, the respawn's f0 0.0).
+    assert_eq!(hex(&read(&respawn_gate_open(41))), "36 03 10 02 1e");
+    assert_eq!(hex(&read(&respawn_gate_held(41))), "36 03 10 00 1e");
+    assert_eq!(
+        hex(&read(&respawn_gate_reset(41))),
+        "36 0a 06 00 00 00 00 00 00 00 00 1e"
+    );
+    // What a respawn puts back: the hide mask, then the collision mask 0xF0 (OBSERVED 3 of 3).
     let alive = read(&alive_update(41));
     let view = UpdateView::parse(&alive).unwrap();
     assert_eq!(
         view.component(wires::RIGID_BODY).and_then(|c| c.get(0, 11)),
-        Some(Val::Int(COLLISION_MASK))
+        Some(Val::Int(RESPAWN_COLLISION_MASK))
     );
     assert!(
         hex(&alive).starts_with("84 01 08 be 02 d0 06 04 00 08 1e"),
         "{}",
         hex(&alive)
+    );
+    assert!(
+        hex(&alive).ends_with("0a 05 b0 01 e0 03 1e"),
+        "{}",
+        hex(&alive)
+    );
+    // The tombstone, in the 47 bytes of the club world's (OBSERVED, these values made up): its
+    // place and facing, then its owner.
+    let spawn = round_trip(&tombstone_spawn(186_747, 20_446, [-45.1, 4.0, 94.95], 1.0));
+    let prefab = spawn.field(2).unwrap().value.as_bytes().unwrap().to_vec();
+    assert_eq!(prefab, TOMBSTONE_PREFAB.as_bytes());
+    let overrides = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    assert_eq!(overrides.len(), 47);
+    assert!(
+        hex(&overrides).starts_with("2e 21 0c 34"),
+        "{}",
+        hex(&overrides)
+    );
+    assert!(
+        hex(&overrides).ends_with("0c 0a 06 de 4f 00 00 00 00 00 00 1e"),
+        "{}",
+        hex(&overrides)
     );
 }
 
@@ -1833,6 +1842,8 @@ fn made_up_world() -> WorldDefinition {
         }
         .to_owned(),
         unknown: (name == "Start").then_some((1, 1.0)),
+        invaders: Vec::new(),
+        player_effects: Vec::new(),
     };
     WorldDefinition {
         id: wire_world_id(7),
@@ -1872,6 +1883,23 @@ fn made_up_world() -> WorldDefinition {
             combat: 0,
         },
     }
+}
+
+/// An Uplands zone's invaders (f27) and player effects (f28) go as the official server wrote
+/// them, byte for byte (OBSERVED aw, both Uplands templates), and read back.
+#[test]
+fn an_uplands_zones_invaders_and_player_effects_go_as_the_official_wrote_them() {
+    let mut world = made_up_world();
+    let admiral = "npc/giantlands/giant_radiant_admiral".to_owned();
+    let periodic = "effects/giantlands/periodic_glide_reduction".to_owned();
+    let zone = &mut world.scenario.zones[1];
+    zone.invaders = vec![(admiral, vec!["nokillcredit".to_owned()])];
+    zone.player_effects = vec![(vec![periodic], false)];
+    let captured: &[u8] = b"\xbe\x1b\xae\x01\x00\x04\x08$npc/giantlands/giant_radiant_admiral\xbe\x01\x18\x00\x04\x0cnokillcredit\x08\x1e\x08\xbe\x1c\xae\x01\x00\x04\x08\rplayereffects\xae\x01>\x18\x00\x04+effects/giantlands/periodic_glide_reduction\x08\x10\x00\x1e\x1e\x08\xd0\x03";
+    let bytes = world.encode();
+    assert!(bytes.windows(captured.len()).any(|w| w == captured));
+    let read = crate::reading::parse_world_data(&world_data(&world)).unwrap();
+    assert_eq!(read.scenario.zones[1], world.scenario.zones[1]);
 }
 
 #[test]
@@ -2462,7 +2490,7 @@ fn a_world_change_takes_the_official_forms() {
         world_id: wire_world_id(3),
         kind: WorldKind::Adventure,
     };
-    let frames = world_change_notices(7, wire_world_id(1), &new);
+    let frames = world_change_notices(7, wire_world_id(1), &new, [false; 2]);
     let inner = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().inner().unwrap();
     let names: Vec<Vec<String>> = frames
         .iter()
@@ -3201,21 +3229,37 @@ fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
 
 /// A run's world data names its Pinnacle's pad by its floor's zone, the rest of the run the Shadow
 /// Dungeon, as the client finds a position's zone, with one to five rooms before it, on hexes no
-/// deeper than twice their width; a run of a Pinnacle alone is its zone throughout, and the
-/// Daughter's floor names the Altar of the Moon.
+/// deeper than twice their width; the Pinnacle's zone has the official biome, music and its
+/// floor's lighting; a run of a Pinnacle alone is its zone throughout, and the Daughter's floor
+/// names the Altar of the Moon, lit `lunar`.
 #[test]
 fn the_pinnacles_world_data_names_its_zone() {
     use libretrv_world::pads::PAD;
-    use libretrv_world::tower::{PINNACLE_ZONE, TowerData};
+    use libretrv_world::tower::{PINNACLE_LIGHTING, PINNACLE_ZONE, PinnacleZone, TowerData};
     use libretrv_world::worlds::ZoneLevel;
     use libretrv_world::zones::ZoneLayout;
 
     let level = ZoneLevel::new(8);
+    let at = |pad, name: &str| PinnacleZone {
+        pad,
+        name: name.to_owned(),
+        lighting: PINNACLE_LIGHTING.to_owned(),
+    };
     // Runs of one to five rooms before their Pinnacle.
     for last in 1..=5 {
-        let pinnacle = Some((last, PINNACLE_ZONE));
-        let run = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, pinnacle);
+        let pinnacle = at(last, PINNACLE_ZONE);
+        let run = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, Some(&pinnacle));
         let run = run.unwrap();
+        let zone = &run.scenario.zones[1];
+        assert_eq!(
+            (
+                zone.biome.as_str(),
+                zone.music.as_str(),
+                zone.lighting.as_str()
+            ),
+            (PINNACLE_BIOME, PINNACLE_MUSIC, PINNACLE_LIGHTING)
+        );
+        assert!(run.scenario.zones[0].music.is_empty());
         let message = round_trip(&world_data(&run));
         let read = crate::reading::parse_world_data(&message).unwrap();
         assert_eq!(read, run);
@@ -3245,11 +3289,16 @@ fn the_pinnacles_world_data_names_its_zone() {
         );
     }
 
-    let alone = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, Some((0, "$Zq")));
-    assert_eq!(alone.unwrap().scenario.zones[0].name, "$Zq");
+    let alone = at(0, "$Zq");
+    let alone = WorldDefinition::tower(-81_000, WorldKind::Run, [16, 16], level, Some(&alone));
+    let alone = alone.unwrap();
+    assert_eq!(alone.scenario.zones[0].name, "$Zq");
+    assert_eq!(alone.scenario.zones[0].music, PINNACLE_MUSIC);
     let daughter = TowerData::builtin()
         .floors
         .iter()
-        .find(|f| f.titan.ends_with("luna"));
-    assert_eq!(daughter.unwrap().zone, "$Objective_AltaroftheMoon");
+        .find(|f| f.titan.ends_with("luna"))
+        .unwrap();
+    assert_eq!(daughter.zone, "$Objective_AltaroftheMoon");
+    assert_eq!(daughter.lighting, "prefabs/zonelighting/lunar");
 }

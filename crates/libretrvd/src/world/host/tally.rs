@@ -1,5 +1,6 @@
 //! Each player's counters: a [`Tally`] on its
-//! member, read at the join, moved by the feeds of data/metrics.yaml as its events are routed
+//! member, read at the join, moved by the feeds of data/metrics.yaml and by an item's metric
+//! increment ([`libretrv_world::WorldEvent::MetricAdded`]) as its events are routed
 //! ([`WorldHost::count`]), and written for every member of the world in one commit each
 //! `flush_every_s` ([`WorldHost::flush_tallies`]), and at its leave. An act costs an array add.
 //! The own 0x1F2 shows them at the entry; what changed goes in one delta a second at most
@@ -17,7 +18,7 @@ use libretrv_entity::UpdateBuilder;
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use libretrv_world::dungeon_runs::ChestRole;
 use libretrv_world::tower::Difficulty;
-use libretrv_world::{Act, Block, EditApplied, Outgoing, SessionId, WorldEvent};
+use libretrv_world::{Act, Block, DelveKind, EditApplied, Outgoing, SessionId, WorldEvent};
 use serde::Deserialize;
 use tracing::warn;
 
@@ -76,11 +77,29 @@ enum Feed {
     NodeUpgraded,
     NodeReset,
     ClubExperience,
+    InvaderKilled,
+    PiecesSinceMagicFind,
+    WorldBossKilled,
+    GemStatsFull,
+    GemsFull,
+    ParagonClass,
+    DelveCleared,
+    DelveDepth,
+    FiveStarCleared,
+    FiveStarInTime,
+    FiveStarWave,
+    FiveStarBestWave,
+    PvpPlayed,
+    PvpWon,
+    PvpKill,
+    PvpDeath,
+    PvpSeconds,
+    PvpDamage,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 50] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -113,6 +132,24 @@ impl Feed {
         Self::NodeUpgraded,
         Self::NodeReset,
         Self::ClubExperience,
+        Self::InvaderKilled,
+        Self::PiecesSinceMagicFind,
+        Self::WorldBossKilled,
+        Self::GemStatsFull,
+        Self::GemsFull,
+        Self::ParagonClass,
+        Self::DelveCleared,
+        Self::DelveDepth,
+        Self::FiveStarCleared,
+        Self::FiveStarInTime,
+        Self::FiveStarWave,
+        Self::FiveStarBestWave,
+        Self::PvpPlayed,
+        Self::PvpWon,
+        Self::PvpKill,
+        Self::PvpDeath,
+        Self::PvpSeconds,
+        Self::PvpDamage,
     ];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
@@ -148,7 +185,27 @@ impl Feed {
             Self::NodeUpgraded => "node_upgraded",
             Self::NodeReset => "node_reset",
             Self::ClubExperience => "club_experience",
-            Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
+            Self::InvaderKilled => "invader_killed",
+            Self::WorldBossKilled => "world_boss_killed",
+            Self::GemStatsFull => "gem_stats_full",
+            Self::GemsFull => "gems_full",
+            Self::DelveCleared => "delve_cleared",
+            Self::FiveStarCleared => "five_star_cleared",
+            Self::FiveStarInTime => "five_star_in_time",
+            Self::FiveStarWave => "five_star_wave",
+            Self::PvpPlayed => "pvp_played",
+            Self::PvpWon => "pvp_won",
+            Self::PvpKill => "pvp_kill",
+            Self::PvpDeath => "pvp_death",
+            Self::PvpSeconds => "pvp_seconds",
+            Self::PvpDamage => "pvp_damage",
+            Self::ParagonTotal
+            | Self::LoginStreak
+            | Self::LoginBest
+            | Self::PiecesSinceMagicFind
+            | Self::ParagonClass
+            | Self::DelveDepth
+            | Self::FiveStarBestWave => return None,
         })
     }
 }
@@ -198,6 +255,13 @@ struct MetricRow {
     /// A `tower_boss` row's floor set and `KTowerDifficulty`.
     boss: Option<String>,
     difficulty: Option<i64>,
+    /// A `tower_boss` row that takes only a flawless clear.
+    #[serde(default)]
+    flawless: bool,
+    /// A `delve_cleared` or `delve_depth` row's delve kind; any without it.
+    delve: Option<DelveKind>,
+    /// A PvP row's matches: a team match's (true) or a free-for-all's (false); any without it.
+    team: Option<bool>,
     #[serde(default, rename = "src")]
     _src: Option<String>,
 }
@@ -210,6 +274,9 @@ struct Counted {
     item: Option<String>,
     boss: Option<String>,
     difficulty: Option<i64>,
+    flawless: bool,
+    delve: Option<DelveKind>,
+    team: Option<bool>,
 }
 
 /// data/metrics.yaml read: how often a world writes, and the counters each feed moves.
@@ -230,7 +297,7 @@ fn metrics_data() -> &'static MetricsData {
 
 fn parse(text: &str) -> Result<MetricsData, String> {
     let file: MetricsFile = serde_norway::from_str(text).map_err(|error| error.to_string())?;
-    let mut feeds: [Vec<Counted>; FEEDS] = Default::default();
+    let mut feeds: [Vec<Counted>; FEEDS] = std::array::from_fn(|_| Vec::new());
     let mut named = BTreeSet::new();
     for (name, row) in file.metrics {
         let metric = player_metric(&name).ok_or_else(|| format!("no metric {name}"))?;
@@ -238,19 +305,26 @@ fn parse(text: &str) -> Result<MetricsData, String> {
             return Err(format!("the metric {name} is named twice"));
         }
         let boss = row.feed == Feed::TowerBoss;
+        let delve = [Feed::DelveCleared, Feed::DelveDepth].contains(&row.feed);
+        let pvp = PvpCount::ALL.iter().any(|count| count.feed() == row.feed);
         let fits = (row.roles.is_empty() || row.feed == Feed::QuestChest)
             && (row.categories.is_empty() == (row.feed != Feed::AdventureCompleted))
             && (row.item.is_some() == (row.feed == Feed::ItemGained))
             && row.boss.is_some() == boss
-            && row.difficulty.is_some() == boss;
+            && row.difficulty.is_some() == boss
+            && (!row.flawless || boss)
+            && (row.delve.is_none() || delve)
+            && (row.team.is_none() || pvp);
         if !fits {
             return Err(format!(
                 "{name}: roles go with quest_chest, categories with adventure_completed, an item \
-                 with item_gained, a boss and difficulty with tower_boss"
+                 with item_gained, a boss, difficulty and flawless with tower_boss, a delve with \
+                 delve_cleared and delve_depth, a team with the pvp feeds"
             ));
         }
         let (roles, item, boss, difficulty) = (row.roles, row.item, row.boss, row.difficulty);
-        let categories = row.categories;
+        let (categories, flawless, delve, team) =
+            (row.categories, row.flawless, row.delve, row.team);
         let counted = usize::try_from(metric).map(|slot| Counted {
             slot,
             roles,
@@ -258,6 +332,9 @@ fn parse(text: &str) -> Result<MetricsData, String> {
             item,
             boss,
             difficulty,
+            flawless,
+            delve,
+            team,
         });
         feeds[row.feed as usize].extend(counted);
     }
@@ -284,6 +361,45 @@ fn parse(text: &str) -> Result<MetricsData, String> {
     })
 }
 
+/// What a PvP match counts of a player ([`WorldHost::count_pvp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PvpCount {
+    /// A match it was still in at its end.
+    Played,
+    /// A match it won.
+    Won,
+    /// A kill.
+    Kill,
+    /// A death.
+    Death,
+    /// Seconds played.
+    Seconds,
+    /// Health taken from another player.
+    Damage,
+}
+
+impl PvpCount {
+    const ALL: [Self; 6] = [
+        Self::Played,
+        Self::Won,
+        Self::Kill,
+        Self::Death,
+        Self::Seconds,
+        Self::Damage,
+    ];
+
+    fn feed(self) -> Feed {
+        match self {
+            Self::Played => Feed::PvpPlayed,
+            Self::Won => Feed::PvpWon,
+            Self::Kill => Feed::PvpKill,
+            Self::Death => Feed::PvpDeath,
+            Self::Seconds => Feed::PvpSeconds,
+            Self::Damage => Feed::PvpDamage,
+        }
+    }
+}
+
 /// What meets `group`'s tier of no counter, when data/metrics.yaml names it.
 pub(super) fn none_rule(group: &str) -> Option<&'static NoneRule> {
     metrics_data().badges.get(&group.to_ascii_lowercase())
@@ -291,15 +407,16 @@ pub(super) fn none_rule(group: &str) -> Option<&'static NoneRule> {
 
 /// The counter of the kills of the Shadow Tower boss of quest prefab `boss` at `difficulty`: the
 /// `tower_boss` row of the floor set the prefab's stem names (FACT, the floor sets are the boss
-/// quests' stems).
+/// quests' stems), not a flawless one's.
 pub(super) fn boss_slot(boss: &str, difficulty: i64) -> Option<usize> {
     let stem = boss.rsplit('/').next().unwrap_or(boss);
     let stem = stem.strip_suffix(".prefab").unwrap_or(stem);
     let rows = metrics_data().feeds[Feed::TowerBoss as usize].iter();
     let named = |c: &&Counted| {
-        c.boss
-            .as_ref()
-            .is_some_and(|b| b.eq_ignore_ascii_case(stem))
+        !c.flawless
+            && c.boss
+                .as_ref()
+                .is_some_and(|b| b.eq_ignore_ascii_case(stem))
     };
     let mut rows = rows.filter(named);
     rows.find(|c| c.difficulty == Some(difficulty))
@@ -451,6 +568,14 @@ impl Tally {
         self.unsent[m / 64] |= 1 << (m % 64);
     }
 
+    /// Adds `n` to counter `m`, and its rise to the scores it moves.
+    fn add(&mut self, m: usize, n: i64) {
+        if m < SLOTS {
+            self.put(m, self.values[m].saturating_add(n));
+            self.gain(m, n);
+        }
+    }
+
     /// Adds `n` to each counter `feed` moves whose filter `takes`.
     fn feed(&mut self, feed: Feed, n: i64, takes: impl Fn(&Counted) -> bool) {
         for counted in metrics_data().feeds[feed as usize]
@@ -461,6 +586,38 @@ impl Tally {
             self.put(m, self.values[m].saturating_add(n));
             self.gain(m, n);
         }
+    }
+
+    /// Raises each counter `feed` moves whose filter `takes` to `value` when it is below it, a
+    /// rise a gain of its scores: a best kept.
+    fn raise(&mut self, feed: Feed, value: i64, takes: impl Fn(&Counted) -> bool) {
+        for counted in metrics_data().feeds[feed as usize]
+            .iter()
+            .filter(|c| takes(c))
+        {
+            let m = counted.slot;
+            if value > self.values[m] {
+                self.gain(m, value - self.values[m]);
+                self.put(m, value);
+            }
+        }
+    }
+
+    /// Its active class, by client number, whose effort its counters' gains score; the Paragon
+    /// levels of the current class (`PrestigeLevels`) follow it.
+    pub(super) fn set_class(&mut self, class: Option<i64>) {
+        self.class = class;
+        self.set_class_paragon();
+    }
+
+    /// Its active class's Paragon levels, as last counted, as its `paragon_class` counter.
+    fn set_class_paragon(&mut self) {
+        let levels = self.class.and_then(|class| self.paragon.get(&class));
+        self.set(
+            Feed::ParagonClass,
+            i64::from(levels.copied().unwrap_or_default()),
+            false,
+        );
     }
 
     /// Sets each counter `feed` moves to `value`, a rise a gain of its scores when `scored`;
@@ -662,11 +819,41 @@ impl WorldHost {
                 }
                 return;
             }
+            WorldEvent::PlayerHurt {
+                victim,
+                attacker,
+                amount,
+                ..
+            } => {
+                self.pvp_hurt(to, (*victim, *attacker), *amount);
+                return;
+            }
+            WorldEvent::MetricAdded {
+                player,
+                metric,
+                amount,
+            } => {
+                let member = self.members.get_mut(&to).filter(|m| m.entity == *player);
+                if let Some(tally) = member.and_then(|member| member.tally.as_mut()) {
+                    tally.add(*metric, *amount);
+                }
+                return;
+            }
             _ => return,
         };
         // A grant of experience shared or for a clear counts no kill.
         if n > 0 && self.members.get(&to).is_some_and(|m| m.entity == player) {
             self.feed(to, feed, n.into(), |_| true);
+        }
+    }
+
+    /// Counts `n` of `count` for `session`'s player in a PvP match, a team match's when `team`
+    /// (data/metrics.yaml's pvp rows).
+    pub(super) fn count_pvp(&mut self, session: SessionId, count: PvpCount, n: i64, team: bool) {
+        if n > 0 {
+            self.feed(session, count.feed(), n, |c| {
+                c.team.is_none_or(|t| t == team)
+            });
         }
     }
 
@@ -714,9 +901,15 @@ impl WorldHost {
 
     /// Counts a quest chest of `role` that credited `session`'s player.
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
-        // A vault ends no quest (data/metrics.yaml's QuestsCompleted).
+        // A vault ends no quest (data/metrics.yaml's QuestsCompleted); a chest names no quest.
         if role != ChestRole::Vault {
-            self.adventure_event(session, &libretrv_world::adventures::Event::Quest);
+            let world = self.registry.world_of(session);
+            let world = world.and_then(|world| self.registry.instance(world));
+            let zone = world
+                .and_then(|world| world.world().tier)
+                .map_or(0, i64::from);
+            let quest = libretrv_world::adventures::Event::Quest { name: None, zone };
+            self.adventure_event(session, &quest);
         }
         self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         self.count_chest_role(session, role);
@@ -756,6 +949,8 @@ impl WorldHost {
     /// Counts a level of an hourly challenge `session`'s player reached.
     pub(super) fn count_challenge(&mut self, session: SessionId) {
         self.feed(session, Feed::ChallengeLevel, 1, |_| true);
+        let done = libretrv_world::adventures::Event::ChallengeCompleted;
+        self.adventure_event(session, &done);
     }
 
     pub(super) fn count_purchase(&mut self, session: SessionId) {
@@ -796,15 +991,22 @@ impl WorldHost {
                     tally.score(Source::Paragon(class), f64::from(rise));
                 }
             }
+            tally.set_class_paragon();
         }
     }
 
     /// Counts a Shadow Tower floor of floor set `set` cleared at `difficulty` by `session`'s
-    /// player, one of the run.
-    pub(super) fn count_boss(&mut self, session: SessionId, set: &str, difficulty: Difficulty) {
+    /// player, one of the run, `flawless` when it did not die in the run.
+    pub(super) fn count_boss(
+        &mut self,
+        session: SessionId,
+        (set, difficulty): (&str, Difficulty),
+        flawless: bool,
+    ) {
         let difficulty = Some(difficulty as i64);
         self.feed(session, Feed::TowerBoss, 1, |c| {
             c.difficulty == difficulty
+                && (flawless || !c.flawless)
                 && c.boss.as_ref().is_some_and(|b| b.eq_ignore_ascii_case(set))
         });
     }
@@ -823,16 +1025,64 @@ impl WorldHost {
                 Act::PinataThrown => self.feed(session, Feed::PinataThrown, 1, |_| true),
                 Act::PinataLooted => self.feed(session, Feed::PinataLooted, 1, |_| true),
                 Act::Fished(prefab) => {
-                    let caught = libretrv_world::adventures::Event::Fished { prefab: &prefab };
+                    let content = Arc::clone(self.registry.content());
+                    let tags = content
+                        .fishing
+                        .fish(&prefab)
+                        .map_or(&[][..], |fish| &fish.tags);
+                    let caught = libretrv_world::adventures::Event::Fished {
+                        prefab: &prefab,
+                        tags,
+                    };
                     self.adventure_event(session, &caught);
                     self.feed(session, Feed::Fished, 1, |_| true);
                 }
+                // Magic Find's dry run: each piece it tried adds one, a raise starts it over.
+                Act::PiecesDealt {
+                    pieces,
+                    after_raise,
+                } => {
+                    let feed = Feed::PiecesSinceMagicFind;
+                    match after_raise {
+                        Some(after) => self.set_feed(session, feed, after.into()),
+                        None => self.feed(session, feed, pieces.into(), |_| true),
+                    }
+                }
                 Act::Killed { prefab, tags } => {
+                    let invader = libretrv_world::invasions::INVADER_TAG;
+                    if tags.iter().any(|tag| tag == invader) {
+                        self.feed(session, Feed::InvaderKilled, 1, |_| true);
+                    }
+                    let boss = libretrv_world::spawner::WORLD_BOSS_TAG;
+                    if tags.iter().any(|tag| tag == boss) {
+                        self.feed(session, Feed::WorldBossKilled, 1, |_| true);
+                    }
                     let killed = libretrv_world::adventures::Event::Killed {
                         prefab: &prefab,
                         tags: &tags,
                     };
                     self.adventure_event(session, &killed);
+                }
+                Act::GemStatsFull { stats, whole } => {
+                    self.feed(session, Feed::GemStatsFull, stats.into(), |_| true);
+                    if whole {
+                        self.feed(session, Feed::GemsFull, 1, |_| true);
+                    }
+                }
+                Act::DelveCleared { kind, depth } => {
+                    let takes = |c: &Counted| c.delve.is_none_or(|k| k == kind);
+                    self.feed(session, Feed::DelveCleared, 1, takes);
+                    self.raise_feed(session, Feed::DelveDepth, depth.into(), takes);
+                }
+                Act::FiveStarCleared { in_time } => {
+                    self.feed(session, Feed::FiveStarCleared, 1, |_| true);
+                    if in_time {
+                        self.feed(session, Feed::FiveStarInTime, 1, |_| true);
+                    }
+                }
+                Act::FiveStarWave { wave } => {
+                    self.feed(session, Feed::FiveStarWave, 1, |_| true);
+                    self.raise_feed(session, Feed::FiveStarBestWave, wave.into(), |_| true);
                 }
             }
         }
@@ -867,6 +1117,29 @@ impl WorldHost {
         }
         if let Some(act) = feed.act() {
             self.count_act(session, act, n);
+        }
+    }
+
+    /// Raises each counter of `session`'s player that `feed` moves and whose filter `takes` to
+    /// `value`, a best ([`Tally::raise`]).
+    fn raise_feed(
+        &mut self,
+        session: SessionId,
+        feed: Feed,
+        value: i64,
+        takes: impl Fn(&Counted) -> bool,
+    ) {
+        let member = self.members.get_mut(&session);
+        if let Some(tally) = member.and_then(|member| member.tally.as_mut()) {
+            tally.raise(feed, value, takes);
+        }
+    }
+
+    /// Sets each counter of `session`'s player that `feed` moves to `value`, no gain of a score.
+    fn set_feed(&mut self, session: SessionId, feed: Feed, value: i64) {
+        let member = self.members.get_mut(&session);
+        if let Some(tally) = member.and_then(|member| member.tally.as_mut()) {
+            tally.due |= tally.set(feed, value, false);
         }
     }
 

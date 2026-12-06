@@ -17,6 +17,22 @@
 //! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`) |
 //! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
 //! | `statTotal` | the player's power rank at each change (`tally`), the one stat a step names |
+//! | `classlevel`, `mastery` | the highest class level after each level change (`WorldHost::follow_level`), the TRV mastery level at each rise (`progress`); either held at the player's standing |
+//! | `quest` | a quest chest's credit (`tally`), unnamed, at the world's zone level |
+//! | `equipGem` | a gem socketed (`WorldHost::gem_request`) |
+//! | `itemUpgrade`, `upgradematerial` | a forge's upgrade, by its `KItemUpgradeType` and the materials its cost took (`forge`) |
+//! | `subclassequipped` | a subclass set (`subclass`) |
+//! | `tomelevel` | a tome's fill at a quest chest (`star_bar`) |
+//! | `collectionUnlock` | a collectable unlocked in play, by its type and key (`unlocks`) |
+//! | `trigger` | an effect holding an objective trigger (0x392) on the player, by its key ([`WorldHost::objective_effect`]) |
+//! | `jump`, `walk` | each `BeginJumpWithId`; the blocks moved, told each [`WALK_STEP`] |
+//! | `challengeCompleted` | a level of an hourly challenge reached (`tally`) |
+//! | `mount` (a set's part) | as `mounttype` |
+//!
+//! The effects 0x854 and 0x856 (103-475, the welcome-back ones) take away the held steps they name
+//! and track the step they name ([`WorldHost::objective_effect`]). At a step's completion the
+//! TitleService's titles whose rule is a `personalobjective` of it are granted (the expertise
+//! threads' last steps; FACT, the service's rules), with no catch-up for steps done before.
 //!
 //! The begin on a `scriptable` NPC (a Qubesly), the Rally Blade or a hub board stands unanswered,
 //! as the official server left it (OBSERVED, 3 of 3 Qubesly begins, the Rally Blade's and the
@@ -39,7 +55,7 @@ use std::time::Instant;
 use libretrv_codec::RawMessage;
 use serde::Deserialize;
 
-use libretrv_content::tables::{Objective, profession};
+use libretrv_content::tables::{Objective, ObjectiveChange, profession};
 use libretrv_store::{AccountId, Actor, Store, WorldKind};
 use libretrv_world::adventures::{Adventurer, Event};
 use libretrv_world::golden_thread::{ThreadData, ThreadStart};
@@ -48,8 +64,9 @@ use tracing::{debug, info, warn};
 
 use super::adventures::ADVENTURES_KEY;
 use super::{Delivery, WorldHost};
-use crate::protocol::objectives;
+use crate::protocol::{self, objectives};
 use crate::world::content::{RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, spawn_prefab};
+use libretrv_content::tables::Param;
 
 /// Whether `account` was made under the official new-account start
 /// ([`libretrv_world::new_start::is_new_start`]); an account whose profile does not read is no
@@ -95,6 +112,10 @@ pub(super) struct Standing {
     skills: Option<[u32; libretrv_world::crafting::PROFESSIONS]>,
     /// Its stats' totals by stat type, while it is in a world.
     stats: Vec<i64>,
+    /// Its highest class level, while it is in a world.
+    level: i64,
+    /// Its TRV mastery level.
+    mastery: i64,
     content: Arc<libretrv_world::WorldContent>,
 }
 
@@ -130,6 +151,8 @@ impl Standing {
                     .and_then(|at| usize::try_from(*at).ok());
                 stat.and_then(|at| self.stats.get(at).copied()).unwrap_or(0)
             }
+            "classlevel" => self.level,
+            "mastery" => self.mastery,
             _ => 0,
         }
     }
@@ -192,14 +215,20 @@ fn step_named(steps: &[String], name: &str) -> Option<usize> {
     exact.or_else(|| steps.iter().position(numbered))
 }
 
-/// The `requestWorld` name of a world of `kind`; `None` for a kind no thread step names.
-fn world_name(kind: WorldKind) -> Option<&'static str> {
+/// The `requestWorld` name of a world of `kind` and the place it is (its f2); `None` for a kind no
+/// thread step names. The Shadow Tower's lobby is an adventure world's `shadowtower_lobby` (FACT,
+/// `expertise_gems_18` names it under `Adventure`).
+fn world_name(kind: WorldKind) -> Option<(&'static str, Option<&'static str>)> {
     match kind {
-        WorldKind::Hub => Some("Hub"),
-        WorldKind::Adventure => Some("Adventure"),
+        WorldKind::Hub => Some(("Hub", None)),
+        WorldKind::Adventure => Some(("Adventure", None)),
+        WorldKind::TowerLobby => Some(("Adventure", Some("shadowtower_lobby"))),
         _ => None,
     }
 }
+
+/// How many blocks a player walks between two `walk` events (ours).
+pub(super) const WALK_STEP: f32 = 10.0;
 
 impl WorldHost {
     /// What `account`'s player stands at, live when it is in a world, else as the store keeps its
@@ -216,6 +245,8 @@ impl WorldHost {
                 .unwrap_or_default(),
             skills: Some(self.stored_crafting(store, account).skills()),
             stats: Vec::new(),
+            level: 0,
+            mastery: i64::from(self.stored_mastery(store, account).level),
             content: Arc::clone(self.registry.content()),
         }
     }
@@ -237,6 +268,8 @@ impl WorldHost {
                     .map(|stat| stats.integer(stat))
                     .collect()
             }),
+            level: self.highest_level(session),
+            mastery: member.map_or(0, |member| i64::from(member.mastery.level)),
             content: Arc::clone(self.registry.content()),
         }
     }
@@ -251,8 +284,13 @@ impl WorldHost {
     ) -> bool {
         let data = ThreadData::builtin();
         let book = Arc::clone(&self.registry.content().activities);
+        // A thread an older account was once given whole that it now begins is given again.
+        let lacks = |thread: &String| {
+            !adventurer.has_thread(thread)
+                || (!data.old_done(thread) && adventurer.given_whole(&book, thread, data.done_ms))
+        };
         let missing: Vec<&String> = (data.threads.iter())
-            .filter(|thread| !adventurer.has_thread(thread) && book.threads.contains_key(*thread))
+            .filter(|thread| book.threads.contains_key(*thread) && lacks(thread))
             .collect();
         if missing.is_empty() {
             return false;
@@ -277,6 +315,8 @@ impl WorldHost {
                     ThreadStart::At(&data.start)
                 }
                 (true, Some(first)) => ThreadStart::At(first),
+                // An older account begins every thread but the guide's (module docs).
+                (false, Some(first)) if !data.old_done(thread) => ThreadStart::At(first),
                 _ => ThreadStart::Done(data.done_ms),
             };
             let tracked = (thread.as_str(), data.tracked.as_str());
@@ -330,11 +370,195 @@ impl WorldHost {
         let Some(world) = world.map(libretrv_world::Instance::world) else {
             return;
         };
-        let Some(kind) = world_name(world.kind) else {
+        let Some((kind, place)) = world_name(world.kind) else {
             return;
         };
         let zone = world.tier.map_or(0, i64::from);
-        self.adventure_event(session, &Event::Entered { kind, zone });
+        self.adventure_event(session, &Event::Entered { kind, zone, place });
+    }
+
+    /// The highest level of `session`'s player's classes; 0 out of a world.
+    pub(super) fn highest_level(&self, session: SessionId) -> i64 {
+        let progress = self.registry.player_progress(session).unwrap_or_default();
+        let levels = progress.values().map(|progress| i64::from(progress.level));
+        levels.max().unwrap_or(0)
+    }
+
+    /// `session`'s player's class levels changed: its `classlevel` steps move to its highest.
+    pub(super) fn level_reached(&mut self, session: SessionId) {
+        let level = self.highest_level(session);
+        self.adventure_event(session, &Event::ClassLevel { level });
+    }
+
+    /// `session`'s player moved from `from` to `to`: every [`WALK_STEP`] blocks walked on the
+    /// ground move its `walk` steps (ours; a leap of more than a step, a teleport, counts
+    /// nothing).
+    pub(super) fn walked(&mut self, session: SessionId, to: [f32; 3]) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let (from, carried) = member.walk.unwrap_or((to, 0.0));
+        let [dx, dz] = [to[0] - from[0], to[2] - from[2]];
+        let step = (dx * dx + dz * dz).sqrt();
+        let carried = if step < WALK_STEP {
+            carried + step
+        } else {
+            carried
+        };
+        let whole = (carried / WALK_STEP).floor();
+        member.walk = Some((to, carried - whole * WALK_STEP));
+        if whole >= 1.0 {
+            let blocks = (whole * WALK_STEP) as i64;
+            self.adventure_event(session, &Event::Walked { blocks });
+        }
+    }
+
+    /// What an effect on `session`'s player asks of its objectives ([`ObjectiveChange`]):
+    /// a `trigger` moved by its key, the held steps an 0x854 names taken away, the step an 0x856
+    /// names tracked; each told in one own update.
+    pub(super) fn objective_effect(&mut self, session: SessionId, change: &ObjectiveChange) {
+        match change {
+            ObjectiveChange::Trigger(key) => {
+                self.adventure_event(session, &Event::Triggered { key });
+            }
+            ObjectiveChange::Remove(ids) => {
+                let Some(member) = self.members.get_mut(&session) else {
+                    return;
+                };
+                let own = member.entity.0;
+                let Some(adventurer) = member.adventurer.as_mut() else {
+                    return;
+                };
+                let mut frame = Vec::new();
+                for id in ids {
+                    let was = adventurer.tracked.eq_ignore_ascii_case(id);
+                    if let Some(held) = adventurer.abandon(id) {
+                        let count = adventurer.held.len();
+                        frame.push(objectives::removed(own, &held.id, count, was));
+                    }
+                }
+                if !frame.is_empty() {
+                    member.adventures_moved = true;
+                    self.deliver_frame(session, frame, Delivery::Reliable);
+                }
+            }
+            ObjectiveChange::Track(id) => {
+                let Some(member) = self.members.get_mut(&session) else {
+                    return;
+                };
+                let own = member.entity.0;
+                let Some(adventurer) = member.adventurer.as_mut() else {
+                    return;
+                };
+                let held = adventurer.get(id).filter(|held| !held.done);
+                let Some(id) = held.map(|held| held.id.clone()) else {
+                    return;
+                };
+                if adventurer.tracked != id {
+                    adventurer.tracked.clone_from(&id);
+                    member.adventures_moved = true;
+                    let frame = vec![objectives::tracked(own, &id)];
+                    self.deliver_frame(session, frame, Delivery::Reliable);
+                }
+            }
+        }
+    }
+
+    /// Keeps a quest's end that `event` tells `to`'s world (a dungeon boss's, a Cursed Skulls', a
+    /// Dark Heart's, at the end itself), once per world: its quest's cell and region shape, which
+    /// 0xC6 f6 lists ([`WorldHost::quest_done_insert`]). A kill quest's cell is its own, a skulls'
+    /// or a heart's the cell of its rewards (ours: their events name no other).
+    pub(super) fn note_quest_end(&mut self, to: SessionId, event: &libretrv_world::WorldEvent) {
+        use libretrv_world::WorldEvent;
+        let cell = |at: [f32; 3]| at.map(|v| v.floor() as i32);
+        let (quest, at, shape) = match event {
+            WorldEvent::KillQuestEnded { quest, .. } => {
+                (quest.quest, quest.at, protocol::kill_shape(quest.role))
+            }
+            WorldEvent::QuestChanged {
+                quest,
+                stage: libretrv_world::skulls::Stage::Ended { granted: Some(at) },
+                ..
+            } => (*quest, cell(*at), protocol::ASSAULT_SHAPE),
+            WorldEvent::HeartChanged {
+                quest,
+                change:
+                    libretrv_world::dark_hearts::HeartChange::Ended {
+                        granted: Some(at), ..
+                    },
+                ..
+            } => (*quest, cell(*at), protocol::HEART_QUEST_SHAPE),
+            _ => return,
+        };
+        let Some(world) = self.registry.world_of(to) else {
+            return;
+        };
+        let registry = &self.registry;
+        self.quests_done
+            .retain(|world, _| registry.instance(*world).is_some());
+        let done = self.quests_done.entry(world).or_default();
+        done.entry(quest.0).or_insert((at, shape));
+    }
+
+    /// The 0xC6 insert of the quest `quest`'s end in `to`'s world, kept by
+    /// [`WorldHost::note_quest_end`]; `None` without the service or the end.
+    pub(super) fn quest_done_insert(&self, to: SessionId, quest: u64) -> Option<RawMessage> {
+        let service = self.entry.service_holding(protocol::WORLD_QUESTS)?;
+        let done = self.quests_done.get(&self.registry.world_of(to)?)?;
+        let &(at, shape) = done.get(&quest)?;
+        Some(protocol::world_quests_done(
+            service,
+            done.len(),
+            &[(quest, at, shape)],
+        ))
+    }
+
+    /// Every quest ended in `session`'s world before its player came, inserted into its 0xC6 f6
+    /// at its client's load: the entry's service lists none.
+    pub(super) fn quests_done_at_load(&mut self, session: SessionId) {
+        let Some(service) = self.entry.service_holding(protocol::WORLD_QUESTS) else {
+            return;
+        };
+        let world = self.registry.world_of(session);
+        let Some(done) = world.and_then(|world| self.quests_done.get(&world)) else {
+            return;
+        };
+        let all: Vec<(u64, [i32; 3], i64)> = (done.iter())
+            .map(|(quest, (at, shape))| (*quest, *at, *shape))
+            .collect();
+        let frame = vec![protocol::world_quests_done(service, all.len(), &all)];
+        self.deliver_frame(session, frame, Delivery::Reliable);
+    }
+
+    /// The TitleService's titles whose rule is a `personalobjective` of `id`, granted to `account`
+    /// at its completion (module docs).
+    pub(super) fn objective_titles(&mut self, store: &mut Store, account: AccountId, id: &str) {
+        let names =
+            |param: &Param| matches!(param, Param::Text(key) if key.eq_ignore_ascii_case(id));
+        let earned: Vec<String> = (self.titles.iter())
+            .filter(|title| {
+                title.requirement.as_ref().is_some_and(|rule| {
+                    rule.kind == "personalobjective" && rule.fields.iter().any(|(_, p)| names(p))
+                })
+            })
+            .map(|title| title.id.clone())
+            .collect();
+        if earned.is_empty() {
+            return;
+        }
+        let now = self.registry.wall_ms(Instant::now());
+        let granted = self.change_titles(store, account, |store| {
+            for title in &earned {
+                store.titles().grant(account, title, now)?;
+            }
+            Ok(())
+        });
+        match granted {
+            Ok(()) => {
+                info!(account = %account, objective = id, titles = earned.len(), "titles earned")
+            }
+            Err(error) => warn!(account = %account, %error, "an objective's titles not granted"),
+        }
     }
 
     /// Grants `session`'s player the class experience of the completion of `step`
@@ -576,8 +800,11 @@ impl WorldHost {
         Some(inventory.usable(id)?.2.item.prefab.clone())
     }
 
-    /// The `itemconsumed` objectives `session`'s player's use of an item of `prefab` moves.
+    /// The `itemconsumed` objectives `session`'s player's use of an item of `prefab` moves, and the
+    /// `interacted` ones that name the item (INFERRED: every item an `interacted` names is one used,
+    /// `adv_daily_delve_opencache` a Delver's Cache, FACT).
     pub(super) fn consumed_objectives(&mut self, session: SessionId, prefab: &str) {
+        self.adventure_event(session, &Event::Interacted { prefab });
         let content = Arc::clone(self.registry.content());
         let tags = (content.items.get(prefab)).map_or_else(Vec::new, |item| item.tags.clone());
         self.adventure_event(

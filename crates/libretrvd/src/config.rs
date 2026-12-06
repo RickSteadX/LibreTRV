@@ -338,6 +338,10 @@ pub struct ListenConfig {
     /// loopback, private or tailnet address only; empty, the default, serves none.
     #[serde(default)]
     pub auth: Vec<SocketAddr>,
+    /// The metrics scrape endpoint (`GET /metrics`, Prometheus text, `crate::operations`),
+    /// `ip:port`, on a loopback, private or tailnet address only; empty, the default, serves none.
+    #[serde(default)]
+    pub metrics: Vec<SocketAddr>,
 }
 
 /// `world`.
@@ -370,6 +374,16 @@ pub struct WorldConfig {
     /// when a player comes back, at some CPU then. Off by default; on for a small machine.
     #[serde(default)]
     pub shed_on_rest: bool,
+    /// Whether the Chaos Forge's weekly event (`itemupgradepicknewstats`) is on: each entry lists
+    /// it as this week's, and a Chaos Forge forging then changes a piece's second stat too. Off by
+    /// default (ours); a calendar may turn it by the week instead.
+    #[serde(default)]
+    pub chaos_forge_event: bool,
+    /// Whether a move far past the player's speed with no teleport, respawn or interaction before
+    /// it is put back (`Correct`) once; any move past it is logged and counted either way, and
+    /// told to the chat admins. On by default (ours, owner decision 1: log-only checks, no kicks).
+    #[serde(default = "default_snap_back")]
+    pub snap_back: bool,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
     pub public_world_address: String,
     /// Where the block palette and the class table come from. trvd builds its players from the
@@ -447,6 +461,15 @@ pub struct WorldConfig {
     /// force, only while it is listed. Empty (the default), none is.
     #[serde(default)]
     pub live_events: Vec<String>,
+    /// The yearly event calendar (data/events.yaml, `crate::world::content::Calendar`): its
+    /// events in the schedule and the Welcome screen, its live events in the worlds made, its
+    /// seasons, bonuses and invasions. On by default; off, only `live_events` and `bonuses` are.
+    #[serde(default = "default_calendar")]
+    pub calendar: bool,
+    /// Bonuses on all the time beside the calendar's (data/events.yaml `bonuses`:
+    /// `double_star_bar`, `bonus_week`, `free_listing`, ...). Empty by default.
+    #[serde(default)]
+    pub bonuses: Vec<String>,
     /// Read but no longer used: the store's books `trvcap product-books` once cut from a capture.
     /// The store answers from its class table and data/store.yaml. The key can go
     /// ([`Config::warnings`]).
@@ -456,6 +479,12 @@ pub struct WorldConfig {
     /// read at start over its rows. Absent (the default), the store sells data/store.yaml's rows.
     #[serde(default)]
     pub store: Option<PathBuf>,
+    /// A folder whose world data files (`libretrv_world::data::Data::FILES`: tuning.yaml,
+    /// loot.yaml, mobs.yaml, ...) trvd reads in place of the built-in ones, at start and at each
+    /// `trvctl server reload` (`crate::reload`); a file it lacks is the built-in one. Absent (the
+    /// default), the built-in files alone.
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
     /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
     /// ([`crate::world::columns`]). Off by default.
     #[serde(default)]
@@ -492,9 +521,9 @@ pub struct WorldConfig {
     /// world's stored edits behind the plaza then sit on other ground.
     #[serde(default)]
     pub map_seed: u64,
-    /// The hub's plaza ([`HubPlazaKind`]): `blueprint`, the default, the dungeon archive's
-    /// `e_g_start_cs` written over the plaza's columns (`libretrv_world::hub_plaza`), with
-    /// `world.dungeon_archive` and `map_beyond: generated`; `captured` the captured plaza.
+    /// The hub's plaza ([`HubPlazaKind`]): `captured`, the default, the plaza as captured;
+    /// `blueprint` the dungeon archive's `e_g_start_cs` written over the plaza's columns
+    /// (`libretrv_world::hub_plaza`), with `world.dungeon_archive` and `map_beyond: generated`.
     #[serde(default)]
     pub hub_plaza: HubPlazaKind,
     /// The geode hub trvd serves from the atlas and its portals (`crate::travel`). Absent, the
@@ -545,9 +574,10 @@ pub enum PlayerDeath {
 #[serde(rename_all = "lowercase")]
 pub enum HubPlazaKind {
     /// The archive's plaza blueprint, where the archive holds it; the captured plaza otherwise.
-    #[default]
     Blueprint,
-    /// The plaza as captured.
+    /// The plaza as captured, the default: the archive's blueprint is not the plaza of the
+    /// 2026-12-05 hub (docs/worldgen.md section 1).
+    #[default]
     Captured,
 }
 
@@ -584,12 +614,50 @@ pub struct StoreConfig {
     /// SQLite database file.
     #[serde(default = "default_db_path")]
     pub db_path: PathBuf,
+    /// The folder of the database's backups (`trvctl server backup`); `backups` beside the
+    /// database when absent.
+    #[serde(default)]
+    pub backup_dir: Option<PathBuf>,
+    /// The newest backups kept, 1 to 1000.
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: u32,
+    /// Hours between automatic backups, 0 to 168; 0, the default, writes none.
+    #[serde(default)]
+    pub backup_every_h: u32,
+    /// Days the item ledger keeps each account's item moves (`trvctl economy`), 1 to 3650.
+    #[serde(default = "default_item_log_days")]
+    pub item_log_days: u32,
+}
+
+fn default_item_log_days() -> u32 {
+    30
+}
+
+fn default_backup_keep() -> u32 {
+    7
 }
 
 impl Default for StoreConfig {
     fn default() -> Self {
         Self {
             db_path: default_db_path(),
+            backup_dir: None,
+            backup_keep: default_backup_keep(),
+            backup_every_h: 0,
+            item_log_days: default_item_log_days(),
+        }
+    }
+}
+
+impl StoreConfig {
+    /// The backups' plan (`crate::moderation`).
+    #[must_use]
+    pub fn backup_plan(&self) -> crate::moderation::BackupPlan {
+        crate::moderation::BackupPlan {
+            dir: self.backup_dir.clone(),
+            keep: usize::try_from(self.backup_keep).unwrap_or(usize::MAX),
+            every: (self.backup_every_h > 0)
+                .then(|| Duration::from_secs(u64::from(self.backup_every_h) * 3600)),
         }
     }
 }
@@ -608,6 +676,22 @@ pub struct AdminConfig {
     /// `!` are admin commands (`!help` lists them); empty, the default, turns chat commands off.
     #[serde(default)]
     pub chat_accounts: Vec<i64>,
+    /// The moderator socket, served while `mod_group` is set: the moderation methods alone
+    /// (`libretrv_admin::MODERATOR_METHODS`), for its group and the admin socket's peers.
+    #[serde(default = "default_mod_socket")]
+    pub mod_socket: PathBuf,
+    /// Group whose members moderate through `mod_socket` (`null`, the default: no moderator
+    /// socket).
+    #[serde(default)]
+    pub mod_group: Option<String>,
+    /// Local account ids whose `!` chat lines are moderation commands alone (`!kick`, `!mute`,
+    /// `!ban`, `!reports` ...); `chat_accounts` hold them too.
+    #[serde(default)]
+    pub moderators: Vec<i64>,
+    /// Days the address of each login is kept for an account's alt links (`account.record`,
+    /// `access.deny --account`); 0 keeps none. Ours: 30.
+    #[serde(default = "default_address_days")]
+    pub address_days: u32,
 }
 
 impl Default for AdminConfig {
@@ -616,6 +700,10 @@ impl Default for AdminConfig {
             socket: default_admin_socket(),
             group: default_admin_group(),
             chat_accounts: Vec::new(),
+            mod_socket: default_mod_socket(),
+            mod_group: None,
+            moderators: Vec::new(),
+            address_days: default_address_days(),
         }
     }
 }
@@ -755,6 +843,17 @@ pub struct LimitsConfig {
     /// Milliseconds after which a session may send one more chat line, up to `chat_burst`.
     #[serde(default = "default_chat_refill_ms")]
     pub chat_refill_ms: u64,
+    /// The most players logged in at once; a login past it waits in the login queue, told its
+    /// place, until one leaves. Staff and `admin.chat_accounts` pass it. 0, the default, sets no
+    /// cap and no queue.
+    #[serde(default)]
+    pub max_players: u32,
+    /// The most players in one hub, adventure world or Sky Realm, those on their way in among
+    /// them: the next goes to another world of its kind with room, made for it when there is none,
+    /// which ends once empty. A join of a full world by its id is refused `$WorldFullError`. 64 by
+    /// default (the owner's "up to 64 players per world"); 0 sets no cap.
+    #[serde(default = "default_world_players")]
+    pub world_players: u32,
 }
 
 impl Default for LimitsConfig {
@@ -768,8 +867,16 @@ impl Default for LimitsConfig {
             chat_line: default_chat_line(),
             chat_burst: default_chat_burst(),
             chat_refill_ms: default_chat_refill_ms(),
+            max_players: 0,
+            world_players: default_world_players(),
         }
     }
+}
+
+fn default_world_players() -> u32 {
+    crate::Limits::default()
+        .world_players
+        .map_or(0, |cap| u32::try_from(cap).unwrap_or(u32::MAX))
 }
 
 /// `timeouts`, in seconds.
@@ -847,6 +954,14 @@ fn default_map_deflate() -> bool {
     true
 }
 
+fn default_calendar() -> bool {
+    true
+}
+
+fn default_snap_back() -> bool {
+    true
+}
+
 fn default_new_account_start() -> bool {
     true
 }
@@ -877,6 +992,14 @@ fn default_admin_socket() -> PathBuf {
 
 fn default_admin_group() -> Option<String> {
     Some("trvd-admin".to_owned())
+}
+
+fn default_mod_socket() -> PathBuf {
+    PathBuf::from(libretrv_admin::DEFAULT_MOD_SOCKET_PATH)
+}
+
+fn default_address_days() -> u32 {
+    30
 }
 
 /// Loopback only: nobody else can connect until the configuration says so.
@@ -1104,6 +1227,7 @@ impl Config {
         self.check_limits(&mut issues);
         self.check_timeouts(&mut issues);
         self.check_telemetry(&mut issues);
+        self.check_store(&mut issues);
         self.check_network(&mut issues);
         self.check_auth(&mut issues);
         issues.0
@@ -1130,6 +1254,31 @@ impl Config {
             && let Err(why) = check_public_url(url)
         {
             issues.push("auth.public_url", why);
+        }
+        for (index, addr) in self.listen.metrics.iter().enumerate() {
+            let key = format!("listen.metrics[{index}]");
+            if addr.port() == 0 {
+                issues.push(key, "port 0 is not allowed: the scraper names the port");
+            } else if !is_private_address(addr.ip()) {
+                issues.push(
+                    key,
+                    format!(
+                        "{} is not a loopback, private or tailnet address",
+                        addr.ip()
+                    ),
+                );
+            }
+        }
+        if !(1..=3650).contains(&self.store.item_log_days) {
+            issues.push("store.item_log_days", "must be 1 to 3650");
+        }
+        if let Some(dir) = &self.world.data_dir
+            && !dir.is_dir()
+        {
+            issues.push(
+                "world.data_dir",
+                format!("{} is not a folder", dir.display()),
+            );
         }
         for (index, addr) in self.listen.auth.iter().enumerate() {
             let key = format!("listen.auth[{index}]");
@@ -1293,6 +1442,8 @@ impl Config {
     /// The `limits` and `timeouts` sections as the server uses them.
     #[must_use]
     pub fn runtime_limits(&self) -> (crate::Limits, crate::Timeouts) {
+        // A cap of 0 is none.
+        let cap = |n: u32| (n > 0).then(|| usize::try_from(n).unwrap_or(usize::MAX));
         let limits = crate::Limits {
             connections_per_ip: self.limits.connections_per_ip,
             max_client_frame: self.limits.max_client_frame,
@@ -1304,6 +1455,8 @@ impl Config {
                 burst: self.limits.chat_burst,
                 refill: Duration::from_millis(self.limits.chat_refill_ms),
             },
+            max_players: cap(self.limits.max_players),
+            world_players: cap(self.limits.world_players),
         };
         let timeouts = crate::Timeouts {
             login: Duration::from_secs(self.timeouts.login),
@@ -1453,6 +1606,19 @@ impl Config {
                 );
             }
         }
+        for bonus in &world.bonuses {
+            if crate::world::content::Bonus::named(bonus).is_none() {
+                let data = crate::world::content::CalendarData::builtin();
+                let known: Vec<String> = (data.bonuses.keys())
+                    .filter_map(|bonus| serde_norway::to_string(bonus).ok())
+                    .map(|name| name.trim().to_owned())
+                    .collect();
+                issues.push(
+                    "world.bonuses",
+                    format!("{bonus:?} is not a bonus trvd knows ({})", known.join(", ")),
+                );
+            }
+        }
         issues.empty_paths(&[(
             "world.store",
             &world.store,
@@ -1546,16 +1712,40 @@ impl Config {
                 "must be a group name (or null for no admin group)",
             );
         }
-        let mut seen = HashSet::new();
-        for (index, id) in self.admin.chat_accounts.iter().enumerate() {
-            let key = format!("admin.chat_accounts[{index}]");
-            if *id < 1 {
+        if let Some(group) = &self.admin.mod_group
+            && (group.is_empty() || group.contains([':', '\n', '\0']))
+        {
+            issues.push(
+                "admin.mod_group",
+                "must be a group name (or null for no moderator socket)",
+            );
+        }
+        if self.admin.mod_group.is_some() {
+            if self.admin.mod_socket.as_os_str().len() > 107 {
                 issues.push(
-                    key,
-                    "must be a local account id, 1 or more (`trvctl account list`, column ID)",
+                    "admin.mod_socket",
+                    "is longer than a Unix socket path may be (107 bytes)",
                 );
-            } else if !seen.insert(*id) {
-                issues.push(key, format!("account {id} is listed twice"));
+            }
+            if self.admin.mod_socket == self.admin.socket {
+                issues.push("admin.mod_socket", "must not be admin.socket");
+            }
+        }
+        for (list, ids) in [
+            ("chat_accounts", &self.admin.chat_accounts),
+            ("moderators", &self.admin.moderators),
+        ] {
+            let mut seen = HashSet::new();
+            for (index, id) in ids.iter().enumerate() {
+                let key = format!("admin.{list}[{index}]");
+                if *id < 1 {
+                    issues.push(
+                        key,
+                        "must be a local account id, 1 or more (`trvctl account list`, column ID)",
+                    );
+                } else if !seen.insert(*id) {
+                    issues.push(key, format!("account {id} is listed twice"));
+                }
             }
         }
     }
@@ -1633,6 +1823,17 @@ impl Config {
                 "limits.chat_refill_ms",
                 format!("must be 1 to {CHAT_REFILL_MS_MAX}"),
             );
+        }
+    }
+
+    fn check_store(&self, issues: &mut Issues) {
+        let store = &self.store;
+        issues.empty_paths(&[("store.backup_dir", &store.backup_dir, "a directory")]);
+        if !(1..=1000).contains(&store.backup_keep) {
+            issues.push("store.backup_keep", "must be 1 to 1000");
+        }
+        if store.backup_every_h > 168 {
+            issues.push("store.backup_every_h", "must be 0 to 168");
         }
     }
 

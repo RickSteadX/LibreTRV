@@ -337,7 +337,11 @@ impl Registry {
         if !(1..=rules.max_price).contains(&ask.price) {
             return Err(MarketRefusal::BadPrice);
         }
-        let fee = content.auction.tax.fee(ask.price).max(0);
+        let fee = if self.bonuses().free_listing {
+            0
+        } else {
+            content.auction.tax.fee(ask.price).max(0)
+        };
         let fee_held = player.inventory.crafting_count(currency);
         if fee_held < u64::try_from(fee).unwrap_or(u64::MAX) {
             return Err(MarketRefusal::CannotAffordFee);
@@ -524,7 +528,8 @@ impl Registry {
             let held = item_limits::held(store, buyer, &player.inventory, &listing.prefab);
             let held = held.map_err(|_| MarketRefusal::Store)?;
             let limits = self.item_limits();
-            if !limits.admits(&listing.prefab, held, u64::from(listing.count)) {
+            let expansion = self.expansion(buyer, &listing.prefab);
+            if !limits.admits(&listing.prefab, held, u64::from(listing.count), expansion) {
                 return Err(MarketRefusal::OverLimit);
             }
         }

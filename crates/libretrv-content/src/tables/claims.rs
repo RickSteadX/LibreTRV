@@ -11,7 +11,10 @@
 //! `PLAYERCLASS_BARD`); a `ClaimPoints` gives the cubits of field 0 after it, the raw int (its texts
 //! name that amount, `$meta_rewardId_11_description` "500 Cubits"); a `ClaimPrefab` lists its
 //! items in field 0 of the object, each a prefab and a count; a `ClaimCompound` lists claims in
-//! field 0 of the object, each its type, its text, then its own fields (`quest_star_bar`).
+//! field 0 of the object, each its type, its text, then its own fields (`quest_star_bar`); a
+//! `ClaimTitleColor` gives the name colour (`KPlayerTitleColorType`) of field 0 after it for the
+//! template's seconds (FACT, `prefabs/claim/titles.binfab`: the leaderboard prizes 604,800 s, the
+//! friend phones' 86,400 and 43,200; INFERRED that those seconds are the colour's).
 
 use std::collections::BTreeMap;
 
@@ -40,6 +43,8 @@ pub struct Claim {
     pub points: u32,
     /// The items it gives, each with its count.
     pub items: Vec<(String, u32)>,
+    /// The name colour a `ClaimTitleColor` gives, `KPlayerTitleColorType`.
+    pub title_colour: Option<i64>,
     /// The claim as the client reads it, every section, base first ([`template_claim`]); empty
     /// for a template not of that form.
     pub object: Vec<u8>,
@@ -115,6 +120,7 @@ impl Claim {
                     let count = item.get(1).and_then(Value::as_zigzag)?;
                     Some((item.str(0)?.to_owned(), u32::try_from(count).ok()?))
                 })),
+                ("ClaimTitleColor", 0) => self.title_colour = value.as_zigzag(),
                 ("ClaimCompound", 0) => {
                     for part in items(value).filter_map(Value::as_sections) {
                         let fields: Vec<_> =
@@ -367,6 +373,9 @@ mod tests {
         let leaflet = claims.get("leaflet_depths_chocolatealgae").unwrap();
         assert_eq!((leaflet.auto, leaflet.expires_in), (false, 86_400));
         assert!(claims.get("tome_flux").unwrap().auto);
+        // The mastery board's prize: name colour 4 for a week (FACT, prefabs/claim/titles).
+        let prize = claims.get("mastery_leaderboard_title").unwrap();
+        assert_eq!((prize.title_colour, prize.expires_in), (Some(4), 604_800));
         let tiers = StarBarTiers::load(&install).unwrap();
         assert_eq!(tiers.tiers.len(), 5);
         // The weekdays' stat rows: Wednesday's GemEfficiency +10, Saturday's two.

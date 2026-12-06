@@ -157,6 +157,8 @@ fn snare() -> EffectAdd<'static> {
             origin: OWN,
         }),
         rode: false,
+        look_of: None,
+        factor: None,
     }
 }
 
@@ -550,6 +552,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         life: None,
         trap: false,
         fishing: None,
+        gravity: None,
     };
     let birth = ability_entity_spawn(&icicle).unwrap();
     assert_eq!(birth.len(), 2, "the spawn and its spawner's settings");
@@ -664,6 +667,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         life: None,
         trap: false,
         fishing: None,
+        gravity: None,
     };
     let birth = ability_entity_spawn(&explosion).unwrap();
     assert_eq!(birth.len(), 1);
@@ -844,6 +848,7 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
         life: Some(3.0),
         trap: true,
         fishing: None,
+        gravity: None,
     };
     let birth = ability_entity_spawn(&fireball).unwrap();
     assert_eq!(birth.len(), 1, "the spawn alone");
@@ -898,6 +903,7 @@ fn a_spawn_its_spawner_turns_carries_the_whole_rotation_and_an_unturned_one_its_
             life: None,
             trap: false,
             fishing: None,
+            gravity: None,
         };
         let (_, _, run) = spawn_parts(&ability_entity_spawn(&spear).unwrap()[0]);
         let view = UpdateView::parse(&run).unwrap();

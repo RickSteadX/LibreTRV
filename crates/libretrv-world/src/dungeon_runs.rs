@@ -616,7 +616,7 @@ mod tests {
         assert_eq!(roster.elites, [[101, 71, -50], [102, 71, -50]]);
         assert_eq!(roster.enemies.len(), caps().enemies);
         assert_eq!(roster.enemies[0], [90, 71, -43]);
-        assert_eq!(roster.enemies[1], [92, 71, -43]);
+        assert_eq!(roster.enemies[1], [93, 71, -43]);
         // A lair's boss is its first quest spot.
         let roster = Roster::of(
             &dungeon(&[(3, [1, 1, 1]), (3, [2, 1, 1]), (1, [0, 1, 4])]),

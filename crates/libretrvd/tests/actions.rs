@@ -393,7 +393,8 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
         expect_action_update(&mut b.world).await.conveyance,
         Some((2, Some(13)))
     );
-    // The next jump ends the glide: A is on foot again, B sees the wings go.
+    // The next jump ends the glide: A is on foot again, B sees the wings go and the gliding
+    // 0x1EA deactivated.
     a.world
         .send(&client_event(
             a.entity,
@@ -406,6 +407,10 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
     assert_eq!(
         expect_event(&mut b.world).await.1,
         "DisableWingsMovement".to_owned()
+    );
+    assert_eq!(
+        expect_event(&mut b.world).await,
+        (a.entity, "Deactivate".to_owned(), Some(245), vec![])
     );
     assert_eq!(
         expect_action_update(&mut b.world).await.conveyance,
@@ -678,7 +683,7 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
 
     // A's class abilities hit B, who stands beside it at the spawn, until B dies. A lethal hit
     // first leaves it at 1: 0, then 1, then OnDeathSave. Only the next shows 0 alone, with no
-    // OnDeathSave, then the dying effects, its death screen and OnPlayerDeath.
+    // OnDeathSave, then the dying effects and OnPlayerDeath, no death screen event (OBSERVED PC).
     let mut saved = false;
     let mut died = None;
     for counter in 1..=12 {
@@ -709,7 +714,7 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
         }
     }
     assert!(saved, "B died unsaved");
-    let died = died.expect("B still lives after twelve abilities");
+    died.expect("B still lives after twelve abilities");
     let death: Vec<String> = events_until(&mut b.world, "OnPlayerDeath")
         .await
         .into_iter()
@@ -719,27 +724,13 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
         })
         .collect();
     assert_eq!(
-        death[death.len() - 3..],
-        ["PlayDyingEffects", "ShowDeathUI", "OnPlayerDeath"]
+        death[death.len() - 2..],
+        ["PlayDyingEffects", "OnPlayerDeath"]
     );
+    assert!(!death.iter().any(|name| name == "ShowDeathUI"), "{death:?}");
 
-    // The respawn gate opens respawn_delay later; B's client then asks, as its death screen's key
-    // does, and comes back at the spawn with its health whole; A sees it live again.
-    let combat = libretrv_world::data::Data::builtin()
-        .tuning()
-        .combat
-        .clone();
-    let gate = loop {
-        let message = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-        if reading::parse_respawn_gate(&message) == Some(true) {
-            break Instant::now();
-        }
-    };
-    assert!(
-        gate - died >= combat.respawn_delay - Duration::from_millis(100),
-        "{:?}",
-        gate - died
-    );
+    // Its gate open since its entry, B's client asks at once, as its death screen's key does,
+    // and comes back at the spawn with its health whole; A sees it live again.
     b.world
         .send(&client_event(
             b.entity,
@@ -748,24 +739,18 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
             Some(27),
         ))
         .await;
-    let back = events_until(&mut b.world, "ShowDeathUI").await;
+    let back = events_until(&mut b.world, "SetHealthLocal").await;
     let names: Vec<&str> = back.iter().map(|(_, name, _)| name.as_str()).collect();
     assert_eq!(
-        names[names.len() - 4..],
-        [
-            "TeleportTo",
-            "OnPlayerResurrect",
-            "SetHealthLocal",
-            "ShowDeathUI"
-        ]
+        names[names.len() - 3..],
+        ["TeleportTo", "OnPlayerResurrect", "SetHealthLocal"]
     );
     let spawn = harness.server().worlds()[0].spawn;
-    let Param::Vec3f(to) = &back[names.len() - 4].2[0] else {
-        panic!("TeleportTo's position: {:?}", back[names.len() - 4]);
+    let Param::Vec3f(to) = &back[names.len() - 3].2[0] else {
+        panic!("TeleportTo's position: {:?}", back[names.len() - 3]);
     };
     assert_eq!(to.map(|value| value.floor() as i32), spawn);
-    assert!(matches!(back[names.len() - 2].2[..], [Param::Int64(health)] if health > 0));
-    assert_eq!(back[names.len() - 1].2, [Param::Uint(0)]);
+    assert!(matches!(back[names.len() - 1].2[..], [Param::Int64(health)] if health > 0));
     let seen = events_until(&mut a.world, "OnPlayerResurrect").await;
     assert_eq!(seen.last().unwrap().0, b.entity);
 }

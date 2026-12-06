@@ -841,6 +841,7 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         "geode/geodevug_greater_gold",
         "giantlands",
         "giantlands_gold",
+        "prestige_prime",
         "tower/forge_big",
         "tower/forge_big_notrade",
     ];

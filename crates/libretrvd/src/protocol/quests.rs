@@ -712,3 +712,54 @@ pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
     }
     vec![rewards, entity_update(id, &[run.bytes()])]
 }
+
+/// The world quest service's component, `worldquestservice`'s 0xC6 (FACT: f5 a bigmap of
+/// `MasterQuestInfo`, f6 a bigmap of `QuestCompleteInfo {0: coordinate, 1: the quest's region
+/// shape, 2: int}` by quest entity id).
+pub const WORLD_QUESTS: u64 = 0xc6;
+
+/// A quest's region shape as 0xC6 f6 f1 names it ([`world_quests_done`]): its quest's 0xC0 f9
+/// f2 (OBSERVED: 4 and 5 beside the lesser and large dungeons' bosses' quests, 2 the rest, aw 30
+/// and na 11 inserts; FACT the enum, `None`, `SmallCylinder`, `MediumCylinder`, `LargeCylinder`,
+/// `DungeonRoom`, `DungeonBoss`, `DungeonMaster`).
+#[must_use]
+pub fn kill_shape(role: QuestRole) -> i64 {
+    kill_form(role).1
+}
+
+/// A Cursed Skulls quest's region shape (0xC6 f6 f1), its 0xC0 f9 f2's.
+pub const ASSAULT_SHAPE: i64 = REGION_SHAPE;
+
+/// A Dark Heart's quest's region shape (0xC6 f6 f1), its 0xC0 f9 f2's.
+pub const HEART_QUEST_SHAPE: i64 = HEART_SHAPE;
+
+/// The update of the world quest service `service` inserting each of `done`, `(quest, cell,
+/// shape)`, into 0xC6 f6, of `count` entries after them (OBSERVED, aw 30 and na 11 inserts at the
+/// quests' ends, one each: `ee06`, the element tag of the count, op 1, the quest's id, `{0: its
+/// cell, 1: its shape}`; f2 left out as the inserts leave it).
+#[must_use]
+pub fn world_quests_done(service: u64, count: usize, done: &[(u64, [i32; 3], i64)]) -> RawMessage {
+    use libretrv_content::binfab::Element;
+    use libretrv_content::varint::write_uleb;
+    let mut body = Vec::new();
+    write_uleb(Element::Composite(6).token(6), &mut body);
+    write_uleb(Element::Composite(2).token(count as u64), &mut body);
+    for &(quest, cell, shape) in done {
+        body.push(1);
+        write_uleb(zigzag(quest.cast_signed()), &mut body);
+        write_uleb(Element::Scalar(0xc).token(0), &mut body);
+        write_uleb(Element::Scalar(0).token(3), &mut body);
+        for value in cell {
+            write_uleb(zigzag(i64::from(value)), &mut body);
+        }
+        write_uleb(Element::Scalar(0).token(1), &mut body);
+        write_uleb(zigzag(shape), &mut body);
+        body.push(0x1e);
+    }
+    body.extend_from_slice(&[0x04, 0x00, 0x1e]);
+    let mut component = Vec::new();
+    write_uleb(WORLD_QUESTS, &mut component);
+    write_uleb(body.len() as u64, &mut component);
+    component.extend_from_slice(&body);
+    entity_update(service, &[component])
+}

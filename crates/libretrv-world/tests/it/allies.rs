@@ -5,17 +5,19 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use libretrv_store::{Actor, Store};
+use libretrv_content::tables::{DamageInfo, Modifier};
+use libretrv_store::{AccountId, Actor, Store};
 use libretrv_world::abilities::{AbilityInput, PickedBy};
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::allies::{Pace, walk_speed};
 use libretrv_world::combat::Strike;
 use libretrv_world::data::Data;
+use libretrv_world::stats::{Granted, op};
 use libretrv_world::{
     Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldContent, WorldEvent,
 };
 
-use crate::common::{Harness, flat_hit, flat_worlds, to, tuning};
+use crate::common::{Harness, flat_hit, flat_worlds, mob, to, tuning};
 
 /// The ally events among `events`.
 fn ally_events(events: Vec<Outgoing>) -> Vec<Outgoing> {
@@ -487,4 +489,240 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
         .expect("the turn");
     let catch = told.iter().rposition(|event| cut(&event));
     assert!(catch.is_some_and(|catch| catch > turn), "{told:?}");
+}
+
+/// The install's content, its test harness with Alice (1) and Bob (2) in its hub, the clock well
+/// after the wall clock and Alice's account; `None` without `TRV_INSTALL`.
+fn installed() -> Option<(Harness, std::sync::Arc<WorldContent>, Instant, AccountId)> {
+    let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return None;
+    };
+    let install = libretrv_content::Install::open(root).expect("the install opens");
+    let content = WorldContent::from_install(&install, "en").expect("its content");
+    let content = std::sync::Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, std::sync::Arc::clone(&content), Box::new(factory));
+    let (alice, bob) = (t.account("alice"), t.account("bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    Some((t, content, Instant::now() + Duration::from_secs(10), alice))
+}
+
+/// The prefabs whose `EffectAdded` `events` tell session `session`.
+fn added(events: &[Outgoing], session: u64) -> BTreeSet<String> {
+    let added = to(events, session)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded { prefab, .. } => Some(prefab),
+            _ => None,
+        });
+    added.collect()
+}
+
+/// Bob's PvP hit of `amount` on Alice at `at`, landed by the tick after.
+fn bob_hits_alice(t: &mut Harness, amount: i64, at: Instant) -> Vec<Outgoing> {
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, admin, hub, true, None)
+        .unwrap();
+    // Of type 0, which the barrier's shield takes (a default hit's −1 is its dealer's class's).
+    let hit = DamageInfo {
+        damage_type: 0,
+        ..flat_hit(amount)
+    };
+    let struck = t
+        .registry
+        .strike(SessionId(2), Strike::Ability, Some(&hit), at, &|_| true);
+    let mut events = struck.unwrap().events;
+    events.extend(t.registry.tick(at + Duration::from_millis(40)));
+    t.registry
+        .set_pvp(&mut t.store, admin, hub, false, None)
+        .unwrap();
+    events
+}
+
+/// An ally's list runs on the install's prefabs (FACT, the install): the Pirate Cat's Minor Life
+/// Steal heals its player 1 % of its most at each hit it deals, and Ally Up makes the chosen ally
+/// big for five minutes, its own size after.
+#[test]
+fn an_allys_life_steal_heals_its_player_and_ally_up_makes_it_big_for_its_time() {
+    const ALLY: &str = "collections/pet/cat_pirate";
+    const ALLY_UP: &str = "item/consumable/ally_big";
+    let Some((mut t, content, t0, account)) = installed() else {
+        return;
+    };
+    // Her cooldowns run one second a second, as a class's base stats give (CooldownSpeed 100).
+    let speed = Modifier {
+        stat: 18,
+        op: op::ADD,
+        amount: 100.0,
+        label: "testspeed".into(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    t.registry
+        .set_granted(SessionId(1), Granted::Chosen, vec![speed])
+        .unwrap();
+    let worn = t
+        .registry
+        .wear(SessionId(1), vec![(1, ALLY.to_owned())], Vec::new(), t0);
+    assert!(
+        added(&worn, 1).contains("abilities/equipment/onhit_heal_low"),
+        "{worn:?}"
+    );
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    bob_hits_alice(&mut t, (max / 2.0) as i64, t0 + Duration::from_millis(40));
+    let health = |t: &Harness| t.registry.player_health(SessionId(1)).unwrap().now;
+    let hurt = health(&t);
+    assert!(hurt < max, "{hurt} of {max}");
+    let t1 = t0 + Duration::from_secs(1);
+    t.registry
+        .spawn_mobs(SessionId(1), mob("fae", 1e9), 1, t1)
+        .unwrap();
+    // A hit a second, the world ticking between them.
+    let mut healed = Vec::new();
+    for second in [1, 2] {
+        let at = t1 + Duration::from_secs(second);
+        let before = health(&t);
+        let hit = flat_hit(10);
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&hit), at, &|_| false);
+        struck.unwrap();
+        for ms in (40..1_000).step_by(40) {
+            t.registry.tick(at + Duration::from_millis(ms));
+        }
+        healed.push((health(&t) - before) / max);
+    }
+    for share in healed {
+        assert!(
+            (0.0095..0.0125).contains(&share),
+            "a hit healed {share} of her most"
+        );
+    }
+
+    // Ally Up: her chosen ally grows by its roll, ×1.75 (or the jackpot's ×2.75), for 300 s.
+    let npc = content.items.get(ALLY).and_then(|def| def.ally_npc.clone());
+    let t2 = t1 + Duration::from_secs(10);
+    let (ally, _) = t.registry.set_ally(SessionId(1), npc.clone(), t2).unwrap();
+    let ally = ally.unwrap();
+    let given = [libretrv_world::ItemStack::new(ALLY_UP, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &given, &[])
+        .unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let (.., slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == ALLY_UP)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    let used = t.registry.use_effect_item(SessionId(1), item, t2).unwrap();
+    assert!(
+        used.iter()
+            .any(|out| matches!(out.event, WorldEvent::ConsumableUsed { .. }))
+    );
+    let base = content
+        .prefabs
+        .get(npc.as_deref().unwrap())
+        .and_then(|p| p.scale)
+        .unwrap_or(1.0);
+    let scaled = |events: &[Outgoing]| -> Vec<f32> {
+        let scales = to(events, 2).into_iter().filter_map(|event| match event {
+            WorldEvent::Scaled { entity, scale, .. } if entity == ally => Some(scale / base),
+            _ => None,
+        });
+        scales.collect()
+    };
+    // The pulse's first fire comes with the use; its next ones a second apart refresh the roll.
+    let mut grown = scaled(&used);
+    for ms in (40..=8_000).step_by(40) {
+        grown.extend(scaled(&t.registry.tick(t2 + Duration::from_millis(ms))));
+    }
+    let first = grown.first().copied();
+    assert!(
+        first.is_some_and(|f| (f - 1.75).abs() < 1e-3 || (f - 2.75).abs() < 1e-3),
+        "{grown:?}"
+    );
+    // A newcomer is shown it big.
+    let shown = t
+        .registry
+        .show_allies(SessionId(2), t2 + Duration::from_secs(9))
+        .unwrap();
+    assert_eq!(
+        scaled(&shown).last().copied(),
+        grown.last().copied(),
+        "{shown:?}"
+    );
+    // Its five minutes from the pulse's last fire, then its own size.
+    let mut after = Vec::new();
+    for s in [200, 300, 307, 310] {
+        after.extend(scaled(&t.registry.tick(t2 + Duration::from_secs(s))));
+    }
+    assert_eq!(after.last().copied(), Some(1.0), "{after:?}");
+}
+
+/// Warm Fuzzy Feeling adds 1 to its player's counter 132, `EventsDailyLeaderboard` (FACT, the
+/// install's 0x810), and the Empyrean Barrier's shield, put on 15 s after it is worn, cuts a hit
+/// by a tenth and goes once the hits reach a quarter of its holder's most (FACT, the install).
+#[test]
+fn warm_fuzzy_counts_and_the_empyrean_barrier_breaks_at_its_capacity() {
+    const FUZZY: &str = "item/consumable/happiness";
+    const BARRIER: &str = "item/gem/large/opal_empyrean_barrier_t110";
+    const SHIELD: &str = "abilities/gems/empyrean_barrier_shield";
+    let Some((mut t, _, t0, account)) = installed() else {
+        return;
+    };
+    let given = [libretrv_world::ItemStack::new(FUZZY, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &given, &[])
+        .unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let (.., slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == FUZZY)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    let used = t.registry.use_effect_item(SessionId(1), item, t0).unwrap();
+    let counted = to(&used, 1).into_iter().filter_map(|event| match event {
+        WorldEvent::MetricAdded { metric, amount, .. } => Some((metric, amount)),
+        _ => None,
+    });
+    assert_eq!(counted.collect::<Vec<_>>(), [(132, 1)]);
+
+    t.registry
+        .wear(SessionId(1), vec![(1, BARRIER.to_owned())], Vec::new(), t0);
+    let mut shield = None;
+    for ms in (40..=16_000).step_by(40) {
+        let events = t.registry.tick(t0 + Duration::from_millis(ms));
+        for event in to(&events, 1) {
+            if let WorldEvent::EffectAdded { effect, prefab, .. } = event
+                && prefab == SHIELD
+            {
+                shield = shield.or(Some(effect));
+            }
+        }
+    }
+    let shield = shield.expect("the shield at 15 s");
+    let health = |t: &Harness| t.registry.player_health(SessionId(1)).unwrap();
+    let (before, max) = (health(&t).now, health(&t).max);
+    let at = t0 + Duration::from_secs(17);
+    let hit = (max * 0.2) as i64;
+    let events = bob_hits_alice(&mut t, hit, at);
+    let took = before - health(&t).now;
+    assert!(
+        (took - (hit as f64 * 0.9).trunc()).abs() <= 1.0,
+        "took {took} of {hit}"
+    );
+    let gone = |events: &[Outgoing]| {
+        (to(events, 1).into_iter())
+            .any(|e| matches!(e, WorldEvent::EffectRemoved { effect, .. } if effect == shield))
+    };
+    assert!(!gone(&events), "a fifth of her most leaves it");
+    let events = bob_hits_alice(&mut t, hit, at + Duration::from_secs(1));
+    assert!(gone(&events), "two fifths break it: {events:?}");
 }

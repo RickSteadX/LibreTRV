@@ -38,12 +38,14 @@ pub enum BoardSource {
     Tower { set: i64, difficulty: i64 },
     /// `MetaExperience`: TRV mastery.
     MetaExperience,
+    /// `GeodeMetaExperience`: Geode mastery.
+    GeodeMetaExperience,
     /// `xpallclasses`: experience over every class.
     XpAllClasses,
     /// `ClubPowerRank`: clubs, by their members' power ranks (board 1100; WIKI the sum of the top
     /// 50 members').
     ClubPowerRank,
-    /// Any other class: delves, Geode mastery.
+    /// Any other class: the delves'.
     Other { class: String },
 }
 
@@ -75,6 +77,7 @@ impl BoardSource {
                 difficulty: number(2),
             },
             "metaexperience" => Self::MetaExperience,
+            "geodemetaexperience" => Self::GeodeMetaExperience,
             "xpallclasses" => Self::XpAllClasses,
             "clubpowerrank" => Self::ClubPowerRank,
             _ => Self::Other {

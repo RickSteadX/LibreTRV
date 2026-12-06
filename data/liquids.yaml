@@ -26,4 +26,17 @@ liquids:
   acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
   balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "ours: as lava, no sample"}
   milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
+# What a body whose box meets a liquid's cell is given (libretrv_world::liquids): each liquid type's enter and stay hooks,
+# its vtable +0x28 and +0x30, which component 0x26 runs when the box first meets the cell and every second while it does
+# (FACT 103-457 FUN_1408f7070, FUN_1408f6da0, DAT_141364100), each started by no one where the body may take it (FACT,
+# `FUN_1406bbd80` then `FUN_1406c2720` with no caster). kinds: the cells' kinds; player: a player's; npc: a mob's (entity
+# kind 0x2C), none where left out; variant: a value holding `bits` gives these instead.
+contact:
+  lava:      {kinds: [67, 69], player: abilities/environment/lava_damage, npc: abilities/environment/lava_damage_npc, src: "FACT FUN_14055ca00, the hook of two types"}
+  balefire:  {kinds: [86, 87], player: abilities/environment/balefire_damage, npc: abilities/environment/balefire_damage_npc, src: "FACT FUN_14055ca00: balefire for kinds 0x56 and 0x57"}
+  chocolate: {kinds: [80, 81], player: abilities/environment/chocolate_slow, npc: abilities/environment/chocolate_slow_npc, variant: {bits: 32, player: abilities/environment/honey_slow, npc: abilities/environment/honey_slow_npc}, src: "FACT FUN_140557010: honey by the in-client word's bit 13, the value's bit 5"}
+  plasma:    {kinds: [70, 71], player: abilities/environment/plasma_damage, npc: abilities/environment/plasma_damage, src: "FACT FUN_1405618d0: players and mobs alone"}
+  milk:      {kinds: [95, 96], player: abilities/environment/milk_effect_player, npc: abilities/environment/milk_effect_npc, src: "FACT FUN_14055dd70; INFERRED both kinds, as lava's hook serves its flowing kind"}
+  painwater: {kinds: [68], player: abilities/environment/painwater_damage, src: "FACT FUN_14055fa80 (vtable slots 49 and 50): players alone"}
+  painlava:  {kinds: [73], player: abilities/environment/painlava_damage, src: "FACT FUN_14055f950: players alone"}
 budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: ours}

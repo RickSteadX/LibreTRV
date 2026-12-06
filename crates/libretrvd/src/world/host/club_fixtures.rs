@@ -32,6 +32,7 @@ use std::time::Instant;
 use libretrv_content::blueprint::Blueprint;
 use libretrv_content::tables::Modifier;
 use libretrv_store::{AccountId, Actor, ClubId, Store, WorldId};
+use libretrv_world::abilities::FIXTURE_WORN;
 use libretrv_world::club_fixtures::{self as fixtures, FixtureRefusal, Request, Stamp};
 use libretrv_world::club_heroes;
 use libretrv_world::clubs::{LogEntry, Plan};
@@ -649,8 +650,32 @@ impl WorldHost {
         fixtures::buffs_of(&book, account, place, now)
     }
 
+    /// The fixture effects beyond buffs `account` wears in `world` now
+    /// ([`fixtures::effects_of`]).
+    pub(super) fn club_worn_for(&self, account: AccountId, world: WorldId) -> Vec<String> {
+        let (Some(book), Some(instance)) = (&self.clubs, self.registry.instance(world)) else {
+            return Vec::new();
+        };
+        let place = (instance.kind(), self.registry.pvp_state(world));
+        let now = self.registry.wall_ms(Instant::now());
+        let book = book.read().unwrap_or_else(PoisonError::into_inner);
+        fixtures::effects_of(&book, account, place, now)
+    }
+
+    /// What `session`'s player wears of its club's fixtures ([`WorldHost::club_worn_for`], as
+    /// last given), each under [`FIXTURE_WORN`].
+    pub(super) fn fixture_worn(&self, session: SessionId) -> Vec<(u64, String)> {
+        let worn = self
+            .members
+            .get(&session)
+            .map(|member| member.club_worn.iter());
+        let worn = worn.into_iter().flatten();
+        worn.map(|path| (FIXTURE_WORN, path.clone())).collect()
+    }
+
     /// Gives each player of this host the fixture buffs it is due now, where they changed
-    /// ([`Granted::ClubFixtures`]), told to its world as a restat.
+    /// ([`Granted::ClubFixtures`]), told to its world as a restat, and puts on or ends the fixture
+    /// effects beyond buffs where those changed ([`WorldHost::fixture_worn`]).
     pub(crate) fn give_club_buffs(&mut self) {
         let sessions: Vec<(SessionId, AccountId)> = (self.members.iter())
             .map(|(session, member)| (*session, member.account))
@@ -660,6 +685,14 @@ impl WorldHost {
                 continue;
             };
             let due = self.club_buffs_for(account, world);
+            let worn = self.club_worn_for(account, world);
+            let Some(member) = self.members.get_mut(&session) else {
+                continue;
+            };
+            if member.club_worn != worn {
+                member.club_worn = worn;
+                self.rewear(session);
+            }
             let Some(member) = self.members.get_mut(&session) else {
                 continue;
             };

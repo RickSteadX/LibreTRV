@@ -13,8 +13,25 @@ tracked: golden_thread
 # prefabs/claim/goldenthread; OBSERVED: hidden_craft_shoes done with the horseshoes' craft,
 # hidden_power_rank at 10:49 after the quest's gear went on). The official server holds every
 # thread's current step, expertise, geodian, depths, tiny quests and welcome back among them
-# (OBSERVED 35 to 38 objectives at each entry); trvd runs these three (ours).
-threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
+# (OBSERVED 35 to 38 objectives at each entry). trvd runs these, the expertise threads of the Quests
+# tab (each opens with a nameless gate on a golden-thread step; their NPCs show by the client's own
+# `personalobjective` gates on 0x23A f8, FACT), and the other hidden tip threads (FACT,
+# hidden_badge_thread). Left out (blocked): expertise_tinyquest and hidden_tinyquest_slot_*, as trvd
+# serves no tiny quests; geodian_thread, geodian_phase2_thread and depths_adventure_thread, which wait
+# for captures; welcome_back_questline, owner decision 4.
+threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank,
+  expertise_fishing, expertise_building, expertise_cranny, expertise_fluxion, expertise_gearcrafting,
+  expertise_gems, expertise_marketplace, expertise_martialarts, expertise_mysticism, expertise_prestige,
+  expertise_starchart, expertise_tomes,
+  golden_thread_hidden_delve_interact, golden_thread_hidden_gem, golden_thread_hidden_mastery,
+  golden_thread_hidden_profession_rank, golden_thread_hidden_request_discovery, golden_thread_hidden_tome,
+  hidden_badge_garden_recipe, hidden_badge_garden_water_obsidian, school_fish_ending, sh_steps]
+
+# The threads an account older than the guide is given whole, so that no guide starts for it (ours);
+# it begins every other thread run at its first step, the expertise gates met at once by its golden
+# thread's done steps. An account given another thread whole before (trvd gave every thread so, the
+# fishing expertise thread among them) is given it again at its first step.
+old_done: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
 
 # The threads run whose steps the client must neither list nor track. Their states say base f1 = 1,
 # and the client then draws no Quests card for them and never tracks them (FACT 103-457:
@@ -71,17 +88,24 @@ experience:
   golden_thread_22_quest: {xp: 1306, src: "ours: step 12's"}
   golden_thread_23_interact: {xp: 1306, src: "ours: step 12's"}
 
-# Steps completed, and paid, as soon as they are held (ours: trvd serves no Delve, and without
-# these the thread would stop at 21 and never reach step 23's Patron day). Take a row out once a
-# Delve is served.
+# Steps completed, and paid, as soon as they are held, each for a world or system trvd does not
+# serve (ours): without the Delve rows the golden thread would stop at 21 and never reach step 23's
+# Patron day; without the gems rows the gems thread would stop at 13, and the Marketplace thread,
+# which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). Take a row
+# out once its world or system is served.
 auto_complete:
   - {step: golden_thread_21_interact, src: "ours: Queue Up For a Delve"}
   - {step: golden_thread_22_quest, src: "ours: Complete a Delve Floor"}
+  - {step: expertise_gems_13, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
+  - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
+  - {step: expertise_gems_43, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
+  - {step: expertise_gems_44, src: "ours: a Class Gem Key, used at the Everdark's vault"}
 
 # The world entities whose interaction the official server left unanswered, beside every `scriptable`
 # NPC (the Qubesly, the hub's pizza): a step that names one completes from the begin, and trvd cancels
 # the begin of any entity it does not serve (OBSERVED: no answer to the begins of 3 Qubesly, the Rally
-# Blade, which the client then ends itself, and the Adventure Board, whose window is the client's).
+# Blade, which the client then ends itself, and the Adventure Board, whose window is the client's). The
+# hub's Marketplace bench too: OBSERVED cl, a begin on it left standing, then the window's own requests.
 unanswered:
   - placeable/friendstone_interactive
   - placeable/hub/claims_interactive
@@ -89,6 +113,7 @@ unanswered:
   - placeable/hub/adventures_interactive
   - placeable/hub/welcome_interactive
   - placeable/hub/leaderboard_interactive
+  - placeable/hub/auction_interactive
 
 # The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a spawn of
 # its prefab, and the client shows it while its requirements pass (FACT 0x1DE on each prefab: Qubesly

@@ -26,8 +26,13 @@ trvd's rule (`libretrv_world::worldgen::plaza`), at startup, over the entry's co
    columns, as today, with a warning.
 4. Protected components away from the spawn's are generated over, and counted.
 
-**The plaza blueprint** (`libretrv_world::hub_plaza`, `world.hub_plaza: blueprint`, the default; the owner's pick,
-2026-12-04). With `world.dungeon_archive`, the plaza is the archive's `poi/e_g_start_cs` (127 × 39 × 128 cells, 203
+**The captured plaza** is the default (`world.hub_plaza: captured`, since 2026-12-06): the 2026-12-05 hub's winter
+plaza is not the blueprint's (OBSERVED: 46.6 % of the plaza's cells match it; of the entry's 236 spawns 111 stand on a
+marker of their prefab, stations 51 of 60, NPCs 35 of 97, portals 7 of 17, the rest 18 of 62; 97 of the blueprint's
+226 markers have no spawn).
+
+**The plaza blueprint** (`libretrv_world::hub_plaza`, `world.hub_plaza: blueprint`; the default from 2026-12-04 to
+2026-12-06). With `world.dungeon_archive`, the plaza is the archive's `poi/e_g_start_cs` (127 × 39 × 128 cells, 203
 station and NPC markers), read in place and written over the 8 × 8 columns its box covers, origin (63, 83, 64),
 unturned: its slab's top at 83, the ground height `H0`, and its raised square at 84 under the spawn (63, −1, 64)
 (INFERRED from the October and November entries: the box fills their plaza's columns, x 0 to 127, z 0 to 127). Colour
@@ -64,6 +69,18 @@ from the plaza's edge (M5, M6). A change to the algorithm bumps the version in t
   meet, M12), which the client takes into the chunk's look (FACT, research/protocol-map/world.md section 2.4).
   Copied, they broke the tint into squares at chunk edges (OBSERVED on a
   screenshot); a generated chunk takes them from `TintField`, which meets the plaza's corners.
+- The season's row: data/hub_ground.yaml (`libretrv_world::hub_ground`, its header the rules) gives the relief, the
+  soil, the decorations, the lots and the tint's noise by the plaza edge's ground cell; the hub's world names its
+  season's biome (FACT, the 2026-12-05 entry: `hub/winterhub_center` over tundra). `default` (any other ground) is
+  gen/1's ground. `winter` (snow, M13) has a fitted relief; snow over permafrost down to the exe's soil tree, stone
+  under it; the five ice blueprints the capture holds, written whole into the ground as the official stamper does
+  (OBSERVED: its spikes stand whole on ground that rises a block under them), each on ground within a block of its
+  origin's, with weights fitted so the placed mix is the observed one; lots, 8.1 % of the map columns within 18 of
+  the plaza (the reach is ours), no two sharing an edge, 51 cells of the cornerstone base under a top at the median
+  of the ground outside but at most a block over its lowest side, the plot on that side, which the hub instance
+  takes as its plots; decorations stand out of the lots and may reach over them (OBSERVED: 37 of 73 lots); and the
+  tint fields as value noise over the plaza's values, blended in over 4 corners. The install's blueprints come in
+  at startup; without them the ground grows none.
 - The biome look: a terrain kind's data word is a variant the client indexes (FACT, mining.md 2.1, health per
   variant), and the install's `placeable/block/natural/` items name one per biome (FACT),
   grass/dirt/stone: highlands 0/0/0, undead 1/1/1, peaceful 2/2/2, fae 4/3/3, dragon 5/4/4, frontier 6/5/5,
@@ -74,13 +91,17 @@ from the plaza's edge (M5, M6). A change to the algorithm bumps the version in t
 
 libretrv-world's `worldgen` module and `ColumnSet::with_plaza`, and trvd's `HubModel::with_plaza`
 (`crates/libretrvd/src/world/columns.rs`), whose module docs say how. Configuration: `world.map_beyond`
-(`generated` by default; `captured` keeps the captured columns and the flat column past them) and
-`world.map_seed` (an integer, 0 by default).
+(`generated` by default; `captured` keeps the captured columns and the flat column past them),
+`world.map_seed` (an integer, 0 by default) and `world.hub_plaza` (`captured` by default, section 1). `./libretrv
+import` takes the entry and map columns of the newest capture; trvcap's `map-columns --columns-from` mends a
+kit-scrubbed cut from another cut of the same world connection (the 2026-12-05 hub's: 163 columns, 2 origins, 21
+plots).
 
 ## 4. Tests
 
 Synthetic: libretrv-world's `worldgen` and `columns` tests (the plaza, determinism, the seam, the recipe, one blob in
-both variants) and trvd's `tests/map_stream.rs`.
+both variants, `a_winter_plaza_grows_the_winter_rows_soil_lots_and_decorations`), trvd's `tests/map_stream.rs` and
+trvcap's `columns_from_another_cut_of_the_same_world_fill_its_missing_origins_and_no_other`.
 
 ## 5. Unknowns and measurements
 
@@ -111,6 +132,21 @@ Results, run by hand on a hub capture (`private_plaza_measurements`, now in
   both fields spread over 0 to 1 (median 0.50 and 0.52), change 0.02 to 0.03 per corner sideways and up
   to 0.24 between two heights.
 - Cost (release): the model in 0.07 s, the 693 columns within 192 blocks of the spawn encoded in 0.09 s.
+- M13, the 2026-12-05 hub (world conn 2, client 103-475), its 903 map columns beyond the plaza against trvd's
+  generated ones at the same origins, before (gen/1) and after (gen/2, seed 0; objects over seeds 0 to 2):
+  - tops 5 % / 50 % / 95 %: official 78 / 83 / 90, sd 3.8; before 74 / 83 / 90, sd 4.8; after 77 / 83 / 89, sd 3.8.
+    Autocorrelation at 8 / 16 / 32 / 48 blocks: 0.91 / 0.77 / 0.43 / 0.10; before 0.97 / 0.89 / 0.67 / 0.43; after
+    0.95 / 0.81 / 0.45 / 0.18. Level neighbours: 71 %, before 65 %, after 64 %.
+  - Layers: snow at the top 97.9 %, before 100 %, after 98.3 %; at depth 7 permafrost 48 % and stone 49 %, before
+    stone 100 %, after 50 / 50. Not modelled: 6.3 % caves, the stone variant 0 strata (7 to 14 % from depth 7).
+  - Lots: 73; before 1 (the generic flat column's); after 75, their top less the ground around's median 0 at 34,
+    -1 at 23, -2 at 13 (official 33, 22, 9).
+  - Decorations (objects of 20 cells or more): 614, 26.6 per 10,000 block columns, 175,438 cells over the ground;
+    before none; after 597 to 613, 180,000 to 205,000 cells; spike 01 / 02 / 03 / plume: 269 / 131 / 154 / 29,
+    after (seed 0) 240 / 106 / 153 / 29. Nearest neighbour 5 % / 50 %: 6.7 and 12.0 blocks, after 6.1 and 11.2.
+  - Tint: both fields 0.14 to 0.86 (5 % to 95 %), sd 0.21, correlation 0.86 / 0.54 / 0.25 at 4 / 8 / 12 corners;
+    before sd 0.18 and 0.19, 0.92 at 12; after sd 0.20 and 0.19, 0.81 / 0.50 / 0.23.
+  - Light: open air 15 and solids 0 everywhere; covered air spreads over 0 to 15 officially, 15 after (U2, M7).
 
 - U1, answered by the client's code (research/protocol-map/world.md section 2.4): a chunk's
   fixed part is two groups of eight floats and a colour copied into the chunk's look, a byte that picks
@@ -132,9 +168,10 @@ Results, run by hand on a hub capture (`private_plaza_measurements`, now in
   count, light nibbles and the kinds below; kind 20's data words.
 
 Decisions, built with their defaults: D1, the cut at column edges, not
-at the wall's foot; D2, the captured surroundings stay as `map_beyond: captured`; D3, the relief (16 blocks up
-and down, hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, no water and the hub's
-own look; D5, old edits behind the plaza stay.
+at the wall's foot; D2, the captured surroundings stay as `map_beyond: captured`; D3, the relief of the default row
+(16 blocks up and down, hills about 100 blocks apart, 48 blocks of gentle ground next to the wall), the winter row's
+fitted to M13; D4, no water and the hub's own look; D5, old edits behind the plaza stay (with gen/2 they stand on new
+ground, and trvd warns when a world's terrain changed under stored edits).
 
 ## 6. The adventure ground
 
@@ -613,6 +650,11 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   eased back over its ramp, and the floor under it stays. A shrine or a large dungeon stands on the plates where
   that holds (OBSERVED 3 of 4 outposts). The map record of a dungeon on the upper level sets f6, the client's
   upper-level marker (FACT, `FUN_14052cf50`; OBSERVED, all 11 records over y 100 set it, none under).
+- The Uplands' shroom outposts (biomes.yaml `dungeons.outposts`; FACT, the archive's lone blueprints
+  `shrine/giantlands/e_giantlands_outpost_shroom_{topside,underside}`) stand in each Uplands hex first, the topside
+  one on the plates 0.25 times a hex and the underside one on the floor 0.54 times (OBSERVED aw, 28 whole hexes: 7
+  and 15 records), at lair points by the lair rules, with no mob; their merchants and stations stand as a mob-less
+  dungeon's. Their type-6 records stand at their blueprints' origins (OBSERVED, 42 of 42).
 - With `world.dungeon_archive`, the dungeon archive's `lair` and `shrine` kits load too, each named by its path
   (`lair/candy/cookie`), in its land folder's biome, with its path's class (data/kits.yaml). A kit stays out of every
   draw, placeable by name only, without a biome or boss spot, with the five-star tag 77, as an archive kit with a

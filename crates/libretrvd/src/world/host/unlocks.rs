@@ -25,7 +25,8 @@
 //! what each brings (`super::collections`); one of field 9 (the Golden Dragon
 //! Effigy) and a stash of other kinds (the collection tables' groups) draw one evenly, named
 //! first. An unlocker of nothing new stays and nothing answers (INFERRED: the client refuses a
-//! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too.
+//! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too, and a
+//! title result (`recipe_item_type::TITLE`, the title bench's) its title (`super::titles`).
 //!
 //! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used by its `Consume` on 0x25A
 //! ([`WorldHost::consume_soul_item`]), not on 0x1BE, which it lacks: it is used up for its souls,
@@ -68,6 +69,8 @@ struct Granted {
     recipes: Vec<String>,
     classes: Vec<String>,
     collectables: Vec<(i64, String)>,
+    /// Titles, by the TitleService's id (a title recipe's results, `super::titles`).
+    titles: Vec<String>,
 }
 
 impl Granted {
@@ -81,19 +84,25 @@ impl Granted {
         owned: &[String],
     ) -> bool {
         let earned = |(kind, key): &(i64, String)| players.earned_of(&member.collected, *kind, key);
+        let titled = |title: &String| member.titles.owns(title);
         !lacking(book, &member.recipes, &self.recipes).is_empty()
             || self.classes.iter().any(|class| !owned.contains(class))
             || !self.collectables.iter().all(earned)
+            || !self.titles.iter().all(titled)
     }
 
     fn add(&mut self, more: Self) {
         self.recipes.extend(more.recipes);
         self.classes.extend(more.classes);
         self.collectables.extend(more.collectables);
+        self.titles.extend(more.titles);
     }
 
     fn is_empty(&self) -> bool {
-        self.recipes.is_empty() && self.classes.is_empty() && self.collectables.is_empty()
+        self.recipes.is_empty()
+            && self.classes.is_empty()
+            && self.collectables.is_empty()
+            && self.titles.is_empty()
     }
 }
 
@@ -112,8 +121,8 @@ pub(super) fn lacks(
 }
 
 /// What `result` grants; `None` for a result trvd does not grant: an unknown
-/// recipe or claim, a claim that grants anything else, or a collectable trvd's players do not
-/// own (a fish, a geode companion, a memento).
+/// recipe or claim, a claim that grants anything else, or a collectable trvd's players cannot
+/// own ([`PlayerBuilder::collectable_key`]).
 fn granted(
     content: &WorldContent,
     players: &PlayerBuilder,
@@ -156,6 +165,11 @@ fn granted(
             }
             (!granted.is_empty()).then_some(granted)
         }
+        // A title result's field 5 (its field 0 only the title's item, for the window).
+        recipe_item_type::TITLE if !result.title.is_empty() => Some(Granted {
+            titles: vec![result.title.clone()],
+            ..Granted::default()
+        }),
         _ => None,
     }
 }
@@ -501,6 +515,8 @@ impl WorldHost {
             let WorldEvent::Crafted { grants, .. } = &outgoing.event else {
                 continue;
             };
+            // A craft may raise a profession a title's rule asks (`titles`).
+            self.titles_due(outgoing.to);
             let mut all = Granted::default();
             for result in grants {
                 if let Some(granted) = granted(&content, self.entry.players(), result) {
@@ -558,6 +574,9 @@ impl WorldHost {
         let collected = collected.unwrap_or_default();
         let earned = (&learnt[..], &collected[..]);
         self.show_unlocked(store, session, (&before, &ids), earned, true);
+        if !granted.titles.is_empty() {
+            self.give_titles(store, account, &granted.titles);
+        }
     }
 
     /// Shows `session`'s player what the store keeps of it now, its own entity having been the
@@ -588,6 +607,7 @@ impl WorldHost {
                 member.collected.insert(*kind, key.clone());
             }
         }
+        self.recently_acquired(store, session, collected);
         // A new emblem goes into the flask's first empty slot, shown with the rest (`flask`).
         let placed = self.fill_flask(store, session, collected);
         if let Some(after) = self.player_profile(store, session) {
@@ -598,6 +618,15 @@ impl WorldHost {
             self.regrant(store, session);
             self.sync_ally(store, session);
         }
+        // Each one earned in play moves the `collectionUnlock` objectives (`golden_thread`).
+        for (kind, key) in collected.iter().filter(|_| play) {
+            let key = key
+                .trim_start_matches("prefabs/")
+                .trim_end_matches(".binfab");
+            let unlocked =
+                libretrv_world::adventures::Event::CollectionUnlocked { kind: *kind, key };
+            self.adventure_event(session, &unlocked);
+        }
         if placed {
             self.rewear(session);
         }
@@ -606,8 +635,10 @@ impl WorldHost {
                 .iter()
                 .map(|id| (collection_type::RECIPE, id.clone()));
             let earned: Vec<(i64, String)> = recipes.chain(collected.iter().cloned()).collect();
-            let grants = self.collected_mastery(&earned);
-            self.earn_mastery(store, session, &grants);
+            for track in libretrv_world::progress::Track::ALL {
+                let grants = self.collected_mastery(track, &earned);
+                self.earn_track(store, session, track, &grants);
+            }
         }
     }
 }

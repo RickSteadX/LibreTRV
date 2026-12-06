@@ -354,3 +354,134 @@ fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
     let shown = f.host.objectives_shown(SessionId(2)).unwrap();
     assert_eq!(entry_objectives(&shown).2.as_deref(), Some(HUB_STEP));
 }
+
+/// Doing an expertise thread's first objective moves it to step 2 and shows the step-gated NPC.
+/// An older account, its golden thread done, is given the thread at its nameless gate, which the
+/// first tick completes (the golden-thread step it waits for was done before), holding the first
+/// named step; the begin on that step's NPC completes it at the next tick, in one delta that
+/// holds step 2 and lists step 1 done, and from then on the hub NPC whose `personalobjective`
+/// gate names step 1 (as the install gates the Tomes cat, `setall [step, setnone [last]]`) is
+/// shown.
+#[test]
+fn an_expertise_threads_first_objective_holds_step_2_and_shows_its_gated_npc() {
+    use libretrv_content::tables::{Param, Requirement};
+    const GATE: &str = "expertise_mysticism_00_adventurecompleted";
+    const FIRST: &str = "expertise_mysticism_01";
+    const SECOND: &str = "expertise_mysticism_02";
+    const MERCHANT: &str = "npc/hub/merchant_mysticism";
+    const MERCHANT_ID: u64 = 900_046;
+    let mut content = content();
+    let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
+    let step = |id: &str, kind: &str, name: &str, targets: &[&str]| Activity {
+        id: id.into(),
+        name: name.into(),
+        category: 1,
+        objective: Objective {
+            kind: kind.into(),
+            count: 1,
+            targets: targets.iter().map(|of| (*of).to_owned()).collect(),
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    let steps = [
+        step(GATE, "adventurecompleted", "", &[QUBESLY_STEP]),
+        step(FIRST, "interacted", "$first", &[MERCHANT]),
+        step(
+            SECOND,
+            "interacted",
+            "$second",
+            &["placeable/crafting/workbench"],
+        ),
+    ];
+    for activity in steps {
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    let thread = [GATE, FIRST, SECOND].map(str::to_owned).to_vec();
+    book.threads.insert("expertise_mysticism".into(), thread);
+    content.activities = Arc::new(book);
+    content.npc_brains = Arc::new(NpcBrains::from_brains([
+        (QUBESLY, "scriptable"),
+        (MERCHANT, "scriptable"),
+    ]));
+    let mut merchant = qubesly_spawn();
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str(MERCHANT.into())).unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(MERCHANT_ID).unwrap());
+    entity.push(&own);
+    merchant.entity_id = Some(MERCHANT_ID);
+    merchant.entity = entity.assemble().into();
+    let entry = HubEntry::synthetic(None)
+        .unwrap()
+        .with_spawn(qubesly_spawn())
+        .with_spawn(merchant);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let bob = f.account("Bob");
+    let session = SessionId(1);
+    let (mut to_bob, _) = f.join(1, bob, 41);
+    drain(&mut to_bob);
+    let objectives =
+        |frame: &[RawMessage]| deltas(frame, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    // The hub NPC's gate: shown once step 1 is done, until the thread's last step is.
+    let objective = |id: &str| Requirement {
+        kind: "personalobjective".into(),
+        fields: vec![(0, Param::Text(id.into()))],
+        children: Vec::new(),
+    };
+    let gated = [Requirement {
+        kind: "setall".into(),
+        fields: Vec::new(),
+        children: vec![
+            objective(FIRST),
+            Requirement {
+                kind: "setnone".into(),
+                fields: Vec::new(),
+                children: vec![objective(SECOND)],
+            },
+        ],
+    }];
+    let shown = |f: &Fixture| {
+        let member = f.host.members.get(&session).unwrap();
+        let completed = |id: &str| crate::world::host::golden_thread::completed(member, id);
+        let tests: libretrv_world::crafting::RequirementTests<'_> =
+            (&|_| None, &completed, &|_| false);
+        f.host.registry.meets(session, &gated, tests, 0)
+    };
+
+    // The gate, hidden, met at the first tick by the golden thread done before: step 1 held.
+    let (held, done, _) = entry_objectives(&f.host.objectives_shown(session).unwrap());
+    assert_eq!(held, [GATE]);
+    assert!(done.contains(&QUBESLY_STEP.to_owned()));
+    f.host.follow_adventures(&mut f.store);
+    let (inserted, patched, _) = thread_delta(&objectives(&drain(&mut to_bob))[0]);
+    assert_eq!(
+        (inserted, patched),
+        (vec![FIRST.to_owned()], vec![GATE.to_owned()])
+    );
+    assert!(!shown(&f));
+
+    // Step 1 done by its NPC's begin: step 2 held, step 1 listed done, the gated NPC shown.
+    let subject = i64::try_from(MERCHANT_ID).unwrap();
+    f.host.world_interaction(&mut f.store, session, subject, 7);
+    f.host.follow_adventures(&mut f.store);
+    let sent = drain(&mut to_bob);
+    assert!(names(&sent).contains(&"OnCompletedObjective".to_owned()));
+    let (inserted, patched, _) = thread_delta(objectives(&sent).last().unwrap());
+    assert_eq!(
+        (inserted, patched),
+        (vec![SECOND.to_owned()], vec![FIRST.to_owned()])
+    );
+    let (states, done, _) = entry_objectives(&f.host.objectives_shown(session).unwrap());
+    assert!(states.contains(&SECOND.to_owned()) && done.contains(&FIRST.to_owned()));
+    let record = f
+        .host
+        .members
+        .get(&session)
+        .unwrap()
+        .adventurer
+        .as_ref()
+        .unwrap();
+    assert!(record.get(SECOND).is_some_and(|held| !held.done) && !record.reached(SECOND));
+    assert!(shown(&f));
+}

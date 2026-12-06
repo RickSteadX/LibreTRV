@@ -39,7 +39,7 @@ use libretrv_content::tables::{PLAYER_METRICS, item_rarity, item_type, player_me
 use libretrv_store::market::{ListFilter, Listing, ListingState, MarketError};
 use libretrv_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
-    ProfileTable, Store, StoreError, World, WorldId, WorldKind,
+    ProfileTable, SanctionKind, Store, StoreError, World, WorldId, WorldKind,
 };
 use libretrv_world::cornerstone_file::{CornerstoneFile, FORMAT as CORNERSTONE_FORMAT};
 use libretrv_world::finder::ItemKind;
@@ -55,13 +55,16 @@ use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
 use crate::world::host::{
     AdHoc, ChallengeRefusal, DRAGONS, DailySet, Gift, GiftRefusal, GoldenThreadChange, MasteryMade,
-    ProgressMade, ProgressRefusal, SOULS_ROW, TomeSet, WorldHost, row_name,
+    ProgressMade, ProgressRefusal, PvpRefusal, SOULS_ROW, TomeSet, WorldHost, row_name,
 };
 use crate::world::puppets::{PuppetError, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
 
 mod auth;
 mod grants;
+mod moderation;
+mod operations;
+mod renames;
 
 /// How many matches `item.search` returns when it is not told (`libretrv_admin::ITEM_SEARCH_MAX`
 /// at most).
@@ -85,11 +88,34 @@ macro_rules! account_report {
 /// trvd's [`AdminBackend`].
 pub(crate) struct Backend {
     shared: Arc<Shared>,
+    /// The account whose chat line runs the method (`crate::chat_moderation`), named as a
+    /// note's author.
+    typed_by: Option<AccountId>,
 }
 
 impl Backend {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        Self { shared }
+        Self {
+            shared,
+            typed_by: None,
+        }
+    }
+
+    /// The backend of `account`'s moderation lines in chat.
+    pub(crate) fn for_chat(shared: Arc<Shared>, account: AccountId) -> Self {
+        Self {
+            shared,
+            typed_by: Some(account),
+        }
+    }
+
+    /// Who a note `actor` writes is by: `uid 1000` on the admin socket, `account 3` in chat.
+    fn author(&self, actor: Actor) -> String {
+        match (actor, self.typed_by) {
+            (Actor::Admin { uid, .. }, _) => format!("uid {uid}"),
+            (Actor::Server { .. }, Some(account)) => format!("account {}", account.0),
+            (Actor::Server { .. }, None) => "server".to_owned(),
+        }
     }
 
     /// The live club `club` names, by id or name (`crate::clubs::find`).
@@ -395,19 +421,24 @@ impl Backend {
         to_result(&report)
     }
 
-    /// `change` of the TRV mastery of account `id`'s player (`mastery.grant`, `mastery.set`;
-    /// [`WorldHost::change_mastery`]), audited as `action`.
+    /// `change` of the mastery of `track` of account `id`'s player (`mastery.grant`,
+    /// `mastery.set`; [`WorldHost::change_mastery`]), audited as `action`.
     async fn change_mastery(
         &self,
         actor: Actor,
-        action: &'static str,
+        (action, track): (&'static str, libretrv_admin::MasteryTrackName),
         id: AccountId,
         change: ProgressChange,
     ) -> Result<Value, AdminError> {
+        let track = match track {
+            libretrv_admin::MasteryTrackName::Trv => libretrv_world::progress::Track::Trv,
+            libretrv_admin::MasteryTrackName::Geode => libretrv_world::progress::Track::Geode,
+            libretrv_admin::MasteryTrackName::Battle => libretrv_world::progress::Track::Pvp,
+        };
         let report = self
             .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
-                let made = host.change_mastery(store, actor, action, id, change)?;
+                let made = host.change_mastery(store, actor, (action, track), id, change)?;
                 Ok(mastery_report(&account, &made))
             })
             .await?;
@@ -1467,35 +1498,17 @@ impl Backend {
         Ok(summary(&account))
     }
 
-    async fn handle_request(
+    /// Carries out `request` as `actor`: the admin socket's peer, or trvd itself for a chat line
+    /// (`crate::chat_moderation`).
+    pub(crate) async fn dispatch(
         &self,
-        peer: libretrv_admin::Actor,
+        actor: Actor,
         request: Request,
     ) -> Result<Value, AdminError> {
-        let actor = actor(peer);
         match request {
             Request::Status => to_result(&self.status()),
             Request::ServerNet => to_result(&self.net()),
-            Request::ServerMetrics => {
-                let mut metrics = self.shared.store.metrics();
-                // Each world thread's numbers and its world's (`crate::world_threads`).
-                if self.shared.threads.threaded() {
-                    for host in self.shared.worlds.hosts() {
-                        let thread = host.metrics();
-                        let worlds = thread.worlds.iter().map(|world| world.name.clone());
-                        metrics
-                            .threads
-                            .push(libretrv_admin::results::ThreadMetrics {
-                                worlds: worlds.collect(),
-                                thread: thread.store,
-                            });
-                        metrics.worlds.extend(thread.worlds);
-                    }
-                }
-                metrics.ground_queued = self.shared.threads.ground_queued();
-                self.shared.counted.fill(&mut metrics);
-                to_result(&metrics)
-            }
+            Request::ServerMetrics => to_result(&crate::operations::metrics(&self.shared)),
             Request::TelemetryReport(params) => {
                 to_result(&self.shared.telemetry.report(params).await?)
             }
@@ -1551,6 +1564,70 @@ impl Backend {
             }
             Request::AuthTicket(params) => self.auth_ticket(params).await,
             Request::AuthRevoke(params) => self.auth_revoke(actor, params).await,
+            Request::AccountBan(params) => {
+                let (account, reason) = (params.account, params.reason);
+                self.sanction(
+                    actor,
+                    SanctionKind::Ban,
+                    account,
+                    reason,
+                    params.minutes,
+                    None,
+                )
+                .await
+            }
+            Request::AccountMute(params) => {
+                let (account, reason, channel) = (params.account, params.reason, params.channel);
+                self.sanction(
+                    actor,
+                    SanctionKind::Mute,
+                    account,
+                    reason,
+                    params.minutes,
+                    channel,
+                )
+                .await
+            }
+            Request::AccountTradeBlock(params) => {
+                let (account, reason) = (params.account, params.reason);
+                self.sanction(
+                    actor,
+                    SanctionKind::Trade,
+                    account,
+                    reason,
+                    params.minutes,
+                    None,
+                )
+                .await
+            }
+            Request::AccountUnban(params) => self.lift(actor, SanctionKind::Ban, params).await,
+            Request::AccountUnmute(params) => self.lift(actor, SanctionKind::Mute, params).await,
+            Request::AccountTradeUnblock(params) => {
+                self.lift(actor, SanctionKind::Trade, params).await
+            }
+            Request::AccountRecord(params) => self.record(params).await,
+            Request::AccountNote(params) => {
+                let author = self.author(actor);
+                self.note(actor, author, params).await
+            }
+            Request::AccessDeny(params) => self.deny(actor, params).await,
+            Request::AccessUndeny(params) => self.undeny(actor, params).await,
+            Request::AccessDenied(params) => self.denied(params).await,
+            Request::PlayerCommand(params) => self.player_command(actor, params).await,
+            // The endpoint answers it itself (`libretrv_admin::serve`); a chat line never asks.
+            Request::AdminRole => Err(AdminError::internal("admin.role is the endpoint's")),
+            Request::AccountSanctions(params) => self.sanctions(params).await,
+            Request::SessionKick(params) => self.kick(actor, params).await,
+            Request::ReportsList(params) => self.reports(params).await,
+            Request::ReportsResolve(params) => self.resolve(actor, params).await,
+            Request::ServerSay(params) => self.say(actor, params).await,
+            Request::ServerMotd(params) => self.motd(actor, params).await,
+            Request::ServerLock(params) => self.lock(actor, params).await,
+            Request::ServerShutdown(params) => self.shutdown(actor, params).await,
+            Request::ServerState => to_result(&self.server_state().await?),
+            Request::ServerBackup => self.backup(actor).await,
+            Request::AccountRename(params) => self.rename(actor, params).await,
+            Request::AccountReclaimNames(params) => self.reclaim_names(actor, params).await,
             Request::AuthStatus => self.auth_status().await,
             Request::AuthSignup(params) => self.auth_signup(actor, params).await,
             Request::AuthSessions(params) => self.auth_sessions(params).await,
@@ -2022,7 +2099,7 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 self.change_mastery(
                     actor,
-                    "mastery.grant",
+                    ("mastery.grant", params.track),
                     id,
                     ProgressChange::Gain(params.amount),
                 )
@@ -2032,7 +2109,7 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 self.change_mastery(
                     actor,
-                    "mastery.set",
+                    ("mastery.set", params.track),
                     id,
                     ProgressChange::SetLevel(params.level),
                 )
@@ -2180,6 +2257,24 @@ impl Backend {
                         account,
                         groups: host.badges_of(store, id)?,
                     })
+                })
+            }
+            Request::TitlesList(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    Ok(host.titles_report(store, id, account)?)
+                })
+            }
+            Request::TitlesGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    let colour = params
+                        .colour
+                        .map(|colour| (colour, params.days.unwrap_or(7)));
+                    let asked = (params.title.as_deref(), colour, params.remove);
+                    host.admin_titles(store, actor, id, asked)
+                        .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                    Ok(host.titles_report(store, id, account)?)
                 })
             }
             Request::AdventuresShow(params) => {
@@ -2398,6 +2493,22 @@ impl Backend {
                 info!("the challenge stopped by an admin");
                 to_result(&report)
             }
+            Request::PvpOpen(params) => {
+                let mode = params.mode.clone();
+                let report = crate::travel::open_pvp(&self.shared, params)
+                    .await
+                    .map_err(|refusal| match refusal {
+                        PvpRefusal::NoMode(_) | PvpRefusal::NoMap(_) => {
+                            AdminError::invalid_params(refusal.to_string())
+                        }
+                        PvpRefusal::NoArchive | PvpRefusal::Unserved(_) => {
+                            AdminError::invalid_state(refusal.to_string())
+                        }
+                    })?;
+                info!(%actor, mode, world = %report.world, "a PvP match opened by an admin");
+                to_result(&report)
+            }
+            Request::PvpShow => to_result(&crate::travel::pvp_reports(&self.shared).await),
             Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
             Request::CollectionRemove(params) => {
                 self.change_collections(actor, params, false).await
@@ -2562,17 +2673,26 @@ impl Backend {
                     .collect();
                 to_result(&entries)
             }
+            Request::ServerReload => self.server_reload(actor).await,
+            Request::AccountSnapshots(params) => self.snapshots(params.account).await,
+            Request::AccountRestore(params) => self.restore(actor, params).await,
+            Request::AccountExport(params) => self.export(actor, params.account).await,
+            Request::AccountDelete(params) => self.delete(actor, params).await,
+            Request::EconomyFlow(params) => self.economy_flow(params).await,
+            Request::TradeHistory(params) => self.trade_history(params).await,
+            Request::ClaimsGrantAll(params) => self.grant_all(actor, params).await,
             Request::MobList => to_result(&libretrv_admin::results::MobList {
                 mobs: self
                     .shared
                     .world_content
+                    .get()
                     .data
                     .roster()
                     .map(|(_, mob)| mob.name.clone())
                     .collect(),
                 available: self.shared.mobs.is_some(),
                 spawn_max: u32::try_from(crate::chat::max_spawn_count(
-                    &self.shared.world_content.data,
+                    &self.shared.world_content.get().data,
                 ))
                 .unwrap_or(libretrv_admin::MOB_SPAWN_MAX)
                 .min(libretrv_admin::MOB_SPAWN_MAX),
@@ -2596,6 +2716,7 @@ impl Backend {
                     position: [position.x, position.y, position.z],
                     players: u32::try_from(found.players).unwrap_or(u32::MAX),
                     mobs: u32::try_from(found.objects).unwrap_or(u32::MAX),
+                    move_strikes: found.strikes,
                 })
             }
             Request::CornerstoneImport(params) => self.import_cornerstone(actor, params).await,
@@ -2822,7 +2943,7 @@ impl Backend {
         actor: Actor,
         params: libretrv_admin::MobSpawnParams,
     ) -> Result<Value, AdminError> {
-        let data = &self.shared.world_content.data;
+        let data = &self.shared.world_content.get().data;
         let mob = data.find(params.mob.as_str()).ok_or_else(|| {
             AdminError::not_found(format!(
                 "no mob is called {:?}; mob.list names them",
@@ -2873,7 +2994,7 @@ impl Backend {
                 tower.floors.len()
             ))
         })?;
-        let data = &self.shared.world_content.data;
+        let data = &self.shared.world_content.get().data;
         let named = data.by_prefab(&titan.titan);
         let name = named.map_or_else(|| titan.titan.clone(), |id| data.mob(id).name.clone());
         let (id, account) = self.online_account(params.account).await?;
@@ -3044,6 +3165,7 @@ impl Backend {
                 ("player_metrics", report.metrics),
                 ("board_scores", report.board_scores),
                 ("market_listings", report.listings),
+                ("titles", report.titles),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))
@@ -3438,10 +3560,10 @@ impl Backend {
 impl AdminBackend for Backend {
     async fn handle(
         &self,
-        actor: libretrv_admin::Actor,
+        peer: libretrv_admin::Actor,
         request: Request,
     ) -> Result<Value, AdminError> {
-        self.handle_request(actor, request).await
+        self.dispatch(actor(peer), request).await
     }
 }
 

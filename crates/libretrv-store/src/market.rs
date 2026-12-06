@@ -377,7 +377,7 @@ impl Market<'_> {
         check(listing)?;
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, listing.seller)?;
-        write_held(&tx, held)?;
+        write_held(&tx, held, crate::ItemSource::Market)?;
         let inserted = tx.execute(
             &format!("INSERT INTO market_listings ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open', NULL, NULL, 0)"),
             params![
@@ -438,7 +438,7 @@ impl Market<'_> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, expect.buyer)?;
         found(&tx, id)?;
-        write_held(&tx, held)?;
+        write_held(&tx, held, crate::ItemSource::Market)?;
         let sold = tx.execute(
             "UPDATE market_listings
              SET state = 'sold', buyer = ?2, sold_at = ?3, owed = price - ?4 + fee
@@ -502,7 +502,7 @@ impl Market<'_> {
                 "a claim pays all a listing owes".into(),
             ));
         }
-        write_held(&tx, held)?;
+        write_held(&tx, held, crate::ItemSource::Market)?;
         let deleted = tx.execute(
             "DELETE FROM market_listings
              WHERE id = ?1 AND account_id = ?2 AND state = 'sold' AND owed = ?3",
@@ -552,7 +552,7 @@ impl Market<'_> {
         if !fits {
             return Err(MarketError::WrongState.into());
         }
-        write_held(&tx, held)?;
+        write_held(&tx, held, crate::ItemSource::Market)?;
         let deleted = tx.execute(
             "DELETE FROM market_listings WHERE id = ?1 AND account_id = ?2 AND state = ?3",
             params![id, seller, listing.state],

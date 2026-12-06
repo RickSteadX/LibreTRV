@@ -23,7 +23,7 @@ For example, with a Steam install, the archive's zip and the rest in your home:
 - The hub entry, a `trv-world-entry/2` file that trvcap cut from a capture. Required. The map columns of the same capture go with it, as do the base stats, the starter hut's cornerstone file and the geode hub's entry.
 - The dungeon archive (trove-dungeon-archive's `v2.06/blueprints/poi`, or the repository's zip), the dungeons folder, lairs and props.
 
-Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and the others are listed; import one alone to use it instead. Running import again is safe.
+Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and the others are listed: for world entries and map columns the newest capture, then the newest cut. Import one alone to use it instead. Running import again is safe.
 
 `./libretrv run` builds trvd and trvctl in release (the first build takes a few minutes), then:
 

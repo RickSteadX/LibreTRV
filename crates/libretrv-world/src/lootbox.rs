@@ -8,8 +8,9 @@
 //! finds a rule by its kind), refused with nothing changed ([`WorldEvent::LockboxRefused`]) unless
 //! the player holds its costs and has room; else it draws a tier, a row ([`Row`]) and its reward
 //! ([`WorldEvent::LockboxOpened`]). Free opens fill the Karma bar ([`Karma`],
-//! [`LOCKBOX_KARMA_BAR`]). Ring boxes ([`Registry::use_ring_box`], [`RingRule`]), recipe stashes
-//! ([`draw_evenly`]) and piñatas ([`thrown_creatures`], [`PinataRule`]) are here too.
+//! [`LOCKBOX_KARMA_BAR`]). Ring boxes ([`Registry::use_ring_box`], [`RingRule`]), donations
+//! (`donation`), recipe stashes ([`draw_evenly`]), piñatas ([`thrown_creatures`],
+//! [`PinataRule`]) and an effect tag's rolls ([`LootboxBook::roll_tag`]) are here too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -17,7 +18,7 @@ use std::time::Instant;
 
 use libretrv_content::tables::{
     AbilityUses, Appearance, ClassGear, EffectDetail, GemTiers, ItemCatalog, ItemDef, Lockbox,
-    Prefab, Prefabs, UnlockRule, UseKind, lockbox_rule, rarity_tag,
+    Prefab, Prefabs, UnlockRule, UseKind, lockbox_rule, prefab_key, rarity_tag,
 };
 use serde::Deserialize;
 use tracing::{debug, info, warn};
@@ -34,6 +35,57 @@ use crate::loot_tags::Drawn;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::{WorldContent, ability_entities};
+
+/// The donations' folder (FACT, the install's items).
+const DONATIONS: &str = "item/consumable/donation/";
+
+/// The weekly net boxes of the Depths' recipes, `_2` and `_3` too (FACT, the install's items),
+/// used as a donation is ([`donation`]).
+const WEEKLY_NETS: &str = "item/lootbox/fishing/fishing_net_omni_weekly_autoconsume";
+
+/// Whether `prefab` is a donation or a weekly net box ([`donation`]).
+pub(crate) fn donates(prefab: &str) -> bool {
+    prefab.starts_with(DONATIONS) || prefab.starts_with(WEEKLY_NETS)
+}
+
+/// Whether a use of `def` gives what its drop names (`donation`), its begin then served:
+/// a donation or a weekly net box whose use puts on a drop.
+#[must_use]
+pub fn donated(prefabs: &Prefabs, def: &ItemDef) -> bool {
+    let effects = def
+        .use_effects
+        .iter()
+        .filter_map(|effect| prefabs.get(effect));
+    let mut drops = effects.filter_map(|prefab| prefab.effect.as_ref());
+    donates(&prefab_key(&def.path))
+        && drops.any(|effect| matches!(effect.detail, EffectDetail::Drop(_)))
+}
+
+/// What a use of the donation `prefab` gives, drawn from `seed`: an item whose use (0x10E) puts on
+/// a drop (0x1D4 with its 0x4E), f0 of the drop's f5 item, else the first stack data/loot_tags.yaml
+/// gives its 0xD4 tag (FACT the install's `item/consumable/donation/*`: the Nautical Assembler's
+/// donations, `item_consumable_donation_auto_fishing_progression_coin` and its siblings; the weekly
+/// net boxes, `item_lootbox_weekly_fishing_net`); `None` for any other item or a tag the file
+/// lacks, whose use is refused and keeps the item.
+pub(crate) fn donation(content: &WorldContent, prefab: &str, seed: u64) -> Option<ItemStack> {
+    if !donates(prefab) {
+        return None;
+    }
+    let def = content.items.get(prefab)?;
+    def.use_effects.iter().find_map(|effect| {
+        let prefab = content.prefabs.get(effect)?;
+        let Some(EffectDetail::Drop(drop)) = prefab.effect.as_ref().map(|effect| &effect.detail)
+        else {
+            return None;
+        };
+        if !drop.item.is_empty() && drop.count > 0 {
+            return Some(ItemStack::new(drop.item.clone(), drop.count));
+        }
+        let at = crate::loot_tags::RollAt::new(0, 0);
+        let drawn = crate::loot_tags::LootTags::builtin().roll(&prefab.tags, at, seed, content);
+        drawn.items.into_iter().next()
+    })
+}
 
 /// A percent's weight in a draw, so that the smallest source row, 0.00012 %, still weighs.
 const WEIGHT_PER_PERCENT: f64 = 1_000_000.0;
@@ -79,12 +131,54 @@ pub struct LootboxData {
     /// The rule that makes the gem boxes' tables from their tags.
     #[serde(default)]
     pub gem_tiers: GemTierRule,
+    /// The tables made at load of every item a tag of theirs marks, one of each alike
+    /// ([`TaggedTable`]), by the loot tag that names them; a table of the file's of that name
+    /// wins.
+    #[serde(default)]
+    pub tagged: BTreeMap<String, TaggedTable>,
     /// The rule that makes the ring boxes' rings from their tags.
     #[serde(default)]
     pub rings: RingRule,
     /// The piñatas' rolls.
     #[serde(default)]
     pub pinatas: PinataRule,
+    /// The loot rolls of an effect's 0xD4 tag that is no piñata's, by tag
+    /// ([`LootboxBook::roll_tag`]): each row its own roll, as a piñata's.
+    #[serde(default)]
+    pub rolls: BTreeMap<String, Vec<Row>>,
+}
+
+/// A table of every item of the catalog whose tags hold `tag`, each one of them at a weight of 1
+/// (the title boxes': `lockbox_titles_rare` of the items tagged `lootbox_title_rare`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaggedTable {
+    /// Its source.
+    pub src: Source,
+    /// The item tag.
+    pub tag: String,
+    /// The items left out, by path.
+    #[serde(default)]
+    pub except: Vec<String>,
+}
+
+impl TaggedTable {
+    /// The table of `items` it makes; `None` when no item holds its tag.
+    fn table(&self, items: &ItemCatalog) -> Option<Table> {
+        let tagged = (items.items.iter())
+            .filter(|def| def.tags.contains(&self.tag) && !self.except.contains(&def.path));
+        let rows: Vec<Row> = tagged
+            .map(|def| Row {
+                p: 1.0,
+                item: Some(def.path.clone()),
+                ..Row::default()
+            })
+            .collect();
+        (!rows.is_empty()).then_some(Table {
+            src: self.src,
+            rows,
+        })
+    }
 }
 
 /// The piñatas' loot: a broken piñata's thrower and up to `others` of the other
@@ -174,8 +268,8 @@ pub struct RingRarity {
 /// gem of 0x2D2 tier N, or N or M alike, of each of the colour's elements; without `_nodust`
 /// each element's dust too, `dust`'s amount for tier N, and its sparks from the
 /// colour's `sparks` tier on. The gems take `split.gem` of the weight, the dust and the sparks
-/// `split.dust`, each row of a share alike. A tag of a tier with no plain gem of an element gets
-/// no table.
+/// `split.dust`, each row of a share alike. A tier with no plain gem of an element takes its
+/// concentrated gems ([`GemRow::concentrated`]); one with neither gets no table.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemTierRule {
@@ -334,15 +428,33 @@ pub struct Row {
     /// The table it draws from in turn.
     #[serde(default)]
     pub table: Option<String>,
+    /// The item of the opener's active class it gives a stack of: the path with `{class}` its
+    /// class's key (`item/currency/prestige/{class}`, a Primal Loop); nothing in a piñata's roll.
+    #[serde(default)]
+    pub class_item: Option<String>,
     /// How many, lowest and highest; the defaults ([`Amounts`]) when left out.
     #[serde(default)]
     pub n: Option<[u32; 2]>,
+    /// The step its `n` goes up by from its lowest (1 when left out): the Neon City Scrap Case's
+    /// "in increments of 100" (WIKI). One that does not reach the highest is left out at load.
+    #[serde(default)]
+    pub step: Option<u32>,
     /// Its source, when not its table's.
     #[serde(default)]
     pub src: Option<Source>,
 }
 
 impl Row {
+    /// Whether its `step`, if any, is above 0 and goes from its `n`'s lowest to its highest.
+    fn steps_fit(&self) -> bool {
+        self.step.is_none_or(|step| {
+            let span = self
+                .n
+                .and_then(|[lowest, highest]| highest.checked_sub(lowest));
+            step > 0 && span.is_some_and(|span| span % step == 0)
+        })
+    }
+
     /// The tables it may draw from in turn: its `table`, and its vault's `otherwise`.
     fn tables(&self) -> impl Iterator<Item = &String> {
         let otherwise = self.gear.as_ref().and_then(|gear| gear.otherwise.as_ref());
@@ -367,6 +479,10 @@ pub struct GemRow {
     /// The tier, 0x2D2 field 0; any when left out.
     #[serde(default)]
     pub tier: Option<i64>,
+    /// A plain gem's concentrated forms (`<colour>_t<n>_concat<k>`) in place of the plain ones:
+    /// the gem tier rule's for a tier no plain gem is of (the cosmic 49 to 52, ours).
+    #[serde(default)]
+    pub concentrated: bool,
 }
 
 /// A `gear` row's piece: a gear prefab at its own rarity and level 0, its rolls at 0 when blank,
@@ -392,10 +508,26 @@ pub struct GearRow {
 }
 
 /// Who opens a box, for a vault piece: as the gearcraft trees see it, and what its active class
-/// wears.
+/// wears; and its active class's key, for a class item ([`Row::class_item`]).
 struct Opener {
-    subject: Subject,
+    subject: Option<Subject>,
     gear: Option<ClassGear>,
+    class: Option<String>,
+    /// A table drawn as one item instead ([`crate::Registry::set_featured`]).
+    featured: Option<(String, String)>,
+}
+
+impl Opener {
+    /// The row a `table:` row to `name` becomes: one of the featured item, for its table.
+    fn featured(&self, name: &str) -> Option<Row> {
+        let (_, item) = self.featured.as_ref().filter(|(table, _)| table == name)?;
+        Some(Row {
+            p: 1.0,
+            item: Some(item.clone()),
+            n: Some([1, 1]),
+            ..Row::default()
+        })
+    }
 }
 
 /// What an open gives, as the window shows it.
@@ -453,6 +585,13 @@ impl LootboxBook {
     #[must_use]
     pub fn load(items: &ItemCatalog, records: &GemTiers, data: &LootboxData) -> Self {
         let mut tables = data.tables.clone();
+        for (name, rule) in &data.tagged {
+            if !tables.contains_key(name)
+                && let Some(table) = rule.table(items)
+            {
+                tables.insert(name.clone(), table);
+            }
+        }
         let tags = items.items.iter().filter_map(|i| i.lockbox.as_ref());
         for tag in tags.flat_map(|lockbox| &lockbox.tiers) {
             if !tables.contains_key(tag)
@@ -464,9 +603,11 @@ impl LootboxBook {
         let names: BTreeSet<String> = tables.keys().cloned().collect();
         let fits = |row: &Row| {
             let fits = row.p > 0.0
+                && row.steps_fit()
                 && match &row.table {
                     Some(table) => {
                         let alone = row.item.is_none() && row.gem.is_none() && row.gear.is_none();
+                        let alone = alone && row.class_item.is_none();
                         alone && row.n.is_none() && names.contains(table)
                     }
                     None => !gives((items, records), row).is_empty(),
@@ -504,6 +645,7 @@ impl LootboxBook {
         let mut pinatas = data.pinatas.clone();
         let fits = |row: &Row| {
             let alone = row.item.is_none() && row.gem.is_none() && row.gear.is_none();
+            let alone = alone && row.class_item.is_none();
             let fits = row.p > 0.0
                 && match &row.table {
                     Some(table) => alone && tables.contains_key(table),
@@ -519,6 +661,10 @@ impl LootboxBook {
             rolls.hatted.retain(fits);
             rolls.thrower.retain(fits);
         }
+        let mut rolls = data.rolls.clone();
+        for rows in rolls.values_mut() {
+            rows.retain(fits);
+        }
         let boxes: Vec<_> = items
             .items
             .iter()
@@ -526,6 +672,7 @@ impl LootboxBook {
             .collect();
         let rolled = pinatas.tags.values();
         let rolled = rolled.flat_map(|r| r.anyone.iter().chain(&r.hatted).chain(&r.thrower));
+        let rolled = rolled.chain(rolls.values().flatten());
         let rows = tables.values().flat_map(|table| &table.rows).chain(rolled);
         for name in tables.keys() {
             let drawn = rows
@@ -552,8 +699,10 @@ impl LootboxBook {
                 amounts,
                 tables,
                 gem_tiers: GemTierRule::default(),
+                tagged: BTreeMap::new(),
                 rings: data.rings.clone(),
                 pinatas,
+                rolls,
             },
         };
         let open = boxes.iter().filter(|lockbox| book.opens(lockbox)).count();
@@ -590,14 +739,19 @@ impl LootboxBook {
     fn routes(
         &self,
         items: &ItemCatalog,
-        lockbox: &Lockbox,
-        rule: &UnlockRule,
+        (lockbox, rule): (&Lockbox, &UnlockRule),
+        opener: &Opener,
     ) -> BTreeSet<ContainerKind> {
         let (lowest, highest) = rule.tiers;
         let tag = |tier| lockbox.tiers.get(usize::try_from(tier).ok()?);
         let mut names: Vec<&String> = (lowest..=highest).filter_map(tag).collect();
         let (mut seen, mut kinds) = (BTreeSet::new(), BTreeSet::new());
         while let Some(name) = names.pop() {
+            if let Some(row) = opener.featured(name) {
+                let item = row.item.as_ref().and_then(|item| items.get(item));
+                kinds.extend(item.map(|def| ContainerKind::for_category(&def.category)));
+                continue;
+            }
             let Some(table) = self.data.tables.get(name).filter(|_| seen.insert(name)) else {
                 continue;
             };
@@ -614,9 +768,10 @@ impl LootboxBook {
         kinds
     }
 
-    /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives and the
-    /// answer's reward; `None` only for a split of no weight over the rule's tiers, a loop of
-    /// `table:` rows or a gem or piece that cannot be made, a vault's with no `otherwise`.
+    /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives, the answer's reward
+    /// and whether it is a Gearcrafter's Vault's Lucky! piece; `None` only for a split of no weight
+    /// over the rule's tiers, a loop of `table:` rows or a gem or piece that cannot be made, a
+    /// vault's with no `otherwise`.
     fn draw(
         &self,
         content: &WorldContent,
@@ -624,7 +779,7 @@ impl LootboxBook {
         rule: &UnlockRule,
         opener: &Opener,
         seed: u64,
-    ) -> Option<(ItemStack, Reward)> {
+    ) -> Option<(ItemStack, Reward, bool)> {
         let mut dice = Dice(seed);
         let (lowest, highest) = rule.tiers;
         let tiers: Vec<i64> = (lowest..=highest).collect();
@@ -634,10 +789,15 @@ impl LootboxBook {
         let mut table = self.data.tables.get(tag)?;
         for _ in 0..NESTING {
             let row = pick(&mut dice, &table.rows, |row| row.p)?;
-            if let Some(name) = &row.table {
-                table = self.data.tables.get(name)?;
-                continue;
-            }
+            let featured = row.table.as_ref().and_then(|name| opener.featured(name));
+            let row = match (&row.table, &featured) {
+                (_, Some(featured)) => featured,
+                (Some(name), None) => {
+                    table = self.data.tables.get(name)?;
+                    continue;
+                }
+                (None, None) => row,
+            };
             let amount = |def: &ItemDef| self.data.amounts.of(def, tier);
             let values = seed.rotate_left(31);
             let Some(stack) = self.given(content, row, &amount, Some(opener), &mut dice, values)
@@ -656,7 +816,8 @@ impl LootboxBook {
                 rarity: crate::gear::effective_rarity(def, &stack.data),
                 quality: if made { GENERATED_QUALITY } else { 0 },
             };
-            return Some((stack, reward));
+            let lucky = row.gear.as_ref().is_some_and(|gear| gear.vault);
+            return Some((stack, reward, lucky));
         }
         None
     }
@@ -691,7 +852,7 @@ impl LootboxBook {
         if let Some(gear) = &row.gear {
             if gear.vault {
                 let opener = opener?;
-                let wearer = (&opener.subject, opener.gear.as_ref());
+                let wearer = (opener.subject.as_ref()?, opener.gear.as_ref());
                 return crate::gearcraft::vault_piece(content, wearer, seed);
             }
             let def = items.get(gear.item.as_ref()?)?;
@@ -705,10 +866,16 @@ impl LootboxBook {
             }
             return Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(made)));
         }
-        let def = items.get(row.item.as_ref()?)?;
+        let classed = row
+            .class_item
+            .as_ref()
+            .zip(opener.and_then(|o| o.class.as_ref()));
+        let classed = classed.map(|(path, class)| path.replace("{class}", class));
+        let def = items.get(classed.as_ref().or(row.item.as_ref())?)?;
         let [lowest, highest] = row.n.unwrap_or_else(|| amount(def));
-        let more = dice.below(i64::from(highest.saturating_sub(lowest)) + 1);
-        let count = lowest + u32::try_from(more).ok()?;
+        let step = row.step.unwrap_or(1).max(1);
+        let steps = dice.below(i64::from(highest.saturating_sub(lowest) / step) + 1);
+        let count = lowest + u32::try_from(steps).ok()? * step;
         Some(ItemStack::new(def.path.clone(), count))
     }
 }
@@ -744,11 +911,48 @@ impl LootboxBook {
         let Some(rolls) = self.data.pinatas.tags.get(&pinata.tag) else {
             return Drawn::default();
         };
-        let mut dice = Dice(seed);
         let own = rolls.thrower.iter().filter(|_| thrower);
         let hatted = rolls.hatted.iter().filter(|_| pinata.hatted);
+        let rows = rolls.anyone.iter().chain(hatted).chain(own);
+        Drawn {
+            items: self.rolled(content, rows, None, seed),
+            ..Drawn::default()
+        }
+    }
+
+    /// What the rolls of the effect tag `tag` ([`LootboxData::rolls`]) give with `seed`, a class
+    /// item's of the active class `class`; nothing for a tag the file lacks.
+    #[must_use]
+    pub fn roll_tag(
+        &self,
+        content: &WorldContent,
+        tag: &str,
+        class: Option<&str>,
+        seed: u64,
+    ) -> Vec<ItemStack> {
+        let Some(rows) = self.data.rolls.get(tag) else {
+            return Vec::new();
+        };
+        let opener = Opener {
+            subject: None,
+            gear: None,
+            class: class.map(str::to_owned),
+            featured: None,
+        };
+        self.rolled(content, rows.iter(), Some(&opener), seed)
+    }
+
+    /// What `rows` give, each its own roll with `seed` ([`PinataRule`]).
+    fn rolled<'r>(
+        &self,
+        content: &WorldContent,
+        rows: impl Iterator<Item = &'r Row>,
+        opener: Option<&Opener>,
+        seed: u64,
+    ) -> Vec<ItemStack> {
+        let mut dice = Dice(seed);
         let mut items = Vec::new();
-        for (turn, roll) in (0_u64..).zip(rolls.anyone.iter().chain(hatted).chain(own)) {
+        for (turn, roll) in (0_u64..).zip(rows) {
             let [chance, whole] = [roll.p, 100.0].map(|p| (p * WEIGHT_PER_PERCENT).round() as i64);
             if dice.below(whole) >= chance {
                 continue;
@@ -763,12 +967,9 @@ impl LootboxBook {
             }
             let amount = |_: &ItemDef| roll.n.unwrap_or([1, 1]);
             let values = seed.rotate_left(17).wrapping_add(turn);
-            items.extend(self.given(content, row, &amount, None, &mut dice, values));
+            items.extend(self.given(content, row, &amount, opener, &mut dice, values));
         }
-        Drawn {
-            items,
-            ..Drawn::default()
-        }
+        items
     }
 
     /// Whether `def` is a ring box ([`RingRule`]): an entity of `prefabs` its use spawns carries a
@@ -936,8 +1137,30 @@ fn gives<'a>((items, records): (&'a ItemCatalog, &GemTiers), row: &Row) -> Vec<&
             (None, true) => crate::gear::loot_pieces(items).collect(),
             _ => Vec::new(),
         },
+        (None, None, None) => row.class_item.as_deref().map_or_else(Vec::new, |path| {
+            let classed = class_items(items, path).into_iter();
+            classed.filter(|def| stacked(def, row.n)).collect()
+        }),
         _ => Vec::new(),
     }
+}
+
+/// The items `path` of a [`Row::class_item`] names, one per class key in place of `{class}`: those
+/// of its folder whose name, past its start, ends as it does.
+fn class_items<'a>(items: &'a ItemCatalog, path: &str) -> Vec<&'a ItemDef> {
+    let Some((start, end)) = path.split_once("{class}") else {
+        return Vec::new();
+    };
+    let named = |def: &&ItemDef| {
+        let begins = def.path.get(..start.len());
+        let begins = begins.is_some_and(|begins| begins.eq_ignore_ascii_case(start));
+        let rest = def.path.get(start.len()..).filter(|_| begins);
+        let key = rest
+            .and_then(|rest| rest.strip_suffix(end))
+            .unwrap_or_default();
+        !key.is_empty() && !key.contains('/')
+    };
+    items.items.iter().filter(named).collect()
 }
 
 /// The gems of `gem`: the install's gems its prefab names ([`GemName`]) of its element, plain or
@@ -959,13 +1182,22 @@ fn gems<'a>(
             && made
     };
     let named = items.under("item/gem/").filter(|def| def.gem.is_some());
-    let named = named.filter_map(|def| Some((def, GemName::of(&def.path)?)));
+    let named = named.filter_map(|def| {
+        let path = if gem.concentrated {
+            let (plain, k) = def.path.rsplit_once("_concat")?;
+            k.bytes().all(|b| b.is_ascii_digit()).then_some(plain)?
+        } else {
+            def.path.as_str()
+        };
+        Some((def, GemName::of(path)?))
+    });
     named.filter(fits).collect()
 }
 
-/// The table `rule` makes of the gem box tag `tag` ([`GemTierRule`]): `None` for a tag of no
-/// colour of the rule's, or of a tier no plain gem of `items` of one of the colour's elements that
-/// `records` holds is of, which leaves a tier mixed of two closed too.
+/// The table `rule` makes of the gem box tag `tag` ([`GemTierRule`]), of plain gems, or the
+/// concentrated ones of a tier no plain gem is of: `None` for a tag of no colour of the rule's, or
+/// of a tier no gem of `items` of one of the colour's elements that `records` holds is of, which
+/// leaves a tier mixed of two closed too.
 fn gem_tier_table(
     (items, records): (&ItemCatalog, &GemTiers),
     rule: &GemTierRule,
@@ -987,19 +1219,19 @@ fn gem_tier_table(
     let mut gems = Vec::new();
     for &element in &colour.elements {
         for &tier in &tiers {
-            let gem = GemRow {
-                element: Some(element),
-                empowered: false,
-                rarity: None,
-                tier: Some(tier),
-            };
-            let gem = Row {
-                gem: Some(gem),
+            // A tier of no plain gem gives the concentrated ones of it.
+            let gem = |concentrated| Row {
+                gem: Some(GemRow {
+                    element: Some(element),
+                    empowered: false,
+                    rarity: None,
+                    tier: Some(tier),
+                    concentrated,
+                }),
                 ..Row::default()
             };
-            if gives((items, records), &gem).is_empty() {
-                return None;
-            }
+            let fills = |row: &Row| !gives((items, records), row).is_empty();
+            let gem = [gem(false), gem(true)].into_iter().find(fills)?;
             gems.push(gem);
         }
     }
@@ -1078,21 +1310,63 @@ fn open(
         let held = inventory.container(kind);
         held.is_some_and(|held| held.slots().any(|slot| slot.is_none()))
     };
-    if !book.routes(items, lockbox, rule).into_iter().all(free) {
+    if !book
+        .routes(items, (lockbox, rule), opener)
+        .into_iter()
+        .all(free)
+    {
         return None;
     }
     let given = book.draw(content, lockbox, rule, opener, seed);
-    let given = given
-        .and_then(|(stack, reward)| Some((inventory.add(&stack, items, ids, now).ok()?, reward)));
-    let Some((added, reward)) = given else {
+    let given = given.and_then(|(stack, reward, lucky)| {
+        Some((inventory.add(&stack, items, ids, now).ok()?, reward, lucky))
+    });
+    let Some((added, reward, lucky)) = given else {
         warn!(tags = ?lockbox.tiers, "a lockbox open that drew nothing it could give, refused");
         return None;
     };
     update.merge(added);
+    // A Lucky! Vault's bonus Vaults go to the bag beside the reward, the window showing the
+    // reward alone; one that finds no room is not given (ours).
+    if lucky {
+        let subject = opener.subject.as_ref();
+        let bonus = subject
+            .map(|subject| crate::gearcraft::vault_bonus(content, subject, seed.rotate_left(7)));
+        for stack in bonus.into_iter().flatten() {
+            match inventory.add(&stack, items, ids, now) {
+                Ok(added) => update.merge(added),
+                Err(refusal) => debug!(?refusal, "a Lucky! Vault's bonus not given"),
+            }
+        }
+    }
     Some((update, reward))
 }
 
 impl Registry {
+    /// Births the piñata creature `prefab` at `session`'s player's feet at `now`, theirs as one
+    /// they threw is, its loot their tag's when it breaks ([`PinataRule`]): what the players are
+    /// told. Nothing when the player is in no world or `prefab` is no piñata.
+    pub fn give_pinata(&mut self, session: SessionId, prefab: &str, now: Instant) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let Some(player) = instance.player_state(session) else {
+            return Vec::new();
+        };
+        let (entity, position) = (player.entity, player.position);
+        let (at, yaw) = ([position.x, position.y, position.z], player.rotation.yaw);
+        let (sim, blocks) = instance.sim_and_blocks();
+        sim.pinata_given(&blocks, prefab, entity, (at, yaw), now)
+    }
+
+    /// The type of the world `session`'s player is in, as requirements' `WorldType` reads it
+    /// (`crate::converters::world_type`); `None` in no world.
+    #[must_use]
+    pub fn world_type_of(&self, session: SessionId) -> Option<i64> {
+        let (_, instance) = self.located(session).ok()?;
+        Some(instance.sim.world_type)
+    }
+
     /// `session`'s player's open of its lockbox `item` in the container of registry index
     /// `container` with the box's rule of `kind`, its draws from `seed`, its `karma`
     /// as a Patron's when `patron`.
@@ -1140,9 +1414,15 @@ impl Registry {
         let rule = rule.filter(|rule| usable && book.serves(lockbox, rule));
         let wearer = self.wearer(session);
         let subject = Subject::of(self, session, content.data.vault_route());
+        let class = content
+            .classes
+            .get(player.class)
+            .map(|entry| entry.key.clone());
         let opener = Opener {
-            subject: subject.ok_or(InventoryError::NotInWorld)?,
+            subject: Some(subject.ok_or(InventoryError::NotInWorld)?),
             gear: wearer.map_err(|_| InventoryError::NotInWorld)?.gear,
+            class,
+            featured: self.featured.clone(),
         };
         let mut tried = player.inventory.clone();
         let opened = rule.and_then(|rule| {
@@ -1217,6 +1497,7 @@ impl Registry {
         let (bag, at, slot) = held.ok_or(InventoryRefusal::NoItem)?;
         let def = content.items.get(&slot.item.prefab);
         let ring = def.and_then(|def| content.lootboxes.ring(&content, def, seed));
+        let ring = ring.or_else(|| donation(&content, &slot.item.prefab, seed));
         let ring = ring.ok_or(InventoryRefusal::NoItem)?;
         let mut tried = player.inventory.clone();
         let mut update = tried.take(bag, at, 1)?;
@@ -1231,7 +1512,7 @@ impl Registry {
             item: ids.next(),
             owner: entity,
             prefab: ring.prefab,
-            count: 1,
+            count: ring.count,
             data: ring.data,
             collects_itself: true,
             at: born,

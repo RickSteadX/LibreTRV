@@ -19,7 +19,8 @@
 //!
 //! The Good Karma NPCs (data/mobs.yaml `good_karma`) stand in an adventure world as such objects
 //! ([`good_karma`]): a hex near the spawn whose zone lists a row's spawn layer bears one with
-//! chance [`GOOD_KARMA_SHARE`], on the open ground near the hex's site. Each is its prefab's
+//! chance [`GOOD_KARMA_SHARE`], on the open ground near the hex's site (on the sea floor for a
+//! sea-floor spawn layer's, the pirate-hat pebble). Each is its prefab's
 //! adventure giver (0x336), which the world host serves as any placed giver; the monkeys walk,
 //! their brain `wanderer`.
 
@@ -296,13 +297,17 @@ pub fn good_karma(
             continue;
         }
         let row = rows[(draws.unit() * rows.len() as f32) as usize % rows.len()];
+        // On the ground, or where its layer's points stand when that is a spawn layer (the
+        // pirate-hat pebble's sea floor).
+        let layer = row.layers.iter().find(|layer| lists(layer));
+        let stand = layer.and_then(|layer| data.spawn_layers().stand(layer));
+        let (place, band) = stand.unwrap_or((Place::Ground, [i32::MIN, i32::MAX]));
         let [sx, sz] = ground.layout().site(hex);
         for _ in 0..GOOD_KARMA_TRIES {
             let (bearing, reach) = (draws.unit() * std::f32::consts::TAU, draws.unit());
             let x = (sx + bearing.sin() * reach * GOOD_KARMA_REACH).floor() as i32;
             let z = (sz + bearing.cos() * reach * GOOD_KARMA_REACH).floor() as i32;
-            let any = [i32::MIN, i32::MAX];
-            if let Some(y) = open.floor(x, z, GOOD_KARMA_CLEAR, Place::Ground, any) {
+            if let Some(y) = open.floor(x, z, GOOD_KARMA_CLEAR, place, band) {
                 placed.push(ObjectSpec {
                     path: row.prefab.clone(),
                     cell: BlockPos::new(x, y, z),

@@ -37,3 +37,50 @@ reach: {across: 1.5, below: 1.75, above: 1.5}
 offset: [64, 90, 64]
 # The cell of the hub's portal while a coin game's challenge runs (OBSERVED: its spawn at (63.5, 85, 56.5)).
 portal_at: [63, 85, 56]
+
+# The PvP matches an admin opens (`trvctl pvp open`; docs/flows.md, "PvP match"). A match is played on a PvP map of
+# the dungeon archive (its `e_g_pvp_*` blueprints), stamped as a coin game's map is, so it too needs the archive. Its
+# course is a coin game's (OBSERVED there), its numbers ours unless marked; a capture of a match confirms them.
+pvp:
+  # The modes, by the key an admin names: the scenario key and hub portal (FACT, the `placeable/portal/pvp_*` prefabs'
+  # 0x134 f20), the name and the header the announcer's SendInfo shows at the start (FACT keys; their use ours), teams
+  # (0 every player for itself), the most players (FACT, the portal's f9) and the kills that win (ours). Capture the
+  # Flag waits for its flags.
+  modes:
+    dm_10: {scenario: pvp_dm_10, portal: placeable/portal/pvp_dm_10_interactive, name: $DM10Person, info: $PVP_dm_header, teams: 0, capacity: 10, kills: 15}
+    dm_2: {scenario: pvp_dm_2, portal: placeable/portal/pvp_dm_2_interactive, name: $DM1v1, info: $PVP_dm_header, teams: 0, capacity: 2, kills: 10}
+    teamdm_3v3: {scenario: pvp_teamdm_3v3, portal: placeable/portal/pvp_teamdm_3v3_interactive, name: $TeamDM3v3, info: $PVP_teamdm_header, teams: 2, capacity: 6, kills: 20}
+    teamdm_5v5: {scenario: pvp_teamdm_5v5, portal: placeable/portal/pvp_teamdm_5v5_transfer_interactive, name: $TeamDM5v5, info: $PVP_teamdm_header, teams: 2, capacity: 10, kills: 30}
+  # The map a match takes when the admin names none, an archive file's stem (ours).
+  map: 'e_g_pvp_arena[teekaym]'
+  # The players a match needs to start (FACT: $PVP_MinPlayers_2 "At least two players.").
+  min_players: 2
+  # The TRV mastery the hub portal asks (FACT: MetaLevel 10 in the portals' 0x1DE).
+  mastery: 10
+  # The cell of the hub's portal while a match's lobby takes players (ours: beside the coin game's).
+  portal_at: [67, 85, 56]
+  # How long an opened match's lobby waits for its first player before its world goes (ours).
+  open_s: 600
+  lobby_s: 30          # ours: from the first player, sooner once full, later until min_players are in
+  waiting_every_s: 5   # as a coin game's
+  announce_s: 0.03     # as a coin game's
+  spawn_s: 1.5         # as a coin game's
+  countdown_s: 3       # as a coin game's
+  play_s: 300          # WIKI: a five-minute match
+  warning_s: 30        # as a coin game's
+  exit_s: 10           # ours: after the end, the players go back to the hub (a coin game's clients left after ~10 s)
+  # What a match pays each player still in at its end (world/host/battle.rs). Battle XP: the winner, or each player of
+  # the winning team, takes the `win` source's points of the PvP track, every other player the `loss` source's (FACT
+  # pvpmeta.binfab: source 23 750, 24 500; INFERRED that 23 is PVPWin and 24 PVPLoss, the enum's order), the winners
+  # twice while the calendar's pvp_xp holds (FACT "Double Battle XP for Battle Arena wins!").
+  xp: {win: 23, loss: 24}
+  # The placement claims (FACT prefabs/claim/pvp: gold 5 Battle Coins, silver 3, bronze 1, first blood 2; who takes
+  # which ours): the winners gold, a free-for-all's runner-up silver, every other player bronze, and the player of the
+  # match's first kill first blood too.
+  placement: {win: pvp_gold, second: pvp_silver, rest: pvp_bronze, first_blood: pvp_firstBlood}
+  # The day's first match completed and first match won, each game day from 11:00 UTC (FACT the claims and their
+  # text, "your first Player-vs-Player match each day").
+  daily: {complete: pvp_adv_daily_complete_game, win: pvp_adv_daily_win_game}
+  # The teams' colours, team 0 first (FACT the names: red, blue, green, yellow; the values ours), and a lone player's.
+  colours: [0xD03030FF, 0x3060D0FF, 0x30B040FF, 0xE0C020FF]
+  lone_colour: 0x808080FF

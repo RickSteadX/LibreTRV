@@ -92,6 +92,10 @@ pub(crate) fn serve(shared: &Arc<Shared>, listener: TcpListener) {
                         debug!(peer = %ip, "login endpoint: source not in access.allowed_cidrs");
                         continue;
                     }
+                    if shared.moderation.denies(ip) {
+                        debug!("login endpoint: the address is denied");
+                        continue;
+                    }
                     let (shared, web) = (Arc::clone(&shared), Arc::clone(&web));
                     shared.tracker.clone().spawn(async move {
                         answer(&shared, &web, stream, peer).await;

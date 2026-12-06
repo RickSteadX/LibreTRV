@@ -22,6 +22,7 @@ use crate::audit::{self, Actor};
 use crate::error::{Result, StoreError};
 use crate::ids::{AccountId, ClubId, ObjectId};
 use crate::items::{self, ChestRow, ItemRow, MAX_ITEM_PREFAB};
+use crate::ledger::ItemSource;
 use crate::ts::{self, Ts};
 
 /// The audit action of a finished trade ([`Trades::commit`]).
@@ -98,10 +99,10 @@ pub struct TradeEntry {
 }
 
 /// Writes `held` in the caller's transaction, which an error must roll back.
-pub(crate) fn write_held(conn: &Connection, held: &Held<'_>) -> Result<()> {
+pub(crate) fn write_held(conn: &Connection, held: &Held<'_>, source: ItemSource) -> Result<()> {
     for rows in held.players {
         accounts::ensure_exists(conn, rows.account)?;
-        items::write(conn, rows.account, rows.filled, rows.emptied)?;
+        items::write(conn, rows.account, rows.filled, rows.emptied, source)?;
     }
     for chest in held.chests {
         let (filled, emptied) = (chest.filled, chest.emptied);
@@ -172,7 +173,7 @@ impl Trades<'_> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, a)?;
         accounts::ensure_exists(&tx, b)?;
-        write_held(&tx, held)?;
+        write_held(&tx, held, ItemSource::Trade)?;
         tx.execute(
             "INSERT INTO trade_log (at, account_a, account_b, gave_a, gave_b)
              VALUES (?1, ?2, ?3, ?4, ?5)",

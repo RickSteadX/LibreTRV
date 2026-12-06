@@ -416,9 +416,14 @@ pub fn uncrowded(install: &libretrv_content::Install, prefab: &str) -> Arc<World
     Arc::new(content)
 }
 
-/// A mob of `kind` born with `health`, of the built-in data.
+/// How long [`mob`]'s mobs stand after their birth: the tests' timings hold them still for their
+/// first ticks, where the data's wake (40 ms, OBSERVED) would set them moving.
+pub const MOB_WAKE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A mob of `kind` born with `health`, of the built-in data, standing [`MOB_WAKE`].
 pub fn mob(kind: &str, health: f64) -> libretrv_world::MobSeed {
-    libretrv_world::MobSeed::new(kind, libretrv_world::data::Data::builtin(), health)
+    let seed = libretrv_world::MobSeed::new(kind, libretrv_world::data::Data::builtin(), health);
+    seed.waking_after(MOB_WAKE)
 }
 
 /// The firefly's attack: its shot from the data, its prefabs' numbers.

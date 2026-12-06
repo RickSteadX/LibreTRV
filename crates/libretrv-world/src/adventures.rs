@@ -23,8 +23,13 @@
 //!
 //! The threads' steps (the golden thread's Qubesly quests and tutorial) are held here too, one
 //! step per thread, by [`crate::golden_thread`].
+//!
+//! While a yearly event runs its gates, the personal objectives its daily givers' visibility asks
+//! for, count among the completions ([`Adventurer::set_gates`]), and a game day's first entry holds
+//! that weekday's 24-hour adventure ([`Adventurer::login_crystal`]; data/adventures.yaml `events`,
+//! `login_crystal`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use libretrv_content::tables::{Activities, Activity, Objective, activity_category};
@@ -44,8 +49,50 @@ pub struct AdventuresData {
     pub zone_aliases: BTreeMap<String, String>,
     /// The objective types trvd moves, with their hook.
     pub progress: BTreeMap<String, ProgressRow>,
-    /// The auto-use items of the claims, by prefab, with the pick trvd rolls for each.
+    /// The auto-use items of the claims and the recipes, by prefab, with the pick trvd rolls for
+    /// each.
     pub bonus: BTreeMap<String, Bonus>,
+    /// The yearly events' daily givers and gates, by data/events.yaml key.
+    pub events: BTreeMap<String, EventAdventures>,
+    /// The day's 24-hour adventure and its crystal's claim, by weekday, Monday first.
+    pub login_crystal: Vec<LoginCrystal>,
+}
+
+/// A row of `events`: a yearly event's daily givers and the gates their visibility asks for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventAdventures {
+    /// The personal objectives every player's completions hold while it runs.
+    #[serde(default)]
+    pub gates: Vec<String>,
+    /// Its givers.
+    pub givers: Vec<EventGiver>,
+}
+
+/// A giver of [`EventAdventures`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventGiver {
+    /// Its NPC prefab, `prefabs/` and `.binfab` left out.
+    pub prefab: String,
+    /// Its cell in the hub, its height the hub's ground there.
+    pub at: [i32; 3],
+    /// Its source mark.
+    pub src: String,
+}
+
+/// A row of `login_crystal`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginCrystal {
+    /// Its weekday.
+    pub day: String,
+    /// The 24-hour adventure held.
+    pub adventure: String,
+    /// The claim paid beside it, its crystal.
+    pub claim: String,
+    /// Its source mark.
+    pub src: String,
 }
 
 /// A row of `bonus`: an auto-use item's pick.
@@ -58,8 +105,32 @@ pub struct Bonus {
     /// What the pick gives.
     #[serde(default)]
     pub gives: Option<String>,
+    /// How many of it; one when unset.
+    #[serde(default)]
+    pub count: Option<u32>,
+    /// The piñata the pick also births at the player, as theirs ([`crate::Registry::give_pinata`]).
+    #[serde(default)]
+    pub spawns: Option<String>,
+    /// The world types (`crate::converters::world_type`) where the pick gives nothing, as its
+    /// effects' `WorldType` never.
+    #[serde(default)]
+    pub never_in: Vec<i64>,
     /// Its source mark.
     pub src: String,
+}
+
+impl Bonus {
+    /// How many of [`Bonus::gives`] the pick gives.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.count.unwrap_or(1)
+    }
+
+    /// Whether the pick gives in a world of type `world`.
+    #[must_use]
+    pub fn gives_in(&self, world: i64) -> bool {
+        !self.never_in.contains(&world)
+    }
 }
 
 /// A row of `progress`.
@@ -93,18 +164,51 @@ impl AdventuresData {
         (count as f32 * factor).floor() as u32
     }
 
-    /// Whether `item` is an auto-use item of the claims ([`AdventuresData::bonus`]), and what its
-    /// pick gives for the roll `roll` (any number; the pick holds when it is 0 modulo the odds).
+    /// Whether `item` is an auto-use item of the claims or the recipes ([`AdventuresData::bonus`]),
+    /// and its pick when the roll `roll` takes it and it gives something (any number; the pick
+    /// holds when it is 0 modulo the odds).
     #[must_use]
-    pub fn bonus_of(&self, item: &str, roll: u64) -> Option<Option<&str>> {
-        let (_, bonus) = self
-            .bonus
-            .iter()
-            .find(|(of, _)| of.eq_ignore_ascii_case(item))?;
+    pub fn bonus_of(&self, item: &str, roll: u64) -> Option<Option<&Bonus>> {
+        let bonus = self.picks(item)?;
         let picked = bonus
             .one_in
             .is_some_and(|odds| odds > 0 && roll.is_multiple_of(odds));
-        Some(bonus.gives.as_deref().filter(|_| picked))
+        Some(Some(bonus).filter(|bonus| picked && bonus.gives.is_some()))
+    }
+
+    /// The row of the auto-use item `item` (ASCII case ignored) that rolls a pick.
+    #[must_use]
+    pub fn picks(&self, item: &str) -> Option<&Bonus> {
+        let mut rows = self.bonus.iter();
+        rows.find(|(of, _)| of.eq_ignore_ascii_case(item))
+            .map(|(_, bonus)| bonus)
+    }
+
+    /// The gates of the yearly events `on` (data/events.yaml keys).
+    #[must_use]
+    pub fn gates_of(&self, on: &[String]) -> BTreeSet<String> {
+        let rows = on.iter().filter_map(|key| self.events.get(key));
+        rows.flat_map(|row| row.gates.iter().cloned()).collect()
+    }
+
+    /// The key of the yearly event whose daily giver `prefab` is (ASCII case ignored).
+    #[must_use]
+    pub fn event_of_giver(&self, prefab: &str) -> Option<&str> {
+        let prefab = prefab.trim_start_matches("prefabs/");
+        let gives = |row: &EventAdventures| {
+            (row.givers.iter()).any(|giver| giver.prefab.eq_ignore_ascii_case(prefab))
+        };
+        let mut rows = self.events.iter();
+        rows.find(|(_, row)| gives(row))
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// The login crystal of the game day that starts at `start` (Unix ms), by its weekday.
+    #[must_use]
+    pub fn login_crystal_of(&self, start: i64) -> Option<&LoginCrystal> {
+        // 1970-01-01 was a Thursday, the fourth day from Monday.
+        let weekday = (start.div_euclid(DAY_MS) + 3).rem_euclid(7);
+        self.login_crystal.get(usize::try_from(weekday).ok()?)
     }
 
     /// Whether the requirement's zone tag `tag` names the biome `biome` ([`crate::worlds::Biome::name`]).
@@ -166,7 +270,12 @@ pub struct Adventurer {
     pub day_ends: i64,
     /// The threads it was given a state of ([`crate::golden_thread`]): their steps before the one
     /// held, or all of them, count done.
-    pub threads: std::collections::BTreeSet<String>,
+    pub threads: BTreeSet<String>,
+    /// The event gates trvd put among its completions ([`Adventurer::set_gates`]).
+    pub gates: BTreeSet<String>,
+    /// When the game day whose login crystal it was given ends, Unix ms
+    /// ([`Adventurer::login_crystal`]).
+    pub crystal_day: i64,
 }
 
 /// Why an accept was refused; [`Refusal::code`] the client's.
@@ -220,8 +329,14 @@ pub enum Event<'a> {
         /// The mob's tags.
         tags: &'a [String],
     },
-    /// A quest (a dungeon's or a lair's chest) credited it.
-    Quest,
+    /// A quest (a dungeon's or a lair's chest) credited it: `quest`, by its name where the step
+    /// names some, at the step's least zone level or above.
+    Quest {
+        /// The quest's name; `None` for one of a dungeon or a lair, which name none.
+        name: Option<&'a str>,
+        /// The world's zone level; 0 for a world of none.
+        zone: i64,
+    },
     /// Items of a drop or a credit reached its bag.
     Gained {
         /// The item.
@@ -235,6 +350,9 @@ pub enum Event<'a> {
     Fished {
         /// The catch.
         prefab: &'a str,
+        /// Its tags (a pool fish's `pools_<liquid>_<rarity>`, which the fishing tutorial's step 14
+        /// and Freshwater Fran's orders name; FACT the install).
+        tags: &'a [String],
     },
     /// Another objective was completed: `adventurecompleted`, by its objective ids where it names
     /// some (FACT, the tiny-quest gate names `golden_thread_09_metric`), else by its categories.
@@ -263,6 +381,8 @@ pub enum Event<'a> {
         kind: &'a str,
         /// Its zone level; 0 for a world of none.
         zone: i64,
+        /// The place within it, a `requestWorld`'s f2 (`shadowtower_lobby`); `None` for none.
+        place: Option<&'a str>,
     },
     /// A craft made `count` items of `recipe` at a station of `station`'s prefab:
     /// `craftingComplete`, by its recipes and stations where it names some.
@@ -304,7 +424,7 @@ pub enum Event<'a> {
         /// The block's prefab.
         prefab: &'a str,
     },
-    /// It summoned a mount: `mounttype`.
+    /// It summoned a mount: `mounttype`, `mount`.
     Mounted,
     /// It claimed a cornerstone plot: `cornerstoneClaimed`.
     CornerstoneClaimed,
@@ -318,7 +438,65 @@ pub enum Event<'a> {
         /// Its total now.
         total: i64,
     },
+    /// One of its classes reached this level: `classlevel`, at its level or above.
+    ClassLevel {
+        /// The level.
+        level: i64,
+    },
+    /// Its mastery reached this level: `mastery`, at its level or above.
+    Mastery {
+        /// The level.
+        level: i64,
+    },
+    /// It socketed a gem: `equipGem`.
+    GemEquipped,
+    /// An upgrade of this `KItemUpgradeType` at a forge, which spent these materials:
+    /// `itemUpgrade` by its types, `upgradematerial` by its materials.
+    Upgraded {
+        /// The upgrade's type.
+        kind: i64,
+        /// The prefabs it spent.
+        materials: &'a [String],
+    },
+    /// It set a subclass: `subclassequipped`.
+    Subclass,
+    /// One of its tomes filled: `tomelevel`.
+    TomeCharged,
+    /// It unlocked a collectable of this `KCollectionType` and key: `collectionUnlock`.
+    CollectionUnlocked {
+        /// The collection type.
+        kind: i64,
+        /// The collectable's key, its prefab's path.
+        key: &'a str,
+    },
+    /// An effect whose objective trigger (0x392) names this key landed on it: `trigger`.
+    Triggered {
+        /// The key.
+        key: &'a str,
+    },
+    /// It jumped: `jump`.
+    Jumped,
+    /// It walked this many blocks: `walk`.
+    Walked {
+        /// How many.
+        blocks: i64,
+    },
+    /// It reached a level of an hourly challenge: `challengeCompleted`.
+    ChallengeCompleted,
 }
+
+/// The target an `adventurecompleted` names for any objective of its categories (FACT, the
+/// install: `expertise_gems_22`).
+const ANY_OBJECTIVE: &str = "any_objective_id";
+
+/// The objective ids an `adventurecompleted` names, [`ANY_OBJECTIVE`] left out.
+fn named_ids(objective: &Objective) -> impl Iterator<Item = &String> {
+    let targets = objective.targets.iter();
+    targets.filter(|id| !id.eq_ignore_ascii_case(ANY_OBJECTIVE))
+}
+
+/// The types whose progress is a standing reached, not a count added.
+pub(crate) const REACHED: [&str; 4] = ["professionrank", "stattotal", "classlevel", "mastery"];
 
 /// What [`Adventurer::complete`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,9 +552,14 @@ fn advanced(
     let either = |list: &[String], name: &str| list.is_empty() || listed(list, name);
     let added = match (objective.kind_folded().as_str(), event) {
         ("npckilled", Event::Killed { prefab, tags }) => i64::from(takes(objective, prefab, tags)),
-        // The quest names are the kinds left out (INFERRED: the assaults, swarms and Delve bosses
-        // of the Cursed Vale's list); a dungeon's or a lair's chest names none.
-        ("quest", Event::Quest) => 1,
+        // A step that names quests takes those alone (`quest_invasion_shadow`); a dungeon's or a
+        // lair's chest names none.
+        ("quest", Event::Quest { name, zone }) => {
+            let named = (objective.targets.is_empty())
+                || name.is_some_and(|name| listed(&objective.targets, name));
+            let high = objective.least_zone.is_none_or(|least| *zone >= least);
+            i64::from(named && high)
+        }
         (
             "itemacquired" | "itemlooted",
             Event::Gained {
@@ -385,13 +568,13 @@ fn advanced(
                 tags,
             },
         ) if takes(objective, prefab, tags) => *count,
-        ("itemfished", Event::Fished { prefab }) => i64::from(takes(objective, prefab, &[])),
+        ("itemfished", Event::Fished { prefab, tags }) => i64::from(takes(objective, prefab, tags)),
         ("adventurecompleted", Event::Completed { id, category }) => {
-            if objective.targets.is_empty() {
+            if named_ids(objective).next().is_none() {
                 let any = objective.categories.is_empty();
                 i64::from(any || objective.categories.contains(category))
             } else {
-                i64::from(listed(&objective.targets, id))
+                i64::from(named_ids(objective).any(|named| named.eq_ignore_ascii_case(id)))
             }
         }
         ("interacted", Event::Interacted { prefab })
@@ -402,10 +585,12 @@ fn advanced(
             let ui = objective.ui.as_deref().unwrap_or_default();
             i64::from(ui.eq_ignore_ascii_case(name))
         }
-        ("requestworld", Event::Entered { kind, zone }) => {
+        ("requestworld", Event::Entered { kind, zone, place }) => {
             let world = objective.world.as_deref().unwrap_or_default();
             let least = objective.zone.unwrap_or(-1);
-            i64::from(world.eq_ignore_ascii_case(kind) && (least < 0 || *zone >= least))
+            let placed = (objective.place.as_deref())
+                .is_none_or(|want| place.is_some_and(|place| place.eq_ignore_ascii_case(want)));
+            i64::from(world.eq_ignore_ascii_case(kind) && (least < 0 || *zone >= least) && placed)
         }
         (
             "craftingcomplete",
@@ -426,9 +611,29 @@ fn advanced(
         ("stattotal", Event::StatTotal { stat, total }) => {
             return (objective.stats.contains(stat) && *total > progress).then_some(*total);
         }
-        ("mounttype", Event::Mounted)
+        ("classlevel", Event::ClassLevel { level }) | ("mastery", Event::Mastery { level }) => {
+            return (*level > progress).then_some(*level);
+        }
+        ("itemupgrade", Event::Upgraded { kind, .. }) => {
+            i64::from(objective.upgrades.is_empty() || objective.upgrades.contains(kind))
+        }
+        ("upgradematerial", Event::Upgraded { materials, .. }) => {
+            i64::from(materials.iter().any(|spent| takes(objective, spent, &[])))
+        }
+        ("collectionunlock", Event::CollectionUnlocked { kind, key }) => {
+            let typed = objective.collections.is_empty() || objective.collections.contains(kind);
+            i64::from(typed && either(&objective.targets, key))
+        }
+        ("trigger", Event::Triggered { key }) => i64::from(listed(&objective.targets, key)),
+        ("walk", Event::Walked { blocks }) => *blocks,
+        ("mounttype" | "mount", Event::Mounted)
         | ("cornerstoneclaimed", Event::CornerstoneClaimed)
-        | ("starterclass", Event::StarterClassChosen) => 1,
+        | ("starterclass", Event::StarterClassChosen)
+        | ("equipgem", Event::GemEquipped)
+        | ("subclassequipped", Event::Subclass)
+        | ("tomelevel", Event::TomeCharged)
+        | ("jump", Event::Jumped)
+        | ("challengecompleted", Event::ChallengeCompleted) => 1,
         _ => 0,
     };
     (added > 0).then(|| progress.saturating_add(added))
@@ -559,6 +764,12 @@ impl Adventurer {
     ) -> Result<(Held, bool), Refusal> {
         self.roll_day(now);
         self.may_accept(book, activity, offered, now)?;
+        Ok(self.hold(activity, source, now, metric))
+    }
+
+    /// Holds `activity` from the giver `source` at `now`, in place of one held of its id, its
+    /// completion gone; its state and whether it was completed.
+    fn hold(&mut self, activity: &Activity, source: i64, now: i64, metric: i64) -> (Held, bool) {
         let ends =
             (activity.duration > 0.0).then(|| now + (f64::from(activity.duration) * 1000.0) as i64);
         let held = Held {
@@ -585,7 +796,49 @@ impl Adventurer {
         if let Some(before) = &before {
             self.completed.remove(before);
         }
-        Ok((held, before.is_some()))
+        (held, before.is_some())
+    }
+
+    /// Holds the day's login adventure `activity` from `now`, a `metric`'s counter `metric` then,
+    /// when its game day held none yet (OBSERVED: the day's first entry, the adventure for its
+    /// 24 hours, its completion gone): its state and whether it was completed. `None` when the day
+    /// held one.
+    pub fn login_crystal(
+        &mut self,
+        activity: &Activity,
+        now: i64,
+        metric: i64,
+    ) -> Option<(Held, bool)> {
+        self.roll_day(now);
+        if self.crystal_day == self.day_ends {
+            return None;
+        }
+        self.crystal_day = self.day_ends;
+        Some(self.hold(activity, 0, now, metric))
+    }
+
+    /// Its completions hold the event gates `wanted` from `now` (module docs): each it lacks put
+    /// in, each put in before that is not wanted taken out, one it completed itself left alone.
+    /// Those put in and those taken out.
+    pub fn set_gates(&mut self, wanted: &BTreeSet<String>, now: i64) -> (Vec<String>, Vec<String>) {
+        let gone: Vec<String> = self.gates.difference(wanted).cloned().collect();
+        for gate in &gone {
+            self.gates.remove(gate);
+            self.completed.remove(gate);
+        }
+        let mut put = Vec::new();
+        for gate in wanted {
+            if !self
+                .completed
+                .keys()
+                .any(|id| id.eq_ignore_ascii_case(gate))
+            {
+                self.completed.insert(gate.clone(), now);
+                self.gates.insert(gate.clone());
+                put.push(gate.clone());
+            }
+        }
+        (put, gone)
     }
 
     /// `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`): the tracked one is
@@ -627,7 +880,10 @@ impl Adventurer {
                 continue;
             };
             let objective = &activity.objective;
-            if objective.kind_folded() == "objectivesetany" {
+            if matches!(
+                objective.kind_folded().as_str(),
+                "objectivesetany" | "objectivesetall"
+            ) {
                 let mut any = false;
                 for (name, part) in &objective.any {
                     let got = held.parts.entry(name.clone()).or_default();
@@ -656,21 +912,41 @@ impl Adventurer {
         moved
     }
 
-    /// The active adventures whose goal is met, a `metric`'s by its counter `metric(id)` now.
+    /// The active adventures whose goal is met, a `metric`'s by its counter `metric(id)` now. A
+    /// thread's step (category Quests) that waits for objectives it completed before is met at
+    /// once (ours: an `expertise_*` gate on `golden_thread_22_quest` held after it).
     #[must_use]
     pub fn due(&self, book: &Activities, metric: impl Fn(i64) -> i64) -> Vec<String> {
+        let reached = |id: &String| {
+            self.completed
+                .keys()
+                .any(|done| done.eq_ignore_ascii_case(id))
+        };
+        let met_one = |held: &Held, objective: &Objective, progress: i64| match (
+            objective.kind_folded().as_str(),
+            objective.metric,
+        ) {
+            ("metric", Some(counter)) => metric(counter) - held.baseline >= objective.count,
+            ("adventurecompleted", _)
+                if held.category == activity_category::QUESTS
+                    && named_ids(objective).any(reached) =>
+            {
+                true
+            }
+            _ => progress >= objective.count,
+        };
         let met = |held: &Held| {
             let Some(activity) = book.get(&held.id) else {
                 return false;
             };
             let objective = &activity.objective;
-            match (objective.kind_folded().as_str(), objective.metric) {
-                ("metric", Some(counter)) => metric(counter) - held.baseline >= objective.count,
-                ("objectivesetany", _) => objective
-                    .any
-                    .iter()
-                    .any(|(name, part)| held.parts.get(name).copied().unwrap_or(0) >= part.count),
-                _ => held.progress >= objective.count,
+            let part = |(name, part): &(String, Objective)| {
+                met_one(held, part, held.parts.get(name).copied().unwrap_or(0))
+            };
+            match objective.kind_folded().as_str() {
+                "objectivesetany" => objective.any.iter().any(part),
+                "objectivesetall" => !objective.any.is_empty() && objective.any.iter().all(part),
+                _ => met_one(held, objective, held.progress),
             }
         };
         let due = self.held.iter().filter(|held| !held.done && met(held));
@@ -886,7 +1162,14 @@ mod tests {
         let mut me = Adventurer::new(NOON);
         let club = book.get("club").unwrap();
         me.accept(&book, club, (1, true), NOON, 0).unwrap();
-        me.progress(&book, &Event::Quest, &["highlands"]);
+        me.progress(
+            &book,
+            &Event::Quest {
+                name: None,
+                zone: 0,
+            },
+            &["highlands"],
+        );
         assert!(me.complete(&book, "club", NOON + 1).unwrap().paid);
         let tomorrow_same_day = NOON + 2;
         me.completed.clear();
@@ -905,5 +1188,62 @@ mod tests {
         assert!(me.get("agent").is_none());
         assert!(AdventuresData::builtin().zone_names("Jurassic Jungle", "dino"));
         assert_eq!(AdventuresData::builtin().boosted(75, 33.0), 99);
+    }
+
+    /// A game day's first entry holds its weekday's 24-hour adventure (a Wednesday's, the gem
+    /// upgrades), its old completion gone and its counter's baseline taken; a second entry that day
+    /// holds nothing, the next day's does. An event's gates join the completions while it runs and
+    /// go after it, one completed apart staying.
+    #[test]
+    fn the_login_crystal_holds_once_a_day_and_event_gates_come_and_go() {
+        let data = AdventuresData::builtin();
+        let days: Vec<&str> = (data.login_crystal.iter())
+            .map(|row| row.day.as_str())
+            .collect();
+        let week = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ];
+        assert_eq!(days, week);
+        let mut me = Adventurer::new(NOON);
+        let row = data.login_crystal_of(me.day_ends - DAY_MS).unwrap();
+        assert_eq!(row.adventure, "adv_auto_24hour_gemupgrades_01");
+        let mut crystal = activity(&row.adventure, 8, "metric", 1, &[]);
+        (crystal.duration, crystal.objective.metric) = (86_400.0, Some(30));
+        me.completed.insert(crystal.id.clone(), NOON - DAY_MS);
+        let (held, was_done) = me.login_crystal(&crystal, NOON, 7).unwrap();
+        assert_eq!(
+            (held.ends, held.baseline, was_done),
+            (Some(NOON + DAY_MS), 7, true)
+        );
+        assert!(me.login_crystal(&crystal, NOON + 1, 7).is_none());
+        assert!(me.login_crystal(&crystal, NOON + DAY_MS, 7).is_some());
+        assert_eq!(
+            data.login_crystal_of(me.day_ends - DAY_MS).unwrap().day,
+            "thursday"
+        );
+
+        let on = |keys: &[&str]| {
+            data.gates_of(&keys.iter().map(|&key| key.to_owned()).collect::<Vec<_>>())
+        };
+        me.completed.insert("event_feb2026_08".into(), 1);
+        let (put, gone) = me.set_gates(&on(&["february"]), NOON);
+        assert_eq!(
+            (put, gone),
+            (vec!["event_feb2026_12".to_owned()], Vec::new())
+        );
+        let (put, gone) = me.set_gates(&on(&[]), NOON);
+        assert_eq!(
+            (put, gone),
+            (Vec::new(), vec!["event_feb2026_12".to_owned()])
+        );
+        assert!(me.completed.contains_key("event_feb2026_08"));
+        let cat = "prefabs/npc/hub/october2025_cat_daily_book";
+        assert_eq!(data.event_of_giver(cat), Some("october"));
     }
 }

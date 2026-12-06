@@ -1,0 +1,25 @@
+# Alert rules for trvd's scrape endpoint (listen.metrics, GET /metrics). Ours: thresholds to
+# tune. Load with Prometheus' rule_files; the scrape job is named trvd here.
+groups:
+  - name: trvd
+    rules:
+      - alert: TrvdDown
+        expr: up{job="trvd"} == 0
+        for: 2m
+        annotations: {summary: "trvd does not answer its scrape"}
+      - alert: TrvdThreadStuck
+        expr: trvd_thread_age_milliseconds > 2000
+        for: 1m
+        annotations: {summary: "one item holds a trvd thread ({{ $labels.thread }})"}
+      - alert: TrvdQueueBacklog
+        expr: trvd_thread_queue_depth > 500
+        for: 2m
+        annotations: {summary: "items wait for a trvd thread ({{ $labels.thread }})"}
+      - alert: TrvdThinksLate
+        expr: rate(trvd_thread_think_overruns_total[5m]) > 1
+        for: 5m
+        annotations: {summary: "thinks start over a period late ({{ $labels.thread }})"}
+      - alert: TrvdBudgetOver
+        expr: trvd_budget_projected_bytes > trvd_budget_bytes
+        for: 30m
+        annotations: {summary: "the traffic budget's period ends over budget at this rate"}

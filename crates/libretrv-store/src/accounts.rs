@@ -44,6 +44,12 @@ pub struct Account {
     pub imported_from_build: Option<String>,
     /// When the account was first allow-listed.
     pub created_at: OffsetDateTime,
+    /// When it last logged in ([`Accounts::seen`]); the migration that began keeping it counts
+    /// every account then known as seen then.
+    pub last_login: Option<OffsetDateTime>,
+    /// Whether its player chooses a new name at its next login ([`Accounts::require_rename`],
+    /// [`Accounts::reclaim_names`]).
+    pub rename_due: bool,
 }
 
 impl Account {
@@ -93,12 +99,14 @@ impl fmt::Debug for Account {
             .field("imported_at", &self.imported_at)
             .field("imported_from_build", &self.imported_from_build)
             .field("created_at", &self.created_at)
+            .field("last_login", &self.last_login)
+            .field("rename_due", &self.rename_due)
             .finish()
     }
 }
 
 const ACCOUNT_COLUMNS: &str = "id, glyph_account_id, display_name, allowed, import_state, staged_kind, \
-     import_kind, imported_at, imported_from_build, created_at";
+     import_kind, imported_at, imported_from_build, created_at, last_login, rename_due";
 
 fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let state: String = row.get(4)?;
@@ -120,6 +128,8 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         imported_at: row.get::<_, Option<Ts>>(7)?.map(|ts| ts.0),
         imported_from_build: row.get(8)?,
         created_at: row.get::<_, Ts>(9)?.0,
+        last_login: row.get::<_, Option<Ts>>(10)?.map(|ts| ts.0),
+        rename_due: row.get(11)?,
     })
 }
 
@@ -201,9 +211,10 @@ fn validate_display_name(display_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// The shortest and longest name a player chooses in game ([`Accounts::choose_name`]; ours: the
-/// official rule is UNKNOWN, the captured name was 10 characters).
-pub const CHOSEN_NAME_LEN: std::ops::RangeInclusive<usize> = 3..=16;
+/// The shortest and longest name a player chooses in game ([`Accounts::choose_name`]): at most
+/// 19, what the client's name box takes (FACT, docs/flows.md section 1c); at least 3 (ours: the
+/// official minimum is UNKNOWN, the language holds `$Name_TooShort`).
+pub const CHOSEN_NAME_LEN: std::ops::RangeInclusive<usize> = 3..=19;
 
 /// [`Accounts::choose_name`] within `conn`'s transaction, which the caller commits on `Ok(Ok)`.
 pub(crate) fn choose_name_in(
@@ -212,24 +223,17 @@ pub(crate) fn choose_name_in(
     id: AccountId,
     name: &str,
 ) -> Result<std::result::Result<(), NameRefusal>> {
-    let form = CHOSEN_NAME_LEN.contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !form {
-        return Ok(Err(NameRefusal::Form));
+    if let Some(refusal) = NameRefusal::of_form(name) {
+        return Ok(Err(refusal));
     }
     if load(conn, id)?.display_name.is_some() {
         return Ok(Err(NameRefusal::Named));
     }
-    let taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM accounts WHERE lower(display_name) = lower(?1))",
-        [name],
-        |row| row.get(0),
-    )?;
-    if taken {
+    if taken_by_another(conn, id, name)? {
         return Ok(Err(NameRefusal::Taken));
     }
     conn.execute(
-        "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
+        "UPDATE accounts SET display_name = ?2, rename_due = 0 WHERE id = ?1",
         params![id, name],
     )?;
     audit::note(
@@ -242,18 +246,92 @@ pub(crate) fn choose_name_in(
     Ok(Ok(()))
 }
 
+/// Whether an account other than `id` holds `name`, letter case aside.
+fn taken_by_another(conn: &Connection, id: AccountId, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE lower(display_name) = lower(?1) AND id <> ?2)",
+        params![name, id],
+        |row| row.get(0),
+    )?)
+}
+
+/// How a rename came, for its audit note. The names themselves are not noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameBy {
+    /// The player used a Name Change Card.
+    Card,
+    /// An admin renamed the account.
+    Admin,
+}
+
+/// Renames `id` to `name` within `conn`'s transaction, which the caller commits on `Ok(Ok)`: a
+/// chosen name's form ([`NameRefusal::of_form`]), held by no other account whatever its letter
+/// case; the account's own name again, letter for letter, is refused as taken (a change of its
+/// case is not). Clears [`Account::rename_due`]. Audited as `account.rename`.
+pub(crate) fn rename_in(
+    conn: &Connection,
+    actor: Actor,
+    id: AccountId,
+    name: &str,
+    by: RenameBy,
+) -> Result<std::result::Result<(), NameRefusal>> {
+    if let Some(refusal) = NameRefusal::of_form(name) {
+        return Ok(Err(refusal));
+    }
+    let account = load(conn, id)?;
+    if account.display_name.as_deref() == Some(name) || taken_by_another(conn, id, name)? {
+        return Ok(Err(NameRefusal::Taken));
+    }
+    conn.execute(
+        "UPDATE accounts SET display_name = ?2, rename_due = 0 WHERE id = ?1",
+        params![id, name],
+    )?;
+    let note = match by {
+        RenameBy::Card => "renamed in game with a Name Change Card",
+        RenameBy::Admin => "renamed by an admin",
+    };
+    audit::note(conn, actor, "account.rename", &id.audit_target(), note)?;
+    Ok(Ok(()))
+}
+
 /// Why a name a player chose in game was refused ([`Accounts::choose_name`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NameRefusal {
-    /// Not 3 to 16 ASCII letters, digits or underscores.
-    #[error("a name is 3 to 16 letters, digits or underscores")]
-    Form,
+    /// Shorter than [`CHOSEN_NAME_LEN`].
+    #[error("the name is too short")]
+    TooShort,
+    /// Longer than [`CHOSEN_NAME_LEN`].
+    #[error("the name is too long")]
+    TooLong,
+    /// Not all ASCII letters, digits or underscores.
+    #[error("the name holds a character other than a letter, a digit or an underscore")]
+    InvalidCharacter,
     /// Another account holds it, letter case aside.
     #[error("the name is taken")]
     Taken,
     /// The account has a name already.
     #[error("the account has a name")]
     Named,
+    /// The word list refuses it (trvd checks it before the store, `libretrv_world::words`).
+    #[error("the name is not appropriate")]
+    Inappropriate,
+}
+
+impl NameRefusal {
+    /// The refusal of `name`'s form: its characters first, then its length; `None` for a name
+    /// of [`CHOSEN_NAME_LEN`] ASCII letters, digits or underscores.
+    #[must_use]
+    pub fn of_form(name: &str) -> Option<Self> {
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            Some(Self::InvalidCharacter)
+        } else if name.len() < *CHOSEN_NAME_LEN.start() {
+            Some(Self::TooShort)
+        } else if name.len() > *CHOSEN_NAME_LEN.end() {
+            Some(Self::TooLong)
+        } else {
+            None
+        }
+    }
 }
 
 /// Account and allow-list operations; obtained from [`Store::accounts`].
@@ -327,6 +405,111 @@ impl Accounts<'_> {
             info!(account = %id, %actor, "the account's player chose its name");
         }
         Ok(chosen)
+    }
+
+    /// Renames `id` to `name`, an admin's rename: a chosen name's form
+    /// ([`NameRefusal::of_form`]), held by no other account whatever its letter case; the account's
+    /// own name again, letter for letter, is refused as taken. Clears [`Account::rename_due`].
+    /// Audited as `account.rename`. The inner `Err` is the refusal, nothing written then.
+    pub fn rename(
+        &mut self,
+        actor: Actor,
+        id: AccountId,
+        name: &str,
+    ) -> Result<std::result::Result<(), NameRefusal>> {
+        let tx = self.store.conn.transaction()?;
+        let renamed = rename_in(&tx, actor, id, name, RenameBy::Admin)?;
+        if renamed.is_ok() {
+            tx.commit()?;
+            info!(account = %id, %actor, "the account was renamed by an admin");
+        }
+        Ok(renamed)
+    }
+
+    /// Renames `id` to `name` as [`Accounts::rename`] does with a gameplay write of its slots
+    /// ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or none: the
+    /// Name Change Card the rename uses, taken. The inner `Err` is the refusal, nothing written
+    /// then.
+    pub fn rename_with_items(
+        &mut self,
+        actor: Actor,
+        id: AccountId,
+        name: &str,
+        (filled, emptied): (&[crate::ItemRow], &[(u32, u32)]),
+    ) -> Result<std::result::Result<(), NameRefusal>> {
+        let tx = self.store.conn.transaction()?;
+        let renamed = rename_in(&tx, actor, id, name, RenameBy::Card)?;
+        if renamed.is_ok() {
+            crate::items::write(&tx, id, filled, emptied, crate::ItemSource::World)?;
+            tx.commit()?;
+            info!(account = %id, %actor, "the account was renamed with a Name Change Card");
+        }
+        Ok(renamed)
+    }
+
+    /// Frees `id`'s name: its player chooses a new one at its next login
+    /// ([`Account::rename_due`]), and is `Player<id>` to others until then. Audited as
+    /// `account.rename`.
+    pub fn require_rename(&mut self, actor: Actor, id: AccountId) -> Result<Account> {
+        let tx = self.store.conn.transaction()?;
+        load(&tx, id)?;
+        tx.execute(
+            "UPDATE accounts SET display_name = NULL, rename_due = 1 WHERE id = ?1",
+            [id],
+        )?;
+        let note = "to choose a new name at the next login";
+        audit::note(&tx, actor, "account.rename", &id.audit_target(), note)?;
+        let account = load(&tx, id)?;
+        tx.commit()?;
+        info!(account = %id, %actor, "the account chooses a new name at its next login");
+        Ok(account)
+    }
+
+    /// Notes that `id` logged in now ([`Account::last_login`]). Not audited.
+    pub fn seen(&mut self, id: AccountId) -> Result<()> {
+        let changed = self.store.conn.execute(
+            "UPDATE accounts SET last_login = ?2 WHERE id = ?1",
+            params![id, Ts(ts::now())],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::AccountNotFound(id));
+        }
+        Ok(())
+    }
+
+    /// The named accounts whose last login (or, never logged in, whose making) is before
+    /// `before`, by id; with `apply` each name is freed as [`Accounts::require_rename`] frees it,
+    /// audited as `account.reclaim_name` (WIKI: names unused for over a year were freed,
+    /// "Name Reclaim", 2018-01).
+    pub fn reclaim_names(
+        &mut self,
+        actor: Actor,
+        before: OffsetDateTime,
+        apply: bool,
+    ) -> Result<Vec<AccountId>> {
+        let tx = self.store.conn.transaction()?;
+        let ids = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM accounts WHERE display_name IS NOT NULL
+                 AND coalesce(last_login, created_at) < ?1 ORDER BY id",
+            )?;
+            stmt.query_map([Ts(before)], |row| row.get::<_, AccountId>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !apply {
+            return Ok(ids);
+        }
+        for &id in &ids {
+            tx.execute(
+                "UPDATE accounts SET display_name = NULL, rename_due = 1 WHERE id = ?1",
+                [id],
+            )?;
+            let note = "unused name freed";
+            audit::note(&tx, actor, "account.reclaim_name", &id.audit_target(), note)?;
+        }
+        tx.commit()?;
+        info!(%actor, count = ids.len(), "unused names reclaimed");
+        Ok(ids)
     }
 
     /// Removes an account from the allow-list without touching its data. Audited as

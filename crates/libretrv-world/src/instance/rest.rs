@@ -188,11 +188,13 @@ impl Instance {
         self.edits.dirty_cells() > 0
             || !self.spawner.unsaved().is_empty()
             || self.plots.placed().any(|placed| placed.is_unsaved())
+            || self.club_garden.unsaved
     }
 
     /// The standing cornerstones' gardens' next growths, Unix ms (`PlacedCornerstone::tend`).
     pub(crate) fn garden_dues(&self) -> impl Iterator<Item = i64> + '_ {
         let dues = self.plots.placed().map(|placed| placed.garden_due());
+        let dues = dues.chain(self.club_garden_due());
         dues.filter(|&due| due != i64::MAX)
     }
 
@@ -228,6 +230,7 @@ impl Instance {
             && sim.mob_deaths.is_empty()
             && sim.soaks.is_empty()
             && sim.lures.is_empty()
+            && sim.nets.is_empty()
             && sim.catches.is_empty();
         let asleep = runs.runs.is_empty()
             && runs.activations.is_empty()

@@ -80,6 +80,18 @@ pub struct MobModifier {
     pub source: i64,
 }
 
+/// The context flag (ModData f5) of a MaxHealth modifier whose coming or going rescales its
+/// holder's health, keeping its share of its most (FACT: 35 such modifiers in the install, the
+/// world bosses' and hydras' health buffs among them; INFERRED the share kept, as the exe's energy,
+/// `FUN_1408c25c0`); any other leaves its health within its most.
+pub const RESCALES_HEALTH: i64 = 4;
+
+/// Whether `modifier` rescales its holder's health ([`RESCALES_HEALTH`]).
+#[must_use]
+pub fn rescales(modifier: &Modifier) -> bool {
+    modifier.stat == crate::stats::MAX_HEALTH as i64 && modifier.flags & RESCALES_HEALTH != 0
+}
+
 /// What a change of a mob's sheet did, for its 0x0E delta.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SheetChange {
@@ -368,6 +380,15 @@ impl MobSheet {
 
     /// Replaces the effect `effect`'s mods, or a timed use's by its ability's id, with `mods`, each
     /// under a fresh key (none removes them): what changed, with the map's size after it.
+    /// Whether the effect `effect`'s entries hold a MaxHealth modifier that rescales the mob's
+    /// health ([`RESCALES_HEALTH`]).
+    #[must_use]
+    pub(crate) fn rescales(&self, effect: EntityId) -> bool {
+        let keys = self.effects.get(&effect).into_iter().flatten();
+        let mut entries = keys.filter_map(|key| self.entries.get(key));
+        entries.any(|entry| rescales(&entry.modifier))
+    }
+
     pub(crate) fn set_effect(&mut self, effect: EntityId, mods: Vec<MobModifier>) -> SheetChange {
         let removed = self.effects.remove(&effect).unwrap_or_default();
         for key in &removed {

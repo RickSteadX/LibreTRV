@@ -53,6 +53,9 @@ pub(crate) struct Revert {
     was: Option<Cell>,
 }
 
+/// A minigame world's type in the exe's table ([`world_type`]).
+pub(crate) const MINIGAME_WORLD_TYPE: i64 = 14;
+
 /// The world type of `kind`'s worlds in the exe's table (FACT, `0x1413455C0`: 10 Hub, 11 Home,
 /// 12 Adventure, 15 Storage): a run, the tower's lobby and the Sky Realm are served as adventure
 /// worlds (`WORLD_DATA` mode 12, OBSERVED the Sky Realm's); a club's world is Home, the type the files' club rules name (FACT:
@@ -67,7 +70,7 @@ pub(crate) fn world_type(kind: WorldKind) -> i64 {
         WorldKind::Hub | WorldKind::GeodeHub => 10,
         WorldKind::Cornerstone | WorldKind::Club => 11,
         WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm => 12,
-        WorldKind::Minigame => 14,
+        WorldKind::Minigame => MINIGAME_WORLD_TYPE,
         WorldKind::VaultClub => 15,
         WorldKind::Tutorial => 0,
     }

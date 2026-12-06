@@ -180,7 +180,8 @@ dns/README.md explains how Proton picks up `/etc/hosts` and how to check every n
 
 ## 10. Updates and game patches
 
-- New trvd build: rebuild, `sudo install` the binaries again, `sudo systemctl restart trvd`.
+- New trvd build: rebuild, `sudo install` the binaries again, `sudo systemctl restart trvd`. To warn the players first, `trvctl server shutdown --in 600 --restart --yes` counts down with the official lines and exits with status 75, which `Restart=on-failure` restarts (install the new binaries during the countdown); `--cancel` calls it off. `trvctl server lock` keeps logins to staff while you test, over restarts, until `trvctl server unlock`.
+- Back the database up before an update: `trvctl server backup` (docs/runbooks/backups.md).
 - After a Steam patch, run `sudo trvd check-config --config /etc/trvd/trvd.yaml`. trvd matches the client build to a protocol profile by manifest version and exe hash. Without a profile for the manifest version it uses the newest profile and warns; the warning says how to add the profile. If the patch moved the key and IV, trvd finds them by their digests and warns too.
 - Updated protocol files: copy `protocol/` to `/usr/local/share/trv/protocol` again and restart.
 

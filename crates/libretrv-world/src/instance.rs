@@ -75,12 +75,14 @@ mod hits;
 pub(crate) use hits::{
     Broken, Dealer, Hit, HitPath, Landed, Landing, MobDeath, Rolls, Vitals, preferred_type,
 };
+mod press;
 mod sight;
 mod sim;
 pub(crate) use sim::Sim;
 mod rest;
 pub(crate) use rest::Keepsake;
 pub use rest::Rest;
+mod club_garden;
 mod sponges;
 mod terraform;
 pub(crate) use sponges::Soak;
@@ -229,6 +231,8 @@ pub(crate) struct Player {
     pub(crate) account: AccountId,
     pub(crate) name: Option<String>,
     pub(crate) class: ClassId,
+    /// Whether it plays its class as a trial, a class it does not own (`crate::class`).
+    pub(crate) trial: bool,
     pub(crate) position: Position,
     pub(crate) rotation: Rotation,
     /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
@@ -254,6 +258,9 @@ pub(crate) struct Player {
     /// Its death, while it is dead ([`crate::combat`]), which is exactly while its vitals are at 0:
     /// `Sim::wound` begins it, a transfer carries it and only the respawn ends it.
     pub(crate) death: Option<Death>,
+    /// When it last died in this world, kept past its respawn: a floor's clear is flawless for
+    /// it when that came before the run's clock started ([`WorldEvent::FloorCleared`]).
+    pub(crate) died_at: Option<Instant>,
     /// When the Shots of its last bullets arrived, at most
     /// [`crate::ability_entities::SHOTS_PER_SPACING`], the oldest first.
     pub(crate) last_fired: Vec<Instant>,
@@ -301,13 +308,22 @@ pub(crate) struct Player {
     pub(crate) worn: Vec<crate::abilities::Worn>,
     /// The paths of its bar's items ([`crate::Registry::wear`]).
     pub(crate) bar: Vec<String>,
+    /// What its held upgrades grant ([`crate::Registry::hold`]): none at its join, a
+    /// transfer's too.
+    pub(crate) held: crate::progression::Held,
     /// When each boost it runs ends, by its effect's path ([`crate::boosts`]): none at its join.
     pub(crate) boosts: BTreeMap<String, Instant>,
+    /// The calendar's effects it wears, the season's and the event's
+    /// ([`crate::Registry::put_on_calendar`]): put on again at its respawn.
+    pub(crate) calendar: Vec<String>,
     /// The bait it holds ([`crate::baits`]): none at its join, until the host puts back what it
     /// kept.
     pub(crate) bait: Option<crate::baits::HeldBait>,
     /// Its cast while it fishes ([`crate::fishing`]): none at its join, a transfer's too.
     pub(crate) cast: Option<crate::fishing::Cast>,
+    /// When each of its Depths catch procs may fire again, by prefab key ([`crate::angler`]):
+    /// none at its join, a transfer's too.
+    pub(crate) angler_cooling: BTreeMap<String, Instant>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
@@ -317,6 +333,8 @@ pub(crate) struct Player {
     pub(crate) blocks: [u16; 2],
     /// The trap cells it touches ([`crate::traps`]): none at its join.
     pub(crate) touching: crate::traps::Touching,
+    /// The liquids' cells its box meets ([`crate::liquids`]): none at its join.
+    pub(crate) wading: crate::liquids::Wading,
     /// The item and the upgrade type its forge window holds a preview of ([`crate::forge`]): none
     /// at its join, as its own entity's 0x126 holds none.
     pub(crate) previewed: Option<(EntityId, i64)>,
@@ -329,12 +347,17 @@ pub(crate) struct Player {
     /// Its conveyance's riding abilities while it rides and the effects they put on
     /// ([`crate::Registry::ride_abilities`]): none at its join.
     pub(crate) riding: (Vec<String>, Vec<EntityId>),
+    /// The effects of the conveyance form it holds and those they put on
+    /// ([`crate::Registry::form_effects`]): none at its join.
+    pub(crate) form: (Vec<String>, Vec<EntityId>),
     /// Its 0x5A unfires heard in the air that wait for its landing, each with when it came
     /// (`crate::effects` trigger docs).
     pub(crate) landing: Vec<(EntityId, Instant)>,
     /// Where it last stood, for a fall out of the world ([`crate::void_rescue`]): nowhere at its
     /// join.
     pub(crate) footing: crate::void_rescue::Footing,
+    /// The zone whose player effects it wears ([`crate::zone_effects`]): none at its join.
+    pub(crate) zone_worn: crate::zone_effects::Worn,
 }
 
 impl Player {
@@ -416,11 +439,32 @@ impl Player {
     }
 }
 
-/// A dead player's death ([`crate::combat`]): when it died, and whether its respawn is allowed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A dead player's death ([`crate::combat`]): when it died, whether its respawn is allowed and
+/// whether its gate was told closed till then, whether a tick's effects part has ended what it
+/// held and whether it asked to respawn before that ([`Instance::respawn`]), and the tombstone it
+/// left with who was told of it.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Death {
     pub(crate) at: Instant,
     pub(crate) allowed: bool,
+    pub(crate) held: bool,
+    pub(crate) ended: bool,
+    pub(crate) asked: bool,
+    pub(crate) tombstone: Option<(crate::Tombstone, Vec<SessionId>)>,
+}
+
+impl Death {
+    /// A death at `at`, its respawn not yet weighed, with no tombstone.
+    pub(crate) fn at(at: Instant) -> Self {
+        Self {
+            at,
+            allowed: false,
+            held: false,
+            ended: false,
+            asked: false,
+            tombstone: None,
+        }
+    }
 }
 
 impl Player {
@@ -443,6 +487,9 @@ pub(crate) struct Arrival {
     pub(crate) account: AccountId,
     pub(crate) name: Option<String>,
     pub(crate) class: ClassId,
+    /// Whether it plays `class` as a trial (`crate::class`): as stored at a join, as it was for a
+    /// transfer.
+    pub(crate) trial: bool,
     /// The entity id the host chose ([`crate::PlayerSeed::entity`]), else the counter's next.
     pub(crate) entity: Option<EntityId>,
     /// Its health on arrival: full for a join, as it was for a transfer.
@@ -573,12 +620,16 @@ pub struct Instance {
     edits: EditLayer,
     /// The cells the server changed, never saved ([`crate::traps`]).
     pub(crate) transient: crate::traps::Transient,
+    /// When the mobs next meet the players' spikes ([`crate::traps`]).
+    pub(crate) mob_spikes: crate::traps::MobSpikes,
     /// The converters' cells that go back, in the order they were put ([`crate::converters`]).
     pub(crate) reverts: Vec<crate::converters::Revert>,
+    /// Its FishingService's nibble chance and when it next rises ([`crate::fishing`]).
+    pub(crate) nibble: (f32, Option<Instant>),
     /// The liquid flow: its flowed cells, never saved, and the cells due a look ([`crate::flow`]).
     pub(crate) flow: crate::flow::Flow,
     /// The plots and the cornerstones standing on them.
-    plots: Plots,
+    pub(crate) plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
     /// ([`ObjectView::entity`]), and the cell each occupies.
     pub(crate) objects: BTreeMap<ObjectId, ObjectView>,
@@ -615,12 +666,20 @@ pub struct Instance {
     ticks: (u64, Duration),
     /// The world health bar's list as last told ([`WorldEvent::WorldHealthMobs`]).
     world_health: Vec<EntityId>,
+    /// Its invasion, if one is on ([`crate::invasions`]).
+    pub(crate) invading: Option<crate::invasions::Invading>,
+    /// A hub's critters ([`crate::critters`]).
+    pub(crate) critters: crate::critters::Critters,
     /// For a club's world, its club and building rights ([`crate::Registry::club_world`]).
     club: Option<ClubWorld>,
+    /// A club's world's garden (crate::club_garden).
+    club_garden: crate::club_garden::ClubGarden,
     /// What a move below the world does ([`crate::void_rescue`]).
     pub(crate) void_rescue: crate::void_rescue::VoidRescue,
     /// The grass and dirt around its players ([`crate::grow`]).
     pub(crate) turf: crate::grow::Turf,
+    /// The liquids the mobs' boxes meet ([`crate::liquids`]).
+    pub(crate) waders: crate::liquids::Waders,
 }
 
 /// What a club's world builds by: its club, as the book named it when the world loaded, the book,
@@ -700,6 +759,14 @@ fn ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::AdventureGr
         .columns()
         .and_then(ColumnTerrain::set)
         .and_then(|set| set.adventure_ground())
+}
+
+/// The hub's generated ground behind its plaza, when `generator`'s terrain is that.
+fn hub_ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::Generator>> {
+    generator
+        .columns()
+        .and_then(ColumnTerrain::set)
+        .and_then(|set| set.generator())
 }
 
 /// The cell `object` holds under it (crate::objects): a player's object (its own or a
@@ -805,9 +872,11 @@ impl Instance {
             objects = objects.len(),
             "instance loaded"
         );
-        // The config's plots, and an adventure ground's on its lots.
+        // The config's plots, and an adventure ground's or the hub's generated ground's on their
+        // lots.
         let mut specs = config.plots.clone();
         specs.extend(ground_of(&*generator).map_or_else(Vec::new, |ground| ground.plots()));
+        specs.extend(hub_ground_of(&*generator).map_or_else(Vec::new, |hub| hub.plots()));
         let plots = Plots::new(world.id, &specs, &areas, &ids);
         let views = ColumnViews::new(config.stream);
         let spawner =
@@ -829,7 +898,9 @@ impl Instance {
             areas,
             edits,
             transient: crate::traps::Transient::default(),
+            mob_spikes: crate::traps::MobSpikes::default(),
             reverts: Vec::new(),
+            nibble: (0.0, None),
             flow: crate::flow::Flow::default(),
             plots,
             objects,
@@ -848,9 +919,13 @@ impl Instance {
             last_tick: None,
             ticks: (0, Duration::ZERO),
             world_health: Vec::new(),
+            invading: None,
+            critters: crate::critters::Critters::default(),
             club: None,
+            club_garden: crate::club_garden::ClubGarden::default(),
             void_rescue: crate::void_rescue::VoidRescue::default(),
             turf,
+            waders: crate::liquids::Waders::default(),
         })
     }
 
@@ -1252,7 +1327,9 @@ impl Instance {
             .into_iter()
             .filter_map(|pos| {
                 let index = index_in_column(origin, pos).filter(unseen)?;
-                Some((index, block_cell(blocks, self.block_at(pos))?))
+                let cell = block_cell(blocks, self.block_at(pos))?;
+                let word = self.edits.word(pos);
+                Some((index, word.map_or(cell, |data| Cell { data, ..cell })))
             })
             .collect();
         // A cell the server changed, where no edit holds it either (crate::traps).
@@ -1431,7 +1508,7 @@ impl Instance {
         Outgoing::each(others, event).collect()
     }
 
-    fn account_of(&self, session: SessionId) -> Result<AccountId, WorldError> {
+    pub(crate) fn account_of(&self, session: SessionId) -> Result<AccountId, WorldError> {
         self.sim
             .players
             .get(&session)
@@ -1542,6 +1619,7 @@ impl Instance {
             account: arrival.account,
             name: arrival.name,
             class: arrival.class,
+            trial: arrival.trial,
             position: self.generator.spawn(),
             rotation: Rotation::default(),
             velocity: [0.0; 3],
@@ -1553,6 +1631,7 @@ impl Instance {
             hit_window: None,
             columns: arrival.columns,
             death: arrival.death,
+            died_at: None,
             last_fired: Vec::new(),
             progress: arrival.progress,
             subclasses: arrival.subclasses,
@@ -1570,19 +1649,25 @@ impl Instance {
             familiar: crate::allies::Familiar::default(),
             worn: Vec::new(),
             bar: Vec::new(),
+            held: crate::progression::Held::default(),
             boosts: BTreeMap::new(),
+            calendar: Vec::new(),
             bait: None,
             cast: None,
+            angler_cooling: BTreeMap::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
             blocks: [libretrv_content::tables::NO_BLOCK; 2],
             touching: crate::traps::Touching::default(),
+            wading: crate::liquids::Wading::default(),
             previewed: None,
             mode: 0,
             ride: crate::abilities::Ride::FOOT,
             riding: (Vec::new(), Vec::new()),
+            form: (Vec::new(), Vec::new()),
             landing: Vec::new(),
             footing: crate::void_rescue::Footing::default(),
+            zone_worn: crate::zone_effects::Worn::default(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1647,8 +1732,13 @@ impl Instance {
 
     /// Removes a player and tells the others. `None` when the session is not here.
     pub(crate) fn remove_player(&mut self, session: SessionId) -> Option<(Player, Vec<Outgoing>)> {
-        let player = self.sim.take_player(session)?;
-        let mut events = self.sim.drop_effects_of(player.entity);
+        let mut player = self.sim.take_player(session)?;
+        let tombstone = player
+            .death
+            .as_mut()
+            .and_then(|death| death.tombstone.take());
+        let mut events = self.tombstone_gone(session, tombstone);
+        events.extend(self.sim.drop_effects_of(player.entity));
         self.in_range.retain(|&(a, b)| a != session && b != session);
         self.views.close(session);
         // Its bullets and ability entities go with it (crate::ability_entities).
@@ -1762,6 +1852,8 @@ impl Instance {
             events.extend(self.follow_liquid(session, now));
             events.extend(self.follow_blocks(session, now));
             events.extend(self.follow_touches(session, now));
+            events.extend(self.follow_wading(session, now));
+            events.extend(self.follow_zone(session, now));
             events.extend(self.fly(session, crate::abilities::Fly::Moved, now));
         }
         trace!(world = %self.world.id, session = %session, "player moved");
@@ -1816,6 +1908,19 @@ impl Instance {
         block: Block,
         cause: EditCause,
     ) -> Result<EditApplied, WorldError> {
+        self.edit_worded(session, pos, block, None, cause)
+    }
+
+    /// [`Instance::edit`], the new block's cell carrying `word` as its data word where that is
+    /// given (a block turned as it was placed, [`Instance::write_word`]).
+    pub(crate) fn edit_worded(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        block: Block,
+        word: Option<u32>,
+        cause: EditCause,
+    ) -> Result<EditApplied, WorldError> {
         let editor = self.account_of(session)?;
         let current = self.block_at(pos);
         let before = self.cell_at(pos, self.is_open());
@@ -1855,12 +1960,16 @@ impl Instance {
                 events: Vec::new(),
             });
         }
+        if word.is_some() {
+            self.write_word(&permit, word);
+        }
         let change = BlockChange { pos, block };
         debug!(world = %self.world.id, session = %session, %pos, %block, ?target, "block edited");
         let mut events = self.tell_changes(vec![change], Some(session));
         if let Some(upkeep) = upkeep {
             events.extend(self.upkeep_gone(&upkeep));
         }
+        events.extend(self.club_plant_edited(pos, editor));
         // A falling trap taken away drops its bomb, in an adventure world alone (crate::traps).
         let drops = block.is_air() && self.kind() == WorldKind::Adventure;
         if let (true, Some(cell), Some(now)) = (drops, before, self.last_tick) {
@@ -1873,6 +1982,16 @@ impl Instance {
         })
     }
 
+    /// Whether `session`'s player may place a block at `pos` ([`Instance::edit`]'s rules, nothing
+    /// changed).
+    pub(crate) fn may_place(&self, session: SessionId, pos: BlockPos) -> bool {
+        let Ok(editor) = self.account_of(session) else {
+            return false;
+        };
+        let allowed = guard::authorize_block(&self.rules(), editor, pos, EditCause::Place);
+        allowed.is_ok() && !self.object_cells.contains_key(&pos)
+    }
+
     /// Writes `block` at the cell of `permit` as its target holds it: the world's edit or its lot's
     /// cornerstone's. Whether it was recorded.
     pub(crate) fn write_block(&mut self, permit: &BlockPermit, block: Block) -> bool {
@@ -1881,6 +2000,25 @@ impl Instance {
             EditTarget::Cornerstone(owner) => (self.plots.of_mut(owner))
                 .and_then(|plot| plot.cornerstone.as_mut())
                 .is_some_and(|cornerstone| cornerstone.set(permit, block)),
+        }
+    }
+
+    /// Sets the data word of the solid block written at the cell of `permit` (cell words): the
+    /// world's edit's or its lot's cornerstone's, back to its material's with `None`. Whether a
+    /// solid block stood there to take it.
+    ///
+    /// A cell word is the whole map-cell data word a block's cell carries in place of its
+    /// material's: the building tool's rotation and value in bits 24 to 28 (FACT 457
+    /// `FUN_14077f260`, docs/research/protocol-map/world.md section 2.1), or a pressed block's
+    /// value ([`Instance::press_block`]). It is stored with the block (`crate::voxels`' version 2)
+    /// and goes with it when the block is replaced or taken away.
+    pub(crate) fn write_word(&mut self, permit: &BlockPermit, word: Option<u32>) -> bool {
+        let pos = permit.pos();
+        match permit.target() {
+            EditTarget::World => self.edits.set_word(pos, word),
+            EditTarget::Cornerstone(owner) => (self.plots.of_mut(owner))
+                .and_then(|plot| plot.cornerstone.as_mut())
+                .is_some_and(|cornerstone| cornerstone.set_word(pos, word)),
         }
     }
 
@@ -1896,6 +2034,9 @@ impl Instance {
         (seed, refusals): (&str, i64),
         planted: i64,
     ) -> Result<EditApplied, WorldError> {
+        if self.keeps_club_garden() {
+            return self.plant_in_club(session, pos, block, (seed, refusals), planted);
+        }
         let owner = self.account_of(session)?;
         let permit = guard::authorize_block(&self.rules(), owner, pos, EditCause::Place);
         let own = permit.is_ok_and(|permit| permit.target() == EditTarget::Cornerstone(owner));
@@ -1915,8 +2056,12 @@ impl Instance {
         Ok(applied)
     }
 
-    /// The seed of the sprout at `pos` in the own lot of `session`'s player.
+    /// The seed of the sprout at `pos` in the own lot of `session`'s player, or in this club's
+    /// world's garden (crate::club_garden).
     pub(crate) fn own_sprout(&self, session: SessionId, pos: BlockPos) -> Option<String> {
+        if self.keeps_club_garden() {
+            return self.club_sprout(pos);
+        }
         let entry = self.own_planted(session, pos)?;
         entry.grown.is_none().then(|| entry.seed.clone())
     }
@@ -1924,6 +2069,9 @@ impl Instance {
     /// The loot tag of the resource plant grown from a seed at `pos` in the own lot of
     /// `session`'s player, which its break gives (`prefabs/blocks/plants` f5; crate::garden).
     pub(crate) fn own_grown(&self, session: SessionId, pos: BlockPos) -> Option<String> {
+        if self.keeps_club_garden() {
+            return self.club_grown_tag(pos);
+        }
         let plant = self.own_planted(session, pos)?.grown.as_deref()?;
         let tag = &self.content.plants.plant(plant)?.tag;
         (!tag.is_empty()).then(|| tag.clone())
@@ -1956,6 +2104,7 @@ impl Instance {
             }
             events.extend(self.plants_shown(changes.plants, WorldEvent::PlantsChanged));
         }
+        events.extend(self.tend_club_garden(now));
         events
     }
 
@@ -1985,6 +2134,9 @@ impl Instance {
         reach: &garden::Reach,
         now: i64,
     ) -> Vec<Outgoing> {
+        if self.keeps_club_garden() {
+            return self.club_water(session, source, allowed, reach, now);
+        }
         let Ok(owner) = self.account_of(session) else {
             return Vec::new();
         };
@@ -2002,6 +2154,9 @@ impl Instance {
         session: SessionId,
         meets: impl Fn(BlockPos, EntityId) -> bool,
     ) -> BTreeSet<String> {
+        if self.keeps_club_garden() {
+            return self.club_upkeeps(meets);
+        }
         let owner = self.account_of(session).ok();
         let lot = (self.plots.placed()).find(|lot| Some(lot.owner()) == owner);
         let blocks = &self.content.blocks;
@@ -2020,6 +2175,9 @@ impl Instance {
         allowed: &[String],
         now: i64,
     ) -> (Vec<garden::Harvested>, Vec<Outgoing>) {
+        if self.keeps_club_garden() {
+            return self.club_harvest(session, meets, allowed, now);
+        }
         let Ok(owner) = self.account_of(session) else {
             return (Vec::new(), Vec::new());
         };
@@ -2043,6 +2201,10 @@ impl Instance {
         grower: &InstaGrower,
         now: i64,
     ) -> Option<Vec<Outgoing>> {
+        if self.keeps_club_garden() {
+            let hastened = self.club_hasten(feet, grower, now);
+            return hastened.then(|| self.tend_gardens(now));
+        }
         let owner = self.account_of(session).ok()?;
         let near = |pos: BlockPos| {
             let centre = [pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5];
@@ -2095,6 +2257,9 @@ impl Instance {
     /// block shown there, as its item places it (a fishing pool's, crate::fishing). `None` for any
     /// other cell.
     pub fn body_at(&self, pos: BlockPos) -> Option<Arc<[u8]>> {
+        if let Some(body) = self.club_plant_body(pos) {
+            return Some(body);
+        }
         let cornerstone = self
             .plots
             .at(pos)
@@ -2467,6 +2632,7 @@ impl Instance {
         let lots = self.plots.standing().filter(|plot| pick(plot.spec.origin));
         let standing = lots.filter_map(|plot| plot.cornerstone.as_ref());
         let upkeep = standing.flat_map(|cornerstone| cornerstone.upkeep_views(blocks));
+        let upkeep = upkeep.chain(self.club_upkeep_views(&pick));
         let shown = |upkeep| Outgoing::new(session, WorldEvent::ObjectPlaced(upkeep));
         upkeep.map(shown).collect()
     }
@@ -2759,7 +2925,7 @@ impl Instance {
     /// Writes the unsaved block edits and the residents killed since the last write. Returns
     /// the cells written.
     pub(crate) fn flush(&mut self, store: &mut Store) -> Result<usize, WorldError> {
-        let buried = self.write_dead(store);
+        let buried = self.write_dead(store).and(self.write_club_garden(store));
         let written = self
             .edits
             .flush(store, self.world.id, &self.content.blocks)?;
@@ -2773,7 +2939,7 @@ impl Instance {
         store: &mut Store,
         now: Instant,
     ) -> Result<usize, WorldError> {
-        let buried = self.write_dead(store);
+        let buried = self.write_dead(store).and(self.write_club_garden(store));
         let written = self.edits.flush_due(
             store,
             self.world.id,
@@ -2870,7 +3036,8 @@ impl Sim {
     /// A mob of `seed` born at `position` on its home block `home`, facing `yaw`: set on the ground
     /// under its spot, out of any block it would stand in, with an entity id, the next one for the
     /// ability in its slot 0, as the official server numbered them, then one for each of its other
-    /// slots' abilities (as many as its prefab holds slots); kept, not yet shown.
+    /// slots' abilities (as many as its prefab holds slots), then one for each its boss
+    /// modification adds ([`crate::mobs::affixes`], drawn here); kept, not yet shown.
     pub(crate) fn born(
         &mut self,
         blocks: &Blocks,
@@ -2880,6 +3047,15 @@ impl Sim {
         yaw: f32,
         now: Instant,
     ) -> MobView {
+        let content = Arc::clone(&self.content);
+        // Its boss modification, the same at its home for its kind at every waking.
+        let [x, y, z] = home.map(|v| u64::from(v.cast_unsigned()));
+        let kind = (seed.kind.bytes()).fold(0u64, |h, b| h.wrapping_mul(31) ^ u64::from(b));
+        let key = crate::worldgen::mix(x ^ (y << 21) ^ (z << 42)) ^ kind;
+        let mods = content.data.mob_tiers().mods();
+        let drawn = crate::mobs::affixes::draw(mods, &content.prefabs, seed, key);
+        let modded = drawn.map(|(_, row)| seed.clone().modded(row));
+        let seed = modded.as_ref().unwrap_or(seed);
         let entity = self.ids.next();
         let ability = self.ids.next();
         let abilities = seed.prefab.as_ref().map_or(0, |prefab| {
@@ -2887,7 +3063,15 @@ impl Sim {
             held.min(prefab.slots.unwrap_or(held))
         });
         let slots = (1..abilities).filter_map(|slot| u8::try_from(slot).ok());
-        let slots = slots.map(|slot| (slot, self.ids.next())).collect();
+        let mut slots: Vec<(u8, EntityId)> = slots.map(|slot| (slot, self.ids.next())).collect();
+        let added = match (drawn, seed.prefab.as_deref()) {
+            (Some((_, row)), Some(prefab)) if abilities > 0 => {
+                let most = prefab.slots.unwrap_or(abilities);
+                crate::mobs::affixes::slots(row, &content.prefabs, (abilities, most))
+            }
+            _ => Vec::new(),
+        };
+        slots.extend(added.iter().map(|&(slot, _)| (slot, self.ids.next())));
         let position = settle(position, seed.bounds, &seed.ai, blocks);
         {
             home[1] = position[1].floor() as i32;
@@ -2915,6 +3099,7 @@ impl Sim {
             from: None,
             ai_flags: i64::from(seed.turn_word()),
             scale: seed.scale,
+            added,
         };
         let birth = crate::entities::Birth::Mob {
             seed,
@@ -2922,6 +3107,13 @@ impl Sim {
             born: now,
         };
         self.ents.spawn(entity, birth);
+        if let Some(drawn) = drawn
+            && let Some(mind) = self.ents.brain.get_mut(&entity)
+        {
+            let at = (&content.prefabs, seed.scale);
+            let affixed = crate::mobs::affixes::Affixed::new(drawn, &view.added, at, now);
+            mind.affix = Some(Box::new(affixed));
+        }
         view
     }
 
@@ -2985,6 +3177,7 @@ impl Sim {
         events.extend(own.events);
         events.extend(self.run_spawns(blocks, own.spawns, now));
         events.extend(self.mob_born(blocks, entity, attached, now));
+        events.extend(self.affix_born(blocks, entity, now));
         events
     }
 }
@@ -3010,6 +3203,12 @@ impl Instance {
     }
 
     // dungeons (crate::dungeon_runs)
+
+    /// The row of data/hub_ground.yaml the hub's generated ground follows, when its terrain is
+    /// that ([`crate::hub_ground`]).
+    pub(crate) fn hub_ground(&self) -> Option<&'static crate::hub_ground::HubGround> {
+        hub_ground_of(&*self.generator).map(|generator| generator.row())
+    }
 
     /// The adventure ground the world's terrain is made of, if it is.
     #[must_use]
@@ -3285,12 +3484,16 @@ impl Instance {
     }
 
     /// Whether mobs stand at the spots of `dungeon`, of the adventure ground `ground`: as its
-    /// biome's row says (biomes.yaml `dungeons.mobs`; [`crate::dungeon_runs`]).
+    /// biome's row says (biomes.yaml `dungeons.mobs`; [`crate::dungeon_runs`]), never in an
+    /// outpost.
     fn crewed(
         &self,
         ground: Option<&crate::AdventureGround>,
         dungeon: &crate::dungeons::PlacedDungeon,
     ) -> bool {
+        if dungeon.class == crate::dungeons::KitClass::Outpost {
+            return false;
+        }
         let [x, _, z] = dungeon.origin;
         let biome =
             ground.and_then(|ground| Some(ground.recipe().zones[ground.zone_at(x, z)?].biome));
@@ -3401,9 +3604,20 @@ impl Instance {
             .boss
             .filter(|&at| skulls_at(at).is_none())
             .and_then(|at| Some((bosses.pick(spot_draw(at, BOSS_DRAW))?, at)));
+        // A lair's boss and the lesser bosses are affixed from the layers' level, as the open
+        // ground's world bosses and quest elites (crate::mobs::affixes); a large dungeon's boss
+        // not (OBSERVED: born at its prefab's size).
+        let layers = self.content.data.spawn_layers();
         if let Some((kind, at)) = boss_kind.filter(|_| !cleared) {
             let role = MobRole::boss_of(dungeon.class);
-            wanted.push((self.content.mob_seed(kind, level, role), at, Spot::Boss));
+            let seed = self.content.mob_seed(kind, level, role);
+            let large = role == MobRole::DungeonBoss;
+            let seed = if large {
+                seed
+            } else {
+                layers.boss_affixed(seed, level)
+            };
+            wanted.push((seed, at, Spot::Boss));
         }
         let mut lesser = Vec::new();
         for &at in roster.elites.iter().filter(|&&at| skulls_at(at).is_none()) {
@@ -3415,7 +3629,7 @@ impl Instance {
                 continue;
             }
             let seed = self.content.mob_seed(kind, level, MobRole::MiniBoss);
-            wanted.push((seed, at, Spot::Quest));
+            wanted.push((layers.boss_affixed(seed, level), at, Spot::Quest));
         }
         for (index, &at) in roster.enemies.iter().enumerate() {
             let kind = match &run_mobs {
@@ -4156,6 +4370,8 @@ impl Instance {
                     WorldEvent::QuestCompleted { player },
                 ));
                 events.extend(self.sim.clear_experience(session, zone, class));
+                let done = WorldEvent::DungeonCompleted { player };
+                events.push(Outgoing::new(session, done));
                 let heard = self.sim.hear_dungeon_done(player, now);
                 events.extend(heard.events);
                 events.extend(self.run_spawns(heard.spawns, now));
@@ -4166,16 +4382,25 @@ impl Instance {
             run.boss = None;
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
         }
-        // A run's last room, its Pinnacle: the floor is cleared, in the run's time.
+        // A run's last room, its Pinnacle: the floor is cleared, in the run's time, flawless for
+        // each player who did not die since its clock started.
         if let Some((floor, difficulty)) = self.pads().and_then(|pads| pads.cleared_by(room?)) {
+            let started = self.runs.started;
             let since = |start| now.saturating_duration_since(start).as_secs_f32();
-            let seconds = self.runs.started.map(since);
+            let seconds = started.map(since);
             let cleared = WorldEvent::FloorCleared {
                 floor,
                 difficulty,
                 seconds,
+                flawless: false,
             };
-            events.extend(self.to_all(&cleared));
+            for mut out in self.to_all(&cleared) {
+                let died = self.sim.players.get(&out.to).and_then(|p| p.died_at);
+                if let WorldEvent::FloorCleared { flawless, .. } = &mut out.event {
+                    *flawless = died.is_none_or(|died| started.is_some_and(|start| died < start));
+                }
+                events.push(out);
+            }
         }
         events
     }
@@ -4453,7 +4678,7 @@ impl Instance {
     /// [`WorldEvent::WorldHealthMobs`] to every player present when the list changed since it was
     /// last told: a birth adds a `WorldHealth` mob, its removal takes it out (ours: the whole
     /// list each time).
-    fn tell_world_health(&mut self) -> Vec<Outgoing> {
+    pub(crate) fn tell_world_health(&mut self) -> Vec<Outgoing> {
         let mobs = self.world_health_mobs();
         if mobs == self.world_health {
             return Vec::new();
@@ -4606,7 +4831,10 @@ impl Instance {
                 .players
                 .iter()
                 .filter(|&(&other, player)| {
-                    other != session && player.in_play() && sees(player.entity)
+                    other != session
+                        && player.in_play()
+                        && sees(player.entity)
+                        && self.sim.rivals(attacker_entity, player.entity)
                 })
                 .map(|(_, player)| (player.entity, player.position.to_array()))
                 .collect()
@@ -4742,10 +4970,20 @@ impl Instance {
         // After the dungeons' look, so that a Pinnacle's wipe takes its dead in its tick.
         events.extend(self.raise_dead(now));
         events.extend(self.tick_spawner(now));
+        events.extend(self.tick_critters(now));
         // The dead players' death fires, while their effects are held (crate::effects's `trigger`).
         let mourned = self.sim.tick_deaths(now);
         events.extend(mourned.events);
         events.extend(self.sim.tick_effects(now));
+        // That ended what the dead held: their respawns may come (`Instance::respawn`).
+        for death in self
+            .sim
+            .players
+            .values_mut()
+            .filter_map(|p| p.death.as_mut())
+        {
+            death.ended = true;
+        }
         events.extend(self.sim.tick_fuel(now));
         // The triggers' fires queued since the last tick, then the periodic kinds due, after the
         // ends.
@@ -4791,15 +5029,19 @@ impl Instance {
         events.extend(self.tick_walkers(now));
         events.extend(self.tick_town_portals(now));
         events.extend(self.tick_liquids(now));
+        // After the effects' ends, so that a copy ended at this tick is given again.
+        events.extend(self.tick_wading(now));
         events.extend(self.tick_fishing(now));
         let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.tick_wearing(&blocks, now));
         events.extend(self.tick_touches(now));
+        events.extend(self.tick_mob_spikes(now));
         events.extend(self.tick_vanishing(now));
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
         events.extend(self.tick_turf(now));
         events.extend(self.allow_respawns(now));
+        events.extend(self.respawn_asked(now));
         events.extend(self.raise_cornerstones(now));
         let present: Vec<SessionId> = self.sim.players.keys().copied().collect();
         events.extend(
@@ -4824,38 +5066,107 @@ impl Instance {
         events
     }
 
-    /// The dead players whose tuning.yaml's `combat.respawn_delay_ms` ran out by `now` may respawn,
-    /// but those a wave holds and a Pinnacle's, whom the server raises ([`crate::skulls`]); each
-    /// is told alone (crate::combat).
+    /// The dead players' respawn gates at `now` (crate::combat), each told alone: a death whose
+    /// respawn may follow ([`Instance::respawn_waits`] says none) is allowed, its gate open since
+    /// the entry, else held, its gate told closed ([`WorldEvent::RespawnHeld`]) till it may, when
+    /// it is told open ([`WorldEvent::RespawnAllowed`]). A Pinnacle's dead, whom the server raises
+    /// ([`crate::skulls`]), are neither: their gate stays as it is and they are never allowed (as
+    /// the observed raise, which opens no gate; ours).
     fn allow_respawns(&mut self, now: Instant) -> Vec<Outgoing> {
-        let delay = self.content.data.tuning().combat.respawn_delay;
-        let mut held = self.held_by_waves();
+        let waits = self.respawn_waits(now);
         let players = self.sim.players.iter();
         let raised = players.filter(|(_, player)| self.sim.in_pinnacle(player.position));
-        held.extend(raised.map(|(&session, _)| session));
+        let raised: BTreeSet<SessionId> = raised.map(|(&session, _)| session).collect();
         let mut told = Vec::new();
         for (&session, player) in &mut self.sim.players {
-            if let Some(death) = &mut player.death
-                && !death.allowed
-                && !held.contains(&session)
-                && now.saturating_duration_since(death.at) >= delay
-            {
+            let entity = player.entity;
+            let death = player.death.as_mut();
+            let Some(death) = death.filter(|death| !death.allowed && !raised.contains(&session))
+            else {
+                continue;
+            };
+            if !waits.contains(&session) {
                 death.allowed = true;
-                told.push(Outgoing::new(
-                    session,
-                    WorldEvent::RespawnAllowed {
-                        entity: player.entity,
-                    },
-                ));
+                if death.held {
+                    told.push(Outgoing::new(
+                        session,
+                        WorldEvent::RespawnAllowed { entity },
+                    ));
+                }
+            } else if !death.held {
+                death.held = true;
+                told.push(Outgoing::new(session, WorldEvent::RespawnHeld { entity }));
             }
         }
         told
     }
 
+    /// The respawns asked before a tick had ended what their dead held, carried out at the end of
+    /// the tick whose effects' part ended it ([`Instance::respawn`]); one refused by then (a wave
+    /// holds it) is dropped, as a refused request is.
+    fn respawn_asked(&mut self, now: Instant) -> Vec<Outgoing> {
+        let weighed = |death: &Death| death.asked && death.ended;
+        let asked: Vec<SessionId> = (self.sim.players.iter())
+            .filter(|(_, player)| player.death.as_ref().is_some_and(weighed))
+            .map(|(&session, _)| session)
+            .collect();
+        let mut events = Vec::new();
+        for session in asked {
+            if let Some(death) = self
+                .sim
+                .players
+                .get_mut(&session)
+                .and_then(|p| p.death.as_mut())
+            {
+                death.asked = false;
+            }
+            events.extend(self.respawn(session, now).unwrap_or_default());
+        }
+        events
+    }
+
+    /// The players whose respawn would wait at `now`: those a wave holds, a Pinnacle's, and those
+    /// dead less than tuning.yaml's `combat.respawn_delay_ms` (0 as the PC server's, OBSERVED).
+    fn respawn_waits(&self, now: Instant) -> BTreeSet<SessionId> {
+        let delay = self.content.data.tuning().combat.respawn_delay;
+        let mut waits = self.held_by_waves();
+        for (&session, player) in &self.sim.players {
+            let soon = (player.death.as_ref())
+                .is_some_and(|death| now.saturating_duration_since(death.at) < delay);
+            if soon || self.sim.in_pinnacle(player.position) {
+                waits.insert(session);
+            }
+        }
+        waits
+    }
+
+    /// `tombstone`'s going, of `session`'s player, to those told of it still present but that
+    /// player, whose own frames tell it ([`WorldEvent::PlayerRespawned`]) or who left.
+    fn tombstone_gone(
+        &self,
+        session: SessionId,
+        tombstone: Option<(crate::Tombstone, Vec<SessionId>)>,
+    ) -> Vec<Outgoing> {
+        let Some((tombstone, told)) = tombstone else {
+            return Vec::new();
+        };
+        let gone = WorldEvent::TombstoneGone {
+            tombstone: tombstone.entity,
+            position: tombstone.position,
+        };
+        let present = told.into_iter().filter(|to| *to != session);
+        let present = present.filter(|to| self.sim.players.contains_key(to));
+        Outgoing::each(present, &gone).collect()
+    }
+
     /// The respawn of `session`'s dead player (crate::combat) at the world's spawn or its run
     /// room's start, its worn effects and boosts on again (`Instance::put_on_worn`,
     /// `Instance::put_on_boosts`) with `combat.respawn_protection` (OBSERVED 1 of 1); refused
-    /// before it is allowed.
+    /// while it would wait ([`Instance::respawn_waits`]), which a death of the tick not yet weighed
+    /// is asked now. One asked before a tick's effects part ended what the dead held (in
+    /// [`Instance::tick`]) is kept and carried out at the end of that tick
+    /// ([`Instance::respawn_asked`]), so that nothing the dead held lives on (ours: with no
+    /// respawn delay a client or a puppet may ask within the death's tick).
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
@@ -4863,15 +5174,32 @@ impl Instance {
     ) -> Result<Vec<Outgoing>, RespawnRefusal> {
         let player = self.sim.players.get(&session);
         let player = player.ok_or(RespawnRefusal::NotInWorld)?;
-        match player.death {
+        match &player.death {
             None => return Err(RespawnRefusal::Alive),
-            Some(death) if !death.allowed => return Err(RespawnRefusal::TooSoon),
+            Some(death) if !death.allowed && self.respawn_waits(now).contains(&session) => {
+                return Err(RespawnRefusal::TooSoon);
+            }
             Some(_) => {}
         }
         if !self.sim.ents.vitals.contains_key(&player.entity) {
             return Err(RespawnRefusal::NotInWorld);
         }
-        let (holder, spawn) = (player.entity, self.sim.comeback(player.position));
+        if !player.death.as_ref().is_some_and(|death| death.ended) {
+            if let Some(death) = self
+                .sim
+                .players
+                .get_mut(&session)
+                .and_then(|p| p.death.as_mut())
+            {
+                death.asked = true;
+            }
+            return Ok(Vec::new());
+        }
+        let player = &self.sim.players[&session];
+        let (holder, spawn) = (
+            player.entity,
+            self.sim.comeback(player.entity, player.position),
+        );
         let mut events = self.live_again(session, Some(spawn), now);
         let content = Arc::clone(self.content());
         let protection = &content.data.tuning().combat.respawn_protection;
@@ -4903,7 +5231,7 @@ impl Instance {
         }
         let raised = spawn.is_none();
         let spawn = spawn.unwrap_or(player.position);
-        player.death = None;
+        let tombstone = player.death.take().and_then(|death| death.tombstone);
         player.regen_at = None;
         *vitals = Vitals::full(vitals.max);
         player.position = spawn;
@@ -4911,19 +5239,35 @@ impl Instance {
         // any liquid, whose effect its death ended (crate::liquids).
         player.velocity = [0.0; 3];
         player.moved_at = None;
-        player.liquid = Liquid::default();
+        let was = std::mem::take(&mut player.liquid);
+        player.wading = crate::liquids::Wading::default();
+        let entity = player.entity;
         let event = WorldEvent::PlayerRespawned {
-            entity: player.entity,
+            entity,
             health: vitals.max,
             spawn,
             raised,
+            tombstone: tombstone.as_ref().map(|(tombstone, _)| *tombstone),
         };
-        debug!(player = %player.entity, raised, "a dead player respawned at the spawn");
+        debug!(player = %entity, raised, "a dead player respawned at the spawn");
         let mut events = self.to_all(&event);
+        // Its tombstone goes with it (OBSERVED 1/1, in the frame of its teleport), and its 0x26 is
+        // reset where it died in a liquid (OBSERVED 1/1, a lava death; ours to every player).
+        events.extend(self.tombstone_gone(session, tombstone));
+        if was != Liquid::default() {
+            let now = Liquid::default();
+            events.extend(self.to_all(&WorldEvent::LiquidChanged {
+                player: entity,
+                was,
+                now,
+            }));
+        }
         // Its worn items go on again, their slot cooldowns started by none (`put_on_worn`).
         events.extend(self.put_on_worn(session, |_| true, false, now));
         events.extend(self.put_on_boosts(session, now));
         events.extend(self.put_on_bait(session, now));
+        events.extend(self.put_on_calendar(session, now));
+        events.extend(self.rewear_zone(session, now));
         events
     }
 }
@@ -5123,7 +5467,7 @@ impl Sim {
                 && vitals.alive()
             {
                 let seconds = now.saturating_duration_since(since).as_secs_f64();
-                let health = vitals.regen(crate::mobs::HEAL_SHARE * seconds);
+                let health = vitals.regen(crate::mobs::HEAL_SHARE * seconds * mind.heal_factor());
                 mind.healed_at = Some(now);
                 if health >= vitals.max {
                     mind.healed_at = None;
@@ -5305,6 +5649,8 @@ impl Sim {
         for mob in using {
             events.extend(self.swing_on(blocks, mob, now));
         }
+        // Their boss modifications' parts due (crate::mobs::affixes).
+        events.extend(self.tick_affixes(blocks, now));
         let mut removed = Vec::new();
         let mut fallen = Vec::new();
         let due: Vec<EntityId> = self

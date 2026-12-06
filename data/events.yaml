@@ -1,0 +1,264 @@
+# The yearly event calendar (crates/libretrvd/src/world/content/calendar.rs). Every period starts at 11:00 UTC
+# (OBSERVED: each of S1's 692 past events and the 2026 captures' windows). config world.calendar turns it off;
+# world.live_events and world.bonuses add to what it turns on. src per row: FACT (install) | OBSERVED (captures) |
+# WIKI | INFERRED | ours.
+#
+# What the calendar drives, at each instant:
+# - the hub entry's schedule (0x2FA): each `ids` entry in f1 while its window holds, in f2 once it ended, made from a
+#   captured `persistentempty` event; the Welcome screen's slot 1 (`welcome`) and slot 3 (the week's bonus), made from
+#   the captured Welcome features; an occurrence the capture holds itself, or that started before the capture,
+#   stays as captured (ours: the capture is the official history up to its instant);
+# - world.live_events (`live`): the zone layers of data/adventure_worlds.yaml `events` and the kits of
+#   data/kits.yaml `events`, in the worlds made while it is on;
+# - the players' event, season and visit effects (`effects`, `seasons`, `visits`), and the merchants' stocks of the
+#   month (`monthly_stock`) as schedule events;
+# - the bonuses (`bonuses`, `weekly`) and the invasions (`invasions`);
+# - the event loot (`loot`): rolls each looter of a mob's death or a dungeon chest gets beside its own, the official
+#   LootTable_GlobalHoliday's place (FACT the table name; its rows the server's).
+
+# The yearly events: `start` the month and its day, or its nth Tuesday (-1 the last), and `days` long; each `ids`
+# entry a schedule event of that window, `{year}` the start's year, or its own `from` day or `days`.
+events:
+  - key: renewus                     # OBSERVED: renewus_event_reward_2026, 2026-01-01 to 01-15
+    start: {month: 1, day: 1}
+    days: 14
+    ids: ["renewus_event_reward_{year}"]
+    welcome: {name: $Event_renewus_welcomescreen_name, description: $Event_renewus_welcomescreen_description, icon: ui/events/ui_events_renewus.dds}   # FACT keys and image; ours the pick
+    effects: [effects/event/renewus_event_active]    # FACT prefab (tag renewus_event_active); ours: on while it runs
+    invasion: ice_giant              # ours: the Ice Giants' month
+  - key: february                    # OBSERVED: february2026_event_reward, 02-03 (1st Tuesday) to 02-17
+    start: {month: 2, tuesday: 1}
+    days: 14
+    ids: ["february{year}_event_reward"]
+    welcome: {name: $Event_february2025_welcomescreen_name, description: $Event_february2025_welcomescreen_description, icon: ui/events/ui_events_valentine_bug.dds}
+    effects: [effects/event/february_2026_event_active]   # FACT prefab (6 loot triggers read its tag); ours: on while it runs
+    invasion: hellbug                # WIKI: Hellbugs in Love; FACT "HELLBUG INVASION"
+    live: [ember_trails]             # ours: the Cindrakken's Ember Trails (FACT) with February's, Lunar New Year's month
+  - key: march                       # OBSERVED: march2026_event_reward, 03-10 (2nd Tuesday) to 03-24
+    start: {month: 3, tuesday: 2}
+    days: 14
+    ids: ["march{year}_event_reward"]
+    welcome: {name: $Event_stqube_welcomescreen_name, description: $Event_stqube_welcomescreen_description, icon: ui/events/ui_events_stqube.dds}
+  - key: april                       # OBSERVED: april2026_event_reward 03-31 (last Tuesday of March) to 04-14; the April Fools pair 3 days
+    start: {month: 3, tuesday: -1}
+    days: 14
+    ids: ["april{year}_event_reward", {id: "aprilfools_{year}_event_reward", days: 3}, {id: april2022_frags_recipe, days: 3}]
+    welcome: {name: $Event_bunfest_welcomescreen_name, description: $Event_bunfest_welcomescreen_description, icon: ui/events/ui_events_bunfest_2023.dds}
+    live: [bunfest]                  # ours: Bunfest's kits and egg hunts with April's event
+  - key: may                         # OBSERVED: may2026_event_reward, 05-12 (2nd Tuesday) to 05-26
+    start: {month: 5, tuesday: 2}
+    days: 14
+    ids: ["may{year}_event_reward"]
+    welcome: {name: $Event_may2026_welcomescreen_name, description: $Event_may2026_welcomescreen_description, icon: ui/events/ui_events_springfling_2025.dds}
+    invasion: ladybug                # ours: the Ladybugs' month, spring's
+  - key: june                        # OBSERVED: june2026_event_reward, 06-02 (1st Tuesday) to 06-16
+    start: {month: 6, tuesday: 1}
+    days: 14
+    ids: ["june{year}_event_reward"]
+    welcome: {name: $Event_june2021_welcomescreen_name, description: $Event_june2021_welcomescreen_description, icon: ui/events/ui_events_june_2026.dds}
+  - key: july                        # OBSERVED: july2026_event_reward 07-07 (1st Tuesday) to 07-21; soccer_2026_event_reward 07-14 to 07-21
+    start: {month: 7, tuesday: 1}
+    days: 14
+    ids: ["july{year}_event_reward", {id: "soccer_{year}_event_reward", from: {month: 7, tuesday: 2}, days: 7}]
+    welcome: {name: $Event_sunfest_name, description: $Event_july2025_description, icon: ui/events/ui_events_sunfest_2023.dds}
+    live: [sunfest]                  # ours
+  - key: august                      # OBSERVED: august2026_event_reward, 08-04 (1st Tuesday) to 08-18
+    start: {month: 8, tuesday: 1}
+    days: 14
+    ids: ["august{year}_event_reward"]
+    welcome: {name: $Event_august2025_welcomescreen_name, description: $Event_august2025_welcomescreen_description, icon: ui/events/ui_event_august2024.dds}
+    invasion: wolves                 # FACT: "Lunar Plunge '24 / Defend against the invading Wolves of Chaos & Shadow!"
+    live: [lunar_drops]              # ours: Lunar Plunge's Lunar Drops (FACT the items)
+  - key: september                   # OBSERVED: schoolfish_2026_event_reward 09-01 (1st Tuesday) to 09-08, september2026_event_reward 09-08 to 09-22
+    start: {month: 9, tuesday: 2}
+    days: 14
+    ids: [{id: "schoolfish_{year}_event_reward", from: {month: 9, tuesday: 1}, days: 7}, "september{year}_event_reward"]
+    welcome: {name: $Event_september2026_name, description: $Event_september2026_description, icon: ui/events/ui_events_sept_2025.dds}
+  - key: october                     # OBSERVED: october2026_event_reward and _matchmakers_unlock, 10-20 (3rd Tuesday) to 11-03
+    start: {month: 10, tuesday: 3}
+    days: 14
+    ids: ["october{year}_event_reward", "october{year}_event_matchmakers_unlock"]
+    welcome: {name: $Event_october2025_name, description: $Event_october2025_description, icon: ui/events/ui_events_oct_2026.dds}   # OBSERVED (S1 slot 1, the 2025 keys)
+    effects: [effects/event/event_october2025_active]   # OBSERVED (S1's own full data, 2026-10-21); its Lost Soul NPCs read the tag (FACT)
+    live: [shadowseve]               # OBSERVED (c1, hub-world)
+  - key: november                    # OBSERVED: november2026_event_reward (na, 25 characters), 11-17 (3rd Tuesday) to 12-01
+    start: {month: 11, tuesday: 3}
+    days: 14
+    ids: ["november{year}_event_reward"]
+    welcome: {name: $Event_november2021_welcomescreen_name, description: $Event_november2025_welcomescreen_description, icon: ui/events/ui_events_turkeytopia_2021.dds}   # OBSERVED (aw and na slot 1)
+    live: [turkeytopia]              # OBSERVED (aw)
+    invasion: turkey                 # OBSERVED (aw)
+    # The community donation drive: its tag shows the hub's donation station, whose turkey coin recipe is November's
+    # (FACT); OBSERVED shown in aw and na (no false 0x316 entry), hidden in cl (12-05).
+    effects: [effects/event/community_donation_drive_active]
+    # Each looter of a mob or dungeon chest, beside its own loot (data/loot_tags.yaml rolls): OBSERVED 4 Plumed Chests
+    # (3 mobs, 1 chest; aw) and 1 Turkeytopia Mystery Box (a mob; na) in 347 deaths, each at its death; WIKI "monsters
+    # and chests will drop Turkeytopia Mystery Boxes".
+    loot:
+      - {chance: 1, items: {item/lootbox/event/november2023: [1, 1]}}
+      - {chance: 0.3, items: {item/lootbox/holiday/thanksgiving: [1, 1]}}
+  - key: december                    # OBSERVED: december2025_event_reward 12-16 (3rd Tuesday) to 12-30, its hub present event from 12-25
+    start: {month: 12, tuesday: 3}
+    days: 14
+    ids: ["december{year}_event_reward", {id: "december{year}_hub_present_event", from: {month: 12, day: 25}}]
+    welcome: {name: $Event_december2025_welcomescreen_name, description: $Event_december2025_welcomescreen_description, icon: ui/events/ui_events_dec_2024.dds}
+    # FACT prefabs: tags dec_2024_questgiver_<biome>, which the daily givers' 0x1DE asks for (data/adventures.yaml); ours: all six
+    # and the donation drive's, INFERRED (the station's pristine snow recipe is December's, FACT)
+    effects: [effects/event/december_2024_questgiver_candy, effects/event/december_2024_questgiver_fae, effects/event/december_2024_questgiver_highlands, effects/event/december_2024_questgiver_neon, effects/event/december_2024_questgiver_spires, effects/event/december_2024_questgiver_undead,
+              effects/event/community_donation_drive_active]
+    live: [snowfest]                 # ours
+    invasion: yeti                   # ours: the Snowfest yeti; the 2026 evil snowvader fights by effects, not a brain
+
+# The seasons, each from the 1st of its month (OBSERVED: seasonal_fall_empty 2026-09-01 to 12-01, the
+# ugc_adventure_box_<season> events of 2019-2020): its schedule event `seasonal_<name>_empty`, which gates the
+# radiant merchant's seasonal offers (FACT), and its player effect `effects/seasonal_<name>` (OBSERVED: S1's own full
+# data held effects/seasonal_fall; FACT: tag current_season_<name>, which the Dragon Crucible's seasonal titles ask).
+seasons:
+  - {name: winter, from: 12, effect: effects/seasonal_winter}
+  - {name: spring, from: 3, effect: effects/seasonal_spring}
+  - {name: summer, from: 6, effect: effects/seasonal_summer}
+  - {name: fall, from: 9, effect: effects/seasonal_fall}
+
+# The day's effect and the featured biome's, on every player from each 11:00 UTC, with the yearly calendar on or off
+# (ours: they are the clock's, as the Daily Bonus's day). OBSERVED: the October goldens' own full data held the day's
+# effect (event_monday 10-19, _tuesday, _wednesday, _friday, and _sunday on Mon 10-26 04:14 UTC, so the 11:00 day's) and
+# effects/event_ann_neon on Tue 10-20 and Wed 10-21. FACT: the titles merchants (Stampy on weekdays, Markos Ybarra on
+# Saturday and Sunday), the 13 biome props at the Title Registrar (shown on weekdays with their biome's event_ann tag),
+# the Hatastic Hat and the RenewUs recipes read the tags. The biomes' order and their week are ours, Neon the week of
+# 2026-10-19 (OBSERVED); a capture of 15 days settles them (captures.md session 20).
+weekdays: [effects/event_monday, effects/event_tuesday, effects/event_wednesday, effects/event_thursday,
+           effects/event_friday, effects/event_saturday, effects/event_sunday]
+featured_biome:
+  from: {year: 2026, month: 10, day: 19}
+  every_days: 7
+  effects: [effects/event_ann_neon, effects/event_ann_spires, effects/event_ann_tundra, effects/event_ann_undead,
+            effects/event_ann_candy, effects/event_ann_dinosaur, effects/event_ann_dragon, effects/event_ann_fae,
+            effects/event_ann_frontier, effects/event_ann_geode, effects/event_ann_giantlands,
+            effects/event_ann_highlands, effects/event_ann_isletreasure]
+
+# The invasions (crates/libretrv-world/src/invasions.rs), in the adventure worlds of zone level `from_level` (Elite) and
+# up made while an event names one: its invader, a data/mobs.yaml roster name, and the time between two warnings
+# (OBSERVED: invasion_standard's 300.0, aw; INFERRED the period), halved in a Fast Invasions week (ours). Made while
+# none does, a world of `standard.from_level` and up runs the standard invasion, its Shadow Giant (WIKI: one per
+# player in any Uber world, none while another invader event runs; FACT prefab npc/giant_shadow; ours its period and
+# life, the event's; a `from_level` past 15 turns it off).
+invasions:
+  every_s: 300
+  fast_every_s: 150
+  from_level: 2                      # OBSERVED (aw): the service in Elite to U10 worlds, none in Novice or Adept
+  standard: {invader: shadow_giant, from_level: 4}   # WIKI: Uber worlds, from Uber 1
+  invaders:
+    turkey: turkey                   # OBSERVED (aw): npc/turkey
+    hellbug: invader_hellbug         # FACT prefab npc/events/hellbug/hellbug_red; ours the pick
+    ladybug: ladybug                 # FACT prefab npc/beetle_ladybug; ours
+    ice_giant: invader_ice_giant     # FACT prefab npc/giant_ice; ours
+    yeti: invader_yeti               # FACT prefab npc/events/dec2021/daily_snowfest_yeti
+    wolves: invader_wolf             # FACT prefab npc/events/2023/giant_wolf_alpha; ours the pick
+
+# The Wild Mana and scavenger hunt rotations (data/adventure_worlds.yaml `events`), a set a month from the 1st
+# (INFERRED), the sets in turn from `from`'s month.
+monthly:
+  from: {year: 2026, month: 10}
+  sets:
+    - [wild_mana_frontier, wild_mana_fae, wild_mana_undead, scavenger_hunt_dragon]           # OBSERVED October 2026
+    - [wild_mana_dragon, wild_mana_dinosaur, wild_mana_spires, scavenger_hunt_fae]          # OBSERVED November 2026
+    - [wild_mana_candy, wild_mana_highlands, wild_mana_neon, scavenger_hunt_frontier]        # ours from here
+    - [wild_mana_tundra, wild_mana_giantlands, wild_mana_frontier, scavenger_hunt_undead]
+    - [wild_mana_fae, wild_mana_undead, wild_mana_dragon, scavenger_hunt_highlands]
+    - [wild_mana_dinosaur, wild_mana_spires, wild_mana_candy, scavenger_hunt_tundra]
+
+# A merchant's stock of the month: the schedule event `event` (its offers' f5), `{set}` the month's of `sets`, one a
+# month in their order from `from`, the 1st's 11:00 UTC to the next 1st's, in f1 while on. Cranny's (data/merchants.yaml):
+# OBSERVED backtoschool_mounts 2026-10 (the October hub entry) and warriorskins 2026-12 (tf); ours the other months'
+# order (the rest in the store's catalog order).
+monthly_stock:
+  - event: cranny_{set}_set
+    from: {year: 2026, month: 10}
+    sets: [backtoschool_mounts, backtoschool_allies, warriorskins, warriorskins2, warriorskins3, tea_allies, sea_allies,
+           spaceaurora_mounts, iceage_allies, monstermounts, animalcostumes_3, birdgliders, rooster_allies,
+           animalcostumes_2, animalcostumes_1, puppies, dogs, chessallies, boardgames, pinataballs, squishbirds]
+
+# A merchant's visit to the hub: `days` long from `from`'s 11:00 UTC, every `every_days`; players wear `effects` while it
+# runs, and its Welcome feature fills slot 2 where the bonus weekend's is not.
+visits:
+  # Corruxion and Peetza (npc/merchant_dragonchaos, npc/hub/pizza_scriptable_01), gated `tags visibility_dragonchaos`
+  # (FACT), which the effect gives (FACT; worn in the hub only). OBSERVED na: the Welcome feature 2026-11-28 11:00 to
+  # 11-29 11:00 and Corruxion shown; aw (11-26) and cl (12-05) not shown. INFERRED every other week (WIKI: Corruxion
+  # alternates weekly with Luxion). The id of the observed length (25, blanked), its keys and icon OBSERVED.
+  - key: dragonchaos_store
+    from: {year: 2026, month: 11, day: 28}
+    every_days: 14
+    days: 1
+    effects: [effects/effect_visibility_dragonchaos]
+    welcome: {id: dragonchaos_store_welcome, name: $Event_dragonchaos_store_welcome_name, description: $Welcome_dragonchaos_store_welcome_description, icon: npc/merchant_dragonchaos}
+
+# The store's sales (ours: the official ones are live-ops and no capture holds one; FACT their Welcome keys,
+# events.binfab, and images, ui/events): `start` and `days` as a yearly event's (`weekday`: the first such day on or
+# after `day`), `percent` off the credit prices of its `products`, of every product of its `tabs`, of every product
+# whose id starts with one of its `prefixes` and, with `packs`, of every pack. The book flags each sale price and a
+# purchase pays it (data/store.yaml `sales`); its Welcome feature fills slot 2 where the weekend's and a visit's are not.
+sales:
+  # Block Friday, the day after the US Thanksgiving for 4 days (WIKI: Nov 26-29), every pack 70 % off (FACT
+  # $Event_sale_block_friday_description "70-80% off various Packs"; the install has no image of it, so no Welcome).
+  - {key: block_friday, start: {month: 11, day: 23, weekday: friday}, days: 4, percent: 70, packs: true}
+  # The Autumn Pinata Sale, Shadow's Eve's second week, 50 % (FACT its text; ours the week: on
+  # 2026-10-21, the event's second day, the capture's slot 2 was empty, OBSERVED).
+  - key: autumn_pinata
+    start: {month: 10, tuesday: 4}
+    days: 7
+    percent: 50
+    prefixes: [ITEM_PINATA_SHADOWSEVE]
+    welcome: {id: sale_autumn_pinata_welcome, name: $Event_Sale_Autumn_Pinata_name, description: $Event_Sale_Autumn_Pinata_description, icon: ui/events/ui_events_halloween_pinata.dds}
+  # The Inventory and Flask Sales, a week each, 25 % (ours: the texts say "discounted").
+  - key: inventory_sale
+    start: {month: 2, tuesday: 3}
+    days: 7
+    percent: 25
+    products: [ITEM_INVENTORY_EXPANSION, ITEM_INVENTORY_EXPANSION_10, INVENTORY_EXPANSION]
+    welcome: {id: sale_inventory_welcome, name: $Event_SaleInventory_name, description: $Event_SaleInventory_description, icon: ui/events/ui_events_img_sale_inventory_space_unlock.dds}
+  - key: flask_sale
+    start: {month: 6, tuesday: 3}
+    days: 7
+    percent: 25
+    prefixes: [FLASK_]
+    welcome: {id: sale_flasks_welcome, name: $Event_SaleFlasks_name, description: $Event_SaleFlasks_description, icon: ui/events/ui_events_img_sale_flasks.dds}
+
+# The weekly bonus, Monday 11:00 to Monday 11:00 (OBSERVED: invasion_fast_welcome 2026-10-19 to 10-26, the Double
+# Star Bar's Welcome feature 2026-11-23 to 11-30, double_xp_welcome 2026-11-30 to 12-07, second_stat_reroll_welcome
+# 2026-12-07 to 12-14, tf). `rotation` in turn from `from`'s week (ours, with the four observed weeks in their
+# places); a bonus out of it and the weekend is on only by config world.bonuses.
+weekly:
+  from: {year: 2026, month: 10, day: 19}
+  rotation: [fast_invasions, double_ore, fast_fishing, extra_jump, double_pinata, double_star_bar, bonus_xp,
+             second_stat_reroll, free_listing]
+  # The Bonus Week a weekend, Friday 11:00 to Monday 11:00 (OBSERVED tf: 2026-12-04 to 12-07); ours the month's first Friday.
+  weekend: {bonus: bonus_week, friday: 1, days: 3}
+
+# Each bonus: its Welcome feature (FACT keys and images) and what it does (ours unless said).
+bonuses:
+  fast_invasions:    # FACT "Increased rate of Shadow Invasions!"; ours: invasions twice as often
+    welcome: {id: invasion_fast_welcome, name: $Event_InvasionFaster_name, description: $Event_InvasionFaster_description, icon: ui/events/ui_events_invasion.dds}   # OBSERVED (S1)
+  double_star_bar:   # FACT "Double Cubits and Flux from Star Bar completion!": a fill's cubits and flux twice, 0x148 f4 2.0
+    welcome: {id: double_star_bar_welcome, name: $Event_DoubleStarBar_name, description: $Event_DoubleStarBar_description, icon: ui/events/ui_events_starbar.dds}   # OBSERVED keys (aw, na); the id ours, of the observed length
+  bonus_xp:          # FACT "+100% Base Experience!": every kill's and quest's experience +100 %, server-side (OBSERVED tf: no stat row told)
+    welcome: {id: double_xp_welcome, name: $Event_DoubleAdventureXP_name, description: $Event_DoubleAdventureXP_description, icon: ui/events/ui_events_XP.dds}   # OBSERVED (tf)
+  double_ore:        # FACT "Get twice the ore when mining!": a broken ore's own item twice
+    welcome: {id: double_ore_welcome, name: $Event_DoubleOre_name, description: $Event_DoubleOre_description, icon: ui/events/ui_events_img_2x_ore.dds}
+  fast_fishing:      # FACT "Fish twice as fast!": the bite range halved, as on Gathering Day
+    welcome: {id: fast_fishing_welcome, name: $Event_FastFishing_name, description: $Event_FastFishing_description, icon: ui/events/ui_events_fishing.dds}
+  extra_jump:        # FACT "Everyone has +10 Jump!": Jump Add 10 with the Daily Bonus
+    welcome: {id: extra_jump_welcome, name: $Event_Jump10_name, description: $Event_Jump10_description, icon: ui/events/ui_events_extra_jumps.dds}
+  bonus_week:        # FACT "All Daily Bonuses Active EVERY DAY!": every day's rows and factors, 0x228 f3 true
+    welcome: {id: all_daily_bonuses_active_welcome, name: $Event_DailyBonuses_name, description: $Event_DailyBonuses_description, icon: ui/events/ui_events_august2020.dds}   # OBSERVED (tf)
+  double_pinata:     # FACT "Double loot from Pinatas!": each piñata roll twice
+    welcome: {id: double_pinata_welcome, name: $Event_DoublePinataLoot_name, description: $Event_DoublePinataLoot_description, icon: ui/events/ui_events_img_2x_pinatas.dds}
+  free_listing:      # FACT "The Marketplace currently has no listing fee!": no fee taken; the captured auctionlistingfee_free event in f1
+    welcome: {id: marketplace_listing_welcome, name: $Welcome_store_marketplacelisting, description: $Welcome_store_marketplacelisting_subtitle, icon: ui/events/ui_events_pinzo2022.dds}
+  chaos_factor:      # FACT "2x daily Chaos Chests from Chaos Factor!": each Chaos Factor reward's chests twice (ours: the count a dungeon gives, not the day's)
+    welcome: {id: chaos_factor_welcome, name: $Event_ChaosFactor_name, description: $Event_ChasoFactor_description, icon: ui/events/ui_events_img_2x_chaos_factor.dds}
+  second_stat_reroll:   # FACT "Chaos Forge can reroll the second stat on equipment!": the Chaos Forge's itemupgradepicknewstats event of the week in 0x2FA f1, its forging changing the second stat too
+    welcome: {id: second_stat_reroll_welcome, name: $Event_second_stat_reroll_name, description: $Event_second_stat_reroll_description, icon: ui/events/ui_events_statreroll.dds}   # OBSERVED (tf)
+  pvp_xp:            # FACT "Double Battle XP for Battle Arena wins!": a PvP match's winners take twice their Battle XP (minigames.yaml pvp xp)
+    welcome: {id: pvp_xp_welcome, name: $Event_DoublePvPXP_name, description: $Event_DoublePvPXP_description, icon: ui/events/ui_events_pvp_xp.dds}
+  prime_time:        # FACT "PRIME TIME": every Paragon level a chance at the active class's Primal Loop, a Mystic Loop in zone level 15 (rewards.yaml paragon)
+    welcome: {id: prime_time_welcome, name: $Welcome_ringcrafting_loops, description: $Welcome_ringcrafting_loops_subtitle, icon: ui/events/ui_events_img_chaos_chests_misc.dds}

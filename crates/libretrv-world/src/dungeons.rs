@@ -641,6 +641,9 @@ pub struct KitDraw {
     /// The design it is drawn as, before its variation: [`kit_design`], or that of the kit a
     /// captured lair was cut from ([`Kits::linked`]).
     pub design: String,
+    /// The live event whose draw holds it (data/kits.yaml `events`), if any
+    /// ([`Kits::for_events`]).
+    pub event: Option<String>,
 }
 
 impl KitDraw {
@@ -670,6 +673,7 @@ impl KitDraw {
             class,
             out,
             design: kit_design(&kit.name).to_owned(),
+            event: KitData::builtin().event_of(&kit.name).map(str::to_owned),
         }
     }
 
@@ -809,6 +813,18 @@ impl Kits {
         Self::of(kits, source)
     }
 
+    /// `kits`, outposts (lone blueprints), each named by its blueprint's path and standing in its
+    /// biome, whose cells `source` gives: placed by name ([`KitClass::Outpost`]), never drawn.
+    #[must_use]
+    pub fn outposts(kits: Vec<(String, Kit, Biome)>, source: Arc<dyn PieceSource>) -> Self {
+        let kits = kits.into_iter().map(|(name, mut kit, biome)| {
+            kit.name = name;
+            let draw = KitDraw::of(&kit, vec![biome], KitClass::Outpost, false, &[]);
+            (Arc::new(kit), draw)
+        });
+        Self::of(kits, source)
+    }
+
     /// These kits and `other`'s, by name; a piece's cells come from this set's source, or else
     /// from `other`'s. A kit of `other` that is one of these read again stays out of the draw and
     /// takes that one's design, so that a captured lair cut from either is drawn as one design.
@@ -841,6 +857,7 @@ impl Kits {
                 class,
                 out,
                 design,
+                event: None,
             };
             (Arc::new(kit), draw)
         });
@@ -875,6 +892,15 @@ impl Kits {
                 draw.out.is_none() && draw.class == class && draw.biomes.contains(&biome)
             })
             .map(|(kit, _)| kit)
+    }
+
+    /// The first kit named `name`.
+    #[must_use]
+    pub fn named(&self, name: &str) -> Option<&Arc<Kit>> {
+        let first = self
+            .kits
+            .partition_point(|known| known.name.as_str() < name);
+        self.kits.get(first).filter(|kit| kit.name == name)
     }
 
     /// Where `kit`, one of these, lies among them.
@@ -913,6 +939,7 @@ impl Kits {
                     draw.design.clone_from(&of.design);
                     draw.class = of.class;
                     draw.out = draw.out.or_else(|| KitDraw::chosen(&kit.name, live));
+                    draw.event = KitData::builtin().event_of(&kit.name).map(str::to_owned);
                     Some((kit.name.clone(), share))
                 }
                 cuts::Found::Nothing | cuts::Found::GaveUp => None,
@@ -921,6 +948,23 @@ impl Kits {
             links.push(Link { lair, kit, gave_up });
         }
         (self, links)
+    }
+
+    /// These kits with the draws of the events `live` names in and those of the events it does
+    /// not name out ([`OutOfDraw::Event`]), whatever events they were read with; a kit left out
+    /// for another reason stays out. A world made while an event is on draws its dungeons.
+    #[must_use]
+    pub fn for_events(&self, live: &[String]) -> Self {
+        let mut kits = self.clone();
+        for draw in &mut kits.draws {
+            if let Some(event) = &draw.event
+                && matches!(draw.out, None | Some(OutOfDraw::Event))
+            {
+                let off = !live.iter().any(|on| on == event);
+                draw.out = off.then_some(OutOfDraw::Event);
+            }
+        }
+        kits
     }
 
     /// The kits, by name.
@@ -1270,12 +1314,19 @@ impl PlacedDungeon {
 
     /// Where its record on the world map stands (docs/worldgen.md section 9): a large dungeon's at
     /// its root's plug (its official anchor holds no tag or plug, OBSERVED; the rule is UNKNOWN),
-    /// any other's at its boss ([`crate::dungeon_runs::boss_of`]; OBSERVED, the official record
-    /// is its quest chest's cell, in 95 of 131 matched lairs their tag 3's), else at its plug.
+    /// an outpost's at its root piece's own origin (OBSERVED aw: 42 of 42 of the Uplands' shroom
+    /// outposts' records, 12 or 10 cells under their plugs), any other's at its boss
+    /// ([`crate::dungeon_runs::boss_of`]; OBSERVED, the official record is its quest chest's cell,
+    /// in 95 of 131 matched lairs their tag 3's), else at its plug.
     #[must_use]
     pub fn record_spot(&self) -> [i32; 3] {
-        let boss = (self.class != KitClass::Large).then(|| crate::dungeon_runs::boss_of(self));
-        boss.flatten().unwrap_or(self.origin)
+        match self.class {
+            KitClass::Large => self.origin,
+            KitClass::Outpost => {
+                (self.layout.placed.first()).map_or(self.origin, |root| self.world(root.offset))
+            }
+            _ => crate::dungeon_runs::boss_of(self).unwrap_or(self.origin),
+        }
     }
 
     /// The kit's type.

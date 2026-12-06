@@ -4,10 +4,11 @@
 //! what trvd sends. The own entity in `WORLD_LOCAL_PLAYER_LOADED` field 2 keeps the client's
 //! rules for an own player, the 130 components in the official order and the starter class, and
 //! libretrv-client sees its containers in it: the bag, and the class inventory with every class's
-//! starter weapon; a class the player does not own is refused until it is bought, and a bought
-//! class rebuilds the player as a switch does, the class inventory kept and the weapon binding
-//! moved to the new class's; a switch gives the switcher and the others the same class
-//! components, the others without what only the owner gets. Every value is made up.
+//! starter weapon; a bought class rebuilds the player as a switch does (a class the player does
+//! not own is played as a trial until then, in the world host's tests), the class inventory kept
+//! and the weapon binding moved to the new class's; a switch gives the switcher and the others
+//! the same class components, the others without what only the owner gets. Every value is made
+//! up.
 
 mod support;
 
@@ -293,12 +294,6 @@ async fn a_bought_class_rebuilds_the_built_player() {
     let entry = EntityView::parse(&blob).unwrap();
     let entry_bar = prefab_ids(entry.component(0x194).unwrap());
     assert!(!entry_bar.is_empty());
-
-    // A class the player does not own: refused, nothing answers it.
-    a.switch_class(ICEMAGE).await.unwrap();
-    assert_eq!(own_switches(&mut a, 400).await, []);
-    assert_eq!(replies(&tap), 0);
-    assert!(class_updates(&tap, entity).is_empty());
 
     // Bought for its credits, as a coin gives a class: first the class owned, the knight still
     // active; then the grant's events, the update of the items and wallet, the class

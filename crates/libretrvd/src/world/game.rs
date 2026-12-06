@@ -50,7 +50,9 @@ use tracing::{debug, info, trace};
 use zeroize::Zeroize;
 
 use super::actions::{self, Actions, EngineAbilities};
-use super::host::{self, ClassBought, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
+use super::host::{
+    self, AllyLookKind, ClassBought, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate,
+};
 use super::inbox::Inbox;
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
@@ -152,7 +154,7 @@ pub(super) async fn serve(
     };
     if let Some(tally) = conn.tally() {
         let world = telemetry::world_label(&instance.world);
-        let content = Some(Arc::clone(&shared.world_content));
+        let content = Some(shared.world_content.get());
         tally.in_world(world, Some(entity), grant.session.tag, content);
         tally.watch_session(grant.session.cancel.clone());
     }
@@ -175,7 +177,7 @@ async fn login(
                 error,
             }
         })?;
-        if !protocol::version_matches(&handshake.version, &shared.version_check) {
+        if !protocol::version_matches(&handshake.version, &shared.version_check.get()) {
             let _ = conn.send(&protocol::world_handshake_rejected()).await;
             return Err(Refusal::Version {
                 received: printable(&handshake.version),
@@ -732,13 +734,14 @@ async fn enter(
                 let profile = world.own_profile(store, session);
                 let now = std::time::Instant::now();
                 let day = (
-                    world.weekday(),
+                    world.bonus_shown_day(),
                     world.contests_body(now),
                     world.challenge_service(session),
                     world.world_permissions(session),
                     world.live_events_body(now),
                 );
-                let services = world.club_entry_bodies(store, session);
+                let mut services = world.club_entry_bodies(store, session);
+                services.extend(world.fishing_entry_body(session));
                 world.club_member_seen(store, session);
                 (present, profile, world.inbox(session), (day, services))
             })
@@ -801,7 +804,7 @@ async fn enter(
     context.service_bodies = service_bodies;
     // LibreTRV's own items' names, defined before the own entity shows them.
     conn.send_packed(&protocol::custom_item_notices(
-        &player.shared.world_content.items,
+        &player.shared.world_content.get().items,
     ))
     .await?;
     conn.send_packed(
@@ -811,9 +814,10 @@ async fn enter(
             .player_loaded_messages(&context),
     )
     .await?;
-    // The local player exists now: its clubs go on the AS.
+    // The local player exists now: its clubs go on the AS, its friends see where it is.
     if let Some(session) = player.shared.registry.in_world(player.account) {
         crate::clubs::entered_world(shared, &session);
+        crate::friends::announce(shared, &session, true);
     }
     conn.send_packed(&present).await?;
     // An admin's world.tp to a place in this world.
@@ -923,6 +927,18 @@ async fn net_event(
         open_event(player, entry, open).await;
         return Ok(());
     }
+    if let Some(phone) = phone_use(&event) {
+        phone_event(player, entry, phone).await;
+        return Ok(());
+    }
+    if let Some((item, rename)) = rename_use(&event) {
+        if entry.joined {
+            crate::renames::item_used(player.shared, &player.login, item, rename).await;
+        } else {
+            trace!("a rename before the player entered its world; ignored");
+        }
+        return Ok(());
+    }
     if let Some(terraform) = terraformer_rpc(&event) {
         terraform_event(player, entry, terraform).await;
         return Ok(());
@@ -932,6 +948,10 @@ async fn net_event(
     }
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
+        counter if TRADE_COUNTERS.iter().any(|(event, _)| *event == counter) => {
+            trade_counter(conn, entry, &event, &name);
+            Ok(())
+        }
         net_event::ASSIGN_TO_HUB_WORLD => {
             to_hub(player, "the game menu's hub entry").await;
             Ok(())
@@ -944,6 +964,12 @@ async fn net_event(
             if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) =>
         {
             starter_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::SET_CLASS_SORT_OPTION
+            if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) =>
+        {
+            class_sort_event(player, entry, &event, &name);
             Ok(())
         }
         club if event.event_constant == Some(net_event::CLUB_COMPONENT_ID)
@@ -982,6 +1008,18 @@ async fn net_event(
             Ok(())
         }
         asked
+            if event.event_constant == Some(net_event::HEAD_COMPONENT_ID)
+                && net_event::HEAD_LEFTOVERS.contains(&asked) =>
+        {
+            // The barbershop's own marks: what it applies comes in `ApplyPreview` (INFERRED).
+            note_event(
+                entry,
+                &name,
+                "a barbershop mark the applied look carries; taken",
+            );
+            Ok(())
+        }
+        asked
             if event.event_constant == Some(net_event::OBJECTIVES_COMPONENT_ID)
                 && net_event::OBJECTIVE_EVENTS.contains(&asked) =>
         {
@@ -1004,6 +1042,18 @@ async fn net_event(
             Ok(())
         }
         net_event::EQUIP => equip(player, entry, &event, &name).await,
+        net_event::SET_FAVORITE if event.event_constant == Some(net_event::TITLES_COMPONENT_ID) => {
+            title_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        net_event::EQUIP_TITLE | net_event::UNEQUIP_TITLE | net_event::SET_SEEN => {
+            title_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        net_event::SET_PREFERRED_NAME_COLOR_TYPE => {
+            title_event(player, entry, &event, &name).await;
+            Ok(())
+        }
         net_event::SET_FAVORITE | net_event::SWAP_FAVORITE_POSITIONS => {
             favorite_event(player, entry, &event, &name).await;
             Ok(())
@@ -1027,6 +1077,28 @@ async fn net_event(
             }
             Ok(())
         }
+        net_event::EQUIP_PET_APPEARANCE
+        | net_event::UNEQUIP_PET_APPEARANCE
+        | net_event::EQUIP_GEODE_COMPANION_APPEARANCE
+        | net_event::UNEQUIP_GEODE_COMPANION_APPEARANCE => {
+            let pet = matches!(
+                event.event_name.as_str(),
+                net_event::EQUIP_PET_APPEARANCE | net_event::UNEQUIP_PET_APPEARANCE
+            );
+            let which = if pet {
+                AllyLookKind::Pet
+            } else {
+                AllyLookKind::Companion
+            };
+            let on = event.event_name.starts_with("Equip");
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            match params.first().and_then(text_param).filter(|_| on) {
+                Some(key) => put_ally_look(player, entry, which, Some(key)).await,
+                None if !on => put_ally_look(player, entry, which, None).await,
+                None => note_event(entry, &name, "an ally look without a key; ignored"),
+            }
+            Ok(())
+        }
         net_event::LOOT | net_event::SET_MIN_LOOT_ALL_RARITY => {
             loot_event(player, entry, &event, &name);
             Ok(())
@@ -1039,6 +1111,19 @@ async fn net_event(
         }
         net_event::INTERACT_WITH_BLOCK => {
             station_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::TOUCH_GARDENING
+            if event.event_constant == Some(net_event::TOUCH_GARDENING_COMPONENT) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let Some(interactive) = params.first().and_then(net_event::Param::as_i64) else {
+                note_event(entry, &name, "a TouchGardening in another layout; ignored");
+                return Ok(());
+            };
+            let session = player.session;
+            _ = (player.instance.host)
+                .post_world(move |_, world| world.touch_gardening(session, interactive));
             Ok(())
         }
         held if inventory::INVENTORY_EVENTS.contains(&held) => {
@@ -1067,6 +1152,68 @@ async fn net_event(
                 && net_event::DECONSTRUCT_EVENTS.contains(&collect) =>
         {
             deconstruct_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        net_event::SET_TRIGGERED_BY_INDEX
+            if event.event_constant == Some(net_event::TUTORIAL_COMPONENT_ID) =>
+        {
+            flag_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::SET_WEAPONS_VISIBLE
+            if event.event_constant == Some(net_event::MOUNT_STATE_COMPONENT_ID) =>
+        {
+            flag_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::SET_FLAGGED_ACHIEVEMENT => {
+            flag_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::SEND_TUTORIAL_STORY_POPUP_SHOWN
+        | net_event::SEND_TUTORIAL_BOMBER_ROYALE_SHOWN
+            if event.event_constant == Some(net_event::OBJECTIVES_COMPONENT_ID) =>
+        {
+            // The authority's handlers are empty stubs (FACT `FUN_1405ec38c`, `FUN_1402159b8`),
+            // and the own 0x23A kept its fields across the event (OBSERVED na): logged alone.
+            note_event(
+                entry,
+                &name,
+                "a tutorial popup shown, answered by nothing, as officially",
+            );
+            Ok(())
+        }
+        net_event::RESET_UPGRADE_SLOT
+            if entry.joined
+                && event.event_constant == Some(net_event::UPGRADE_SLOT_COMPONENT_ID) =>
+        {
+            // The own 0x372 at its default, no slot chosen (OBSERVED na: `{0: -1}` 117 ms after).
+            let mut slot = libretrv_entity::Delta::new(net_event::UPGRADE_SLOT_WIRE)
+                .expect("0x372 is in the component schema");
+            slot.set(0, libretrv_entity::Val::Int(-1))
+                .expect("0x372 f0 is an int");
+            let mut run = UpdateBuilder::new();
+            run.push_delta(&slot);
+            conn.send_packed(&[protocol::entity_update(player.entity.0, &[run.bytes()])])
+                .await
+        }
+        net_event::DOWNGRADE_ITEM
+            if event.event_constant == Some(net_event::UPGRADE_SLOT_COMPONENT_ID) =>
+        {
+            // No capture shows what the authority did with it.
+            note_event(
+                entry,
+                &name,
+                "an item downgrade, which trvd has no rules for; refused",
+            );
+            Ok(())
+        }
+        debug if net_event::DEBUG_EVENTS.contains(&debug) => {
+            note_event(
+                entry,
+                &name,
+                "a client debug switch, no player's to set; refused",
+            );
             Ok(())
         }
         action if net_event::ACTION_EVENTS.contains(&action) => {
@@ -1168,6 +1315,42 @@ async fn net_event(
             trade_event(player, entry, &event, &name).await;
             Ok(())
         }
+        net_event::INVITE_PLAYER | net_event::JOIN_PLAYER
+            if entry.joined && event.event_constant == Some(net_event::SOCIAL_COMPONENT_ID) =>
+        {
+            social_event(player, conn, entry, &event, &name).await
+        }
+        net_event::REQUEST_SPECIFIC_WORLD
+            if entry.joined && event.event_constant == Some(net_event::SOCIAL_COMPONENT_ID) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            match params.first().and_then(net_event::Param::as_i64) {
+                Some(world) => {
+                    crate::travel::specific_world(player.shared, &player.login, world).await
+                }
+                None => note_unhandled(entry, &name, &event.params.bytes),
+            }
+            Ok(())
+        }
+        net_event::ADD_TO_FAVORITES | net_event::REMOVE_FROM_FAVORITES
+            if entry.joined && event.event_constant == Some(net_event::WORLD_LOG_COMPONENT_ID) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let session = player.session;
+            let host = &player.instance.host;
+            match params.first().and_then(net_event::Param::as_i64) {
+                _ if event.event_name == net_event::ADD_TO_FAVORITES => {
+                    _ = host.post_world(move |store, world| world.add_to_favorites(store, session));
+                }
+                Some(liked) => {
+                    _ = host.post_world(move |store, world| {
+                        world.remove_from_favorites(store, session, liked);
+                    });
+                }
+                None => note_unhandled(entry, &name, &event.params.bytes),
+            }
+            Ok(())
+        }
         market
             if entry.joined
                 && event.event_constant == Some(net_event::MARKET_COMPONENT_ID)
@@ -1186,7 +1369,7 @@ async fn net_event(
             if own.and_then(|own| u64::try_from(own).ok()) == Some(player.entity.0) {
                 let (session, post) = (player.session, event.entity_id);
                 _ = (player.instance.host)
-                    .post_world(move |_, world| world.post_used(session, post));
+                    .post_world(move |store, world| world.post_used(store, session, post));
             } else {
                 note_event(
                     entry,
@@ -1198,6 +1381,17 @@ async fn net_event(
         }
         slot if net_event::CORNERSTONE_EVENTS.contains(&slot) => {
             cornerstone_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        // The client's diagnostics: the telemetry keeps LogBandwidth's and LogMemory's figures and
+        // counts each report (`crate::telemetry::conn`); LogFps' blob is counted, its layout not
+        // read yet. The client waits for no answer (OBSERVED: none).
+        "LogBandwidth" | "LogFps" | "LogMemory" => {
+            note_event(
+                entry,
+                &name,
+                "a client's diagnostics report, kept by the telemetry; nothing answers it",
+            );
             Ok(())
         }
         _ => {
@@ -1245,10 +1439,10 @@ async fn game_action(
             return Ok(());
         }
     };
-    let content = &player.shared.world_content;
+    let content = player.shared.world_content.get();
     let mut context = actions::Context::new(
         player.instance,
-        content,
+        &content,
         &entry.engine,
         player.entity.0,
         Instant::now(),
@@ -1329,10 +1523,10 @@ async fn actions_due(
         player.session,
         strikes,
     );
-    let content = &player.shared.world_content;
+    let content = player.shared.world_content.get();
     let context = actions::Context::new(
         player.instance,
-        content,
+        &content,
         &entry.engine,
         player.entity.0,
         now,
@@ -1434,8 +1628,26 @@ async fn movement(
             trace!("the world host is gone; the load not told");
         }
     }
+    if let Some(answer) = entry.actions.landed(player.entity.0, update.velocity) {
+        let own = entry
+            .actions
+            .carry_out(
+                player.shared,
+                &player.instance.host,
+                player.session,
+                entry.inbox.as_ref(),
+                answer,
+                Instant::now(),
+            )
+            .await;
+        for frame in own {
+            conn.send_frame(&frame).await?;
+        }
+    }
+    let excused = entry.actions.excuses(Instant::now());
     match player.gate.tick(player.session, &update) {
         Some(tick) => {
+            let tick = tick.excused(excused);
             if !player.instance.host.post_tick(tick) {
                 trace!("the world host is gone; movement dropped");
             }
@@ -1551,6 +1763,58 @@ async fn equip_request(
             );
         }
         Err(_) => {}
+    }
+}
+
+/// `SetClassSortOption (int)`: posted to the world host, which keeps it
+/// ([`host::WorldHost::set_class_sort`]). One in another layout is noted and ignored.
+fn class_sort_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!("SetClassSortOption before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(sort) = params.first().and_then(net_event::Param::as_i64) else {
+        note_event(entry, name, "SetClassSortOption in another layout; ignored");
+        return;
+    };
+    let session = player.session;
+    let posted = player.instance.host.post_world(move |store, world| {
+        if let Err(error) = world.set_class_sort(store, session, sort) {
+            tracing::warn!(%error, "the class list's sort was not stored");
+        }
+    });
+    if !posted {
+        trace!("the world host is gone; SetClassSortOption dropped");
+    }
+}
+
+/// A flag the client sets on its own entity (`SetTriggeredByIndex`, `SetFlaggedAchievement`,
+/// `SetWeaponsVisible`): posted to the world host, which keeps it and tells it
+/// ([`host::WorldHost::client_flag`]). One in another layout is noted and ignored.
+fn flag_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "client flag before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(change) = host::FlagChange::of(&event.event_name, &params) else {
+        note_event(entry, name, "a client flag in another layout; ignored");
+        return;
+    };
+    let session = player.session;
+    let posted = player.instance.host.post_world(move |store, world| {
+        if let Err(error) = world.client_flag(store, session, change) {
+            tracing::warn!(%error, "a client flag was not stored; it holds until the logout");
+        }
+    });
+    if !posted {
+        trace!(event = %name, "the world host is gone; the client flag dropped");
     }
 }
 
@@ -1933,6 +2197,35 @@ fn objective_event(
     }
 }
 
+/// `InvitePlayer (string name, int)` or `JoinPlayer (string name)` on the own 0x2F0
+/// (`crate::friends`); a refusal on the world's 0x2F0 goes out here, the rest on the AS.
+async fn social_event(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    // The other player's name: never logged.
+    let Some(other) = params.first().and_then(text_param) else {
+        note_event(entry, name, "an invite or join without a name; ignored");
+        return Ok(());
+    };
+    let (shared, login, entity) = (player.shared, &player.login, player.entity.0);
+    let answer = if event.event_name == net_event::INVITE_PLAYER {
+        crate::friends::invite(shared, login, entity, player.instance, &other).await
+    } else {
+        crate::friends::join(shared, login, entity, &other).await
+    };
+    if let crate::friends::Answer::World(messages) = answer {
+        for message in &messages {
+            conn.send(message).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A trade request on the own Escrow ([`net_event::TRADE_EVENTS`]): `AcceptOffer`, which may swap
 /// the offers, is answered as [`answer_later`] answers; the others are done by the world host at
 /// once, without holding this connection.
@@ -1959,8 +2252,8 @@ async fn trade_event(
                     return;
                 }
             };
-            _ = host.post_world(move |_, world| {
-                world.initiate_trade(session, post, other, std::time::Instant::now());
+            _ = host.post_world(move |store, world| {
+                world.initiate_trade(store, session, post, other, std::time::Instant::now());
             });
         }
         net_event::LOCK_INVENTORY => {
@@ -2247,6 +2540,8 @@ enum Consumed {
     Collectable(i64),
     /// A dragon soul, on its dragon soul component.
     Soul(i64),
+    /// A Chaos Coin, on its own component.
+    ChaosCoin(i64),
 }
 
 /// The item a `Consume` names: of the bare event on the collectable component, the entity that
@@ -2261,6 +2556,9 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<Consumed> {
                 .ok()
                 .map(Consumed::Collectable)
         }
+        net_event::CONSUME if event.event_constant == Some(net_event::CHAOS_COIN_COMPONENT_ID) => {
+            i64::try_from(event.entity_id).ok().map(Consumed::ChaosCoin)
+        }
         net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => {
             let params = net_event::parse_params(&event.params.bytes).ok()?;
             let [item, rpc, component, ..] = params.as_slice() else {
@@ -2273,6 +2571,7 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<Consumed> {
             match u32::try_from(component.as_i64()?).ok()? {
                 net_event::COLLECTABLE_COMPONENT_ID => Some(Consumed::Collectable(item)),
                 net_event::DRAGON_SOUL_COMPONENT_ID => Some(Consumed::Soul(item)),
+                net_event::CHAOS_COIN_COMPONENT_ID => Some(Consumed::ChaosCoin(item)),
                 _ => None,
             }
         }
@@ -2455,6 +2754,99 @@ async fn terraform_event(
     }
 }
 
+/// The phone and its use of a phone's event on its 0x1F0 ([`host::PhoneUse`]): in
+/// `ReceiveItemRPCFromClient`'s wrapping, its item; as a bare event with that field 4, the entity
+/// that sends it (FACT the senders `FUN_140632260` and `FUN_1406321b0`, through the component;
+/// UNKNOWN which of the two arrives, as for the Club Card's).
+fn phone_use(event: &wire::WorldNetEvent) -> Option<(i64, host::PhoneUse)> {
+    let on = net_event::BROADCAST_COMPONENT_ID;
+    let names = [
+        net_event::BROADCAST_MESSAGE,
+        net_event::BROADCAST_FOR_FRIEND,
+        net_event::BROADCAST_FOR_CLUB,
+        net_event::BROADCAST_PVP_PORTAL,
+    ];
+    let (item, name, values) = if event.event_constant == Some(on) {
+        let name = names.into_iter().find(|name| event.event_name == *name)?;
+        let params = net_event::parse_params(&event.params.bytes).ok()?;
+        (i64::try_from(event.entity_id).ok()?, name, params)
+    } else {
+        names
+            .into_iter()
+            .find_map(|name| item_rpc(event, name, on).map(|(item, values)| (item, name, values)))?
+    };
+    let phone = match name {
+        net_event::BROADCAST_MESSAGE => {
+            let text = String::from_utf8_lossy(values.first()?.as_text()?);
+            host::PhoneUse::Message(text.into_owned())
+        }
+        net_event::BROADCAST_FOR_FRIEND => host::PhoneUse::Friend(values.first()?.as_i64()?),
+        net_event::BROADCAST_FOR_CLUB => host::PhoneUse::Club,
+        _ => host::PhoneUse::PvpPortal,
+    };
+    Some((item, phone))
+}
+
+/// The item and the rename of a `ResetName` on a Name Change Card's 0xFA or a Club Rename Tag's
+/// 0x2EC ([`net_event::RESET_NAME`]): in `ReceiveItemRPCFromClient`'s wrapping, its item; as a bare
+/// event with that field 4, the entity that sends it (FACT the senders, through the component;
+/// UNKNOWN which of the two arrives, as for the Club Card's).
+fn rename_use(event: &wire::WorldNetEvent) -> Option<(i64, crate::renames::RenameUse)> {
+    let rename = net_event::RESET_NAME;
+    let components = [
+        net_event::NAME_CHANGER_COMPONENT_ID,
+        net_event::CLUB_RENAMER_COMPONENT_ID,
+    ];
+    let (item, component, values) = match event.event_constant {
+        Some(on) if event.event_name == rename && components.contains(&on) => {
+            let params = net_event::parse_params(&event.params.bytes).ok()?;
+            (i64::try_from(event.entity_id).ok()?, on, params)
+        }
+        _ => components
+            .into_iter()
+            .find_map(|on| item_rpc(event, rename, on).map(|(item, values)| (item, on, values)))?,
+    };
+    let text = |param: &net_event::Param| {
+        let text = String::from_utf8_lossy(param.as_text()?);
+        Some(text.trim_end_matches('\0').to_owned())
+    };
+    let rename = match (component, values.as_slice()) {
+        (net_event::NAME_CHANGER_COMPONENT_ID, [name, ..]) => {
+            crate::renames::RenameUse::Player(text(name)?)
+        }
+        (net_event::CLUB_RENAMER_COMPONENT_ID, [club, name, ..]) => {
+            crate::renames::RenameUse::Club(club.as_i64()?, text(name)?)
+        }
+        _ => return None,
+    };
+    Some((item, rename))
+}
+
+/// A phone's use ([`phone_use`]), done by the world host ([`host::WorldHost::use_phone`]) as
+/// [`answer_later`] answers; a use within the cooldown is answered `$Broadcast_TooSpammy`, a muted
+/// player's `$ChatError_Muted`, on the AS.
+async fn phone_event(player: &Player<'_>, entry: &Entry, (item, phone): (i64, host::PhoneUse)) {
+    let name = "a phone's use";
+    if !entry.joined {
+        trace!("a phone's use before the player entered its world; ignored");
+        return;
+    }
+    let (session, login) = (player.session, &player.login);
+    let muted = login.muted(libretrv_store::MuteChannel::Global).is_some();
+    let refusal = answer_later(player, name, move |store, world| {
+        world.use_phone(store, session, (item, phone), muted)
+    })
+    .await;
+    let line = match refusal {
+        Some(host::PhoneRefusal::TooSoon) => {
+            protocol::keyed_system_line(login.id, host::TOO_SPAMMY_KEY, &[])
+        }
+        Some(host::PhoneRefusal::Muted) => protocol::chat_error(login.id, protocol::CHAT_MUTED),
+        _ => return,
+    };
+    login.post_line(line);
+}
+
 /// The item and the payload's values of the item RPC `rpc` on the component of index `component`,
 /// `ReceiveItemRPCFromClient (item, rpc, component, i64, payload·00)`.
 fn item_rpc(
@@ -2507,8 +2899,9 @@ async fn open_event(player: &Player<'_>, entry: &Entry, (item, container, kind):
 }
 
 /// A `Consume` ([`consumed_item`]): the world host teaches the player what a recipe item teaches
-/// or an unlocker unlocks ([`host::WorldHost::consume_item`]), or counts a dragon soul's souls
-/// ([`host::WorldHost::consume_soul_item`]).
+/// or an unlocker unlocks ([`host::WorldHost::consume_item`]), counts a dragon soul's souls
+/// ([`host::WorldHost::consume_soul_item`]) or a Chaos Coin's point
+/// ([`host::WorldHost::use_chaos_coin`]).
 async fn consume_event(player: &Player<'_>, entry: &Entry, consumed: Consumed, name: &str) {
     if !entry.joined {
         trace!(event = %name, "a consume before the player entered its world; ignored");
@@ -2521,6 +2914,7 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, consumed: Consumed, n
         .call_world(move |store, world| match consumed {
             Consumed::Collectable(item) => world.consume_item(store, session, item),
             Consumed::Soul(item) => world.consume_soul_item(store, session, item),
+            Consumed::ChaosCoin(item) => world.use_chaos_coin(store, session, item),
         })
         .await;
     if let Err(gone) = done {
@@ -2705,6 +3099,59 @@ fn text_param(param: &net_event::Param) -> Option<String> {
     }
 }
 
+/// A Titles window request (`super::host::titles`): `EquipTitle`, `UnequipTitle`, the titles'
+/// `SetFavorite`, `SetSeen` and `SetPreferredNameColorType`, through the world host, which
+/// answers the player and the others; a refusal changes nothing and is logged.
+async fn title_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    enum Ask {
+        Equip(i64),
+        Unequip(i64),
+        Favorite(bool),
+        Seen,
+        Colour(i64),
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let int = |at: usize| params.get(at).and_then(net_event::Param::as_i64);
+    let title = params.first().and_then(text_param);
+    let ask = match name {
+        net_event::EQUIP_TITLE => int(1).map(Ask::Equip),
+        net_event::UNEQUIP_TITLE => int(1).map(Ask::Unequip),
+        net_event::SET_FAVORITE => int(1).map(|on| Ask::Favorite(on != 0)),
+        net_event::SET_SEEN => Some(Ask::Seen),
+        _ => int(0).map(Ask::Colour),
+    };
+    let title = title.unwrap_or_default();
+    let (Some(ask), true) = (ask, entry.joined) else {
+        note_event(
+            entry,
+            name,
+            "a title request in another layout or early; ignored",
+        );
+        return;
+    };
+    let session = player.session;
+    let asked = move |store: &mut _, world: &mut super::host::WorldHost| match ask {
+        Ask::Equip(location) => world.equip_title(store, session, &title, location),
+        Ask::Unequip(location) => world.unequip_title(store, session, &title, location),
+        Ask::Favorite(on) => world.favorite_title(store, session, &title, on),
+        Ask::Seen => world.see_title(store, session, &title),
+        Ask::Colour(colour) => world.prefer_name_colour(store, session, colour),
+    };
+    match player.instance.host.call_world(asked).await {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, event = %name, "a title request refused");
+        }
+        Err(gone) => debug!(%gone, "a title request not taken"),
+    }
+}
+
 /// `SetFavorite (int kind, string key, bool)` and `SwapFavoritePositions (int kind, string a,
 /// string b)` on the collections 0x1BC, through the world host
 /// ([`super::host::WorldHost::set_favorite`], [`super::host::WorldHost::swap_favorites`]); a
@@ -2849,6 +3296,36 @@ async fn put_style(player: &Player<'_>, entry: &Entry, style: String, on: bool) 
             debug!(%refusal, on, "a style refused");
         }
         Err(gone) => debug!(%gone, "a style not put on"),
+    }
+}
+
+/// An ally look put on (`key`) or taken off through the world host
+/// ([`super::host::WorldHost::ally_look`]), which answers the player and the others; a refusal
+/// changes nothing and is logged.
+async fn put_ally_look(
+    player: &Player<'_>,
+    entry: &Entry,
+    which: AllyLookKind,
+    key: Option<String>,
+) {
+    if !entry.joined {
+        debug!("an ally look before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let on = key.is_some();
+    match player
+        .instance
+        .host
+        .call_world(move |store, world| world.ally_look(store, session, which, key.as_deref()))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, on, ?which, "an ally look refused");
+        }
+        Err(gone) => debug!(%gone, "an ally look not put on"),
     }
 }
 
@@ -3057,6 +3534,9 @@ async fn store_event(
     if let shop::Request::Purchase { product, currency } = &request {
         return purchase(player, conn, entry, product, currency).await;
     }
+    if let shop::Request::RealMoney { refusal, .. } = &request {
+        player.shared.telemetry.refused(refusal);
+    }
     if let shop::Request::ProductList { category } = request {
         let asker = (player.session, player.entity.0, player.account);
         let list = player.instance.host.call_world(move |store, world| {
@@ -3258,6 +3738,32 @@ fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
     }
 }
 
+/// The counters the client's trade limits component (0x7FE) sends of itself, each with the
+/// telemetry histogram its values go to: `ClientDetectionTouch (int64)` and
+/// `ClientVirtualKeypress (int64)` on a timer, zeroed after each send (FACT `FUN_140135120`), and
+/// `IncrementMarketplaceTimeCount (int64)` (OBSERVED cl and tf, one each).
+const TRADE_COUNTERS: [(&str, &str); 3] = [
+    ("ClientDetectionTouch", "client_touches"),
+    ("ClientVirtualKeypress", "client_keypresses"),
+    ("IncrementMarketplaceTimeCount", "marketplace_time"),
+];
+
+/// One of [`TRADE_COUNTERS`]: its value kept in its histogram, nothing answered and nothing
+/// throttled (plan decision 15, ours: abuse signals are counted only; the official
+/// `TradeLimitChanged` and `SendBlockedMessage` follow a policy no file holds).
+fn trade_counter(conn: &mut Conn, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    let histogram = TRADE_COUNTERS.iter().find(|(event, _)| *event == name);
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let count = params.first().and_then(net_event::Param::as_i64);
+    let (Some((_, histogram)), Some(count)) = (histogram, count) else {
+        note_event(entry, name, "a trade counter in another layout; ignored");
+        return;
+    };
+    if let Some(tally) = conn.tally() {
+        tally.record(histogram, u64::try_from(count).unwrap_or(0));
+    }
+}
+
 /// The hub entry's world data, once per connection; the map-data connection's map data follows
 /// it (module docs).
 /// The client's draw distance (`WORLD_CHANNEL_JOIN2` f0, at the entry and on every change of the
@@ -3290,6 +3796,14 @@ async fn send_world_data(
     if !entry.world_data_sent {
         let mut context = player.context.clone();
         context.world_time = Some(player.instance.clock.time_at(std::time::Instant::now()));
+        if player.instance.club.is_some() {
+            let world = player.instance.world.id;
+            let likes = player
+                .shared
+                .store
+                .call(move |store| store.likes().count(world));
+            context.world_likes = likes.await.ok().and_then(Result::ok);
+        }
         conn.send_packed(
             &player
                 .instance
@@ -3435,7 +3949,7 @@ mod tests {
             .set_send_buffer_size(1 << 20)
             .unwrap();
         let settings = crate::net::ConnSettings {
-            keys: libretrv_frame::FramingKeys::new([1; 16], [2; 16]),
+            keys: crate::reload::Live::new(libretrv_frame::FramingKeys::new([1; 16], [2; 16])),
             max_client_frame: 1 << 20,
             max_login_frame: 4096,
             max_anomalies: 8,

@@ -9,7 +9,8 @@
 //! - `hascollection`, `hastitle` and `hastitleequipped` check field 0 by field 1: 0 any held, 1
 //!   all, 2 none (INFERRED: the exe's `HasAny`, `HasAll`, `HasNone` in that order, and the 186
 //!   recipes whose title-not-owned test fails with "already owned" are mode 2); a player holds a
-//!   collectable the host gives and it does not lack ([`crate::CraftRequest::lacks`]);
+//!   collectable the host gives and it does not lack ([`crate::CraftRequest::lacks`]), and owns
+//!   or wears a title as the host says ([`crate::Registry::set_titles`]);
 //! - `permission` holds for the default record's bits, 0x107 (INFERRED, components.md 0xE4, the
 //!   bits every official player had; 120 of the install's 214 stations ask for one);
 //! - `clubpermission N` holds when the player's rank in the club of the world it stands in holds
@@ -28,7 +29,12 @@
 //!   from the names: gearcrafting's `gearcrafting_tier_2` upgrade tag and the Crystal 2 recipes'
 //!   `tags ["gearcrafting_tier_2"]`); a tag no upgrade gives never holds.
 //!
-//! Any other type, or a mode not listed, fails closed and is logged once. A piñata's throw tests
+//! - `patron` holds while the player's Patron stat source holds (the daily bonus fish's procs, FACT
+//!   `abilities/daily/daily_fish_*_spawner`'s 0x1DE `patron` and `setnone(patron)`).
+//!
+//! Any other type the host may test ([`crate::Registry::meets_with`]: a title's `playermetric`,
+//! `entitlement`, `privilegelevel` and `hasnumbertitle`); else it, or a mode not listed, fails
+//! closed and is logged once. A piñata's throw tests
 //! its item's `worldtype` nodes alone ([`world_allows`]).
 
 use std::collections::BTreeSet;
@@ -68,7 +74,27 @@ pub(crate) struct Subject<'a> {
     /// Whether the club of the club's world it is in has a fixture placed and paid, by prefab;
     /// false in any other world.
     pub(crate) fixture_active: &'a dyn Fn(&str) -> bool,
+    /// The titles it owns and wears, as the host says.
+    pub(crate) titles: &'a HeldTitles,
+    /// A node of a type this file does not test, as the host tests it; `None` when it does not.
+    pub(crate) host: &'a dyn Fn(&Requirement) -> Option<bool>,
 }
+
+/// The titles a player's account owns and those it wears, by id, as the host keeps them
+/// ([`crate::Registry::set_titles`]): what `hastitle` and `hastitleequipped` test.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldTitles {
+    /// The titles it owns.
+    pub owned: BTreeSet<String>,
+    /// The titles it wears, prefix and suffix.
+    pub worn: BTreeSet<String>,
+}
+
+/// The titles of an account the host told nothing of: none.
+pub(crate) static NO_TITLES: HeldTitles = HeldTitles {
+    owned: BTreeSet::new(),
+    worn: BTreeSet::new(),
+};
 
 impl Subject<'_> {
     /// Whether it meets every one of `requirements`.
@@ -122,7 +148,14 @@ impl Subject<'_> {
                 _ => unknown(node),
             },
             "hastitle" | "hastitleequipped" => match node.param(0) {
-                Some(Param::Texts(titles)) => check(node, titles.iter().map(|_| false)),
+                Some(Param::Texts(titles)) => {
+                    let held = if node.kind == "hastitle" {
+                        &self.titles.owned
+                    } else {
+                        &self.titles.worn
+                    };
+                    check(node, titles.iter().map(|title| held.contains(title)))
+                }
                 _ => unknown(node),
             },
             "personalobjective" => match (node.param(0), int(node, 2), int(node, 3)) {
@@ -147,7 +180,8 @@ impl Subject<'_> {
                 Some(Param::Text(prefab)) => (self.fixture_active)(prefab),
                 _ => unknown(node),
             },
-            _ => unknown(node),
+            "patron" => !self.player.stats.holds(crate::stats::Source::Patron, &[]),
+            _ => (self.host)(node).unwrap_or_else(|| unknown(node)),
         }
     }
 

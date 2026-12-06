@@ -32,6 +32,7 @@
 //! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
 //! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
+//! | zone | f27, f28 | an official zone's invaders (`InvaderData`) and `playereffects` objects, its template's; left out elsewhere | OBSERVED (the Uplands') |
 //! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list, layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
 //! | scenario | f0, f1, f6 | the Sky Realm's, the tutorial's, a coin game's and a club world's: its name, the global loot tables and its services; left out elsewhere | OBSERVED |
 //! | scenario | f18 | a coin game's combat mode, 2 Minigame; left out elsewhere | FACT, OBSERVED |
@@ -50,8 +51,9 @@
 //! Pinnacle, whose pad is a fixed zone of its floor's name (`$Objective_ShadowPinnacle`, the
 //! Daughter's `$Objective_AltaroftheMoon`; FACT the keys) ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
 //! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
-//! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
-//! biome, whose official values are UNKNOWN.
+//! set's, INFERRED a zone level) where a world of a tier has its tier's; the Pinnacle's zone the
+//! official one's biome, music and lighting, its floor's ([`PINNACLE_BIOME`], [`PINNACLE_MUSIC`],
+//! OBSERVED 103-463), the lobby its music, the rooms before a Pinnacle none (UNKNOWN).
 //!
 //! The Sky Realm gets its definition from its recipe too ([`WorldDefinition::adventure`]), in the
 //! official world's forms (OBSERVED, the Radiant Ruins capture's whole `WORLD_DATA`): `$SkyRealm`
@@ -86,9 +88,10 @@
 //! of its biome on hexes of 128 with no jitter and the integer cell seeds.
 
 use libretrv_codec::{Message, RawMessage};
-use libretrv_entity::{ObjectBuilder, Val};
+use libretrv_entity::{Obj, ObjectBuilder, POLYMORPHIC, Val};
 use libretrv_store::WorldKind;
 use libretrv_world::club_world::{ClubTemplate, ClubZone, Ground};
+use libretrv_world::tower::PinnacleZone;
 use libretrv_world::worlds::{Realm, Recipe, TierWorld, ZoneLevel};
 use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
 
@@ -104,6 +107,13 @@ pub const SCENARIO_CLASS: &str = "Scenario";
 
 /// A zone's class (FACT, the exe's name).
 pub const ZONE_CLASS: &str = "ScenarioObjective";
+
+/// The class of a zone's invaders, f27's elements (FACT, the schema).
+pub const INVADER_CLASS: &str = "InvaderData";
+
+/// The class f28's polymorphic objects name, the zone's player effects (FACT, a scheduled event
+/// class of the exe; OBSERVED as f28's f0).
+pub const PLAYER_EFFECTS_CLASS: &str = "playereffects";
 
 /// Scenario f10 of an adventure world (OBSERVED in S1; a hub's is 10, the kind `NM_WORLD_INFO`
 /// field 4 carries for it).
@@ -134,6 +144,13 @@ pub const LOBBY_SCENARIO: (&str, &str) = (
 /// The scenario name and the zone of a run's world: the floors' scenario of floor_sets and the
 /// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
 pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
+
+/// A Pinnacle's zone's biome, zone f1 (OBSERVED, 103-463: 6 of 6).
+pub const PINNACLE_BIOME: &str = "biome/endoftheworld_higher";
+
+/// A Pinnacle's zone's music, zone f5, the lobby's too (OBSERVED, 103-463: the lobby and 6 of 6
+/// Pinnacles, no other music cue).
+pub const PINNACLE_MUSIC: &str = "Set_State_mus_dungeon_shadow_arena";
 
 /// The least depth of a run's hexes when its Pinnacle has a zone of its own, in pads: with it,
 /// every block of the row of pads is nearest a site of the row of hexes at r = 0 (ours).
@@ -192,6 +209,19 @@ pub const MINIGAME_MODE: i32 = 14;
 /// Scenario f18 of a coin game: the combat mode Minigame (FACT: the scenario visitor
 /// `FUN_140948080` keeps it as the combat mode, 0 None, 1 PVP, 2 Minigame; OBSERVED 2).
 const MINIGAME_COMBAT: i32 = 2;
+
+/// Scenario f18 of a PvP match: the combat mode PVP (FACT, as [`MINIGAME_COMBAT`]).
+const PVP_COMBAT: i32 = 1;
+
+/// A PvP match's scenario f0 (ours).
+const PVP_SCENARIO_NAME: &str = "PVP";
+
+/// A PvP match's scenario f6: the coin game's respawn and scoreboard services (ours: a match
+/// plays no pickups).
+const PVP_SERVICES: [(&str, &str); 2] = [
+    ("respawn_controller", "respawn_minigame"),
+    ("scoreboard", "scoreboard"),
+];
 
 /// A coin game's scenario f6: its services by name and kind (OBSERVED).
 const MINIGAME_SERVICES: [(&str, &str); 5] = [
@@ -349,6 +379,10 @@ pub struct Zone {
     pub clouds: String,
     /// f22 and f26, UNKNOWN: an official zone's values, left out for trvd's own.
     pub unknown: Option<(i32, f32)>,
+    /// f27: its invaders, each a prefab and its tags, or none (left out).
+    pub invaders: Vec<(String, Vec<String>)>,
+    /// f28: its `playereffects` objects, each its effects and its f1, or none (left out).
+    pub player_effects: Vec<(Vec<String>, bool)>,
 }
 
 impl Zone {
@@ -395,6 +429,8 @@ impl Zone {
             loot: Vec::new(),
             clouds: String::new(),
             unknown: None,
+            invaders: Vec::new(),
+            player_effects: Vec::new(),
         }
     }
 }
@@ -431,6 +467,14 @@ impl WorldDefinition {
                     loot: official.map_or(Vec::new(), |o| o.loot.clone()),
                     clouds: look.clouds.clone().unwrap_or_default(),
                     unknown: official.map(|o| (o.f22, o.f26)),
+                    invaders: (official.into_iter())
+                        .flat_map(|o| &o.invaders)
+                        .map(|invader| (invader.npc.clone(), invader.tags.clone()))
+                        .collect(),
+                    player_effects: (official.into_iter())
+                        .flat_map(|o| &o.player_effects)
+                        .map(|worn| (worn.effects.clone(), worn.f1))
+                        .collect(),
                 }
             })
             .collect();
@@ -505,7 +549,7 @@ impl WorldDefinition {
         kind: WorldKind,
         spawn: [i32; 2],
         level: Option<ZoneLevel>,
-        pinnacle: Option<(usize, &str)>,
+        pinnacle: Option<&PinnacleZone>,
     ) -> Option<Self> {
         let (scenario_name, zone) = match kind {
             WorldKind::TowerLobby => LOBBY_SCENARIO,
@@ -519,27 +563,44 @@ impl WorldDefinition {
             level: zone_level,
             ..Zone::bare(rule, name.to_owned())
         };
+        // The lobby's music is the Pinnacles' (OBSERVED, 103-463: in the lobby and all six).
+        let room = |rule| match kind {
+            WorldKind::TowerLobby => Zone {
+                music: PINNACLE_MUSIC.to_owned(),
+                ..named(rule, zone)
+            },
+            _ => named(rule, zone),
+        };
+        // A Pinnacle's zone looks and sounds as the official ones (OBSERVED, 103-463: 6 of 6).
+        let pinnacle_zone = |rule, pinnacle: &PinnacleZone| Zone {
+            biome: PINNACLE_BIOME.to_owned(),
+            music: PINNACLE_MUSIC.to_owned(),
+            lighting: pinnacle.lighting.clone(),
+            ..named(rule, &pinnacle.name)
+        };
         // The first zone takes every hex no rule gives another (FACT, w2 section 4).
         let first = ZoneRule::new(Placement::Ring, 0, 0);
         let pinnacle = pinnacle.filter(|_| kind == WorldKind::Run);
         let (zones, hex_size) = match pinnacle {
             // A run of a Pinnacle alone: the world is its zone.
-            Some((0, name)) => (vec![named(first, name)], [290.0; 2]),
+            Some(pinnacle) if pinnacle.pad == 0 => {
+                (vec![pinnacle_zone(first, pinnacle)], [290.0; 2])
+            }
             // The rooms stand in a row of pads along x from 0 (`libretrv_world::pads::PAD`). Hexes
             // two Pinnacle offsets wide put the rooms before it in hex (0, 0) and its pad in hex
             // (1, 0), a fixed zone's (ours; FACT the cells, w2 section 3). They are as deep as wide,
             // as every official world's (OBSERVED 115 and 150), and two pads deep at least: the
             // client cuts each cell from the sites around it in f32 (FUN_1408ad050), and hexes
             // far deeper than wide come out of it with edges missing or doubled (INFERRED).
-            Some((pad, name)) => {
+            Some(pinnacle) => {
                 let pad_size = libretrv_world::pads::PAD as f32;
-                let wide = 2.0 * pad as f32 * pad_size / 3f32.sqrt();
+                let wide = 2.0 * pinnacle.pad as f32 * pad_size / 3f32.sqrt();
                 let fixed = ZoneRule::new(Placement::Fixed, 1, 0);
-                let zones = vec![named(first, zone), named(fixed, name)];
+                let zones = vec![room(first), pinnacle_zone(fixed, pinnacle)];
                 (zones, [wide, wide.max(PINNACLE_HEX_MIN_DEPTH * pad_size)])
             }
             // One zone: the grid's numbers do not matter (ours).
-            None => (vec![named(first, zone)], [290.0; 2]),
+            None => (vec![room(first)], [290.0; 2]),
         };
         Some(Self {
             id,
@@ -677,6 +738,26 @@ impl WorldDefinition {
                 combat: MINIGAME_COMBAT,
             },
         }
+    }
+
+    /// The definition of a PvP match's world: a coin game's ([`WorldDefinition::minigame`]) of
+    /// world type 14 (FACT `PVP` in the exe's world types) whose scenario is the mode's `scenario`
+    /// (FACT, the mode's portal's 0x134 f20, as a coin game's is its portal's), named `display`,
+    /// combat mode PVP, with the respawn and scoreboard services (ours).
+    #[must_use]
+    pub fn pvp(id: i64, seed: u32, map: &str, spawn: [i32; 2], look: [&str; 2]) -> Self {
+        let [scenario, display] = look;
+        let mut definition = Self::minigame(id, seed, map, spawn);
+        definition.name = display.to_owned();
+        definition.scenario_name = scenario.to_owned();
+        let played = &mut definition.scenario;
+        played.name = PVP_SCENARIO_NAME.to_owned();
+        played.display = display.to_owned();
+        played.combat = PVP_COMBAT;
+        played.services = (PVP_SERVICES.iter())
+            .map(|&(name, kind)| (name.to_owned(), kind.to_owned()))
+            .collect();
+        definition
     }
 
     /// The layout the client computes from this definition, for [`libretrv_world::zones::ZoneLayout`]
@@ -843,6 +924,39 @@ impl Zone {
             zone.set(22, Val::Int(i64::from(f22)))
                 .and_then(|zone| zone.set(26, Val::F32(f26)))
                 .expect(IN_SCHEMA);
+        }
+        if !self.invaders.is_empty() {
+            let invaders = (self.invaders.iter())
+                .map(|(npc, tags)| {
+                    let mut invader = ObjectBuilder::new(INVADER_CLASS).expect(IN_SCHEMA);
+                    let tags = tags.iter().cloned().map(Val::Str).collect();
+                    invader
+                        .set(0, Val::Str(npc.clone()))
+                        .and_then(|invader| invader.set(1, Val::List(tags)))
+                        .expect(IN_SCHEMA);
+                    invader.into_val()
+                })
+                .collect();
+            zone.set(27, Val::List(invaders)).expect(IN_SCHEMA);
+        }
+        if !self.player_effects.is_empty() {
+            let worn = (self.player_effects.iter())
+                .map(|(effects, f1)| {
+                    // `playereffects`, a class the schema lacks: its fields as the official
+                    // server writes them (OBSERVED, f0 the paths, f1 a bool).
+                    let effects = effects.iter().cloned().map(Val::Str).collect();
+                    let held = Obj::new()
+                        .with(0, Val::List(effects))
+                        .with(1, Val::Bool(*f1));
+                    let mut holder = ObjectBuilder::new(POLYMORPHIC).expect(IN_SCHEMA);
+                    holder
+                        .set(0, Val::Str(PLAYER_EFFECTS_CLASS.to_owned()))
+                        .and_then(|holder| holder.set(1, Val::Obj(held)))
+                        .expect(IN_SCHEMA);
+                    holder.into_val()
+                })
+                .collect();
+            zone.set(28, Val::List(worn)).expect(IN_SCHEMA);
         }
         zone.into_val()
     }

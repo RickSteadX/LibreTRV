@@ -60,6 +60,7 @@ use crate::events::{EntityId, WorldEvent};
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
+pub mod affixes;
 pub(crate) mod leap;
 pub(crate) mod parts;
 mod played;
@@ -523,6 +524,9 @@ pub struct MobSeed {
     /// How much larger than its prefab it is drawn: an affixed birth's
     /// ([`MobSeed::affixed`]), else 1.
     pub scale: f32,
+    /// The boss modification its birth takes by name (mob_tiers.yaml's `mods`), in place of the
+    /// draw an affixed birth makes ([`affixes`]); one the table lacks takes none.
+    pub affix: Option<String>,
 }
 
 /// A seed's stats without a tier, [`MobSeed::new`]'s (a player's walker's brain, a host's own
@@ -1392,6 +1396,7 @@ impl MobSeed {
             ranked: false,
             marked: false,
             scale: 1.0,
+            affix: None,
         }
     }
 
@@ -1593,6 +1598,35 @@ impl MobSeed {
         self
     }
 
+    /// This seed with the boss modification `row`'s tags and numbers ([`affixes`]): its MaxHealth,
+    /// its MovementSpeed (its chase and walk with it) and its stat 12 times the row's factors, each
+    /// told where it changes.
+    #[must_use]
+    pub fn modded(mut self, row: &crate::data::BossMod) -> Self {
+        for tag in &row.tags {
+            if !self.tags.iter().any(|held| held.eq_ignore_ascii_case(tag)) {
+                self.tags.push(tag.clone());
+            }
+        }
+        if row.health != 1.0 {
+            self.max_health = (self.max_health * row.health).round();
+            let most = self.max_health as f32;
+            self.stats = self.stats.with_stat(crate::stats::MAX_HEALTH, most);
+            self.health = self.health.map(|health| health * row.health);
+        }
+        if row.speed != 1.0 {
+            self.ai.speed *= row.speed;
+            self.ai.walk_speed *= row.speed;
+        }
+        if row.damage != 1.0 {
+            let outgoing = crate::combat::OUTGOING_DAMAGE;
+            let dealt = self.stats.stat(outgoing) * row.damage;
+            self.stats = self.stats.with_stat(outgoing, dealt);
+            self.told.insert(outgoing);
+        }
+        self
+    }
+
     /// This seed drawn `factor` times larger again, its box with it (an open-ground world boss's or
     /// quest elite's, [`crate::spawner::Birth`]).
     #[must_use]
@@ -1622,6 +1656,13 @@ impl MobSeed {
         if gravity.is_finite() && gravity < 0.0 {
             self.gravity = gravity;
         }
+        self
+    }
+
+    /// This seed's mind waking `wake` after its birth, where its data's `ai.wake_ms` would.
+    #[must_use]
+    pub fn waking_after(mut self, wake: Duration) -> Self {
+        self.ai.wake = wake;
         self
     }
 }
@@ -1696,6 +1737,9 @@ pub struct MobView {
     pub ai_flags: i64,
     /// [`MobSeed::scale`].
     pub scale: f32,
+    /// The abilities its boss modification put in its slots past its prefab's, by slot
+    /// ([`affixes`]); their ids are in `slots`.
+    pub added: Vec<(u8, String)>,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
@@ -2614,6 +2658,11 @@ impl Brain {
         let [x, y, z] = self.origin;
         let [vx, vy, vz] = self.velocity;
         [x + vx * elapsed, y + vy * elapsed, z + vz * elapsed]
+    }
+
+    /// Its collision box's sides ([`MobSeed`]).
+    pub(crate) fn bounds(&self) -> [f32; 3] {
+        self.bounds
     }
 
     /// The middle of its box at `now`.
@@ -4007,6 +4056,13 @@ impl Brain {
         self.stunned
     }
 
+    /// Whether a hit's knockback moves it: not while a stun holds it, on a drive or in a leap,
+    /// which lock it as they lock its crowd's push ([`Brain::push`]; ours for the knockback, as
+    /// the wiki's stasis that keeps a mob from being knocked back).
+    pub(crate) fn knockable(&self) -> bool {
+        !self.stunned && self.drive.is_none() && !self.leaping
+    }
+
     /// The factor on the course it means: its effects' ([`Brain::set_speed_factor`]) times its
     /// played state's pace, 0 while a stun holds it (FACT: the stun blocks its locomotion,
     /// whatever its mods); 1 on a drive ([`Brain::drive`]).
@@ -4073,6 +4129,21 @@ impl Brain {
             position,
             yaw,
             look: yaw,
+            velocity,
+        }
+    }
+
+    /// It is launched from where it is at `now` at `velocity` (an air vent, `crate::traps`): it
+    /// flies under its gravity until it lands, its course gone; the move as players are told it.
+    pub(crate) fn launch(&mut self, now: Instant, velocity: [f32; 3]) -> Act {
+        let position = self.position(now);
+        self.throw(position, velocity);
+        (self.since, self.told_position) = (now, now);
+        (self.meant, self.pushed) = ([0.0; 3], [0.0; 2]);
+        Act::Move {
+            position,
+            yaw: self.yaw,
+            look: self.look(),
             velocity,
         }
     }
@@ -4317,6 +4388,8 @@ pub(crate) struct Mind {
     pub(crate) boss_of: Option<crate::dungeons::KitClass>,
     /// The slots it has used ([`Mind::first_use`]).
     used: BTreeSet<u8>,
+    /// Its boss modification, what it puts on itself and when ([`affixes`]).
+    pub(crate) affix: Option<Box<affixes::Affixed>>,
 }
 
 impl Mind {
@@ -4324,10 +4397,17 @@ impl Mind {
     pub(crate) fn new(view: MobView, seed: &MobSeed, born: Instant) -> Self {
         let slots = std::iter::once(view.ability).chain(view.slots.iter().map(|&(_, id)| id));
         let abilities = seed.prefab.as_ref().map(|prefab| prefab.brain_abilities());
-        let items: Vec<(EntityId, String)> = slots
+        let mut items: Vec<(EntityId, String)> = slots
             .zip(abilities.unwrap_or_default())
             .map(|(id, path)| (id, path.to_owned()))
             .collect();
+        // Its boss modification's, past its prefab's, each at its own slot.
+        for (slot, path) in &view.added {
+            let id = view.slots.iter().find(|(held, _)| held == slot);
+            if let Some(&(_, id)) = id.filter(|_| usize::from(*slot) == items.len()) {
+                items.push((id, path.clone()));
+            }
+        }
         Self {
             uses: Uses::released(&items),
             played: played::Played::default(),
@@ -4348,7 +4428,23 @@ impl Mind {
                 .as_ref()
                 .is_some_and(|prefab| prefab.world_health),
             used: BTreeSet::new(),
+            affix: None,
             view,
+        }
+    }
+
+    /// The share of its `HealingState`'s regeneration its effects leave it: its HealthRegen (stat
+    /// 4) over the heal's own with their mods on, an 0x102's x0 holding its heal at home
+    /// (FACT the client's `FUN_1408c2810` runs stat 4 as it is; 0x102 entries of op 4 and amount
+    /// 0, the lava's `dot_lava` and the world bosses' `*_disable_regen`); 1 where none touches it.
+    pub(crate) fn heal_factor(&self) -> f64 {
+        // Within the client's bound on a stat (ours: a share alone is asked).
+        let heal = (crate::mobs::HEAL_REGEN * self.view.max_health).min(1e6) as f32;
+        let factor = self.sheet.value(crate::stats::HEALTH_REGEN, heal) / heal;
+        if factor.is_finite() {
+            f64::from(factor.max(0.0))
+        } else {
+            1.0
         }
     }
 

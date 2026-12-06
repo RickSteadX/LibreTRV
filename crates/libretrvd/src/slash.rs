@@ -22,6 +22,8 @@
 //! | `apropos_server <part>` | one line `- <name>` per listed name holding `part` | FACT, `/apropos` sends it after its own matches, which it prints so |
 //! | `wadd <prefab> [count]` | for an account of `admin.chat_accounts`, `!give`'s grant; refused for any other | FACT, `/sadd`, `/waddpath` and `/geodeloot` send it |
 //! | `/buycoins` | refused: real money | the install's `$BuyCoinsUsage` |
+//! | `clear<tab>inventorynoconfirm` (tab `adventure`, `build`, `currency`, `geode`, `discovery` or `all`) | for an account of `admin.chat_accounts`, every stack of that inventory tab (all five with `all`) taken for good, audited `inventory.clear`; refused for any other | FACT: the client's `/clear<tab>inventory` (privilege over 999, `trvctl account privilege <account> developer`) asks `$ClearInventoryConfirm`, then runs the line `clear{0}inventorynoconfirm` (`FUN_140468000`); INFERRED that it comes as `SLASH_COMMAND`, no command of that name being registered |
+//! | `/chaosfactor` | `$ChaosFactorFormat` with the player's Chaos Factor, the rewards earned today and those left (`crate::world::host`'s `chaos_factor`) | FACT, `$Stat_ChaosFactor_Description` names it; the exe has no command of that name |
 //!
 //! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
 //! client shows in its language when they are keys (INFERRED, as the quest notice; no capture
@@ -35,6 +37,7 @@ use std::sync::Arc;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage, Secret};
 use libretrv_store::WorldKind;
+use libretrv_world::inventory::ContainerKind;
 use libretrv_world::worlds::ZoneLevel;
 use tracing::{debug, info};
 
@@ -121,6 +124,50 @@ pub(crate) const COMMANDS: &[Row] = &[
         listed: false,
         run: |ask| Box::pin(buy_coins(ask)),
     },
+    Row {
+        names: &["chaosfactor"],
+        listed: true,
+        run: |ask| Box::pin(chaos_factor(ask)),
+    },
+    Row {
+        names: &["clearadventureinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &[ContainerKind::Adventure])),
+    },
+    Row {
+        names: &["clearbuildinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &[ContainerKind::Build])),
+    },
+    Row {
+        names: &["clearcurrencyinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &[ContainerKind::Currency])),
+    },
+    Row {
+        names: &["cleargeodeinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &[ContainerKind::Geode])),
+    },
+    Row {
+        names: &["cleardiscoveryinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &[ContainerKind::Discovery])),
+    },
+    Row {
+        names: &["clearallinventorynoconfirm"],
+        listed: false,
+        run: |ask| Box::pin(clear_inventory(ask, &CLEAR_ALL)),
+    },
+];
+
+/// The tabs `clearallinventorynoconfirm` empties: the inventory window's five (`$Mode_*`).
+const CLEAR_ALL: [ContainerKind; 5] = [
+    ContainerKind::Adventure,
+    ContainerKind::Build,
+    ContainerKind::Currency,
+    ContainerKind::Geode,
+    ContainerKind::Discovery,
 ];
 
 /// The answer to a name no row holds (ours).
@@ -359,6 +406,13 @@ async fn respawn(ask: &Ask<'_>) -> Answer {
     Vec::new()
 }
 
+async fn chaos_factor(ask: &Ask<'_>) -> Answer {
+    let account = ask.session.account.id;
+    let host = ask.shared.host_of(account);
+    let answer = host.call_world(move |_, host| host.chaos_factor_line(account));
+    answer.await.ok().flatten().into_iter().collect()
+}
+
 async fn kick(ask: &Ask<'_>) -> Answer {
     let shared = ask.shared;
     let refuse = |refusal, key: &str, args: &[String]| {
@@ -429,7 +483,12 @@ async fn kick(ask: &Ask<'_>) -> Answer {
         kicked = target.id,
         "a player kicked from a run"
     );
-    let tower = shared.world_content.names.get("$ShadowTower").cloned();
+    let tower = shared
+        .world_content
+        .get()
+        .names
+        .get("$ShadowTower")
+        .cloned();
     let tower = tower.unwrap_or_else(|| "Shadow Tower".to_owned());
     target.post_line(protocol::keyed_system_line(
         target.id,
@@ -485,6 +544,23 @@ async fn wadd(ask: &Ask<'_>) -> Answer {
     }
     let answer = crate::chat::run_line(ask.shared, account, &format!("!give {}", ask.args)).await;
     line(&answer)
+}
+
+/// A GM's `clear<tab>inventorynoconfirm` (module docs): a chat admin's alone (ours, as `wadd`).
+async fn clear_inventory(ask: &Ask<'_>, kinds: &'static [ContainerKind]) -> Answer {
+    let account = ask.session.account.id;
+    if !ask.shared.chat_accounts.contains(account) {
+        return refused(ask.shared, SlashRefusal::NotAdmin, ADMINS_ONLY);
+    }
+    let host = ask.shared.host_of(account);
+    let cleared = host
+        .call_world(move |store, host| host.clear_containers(store, account, kinds))
+        .await;
+    match cleared {
+        Ok(Ok(stacks)) => line(&format!("Cleared {stacks} stacks.")),
+        Ok(Err(error)) => line(&format!("Not cleared: {error}.")),
+        Err(_) => line("trvd is shutting down."),
+    }
 }
 
 async fn buy_coins(ask: &Ask<'_>) -> Answer {

@@ -15,6 +15,7 @@
 //! | A donation adds to the vault and the member's f14 | OBSERVED (f14 nonzero for 83 of C's members), log 36 |
 //! | The Clubit Stand pays its market tier's 100/200/300 into the vault once a game day per club, needing the market active and permission 17 | FACT inst, OBSERVED 300 and log 39, INFERRED once a day |
 //! | The buffs reach members whose primary club it is, outside world types 10, 12 and 17 | FACT text and `effects/club_dmg_autoremove` |
+//! | A fixture's effects beyond stats go on those members as worn effects ([`effects_of`], [`crate::abilities::FIXTURE_WORN`]): the flask's tier's consume listener, `abilities/fixture/flask_effect_N`, a charge back on 1, 2 or 3 % of drinks | FACT inst (0x1E0, its 0x20C fuel +1); the members and worlds the buffs' (INFERRED) |
 //! | The refusal codes 0 to 12 in `$ClubUI_FixtureFailure_*`'s order | FACT names, INFERRED numbers (6, 8 and 9 agree with research2) |
 //!
 //! Every write is a [`libretrv_store::FixtureChange`] in a [`ClubChange::Fixture`], money as a
@@ -96,6 +97,8 @@ pub struct FixtureDef {
     pub sold: bool,
     /// Each tier's buffs; empty for none.
     pub stats: Vec<Vec<Modifier>>,
+    /// Each tier's effect beyond its stats, worn by the members (module docs); empty for none.
+    pub effects: Vec<String>,
     /// A generator's rent factors: the types it serves, and its factor by tier.
     pub upkeep: Option<(Vec<u8>, [f32; 3])>,
 }
@@ -150,6 +153,8 @@ struct FileFixture {
     #[serde(default)]
     stats: Vec<Vec<FileModifier>>,
     #[serde(default)]
+    effects: Vec<String>,
+    #[serde(default)]
     upkeep: Option<FileUpkeep>,
 }
 
@@ -173,16 +178,19 @@ impl FixtureData {
     /// # Errors
     ///
     /// The fault: a text that does not parse, not five place lists, a kind past 4, or a tier's
-    /// stats past three.
+    /// stats or effects past three.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = serde_norway::from_str(text).map_err(|e| e.to_string())?;
         let places: [Vec<u32>; kind::COUNT] = (file.places.try_into())
             .map_err(|_| "places: one list per KFixtureType, five".to_owned())?;
         let fixtures = (file.fixtures.into_iter())
             .map(|fixture| {
-                if usize::from(fixture.kind) >= kind::COUNT || fixture.stats.len() > 3 {
+                if usize::from(fixture.kind) >= kind::COUNT
+                    || fixture.stats.len() > 3
+                    || fixture.effects.len() > 3
+                {
                     return Err(format!(
-                        "{}: a kind past 4 or stats past T3",
+                        "{}: a kind past 4, or stats or effects past T3",
                         fixture.prefab
                     ));
                 }
@@ -198,6 +206,7 @@ impl FixtureData {
                     blueprint: fixture.blueprint,
                     sold: fixture.sold,
                     stats,
+                    effects: fixture.effects,
                     upkeep: fixture.upkeep.map(|upkeep| (upkeep.types, upkeep.factors)),
                 })
             })
@@ -215,6 +224,11 @@ impl FixtureData {
     #[must_use]
     pub fn get(&self, prefab: &str) -> Option<&FixtureDef> {
         (self.fixtures.iter()).find(|def| def.prefab.eq_ignore_ascii_case(prefab))
+    }
+
+    /// Every tier's effect of every fixture ([`FixtureDef::effects`]), for the content to read.
+    pub fn effect_paths(&self) -> impl Iterator<Item = &str> {
+        (self.fixtures.iter()).flat_map(|def| def.effects.iter().map(String::as_str))
     }
 
     /// Whether the place `index` of type `kind` is open to a club of level `level`.
@@ -446,6 +460,19 @@ impl Fixtures {
             .collect()
     }
 
+    /// The effects the active fixtures put on at `now`, beyond their buffs, in slot order
+    /// ([`FixtureDef::effects`]).
+    #[must_use]
+    pub fn effects(&self, now: i64) -> Vec<String> {
+        (self.owned.values())
+            .filter(|owned| self.active(owned, now))
+            .filter_map(|owned| {
+                let def = data().get(&owned.prefab)?;
+                def.effects.get(usize::from(owned.tier)).cloned()
+            })
+            .collect()
+    }
+
     /// Whether the fixture `prefab` stands active at `now` (the `fixtureactive` requirement).
     #[must_use]
     pub fn is_active(&self, prefab: &str, now: i64) -> bool {
@@ -484,6 +511,24 @@ pub fn buffs_of(
         .and_then(|(club, _)| book.club(club));
     primary
         .map(|club| club.fixtures.buffs(now))
+        .unwrap_or_default()
+}
+
+/// The effects `account`'s primary club's active fixtures put on it at `now` beyond their buffs, in
+/// a world of `kind`, PvP on or off: where [`buffs_of`] gives buffs (module docs).
+#[must_use]
+pub fn effects_of(
+    book: &Book,
+    account: AccountId,
+    (kind, pvp): (libretrv_store::WorldKind, bool),
+    now: i64,
+) -> Vec<String> {
+    if pvp || NO_BUFF_WORLDS.contains(&crate::converters::world_type(kind)) {
+        return Vec::new();
+    }
+    let primary = book.badge(account).primary;
+    let club = primary.and_then(|(club, _)| book.club(club));
+    club.map(|club| club.fixtures.effects(now))
         .unwrap_or_default()
 }
 

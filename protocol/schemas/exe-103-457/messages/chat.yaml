@@ -19,12 +19,13 @@ CHANNEL_JOIN:
       name: unknown_2
       kind: bool
       optional: true
-      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: 'muted: the client prints $Chat_JoinedMuteChannelFormat, "Can listen to channel {0}" (FACT FUN_1404c0c70, FUN_1404c0850);
+        never set in the captures'
     - num: 3
       name: unknown_3
       kind: bool
       optional: true
-      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: 'deaf: $Chat_JoinedDeafChannelFormat (FACT, as field 2); never set in the captures'
   notes: 'In NET_NM: the server joined the client to a channel. In AUTH_SESSION_DATA: the client asks to join the global channel,
     which the server confirms in NET_NM 0.21 to 0.28 s later. At a world change the server leaves the old world and say
     channels (NM_CHANNEL_LEFT) and joins the new ones.'

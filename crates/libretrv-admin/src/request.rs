@@ -99,8 +99,14 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 /// The minutes a `challenge.start` run lasts at most: two hours (ours); trvd refuses more.
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
+/// The most kills a `pvp.open` match is played to.
+pub const PVP_KILLS_MAX: u32 = 500;
+
+/// The longest play of a `pvp.open` match, in minutes.
+pub const PVP_MINUTES_MAX: u32 = 60;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 106] = [
+pub const METHODS: [&str; 143] = [
     "status",
     "server.metrics",
     "server.net",
@@ -160,6 +166,8 @@ pub const METHODS: [&str; 106] = [
     "metrics.set",
     "badges.list",
     "badges.grant",
+    "titles.list",
+    "titles.grant",
     "adventures.show",
     "adventures.grant",
     "adventures.complete",
@@ -173,6 +181,8 @@ pub const METHODS: [&str; 106] = [
     "challenge.show",
     "challenge.start",
     "challenge.stop",
+    "pvp.open",
+    "pvp.show",
     "collection.grant",
     "collection.remove",
     "collection.list",
@@ -192,6 +202,14 @@ pub const METHODS: [&str; 106] = [
     "trade.list",
     "market.list",
     "market.cancel",
+    "server.reload",
+    "account.snapshots",
+    "account.restore",
+    "account.export",
+    "account.delete",
+    "economy.flow",
+    "trade.history",
+    "claims.grant_all",
     "club.list",
     "club.show",
     "club.disband",
@@ -207,10 +225,35 @@ pub const METHODS: [&str; 106] = [
     "invite.list",
     "invite.revoke",
     "account.setup_code",
+    "account.ban",
+    "account.unban",
+    "account.mute",
+    "account.unmute",
+    "account.sanctions",
+    "session.kick",
+    "reports.list",
+    "reports.resolve",
+    "server.say",
+    "server.motd",
+    "server.lock",
+    "server.shutdown",
+    "server.state",
+    "server.backup",
+    "account.rename",
+    "account.reclaim_names",
+    "admin.role",
+    "account.record",
+    "account.note",
+    "account.trade_block",
+    "account.trade_unblock",
+    "access.deny",
+    "access.undeny",
+    "access.denied",
+    "player.command",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 15] = [
+const PARAMLESS: [&str; 20] = [
     "status",
     "auth.status",
     "invite.list",
@@ -219,13 +262,18 @@ const PARAMLESS: [&str; 15] = [
     "server.metrics",
     "server.net",
     "mob.list",
+    "server.reload",
     "account.list",
     "account.pending",
     "world.list",
     "puppet.list",
     "challenge.show",
     "challenge.stop",
+    "pvp.show",
     "trade.list",
+    "server.state",
+    "server.backup",
+    "admin.role",
 ];
 
 /// One admin request.
@@ -515,6 +563,15 @@ pub enum Request {
     /// its group's next; [`BadgesReport`](crate::results::BadgesReport).
     #[serde(rename = "badges.grant")]
     BadgesGrant(BadgesGrantParams),
+    /// `titles.list`: the titles an account owns, where each is worn, and its name colours;
+    /// [`TitlesReport`](crate::results::TitlesReport).
+    #[serde(rename = "titles.list")]
+    TitlesList(AccountParams),
+    /// `titles.grant`: a title of the world's `TitleService` (or `all`) given or taken, a name
+    /// colour given for some days or taken, shown at once to a player in a world;
+    /// [`TitlesReport`](crate::results::TitlesReport).
+    #[serde(rename = "titles.grant")]
+    TitlesGrant(TitlesGrantParams),
     /// `adventures.show`: an account's adventures, held and done, and today's counts;
     /// [`AdventuresReport`](crate::results::AdventuresReport).
     #[serde(rename = "adventures.show")]
@@ -571,6 +628,17 @@ pub enum Request {
     /// own end; returns [`ChallengeReport`](crate::results::ChallengeReport).
     #[serde(rename = "challenge.stop")]
     ChallengeStop,
+    /// `pvp.open`: a PvP match of a mode (data/minigames.yaml's `pvp.modes`) in a world of its own
+    /// on a PvP map of the dungeon archive, its lobby taking players through the hub's portal of
+    /// the mode until it starts; refused without the archive, for a mode or map it lacks, and for
+    /// kills or minutes outside 1 to [`PVP_KILLS_MAX`] and [`PVP_MINUTES_MAX`]. Returns
+    /// [`PvpReport`](crate::results::PvpReport).
+    #[serde(rename = "pvp.open")]
+    PvpOpen(PvpOpenParams),
+    /// `pvp.show`: the PvP matches now; returns a list of
+    /// [`PvpReport`](crate::results::PvpReport).
+    #[serde(rename = "pvp.show")]
+    PvpShow,
     /// `collection.grant`: give an account collectables, stored as its own: one by its key, or
     /// every one of a kind; a player in a world sees its collections, bar and power rank change
     /// at once, an account in no world finds it at its next login. Of kind recipe it unlocks
@@ -663,6 +731,40 @@ pub enum Request {
     /// [`ListingCancelled`](crate::results::ListingCancelled).
     #[serde(rename = "market.cancel")]
     MarketCancel(MarketCancelParams),
+    /// `server.reload`: trvd.yaml read again, its keys that may change live applied, the data
+    /// files of `world.data_dir` read again for the worlds made from now on, and a patched client
+    /// build let in; returns [`ReloadReport`](crate::operations::ReloadReport).
+    #[serde(rename = "server.reload")]
+    ServerReload,
+    /// `account.snapshots`: the copies of an account's profile the store took before an import,
+    /// a reset or a restore; returns a list of [`SnapshotInfo`](crate::operations::SnapshotInfo).
+    #[serde(rename = "account.snapshots")]
+    AccountSnapshots(AccountParams),
+    /// `account.restore`: an account's profile put back as a snapshot holds it (requires
+    /// `confirm: true`; refused while the account is online); returns
+    /// [`RestoreResult`](crate::operations::RestoreResult).
+    #[serde(rename = "account.restore")]
+    AccountRestore(crate::operations::RestoreParams),
+    /// `account.export`: everything the store holds of an account, as JSON, but its login secrets.
+    #[serde(rename = "account.export")]
+    AccountExport(AccountParams),
+    /// `account.delete`: an account erased on request (requires `confirm: true`; refused while it
+    /// is online): its rows deleted, the ledgers and the clubs' records kept under its id, its
+    /// name gone and its logins refused; returns [`DeleteResult`](crate::operations::DeleteResult).
+    #[serde(rename = "account.delete")]
+    AccountDelete(crate::operations::DeleteParams),
+    /// `economy.flow`: an account's newest item and currency moves; returns
+    /// [`EconomyFlow`](crate::operations::EconomyFlow).
+    #[serde(rename = "economy.flow")]
+    EconomyFlow(crate::operations::FlowParams),
+    /// `trade.history`: the newest finished trades, of one account or all; returns a list of
+    /// [`TradeHistoryRow`](crate::operations::TradeHistoryRow).
+    #[serde(rename = "trade.history")]
+    TradeHistory(crate::operations::TradeHistoryParams),
+    /// `claims.grant_all`: an ad-hoc claim of several stacks given to every allowed account, which
+    /// expires after some days; returns [`GrantedAll`](crate::operations::GrantedAll).
+    #[serde(rename = "claims.grant_all")]
+    ClaimsGrantAll(crate::operations::GrantAllParams),
     /// `club.list`: every live club; returns a list of
     /// [`ClubSummary`](crate::results::ClubSummary).
     #[serde(rename = "club.list")]
@@ -729,6 +831,399 @@ pub enum Request {
     /// one), ending after `days`; returns [`CodeIssued`](crate::results::CodeIssued).
     #[serde(rename = "account.setup_code")]
     AccountSetupCode(SetupCodeParams),
+    /// `account.ban`: the account may not log in until the ban ends (`minutes`; for good
+    /// without), a player online leaving at once; kept with its reason in the account's
+    /// history; returns [`Sanctioned`](crate::results::Sanctioned).
+    #[serde(rename = "account.ban")]
+    AccountBan(BanParams),
+    /// `account.unban`: every ban of the account in force lifted; returns
+    /// [`Lifted`](crate::results::Lifted).
+    #[serde(rename = "account.unban")]
+    AccountUnban(AccountParams),
+    /// `account.mute`: the account may read chat but not speak, in every kind of chat or one,
+    /// until the mute ends (`minutes`; for good without); returns
+    /// [`Sanctioned`](crate::results::Sanctioned).
+    #[serde(rename = "account.mute")]
+    AccountMute(MuteParams),
+    /// `account.unmute`: every mute of the account in force lifted; returns
+    /// [`Lifted`](crate::results::Lifted).
+    #[serde(rename = "account.unmute")]
+    AccountUnmute(AccountParams),
+    /// `account.sanctions`: an account's bans, mutes and kicks, newest first, and the spam
+    /// reports against it; returns [`AccountSanctions`](crate::results::AccountSanctions).
+    #[serde(rename = "account.sanctions")]
+    AccountSanctions(AccountParams),
+    /// `session.kick`: a player online told a line, then logged off or sent to the hub; it may
+    /// come back at once; returns [`Kicked`](crate::results::Kicked).
+    #[serde(rename = "session.kick")]
+    SessionKick(KickParams),
+    /// `reports.list`: the spam reports players filed, open ones or all, newest first; returns a
+    /// list of [`ReportInfo`](crate::results::ReportInfo).
+    #[serde(rename = "reports.list")]
+    ReportsList(ReportsListParams),
+    /// `reports.resolve`: an open spam report closed with an outcome; returns
+    /// [`ReportInfo`](crate::results::ReportInfo).
+    #[serde(rename = "reports.resolve")]
+    ReportsResolve(ReportResolveParams),
+    /// `server.say`: a line in every player's chat, or in one world's; returns
+    /// [`Announced`](crate::results::Announced).
+    #[serde(rename = "server.say")]
+    ServerSay(ServerSayParams),
+    /// `server.motd`: the line every player reads at login, set or (without `text`) cleared;
+    /// returns [`ServerState`](crate::results::ServerState).
+    #[serde(rename = "server.motd")]
+    ServerMotd(MotdParams),
+    /// `server.lock`: logins kept to staff and chat admins (on) or open again (off), kept over a
+    /// restart; returns [`ServerState`](crate::results::ServerState).
+    #[serde(rename = "server.lock")]
+    ServerLock(LockParams),
+    /// `server.shutdown`: the official countdown in chat, logins locked at its last minute,
+    /// then trvd stops (and, with `restart`, exits for its service to start it again); or a
+    /// countdown called off; returns [`ServerState`](crate::results::ServerState).
+    #[serde(rename = "server.shutdown")]
+    ServerShutdown(ShutdownParams),
+    /// `server.state`: the lock, the message of the day, a countdown and the open spam reports;
+    /// returns [`ServerState`](crate::results::ServerState).
+    #[serde(rename = "server.state")]
+    ServerState,
+    /// `server.backup`: a copy of the database written and checked while trvd runs, the oldest
+    /// copies past `store.backup_keep` removed; returns
+    /// [`BackupReport`](crate::results::BackupReport).
+    #[serde(rename = "server.backup")]
+    ServerBackup,
+    /// `account.rename`: the account's in-game name set to `name` by the game's name rules, or
+    /// with `next_login` freed for its player to choose at its next login; a player online logs
+    /// off to come back under it; returns [`Renamed`](crate::results::Renamed).
+    #[serde(rename = "account.rename")]
+    AccountRename(RenameParams),
+    /// `account.reclaim_names`: the names of accounts not logged in for `days` listed, and with
+    /// `apply` freed for their players to choose again; returns
+    /// [`Reclaimed`](crate::results::Reclaimed).
+    #[serde(rename = "account.reclaim_names")]
+    AccountReclaimNames(ReclaimParams),
+    /// `admin.role`: what this connection may do, answered by the endpoint itself; returns
+    /// [`RoleInfo`](crate::results::RoleInfo).
+    #[serde(rename = "admin.role")]
+    AdminRole,
+    /// `account.record`: what moderation knows of an account: its last login, the world its
+    /// player is in, its sanctions, the spam reports against it, the notes on it and the accounts
+    /// that logged in from one of its addresses; returns
+    /// [`AccountRecord`](crate::results::AccountRecord).
+    #[serde(rename = "account.record")]
+    AccountRecord(AccountParams),
+    /// `account.note`: a note on an account, kept in its record; returns
+    /// [`NoteInfo`](crate::results::NoteInfo).
+    #[serde(rename = "account.note")]
+    AccountNote(NoteParams),
+    /// `account.trade_block`: the account may not trade at a trading post or in the
+    /// Marketplace until the block ends (`minutes`; for good without), told the official "blocked
+    /// from trading" text when it tries; a trade under way ends; returns
+    /// [`Sanctioned`](crate::results::Sanctioned).
+    #[serde(rename = "account.trade_block")]
+    AccountTradeBlock(BanParams),
+    /// `account.trade_unblock`: every trade block of the account in force lifted; returns
+    /// [`Lifted`](crate::results::Lifted).
+    #[serde(rename = "account.trade_unblock")]
+    AccountTradeUnblock(AccountParams),
+    /// `access.deny`: no connection is taken from an address or network (or from each address
+    /// an account logged in from, as kept) until the ban ends, players online from it logged
+    /// off; returns [`Denied`](crate::results::Denied).
+    #[serde(rename = "access.deny")]
+    AccessDeny(DenyParams),
+    /// `access.undeny`: an address ban lifted; returns
+    /// [`AddressBanInfo`](crate::results::AddressBanInfo).
+    #[serde(rename = "access.undeny")]
+    AccessUndeny(UndenyParams),
+    /// `access.denied`: the address bans in force, or all, oldest first; returns a list of
+    /// [`AddressBanInfo`](crate::results::AddressBanInfo).
+    #[serde(rename = "access.denied")]
+    AccessDenied(DeniedListParams),
+    /// `player.command`: a chat command (`!stamp`, `!drop`, `!pickup` ...) run as an online
+    /// account's player, as its `!` line would be; returns
+    /// [`CommandReply`](crate::results::CommandReply).
+    #[serde(rename = "player.command")]
+    PlayerCommand(PlayerCommandParams),
+}
+
+/// The longest note on an account, in characters.
+pub const NOTE_TEXT_MAX: usize = 500;
+
+/// Parameters of `account.note`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The note, 1 to [`NOTE_TEXT_MAX`] characters.
+    pub text: String,
+}
+
+/// Parameters of `access.deny`: a network or an account, one of the two.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DenyParams {
+    /// An address (`192.0.2.7`) or a network with its prefix (`192.0.2.0/24`, `2001:db8::/32`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// Each address this account logged in from, as kept (`admin.address_days`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountRef>,
+    /// Why, at most [`SANCTION_REASON_MAX`] characters.
+    pub reason: String,
+    /// Minutes it lasts, 1 to [`SANCTION_MINUTES_MAX`]; for good when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
+/// Parameters of `access.undeny`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndenyParams {
+    /// The ban's id (`access.denied`).
+    pub id: u64,
+}
+
+/// Parameters of `access.denied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeniedListParams {
+    /// Lifted and ended bans too.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// Parameters of `player.command`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerCommandParams {
+    /// The account, online.
+    pub account: AccountRef,
+    /// The command line, starting with `!` (`!help` lists them).
+    pub line: ChatText,
+}
+
+/// Checks a network's text: an IPv4 or IPv6 address, with or without a prefix in its range.
+///
+/// # Errors
+///
+/// The rule it breaks.
+pub fn check_network(text: &str) -> Result<(), InvalidValue> {
+    let bad = || {
+        InvalidValue::new("network must be an address, or an address and a prefix (192.0.2.0/24)")
+    };
+    let (address, prefix) = match text.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (text, None),
+    };
+    let address: std::net::IpAddr = address.parse().map_err(|_| bad())?;
+    let most = if address.is_ipv4() { 32 } else { 128 };
+    match prefix.map(str::parse::<u8>) {
+        None => Ok(()),
+        Some(Ok(prefix)) if prefix <= most => Ok(()),
+        Some(_) => Err(bad()),
+    }
+}
+
+/// The days an unused name is kept by `account.reclaim_names` when not given: a year (WIKI,
+/// "Name Reclaim", 2018-01: names unused for over a year were freed).
+pub const RECLAIM_DAYS_DEFAULT: u32 = 365;
+
+/// The fewest days `account.reclaim_names` takes (ours: a month, so an active player's name
+/// is never taken by a slip).
+pub const RECLAIM_DAYS_MIN: u32 = 30;
+
+/// Parameters of `account.rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The new name, 3 to 19 letters, digits or '_' and free of letter case (the game's rules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Free the name instead: the player chooses one at its next login.
+    #[serde(default)]
+    pub next_login: bool,
+}
+
+/// Parameters of `account.reclaim_names`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReclaimParams {
+    /// Days without a login, [`RECLAIM_DAYS_MIN`] and up; [`RECLAIM_DAYS_DEFAULT`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// Free the names; without it the accounts are listed only.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+/// The longest reason of a ban, a mute or a kick and outcome of a spam report, in characters.
+pub const SANCTION_REASON_MAX: usize = 200;
+
+/// The longest a timed ban or mute lasts, in minutes: a year (ours); longer is for good.
+pub const SANCTION_MINUTES_MAX: u32 = 525_600;
+
+/// The latest a `server.shutdown` lands, in seconds: a day (ours).
+pub const SHUTDOWN_SECONDS_MAX: u32 = 86_400;
+
+/// `server.shutdown`'s delay without `seconds`: five minutes (ours).
+pub const SHUTDOWN_SECONDS_DEFAULT: u32 = 300;
+
+/// Parameters of `account.ban`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BanParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Why, for the history (admins only), at most [`SANCTION_REASON_MAX`] characters.
+    pub reason: String,
+    /// Minutes it lasts, 1 to [`SANCTION_MINUTES_MAX`]; for good when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
+/// A kind of chat a mute covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuteChannelName {
+    /// The say channel of the player's world.
+    Say,
+    /// The world channel.
+    World,
+    /// Global channels.
+    Global,
+    /// Club channels.
+    Club,
+    /// Whispers.
+    Whisper,
+}
+
+impl MuteChannelName {
+    /// Every kind, in the order of their names.
+    pub const ALL: [Self; 5] = [
+        Self::Say,
+        Self::World,
+        Self::Global,
+        Self::Club,
+        Self::Whisper,
+    ];
+
+    /// The name as written.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Say => "say",
+            Self::World => "world",
+            Self::Global => "global",
+            Self::Club => "club",
+            Self::Whisper => "whisper",
+        }
+    }
+}
+
+/// Parameters of `account.mute`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MuteParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Why, for the history and the player, at most [`SANCTION_REASON_MAX`] characters.
+    pub reason: String,
+    /// Minutes it lasts, 1 to [`SANCTION_MINUTES_MAX`]; for good when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// The one kind of chat it covers; every kind when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<MuteChannelName>,
+}
+
+/// Where `session.kick` sends a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KickTo {
+    /// Logged off.
+    #[default]
+    Off,
+    /// To the hub.
+    Hub,
+}
+
+/// Parameters of `session.kick`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KickParams {
+    /// The account, online.
+    pub account: AccountRef,
+    /// Off (the default) or to the hub.
+    #[serde(default)]
+    pub to: KickTo,
+    /// The line the player reads first; the official "You have been kicked from world" line
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<ChatText>,
+}
+
+/// Parameters of `reports.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportsListParams {
+    /// Resolved reports too.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// Parameters of `reports.resolve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportResolveParams {
+    /// The report's id (`reports.list`).
+    pub id: u64,
+    /// What came of it, at most [`SANCTION_REASON_MAX`] characters.
+    pub outcome: String,
+}
+
+/// Parameters of `server.say`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerSayParams {
+    /// The line.
+    pub text: ChatText,
+    /// Only this world's players; everyone's when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<WorldRef>,
+}
+
+/// Parameters of `server.motd`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotdParams {
+    /// The line; absent, the message of the day is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ChatText>,
+}
+
+/// Parameters of `server.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockParams {
+    /// Locked (true) or open (false).
+    pub on: bool,
+}
+
+/// Parameters of `server.shutdown`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShutdownParams {
+    /// Seconds until trvd stops, 0 to [`SHUTDOWN_SECONDS_MAX`]; [`SHUTDOWN_SECONDS_DEFAULT`]
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    /// Exit for the service manager to start trvd again (exit status 75).
+    #[serde(default)]
+    pub restart: bool,
+    /// Call the countdown off instead.
+    #[serde(default)]
+    pub cancel: bool,
 }
 
 /// Parameters of `club.show` and `club.disband`.
@@ -1402,6 +1897,30 @@ pub struct MasteryGrantParams {
     pub account: AccountRef,
     /// How much, 1 to [`MASTERY_GRANT_MAX`].
     pub amount: u32,
+    /// Which track; TRV mastery when left out.
+    #[serde(default, skip_serializing_if = "MasteryTrackName::is_trv")]
+    pub track: MasteryTrackName,
+}
+
+/// A mastery track an admin changes (`mastery.grant`, `mastery.set`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasteryTrackName {
+    /// TRV mastery.
+    #[default]
+    Trv,
+    /// Geode mastery (levels 0 to 100).
+    Geode,
+    /// Battle Level, the PvP track (levels 0 to 50).
+    Battle,
+}
+
+impl MasteryTrackName {
+    /// Whether it is TRV mastery, which the wire leaves out.
+    #[must_use]
+    pub fn is_trv(&self) -> bool {
+        *self == Self::Trv
+    }
 }
 
 /// Parameters of `mastery.set`.
@@ -1410,8 +1929,11 @@ pub struct MasteryGrantParams {
 pub struct MasterySetParams {
     /// The account whose player's mastery changes.
     pub account: AccountRef,
-    /// The level, 0 to [`MASTERY_LEVEL_MAX`].
+    /// The level, 0 to [`MASTERY_LEVEL_MAX`] (the track's highest at most).
     pub level: u32,
+    /// Which track; TRV mastery when left out.
+    #[serde(default, skip_serializing_if = "MasteryTrackName::is_trv")]
+    pub track: MasteryTrackName,
 }
 
 /// Parameters of `account.privilege`.
@@ -1547,6 +2069,23 @@ pub struct ChallengeStartParams {
     pub minutes: Option<u32>,
 }
 
+/// Parameters of `pvp.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpOpenParams {
+    /// The mode's key, e.g. `teamdm_3v3`.
+    pub mode: String,
+    /// The PvP map, an archive file's stem (`e_g_pvp_arena[teekaym]`); the data's without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    /// The kills that win, 1 to [`PVP_KILLS_MAX`]; the mode's without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kills: Option<u32>,
+    /// The longest play, 1 to [`PVP_MINUTES_MAX`] minutes; the data's without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
 /// Parameters of `tome.set`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1595,6 +2134,29 @@ pub struct BadgesGrantParams {
     pub group: String,
     /// The tier's rank, 0 Bronze to 6 Trovium.
     pub rank: i64,
+}
+
+/// The most days `titles.grant` gives a name colour for.
+pub const NAME_COLOUR_DAYS_MAX: u32 = 3_650;
+
+/// Parameters of `titles.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitlesGrantParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The title's id in the world's `TitleService` (`metric_enemykills_1`), or `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A name colour, `KPlayerTitleColorType` 1 (Loyalty) to 9 (FishyBlue).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<i64>,
+    /// How many days the name colour lasts, 1 to [`NAME_COLOUR_DAYS_MAX`]; 7 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// Whether the title and the colour are taken instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove: bool,
 }
 
 /// Parameters of `boards.show`.
@@ -2309,6 +2871,8 @@ impl Request {
             Self::MetricsSet(_) => "metrics.set",
             Self::BadgesList(_) => "badges.list",
             Self::BadgesGrant(_) => "badges.grant",
+            Self::TitlesList(_) => "titles.list",
+            Self::TitlesGrant(_) => "titles.grant",
             Self::AdventuresShow(_) => "adventures.show",
             Self::AdventuresGrant(_) => "adventures.grant",
             Self::AdventuresComplete(_) => "adventures.complete",
@@ -2322,6 +2886,8 @@ impl Request {
             Self::ChallengeShow => "challenge.show",
             Self::ChallengeStart(_) => "challenge.start",
             Self::ChallengeStop => "challenge.stop",
+            Self::PvpOpen(_) => "pvp.open",
+            Self::PvpShow => "pvp.show",
             Self::CollectionGrant(_) => "collection.grant",
             Self::CollectionRemove(_) => "collection.remove",
             Self::CollectionList(_) => "collection.list",
@@ -2341,6 +2907,14 @@ impl Request {
             Self::TradeList => "trade.list",
             Self::MarketList(_) => "market.list",
             Self::MarketCancel(_) => "market.cancel",
+            Self::ServerReload => "server.reload",
+            Self::AccountSnapshots(_) => "account.snapshots",
+            Self::AccountRestore(_) => "account.restore",
+            Self::AccountExport(_) => "account.export",
+            Self::AccountDelete(_) => "account.delete",
+            Self::EconomyFlow(_) => "economy.flow",
+            Self::TradeHistory(_) => "trade.history",
+            Self::ClaimsGrantAll(_) => "claims.grant_all",
             Self::ClubList => "club.list",
             Self::ClubShow(_) => "club.show",
             Self::ClubDisband(_) => "club.disband",
@@ -2356,6 +2930,31 @@ impl Request {
             Self::InviteList => "invite.list",
             Self::InviteRevoke(_) => "invite.revoke",
             Self::AccountSetupCode(_) => "account.setup_code",
+            Self::AccountBan(_) => "account.ban",
+            Self::AccountUnban(_) => "account.unban",
+            Self::AccountMute(_) => "account.mute",
+            Self::AccountUnmute(_) => "account.unmute",
+            Self::AccountSanctions(_) => "account.sanctions",
+            Self::SessionKick(_) => "session.kick",
+            Self::ReportsList(_) => "reports.list",
+            Self::ReportsResolve(_) => "reports.resolve",
+            Self::ServerSay(_) => "server.say",
+            Self::ServerMotd(_) => "server.motd",
+            Self::ServerLock(_) => "server.lock",
+            Self::ServerShutdown(_) => "server.shutdown",
+            Self::ServerState => "server.state",
+            Self::ServerBackup => "server.backup",
+            Self::AccountRename(_) => "account.rename",
+            Self::AccountReclaimNames(_) => "account.reclaim_names",
+            Self::AdminRole => "admin.role",
+            Self::AccountRecord(_) => "account.record",
+            Self::AccountNote(_) => "account.note",
+            Self::AccountTradeBlock(_) => "account.trade_block",
+            Self::AccountTradeUnblock(_) => "account.trade_unblock",
+            Self::AccessDeny(_) => "access.deny",
+            Self::AccessUndeny(_) => "access.undeny",
+            Self::AccessDenied(_) => "access.denied",
+            Self::PlayerCommand(_) => "player.command",
         }
     }
 
@@ -2367,6 +2966,12 @@ impl Request {
             Self::Status
             | Self::ServerMetrics
             | Self::ServerNet
+            | Self::AdminRole
+            | Self::AccountRecord(_)
+            | Self::AccessDenied(_)
+            | Self::AccountSanctions(_)
+            | Self::ReportsList(_)
+            | Self::ServerState
             | Self::TelemetryReport(_)
             | Self::TelemetryExport(_)
             | Self::AccountList
@@ -2389,12 +2994,18 @@ impl Request {
             | Self::ProgressionShow(_)
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
+            | Self::TitlesList(_)
             | Self::AdventuresShow(_)
             | Self::GoldenThreadShow(_)
             | Self::BoardsShow(_)
             | Self::ChallengeShow
+            | Self::PvpShow
             | Self::TradeList
             | Self::MarketList(_)
+            | Self::AccountSnapshots(_)
+            | Self::AccountExport(_)
+            | Self::EconomyFlow(_)
+            | Self::TradeHistory(_)
             | Self::ClubList
             | Self::ClubShow(_)
             | Self::ClubDetached
@@ -2439,8 +3050,13 @@ impl Request {
             | Self::WalletGrant(_)
             | Self::StoreGrant(_)
             | Self::ClaimsGrant(_)
+            | Self::ClaimsGrantAll(_)
+            | Self::ServerReload
+            | Self::AccountRestore(_)
+            | Self::AccountDelete(_)
             | Self::MetricsSet(_)
             | Self::BadgesGrant(_)
+            | Self::TitlesGrant(_)
             | Self::AdventuresGrant(_)
             | Self::AdventuresComplete(_)
             | Self::GoldenThreadSet(_)
@@ -2450,6 +3066,7 @@ impl Request {
             | Self::TomeSet(_)
             | Self::ChallengeStart(_)
             | Self::ChallengeStop
+            | Self::PvpOpen(_)
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
@@ -2469,7 +3086,26 @@ impl Request {
             | Self::AuthSignup(_)
             | Self::InviteCreate(_)
             | Self::InviteRevoke(_)
-            | Self::AccountSetupCode(_) => true,
+            | Self::AccountSetupCode(_)
+            | Self::AccountBan(_)
+            | Self::AccountUnban(_)
+            | Self::AccountMute(_)
+            | Self::AccountUnmute(_)
+            | Self::SessionKick(_)
+            | Self::ReportsResolve(_)
+            | Self::ServerSay(_)
+            | Self::ServerMotd(_)
+            | Self::ServerLock(_)
+            | Self::ServerShutdown(_)
+            | Self::ServerBackup
+            | Self::AccountRename(_)
+            | Self::AccountReclaimNames(_)
+            | Self::AccountNote(_)
+            | Self::AccountTradeBlock(_)
+            | Self::AccountTradeUnblock(_)
+            | Self::AccessDeny(_)
+            | Self::AccessUndeny(_)
+            | Self::PlayerCommand(_) => true,
         }
     }
 
@@ -2482,6 +3118,51 @@ impl Request {
     /// An [`AdminError::INVALID_PARAMS`] error naming the rule.
     pub fn validate(&self) -> Result<(), AdminError> {
         let checked = match self {
+            Self::AccountRename(params) if params.name.is_some() == params.next_login => Err(
+                InvalidValue::new("account.rename takes a name or next_login, one of the two"),
+            ),
+            Self::AccountReclaimNames(ReclaimParams {
+                days: Some(days), ..
+            }) if *days < RECLAIM_DAYS_MIN => Err(InvalidValue::new(format!(
+                "days must be at least {RECLAIM_DAYS_MIN}"
+            ))),
+            Self::AccountBan(BanParams {
+                reason, minutes, ..
+            })
+            | Self::AccountTradeBlock(BanParams {
+                reason, minutes, ..
+            })
+            | Self::AccountMute(MuteParams {
+                reason, minutes, ..
+            }) => check_sanction(reason, *minutes),
+            Self::AccountNote(params) => check_note(&params.text),
+            Self::AccessDeny(params) if params.network.is_some() == params.account.is_some() => {
+                Err(InvalidValue::new(
+                    "access.deny takes a network or an account, one of the two",
+                ))
+            }
+            Self::AccessDeny(params) => params
+                .network
+                .as_deref()
+                .map_or(Ok(()), check_network)
+                .and_then(|()| check_sanction(&params.reason, params.minutes)),
+            Self::PlayerCommand(params) if !params.line.as_str().starts_with('!') => Err(
+                InvalidValue::new("a command line starts with '!' (!help lists them)"),
+            ),
+            Self::ReportsResolve(params) => check_reason("outcome", &params.outcome),
+            Self::ServerShutdown(params)
+                if params.cancel && (params.seconds.is_some() || params.restart) =>
+            {
+                Err(InvalidValue::new(
+                    "server.shutdown with cancel takes no seconds or restart",
+                ))
+            }
+            Self::ServerShutdown(ShutdownParams {
+                seconds: Some(seconds),
+                ..
+            }) if *seconds > SHUTDOWN_SECONDS_MAX => Err(InvalidValue::new(format!(
+                "seconds must be 0 to {SHUTDOWN_SECONDS_MAX}"
+            ))),
             Self::WorldReset(params) if !params.confirm => {
                 Err(InvalidValue::new("world.reset requires \"confirm\": true"))
             }
@@ -2552,6 +3233,15 @@ impl Request {
             Self::AccountResetProfile(params) if !params.confirm => Err(InvalidValue::new(
                 "account.reset_profile requires \"confirm\": true",
             )),
+            Self::AccountRestore(params) if !params.confirm => Err(InvalidValue::new(
+                "account.restore requires \"confirm\": true",
+            )),
+            Self::AccountDelete(params) if !params.confirm => Err(InvalidValue::new(
+                "account.delete requires \"confirm\": true",
+            )),
+            Self::EconomyFlow(params) => params.check(),
+            Self::TradeHistory(params) => params.check(),
+            Self::ClaimsGrantAll(params) => params.check(),
             Self::WorldCreate(params)
                 if matches!(
                     params.kind,
@@ -2620,6 +3310,23 @@ impl Request {
                 Err(InvalidValue::new("club must be a club's id, 1 or more"))
             }
             Self::ChallengeStart(params) => check_free_text("key", &params.key),
+            Self::PvpOpen(PvpOpenParams {
+                kills: Some(kills), ..
+            }) if !(1..=PVP_KILLS_MAX).contains(kills) => Err(InvalidValue::new(format!(
+                "kills must be between 1 and {PVP_KILLS_MAX}"
+            ))),
+            Self::PvpOpen(PvpOpenParams {
+                minutes: Some(minutes),
+                ..
+            }) if !(1..=PVP_MINUTES_MAX).contains(minutes) => Err(InvalidValue::new(format!(
+                "minutes must be between 1 and {PVP_MINUTES_MAX}"
+            ))),
+            Self::PvpOpen(params) => check_free_text("mode", &params.mode).and_then(|()| {
+                params
+                    .map
+                    .as_ref()
+                    .map_or(Ok(()), |map| check_free_text("map", map))
+            }),
             Self::AdventuresGrant(params) | Self::AdventuresComplete(params) => {
                 check_free_text("id", &params.id)
             }
@@ -2638,6 +3345,21 @@ impl Request {
             Self::MasteryGrant(params) if !(1..=MASTERY_GRANT_MAX).contains(&params.amount) => Err(
                 InvalidValue::new(format!("amount must be between 1 and {MASTERY_GRANT_MAX}")),
             ),
+            Self::TitlesGrant(params) if params.title.is_none() && params.colour.is_none() => {
+                Err(InvalidValue::new("give a title, a colour or both"))
+            }
+            Self::TitlesGrant(params) if params.colour.is_some_and(|c| !(1..=9).contains(&c)) => {
+                Err(InvalidValue::new("colour must be between 1 and 9"))
+            }
+            Self::TitlesGrant(params)
+                if params
+                    .days
+                    .is_some_and(|days| !(1..=NAME_COLOUR_DAYS_MAX).contains(&days)) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "days must be between 1 and {NAME_COLOUR_DAYS_MAX}"
+                )))
+            }
             Self::MasterySet(params) if params.level > MASTERY_LEVEL_MAX => Err(InvalidValue::new(
                 format!("level must be between 0 and {MASTERY_LEVEL_MAX}"),
             )),
@@ -2827,6 +3549,49 @@ fn redact_values(message: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Checks a ban's or a mute's reason and minutes.
+fn check_sanction(reason: &str, minutes: Option<u32>) -> Result<(), InvalidValue> {
+    check_reason("reason", reason)?;
+    match minutes {
+        Some(minutes) if !(1..=SANCTION_MINUTES_MAX).contains(&minutes) => Err(InvalidValue::new(
+            format!("minutes must be 1 to {SANCTION_MINUTES_MAX}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Checks a note: 1 to [`NOTE_TEXT_MAX`] characters, no control characters.
+fn check_note(text: &str) -> Result<(), InvalidValue> {
+    if text.trim().is_empty()
+        || text.chars().count() > NOTE_TEXT_MAX
+        || text.chars().any(char::is_control)
+    {
+        return Err(InvalidValue::new(format!(
+            "a note must be 1 to {NOTE_TEXT_MAX} characters, without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a reason or an outcome: 1 to [`SANCTION_REASON_MAX`] characters, no control
+/// characters.
+fn check_reason(what: &str, text: &str) -> Result<(), InvalidValue> {
+    if text.trim().is_empty() {
+        return Err(InvalidValue::new(format!("{what} is empty")));
+    }
+    if text.chars().count() > SANCTION_REASON_MAX {
+        return Err(InvalidValue::new(format!(
+            "{what} is longer than {SANCTION_REASON_MAX} characters"
+        )));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(InvalidValue::new(format!(
+            "{what} contains control characters"
+        )));
+    }
+    Ok(())
 }
 
 /// Quotes caller-supplied text for an error message, cut to a short prefix.
@@ -3253,6 +4018,7 @@ mod tests {
                 Request::MasteryGrant(MasteryGrantParams {
                     account: AccountRef::Id(AccountId(3)),
                     amount: 250,
+                    track: MasteryTrackName::Trv,
                 }),
                 json!({"method": "mastery.grant", "params": {"account": 3, "amount": 250}}),
             ),
@@ -3260,8 +4026,10 @@ mod tests {
                 Request::MasterySet(MasterySetParams {
                     account: AccountRef::Id(AccountId(3)),
                     level: 0,
+                    track: MasteryTrackName::Geode,
                 }),
-                json!({"method": "mastery.set", "params": {"account": 3, "level": 0}}),
+                json!({"method": "mastery.set",
+                       "params": {"account": 3, "level": 0, "track": "geode"}}),
             ),
             (
                 Request::CollectionGrant(CollectionParams {
@@ -3378,6 +4146,21 @@ mod tests {
                     {"account": 3, "group": "boxesopened_badge", "rank": 0}}),
             ),
             (
+                Request::TitlesList(account(3)),
+                json!({"method": "titles.list", "params": {"account": 3}}),
+            ),
+            (
+                Request::TitlesGrant(TitlesGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    title: Some("metric_enemykills_1".into()),
+                    colour: Some(9),
+                    days: Some(7),
+                    remove: false,
+                }),
+                json!({"method": "titles.grant", "params":
+                    {"account": 3, "title": "metric_enemykills_1", "colour": 9, "days": 7}}),
+            ),
+            (
                 Request::AdventuresShow(account(3)),
                 json!({"method": "adventures.show", "params": {"account": 3}}),
             ),
@@ -3475,6 +4258,16 @@ mod tests {
             ),
             (Request::ChallengeStop, json!({"method": "challenge.stop"})),
             (
+                Request::PvpOpen(PvpOpenParams {
+                    mode: "teamdm_3v3".into(),
+                    map: None,
+                    kills: Some(5),
+                    minutes: None,
+                }),
+                json!({"method": "pvp.open", "params": {"mode": "teamdm_3v3", "kills": 5}}),
+            ),
+            (Request::PvpShow, json!({"method": "pvp.show"})),
+            (
                 Request::GardenAge(GardenAgeParams {
                     account: AccountRef::Id(AccountId(3)),
                     hours: 4,
@@ -3504,6 +4297,64 @@ mod tests {
                 }),
                 json!({"method": "market.cancel",
                        "params": {"listing": "0f8fad5b-d9cb-469f-a165-70867728950e"}}),
+            ),
+            (Request::ServerReload, json!({"method": "server.reload"})),
+            (
+                Request::AccountSnapshots(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "account.snapshots", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountRestore(crate::operations::RestoreParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    snapshot: 7,
+                    confirm: true,
+                }),
+                json!({"method": "account.restore",
+                       "params": {"account": 3, "snapshot": 7, "confirm": true}}),
+            ),
+            (
+                Request::AccountExport(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "account.export", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountDelete(crate::operations::DeleteParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    confirm: true,
+                }),
+                json!({"method": "account.delete", "params": {"account": 3, "confirm": true}}),
+            ),
+            (
+                Request::EconomyFlow(crate::operations::FlowParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    item: Some(PrefabPath::new("item/crafting/flux").unwrap()),
+                    limit: Some(20),
+                }),
+                json!({"method": "economy.flow",
+                       "params": {"account": 3, "item": "item/crafting/flux", "limit": 20}}),
+            ),
+            (
+                Request::TradeHistory(crate::operations::TradeHistoryParams {
+                    account: None,
+                    limit: None,
+                }),
+                json!({"method": "trade.history", "params": {}}),
+            ),
+            (
+                Request::ClaimsGrantAll(crate::operations::GrantAllParams {
+                    items: vec![crate::operations::Stack {
+                        item: PrefabPath::new("item/crafting/flux").unwrap(),
+                        count: 500,
+                    }],
+                    text: Some("ApologyForTheBugs".into()),
+                    days: Some(7),
+                }),
+                json!({"method": "claims.grant_all",
+                       "params": {"items": [{"item": "item/crafting/flux", "count": 500}],
+                                  "text": "ApologyForTheBugs", "days": 7}}),
             ),
             (Request::ClubList, json!({"method": "club.list"})),
             (
@@ -3575,6 +4426,150 @@ mod tests {
                     days: None,
                 }),
                 json!({"method": "account.setup_code", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountBan(BanParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    reason: "spam".to_owned(),
+                    minutes: Some(60),
+                }),
+                json!({"method": "account.ban",
+                       "params": {"account": 3, "reason": "spam", "minutes": 60}}),
+            ),
+            (
+                Request::AccountUnban(account(3)),
+                json!({"method": "account.unban", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountMute(MuteParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    reason: "spam".to_owned(),
+                    minutes: None,
+                    channel: Some(MuteChannelName::Global),
+                }),
+                json!({"method": "account.mute",
+                       "params": {"account": 3, "reason": "spam", "channel": "global"}}),
+            ),
+            (
+                Request::AccountUnmute(account(3)),
+                json!({"method": "account.unmute", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountSanctions(account(3)),
+                json!({"method": "account.sanctions", "params": {"account": 3}}),
+            ),
+            (
+                Request::SessionKick(KickParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    to: KickTo::Hub,
+                    line: None,
+                }),
+                json!({"method": "session.kick", "params": {"account": 3, "to": "hub"}}),
+            ),
+            (
+                Request::ReportsList(ReportsListParams { all: true }),
+                json!({"method": "reports.list", "params": {"all": true}}),
+            ),
+            (
+                Request::ReportsResolve(ReportResolveParams {
+                    id: 4,
+                    outcome: "muted".to_owned(),
+                }),
+                json!({"method": "reports.resolve", "params": {"id": 4, "outcome": "muted"}}),
+            ),
+            (
+                Request::ServerSay(ServerSayParams {
+                    text: ChatText::new("Back soon").unwrap(),
+                    world: None,
+                }),
+                json!({"method": "server.say", "params": {"text": "Back soon"}}),
+            ),
+            (
+                Request::ServerMotd(MotdParams { text: None }),
+                json!({"method": "server.motd", "params": {}}),
+            ),
+            (
+                Request::ServerLock(LockParams { on: true }),
+                json!({"method": "server.lock", "params": {"on": true}}),
+            ),
+            (
+                Request::ServerShutdown(ShutdownParams {
+                    seconds: Some(600),
+                    restart: true,
+                    cancel: false,
+                }),
+                json!({"method": "server.shutdown",
+                       "params": {"seconds": 600, "restart": true, "cancel": false}}),
+            ),
+            (Request::ServerState, json!({"method": "server.state"})),
+            (Request::ServerBackup, json!({"method": "server.backup"})),
+            (
+                Request::AccountRename(RenameParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    name: Some("Zqnew".to_owned()),
+                    next_login: false,
+                }),
+                json!({"method": "account.rename", "params": {"account": 3, "name": "Zqnew", "next_login": false}}),
+            ),
+            (
+                Request::AccountReclaimNames(ReclaimParams {
+                    days: Some(365),
+                    apply: true,
+                }),
+                json!({"method": "account.reclaim_names", "params": {"days": 365, "apply": true}}),
+            ),
+            (Request::AdminRole, json!({"method": "admin.role"})),
+            (
+                Request::AccountRecord(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "account.record", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccountNote(NoteParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    text: "warned twice".to_owned(),
+                }),
+                json!({"method": "account.note", "params": {"account": 3, "text": "warned twice"}}),
+            ),
+            (
+                Request::AccountTradeBlock(BanParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    reason: "scam".to_owned(),
+                    minutes: None,
+                }),
+                json!({"method": "account.trade_block", "params": {"account": 3, "reason": "scam"}}),
+            ),
+            (
+                Request::AccountTradeUnblock(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "account.trade_unblock", "params": {"account": 3}}),
+            ),
+            (
+                Request::AccessDeny(DenyParams {
+                    network: Some("192.0.2.0/24".to_owned()),
+                    account: None,
+                    reason: "abuse".to_owned(),
+                    minutes: Some(60),
+                }),
+                json!({"method": "access.deny",
+                       "params": {"network": "192.0.2.0/24", "reason": "abuse", "minutes": 60}}),
+            ),
+            (
+                Request::AccessUndeny(UndenyParams { id: 4 }),
+                json!({"method": "access.undeny", "params": {"id": 4}}),
+            ),
+            (
+                Request::AccessDenied(DeniedListParams { all: true }),
+                json!({"method": "access.denied", "params": {"all": true}}),
+            ),
+            (
+                Request::PlayerCommand(PlayerCommandParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    line: ChatText::new("!pickup").unwrap(),
+                }),
+                json!({"method": "player.command", "params": {"account": 3, "line": "!pickup"}}),
             ),
         ]
     }
@@ -3763,8 +4758,13 @@ mod tests {
             "wallet.grant",
             "store.grant",
             "claims.grant",
+            "claims.grant_all",
+            "server.reload",
+            "account.restore",
+            "account.delete",
             "metrics.set",
             "badges.grant",
+            "titles.grant",
             "adventures.grant",
             "adventures.complete",
             "goldenthread.set",
@@ -3774,6 +4774,7 @@ mod tests {
             "tome.set",
             "challenge.start",
             "challenge.stop",
+            "pvp.open",
             "mob.spawn",
             "mob.titan",
             "mob.despawn",
@@ -3792,6 +4793,25 @@ mod tests {
             "invite.create",
             "invite.revoke",
             "account.setup_code",
+            "account.ban",
+            "account.unban",
+            "account.mute",
+            "account.unmute",
+            "session.kick",
+            "reports.resolve",
+            "server.say",
+            "server.motd",
+            "server.lock",
+            "server.shutdown",
+            "server.backup",
+            "account.rename",
+            "account.reclaim_names",
+            "account.note",
+            "account.trade_block",
+            "account.trade_unblock",
+            "access.deny",
+            "access.undeny",
+            "player.command",
         ]
         .into_iter()
         .collect();
@@ -3852,6 +4872,55 @@ mod tests {
 
     #[test]
     fn validation_rules() {
+        // A ban needs a reason and keeps to its minutes; a called-off shutdown takes no time.
+        let ban = |reason: &str, minutes| {
+            Request::AccountBan(BanParams {
+                account: AccountRef::Id(AccountId(1)),
+                reason: reason.to_owned(),
+                minutes,
+            })
+            .validate()
+        };
+        assert!(ban("spam", None).is_ok());
+        assert!(ban("spam", Some(SANCTION_MINUTES_MAX)).is_ok());
+        let deny = |network: Option<&str>, account: Option<u64>| {
+            Request::AccessDeny(DenyParams {
+                network: network.map(str::to_owned),
+                account: account.map(|id| AccountRef::Id(AccountId(id))),
+                reason: "abuse".to_owned(),
+                minutes: None,
+            })
+            .validate()
+        };
+        assert!(deny(Some("192.0.2.7"), None).is_ok());
+        assert!(deny(Some("2001:db8::/32"), None).is_ok());
+        assert!(deny(None, Some(3)).is_ok());
+        assert!(deny(Some("192.0.2.0/33"), None).is_err());
+        assert!(deny(Some("example.com"), None).is_err());
+        assert!(deny(Some("192.0.2.7"), Some(3)).is_err());
+        assert!(deny(None, None).is_err());
+        let command = |line: &str| {
+            Request::PlayerCommand(PlayerCommandParams {
+                account: AccountRef::Id(AccountId(3)),
+                line: ChatText::new(line).unwrap(),
+            })
+            .validate()
+        };
+        assert!(command("!pickup").is_ok() && command("pickup").is_err());
+        assert!(ban(" ", None).is_err());
+        assert!(ban("spam", Some(0)).is_err());
+        assert!(ban(&"x".repeat(SANCTION_REASON_MAX + 1), None).is_err());
+        let shutdown = |seconds, cancel| {
+            Request::ServerShutdown(ShutdownParams {
+                seconds,
+                restart: false,
+                cancel,
+            })
+            .validate()
+        };
+        assert!(shutdown(None, true).is_ok());
+        assert!(shutdown(Some(60), true).is_err());
+        assert!(shutdown(Some(SHUTDOWN_SECONDS_MAX + 1), false).is_err());
         // Experience and levels keep to their ranges.
         let xp = |amount| {
             Request::XpGrant(XpGrantParams {
@@ -3924,6 +4993,7 @@ mod tests {
             Request::MasteryGrant(MasteryGrantParams {
                 account: AccountRef::Id(AccountId(1)),
                 amount,
+                track: MasteryTrackName::Trv,
             })
             .validate()
         };
@@ -3931,6 +5001,7 @@ mod tests {
             Request::MasterySet(MasterySetParams {
                 account: AccountRef::Id(AccountId(1)),
                 level,
+                track: MasteryTrackName::Trv,
             })
             .validate()
         };

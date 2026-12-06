@@ -41,3 +41,26 @@ items:
     lootbox:
       tables_of: item/lootbox/chaoschest
       karma: 10
+  # The owner's Dreadnought Mk IV (2026-12-06): the retired Outlandish Walker Mecha, on the Mk I's 19-part mechquad set
+  # (FACT), so the collection shows a mecha of the Mk I's shape (ours: the closest route, since the client
+  # draws the slot's own prefab). Its ride is a conveyance form (data/conveyance_forms.yaml).
+  - prefab: collections/mount/mechquad_alien
+    key: dreadnought_mk4
+    name:
+      en: Dreadnought Mk IV
+      de: Dreadnought Mk IV
+      fr: Dreadnought Mk IV
+      es: Dreadnought Mk IV
+      pt-br: Dreadnought Mk IV
+      ru: Dreadnought Mk IV
+      hu: Dreadnought Mk IV
+      zh: Dreadnought Mk IV
+    description:
+      en: Darknik's Dreadnought, rebuilt to walk. Mount it to become the Dreadnought on foot, armed with one Worldender nuke; its one-minute cooldown starts when you mount. Mount it again to step out.
+      de: Darkniks Dreadnought, zum Laufen umgebaut. Aufsitzen verwandelt dich zu Fuß in den Dreadnought, bewaffnet mit einer Worldender-Bombe; ihre Abklingzeit von einer Minute beginnt beim Aufsitzen. Erneut aufsitzen, um auszusteigen.
+      fr: Le Dreadnought de Darknik, reconstruit pour marcher. Montez-le pour devenir le Dreadnought à pied, armé d'une bombe Worldender ; son temps de recharge d'une minute commence quand vous montez. Montez-le à nouveau pour en sortir.
+      es: El Dreadnought de Darknik, reconstruido para caminar. Móntalo para convertirte en el Dreadnought a pie, armado con una bomba Worldender; su recarga de un minuto empieza al montar. Móntalo de nuevo para salir.
+      pt-br: O Dreadnought de Darknik, reconstruído para andar. Monte-o para virar o Dreadnought a pé, armado com uma bomba Worldender; a recarga de um minuto começa quando você monta. Monte de novo para sair.
+      ru: Дредноут Дарника, перестроенный для ходьбы. Оседлайте его, чтобы стать Дредноутом на ногах с одной бомбой Worldender; её минутная перезарядка начинается при посадке. Оседлайте снова, чтобы выйти.
+      hu: Darknik Dreadnoughtja, gyaloglásra átépítve. Ülj fel rá, és gyalog Dreadnoughttá válsz egy Worldender bombával; egyperces töltési ideje a felszálláskor indul. Ülj fel újra a kiszálláshoz.
+      zh: Darknik 的无畏战舰，改造为步行形态。骑乘后以无畏战舰形态步行，配备一枚 Worldender 核弹；其一分钟冷却在骑乘时开始。再次骑乘即可退出。

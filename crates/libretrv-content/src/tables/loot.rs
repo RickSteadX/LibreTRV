@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::catalog::{float, int, objects, text};
+use super::catalog::{float, int, objects, strings, text};
 use super::{Appearance, Modifier};
 use crate::binfab;
 use crate::{Error, Install};
@@ -112,17 +112,22 @@ impl AppearancePools {
 /// The weekday Daily Bonus's data.
 pub const DAILY_BONUS_PATH: &str = "prefabs/loot/dailybonus.binfab";
 
-/// The stat rows and claim factors of each weekday's Daily Bonus, [`DAILY_BONUS_PATH`] (FACT,
-/// 103-457: root field 0 holds a day `{0: weekday, Monday 0, ..., 8: effects}`, an effect `{0:
-/// kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0; a `claim` effect's
-/// data `{0: factor, 1: claim key}`, Friday's doubling the challenge claims). The days' loot
-/// tables alone are not read.
+/// The stat rows, claim factors and loot tables of each weekday's Daily Bonus,
+/// [`DAILY_BONUS_PATH`] (FACT, 103-457 and 103-475: root field 0 holds a day `{0: weekday,
+/// Monday 0, ..., 4: its global loot table, 7: its world loot tables, 8: effects}`, an effect
+/// `{0: kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0; a `claim`
+/// effect's data `{0: factor, 1: claim key}`, Friday's doubling the challenge claims). The
+/// tables are names alone (`LootTable_Global_Mon`, ..., Wednesday's `LootTable_World_*`): their
+/// rows were the official server's, which data/loot.yaml's `daily_bonus` gives.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DailyBonuses {
     /// The stat rows by weekday, the days with any.
     pub stats: BTreeMap<i64, Vec<Modifier>>,
     /// The claim factors by weekday, `(claim key, factor)` in file order, the days with any.
     pub claims: BTreeMap<i64, Vec<(String, f32)>>,
+    /// The loot tables by weekday, its global one (f4) then its world ones (f7), the days with
+    /// any.
+    pub tables: BTreeMap<i64, Vec<String>>,
 }
 
 impl DailyBonuses {
@@ -155,6 +160,11 @@ impl DailyBonuses {
             if !claims.is_empty() {
                 bonuses.claims.insert(weekday, claims);
             }
+            let global = Some(text(day, 4)).filter(|table| !table.is_empty());
+            let tables: Vec<String> = global.into_iter().chain(strings(day, 7)).collect();
+            if !tables.is_empty() {
+                bonuses.tables.insert(weekday, tables);
+            }
         }
         bonuses
     }
@@ -175,6 +185,12 @@ impl DailyBonuses {
     #[must_use]
     pub fn on(&self, weekday: i64) -> &[Modifier] {
         self.stats.get(&weekday).map_or(&[], Vec::as_slice)
+    }
+
+    /// The loot tables of `weekday` (Monday 0), its global one first; none for a day without.
+    #[must_use]
+    pub fn tables_on(&self, weekday: i64) -> &[String] {
+        self.tables.get(&weekday).map_or(&[], Vec::as_slice)
     }
 
     /// The factor of claim `key` on `weekday` (Monday 0), 1.0 when the day names none.

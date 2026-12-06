@@ -2,7 +2,14 @@
 //! ([`WorldHost::listed_claims`]), the answer to its look at them ([`WorldHost::claims_seen`]),
 //! its CLAIM and CLAIM ALL ([`WorldHost::claim`], [`WorldHost::claim_all`]), an admin's gift
 //! ([`WorldHost::give_gift`]) and a reward of play, paid or waiting ([`WorldHost::give_claim`]).
+//! A `ClaimTitleColor` pays its name colour (`super::titles`).
+//!
+//! A claim whose items would put its player past a carry limit (`Registry::carry_room`) waits:
+//! a reward is stored waiting, a hidden claim is left for later, and a CLAIM gets
+//! `ClaimFailed (id, 3)` with the line `$Claims_ItemCapReached` in its frame (ours the code; the
+//! line's key is the install's, which no client code reads, so INFERRED the server's).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,6 +26,14 @@ use super::wallet::GiveError;
 use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{Claiming, Cost, GRANT_ITEM, Product, PurchaseRefusal, RewardsData};
+
+/// `ClaimFailed`'s code for a claim past a carry limit (ours: the client shows
+/// `$Claims_InventoryFull` for every code but 1 and 2, FACT `FUN_14058b4e0`), with
+/// [`ITEM_CAP_REACHED`] in the same frame.
+const CAP_REACHED: i64 = 3;
+
+/// The line that tells a claim waits for a carry limit (the install's key, module docs).
+const ITEM_CAP_REACHED: &str = "$Claims_ItemCapReached";
 
 /// An ad-hoc claim's items and text, its row's `adhoc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +92,9 @@ pub(crate) struct Reward<'a> {
     pub(crate) adjust: Option<&'a Adjust<'a>>,
     /// Items given beside the claims' when paid at once, in the same give.
     pub(crate) extra: &'a [(String, u32)],
+    /// Ad-hoc claims given beside them in the same commit, waiting with them or paid with them
+    /// (the Chaos Factor's Credit Pouches).
+    pub(crate) adhoc: &'a [AdHoc],
 }
 
 /// What [`WorldHost::give_claim`] gave, for its caller's frame.
@@ -97,6 +115,8 @@ struct Taken {
     goods: Vec<libretrv_codec::RawMessage>,
     rows: Vec<ClaimRow>,
     doubled: Vec<Doubled>,
+    /// Whether a claim waits for a carry limit ([`ITEM_CAP_REACHED`]).
+    capped: bool,
 }
 
 /// A claim a player's window lists: its key in 0x2E8 f0 (its `seq`), its class, whether it was
@@ -275,6 +295,7 @@ impl WorldHost {
             text: None,
             adjust: None,
             extra: &[],
+            adhoc: &[],
         };
         self.give_claim_with(store, account, reward, marks)
     }
@@ -298,6 +319,7 @@ impl WorldHost {
             text,
             adjust,
             extra,
+            adhoc,
         } = reward;
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let catalog = self.catalog.clone().ok_or(refused)?;
@@ -318,6 +340,14 @@ impl WorldHost {
         }
         let mut templates = keys.iter().filter_map(|key| content.claims.get(key));
         let waits = !rows.is_empty() && !templates.any(|template| template.auto);
+        for adhoc in adhoc {
+            let mut row = ClaimRow {
+                adhoc: serde_json::to_value(adhoc).ok(),
+                ..new_row(now)
+            };
+            row.shown = self.listed(&row).is_some();
+            rows.push(row);
+        }
         if !waits {
             let mut paid = rows.clone();
             paid.iter_mut()
@@ -332,11 +362,16 @@ impl WorldHost {
                 }
                 product.grants.retain(|(_, _, count)| *count > 0);
             }
-            let extra = extra
-                .iter()
-                .map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+            let adhoc = adhoc.iter().flat_map(|adhoc| &adhoc.items);
+            let extra =
+                (extra.iter().chain(adhoc)).map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
             product.grants.extend(extra);
-            match self.grant_inner(store, account, &product, Cost::Claim, marks, &writes) {
+            let given = if self.past_carry_limit(store, account, &product.grants) {
+                Err(GiveError::NoRoom)
+            } else {
+                self.grant_inner(store, account, &product, Cost::Claim, marks, &writes)
+            };
+            match given {
                 Ok(given) => {
                     let added = self.list_new(store, account, paid);
                     let (update, doubled) = (given.update, given.doubled);
@@ -428,6 +463,10 @@ impl WorldHost {
         let hidden = hidden.filter(|row| row.state == UNCLAIMED && !row.shown);
         let (mut goods, mut doubled, mut left) = (Vec::new(), Vec::new(), false);
         for row in hidden.filter(|row| row.expires_at.is_none_or(|end| end > now)) {
+            let grants = self.claim_product(&row).map(|product| product.grants);
+            if self.past_carry_limit(store, account, grants.as_deref().unwrap_or_default()) {
+                return (goods, doubled, true);
+            }
             match self.pay_row(store, account, &row, Cost::Claim, now) {
                 Ok((update, more)) => {
                     goods.extend(update);
@@ -456,6 +495,16 @@ impl WorldHost {
     ) -> Result<(Option<RawMessage>, Option<Doubled>), GiveError> {
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let product = self.claim_product(row).ok_or(refused)?;
+        // A name colour's (a board's prize, `contests`): given first, so that a claim set Claimed
+        // has always paid it; for the template's seconds (ours), worn as a phone's mark is.
+        let colour = (row.template.as_ref())
+            .and_then(|key| self.registry.content().claims.get(key))
+            .and_then(|claim| Some((claim.title_colour?, claim.expires_in)));
+        if let Some((colour, seconds)) = colour {
+            let hours = u32::try_from((seconds.saturating_add(3_599) / 3_600).max(1));
+            let hours = hours.unwrap_or(u32::MAX);
+            self.mark_name(store, account, colour, hours);
+        }
         let write = [ClaimWrite::Set {
             id: &row.id,
             state: CLAIMED,
@@ -508,7 +557,16 @@ impl WorldHost {
                 (row, "ad-hoc".to_owned())
             }
         };
-        let listed = self.listed(&row).ok_or(GiftRefusal::Guarded)?;
+        self.gift_listed(&row)?;
+        row.seq = store.claims().add(account, &row)?;
+        super::progress::audit_progress(store, actor, "claims.grant", account, &note);
+        Ok(self.tell_new_claim(account, &row))
+    }
+
+    /// `row` as a gift's claim lists it: refused when it does not fit its class or would wait
+    /// hidden behind a level.
+    fn gift_listed(&self, row: &ClaimRow) -> Result<Listed, GiftRefusal> {
+        let listed = self.listed(row).ok_or(GiftRefusal::Guarded)?;
         let Val::Obj(element) = &listed.element else {
             return Err(GiftRefusal::Guarded);
         };
@@ -519,14 +577,46 @@ impl WorldHost {
         if matches!(level, Some(Val::Int(level)) if level > 0) {
             return Err(GiftRefusal::Hidden);
         }
-        row.seq = store.claims().add(account, &row)?;
-        super::progress::audit_progress(store, actor, "claims.grant", account, &note);
+        Ok(listed)
+    }
+
+    /// The claim of an admin's gift of `adhoc` to every account (`claims.grant_all`), expiring at
+    /// `expires` (Unix ms), its id and seq left for each account's own.
+    ///
+    /// # Errors
+    ///
+    /// [`GiftRefusal::NoItem`], or one of [`Self::gift_listed`]'s.
+    pub(crate) fn gift_row(&self, adhoc: &AdHoc, expires: i64) -> Result<ClaimRow, GiftRefusal> {
+        let now = self.registry.wall_ms(Instant::now());
+        let items = &self.registry.content().items;
+        if adhoc
+            .items
+            .iter()
+            .any(|(item, _)| items.get(item).is_none())
+        {
+            return Err(GiftRefusal::NoItem);
+        }
+        let row = ClaimRow {
+            adhoc: serde_json::to_value(adhoc).ok(),
+            expires_at: Some(expires),
+            ..new_row(now)
+        };
+        self.gift_listed(&row)?;
+        Ok(row)
+    }
+
+    /// Lists `row`, stored, in the claims window of `account`'s player with the client's toast,
+    /// when that player is in a world of this host; whether it was.
+    pub(crate) fn tell_new_claim(&mut self, account: AccountId, row: &ClaimRow) -> bool {
+        let Some(listed) = self.listed(row) else {
+            return false;
+        };
         let session = self.session_of_account(account);
         let session = session.filter(|session| self.registry.world_of(*session).is_some());
         let Some((session, member)) =
             session.and_then(|session| Some((session, self.members.get_mut(&session)?)))
         else {
-            return Ok(false);
+            return false;
         };
         let listed = Listed {
             key: u64::try_from(row.seq).unwrap_or_default(),
@@ -541,7 +631,7 @@ impl WorldHost {
             Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
             Err(error) => warn!(%error, "a gift's claim could not be told"),
         }
-        Ok(true)
+        true
     }
 
     /// `session`'s player's CLAIM of its claim `id` at `at`, answered in one frame:
@@ -641,6 +731,11 @@ impl WorldHost {
         if row.state != UNCLAIMED || !self.lists(session, row.seq) {
             return Err(0);
         }
+        let grants = self.claim_product(&row).map(|product| product.grants);
+        if self.past_carry_limit(store, account, grants.as_deref().unwrap_or_default()) {
+            taken.capped = true;
+            return Err(CAP_REACHED);
+        }
         match self.pay_row(store, account, &row, Cost::Claimed(session), now) {
             Ok((update, doubled)) => {
                 taken.goods.extend(update);
@@ -663,6 +758,30 @@ impl WorldHost {
             ..row
         });
         Ok(())
+    }
+
+    /// Whether `grants`' items would put `account`'s player past a carry limit, each item's
+    /// counts together (`Registry::carry_room`: its stacks, listings and expansion counted; a
+    /// player in no world and staff pass).
+    fn past_carry_limit(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        grants: &[(i64, String, u32)],
+    ) -> bool {
+        let Some(session) = self.session_of_account(account) else {
+            return false;
+        };
+        let mut adding = BTreeMap::<&str, u64>::new();
+        for (_, item, count) in grants.iter().filter(|(kind, ..)| *kind == GRANT_ITEM) {
+            *adding.entry(item.as_str()).or_default() += u64::from(*count);
+        }
+        adding.into_iter().any(|(item, count)| {
+            let room = self.registry.carry_room(store, session, item);
+            let room =
+                room.inspect_err(|error| warn!(%error, "a claim's carry limit did not read"));
+            room.ok().flatten().is_some_and(|room| room < count)
+        })
     }
 
     /// What `row` gives: its template's claim with its items, or its ad-hoc items; `None` for
@@ -732,6 +851,9 @@ impl WorldHost {
                 Ok(update) => frame.push(update),
                 Err(error) => warn!(%error, "a claim's change could not be told"),
             }
+        }
+        if taken.capped {
+            frame.push(protocol::keyed_world_line(ITEM_CAP_REACHED, &[]));
         }
         frame.extend(answer);
         self.deliver_doubled(session, frame, taken.doubled);

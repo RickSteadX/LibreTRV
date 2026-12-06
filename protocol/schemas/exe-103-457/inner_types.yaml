@@ -195,4 +195,4 @@ SOCIAL_ENTRY:
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
     exe: {ctor: '0x14099f700', vtable: '0x14116fbb0', struct_vtable: '0x1411714a0', schema_builder: '0x1409b7eb0', handlers: ['0x14024e580'], builders: ['0x14024ebf0', '0x14024ed80']}
-  notes: An entry of NM_SOCIAL_LIST, seen only as a wire-23 struct inside its list.
+  notes: An entry of NM_SOCIAL_LIST, as a wire-23 struct inside its list (OBSERVED), or alone in NET_NM as an update (FACT FUN_14024e580).

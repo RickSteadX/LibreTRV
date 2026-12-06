@@ -14,13 +14,47 @@
 //! ([`GemRefusal`]); the rest is rolled.
 
 use libretrv_content::tables::{
-    GemTier, ItemDef, Modifier, WeightedStat, gem_level_reward as reward,
+    GemTier, ItemDef, Modifier, WeightedStat, gem_level_reward as reward, item_rarity,
 };
 
 use crate::WorldContent;
 use crate::gear::stat_kind::{MAGIC_DAMAGE, PHYSICAL_DAMAGE};
 use crate::gear::{Dice, GivenStat, StatKind};
 use crate::inventory::{GemData, GemRoll};
+
+/// The tiers of the empowered gems: from 100 (FACT 103-475, theirs are 109 to 112 and 120 to 123,
+/// the plain gems' below 100).
+const EMPOWERED: std::ops::RangeFrom<i64> = 100..;
+
+/// What the gem badges count of `gem` of `def` (`GemStatsFullyUpgraded` and `GemsFullyUpgraded`:
+/// FACT, "Empowered Gem Stats Fully Upgraded" and "Fully upgrade {0}/{1} max level Stellar Gem
+/// stats to 100%"): its rolled stats whose every fraction is 1, and whether all of its stats are,
+/// for an empowered gem at its tier's highest level, of Stellar rarity (tiers 110 and 121 in
+/// 103-475, FACT) or of a later tier's (Crystal, Mystic: ours, the badge being older than they
+/// are); nothing for any other.
+#[must_use]
+pub fn counts_full(gem: &GemData, def: &ItemDef, content: &WorldContent) -> (u32, bool) {
+    let rarity = gem.rarity.unwrap_or(def.rarity);
+    let stellar = (item_rarity::STELLAR1..=item_rarity::STELLAR5).contains(&rarity)
+        && (rarity - item_rarity::STELLAR1) % 2 == 0;
+    let highest = content
+        .gem_tiers
+        .get(gem.tier)
+        .map(|tier| tier.highest_level);
+    let counted = EMPOWERED.contains(&gem.tier)
+        && (stellar || rarity >= item_rarity::CRYSTAL1)
+        && highest.is_some_and(|highest| gem.level >= highest);
+    if !counted {
+        return (0, false);
+    }
+    let full = |roll: &&GemRoll| {
+        let mut fractions = roll.ups.iter().filter(|up| **up >= 0.0).peekable();
+        fractions.peek().is_some() && fractions.all(|up| *up >= 1.0)
+    };
+    let stats = gem.rolls.iter().filter(full).count();
+    let whole = stats > 0 && stats == gem.rolls.len();
+    (u32::try_from(stats).unwrap_or(u32::MAX), whole)
+}
 
 /// A gem's element, by the colour its prefabs are named by; read by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]

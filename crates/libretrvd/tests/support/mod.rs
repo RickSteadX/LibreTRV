@@ -130,6 +130,9 @@ pub struct Options {
     /// Local account ids whose `!` chat lines are commands (`admin.chat_accounts`); none by
     /// default. A fresh store gives the first account it allows id 1.
     pub chat_accounts: Vec<i64>,
+    /// Local account ids whose `!` chat lines are moderation commands (`admin.moderators`);
+    /// none by default.
+    pub moderators: Vec<i64>,
     /// The mobs `!spawn` brings into being (`libretrvd::world::content::MobCatalog::synthetic` for
     /// the observed births without an install); none by default, as on the placeholder content.
     pub mobs: Option<Arc<libretrvd::world::content::MobCatalog>>,
@@ -165,6 +168,12 @@ pub struct Options {
     pub geode_hub: Option<libretrvd::GeodeHub>,
     /// Who may log in and how; Glyph tickets when `None`.
     pub auth: Option<libretrvd::AuthSettings>,
+    /// The dungeon archive's `poi` folder the coin games and PvP matches read their maps from
+    /// (`world.dungeon_archive`); none by default.
+    pub minigame_archive: Option<PathBuf>,
+    /// A folder of world data files read over the built-in ones (`world.data_dir`); none by
+    /// default.
+    pub data_dir: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -177,6 +186,7 @@ impl Default for Options {
             content: None,
             class_numbering: None,
             chat_accounts: Vec::new(),
+            moderators: Vec::new(),
             mobs: None,
             map_stream: None,
             adventure_stream: None,
@@ -191,6 +201,8 @@ impl Default for Options {
             telemetry_files: false,
             geode_hub: None,
             auth: None,
+            minigame_archive: None,
+            data_dir: None,
         }
     }
 }
@@ -203,6 +215,7 @@ struct Settings {
     content: Arc<libretrvd::HubEntry>,
     class_numbering: Option<libretrvd::ClassNumbering>,
     chat_accounts: Vec<i64>,
+    moderators: Vec<i64>,
     mobs: Option<Arc<libretrvd::world::content::MobCatalog>>,
     map_stream: Option<libretrvd::MapStreamSettings>,
     adventure_stream: Option<libretrvd::MapStreamSettings>,
@@ -216,6 +229,8 @@ struct Settings {
     telemetry: Option<libretrvd::telemetry::TelemetrySettings>,
     geode_hub: Option<libretrvd::GeodeHub>,
     auth: Option<libretrvd::AuthSettings>,
+    minigame_archive: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
 }
 
 /// The hub entry trvd's tests serve unless they bring their own: the synthetic one, whose
@@ -230,6 +245,9 @@ const TELEMETRY_DIR: &str = "telemetry";
 
 /// A running trvd with a file database and an admin socket in temporary directories.
 pub struct Harness {
+    /// Whether the players [`enter`] brings in pass over the badges their world pays on its own
+    /// clock, and the thread steps it completes so ([`Client::badges_aside`]); off by default.
+    pub badges_aside: bool,
     pub dir: TempDir,
     pub sock_dir: TempDir,
     pub db_path: PathBuf,
@@ -266,6 +284,7 @@ impl Harness {
             (None, None) => synthetic_entry(),
         };
         let mut harness = Self {
+            badges_aside: false,
             dir,
             sock_dir: short_tempdir(),
             db_path,
@@ -278,6 +297,7 @@ impl Harness {
                 content,
                 class_numbering: options.class_numbering,
                 chat_accounts: options.chat_accounts,
+                moderators: options.moderators,
                 mobs: options.mobs,
                 map_stream: options.map_stream,
                 adventure_stream: options.adventure_stream,
@@ -291,6 +311,8 @@ impl Harness {
                 telemetry,
                 geode_hub: options.geode_hub,
                 auth: options.auth,
+                minigame_archive: options.minigame_archive,
+                data_dir: options.data_dir,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -304,6 +326,12 @@ impl Harness {
         let mut builder = ServerBuilder::new(keys(), VERSION)
             .build_profile("TEST-BUILD")
             .admin_socket(self.sock_dir.path().join("admin.sock"), None)
+            .moderator_socket(self.sock_dir.path().join("mod.sock"), None)
+            .chat_moderators(
+                (settings.moderators.iter())
+                    .map(|&id| libretrv_store::AccountId(id))
+                    .collect(),
+            )
             .timeouts(settings.timeouts)
             .limits(settings.limits)
             .chat_accounts(
@@ -354,6 +382,12 @@ impl Harness {
         }
         if let Some(geode) = &settings.geode_hub {
             builder = builder.geode_hub(geode.clone());
+        }
+        if let Some(archive) = &settings.minigame_archive {
+            builder = builder.minigame_archive(archive.clone());
+        }
+        if let Some(dir) = &settings.data_dir {
+            builder = builder.data_dir(dir.clone());
         }
         if let Some(auth) = &settings.auth {
             let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -407,6 +441,12 @@ impl Harness {
 
     pub async fn admin(&self) -> AdminClient {
         AdminClient::connect(self.admin_path()).await.unwrap()
+    }
+
+    /// A client of the moderator socket (`admin.mod_socket`).
+    pub async fn moderator(&self) -> AdminClient {
+        let path = self.server().moderator_socket().unwrap();
+        AdminClient::connect(path).await.unwrap()
     }
 
     /// Allows `glyph` with a display name and skips its first-entrance import, so it can log
@@ -506,6 +546,11 @@ impl Harness {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// The running server, taken from the harness (for a test that runs it to its end itself).
+    pub fn take_server(&mut self) -> RunningServer {
+        self.server.take().expect("a running server")
     }
 
     /// Graceful shutdown, bounded by [`TIMEOUT`].
@@ -703,7 +748,14 @@ pub struct Client {
     /// and entity updates, activations aside) is passed over, as their AI runs on its own clock,
     /// and so is what their hits do to the players, who always have health: the hit's health
     /// events and the health updates while it comes back.
-    pub mobs: std::collections::HashSet<u64>,
+    pub mobs: std::collections::BTreeSet<u64>,
+    /// Whether a badge the world pays on its own clock is passed over: its `OnCompletedBadge`, its
+    /// mastery's `GrantExperience` (a `collections/badge/` source), and the store, claims and
+    /// mastery updates of its claim ([`badge_payout`]). An install's subclass badge (15 classes at
+    /// Power Rank 22) is paid at the first think to every account that owns the classes, since
+    /// Geode mastery 1 lifts each class to 24. A thread step the world completes on its clock is
+    /// passed over too: its `OnCompletedObjective` and its 0x23A update.
+    pub badges_aside: bool,
 }
 
 impl Client {
@@ -716,7 +768,8 @@ impl Client {
         Self {
             framed: Box::new(Framed::new(stream, FrameCodec::new(&keys(), Role::Client))),
             inbox: VecDeque::new(),
-            mobs: std::collections::HashSet::new(),
+            mobs: std::collections::BTreeSet::new(),
+            badges_aside: false,
         }
     }
 
@@ -848,7 +901,11 @@ impl Client {
                     if message.type_id == wire::WorldLocalizedNotice::TYPE_ID => {}
                 // The own counters, told on the world's clock: no test waits on them.
                 Some(Read::Message(message)) if counters(&message) => {}
+                // The calendar's effects on the players (the day's, the season's and so on),
+                // put on at a join by the clock: no test waits on them.
+                Some(Read::Message(message)) if calendar_effects(&message) => {}
                 Some(Read::Message(message)) if self.mob_chatter(&message) => {}
+                Some(Read::Message(message)) if self.badges_aside && badge_payout(&message) => {}
                 Some(Read::Message(message)) => return message,
                 Some(Read::Closed) => panic!("the server closed the connection"),
                 None => panic!("no message within {TIMEOUT:?}"),
@@ -926,6 +983,7 @@ impl Client {
                 None => return,
                 Some(Read::Message(message)) if message.type_id == wire::NetKeepalive::TYPE_ID => {}
                 Some(Read::Message(message)) if self.mob_chatter(&message) => {}
+                Some(Read::Message(message)) if self.badges_aside && badge_payout(&message) => {}
                 Some(Read::Message(message)) => {
                     panic!("unexpected message 0x{:08X}", message.type_id)
                 }
@@ -945,11 +1003,70 @@ pub struct AsSession {
     pub resp2_constant: u64,
     /// The `NET_NM` messages up to and with the world assignment, frame by frame.
     pub notices: Vec<Vec<RawMessage>>,
+    /// The friends list that follows them.
+    pub social: wire::NmSocialList,
     pub assignment: WorldAssignment,
 }
 
 /// Whether `message` updates the own counters alone, 0x1F2 and 0x258 (`protocol::metrics_delta`):
 /// the seconds in a world move them at each tally flush, every data/metrics.yaml `flush_every_s`.
+/// Whether `message` is part of a badge's payout or of a thread step's completion, which an older
+/// account's threads make at its first think, their gates met by its done golden thread
+/// ([`Client::badges_aside`]).
+fn badge_payout(message: &RawMessage) -> bool {
+    use libretrvd::world::net_event::{Param, parse_params};
+    if let Ok(event) = wire::WorldNetEvent::from_raw(message) {
+        let badge_source = || {
+            let params = parse_params(&event.params.bytes).unwrap_or_default();
+            params.iter().any(|param| {
+                matches!(param, Param::Text(text) if text.expose().starts_with(b"collections/badge/"))
+            })
+        };
+        return event.event_name == "OnCompletedBadge"
+            || event.event_name == "OnCompletedObjective"
+            || (event.event_name == "GrantExperience" && badge_source());
+    }
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return false;
+    }
+    const TRV_MASTERY: u64 = 0x1c4;
+    let claim = [
+        protocol::STORE_COMPONENT,
+        protocol::CLAIMS_COMPONENT,
+        TRV_MASTERY,
+        protocol::objectives::OBJECTIVES_COMPONENT,
+    ];
+    let run = message.field(1).and_then(|field| field.value.as_bytes());
+    let update = run.and_then(|run| libretrv_entity::UpdateView::parse_lenient(run).ok());
+    update.is_some_and(|update| {
+        update.wires().next().is_some() && update.wires().all(|wire| claim.contains(&wire))
+    })
+}
+
+/// Whether `message` changes a holder's effects (0x102) alone and names an effect of the calendar
+/// (`CalendarData::effects`).
+fn calendar_effects(message: &RawMessage) -> bool {
+    use std::sync::LazyLock;
+    const EFFECTS_COMPONENT: u64 = 0x102;
+    static PATHS: LazyLock<Vec<String>> =
+        LazyLock::new(|| libretrvd::world::content::CalendarData::builtin().effects());
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return false;
+    }
+    let Some(run) = message.field(1).and_then(|field| field.value.as_bytes()) else {
+        return false;
+    };
+    let update = libretrv_entity::UpdateView::parse_lenient(run).ok();
+    let effects = update.is_some_and(|update| {
+        update.wires().next().is_some() && update.wires().all(|id| id == EFFECTS_COMPONENT)
+    });
+    let names = |path: &String| {
+        run.windows(path.len())
+            .any(|bytes| bytes == path.as_bytes())
+    };
+    effects && PATHS.iter().any(names)
+}
+
 fn counters(message: &RawMessage) -> bool {
     if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
         return false;
@@ -1006,12 +1123,38 @@ pub async fn as_login(harness: &Harness, glyph: u64, email: &str) -> Result<AsSe
             break assignment;
         }
     };
+    // The friends list, in a frame of its own after the world's (crate::friends).
+    let frame = conn
+        .read_frame_messages(TIMEOUT)
+        .await
+        .expect("the friends list of the login");
+    let [list] = &frame[..] else {
+        panic!("the friends list alone in its frame");
+    };
+    let Ok(wire::NetNmInner::NmSocialList(social)) = wire::NetNm::from_raw(list).unwrap().inner()
+    else {
+        panic!("not the friends list");
+    };
+    // The profanity filter's word list, in a frame of its own (crate::moderation).
+    let frame = conn
+        .read_frame_messages(TIMEOUT)
+        .await
+        .expect("the word list of the login");
+    let [list] = &frame[..] else {
+        panic!("the word list alone in its frame");
+    };
+    let Ok(wire::NetNmInner::NmWordList(words)) = wire::NetNm::from_raw(list).unwrap().inner()
+    else {
+        panic!("not the word list");
+    };
+    assert_eq!(words.language, "en");
     Ok(AsSession {
         conn,
         resp1,
         followup,
         resp2_constant,
         notices,
+        social,
         assignment,
     })
 }
@@ -1317,6 +1460,8 @@ pub async fn expect_confirm(conn: &mut Client, entity: u64) -> f64 {
 /// A player in game.
 pub struct Player {
     pub glyph: u64,
+    /// The friends list of its login.
+    pub social: wire::NmSocialList,
     pub as_conn: Client,
     pub world: Client,
     pub mapdata: Client,
@@ -1339,6 +1484,7 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
         .await
         .unwrap_or_else(|_| panic!("map-data login refused"));
     let mut conn = world.conn;
+    conn.badges_aside = harness.badges_aside;
     conn.send(
         &wire::WorldChannelJoin {
             channel_id: Some(session.assignment.world_id),
@@ -1365,10 +1511,13 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);
-    // `OnLoginBonus` follows the own line.
+    // The respawn gate open, then `OnLoginBonus`, follow the own line.
+    let gate = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    assert_eq!(reading::parse_respawn_gate(&gate), Some(true));
     conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     Player {
         glyph,
+        social: session.social,
         as_conn: session.conn,
         world: conn,
         mapdata,

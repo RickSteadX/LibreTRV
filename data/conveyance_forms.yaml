@@ -1,0 +1,54 @@
+# Conveyances that put their rider in a form on foot instead of a saddle (docs/flows.md, "Conveyance forms").
+# Mounting one of these mounts gives the rider a polymorph and a no-ride, so its client dismounts and it walks
+# in the form's look. A launcher stands in for one of its class abilities, its cooldown already running.
+# Mounting the same mount again ends the form, and so do death, a world change, logout and a class switch.
+# Tags: FACT (install or exe), OBSERVED (captures), INFERRED, ours.
+#
+# Per row:
+#   key                a short name for logs.
+#   mount              the collectable mount (slot 12) that starts the form when ridden (relative to prefabs/).
+#   form.polymorph     an install 0x1AA effect the form's look goes on as; no other chain may name it, since
+#                      its own fields are replaced (FACT: effects/effect_polymorph is empty and infinite, and no
+#                      prefab names it).
+#   form.look_of       the prefab whose whole look the polymorph copies, sent as its s1 f16: skeleton, animation
+#                      set, rig parts and footsteps, with hat, face and weapon hidden (FACT FUN_14072add0).
+#   form.no_ride       an install 0x300 the form holds, so the client dismounts and refuses rides (FACT
+#                      FUN_140771e20); sent without s1 f0, so its end mounts nothing again.
+#   form.scale         optional: an install 0x156 and its s1 f3 factor, the form's drawn size and box.
+#   launcher.prefab    an install 0x222 item no conveyance attaches, put on the bar in place of the class's item
+#                      of slot_type (1, 2, 3 or 17) while the form holds; its 0x222 s1 is replaced and overridden
+#                      on the wire.
+#   launcher.bullet .. life
+#                      its s1 f1 bullet, f3 speed, f4 gravity, f11 aim lift, f6 cooldown (s), f8 bone and
+#                      f16 bullet life (s).
+#   cooldown_at_mount  seconds of the launcher's cooldown started at the mount, before any shot (0x112 op 1 with
+#                      f8 no reduction; FACT FUN_14065d2e0).
+forms:
+  # The owner's Dreadnought Mk IV (2026-12-06). The mount is the retired Outlandish Walker Mecha (ours: no item,
+  # recipe, box or store product names it; FACT it has the Mk I's 19-part mechquad set), renamed in
+  # custom_items.yaml.
+  - key: dreadnought_mk4
+    mount: collections/mount/mechquad_alien
+    form:
+      polymorph: effects/effect_polymorph
+      # Darknik's Dreadnought, the Shadow Tower titan (FACT: boss_dreadnought rig with 38 parts, 0xB8 f0 3).
+      look_of: npc/shadowtitan/dreadnought
+      # The Dino Tamer's mounting ban (FACT: 0x300, s0 f4 -1).
+      no_ride: abilities/dinotamer/passive_effect_disable_mount
+    launcher:
+      # ours: an install launcher no mount attaches (FACT).
+      prefab: collections/mount/cannon_gyrocar
+      # ours: the class's Ability2 (slot type 3), the slot the Dino Tamer's own form sits at.
+      slot_type: 3
+      # The Worldender nuke, its own blast kept: sphere r 29, 999x physical, knockback 4 (FACT).
+      bullet: abilities/NPC/shadowtitan/dreadnought_worldender_projectile
+      # A high arc: about 60 degrees at a level aim, 21 to 44 blocks (INFERRED from FUN_14065a440's lift).
+      speed: 29
+      gravity: -20
+      lift: 1.73
+      cooldown: 60
+      # FACT: a bone of boss_dreadnought.skeleton, the nuke's own silo.
+      bone: VFX_silo
+      # The projectile's own 0xAE life (FACT 10 s).
+      life: 10
+    cooldown_at_mount: 60

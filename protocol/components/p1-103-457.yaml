@@ -9291,8 +9291,8 @@ classes:
         - {num: 24, type: "string", flags: 0x20, meaning: "the zone's key, a path under `adventure/` or `hub/` (OBSERVED)"}
         - {num: 25, type: "bool", flags: 0x0, default: false, meaning: "UNKNOWN"}
         - {num: 26, type: "float", flags: 0x0, default: 0.0, meaning: "UNKNOWN"}
-        - {num: 27, type: "objectarray", flags: 0x0, element: {type: "object", class: "InvaderData"}, meaning: "UNKNOWN; empty in every descriptor read (OBSERVED)"}
-        - {num: 28, type: "objectarray", flags: 0x0, element: {type: "object", class: "polymorphicobject"}, meaning: "UNKNOWN; empty in every descriptor read (OBSERVED)"}
+        - {num: 27, type: "objectarray", flags: 0x0, element: {type: "object", class: "InvaderData"}, meaning: "the zone's invaders, a prefab and its tags (OBSERVED: the Uplands' `npc/giantlands/giant_radiant_admiral` [`nokillcredit`]; empty in every other zone read); what the client does with it UNKNOWN"}
+        - {num: 28, type: "objectarray", flags: 0x0, element: {type: "object", class: "polymorphicobject"}, meaning: "the zone's `playereffects` objects, f0 effect paths, f1 a bool (OBSERVED: the Uplands' periodic glide reduction, the tutorial's block hints, the hubs' welcome-back effect; empty elsewhere); the server puts the effects on every player in the zone (libretrv_world::zone_effects)"}
         - {num: 29, type: "enum", flags: 0x0, default: 0, meaning: "1: the map draws the dungeons of the zone's cells from a second pair of sprites, picked by the dungeon's f6 (FACT `FUN_1407cd070`); OBSERVED 1 only in the zones of the two-level biome (w2 sections 6 and 9)"}
         - {num: 30, type: "string", flags: 0x0, meaning: "UNKNOWN"}
         - {num: 31, type: "int", flags: 0x0, default: -1, meaning: "UNKNOWN"}

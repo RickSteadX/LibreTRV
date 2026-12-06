@@ -98,6 +98,10 @@ pub fn adhoc_element(row: &ClaimRow, items: &[(String, u32)], text: &str) -> Opt
     for (num, value) in base {
         claim.set_in(0, num, value).ok()?;
     }
+    // An admin's gift to every account ends (`claims.grant_all`; ours, as a template's f8).
+    if let Some(expires) = row.expires_at {
+        claim.set_in(0, 8, time(expires)).ok()?;
+    }
     let element = Obj::new().with(0, Val::Str(ADHOC_CLASS.to_owned()));
     let element = Val::Obj(element.with(1, claim.into_val()));
     claims_body(&[(0, element.clone())]).ok()?;

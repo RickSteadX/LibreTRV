@@ -160,3 +160,71 @@ fn a_generated_spill_stays_when_a_block_beside_it_changes() {
         assert_eq!(shown(&t, pos), was, "{pos:?} stays");
     }
 }
+
+/// The land worlds' fishing pools (`libretrv_world::adventure::pools`, tuning.yaml `land_pools`):
+/// Uber 12's world of seed 0, whose catalog holds a made-up `normal_mix` pool item of each liquid
+/// but lava, lays pools no two within the spacing; each stands at its liquid's surface with air
+/// over it, its column holding the pool's cell and body there as a cell read alone does.
+#[test]
+fn land_worlds_lay_fishing_pools_at_their_liquids_surfaces() {
+    use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
+    use libretrv_world::adventure::pools::LandPools;
+    use libretrv_world::worlds::TierWorld;
+    use libretrv_world::{BlockCatalog, data::Data};
+
+    let liquids = ["chocolate", "plasma", "water"];
+    let paths = liquids.map(|liquid| format!("placeable/fishingpools/{liquid}/normal_mix"));
+    let items = (paths.iter()).map(|path| PlaceableItem {
+        path: path.clone(),
+        material: PlacementMaterial {
+            block_type: 179,
+            flags: 0,
+            value: 0,
+        },
+        places: None,
+    });
+    let items = PlaceableItems {
+        items: items.collect(),
+    };
+    let bodies: Vec<Vec<u8>> = (paths.iter())
+        .map(|path| libretrv_world::adventure::decorations::prefab_body(path))
+        .collect();
+    let bodied = paths.iter().zip(&bodies).map(|(p, b)| (p.as_str(), &b[..]));
+    let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+    let blocks = blocks.with_items(&items).unwrap();
+    let blocks = blocks.with_bodies(bodied, &items).unwrap();
+    let world = TierWorld::new(ZoneLevel::MAX, 0);
+    let ground = AdventureGround::new(world, crate::worlds::template()).unwrap();
+    let ground = ground.with_pools(LandPools::of(Data::builtin(), &blocks));
+    let pools = ground.pools_in([-3_072, -3_072], [3_071, 3_071]);
+    assert!(pools.len() >= 20, "{} pools", pools.len());
+    for (at, pool) in pools.iter().enumerate() {
+        let near = pools[at + 1..].iter().any(|other| {
+            let (dx, dz) = (other.at[0] - pool.at[0], other.at[2] - pool.at[2]);
+            dx * dx + dz * dz < 100
+        });
+        assert!(!near, "{:?} has a pool within 10", pool.at);
+    }
+    for pool in pools.iter().step_by(pools.len() / 6) {
+        let [x, y, z] = pool.at;
+        let under = ground.cell(x, y - 1, z).kind;
+        assert_eq!(ground.cell(x, y + 1, z).kind, 0, "{:?}", pool.at);
+        assert_eq!(ground.cell(x, y, z).kind, 179);
+        let beside = ground.cell(x + 1, y, z).kind;
+        assert!(
+            [19, 70, 80].contains(&beside),
+            "{:?}: {beside} beside",
+            pool.at
+        );
+        assert!(under != 0, "{:?} floats", pool.at);
+        let origin = libretrv_world::column_origin(x, z);
+        let column = ground.column(origin).unwrap();
+        let local = |v: i32, o: i32| usize::try_from(v - o).unwrap();
+        let held = column.cell(local(x, origin[0]), local(y, 0), local(z, origin[1]));
+        assert_eq!(held.map(|cell| cell.kind), Some(179));
+        let records = column.records(local(y, 0) / 16).unwrap();
+        let pos = [x - origin[0], y % 16, z - origin[1]];
+        let body = records.block_entities.iter().find(|r| r.pos == pos);
+        assert_eq!(body.map(|r| &r.body[..]), Some(&pool.body[..]));
+    }
+}

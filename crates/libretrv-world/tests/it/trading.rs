@@ -1072,7 +1072,7 @@ fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
     use libretrv_world::item_limits::ItemLimits;
 
     let dir = tempfile::tempdir().unwrap();
-    let unique = |item: &str| ItemLimits::new([(item.to_owned(), 1)]);
+    let unique = |item: &str| ItemLimits::new([(item.to_owned(), 1, 0)]);
     let at = at_post(&dir.path().join("trade.db"));
     let AtPost { mut t, post, .. } = at;
     t.registry.set_item_limits(unique(SCROLL));

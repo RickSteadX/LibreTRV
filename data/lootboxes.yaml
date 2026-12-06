@@ -29,8 +29,8 @@ amounts:
 # or M alike (INFERRED), of each of the colour's elements; without _nodust each element's dust too, and its sparks from
 # the colour's `sparks` tier on (FACT, the boxes' text). The gems take `split.gem`, the dust and sparks `split.dust`,
 # each row of a share alike; a dust row gives `dust`'s amount of the highest tier at or below N, the material default
-# below 5. A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated
-# gems (FACT).
+# below 5. A tier with no plain gem gives the concentrated gems of it (ours): the cosmic tiers 49 to 52 have only
+# concentrated gems (FACT), so the opal boxes 8 to 10 give those.
 gem_tiers:
   src: OBSERVED  # the rows: tier2_generic gave red_t2, tier9_generic yellow_t9_concat3, _t8_concat4; their shares ours
   split: {gem: 80, dust: 20}   # OBSERVED: 5 tier-5 opens gave four gems and one dust; the fit ours
@@ -46,6 +46,16 @@ gem_tiers:
     yellow: {elements: [air], sparks: 10}
     generic: {elements: [fire, water, air], sparks: 10}   # "Can not contain Cosmic Gems."
     opal: {elements: [cosmic], sparks: 52}
+
+# The tables made of every item an item tag marks, one of each alike (ours, the weights). The title boxes
+# (item/lootbox/titles, titles_gold: "Contains a random Title"): their tier tags lockbox_titles_common, _uncommon and
+# _rare (FACT, the box) draw the title items tagged lootbox_title, _uncommon and _rare (FACT, the 0xD4 tags of
+# item/consumable/titles/*; INFERRED the pairing by name).
+tagged:
+  lockbox_titles_common: {src: INFERRED, tag: lootbox_title}
+  lockbox_titles_uncommon: {src: INFERRED, tag: lootbox_title_uncommon}
+  # The 5-star title (item/consumable/titles/lootbox_titles_5star) stays out: the owner's decision 16.
+  lockbox_titles_rare: {src: INFERRED, tag: lootbox_title_rare, except: [item/consumable/titles/lootbox_titles_5star]}
 
 # The ring boxes (0x31C): the entity a box's use spawns carries the tag ring<Rarity><Stat>
 # (FACT), and the box gives a generated ring, sent whole as every official ring came (OBSERVED, S1: 12 of 12), of the
@@ -88,7 +98,8 @@ pinatas:
   tags:
     springpinata:   # Spring Pinatas
       src: FACT
-      items: [item/pinata_spring, item/pinata_spring_notrade]
+      items: [item/pinata_spring, item/pinata_spring_notrade, item/consumable/mastery/pinata_partybomb_spring,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 10, item: item/unlocker/recipe_springpinata}
@@ -105,7 +116,8 @@ pinatas:
         - {p: 100, table: pinata_spring_common, n: [100, 100]}
     summerpinata:   # Summer Pinatas
       src: FACT
-      items: [item/pinata_summer, item/pinata_summer_notrade]
+      items: [item/pinata_summer, item/pinata_summer_notrade, item/consumable/mastery/pinata_partybomb_summer,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 10, item: item/unlocker/recipe_summerpinata}
@@ -122,7 +134,8 @@ pinatas:
         - {p: 100, table: pinata_summer_common, n: [100, 100]}
     shadowsevepinata:   # Autumn Pinatas: no recipe, no anyone stash
       src: FACT
-      items: [item/pinata_shadowseve, item/pinata_shadowseve_notrade]
+      items: [item/pinata_shadowseve, item/pinata_shadowseve_notrade, item/consumable/mastery/pinata_partybomb_autumn,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 0.03, item: item/mount/pinata_halloween}
@@ -136,7 +149,8 @@ pinatas:
         - {p: 100, table: pinata_summer_common, n: [100, 100]}
     winterpinata:   # Winter Pinatas
       src: FACT
-      items: [item/pinata_winter, item/pinata_winter_notrade]
+      items: [item/pinata_winter, item/pinata_winter_notrade, item/consumable/mastery/pinata_partybomb_winter,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 5, item: item/unlocker/recipe_winterpinata}
@@ -151,7 +165,8 @@ pinatas:
         - {p: 100, table: pinata_winter_common, n: [100, 100]}
     pinata:   # Party Animals
       src: FACT
-      items: [item/pinata_version1, item/pinata_version1_notrade]
+      items: [item/pinata_version1, item/pinata_version1_notrade, item/consumable/mastery/pinata_partybomb_basic,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 0.03, item: item/mount/pinata}
@@ -167,7 +182,7 @@ pinatas:
         - {p: 100, table: pinata_party_common, n: [100, 100]}
     crystalpinata:   # Crystal Pinatas
       src: FACT
-      items: [item/pinata_crystal_notrade]
+      items: [item/pinata_crystal_notrade, item/consumable/mastery/pinata_partybomb_crystal]
       anyone:
         - {p: 0.01, item: item/dragon/egg/pinata_notrade}
         - {p: 0.06, table: pinata_crystal_rares}
@@ -178,7 +193,8 @@ pinatas:
         - {p: 100, table: pinata_crystal_common, n: [100, 100]}
     valentinespinata:   # Romancing Pinatas
       src: FACT
-      items: [item/pinata_valentines_notrade]
+      items: [item/pinata_valentines_notrade, item/consumable/mastery/pinata_partybomb_valentines,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.03, item: item/mount/pinata_valentines}
         - {p: 0.03, item: item/pet/fae_cupid}
@@ -191,7 +207,8 @@ pinatas:
         - {p: 100, table: pinata_summer_common, n: [100, 100]}
     stqubeslickpinata:   # Shamrockin' Pinatas
       src: FACT
-      items: [item/pinata_stqubeslick_notrade]
+      items: [item/pinata_stqubeslick_notrade, item/consumable/mastery/pinata_partybomb_stqubeslick,
+              item/pinata_partybomb]
       anyone:
         - {p: 0.03, item: item/mount/pinata_stqubeslick}
         - {p: 0.03, item: item/pet/wheel_springflower}
@@ -206,7 +223,7 @@ pinatas:
     # the chances ours, the others' 5 as the styled pinatas' above, the thrower's 40 with it about 9 in 21.
     starbarpinata:
       src: OBSERVED
-      items: [item/pinata_starbar_notrade]
+      items: [item/pinata_starbar_notrade, item/consumable/mastery/pinata_partybomb_starbar]
       anyone:
         - {p: 5, table: pinata_starbar_styles, src: ours}
         - {p: 100, table: pinata_starbar_common, n: [10, 10]}
@@ -219,7 +236,7 @@ pinatas:
     # The others' chances ours, as Starglint's and Party Animals'; the thrower's with them about 3 and 1 in 17.
     clubitpinata:
       src: OBSERVED
-      items: [item/pinata_clubit, item/pinata_clubit_notrade]
+      items: [item/pinata_clubit, item/pinata_clubit_notrade, item/consumable/mastery/pinata_partybomb_clubit]
       anyone:
         - {p: 0.03, item: item/mount/pinata_clubit, src: ours}
         - {p: 5, table: pinata_clubit_styles, src: ours}
@@ -247,6 +264,128 @@ pinatas:
         - {p: 1.5, table: gardening_popper_rares}   # the string's group; its seven lines say 0.29 % each, 2.03 % in all
         - {p: 15, table: gardening_popper_recipes}
         - {p: 50, table: gardening_popper_seeds}
+    # Primal Paragon Piñatas, one from each prime Paragon level (rolls below). Its Golden Signatory Ring Box for the
+    # Thrower, 0.02 %, is a ring box: left out.
+    prestigepinata:
+      src: FACT
+      items: [item/pinata_prestige, item/consumable/mastery/pinata_partybomb_prestige]
+      anyone:
+        - {p: 0.025, item: item/crafting/prestige_collection}   # Paragon's Mark
+        - {p: 0.03, item: item/mount/pinata_prestige}
+        - {p: 0.125, item: item/unlocker/style_prestige}
+        - {p: 1.25, item: item/lootbox/prestige_prime}          # Primal Paragon Cube
+        - {p: 10, item: item/currency/prestige/basic}           # Trovian Loop
+        - {p: 100, table: pinata_prestige_common, n: [10, 10]}
+      thrower:
+        - {p: 0.005, item: item/wings/prestige_02}              # Primal Paragon Wings
+        - {p: 0.02, item: item/aura/aura_stellar_prestige_01}   # Paragon Aura: Helm
+        - {p: 0.1, item: item/aura/prestige_01}                 # Paragon Aura: Weapon
+        - {p: 0.2, item: item/crafting/prestige_collection}
+        - {p: 0.5, item: item/unlocker/style_prestige}
+        - {p: 1, item: item/mount/pinata_prestige}
+        - {p: 5, item: item/lootbox/prestige_prime}
+        - {p: 33, item: item/currency/prestige/basic}
+        - {p: 100, table: pinata_prestige_common, n: [100, 100]}
+    # A tag's items take its Compressed (party bomb) item too, whose throw bears five of its creature (FACT, each
+    # bomb's 0x226 and text), and the Pinata Party Popper, whose throw bears ten kinds (FACT). The five piñatas below
+    # have no odds in their text (FACT): their items WIKI where named (fandom NPC pages), laid out as the Party
+    # Animals' odds (FACT: egg 0.01 / 0.2, mount 0.03 / 2, helm 5 for the thrower), the chances not in that string ours.
+    # Shadow Pinatas: "the same set of items as most pinatas but are doubled" (WIKI).
+    shadowpinata:
+      src: WIKI
+      items: [item/pinata_shadow, item/pinata_shadow_notrade, item/consumable/mastery/pinata_partybomb_shadow,
+              item/pinata_partybomb]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 0.03, item: item/mount/pinata_shadow, src: FACT}
+        - {p: 10, item: item/unlocker/style_shadow, src: ours}   # the wiki's "Shadow Style Surprise"
+        - {p: 100, table: pinata_shadow_common, n: [20, 20]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 2, item: item/mount/pinata_shadow, src: FACT}
+        - {p: 1, item: item/crafting/pearl, src: FACT}
+        - {p: 5, gear: {item: equipment/helm_pinata_shadow}, src: FACT}
+        - {p: 25, item: item/unlocker/style_shadow, n: [1, 2], src: ours}
+        - {p: 100, table: pinata_shadow_common, n: [140, 140]}   # the wiki's 20-140
+    # Mastery Pinatas: Flux 100, Formicite 30, Infinium 30, the two stashes, the helm, the mount and the egg (WIKI).
+    masterypinata:
+      src: WIKI
+      items: [item/pinata_mastery, item/consumable/mastery/pinata_partybomb_mastery, item/pinata_partybomb]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 0.03, item: item/mount/pinata_mastery, src: FACT}
+        - {p: 5, item: item/unlocker/style_omni, src: ours}    # Super Style Stash
+        - {p: 5, item: item/unlocker/recipe_omni, src: ours}   # Super Recipe Stash
+        - {p: 100, table: pinata_mastery_common_anyone, src: ours}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 2, item: item/mount/pinata_mastery, src: FACT}
+        - {p: 5, gear: {item: equipment/helm_pinata_mastery}, src: FACT}
+        - {p: 25, item: item/unlocker/style_omni, src: ours}
+        - {p: 25, item: item/unlocker/recipe_omni, src: ours}
+        - {p: 100, table: pinata_mastery_common}
+    # Celebratory Pinatas: Pinata Coins 1-3 and a Confetti Ball, the Pinhead and the mount (WIKI); no egg tag (FACT).
+    trovepinata:
+      src: WIKI
+      items: [item/pinata_trove, item/pinata_partybomb]
+      anyone:
+        - {p: 0.03, item: item/mount/pinata_trove, src: ours}
+        - {p: 1, gear: {item: equipment/helm_pinata_trove}, src: ours}
+        - {p: 100, table: pinata_trove_common}
+      thrower:
+        - {p: 2, item: item/mount/pinata_trove, src: ours}
+        - {p: 5, gear: {item: equipment/helm_pinata_trove}, src: ours}
+        - {p: 100, table: pinata_trove_common}
+    # Yaba-Nata Pinatas: "some materials for Mystic gear, along with other surprises" (FACT text); which materials is
+    # UNKNOWN, so the Party Animals' commons (ours), its Pin Head and mount (FACT items).
+    birdshadowpinata:
+      src: ours
+      items: [item/pinata_birdshadow_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 0.03, item: item/mount/pinata_birdshadow}
+        - {p: 1, item: item/equipment/equipment_helm_pinata_birdshadow}
+        - {p: 100, table: pinata_party_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade, src: FACT}
+        - {p: 2, item: item/mount/pinata_birdshadow}
+        - {p: 5, item: item/equipment/equipment_helm_pinata_birdshadow}
+        - {p: 100, table: pinata_party_common, n: [100, 100]}
+    # Pinzatas: "make it give up all the secrets and those shiny Pinzoins!" (FACT text): Pinzoins beside the Party
+    # Animals' commons, the counts ours.
+    aprilfools2026_pinata:
+      src: ours
+      items: [item/pinata_april2026]
+      anyone:
+        - {p: 100, item: item/currency/events/april2026_pinzoin, n: [5, 10]}
+        - {p: 100, table: pinata_party_common, n: [10, 10]}
+      thrower:
+        - {p: 100, item: item/currency/events/april2026_pinzoin, n: [50, 100]}
+        - {p: 100, table: pinata_party_common, n: [100, 100]}
+
+# The loot rolls of an effect's tag that no piñata names (libretrv_world::lootbox roll_tag), each row its own roll as a
+# piñata's; a class_item row gives the item of the player's active class, `{class}` its key. A Paragon level's claim
+# gives an item whose use effect rolls its tag at once (FACT, effects/prestige/levelup_*_personal_loot_roll and their
+# 0xD4); the tables were the server's (UNKNOWN). prestigebasicpersonal, every other level's, has none: WIKI names only
+# its Trovian Loop.
+rolls:
+  # A prime Paragon level's. WIKI: "most of the items from the Primal Paragon Pinatas (generally at a higher drop
+  # chance), but will not drop ore, glim, flux, the style unlockers or Primal Paragon Pinata mount", rarely a Cube, and
+  # extremely rarely a Golden Signatory ring box (a ring box, left out). Ours: the piñata thrower's chances doubled.
+  prestigeprimepersonal:
+    - {p: 0.01, item: item/wings/prestige_02}
+    - {p: 0.04, item: item/aura/aura_stellar_prestige_01}
+    - {p: 0.2, item: item/aura/prestige_01}
+    - {p: 0.4, item: item/crafting/prestige_collection}
+    - {p: 10, item: item/lootbox/prestige_prime}
+    - {p: 66, item: item/currency/prestige/basic}
+  # Prime Time's on every Paragon level (data/rewards.yaml paragon): "All Paragon Levels have a chance to grant Primal
+  # Loops or Mystic Loops for your active class", the Mystic "when in Long Shade Difficulty (15) worlds" (FACT, the
+  # welcome text). Ours the 17 %: 168 of every 1,000 levels are prime, so that it doubles a class's Primal Loops.
+  paragon_prime_time:
+    - {p: 17, class_item: "item/currency/prestige/{class}", n: [1, 1]}
+  paragon_prime_time_long_shade:
+    - {p: 17, class_item: "item/currency/prestige/{class}_mystic", n: [1, 1]}
 
 tables:
   # Chaos Chest, its Common 86 % (the odds string, $Store_Lootbox_Probabilities_Desc).
@@ -942,8 +1081,8 @@ tables:
       - {p: 45, item: item/wings/pegasus_shadow}
       - {p: 45, item: item/dragon/egg/darkshield_notrade_fragment}
       - {p: 10, item: item/mount/pegasus_shadow_notrade}    # Princey McEvilface
-  # Leaderboard Reward Chest (dailychest): the document's lists at its figures, the 3-day Patron left out (trvd has
-  # none); the Very Rare megas are the Loot Collector's items.
+  # Leaderboard Reward Chest (dailychest): the document's lists at its figures; the Very Rare megas are the Loot
+  # Collector's items.
   lockbox_daily_leaderboard_chest_common:
     src: DOC-COMMUNITY
     rows:
@@ -967,6 +1106,7 @@ tables:
       - {p: 0.18, item: item/unlocker/class}                # Class Coin
       - {p: 0.18, item: item/unlocker/inventory}            # Inventory Expander
       - {p: 0.18, item: item/gem/booster/booster5, n: [1, 1]} # Ninth Life
+      - {p: 0.18, item: item/unlocker/patron_3}             # 3 Day Patron Pass (ours: the tradable coin, as the rest)
       - {p: 0.025, item: item/crafting/decon_megapinata}
       - {p: 0.025, item: item/crafting/decon_megadragoncoin}
       - {p: 0.025, item: item/crafting/decon_megachaoschest}
@@ -1038,6 +1178,39 @@ tables:
   lockbox_snowfestrare:
     src: DOC-COMMUNITY
     rows: [{p: 1, item: item/mount/ball_snowman_playful}, {p: 1, item: item/magrider/snowfest_santasleigh}]
+  # Turkeytopia's boxes, which mobs and chests drop in November (data/events.yaml `loot`): the Turkeytopia Mystery Box
+  # (holiday/thanksgiving) and the Plumed Chest (event/november2023), whose common tier is the Mystery Box's (FACT the
+  # tiers). The lists trovesaurus's (Plumed's Flux 15-30 against the shared table's 10-30, the table's kept); even
+  # weights ours.
+  lockbox_thanksgiving_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/pumpkin, n: [1, 5]}
+      - {p: 1, item: item/crafting/eye, n: [8, 8]}
+      - {p: 1, item: item/crafting/flux, n: [10, 30]}
+      - {p: 1, item: item/crafting/warpseed, n: [15, 15]}
+  lockbox_thanksgiving_uncommon: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/unlocker/recipe_thanksgiving}]}
+  lockbox_thanksgiving_rare:
+    src: DOC-COMMUNITY
+    rows: [{p: 1, item: item/mount/ball_thanksgiving_turkey}, {p: 1, item: item/magrider/thanksgiving_turkey}]
+  lockbox_event_november2023_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_bow}      # Gobbler Hunter
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_fist}     # Friendsgiving Talons
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_melee}    # Friendsgiving Fork
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_spear}    # Carving Fork
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_staff}    # Gobbler-saw
+      - {p: 1, item: item/equipment/equipment_weapon_november2023_turkey_pistol}   # Gobbler Gun
+      - {p: 1, item: item/equipment/equipment_helm_november2023_turkey}            # Feathered Gobbler Headband
+  lockbox_event_november2023_rare:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/tome/meteorite}                                # Meteoric Manual
+      - {p: 1, item: item/tome/bleachedbone}                             # Book of Bones
+      - {p: 1, item: item/pet/wheel_rolodex}                             # Rolling Rolodex
+      - {p: 1, item: item/unlocker/events/nov2023_stickybomb_turkey}     # Gobbler Bomb
+      - {p: 1, item: item/unlocker/events/nov2023_rubberbomb_cranberry}  # Bouncing Cranberry Sauce
   # The Nightmare and Haunted Mystery Boxes (shadowseve, shadowseve2017) share the Haunted's lists: a Shadow's Eve
   # Recipe or a Shadow's Eve Adventurer Chest / 5 chests, a Pumpkin Head or a Zombie Mask, rolled; their rares their
   # text's (FACT): Samantha, Sameowntha; Colossal Chiropteran, Uncanny Coffin.
@@ -1186,6 +1359,20 @@ tables:
       - {p: 33.33, item: item/crafting/flux}
       - {p: 33.33, item: item/crafting/warpseed}
       - {p: 33.33, item: item/crafting/ore_common}
+  pinata_prestige_common:   # Primal Paragon Piñatas' Common, the thrower's and anyone's alike
+    src: FACT
+    rows:
+      - {p: 50, item: item/crafting/veridium}           # Veridium Ore
+      - {p: 12.5, item: item/crafting/ore_cinnabar}
+      - {p: 12.5, item: item/crafting/nitro_glitterine}
+      - {p: 12.5, item: item/crafting/warpseed}         # Glim
+      - {p: 12.5, item: item/crafting/flux}
+  # The Primal Paragon Cube's one tier: "Contains 1 Primal Loop for the currently active class when opened." (FACT, the
+  # odds string)
+  lockbox_prestige_prime_common:
+    src: FACT
+    rows:
+      - {p: 100, class_item: "item/currency/prestige/{class}", n: [1, 1]}
   pinata_crystal_common:
     src: FACT
     rows:
@@ -1444,3 +1631,548 @@ tables:
       - {p: 1, item: item/plantseed/tome_gardening_gemdustred}
       - {p: 1, item: item/plantseed/tome_gardening_gemdustyellow}
       - {p: 1, item: item/plantseed/tome_gardening_gemdustopal}
+  # Locked Adventurine Strongbox (adventure/ugc_adventure_box, _notrade): its one rule a Key of tiers 1 to 2 (FACT), so
+  # the split's 13 to 1. Uncommon: the 30 the wiki lists (WIKI, trovesaurus' paths), its four seasonal goat allies
+  # ("Uncommon (Seasonal)") left out (ours: no season served for them). Rare: the 16 costumes, tradable from the
+  # tradable box and untradable from the other (WIKI). Even within a tier (ours: "one of the following").
+  lockbox_ugc_adventurine_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/mount/pwny_reddragon}
+      - {p: 1, item: item/mount/pwny_greendragon}
+      - {p: 1, item: item/mount/foxspirit_basic}
+      - {p: 1, item: item/mount/raptor_cranewhite}
+      - {p: 1, item: item/mount/iguana}
+      - {p: 1, item: item/mount/iguana_gila}
+      - {p: 1, item: item/mount/carpet_rayblue}
+      - {p: 1, item: item/mount/carpet_raygreen}
+      - {p: 1, item: item/mount/spider_fae}
+      - {p: 1, item: item/mount/ball_faespider}
+      - {p: 1, item: item/mount/cat_pandared}
+      - {p: 1, item: item/mount/cat_pandafae}
+      - {p: 1, item: item/mount/ball_dragonchub}
+      - {p: 1, item: item/mount/raptor_dragon_greenlong}
+      - {p: 1, item: item/mount/griffon_mech2}
+      - {p: 1, item: item/mount/caterpillar_sushishrimp}
+      - {p: 1, item: item/mount/caterpillar_sushidragon}
+      - {p: 1, item: item/mount/raptor_budgie_blue}
+      - {p: 1, item: item/mount/raptor_budgie_pink}
+      - {p: 1, item: item/mount/raptor_phoenixfire}
+      - {p: 1, item: item/mount/raptor_phoenixbale}
+      - {p: 1, item: item/mount/ball_eggster_choc}
+      - {p: 1, item: item/mount/ball_eggster_ribbon}
+      - {p: 1, item: item/mount/horse_cookiephant_pink}
+      - {p: 1, item: item/mount/horse_cookiephant_blue}
+      - {p: 1, item: item/mount/spider_lovebug}
+      - {p: 1, item: item/pet/mug_eggnog}
+      - {p: 1, item: item/pet/qubesly_resistor}
+      - {p: 1, item: item/pet/qubesly_yeti}
+      - {p: 1, item: item/dragon/egg/toyblock}                # Block Dragon Egg Fragment
+  lockbox_ugc_adventurine_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/skin/knight_enforcederadicator}
+      - {p: 1, item: item/skin/gunslinger_gumball}
+      - {p: 1, item: item/skin/faetrickster_necrotrickster}
+      - {p: 1, item: item/skin/dracolyte_pyromagical}
+      - {p: 1, item: item/skin/neonninja_evilmonkey}
+      - {p: 1, item: item/skin/candybarbarian_demonicinferno}
+      - {p: 1, item: item/skin/icemage_warlockwind}
+      - {p: 1, item: item/skin/shadowhunter_blueranger}
+      - {p: 1, item: item/skin/pirate_lord_cold}
+      - {p: 1, item: item/skin/adventurer_chaotic}
+      - {p: 1, item: item/skin/tombraiser_rabbit}
+      - {p: 1, item: item/skin/lunarlancer_hydrakken}
+      - {p: 1, item: item/skin/spirittank_starforger}
+      - {p: 1, item: item/skin/chloromancer_chronomancer}
+      - {p: 1, item: item/skin/dinotamer_fabricator}
+      - {p: 1, item: item/skin/crimefighter_ignis}
+  lockbox_ugc_adventurine_rare_notrade:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/skin/knight_enforcederadicator_notrade}
+      - {p: 1, item: item/skin/gunslinger_gumball_notrade}
+      - {p: 1, item: item/skin/faetrickster_necrotrickster_notrade}
+      - {p: 1, item: item/skin/dracolyte_pyromagical_notrade}
+      - {p: 1, item: item/skin/neonninja_evilmonkey_notrade}
+      - {p: 1, item: item/skin/candybarbarian_demonicinferno_notrade}
+      - {p: 1, item: item/skin/icemage_warlockwind_notrade}
+      - {p: 1, item: item/skin/shadowhunter_blueranger_notrade}
+      - {p: 1, item: item/skin/pirate_lord_cold_notrade}
+      - {p: 1, item: item/skin/adventurer_chaotic_notrade}
+      - {p: 1, item: item/skin/tombraiser_rabbit_notrade}
+      - {p: 1, item: item/skin/lunarlancer_hydrakken_notrade}
+      - {p: 1, item: item/skin/spirittank_starforger_notrade}
+      - {p: 1, item: item/skin/chloromancer_chronomancer_notrade}
+      - {p: 1, item: item/skin/dinotamer_fabricator_notrade}
+      - {p: 1, item: item/skin/crimefighter_ignis_notrade}
+  # Adventurer's Lunchbox (adventure_lunchbox), one tag for every tier: the three foods the wiki lists, one each, even
+  # (WIKI the items; ours the odds).
+  lootbox_adventure_lunchbox:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/food/adventure_flask, n: [1, 1]}      # Fruit Milk
+      - {p: 1, item: item/food/adventure_movespeed, n: [1, 1]}  # Adventchable
+      - {p: 1, item: item/food/adventure_mining, n: [1, 1]}     # Pine Butter n Jam
+  # Lesser Geodian Topside Cache (geode/geodevug_lesser): the wiki's tiers and counts (WIKI, trovesaurus alike), even
+  # within a tier (ours).
+  lockbox_geodevug_lesser_common: {src: WIKI, rows: [{p: 1, item: item/crafting/crystalline_core, n: [1, 1]}]}
+  lockbox_geodevug_lesser_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/crystalline_core, n: [5, 5]}
+      - {p: 1, item: item/crafting/forge_fragment, n: [10, 10]}
+      - {p: 1, item: item/crafting/pearl, n: [1, 1]}
+  lockbox_geodevug_lesser_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/crystalline_core, n: [20, 20]}
+      - {p: 1, item: item/crafting/forge_fragment, n: [50, 50]}
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/tome/forge_fragment_legendary, n: [1, 1]}   # Forge Fragment Formulae
+  # Lesser Neon Cache (neon_lesser, the Luminopolis Rampages' claims): the wiki's tiers and counts (WIKI), even (ours).
+  lockbox_neon_lesser_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/plasmium, n: [300, 400], step: 50}   # "300, 350, 400"
+      - {p: 1, item: item/dragon/egg/amperium_notrade_fragment, n: [1, 1]}
+      - {p: 1, item: item/dragon/egg/resistor_notrade_fragment, n: [1, 1]}
+  lockbox_neon_lesser_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/charged_circuit, n: [1, 1]}
+      - {p: 1, item: item/crafting/memory_matrix, n: [1, 1]}
+      - {p: 1, item: item/crafting/logic_loop, n: [1, 1]}
+      - {p: 1, item: item/dragon/egg/amperium_notrade_fragment, n: [5, 5]}
+      - {p: 1, item: item/dragon/egg/resistor_notrade_fragment, n: [5, 5]}
+  lockbox_neon_lesser_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/dragon/egg/amperium_notrade_fragment, n: [25, 25]}
+      - {p: 1, item: item/dragon/egg/resistor_notrade_fragment, n: [25, 25]}
+  # Greater Neon Cache (neon_greater) and the Flashing one (neon_greater_gold, every tier the rare: "a guaranteed rare
+  # item that would normally be in a Greater Neon Cache", FACT text): materials / eight of one or a beacon / one of the
+  # 31 tradable collectibles of the Flashing cache's list (WIKI, trovesaurus); even (ours). The legacy Neonium Cache
+  # (neowiz) stays closed (owner decision 5).
+  lockbox_neon_greater_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/charged_circuit, n: [1, 1]}
+      - {p: 1, item: item/crafting/memory_matrix, n: [1, 1]}
+      - {p: 1, item: item/crafting/logic_loop, n: [1, 1]}
+  lockbox_neon_greater_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/charged_circuit, n: [8, 8]}
+      - {p: 1, item: item/crafting/memory_matrix, n: [8, 8]}
+      - {p: 1, item: item/crafting/logic_loop, n: [8, 8]}
+      - {p: 1, item: item/consumable/beacon_01, n: [1, 1]}   # C455-Andra Beacon
+      - {p: 1, item: item/consumable/beacon_02, n: [1, 1]}   # Tentakiller Beacon
+      - {p: 1, item: item/consumable/beacon_03, n: [1, 1]}   # Trojan Beacon
+  lockbox_neon_greater_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/pet/seahorse_kamibp}
+      - {p: 1, item: item/mount/centaur_kamiroy}
+      - {p: 1, item: item/mount/tortoise_kamigb}
+      - {p: 1, item: item/mount/sugarglider_kamipr}
+      - {p: 1, item: item/mount/dragon_fishkamibp}
+      - {p: 1, item: item/mount/griffon_kamiroy}
+      - {p: 1, item: item/mount/raptor_birdkamiyg}
+      - {p: 1, item: item/mount/spider_resistorbot}
+      - {p: 1, item: item/pet/unicorn_kamirainbow}
+      - {p: 1, item: item/pet/rooster_kamigbp}
+      - {p: 1, item: item/pet/griffon_kamipink}
+      - {p: 1, item: item/pet/duodrak_kamiob}
+      - {p: 1, item: item/pet/dragon_kamigg}
+      - {p: 1, item: item/pet/parrot_kamiroy}
+      - {p: 1, item: item/pet/turtle_kamibb}
+      - {p: 1, item: item/pet/bunny_kamivp}
+      - {p: 1, item: item/skin/pirate_resistor}
+      - {p: 1, item: item/pet/zardille_kamigg}
+      - {p: 1, item: item/pet/frog_kamiyg}
+      - {p: 1, item: item/pet/octopus_kamibb}
+      - {p: 1, item: item/pet/guineapig_kamibro}
+      - {p: 1, item: item/pet/goldfish_kamipro}
+      - {p: 1, item: item/pet/butterfly_kamigcb}
+      - {p: 1, item: item/skin/crimefighter_resistor}
+      - {p: 1, item: item/skin/dinotamer_kami}
+      - {p: 1, item: item/skin/neonninja_amperium}
+      - {p: 1, item: item/skin/spirittank_resistor}
+      - {p: 1, item: item/skin/tombraiser_resistor}
+      - {p: 1, item: item/skin/adventurer_resistor}
+      - {p: 1, item: item/skin/gunslinger_resistor}
+      - {p: 1, item: item/skin/knight_resistor}
+  # Neon City Scrap Case (update/luminopolis_bonus_materials): Flux, Plasmium or Robotic Salvage, each tier its own
+  # counts in its own increments (WIKI); even (ours).
+  neoncity_bonus_materials_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [1000, 1500], step: 100}
+      - {p: 1, item: item/crafting/plasmium, n: [180, 230], step: 10}
+      - {p: 1, item: item/crafting/robotparts, n: [15, 40], step: 5}
+  neoncity_bonus_materials_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [2100, 2400], step: 100}
+      - {p: 1, item: item/crafting/plasmium, n: [310, 350], step: 10}
+      - {p: 1, item: item/crafting/robotparts, n: [45, 70], step: 5}
+  neoncity_bonus_materials_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [3700, 4000], step: 100}
+      - {p: 1, item: item/crafting/plasmium, n: [450, 525], step: 25}
+      - {p: 1, item: item/crafting/robotparts, n: [80, 100], step: 5}
+  # Pressure-Locked Delver's Cache (delve_cache): the wiki's tiers (its Uncommon the second run of trovesaurus'
+  # "Common" rows, whose counts match it), trovesaurus' paths and rare list (WIKI); even (ours). The Ornate one
+  # (delve_cache_gold) opens from the same rare tag at every tier (FACT tags).
+  lockbox_delve_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/food/delve/tier_01, n: [10, 100]}   # Pressurized Cave Kelp
+      - {p: 1, item: item/food/delve/tier_02, n: [5, 5]}      # Condensed Cave Milk
+      - {p: 1, item: item/delve/bomb, n: [10, 10]}            # Depth Charge
+      - {p: 1, item: item/delve/track_npc_potion, n: [2, 2]}  # Delve Tracker's Potion
+      - {p: 1, item: item/crafting/delvebanner/banner_pole_assassin_001, n: [1, 1]}   # Martial Way
+      - {p: 1, item: item/crafting/delvebanner/banner_pole_gunner_001, n: [1, 1]}     # Arcane Way
+      - {p: 1, item: item/crafting/delvebanner/banner_pole_tank_002, n: [1, 1]}       # Fortress
+  lockbox_delve_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/delve/track_npc_potion, n: [5, 5]}
+      - {p: 1, item: item/food/delve/tier_02, n: [10, 100]}
+      - {p: 1, item: item/food/delve/tier_03, n: [5, 5]}      # Freerange Electrolytic Crystals
+      - {p: 1, item: item/delve/bomb, n: [15, 15]}
+      - {p: 1, item: item/lootbox/delve_cache, n: [15, 15]}
+      - {p: 1, item: placeable/matchmaker/t2/private, n: [1, 1]}   # Depth Stepper (Private Mode)
+      - {p: 1, table: delve_standards}                         # the wiki's "Banner Standard"
+  lockbox_delve_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/food/delve/tier_03, n: [100, 100]}
+      - {p: 1, item: item/lootbox/delve_cache, n: [50, 500]}
+      - {p: 1, item: placeable/matchmaker/t2/private, n: [3, 3]}
+      - {p: 1, item: placeable/matchmaker/flakbeard, n: [3, 3]}
+      - {p: 1, item: placeable/matchmaker/hydra, n: [3, 3]}
+      - {p: 1, item: placeable/matchmaker/crafted/fae_wildfae_king, n: [3, 3]}
+      - {p: 1, item: placeable/matchmaker/crafted/fae_wildfae_queen, n: [3, 3]}
+      - {p: 1, item: placeable/matchmaker/crafted/fae_wildfae_spider, n: [3, 3]}
+      - {p: 1, item: item/pet/delve_mimic_delve_notrade}       # Ferdinand
+      - {p: 1, item: item/pet/delve_tentacle_pickaxe_notrade}  # Ol' Wobbles
+      - {p: 1, item: item/delve/inertgeodes_500}               # Volatile Geode
+      - {p: 1, item: item/recipe/item_delve_bomb_upgrade}      # Recipe: D-4 Charge
+      - {p: 1, item: item/recipe/item_delve_tracking_potion_random}
+      - {p: 1, item: item/recipe/placeable_framework_head_hydra}
+      - {p: 1, item: item/recipe/placeable_framework_head_dragon_pirate}
+      - {p: 1, item: placeable/block/banner/delve_banner_001}
+      - {p: 1, item: placeable/block/banner/delve_banner_002}
+      - {p: 1, item: placeable/block/banner/delve_banner_003}
+  delve_standards:   # the 27 Standards the banner recipes take (FACT), even (ours)
+    src: FACT
+    rows: [{p: 1, table: lockbox_delve_flag_physical}, {p: 1, table: lockbox_delve_flag_magical},
+           {p: 1, table: lockbox_delve_flag_health}]
+  # The Heirloom Capsules (delve_flag_cache_physical, _magical, _health), one tag each: "Contains 1 random Standard
+  # which can be combined with a Banner Pole of the Martial Way / the Arcane Way / the Fortress" (FACT text): the nine
+  # each pole's banner recipes take (FACT, recipe_equipment_banner_delve_pole_0N_*), even (ours).
+  lockbox_delve_flag_physical:
+    src: FACT
+    rows:
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_dragon_firebird_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_undead_skull, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_undead_darkshroom_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_tundra_snowflake_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_tundra_diamond_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_shadow_writhe_002, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_shadow_simple_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_shadow_purpedge_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_shadow_goldedge_001, n: [1, 1]}
+  lockbox_delve_flag_magical:
+    src: FACT
+    rows:
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_dragon_firestar_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_dragon_lavaman_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_fae_sunmoon_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_fae_wings_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_frontier_bones_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_frontier_cactote_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_frontier_sabreskull_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_highlands_bee_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_highlands_mushroom_001, n: [1, 1]}
+  lockbox_delve_flag_health:
+    src: FACT
+    rows:
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_isletreasure_pirate_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_isletreasure_pirrot_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_isletreasure_seahorse_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_neoncity_blue_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_neoncity_green_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_radiant_crest_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_radiant_bands_002, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_radiant_bands_001, n: [1, 1]}
+      - {p: 1, item: item/crafting/delvebanner/banner_flag_shadow_bugeyes_001, n: [1, 1]}
+  # Pressure-locked Heirloom Case (delve_memento_cache): "Contains 1 Delve Memento of random quality" (FACT text).
+  # Each tier holds one quality of collection_memento's groups, by its unlockers' rarity: DelveCreature common (131,
+  # all rarity 1), DelveBoss uncommon (62, rarity 2), DelveBiome rare (18, rarity 3); the Hidden event three left out
+  # (FACT tables and rarities; the tier to group INFERRED); even (ours).
+  lockbox_delve_memento_common:
+    src: FACT
+    rows:
+      - {p: 1, item: item/unlocker/delve/path/archeoceratops}
+      - {p: 1, item: item/unlocker/delve/path/bat_book}
+      - {p: 1, item: item/unlocker/delve/path/bat_brown}
+      - {p: 1, item: item/unlocker/delve/path/bat_dragonwhelp}
+      - {p: 1, item: item/unlocker/delve/path/bee}
+      - {p: 1, item: item/unlocker/delve/path/bee_amperiumdrone}
+      - {p: 1, item: item/unlocker/delve/path/bee_candy}
+      - {p: 1, item: item/unlocker/delve/path/bee_cyberdrone}
+      - {p: 1, item: item/unlocker/delve/path/bee_decompiler}
+      - {p: 1, item: item/unlocker/delve/path/bee_firefly}
+      - {p: 1, item: item/unlocker/delve/path/bee_magmito}
+      - {p: 1, item: item/unlocker/delve/path/bee_stingdrake}
+      - {p: 1, item: item/unlocker/delve/path/bee_taseroid}
+      - {p: 1, item: item/unlocker/delve/path/bee_vesracna}
+      - {p: 1, item: item/unlocker/delve/path/beetle_cave}
+      - {p: 1, item: item/unlocker/delve/path/beetle_firebug}
+      - {p: 1, item: item/unlocker/delve/path/beetle_jade}
+      - {p: 1, item: item/unlocker/delve/path/beetle_shadow}
+      - {p: 1, item: item/unlocker/delve/path/biped_amperiumbot}
+      - {p: 1, item: item/unlocker/delve/path/biped_bunfest_smasher}
+      - {p: 1, item: item/unlocker/delve/path/biped_bunfest_thrower}
+      - {p: 1, item: item/unlocker/delve/path/biped_candy_ginger_man}
+      - {p: 1, item: item/unlocker/delve/path/biped_candy_lollipop_red}
+      - {p: 1, item: item/unlocker/delve/path/biped_candy_muffin_man}
+      - {p: 1, item: item/unlocker/delve/path/biped_crabwarrior}
+      - {p: 1, item: item/unlocker/delve/path/biped_lavaman}
+      - {p: 1, item: item/unlocker/delve/path/biped_mushroom_cave}
+      - {p: 1, item: item/unlocker/delve/path/biped_pirate_cannoneer}
+      - {p: 1, item: item/unlocker/delve/path/biped_pirate_melee}
+      - {p: 1, item: item/unlocker/delve/path/biped_pirate_undead_cannoneer}
+      - {p: 1, item: item/unlocker/delve/path/biped_pirate_undead_melee}
+      - {p: 1, item: item/unlocker/delve/path/biped_robot}
+      - {p: 1, item: item/unlocker/delve/path/biped_skeleton_noble}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_cat_caster}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_cat_reaper}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_depths_air}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_depths_fire}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_depths_water}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_dragoni_purple}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_dragoni_red}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_shark_basic}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_shark_caster}
+      - {p: 1, item: item/unlocker/delve/path/biped_tail_shark_spear}
+      - {p: 1, item: item/unlocker/delve/path/biped_terracotta}
+      - {p: 1, item: item/unlocker/delve/path/biped_yeti}
+      - {p: 1, item: item/unlocker/delve/path/blastflower_depths_fire}
+      - {p: 1, item: item/unlocker/delve/path/blastflower_greencave}
+      - {p: 1, item: item/unlocker/delve/path/blastflower_orangecave}
+      - {p: 1, item: item/unlocker/delve/path/blastflower_purplecave}
+      - {p: 1, item: item/unlocker/delve/path/cat_skeleton}
+      - {p: 1, item: item/unlocker/delve/path/clam_bunfest}
+      - {p: 1, item: item/unlocker/delve/path/clam_depths_air}
+      - {p: 1, item: item/unlocker/delve/path/clam_shadow}
+      - {p: 1, item: item/unlocker/delve/path/crab_amplauncher}
+      - {p: 1, item: item/unlocker/delve/path/crab_blue}
+      - {p: 1, item: item/unlocker/delve/path/crab_catskull}
+      - {p: 1, item: item/unlocker/delve/path/crab_coralshell}
+      - {p: 1, item: item/unlocker/delve/path/crab_depths_water}
+      - {p: 1, item: item/unlocker/delve/path/crab_lava}
+      - {p: 1, item: item/unlocker/delve/path/dimetrodon}
+      - {p: 1, item: item/unlocker/delve/path/dragon_red}
+      - {p: 1, item: item/unlocker/delve/path/dragonfly_depths_fire}
+      - {p: 1, item: item/unlocker/delve/path/dragonfly_jade}
+      - {p: 1, item: item/unlocker/delve/path/events/bat_eggman}
+      - {p: 1, item: item/unlocker/delve/path/events/biped_medium_corn_basic}
+      - {p: 1, item: item/unlocker/delve/path/events/biped_medium_eggman}
+      - {p: 1, item: item/unlocker/delve/path/events/crab_carys}
+      - {p: 1, item: item/unlocker/delve/path/events/crab_panatea}
+      - {p: 1, item: item/unlocker/delve/path/events/crab_tysorion}
+      - {p: 1, item: item/unlocker/delve/path/events/diatryma_carys}
+      - {p: 1, item: item/unlocker/delve/path/events/diatryma_panatea}
+      - {p: 1, item: item/unlocker/delve/path/events/diatryma_tysorion}
+      - {p: 1, item: item/unlocker/delve/path/events/iguana_carys}
+      - {p: 1, item: item/unlocker/delve/path/events/iguana_panatea}
+      - {p: 1, item: item/unlocker/delve/path/events/iguana_tysorion}
+      - {p: 1, item: item/unlocker/delve/path/events/moray_eggman}
+      - {p: 1, item: item/unlocker/delve/path/events/pitcherplant_pinzo}
+      - {p: 1, item: item/unlocker/delve/path/events/quetzalcoatlus_carys}
+      - {p: 1, item: item/unlocker/delve/path/events/quetzalcoatlus_crow}
+      - {p: 1, item: item/unlocker/delve/path/events/quetzalcoatlus_owl}
+      - {p: 1, item: item/unlocker/delve/path/events/quetzalcoatlus_panatea}
+      - {p: 1, item: item/unlocker/delve/path/events/quetzalcoatlus_tysorion}
+      - {p: 1, item: item/unlocker/delve/path/events/stiltstitcher_eggman}
+      - {p: 1, item: item/unlocker/delve/path/events/tail_werewolf_basic}
+      - {p: 1, item: item/unlocker/delve/path/events/tail_werewolf_caster}
+      - {p: 1, item: item/unlocker/delve/path/events/tail_werewolf_spear}
+      - {p: 1, item: item/unlocker/delve/path/events/wolf_brown}
+      - {p: 1, item: item/unlocker/delve/path/events/wolf_grey}
+      - {p: 1, item: item/unlocker/delve/path/events/wolf_white}
+      - {p: 1, item: item/unlocker/delve/path/fae_depths_water}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_faewing}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_fcaster}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_fwarrior}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_mrogue}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_mwarrior}
+      - {p: 1, item: item/unlocker/delve/path/fae_wildfae_pitcher_plant}
+      - {p: 1, item: item/unlocker/delve/path/floateye_catskull}
+      - {p: 1, item: item/unlocker/delve/path/floateye_depths_water}
+      - {p: 1, item: item/unlocker/delve/path/floateye_pumpkin}
+      - {p: 1, item: item/unlocker/delve/path/foxspirit_shadowfish}
+      - {p: 1, item: item/unlocker/delve/path/foxspirit_smoky}
+      - {p: 1, item: item/unlocker/delve/path/golem_ice}
+      - {p: 1, item: item/unlocker/delve/path/iguana_depths_air}
+      - {p: 1, item: item/unlocker/delve/path/iguana_green}
+      - {p: 1, item: item/unlocker/delve/path/moray_shadowmage}
+      - {p: 1, item: item/unlocker/delve/path/nautilus_catskull}
+      - {p: 1, item: item/unlocker/delve/path/observer_depths_air}
+      - {p: 1, item: item/unlocker/delve/path/pentapod_depths_fire}
+      - {p: 1, item: item/unlocker/delve/path/pentapod_shadowcaster}
+      - {p: 1, item: item/unlocker/delve/path/pinfae_bunfest}
+      - {p: 1, item: item/unlocker/delve/path/punchbot_amperium}
+      - {p: 1, item: item/unlocker/delve/path/punchbot_candy_cake}
+      - {p: 1, item: item/unlocker/delve/path/robot_cannon_biped}
+      - {p: 1, item: item/unlocker/delve/path/robot_cannon_biped_amperium}
+      - {p: 1, item: item/unlocker/delve/path/robot_cannon_flying}
+      - {p: 1, item: item/unlocker/delve/path/robowraith}
+      - {p: 1, item: item/unlocker/delve/path/robowraith_amperium}
+      - {p: 1, item: item/unlocker/delve/path/soulthief_balefire}
+      - {p: 1, item: item/unlocker/delve/path/soulthief_depths_fire}
+      - {p: 1, item: item/unlocker/delve/path/soulthief_jade}
+      - {p: 1, item: item/unlocker/delve/path/spider_amperium}
+      - {p: 1, item: item/unlocker/delve/path/spider_brown}
+      - {p: 1, item: item/unlocker/delve/path/spider_robot}
+      - {p: 1, item: item/unlocker/delve/path/stiltstitcher}
+      - {p: 1, item: item/unlocker/delve/path/stiltstitcher_undertow}
+      - {p: 1, item: item/unlocker/delve/path/trog_ape}
+      - {p: 1, item: item/unlocker/delve/path/trog_bird}
+      - {p: 1, item: item/unlocker/delve/path/trog_dino}
+      - {p: 1, item: item/unlocker/delve/path/trog_frog}
+      - {p: 1, item: item/unlocker/delve/path/wraith}
+      - {p: 1, item: item/unlocker/delve/path/wraith_boneblade}
+  lockbox_delve_memento_uncommon:
+    src: FACT
+    rows:
+      - {p: 1, item: item/unlocker/delve/boss/beehive_bee_waspspider}
+      - {p: 1, item: item/unlocker/delve/boss/biped_tail_depths_air}
+      - {p: 1, item: item/unlocker/delve/boss/castle_catastrophe_generic}
+      - {p: 1, item: item/unlocker/delve/boss/clam_depths_fire}
+      - {p: 1, item: item/unlocker/delve/boss/crab_depths_water}
+      - {p: 1, item: item/unlocker/delve/boss/depths_kraken}
+      - {p: 1, item: item/unlocker/delve/boss/dragon_pirate}
+      - {p: 1, item: item/unlocker/delve/boss/dreadnought}
+      - {p: 1, item: item/unlocker/delve/boss/dream_monster_ultra}
+      - {p: 1, item: item/unlocker/delve/boss/dream_monster_ultrafire}
+      - {p: 1, item: item/unlocker/delve/boss/dream_monster_ultrafrost}
+      - {p: 1, item: item/unlocker/delve/boss/events/biped_medium_corn_mean}
+      - {p: 1, item: item/unlocker/delve/boss/events/boot_pinzo}
+      - {p: 1, item: item/unlocker/delve/boss/events/giant_bunsmasher}
+      - {p: 1, item: item/unlocker/delve/boss/events/giant_chuckp}
+      - {p: 1, item: item/unlocker/delve/boss/events/golem_bunfest_boss}
+      - {p: 1, item: item/unlocker/delve/boss/events/golem_eggman}
+      - {p: 1, item: item/unlocker/delve/boss/events/luna_quberus}
+      - {p: 1, item: item/unlocker/delve/boss/events/nautilus_eggman}
+      - {p: 1, item: item/unlocker/delve/boss/events/phoenix_owlboss}
+      - {p: 1, item: item/unlocker/delve/boss/events/quetzalcoatlus_crow_boss}
+      - {p: 1, item: item/unlocker/delve/boss/events/tail_werewolf_spear_boss}
+      - {p: 1, item: item/unlocker/delve/boss/events/trex_eggman}
+      - {p: 1, item: item/unlocker/delve/boss/events/triceratops_carys}
+      - {p: 1, item: item/unlocker/delve/boss/events/triceratops_panatea}
+      - {p: 1, item: item/unlocker/delve/boss/events/triceratops_tysorion}
+      - {p: 1, item: item/unlocker/delve/boss/events/trotting_turkey}
+      - {p: 1, item: item/unlocker/delve/boss/fae_wildfae_king}
+      - {p: 1, item: item/unlocker/delve/boss/fae_wildfae_queen}
+      - {p: 1, item: item/unlocker/delve/boss/fae_wildfae_spider}
+      - {p: 1, item: item/unlocker/delve/boss/generic/baleking_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/baleking_purple_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/dragon_balefire}
+      - {p: 1, item: item/unlocker/delve/boss/generic/dragon_ice}
+      - {p: 1, item: item/unlocker/delve/boss/generic/dragon_red}
+      - {p: 1, item: item/unlocker/delve/boss/generic/giant_ice_king}
+      - {p: 1, item: item/unlocker/delve/boss/generic/lavaman_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/plasmablack_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/plasmablue_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/plasmagreen_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/plasmared_boss}
+      - {p: 1, item: item/unlocker/delve/boss/generic/shadowshroom_king}
+      - {p: 1, item: item/unlocker/delve/boss/generic/wight_king_boss}
+      - {p: 1, item: item/unlocker/delve/boss/golem_ampcannon}
+      - {p: 1, item: item/unlocker/delve/boss/golem_depths_water}
+      - {p: 1, item: item/unlocker/delve/boss/graveyard_wraith_boneblade_boss}
+      - {p: 1, item: item/unlocker/delve/boss/hydra}
+      - {p: 1, item: item/unlocker/delve/boss/jellyfish}
+      - {p: 1, item: item/unlocker/delve/boss/jellyfish_depths_fire}
+      - {p: 1, item: item/unlocker/delve/boss/lobster}
+      - {p: 1, item: item/unlocker/delve/boss/luna}
+      - {p: 1, item: item/unlocker/delve/boss/manta}
+      - {p: 1, item: item/unlocker/delve/boss/manta_depths_air}
+      - {p: 1, item: item/unlocker/delve/boss/pinatagod}
+      - {p: 1, item: item/unlocker/delve/boss/prophet}
+      - {p: 1, item: item/unlocker/delve/boss/prophet_cat}
+      - {p: 1, item: item/unlocker/delve/boss/saurianswamp_diatryma}
+      - {p: 1, item: item/unlocker/delve/boss/saurianswamp_quetzalcoatlus}
+      - {p: 1, item: item/unlocker/delve/boss/saurianswamp_scissorhand}
+      - {p: 1, item: item/unlocker/delve/boss/saurianswamp_trex}
+      - {p: 1, item: item/unlocker/delve/boss/saurianswamp_triceratops}
+      - {p: 1, item: item/unlocker/delve/boss/spikewalker}
+  lockbox_delve_memento_rare:
+    src: FACT
+    rows:
+      - {p: 1, item: item/unlocker/delve/decor/amperium}
+      - {p: 1, item: item/unlocker/delve/decor/beehive}
+      - {p: 1, item: item/unlocker/delve/decor/bunfest}
+      - {p: 1, item: item/unlocker/delve/decor/candyland}
+      - {p: 1, item: item/unlocker/delve/decor/castle_catastrophe}
+      - {p: 1, item: item/unlocker/delve/decor/depths}
+      - {p: 1, item: item/unlocker/delve/decor/events/sunfest}
+      - {p: 1, item: item/unlocker/delve/decor/events/turkeytopia}
+      - {p: 1, item: item/unlocker/delve/decor/events/wolvesden}
+      - {p: 1, item: item/unlocker/delve/decor/faewild}
+      - {p: 1, item: item/unlocker/delve/decor/graveyard}
+      - {p: 1, item: item/unlocker/delve/decor/neonunderground}
+      - {p: 1, item: item/unlocker/delve/decor/qbthulhu}
+      - {p: 1, item: item/unlocker/delve/decor/saurianswamp}
+      - {p: 1, item: item/unlocker/delve/decor/terracotta}
+      - {p: 1, item: item/unlocker/delve/decor/toxic}
+      - {p: 1, item: item/unlocker/delve/decor/underwater}
+      - {p: 1, item: item/unlocker/delve/decor/volcano}
+  # Glowing Crystalline Cache (delve_freerange): trovesaurus' tiers and counts (WIKI); its Very Rare 9,999 crystals a
+  # tenth of a rare row (ours, as the adventure boxes' Very Rare); even (ours).
+  lockbox_delve_crystal_common: {src: WIKI, rows: [{p: 1, item: item/food/delve/tier_03, n: [7, 9]}]}
+  lockbox_delve_crystal_uncommon: {src: WIKI, rows: [{p: 1, item: item/food/delve/tier_03, n: [10, 15]}]}
+  lockbox_delve_crystal_rare:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/pet/seahorse_freerange}   # Crystalline Darter
+      - {p: 1, item: item/pet/hellbug_crab}         # The Anxious King
+      - {p: 1, item: item/pet/mimic_clam}           # The Great Clamper
+      - {p: 1, item: item/pet/goldfish_blowfish}    # Spronkles
+      - {p: 1, item: item/mount/rocket_tempura}     # Spicy Shrimp Tempura
+      - {p: 1, item: item/recipe/equipmentappearance_banner_freerange}
+      - {p: 1, item: item/recipe/equipmentappearance_banner_biome_underwater}
+      - {p: 1, item: item/food/delve/tier_03, n: [75, 125]}
+      - {p: 0.1, item: item/food/delve/tier_03, n: [9999, 9999]}
+  # The Shadow, Mastery and Celebratory Pinatas' commons (WIKI items and counts; the Mastery's others' a tenth, ours).
+  pinata_shadow_common:   # Flux, Glim, Shapestone, Formicite, Infinium (WIKI), even (ours)
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/flux}
+      - {p: 1, item: item/crafting/warpseed}
+      - {p: 1, item: item/crafting/ore_common}
+      - {p: 1, item: item/crafting/ore_uncommon}
+      - {p: 1, item: item/crafting/ore_rare}
+  pinata_mastery_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [100, 100]}
+      - {p: 1, item: item/crafting/ore_uncommon, n: [30, 30]}
+      - {p: 1, item: item/crafting/ore_rare, n: [30, 30]}
+  pinata_mastery_common_anyone:
+    src: ours
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [10, 10]}
+      - {p: 1, item: item/crafting/ore_uncommon, n: [3, 3]}
+      - {p: 1, item: item/crafting/ore_rare, n: [3, 3]}
+  pinata_trove_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/currency/event_pinata, n: [1, 3]}   # Pinata Coin
+      - {p: 1, item: item/consumable/pinataball, n: [1, 1]}   # Confetti Ball

@@ -116,6 +116,14 @@ pub const GLOBAL_CHANNEL: &str = "$Channel_Global";
 /// (OBSERVED, s2b-s7a section 2.6).
 pub const GLOBAL_CHANNEL_PREFIX: &str = "Global_";
 
+/// The trade chat channel's whole name, and its class key: the client shows `$Channel_Trade` for a
+/// joined channel named exactly "Trade" (FACT 475 exe, the pair at .data 0x1413bfe28 and its
+/// compare at 0x14038d61b); no language part, unlike a global channel's.
+pub const TRADE_CHANNEL: &str = "Trade";
+
+/// The trade chat channel's class key ([`TRADE_CHANNEL`]).
+pub const TRADE_CHANNEL_CLASS: &str = "$Channel_Trade";
+
 /// Longest global channel name trvd confirms (ours: the observed names are tens of bytes).
 pub const MAX_CHANNEL_NAME: usize = 128;
 
@@ -206,16 +214,32 @@ pub fn net_nm(connection: u64, inner: impl Into<wire::NetNmInner>) -> RawMessage
 }
 
 /// A chat channel the server joins the client to: `CHANNEL_JOIN {0: "<class>#<world id>",
-/// 1: "<class>"}` (OBSERVED, s2b-s7a section 3.2).
-pub(super) fn channel_joined(connection: u64, class: &str, world_id: i64) -> RawMessage {
+/// 1: "<class>"}` (OBSERVED, s2b-s7a section 3.2), with `2: true` for a player muted there
+/// ([`muted_flag`]).
+pub(super) fn channel_joined(
+    connection: u64,
+    class: &str,
+    world_id: i64,
+    muted: bool,
+) -> RawMessage {
     net_nm(
         connection,
         wire::ChannelJoin {
             channel_name: world_channel_name(class, world_id),
             channel_class: Some(class.to_owned()),
+            unknown_2: muted_flag(muted),
             ..wire::ChannelJoin::default()
         },
     )
+}
+
+/// `CHANNEL_JOIN` field 2 of a muted player's join: the client prints
+/// `$Chat_JoinedMuteChannelFormat`, "Can listen to channel {0}", in place of the joined line
+/// (FACT `FUN_1404c0c70` keeps fields 2 and 3, `FUN_1404c0850` picks the line; field 3 is the
+/// deaf line's). OBSERVED never set in the 91 official joins of the captures; absent when false.
+#[must_use]
+pub fn muted_flag(muted: bool) -> Option<bool> {
+    muted.then_some(true)
 }
 
 /// What the AS sends once the client's login follow-up came, frame by frame.
@@ -235,6 +259,9 @@ pub struct LoginNotices<'a> {
     /// The account's clubs as `CLUB_STATE`s (`crate::clubs::login_states`), a frame of their own
     /// before `NM_ACCOUNT_ID`'s; none, no frame.
     pub clubs: &'a [RawMessage],
+    /// Whether the player is muted in the world channel and in the say channel
+    /// ([`muted_flag`]).
+    pub muted: [bool; 2],
 }
 
 /// The `NET_NM` messages of an AS login, grouped by the frame they share, in the official order
@@ -249,8 +276,9 @@ pub struct LoginNotices<'a> {
 /// ```
 ///
 /// OBSERVED forms and order. Left out, since trvd has nothing to put in them: `NM_USERNAME`'s
-/// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO`, the word
-/// list `0x0836B4C2` and the social list `0x09CE8109`. Which of these messages the client needs
+/// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO` and the word
+/// list `0x0836B4C2`. The social list `0x09CE8109` follows in a frame of its own
+/// (`crate::friends`). Which of these messages the client needs
 /// before it opens the world connection is UNKNOWN; the likeliest are `NM_WORLD_INFO` and the
 /// two channel joins. A new account's name prompt ([`name_prompt`]) comes between frames 1 and 2
 /// (OBSERVED, the new-account capture's first login).
@@ -263,6 +291,7 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
         named,
         world,
         clubs,
+        muted,
     } = *notices;
     let clubs = (!clubs.is_empty()).then(|| clubs.to_vec());
     let mut frames = vec![
@@ -290,12 +319,83 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
             },
         )],
         vec![
-            channel_joined(connection, WORLD_CHANNEL, world.world_id),
-            channel_joined(connection, SAY_CHANNEL, world.world_id),
+            channel_joined(connection, WORLD_CHANNEL, world.world_id, muted[0]),
+            channel_joined(connection, SAY_CHANNEL, world.world_id, muted[1]),
             net_nm(connection, world_info(world)),
         ],
     ]);
     frames
+}
+
+/// `AUTH_RESP2` field 0's code for a banned account: the client shows `$LoginBanned`, "Your
+/// account has been banned. ...", as "text\n(#14)" and ends the login (FACT `FUN_1400fb800`: 4
+/// shows `$CSOpenedCharacter`, any other non-zero code `$LoginAccessDenied`; the result's text is
+/// not shown).
+pub const LOGIN_BANNED: i64 = 14;
+
+/// A banned account's `AUTH_RESP2`: the throwaway follow-up and constant as a refused login's,
+/// with field 0 the result [`LOGIN_BANNED`] (its text the key, which the client does not show).
+#[must_use]
+pub fn auth_resp2_banned(followup: u64, constant: u64) -> RawMessage {
+    let mut message = auth_resp2(followup, constant);
+    let result = ResultValue {
+        code: LOGIN_BANNED,
+        text: b"$LoginBanned".to_vec().into(),
+    };
+    message
+        .fields
+        .insert(0, RawField::new(0, RawValue::Result(Box::new(result))));
+    message
+}
+
+/// `NM_WORLD_INFO` field 0's code `$ServersLocked`, "The servers are temporarily locked for
+/// testing. Please try again soon." (FACT `FUN_1400fbf70`, the login's world assignment: 1
+/// `$WorldFullError`, 2 `$WorldAccessDenied`, 3 this, 5 `$WorldNotFound`, ...).
+pub const SERVERS_LOCKED: i32 = 3;
+
+/// A login refused while the servers are locked (`crate::moderation`): `NET_NM` carrying
+/// `NM_WORLD_INFO {0: 3}` in place of the world assignment, which the client shows in a dialog
+/// and connects nowhere (FACT the handler; the rest of the form ours, no other field, as
+/// [`world_change_refused`](super::world_change_refused)).
+#[must_use]
+pub fn login_locked(connection: u64) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmWorldInfo {
+            unknown_0: Some(SERVERS_LOCKED),
+            ..wire::NmWorldInfo::default()
+        },
+    )
+}
+
+/// The profanity filter's words: `NET_NM` carrying `NM_WORD_LIST {0: the five lists, 1: "en"}`,
+/// in a frame of its own after the social list (OBSERVED in every official login, the same 1,180
+/// bytes; `libretrv_world::words`), filed under `language`, the client's (`SD_SET_LANGUAGE`, which
+/// the official list followed by about 280 ms, OBSERVED na). The client filters chat by them with
+/// Settings > Social > Profanity Filter on (FACT `FUN_14020c250`, `FUN_14020b9b0`). trvd has the
+/// English words alone and files them under any language (ours).
+#[must_use]
+pub fn word_list(connection: u64, language: &str) -> RawMessage {
+    static ENCODED: std::sync::LazyLock<Vec<u8>> =
+        std::sync::LazyLock::new(|| libretrv_world::words::WordList::builtin().encode());
+    net_nm(
+        connection,
+        wire::NmWordList {
+            word_list: ENCODED.clone().into(),
+            language: language.to_owned(),
+            ..wire::NmWordList::default()
+        },
+    )
+}
+
+/// Whether `language` reads as a client's language code (`SD_SET_LANGUAGE`): two to five ASCII
+/// letters, digits, `-` or `_` (ours; the official codes are two letters, OBSERVED "en").
+#[must_use]
+pub(crate) fn language_code(language: &str) -> bool {
+    (2..=5).contains(&language.len())
+        && language
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The first frame of [`login_notices`]: `NM_REQUEST_NAME {0: 3}`, `NM_LOGIN_QUEUE {0: 1, 2: -1}`,
@@ -303,6 +403,16 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
 /// its name box.
 #[must_use]
 pub fn login_queue(connection: u64) -> Vec<RawMessage> {
+    let mut frame = queued(connection, 1);
+    frame.push(login_received(connection));
+    frame
+}
+
+/// A login added to the login queue at `place` (`crate::queue`): `NM_REQUEST_NAME {0: 3}`, "LS:
+/// Added to Login Queue", and its place ([`queue_place`]), the first frame of [`login_queue`]
+/// without `NM_RECV_LOGIN`.
+#[must_use]
+pub fn queued(connection: u64, place: usize) -> Vec<RawMessage> {
     vec![
         net_nm(
             connection,
@@ -311,22 +421,36 @@ pub fn login_queue(connection: u64) -> Vec<RawMessage> {
                 unknown_fields: Vec::new(),
             },
         ),
-        net_nm(
-            connection,
-            wire::NmLoginQueue {
-                unknown_0: Some(1),
-                unknown_2: Some(-1),
-                ..wire::NmLoginQueue::default()
-            },
-        ),
-        net_nm(
-            connection,
-            wire::NmRecvLogin {
-                cluster_name: CLUSTER_NAME.to_owned(),
-                ..wire::NmRecvLogin::default()
-            },
-        ),
+        queue_place(connection, place),
     ]
+}
+
+/// A queued login's place: `NM_LOGIN_QUEUE {0: place, 2: -1}`, "LS: Queue Position: {0}" under
+/// the loading screen (FACT `FUN_1400fd3b0`), with no wait estimate (field 2 -1, as OBSERVED in
+/// every official login, which was always first).
+#[must_use]
+pub fn queue_place(connection: u64, place: usize) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmLoginQueue {
+            unknown_0: Some(i32::try_from(place).unwrap_or(i32::MAX)),
+            unknown_2: Some(-1),
+            ..wire::NmLoginQueue::default()
+        },
+    )
+}
+
+/// The login taken, its queue left behind: `NM_RECV_LOGIN {2: cluster name}` (OBSERVED, the last
+/// of [`login_queue`]).
+#[must_use]
+pub fn login_received(connection: u64) -> RawMessage {
+    net_nm(
+        connection,
+        wire::NmRecvLogin {
+            cluster_name: CLUSTER_NAME.to_owned(),
+            ..wire::NmRecvLogin::default()
+        },
+    )
 }
 
 /// A sign-up waiting for an admin's approval, told to the player: `NET_NM`
@@ -392,12 +516,26 @@ pub fn login_refused(connection: u64) -> RawMessage {
 /// `CHANNEL_JOIN {0: the channel's name, 1: "$Channel_Global"}`, 0.21 to 0.28 s after the
 /// request in S1 (OBSERVED, s2b-s7a section 2.6). trvd confirms at once and relays no chat.
 #[must_use]
-pub fn global_channel_joined(connection: u64, channel: &str) -> RawMessage {
+pub fn global_channel_joined(connection: u64, channel: &str, muted: bool) -> RawMessage {
+    named_channel_joined(connection, channel, GLOBAL_CHANNEL, muted)
+}
+
+/// The server's confirmation of the client's request to join the trade chat channel:
+/// `CHANNEL_JOIN {0: "Trade", 1: "$Channel_Trade"}` (INFERRED from the global channel's and the
+/// client's pair, [`TRADE_CHANNEL`]; no capture holds a trade join).
+#[must_use]
+pub fn trade_channel_joined(connection: u64, muted: bool) -> RawMessage {
+    named_channel_joined(connection, TRADE_CHANNEL, TRADE_CHANNEL_CLASS, muted)
+}
+
+/// `CHANNEL_JOIN {0: channel, 1: class, 2: muted}`.
+fn named_channel_joined(connection: u64, channel: &str, class: &str, muted: bool) -> RawMessage {
     net_nm(
         connection,
         wire::ChannelJoin {
             channel_name: channel.to_owned(),
-            channel_class: Some(GLOBAL_CHANNEL.to_owned()),
+            channel_class: Some(class.to_owned()),
+            unknown_2: muted_flag(muted),
             ..wire::ChannelJoin::default()
         },
     )
@@ -422,6 +560,10 @@ pub fn system_line(connection: u64, text: &str) -> RawMessage {
 
 /// `CHAT_ERROR` code `$ChatError_TooManyMessages` (FACT, `FUN_1404bf840`).
 pub const CHAT_TOO_MANY_MESSAGES: i32 = 8;
+
+/// `CHAT_ERROR` code `$ChatError_MuteInChannel`, "You're allowed to listen to this channel, but
+/// not speak." (FACT, `FUN_1404bf840`): a muted player's line (`crate::moderation`).
+pub const CHAT_MUTED: i32 = 9;
 
 /// `CHAT_ERROR` code `$ChatError_TextTooLong` (FACT, `FUN_1404bf840`).
 pub const CHAT_TEXT_TOO_LONG: i32 = 10;
@@ -530,6 +672,10 @@ pub const CHAT_NO_CHANNEL: i32 = 0;
 /// `CHAT_ERROR` code `$ChatError_TargetDND`, "{0} is in do not disturb mode." (FACT, as
 /// [`CHAT_PLAYER_OFFLINE`]).
 pub const CHAT_TARGET_DND: i32 = 2;
+
+/// `CHAT_ERROR` code `$ChatError_SpamReported`, "Report submitted." (FACT, as
+/// [`CHAT_PLAYER_OFFLINE`]): the chat menu's Report Spam answered (`crate::friends`).
+pub const CHAT_SPAM_REPORTED: i32 = 5;
 
 /// `CHAT_ERROR` code `$ChatError_InvalidForChannel`, "That command cannot be used with the
 /// requested channel." (FACT, as [`CHAT_PLAYER_OFFLINE`]).
@@ -655,12 +801,15 @@ pub fn auth_ping_answer(clock: f64) -> RawMessage {
 }
 
 /// What the client's logout notice `AUTH_LOGOUT {0: reason}` says, for logs: 1 at the game exit
-/// and 2 at a log off to the menu, one sample each in S1 (INFERRED, s2b-s7a section 3.4).
+/// and 2 at a log off to the menu, one sample each in S1 (INFERRED, s2b-s7a section 3.4); 205
+/// (0xCD) when a Name Change Card's rename is done and the client reconnects (INFERRED, the
+/// client's `OnConsumedItem` passes 0xCD to its logoff, `FUN_140261160`).
 #[must_use]
 pub fn logout_reason(reason: Option<u32>) -> &'static str {
     match reason {
         Some(1) => "game exit",
         Some(2) => "log off",
+        Some(205) => "name change",
         _ => "unknown reason",
     }
 }

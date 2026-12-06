@@ -45,7 +45,19 @@
 //! | `professionRank` | 1 (professions; f0 the rank, its count) | 0 | — | — |
 //! | `statTotal` | — (f1 the stats, zigzag; f0 the total to reach, its count) | 0 | — | — |
 //! | `equipped` | — (f0 the slot types, f1 the `KCollectionType`s chosen, zigzag) | — | — | — |
-//! | `starterclass`, `cornerstoneClaimed`, `mounttype` | — | — | — | — |
+//! | `starterclass`, `cornerstoneClaimed`, `mounttype`, `mount`, `equipGem`, `challengeCompleted` | — | — | — | — |
+//! | `trigger` | 0 (the keys an `ObjectiveTrigger` effect, 0x392, names) | 2 | — | 3 |
+//! | `jump`, `walk`, `classlevel`, `mastery` | — (`classlevel`'s f1 the class, −1 any) | 0 (jumps, blocks, the level) | — | — |
+//! | `upgradematerial` | 0 (materials) | 1 | — | — |
+//! | `itemupgrade` | — (f0 the `KItemUpgradeType`s, zigzag) | 1 | — | — |
+//! | `tomelevel` | — | 1 | — | — |
+//! | `collectionUnlock` | 1 (items; f0 the `KCollectionType`s) | 4 | — | — |
+//! | `subclassequipped` | — | 2 | — | — |
+//! | `objectivesetall` | — (f0 a string map of objectives, every one met) | — | — | — |
+//!
+//! A `requestWorld`'s f2 names a place within the world kind when not empty (`shadowtower_lobby`,
+//! a portal's key); a `quest`'s f1 may be a `zonelevel` requirement, its own f0 the least zone level
+//! (FACT, the install: `expertise_gems_36`'s 10).
 //!
 //! `prefabs/meta/activity.binfab` (FACT): f1 the golden thread's hub step, f3 the active limits
 //! `[{0: max, 1: category}]`, f4 the threads by name `{1: [objective ids]}`, f5 the daily reward
@@ -136,17 +148,24 @@ pub struct Objective {
     pub world: Option<String>,
     /// A `requestWorld`'s least zone level; −1 for any.
     pub zone: Option<i64>,
+    /// A `requestWorld`'s place within the world kind (its f2), when it names one.
+    pub place: Option<String>,
+    /// A `quest`'s least zone level, its `zonelevel` requirement's.
+    pub least_zone: Option<i64>,
+    /// An `itemUpgrade`'s `KItemUpgradeType`s.
+    pub upgrades: Vec<i64>,
     /// An `activeUI`'s window.
     pub ui: Option<String>,
     /// A `craftingComplete`'s recipes.
     pub recipes: Vec<String>,
     /// An `equipped`'s slot types ([`super::slot_type`]).
     pub slots: Vec<i64>,
-    /// An `equipped`'s collection types chosen (`KCollectionType`: 0 a style).
+    /// An `equipped`'s collection types chosen (`KCollectionType`: 0 a style), a
+    /// `collectionUnlock`'s types unlocked.
     pub collections: Vec<i64>,
     /// An `adventurecompleted`'s categories.
     pub categories: Vec<i64>,
-    /// An `objectivesetany`'s objectives, by name.
+    /// An `objectivesetany`'s or `objectivesetall`'s objectives, by name.
     pub any: Vec<(String, Objective)>,
     /// A `statTotal`'s stats, the client's stat types (`golden_thread_hidden_power_rank` names 25,
     /// the power rank).
@@ -195,6 +214,12 @@ impl Objective {
             "professionrank" => (Some(1), Some(0), None, None),
             "stattotal" => (None, Some(0), None, None),
             "metric" => (None, Some(1), None, None),
+            "trigger" => (Some(0), Some(2), None, Some(3)),
+            "jump" | "walk" | "classlevel" | "mastery" => (None, Some(0), None, None),
+            "upgradematerial" => (Some(0), Some(1), None, None),
+            "itemupgrade" | "tomelevel" => (None, Some(1), None, None),
+            "collectionunlock" => (Some(1), Some(4), None, None),
+            "subclassequipped" => (None, Some(2), None, None),
             _ => (None, None, None, None),
         };
         if let Some(at) = targets {
@@ -220,7 +245,17 @@ impl Objective {
             "requestworld" => {
                 objective.world = section.str(0).map(str::to_owned);
                 objective.zone = int(&section, 1);
+                let place = section.str(2).filter(|place| !place.is_empty());
+                objective.place = place.map(str::to_owned);
             }
+            "quest" => {
+                let least = section
+                    .get(1)
+                    .and_then(|value| requirement(value, "zonelevel"));
+                objective.least_zone = least.and_then(|own| int(own, 0));
+            }
+            "itemupgrade" => objective.upgrades = ints(0),
+            "collectionunlock" => objective.collections = ints(0),
             "activeui" => objective.ui = section.str(0).map(str::to_owned),
             "craftingcomplete" => objective.recipes = strings(&section, 1),
             "equipped" => (objective.slots, objective.collections) = (ints(0), ints(1)),
@@ -229,13 +264,13 @@ impl Objective {
                 let items = section.items(3).unwrap_or_default();
                 objective.categories = items.iter().filter_map(Value::as_zigzag).collect();
             }
-            "objectivesetany" => {
+            "objectivesetany" | "objectivesetall" => {
                 if let Some(Value::StringMap { entries, .. }) = section.get(0) {
                     objective.any = entries
                         .iter()
                         .filter_map(|(name, value)| {
                             let name = std::str::from_utf8(name).ok()?.to_owned();
-                            Some((name, Self::read(&poly_fields(value))))
+                            Some((name, Self::read(&part_fields(value))))
                         })
                         .collect();
                 }
@@ -255,15 +290,34 @@ fn poly_fields<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Field<'a>> {
     }
 }
 
+/// The fields of a set's objective as [`normalized`] wrote it back, `{0: type, 1: [base, own]}`:
+/// its type, its base and then its own section's fields, as [`Objective::read`] takes them.
+fn part_fields<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Field<'a>> {
+    let Value::Object(object) = value else {
+        return poly_fields(value);
+    };
+    match object.fields.get(1).map(|field| &field.value) {
+        Some(Value::Sections(sections)) => (object.fields.iter().take(2))
+            .chain(sections.iter().skip(1).flat_map(|section| &section.fields))
+            .collect(),
+        _ => object.fields.iter().collect(),
+    }
+}
+
+/// A requirement written back ([`normalized`]) of the type `kind`: its own section; none for
+/// `null`, another type or one with no own fields.
+fn requirement<'v, 'a>(value: &'v Value<'a>, kind: &str) -> Option<&'v Object<'a>> {
+    let poly = value.as_object()?;
+    if !poly.str(0)?.eq_ignore_ascii_case(kind) {
+        return None;
+    }
+    poly.get(1)?.as_sections()?.get(1)
+}
+
 /// A requirement's zone tags, written back ([`normalized`]): a `zonetag`'s own f0; none for `null`
 /// or another type.
 fn zone_tags(value: &Value<'_>) -> Option<Vec<String>> {
-    let poly = value.as_object()?;
-    let kind = poly.str(0)?;
-    if !kind.eq_ignore_ascii_case("zonetag") {
-        return None;
-    }
-    let own = poly.get(1)?.as_sections()?.get(1)?;
+    let own = requirement(value, "zonetag")?;
     let items = own.items(0)?;
     Some(
         items

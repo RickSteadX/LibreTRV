@@ -747,10 +747,11 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
 
     stand_at(registry, 1, skulls_at[0]);
     let (cleared, mut now) = run_skulls(registry, start);
-    let floor = |seconds| WorldEvent::FloorCleared {
+    let floor = |seconds, flawless| WorldEvent::FloorCleared {
         floor: 3,
         difficulty: Difficulty::Hard,
         seconds,
+        flawless,
     };
     let any = |event: &WorldEvent| matches!(event, WorldEvent::FloorCleared { .. });
     assert!(!to(&cleared, 1).iter().any(any), "room 1 is not the last");
@@ -808,11 +809,11 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(spawn, room_start);
 
     // Room 2's clear, the run's last, clears its floor for both, in the time since room
-    // 1 woke.
+    // 1 woke: flawless for Bob, not for Alice, who died in it.
     stand_at(registry, 1, skulls_at[1]);
     let (cleared, end) = run_skulls(registry, back);
-    let floor = floor(Some((end - start).as_secs_f32()));
-    assert!(to(&cleared, 1).contains(&floor) && to(&cleared, 2).contains(&floor));
+    let floor = |flawless| floor(Some((end - start).as_secs_f32()), flawless);
+    assert!(to(&cleared, 1).contains(&floor(false)) && to(&cleared, 2).contains(&floor(true)));
 
     let pads = t.instance(world).pads().unwrap();
     let mark = |at| pads.mark(at, &pieces).unwrap().unwrap();
@@ -1598,6 +1599,7 @@ fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
         floor: 1,
         difficulty: Difficulty::Normal,
         seconds: Some((next - start).as_secs_f32()),
+        flawless: true,
     };
     let told = to(&t.registry.tick(next), 1);
     assert!(told.contains(&cleared), "{told:?}");
@@ -1736,6 +1738,7 @@ fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
         health,
         spawn: arrival,
         raised: true,
+        tombstone: None,
     };
     assert!(raised.contains(&back), "{raised:?}");
     assert!(!t.registry.is_dead(SessionId(1)));

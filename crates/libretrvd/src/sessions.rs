@@ -112,7 +112,34 @@ pub(crate) struct Session {
     /// Whether its client marked itself offline (`/hide`, `SD_SET_PRESENCE {0: 0}`): it is
     /// offline to the others' whispers and channel lists.
     hidden: AtomicBool,
+    /// The language its client said it plays in (`SD_SET_LANGUAGE`), a two-letter code; the word
+    /// list's at the login until it says ([`Session::set_language`]).
+    language: Mutex<String>,
+    /// The social state `crate::friends` keeps for the session: whom it ignores, the invites it
+    /// holds, whom it reported, its invites' pace.
+    pub(crate) social: Mutex<Social>,
+    /// The chat mutes of its account in force (`crate::moderation`): read at the login, set by
+    /// an admin's `account.mute`.
+    mutes: Mutex<Vec<crate::moderation::Mute>>,
+    /// The address its AS connection came from (`crate::moderation`'s deny list ends the
+    /// sessions of a denied one); in memory only, never logged.
+    address: Mutex<Option<std::net::IpAddr>>,
     state: Mutex<State>,
+}
+
+/// What `crate::friends` keeps of a session, in memory only.
+#[derive(Debug, Default)]
+pub(crate) struct Social {
+    /// The accounts its player ignores (the store's ignores, read at the login): their whispers
+    /// are refused.
+    pub(crate) ignored: std::collections::BTreeSet<AccountId>,
+    /// The world invites it got and may still answer with a join: the inviter and when the
+    /// invite lapses.
+    pub(crate) invites: Vec<(AccountId, Instant)>,
+    /// The accounts it reported for spam: one report each per session.
+    pub(crate) reported: std::collections::BTreeSet<AccountId>,
+    /// When it may invite again.
+    pub(crate) next_invite: Option<Instant>,
 }
 
 /// A session's random tag ([`Session::tag`]); 0 when no random bytes could be had, which only
@@ -325,6 +352,19 @@ impl Session {
         self.dnd.store(on, Ordering::Relaxed);
     }
 
+    /// The language its client plays in ([`Session::set_language`]).
+    pub(crate) fn language(&self) -> String {
+        lock(&self.language).clone()
+    }
+
+    /// Notes the language its client plays in; whether it changed.
+    pub(crate) fn set_language(&self, language: &str) -> bool {
+        let mut held = lock(&self.language);
+        let changed = *held != language;
+        language.clone_into(&mut held);
+        changed
+    }
+
     /// Whether its client marked itself offline ([`Session::set_hidden`]).
     pub(crate) fn hidden(&self) -> bool {
         self.hidden.load(Ordering::Relaxed)
@@ -368,7 +408,17 @@ impl Session {
     pub(crate) fn global_channel(&self, language: &str) -> Option<String> {
         lock(&self.channels)
             .iter()
+            .filter(|joined| joined.starts_with(crate::protocol::GLOBAL_CHANNEL_PREFIX))
             .find(|joined| channel_language(joined) == language)
+            .cloned()
+    }
+
+    /// The first global chat channel its client joined, which the server-wide lines name
+    /// (`crate::broadcasts`).
+    pub(crate) fn first_global_channel(&self) -> Option<String> {
+        lock(&self.channels)
+            .iter()
+            .find(|joined| joined.starts_with(crate::protocol::GLOBAL_CHANNEL_PREFIX))
             .cloned()
     }
 
@@ -383,8 +433,42 @@ impl Session {
     }
 
     /// The club chat channels its client was joined to, each with the name it was joined under.
+    /// Replaces its account's chat mutes in force (`crate::moderation`).
+    pub(crate) fn set_mutes(&self, mutes: Vec<crate::moderation::Mute>) {
+        *lock(&self.mutes) = mutes;
+    }
+
+    /// The mute that keeps its player from speaking in `channel` now, the longest first; `None`
+    /// when it may speak there. Mutes past their end drop out.
+    pub(crate) fn muted(
+        &self,
+        channel: libretrv_store::MuteChannel,
+    ) -> Option<crate::moderation::Mute> {
+        let now = time::OffsetDateTime::now_utc();
+        let mut mutes = lock(&self.mutes);
+        mutes.retain(|mute| mute.ends.is_none_or(|end| end > now));
+        mutes
+            .iter()
+            .filter(|mute| mute.channel.is_none_or(|only| only == channel))
+            .max_by_key(|mute| {
+                mute.ends
+                    .map_or(i128::MAX, |end| end.unix_timestamp_nanos())
+            })
+            .cloned()
+    }
+
     pub(crate) fn club_channels(&self) -> BTreeMap<ClubId, String> {
         lock(&self.club_channels).clone()
+    }
+
+    /// Keeps the address its AS connection came from.
+    pub(crate) fn set_address(&self, address: std::net::IpAddr) {
+        *lock(&self.address) = Some(address);
+    }
+
+    /// The address its AS connection came from, once it logged in.
+    pub(crate) fn address(&self) -> Option<std::net::IpAddr> {
+        *lock(&self.address)
     }
 }
 
@@ -686,6 +770,10 @@ impl Registry {
             last_whisperer: Mutex::new(None),
             dnd: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
+            language: Mutex::new(libretrv_world::words::WordList::builtin().language.clone()),
+            social: Mutex::new(Social::default()),
+            mutes: Mutex::new(Vec::new()),
+            address: Mutex::new(None),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),
@@ -1008,6 +1096,25 @@ impl Registry {
         let live = sessions.filter(|session| session.phase() != Phase::Ended);
         live.filter(|session| session.assignment().world == world)
             .count()
+    }
+
+    /// Every live session, those still on their way to a world among them, oldest first.
+    pub(crate) fn live_sessions(&self) -> Vec<Arc<Session>> {
+        let mut sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .filter(|session| session.phase() != Phase::Ended)
+            .collect();
+        sessions.sort_by_key(|session| session.id);
+        sessions
+    }
+
+    /// The live session of local account `account`, whatever its phase.
+    pub(crate) fn of_account(&self, account: AccountId) -> Option<Arc<Session>> {
+        lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .find(|session| session.account.id == account && session.phase() != Phase::Ended)
     }
 
     /// Every session whose world login succeeded, oldest first.

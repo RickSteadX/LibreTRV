@@ -16,8 +16,38 @@ pub struct RewardsData {
     pub chests: BTreeMap<ChestRole, ChestRow>,
     /// What a group's chests give a player in a game day at most, by group.
     pub caps: BTreeMap<String, CapRow>,
+    /// What the Star Bar's last fill pays.
+    pub star_bar: StarBarRow,
     /// The Claims window's.
     pub claims: ClaimsRow,
+    /// What Paragon levels pay besides their claims.
+    pub paragon: ParagonRow,
+}
+
+/// What Paragon levels pay besides their class's claims (`crate::world::host::paragon`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParagonRow {
+    /// The Paragon levels after which a class's rewards come round again.
+    pub rollover: u32,
+    /// Prime Time's.
+    pub prime_time: PrimeTimeRow,
+    /// Its source.
+    pub src: String,
+}
+
+/// Prime Time's chance at a loop of the active class on each Paragon level.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrimeTimeRow {
+    /// The rolls' tag (data/lootboxes.yaml `rolls`).
+    pub rolls: String,
+    /// The rolls' tag in a world of zone level `zone` or above.
+    pub long_shade: String,
+    /// That zone level.
+    pub zone: u8,
+    /// Its source.
+    pub src: String,
 }
 
 /// What a quest chest gives.
@@ -48,6 +78,33 @@ pub struct CapRow {
     pub charge: u32,
     /// Its source.
     pub src: String,
+}
+
+/// What the day's last Star Bar fill pays (`crate::world::host`'s `star_bar`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarBarRow {
+    /// Its credits, before a Patron's and the Double Star Bar week's multipliers; 0 pays the
+    /// install's last tier claim.
+    pub last_fill_credits: u32,
+    /// A Patron's last fill pays `last_fill_credits` this many times.
+    pub patron_times: u32,
+    /// Its source.
+    pub src: String,
+}
+
+impl StarBarRow {
+    /// The credits the last fill pays a `patron`, in a Double Star Bar week when `doubled`; `None`
+    /// when it pays the install's claim.
+    #[must_use]
+    pub fn last_fill(&self, patron: bool, doubled: bool) -> Option<u32> {
+        let patron = if patron { self.patron_times.max(1) } else { 1 };
+        let doubled = if doubled { 2 } else { 1 };
+        let credits = self
+            .last_fill_credits
+            .saturating_mul(patron.saturating_mul(doubled));
+        (credits > 0).then_some(credits)
+    }
 }
 
 /// The Claims window's limits.
@@ -84,6 +141,9 @@ impl RewardsData {
     /// What is wrong, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
+        if data.paragon.rollover == 0 {
+            return Err("the Paragon rollover is 0".to_owned());
+        }
         let mut groups = data.chests.values().filter_map(|row| row.group.as_ref());
         match groups.find(|group| !data.caps.contains_key(*group)) {
             Some(group) => Err(format!("the group {group} has no cap")),

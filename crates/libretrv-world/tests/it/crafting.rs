@@ -18,6 +18,7 @@ use libretrv_world::crafting::PROFESSIONS;
 use libretrv_world::data::{Data, LootRules, LootVault};
 use libretrv_world::gearcraft::{self, Outcome, Subject, VaultRoute};
 use libretrv_world::lootbox::{Karma, LootboxBook, LootboxData};
+use libretrv_world::progression::Held;
 use libretrv_world::stats::CRAFTING_SPEED;
 use libretrv_world::{
     CraftEnd, CraftRefusal, CraftRequest, History, ItemData, ItemStack, Outgoing, PlayerSeed,
@@ -30,6 +31,8 @@ const ORE: &str = "item/zq_ore";
 const FLUX: &str = "item/zq_flux";
 const LAMP: &str = "placeable/zq_lamp";
 const DUST: &str = "item/zq_dust";
+const CLUBIT: &str = "item/currency/clubit";
+const CLUBIT_PINATA: &str = "item/pinata_clubit";
 
 fn row(prefab: &str, count: i64) -> RecipeItem {
     RecipeItem {
@@ -58,6 +61,8 @@ fn harness_with(more: Vec<Recipe>) -> Harness {
         item(FLUX, "Crafting"),
         item(LAMP, "Decoration"),
         item(DUST, "Crafting"),
+        item(CLUBIT, "Crafting"),
+        item(CLUBIT_PINATA, "Items"),
     ]);
     let lamp = Recipe {
         id: "recipe_zq_Lamp".into(),
@@ -250,6 +255,54 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
     assert_eq!(
         (inventory.count_of(ORE), inventory.count_of(DUST)),
         (2, 200)
+    );
+}
+
+/// A grand Clubit mint, its auto-use item `auto_clubit_create_02` beside the Clubit (FACT, the
+/// recipe), rolls that item's pick for each item made (data/adventures.yaml: 1 in 20, 9 Clubit
+/// piñatas): 100 made at once give piñatas in nines, some items and not most, the auto-use item
+/// never in the bag.
+#[test]
+fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
+    const AUTO: &str = "item/consumable/donation/auto_clubit_create_02";
+    let mint = Recipe {
+        id: "recipe_zq_grand_mint".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(CLUBIT, 1), row(AUTO, 1)],
+        batch_max: 9999,
+        ..Recipe::default()
+    };
+    let mut t = harness_with(vec![mint]);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let ore = [ItemStack::new(ORE, 100)];
+    t.registry
+        .grant_items(&mut t.store, alice, &ore, &[])
+        .unwrap();
+    let unlocked = BTreeSet::new();
+    let craft = CraftRequest {
+        recipe: "recipe_zq_grand_mint",
+        count: 100,
+        station: None,
+        unlocked: &unlocked,
+        mastery: 0,
+        lacks: &|_| None,
+        completed: &|_| false,
+        tagged: &|_| false,
+        scheduled: &|_, _| false,
+    };
+    let now = Instant::now();
+    assert_eq!(t.registry.begin_craft(SessionId(1), &craft, now), Ok(100));
+    t.registry.tick(now + ms(40));
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let pinatas = inventory.count_of(CLUBIT_PINATA);
+    assert_eq!(
+        (inventory.count_of(CLUBIT), inventory.count_of(AUTO)),
+        (100, 0)
+    );
+    assert!(
+        pinatas > 0 && pinatas.is_multiple_of(9) && pinatas < 9 * 50,
+        "{pinatas} piñatas"
     );
 }
 
@@ -811,11 +864,43 @@ fn vault_trees() -> Vec<Prefab> {
 /// The Block Elements of the vault's common draw (data/lootboxes.yaml), its uncommon's too.
 const BLOCK_ELEMENT: &str = "item/crafting/gearcrafting/block_element";
 
+/// The Vault data/loot_tags.yaml's Gearcrafting leaves give.
+const GEARCRAFTERS_VAULT: &str = "item/lootbox/gearcrafting";
+
+/// A made-up `progression/vault_bonus`, as the install's: three leaves, each needing its
+/// Vaunted Vaulter upgrade's tag and dropping its own loot tag.
+fn vault_bonus_tree() -> Vec<Prefab> {
+    let leaf = |n: usize| format!("effects/zq/vault_bonus_prog_{n}");
+    let leaves: Vec<String> = (1..=3).map(leaf).collect();
+    let paths: Vec<&str> = leaves.iter().map(String::as_str).collect();
+    let root = effect(gearcraft::VAULT_BONUS, 0x5C, list(&paths), Vec::new());
+    let drops = (1..=3).map(|n| {
+        let held = Condition::Tags(vec![format!("gearcrafting_lootbox_lootbox_{n}")]);
+        let drop = EffectDetail::Drop(PickupDrop::default());
+        Prefab {
+            tags: vec![format!("gearcrafting_lootbox_lootbox_prog_0{n}")],
+            ..effect(&leaf(n), DROP_COMPONENT, drop, vec![held])
+        }
+    });
+    [root].into_iter().chain(drops).collect()
+}
+
 /// What an ice mage at a base power rank of 2,000 and Gearcrafting `skill` gets from a
 /// Gearcrafter's Vault whose dice land on the rare tier, its world's vault `route`: the piece's
 /// rarity and stars and whether the mage wears it, if it got one; the vaults left; the Block
 /// Elements it got.
 fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, u64) {
+    let (piece, left, elements, _) = vault_open_holding(route, skill, &[]);
+    (piece, left, elements)
+}
+
+/// [`vault_open`] by an opener whose upgrades grant `held` tags, and the Gearcrafter's Vaults it
+/// got.
+fn vault_open_holding(
+    route: VaultRoute,
+    skill: u32,
+    held: &[&str],
+) -> (Option<(i64, i64, bool)>, u64, u64, u64) {
     let base = content();
     let icemage = base.classes.by_key("icemage").unwrap().id;
     let wears = ClassGear {
@@ -845,7 +930,12 @@ fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, 
         stackable: true,
         ..ItemDef::new(BLOCK_ELEMENT)
     };
-    let items = pieces.into_iter().chain([vault, element]).collect();
+    let bonus = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(GEARCRAFTERS_VAULT)
+    };
+    let items = pieces.into_iter().chain([vault, element, bonus]).collect();
     let items = ItemCatalog::from_items(items);
     let book = LootboxBook::load(&items, &base.gem_tiers, LootboxData::builtin());
     let data = Data::builtin();
@@ -864,7 +954,9 @@ fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, 
     let mut content = Arc::unwrap_or_clone(base)
         .with_items(items)
         .with_class_gear(BTreeMap::from([("icemage".into(), wears.clone())]))
-        .with_prefabs(Prefabs::from_prefabs(vault_trees()))
+        .with_prefabs(Prefabs::from_prefabs(
+            vault_trees().into_iter().chain(vault_bonus_tree()),
+        ))
         .with_lootboxes(book);
     content.data = Arc::new(data.as_ref().clone().with_loot(loot).unwrap());
     content.professions = Professions::from_tiers(professions);
@@ -879,6 +971,14 @@ fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, 
     t.registry.switch_class(&mut t.store, at, icemage).unwrap();
     let crafting = t.registry.crafting_mut(at).unwrap();
     assert!(crafting.set_skill(profession::GEARCRAFTING, skill));
+    let tags = held.iter().map(|tag| (*tag).to_owned()).collect();
+    t.registry.hold(
+        at,
+        Held {
+            tags,
+            ..Held::default()
+        },
+    );
     let box_ = [ItemStack::new(VAULT, 1)];
     t.registry
         .grant_items(&mut t.store, account, &box_, &[])
@@ -912,7 +1012,8 @@ fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, 
         (piece.rarity, piece.level, worn)
     });
     let left = inventory.count_of(VAULT);
-    (piece, left, inventory.count_of(BLOCK_ELEMENT))
+    let bonus = inventory.count_of(GEARCRAFTERS_VAULT);
+    (piece, left, inventory.count_of(BLOCK_ELEMENT), bonus)
 }
 
 /// The Gearcrafter's Vault's Lucky! piece follows the opener's Gearcrafting tier and power rank
@@ -941,6 +1042,16 @@ fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through
     let (piece, left, elements) = vault_open(VaultRoute::Official, 50);
     assert_eq!((piece, left), (None, 0));
     assert!((3..=5).contains(&elements), "{elements} Block Elements");
+    // Vaunted Vaulter I and III held (the made-up leaves test each tag alone): a Lucky! piece
+    // brings 1 + 2 Vaults (loot_tags.yaml); no Lucky! piece, none.
+    let held = [
+        "gearcrafting_lootbox_lootbox_1",
+        "gearcrafting_lootbox_lootbox_3",
+    ];
+    let (piece, .., bonus) = vault_open_holding(VaultRoute::Official, 150, &held);
+    assert_eq!((piece.is_some(), bonus), (true, 3));
+    let (piece, .., bonus) = vault_open_holding(VaultRoute::Official, 50, &held);
+    assert_eq!((piece, bonus), (None, 0));
 }
 
 /// The Shadowy Market, the Shadow Tower lobby's soul vendor (FACT, the lobby kit's records).
@@ -1217,8 +1328,12 @@ fn the_adventurine_boost_raises_the_adventurine_gain() {
     t.registry.use_boost(at, item, start).unwrap();
     assert_eq!(gain(&t), before + 50.0);
     assert_eq!(t.registry.inventory(at).unwrap().count_of(ITEM), 1);
-    // A second while the first runs is refused, as the unique effect's.
-    assert!(t.registry.use_boost(at, item, start).is_err());
+    // A second while the first runs is refused, as the unique effect's: kept, and answered
+    // `OnBlocked (true, "")`.
+    let again = t.registry.use_boost(at, item, start).unwrap();
+    let blocked = |out: &libretrv_world::Outgoing| matches!(&out.event, WorldEvent::ConsumableBlocked { applied: true, reason, .. } if reason.is_empty());
+    assert!(again.iter().any(blocked));
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(ITEM), 1);
 }
 
 /// A mysticism potion drunk from the bag: one of the stack taken and its use's effect put on its

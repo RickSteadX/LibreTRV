@@ -113,6 +113,7 @@ pub(crate) fn about(event: &WorldEvent) -> Option<EntityId> {
         | E::MobPlaced { mob, .. }
         | E::MobVelocity { mob, .. }
         | E::MobPushed { mob, .. }
+        | E::MobKnocked { mob, .. }
         | E::MobPace { mob, .. }
         | E::MobCast { mob, .. }
         | E::MobLeapt { mob, .. }

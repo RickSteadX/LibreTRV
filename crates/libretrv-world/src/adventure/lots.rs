@@ -323,7 +323,7 @@ impl AdventureGround {
 /// columns whose draw lies under `t` and under each of their four neighbours' that does, `(1 - (1 -
 /// t)^5) / 5` of them, are `share` of all (bisection, exact on every machine); 1 past a fifth, 0
 /// for none.
-fn threshold(share: f64) -> f64 {
+pub(crate) fn threshold(share: f64) -> f64 {
     let kept = |t: f64| {
         let rest = 1.0 - t;
         (1.0 - rest * rest * rest * rest * rest) / 5.0

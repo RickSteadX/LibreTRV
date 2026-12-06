@@ -377,6 +377,48 @@ pub struct Blueprints {
     source: Source,
 }
 
+/// A blueprint read for a framework (`crate::world::build`'s frameworks): the same blueprint
+/// compares equal to itself alone.
+#[derive(Debug, Clone)]
+pub(crate) struct Loaded(pub(crate) Arc<Blueprint>);
+
+impl PartialEq for Loaded {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Loaded {}
+
+/// The stamp turn of a framework placed with `SetPlacement`'s `rotation`: the inverse of
+/// [`QuarterTurn::object_turns`] of its quarter turns, so that it turns as an object placed with
+/// the same int does (INFERRED, `crate::world::build`'s frameworks).
+pub(crate) fn framework_turn(rotation: i64) -> QuarterTurn {
+    match super::build::quarter_turns(rotation) {
+        1 => QuarterTurn::R270,
+        2 => QuarterTurn::R180,
+        3 => QuarterTurn::R90,
+        _ => QuarterTurn::R0,
+    }
+}
+
+/// The blueprint `name` of `blueprints`, read off the async runtime for a framework; `None` when
+/// there are none or it does not read (logged).
+pub(crate) async fn load_framework(
+    blueprints: Option<Arc<Blueprints>>,
+    name: String,
+) -> Option<Loaded> {
+    let blueprints = blueprints?;
+    let read = tokio::task::spawn_blocking(move || match blueprints.load(&name) {
+        Ok(blueprint) => Some(Loaded(blueprint)),
+        Err(error) => {
+            tracing::warn!(?error, name, "a framework's blueprint does not read");
+            None
+        }
+    });
+    read.await.ok().flatten()
+}
+
 /// The install of a [`Blueprints`], kept open while this lives ([`Blueprints::hold`]).
 pub(crate) struct Held {
     _opened: Option<Arc<Opened>>,

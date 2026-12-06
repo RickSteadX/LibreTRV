@@ -117,6 +117,7 @@ fn mob() -> (MobSeed, MobView) {
         from: None,
         ai_flags: 0,
         scale: 1.0,
+        added: Vec::new(),
     };
     (seed, view)
 }
@@ -318,9 +319,10 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
             follow,
         },
     );
-    // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
+    // Its place, team, follow state, its `playerally` tag and its effects (Ally Up's size):
+    // neither cast, hit nor thinking.
     let ally = [
-        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
     ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));

@@ -58,6 +58,10 @@ pub(crate) struct LoadStats {
 #[derive(Debug, Default)]
 pub(crate) struct EditLayer {
     cells: HashMap<ChunkPos, BTreeMap<u32, Block>>,
+    /// The map cell's whole data word of edited blocks whose cell carries one other than their
+    /// material's (a block's rotation, a pressed block's value), stored with them
+    /// ([`voxels::encode_with_words`]).
+    words: HashMap<ChunkPos, BTreeMap<u32, u32>>,
     dirty: BTreeSet<ChunkPos>,
     /// When `flush_due` first saw unsaved cells.
     dirty_seen: Option<Instant>,
@@ -107,6 +111,18 @@ impl EditLayer {
                     stats.regridded += 1;
                 }
             }
+            for (index, word) in content.words {
+                let pos = local_of_index(index, content.dims).and_then(|local| {
+                    BlockPos::from_i64(
+                        origin[0] + i64::from(local[0]),
+                        origin[1] + i64::from(local[1]),
+                        origin[2] + i64::from(local[2]),
+                    )
+                });
+                if let Some(pos) = pos {
+                    layer.put_word(pos, word);
+                }
+            }
         }
         stats.edits = layer.len;
         if stats.unresolved > 0 {
@@ -122,14 +138,53 @@ impl EditLayer {
         Ok((layer, stats))
     }
 
-    /// Records `block` at `pos`; returns its storage cell.
+    /// Records `block` at `pos`, the word of the block it replaces gone; returns its storage
+    /// cell.
     fn insert(&mut self, pos: BlockPos, block: Block) -> ChunkPos {
         let (cell, index) = STORAGE_CELL.locate(pos);
         let previous = self.cells.entry(cell).or_default().insert(index, block);
         if previous.is_none() {
             self.len += 1;
         }
+        self.take_word(cell, index);
         cell
+    }
+
+    /// Keeps `word` as the data word of the solid edit at `pos`, as loading does.
+    fn put_word(&mut self, pos: BlockPos, word: u32) {
+        let (cell, index) = STORAGE_CELL.locate(pos);
+        self.words.entry(cell).or_default().insert(index, word);
+    }
+
+    fn take_word(&mut self, cell: ChunkPos, index: u32) {
+        if let Some(words) = self.words.get_mut(&cell) {
+            words.remove(&index);
+            if words.is_empty() {
+                self.words.remove(&cell);
+            }
+        }
+    }
+
+    /// The data word the edit at `pos` carries, if it carries its own.
+    pub(crate) fn word(&self, pos: BlockPos) -> Option<u32> {
+        let (cell, index) = STORAGE_CELL.locate(pos);
+        self.words.get(&cell)?.get(&index).copied()
+    }
+
+    /// Sets the data word of the solid edit at `pos` to `word`, or back to its material's with
+    /// `None`, and marks its cell unsaved. Returns false (and changes nothing) where no solid
+    /// edit stands.
+    pub(crate) fn set_word(&mut self, pos: BlockPos, word: Option<u32>) -> bool {
+        if self.get(pos).is_none_or(Block::is_air) {
+            return false;
+        }
+        let (cell, index) = STORAGE_CELL.locate(pos);
+        match word {
+            Some(word) => self.put_word(pos, word),
+            None => self.take_word(cell, index),
+        }
+        self.dirty.insert(cell);
+        true
     }
 
     /// The edited block at `pos`, if any.
@@ -161,6 +216,7 @@ impl EditLayer {
             return false;
         }
         self.len -= 1;
+        self.take_word(cell, index);
         self.dirty.insert(cell);
         true
     }
@@ -220,6 +276,7 @@ impl EditLayer {
     /// Drops every edit, saved or not (after the store discarded them).
     pub(crate) fn clear(&mut self) {
         self.cells.clear();
+        self.words.clear();
         self.dirty.clear();
         self.dirty_seen = None;
         self.len = 0;
@@ -243,11 +300,12 @@ impl EditLayer {
         world: WorldId,
         blocks: &BlockCatalog,
     ) -> Result<usize, WorldError> {
-        let empty = BTreeMap::new();
+        let (empty, no_words) = (BTreeMap::new(), BTreeMap::new());
         let blobs = (self.dirty.iter())
             .map(|cell| {
                 let edits = self.cells.get(cell).unwrap_or(&empty);
-                let blob = voxels::encode(STORAGE_CELL.size(), edits, blocks);
+                let words = self.words.get(cell).unwrap_or(&no_words);
+                let blob = voxels::encode_with_words(STORAGE_CELL.size(), edits, words, blocks);
                 Ok((*cell, blob.map_err(WorldError::Encode)?))
             })
             .collect::<Result<Vec<_>, WorldError>>()?;

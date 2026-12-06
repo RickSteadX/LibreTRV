@@ -791,3 +791,208 @@ fn a_costume_s_earlier_owner_gets_its_pieces_at_the_start() {
     assert_eq!(f.store.profile().collection_rows(alice).unwrap(), rows);
     assert_eq!(audited(&mut f), grants);
 }
+
+/// An NPC store's offer listing collectables (f16, Cranny's and Granny's last of a set) sells
+/// through the store only to a player holding them all: refused with one held, sold for its
+/// credits with both.
+#[test]
+fn an_offer_listing_collectables_sells_only_to_a_holder_of_them_all() {
+    use crate::world::content::{Catalog, PlayerBuilder, PurchaseRefusal, StoreData};
+    use libretrv_entity::EntityBuilder;
+    use libretrv_store::Currency;
+
+    const KIT: &str = "item/unlocker/granny";
+    const PETS: [&str; 2] = [
+        "collections/pet/stack_teapot",
+        "collections/pet/pebble_eggman",
+    ];
+    let merchant = 900_031_u64;
+    let pet = |key: &str| {
+        let pet = Obj::new()
+            .with(0, Val::Int(3))
+            .with(1, Val::Str(key.into()));
+        Val::Obj(pet.with(2, Val::Str(String::new())).with(3, Val::I64(-1)))
+    };
+    let none = Obj::new().with(0, Val::Str("none".into()));
+    let kit = Obj::new()
+        .with(0, Val::Str(KIT.into()))
+        .with(1, Val::Int(1))
+        .with(3, Val::Int(1_000))
+        .with(9, Val::Str("NPC_ITEM_LOOTBOX_GRANNY".into()))
+        .with(15, Val::Int(1))
+        .with(16, Val::List(PETS.map(pet).to_vec()))
+        .with(17, Val::Obj(none.with(1, Val::Obj(Obj::new()))));
+    let catalog = Obj::new()
+        .with(0, Val::List(vec![Val::Obj(kit)]))
+        .with(4, Val::Int(-1));
+    let mut store = Body::new(0x218).unwrap();
+    store
+        .set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))
+        .unwrap();
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str("npc/merchant_granny_hub".into()))
+        .unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(merchant).unwrap());
+    entity.push(&own).push(&store);
+    let spawn = wire::WorldSpawnEntity {
+        entity_id: Some(merchant),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+    let item = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(KIT)
+    };
+    let items = ItemCatalog::from_items(vec![item]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let (data, world) = (StoreData::builtin(), f.host.registry().content());
+    let catalog = Catalog::load(class_page(), data, world, &PlayerBuilder::synthetic()).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    (f.store
+        .wallets()
+        .grant(admin, alice, Currency::Credits, 1_500))
+    .unwrap();
+    let alice_s = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let subject = i64::try_from(merchant).unwrap();
+    f.host.world_interaction(&mut f.store, alice_s, subject, 1);
+    drain(&mut to_alice);
+    let buy = |f: &mut Fixture| {
+        let at = (b"NPC_ITEM_LOOTBOX_GRANNY".as_slice(), b"TWC".as_slice());
+        f.host.buy(&mut f.store, alice_s, at, Instant::now()).err()
+    };
+    let held = |f: &mut Fixture| {
+        let credits = f.store.wallets().get(alice).unwrap().credits;
+        let inventory = f.host.registry().inventory(alice_s).unwrap();
+        (credits, inventory.count_of(KIT))
+    };
+    let collect = |f: &mut Fixture, key: &str| {
+        let member = f.host.members.get_mut(&alice_s).unwrap();
+        member.collected.insert(3, key);
+    };
+
+    collect(&mut f, PETS[0]);
+    assert_eq!(buy(&mut f), Some(PurchaseRefusal::NotAllowed));
+    assert_eq!(held(&mut f), (1_500, 0));
+    collect(&mut f, PETS[1]);
+    assert_eq!(buy(&mut f), None);
+    assert_eq!(held(&mut f), (500, 1));
+}
+
+/// The MYSTICISM questline's Mana Maximizer (`carry`): at the wild mana's carry limit of 1,000 a
+/// harvest gives nothing; the Maximizer's use (its product's grant 29) raises the limit by 100,
+/// kept with the account and shown in its own 0x3C4, so the next harvest of 150 gives 100 and
+/// loses 50; a use past the row's most adds nothing and keeps the item.
+#[test]
+fn a_mana_maximizer_raises_the_wild_mana_carry_limit() {
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
+    use libretrv_content::tables::StoreItem;
+    use libretrv_world::ItemStack;
+    use libretrv_world::item_limits::ItemLimits;
+
+    const MANA: &str = "item/currency/mysticism/wild_trovian_mana";
+    const MAXIMIZER: &str = "item/unlocker/mysticism/mana_expansion";
+    let maximizer = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        store_item: Some(StoreItem::Unlocker {
+            category: "UNLOCKS".into(),
+            product: "MYSTICISM_MANA_EXPANSION_CONVEYANCE".into(),
+        }),
+        ..ItemDef::new(MAXIMIZER)
+    };
+    let mana = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(MANA)
+    };
+    let players = PlayerBuilder::synthetic();
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let items = ItemCatalog::from_items(vec![maximizer, mana]);
+    let content = Arc::new(content.with_items(items));
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let mut f = f.on_new_start();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    // The hub entry's row (OBSERVED): 1,000, and at most 99,000 more.
+    f.host
+        .registry
+        .set_item_limits(ItemLimits::new([(MANA.to_owned(), 1000, 99_000)]));
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let session = SessionId(1);
+    let full = [ItemStack::new(MANA, 1000), ItemStack::new(MAXIMIZER, 2)];
+    f.host
+        .registry
+        .grant_items(&mut f.store, alice, &full, &[])
+        .unwrap();
+    let harvest = |f: &mut Fixture| {
+        let outcome = f.host.registry.credit_loot(
+            f.hub,
+            session,
+            vec![ItemStack::new(MANA, 150)],
+            Instant::now(),
+        );
+        let given: u32 = outcome.unwrap().given.iter().map(|stack| stack.count).sum();
+        let held = f.host.registry().inventory(session).unwrap().count_of(MANA);
+        (given, held)
+    };
+    assert_eq!(harvest(&mut f), (0, 1000));
+
+    let bag = f.host.registry().inventory(session).unwrap();
+    let used = bag.items().find(|(.., slot)| slot.item.prefab == MAXIMIZER);
+    let used = i64::try_from(used.unwrap().2.item.id.0).unwrap();
+    assert!(
+        (f.host)
+            .grant_from_item(&mut f.store, session, used, None)
+            .is_some()
+    );
+    assert_eq!(f.host.registry().expansion(alice, MANA), 100);
+    let shown = f
+        .host
+        .own_profile(&mut f.store, session)
+        .unwrap()
+        .item_expansions;
+    assert_eq!(shown, BTreeMap::from([(MANA.to_owned(), 100)]));
+    let body = crate::protocol::item_expansions_body(&shown).unwrap();
+    assert_eq!(body.wire(), 0x3c4);
+    assert_eq!(harvest(&mut f), (100, 1100));
+    assert_eq!(
+        f.host
+            .registry()
+            .inventory(session)
+            .unwrap()
+            .count_of(MAXIMIZER),
+        1
+    );
+
+    // At the row's most the next one adds nothing, and stays in the bag.
+    let most = BTreeMap::from([(MANA.to_owned(), 99_000)]);
+    let key = crate::world::host::carry::EXPANSIONS_KEY;
+    f.host.store_extra(&mut f.store, alice, key, &most).unwrap();
+    let bag = f.host.registry().inventory(session).unwrap();
+    let kept = bag.items().find(|(.., slot)| slot.item.prefab == MAXIMIZER);
+    let kept = i64::try_from(kept.unwrap().2.item.id.0).unwrap();
+    assert!(
+        (f.host)
+            .grant_from_item(&mut f.store, session, kept, None)
+            .is_none()
+    );
+    assert_eq!(
+        f.host
+            .registry()
+            .inventory(session)
+            .unwrap()
+            .count_of(MAXIMIZER),
+        1
+    );
+}

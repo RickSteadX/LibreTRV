@@ -27,19 +27,25 @@
 //! | `LockInventory ()` | at once | the trade's patch |
 //! | `AcceptOffer ()` | after `EQUIP_ANSWER_DELAY` | the trade's patch, or when both accepted the swap and the end |
 //! | `CancelTrade ()` | at once | the end, reason 1 to the partner, listed again; or the listing's removal |
+//!
+//! **A trade block** (`account.trade_block`, a sanction of kind `trade`) refuses the account's
+//! use of a post, its `InitiateTrade` and its Marketplace listings and buys, each with
+//! [`trade_blocked_notice`] (`$PleaseContactCSForSupport`); a block made while its player trades
+//! ends that trade or listing
+//! ([`WorldHost::trade_block_made`]).
 
 use std::time::Instant;
 
 use libretrv_admin::results::{TradePostReport, TradeReport, TradeSideReport};
 use libretrv_codec::RawMessage;
 use libretrv_entity::{BuildError, Delta, Obj, UpdateBuilder, Val};
-use libretrv_store::Store;
+use libretrv_store::{AccountId, SanctionKind, Store};
 use libretrv_world::inventory::ContainerKind;
 use libretrv_world::trade::{
     Accept, PostChange, PostView, Reason, SideState, TRADING_POST, TradeRefusal, Trader,
 };
 use libretrv_world::{EntityId, SessionId, WorldEvent};
-use tracing::{debug, error, trace};
+use tracing::{debug, error, trace, warn};
 
 use super::WorldHost;
 use super::encode::Via;
@@ -58,7 +64,72 @@ const PENDING: u64 = 0;
 /// 0x3C s1.1, the trades.
 const TRADES: u64 = 1;
 
+/// What a trade-blocked account's trading was refused at, for the telemetry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TradeBlockRefusal {
+    /// The use of a trading post.
+    Post,
+    /// An `InitiateTrade`.
+    Trade,
+    /// A Marketplace listing.
+    Listing,
+    /// A Marketplace buy.
+    Purchase,
+}
+
 impl WorldHost {
+    /// Whether `session`'s account is blocked from trading now (`account.trade_block`); when it
+    /// is, `refusal` is counted and the player told ([`trade_blocked_notice`]). A store that
+    /// cannot be read lets the trade go (ours), logged.
+    pub(super) fn trade_blocked(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        refusal: TradeBlockRefusal,
+    ) -> bool {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return false;
+        };
+        let now = time::OffsetDateTime::now_utc();
+        let blocks = store
+            .moderation()
+            .in_force(account, SanctionKind::Trade, now);
+        match blocks {
+            Ok(blocks) if blocks.is_empty() => false,
+            Ok(_) => {
+                debug!(session = %session, ?refusal, "a trade-blocked account's trading refused");
+                self.count_refused(&refusal);
+                self.tell_trade_blocked(session);
+                true
+            }
+            Err(error) => {
+                warn!(%error, "a trade block could not be read; the trade goes on");
+                false
+            }
+        }
+    }
+
+    /// An admin blocked `account` from trading: its trade or its listing at a post in this host
+    /// ends, and its player is told. Returns whether its player is here.
+    pub(crate) fn trade_block_made(&mut self, account: AccountId) -> bool {
+        let Some(session) = self.session_of_account(account) else {
+            return false;
+        };
+        if self.place_of(session).is_some() {
+            self.cancel_trade(session, Instant::now());
+        }
+        self.tell_trade_blocked(session);
+        true
+    }
+
+    /// Tells `session`'s player it is blocked from trading ([`trade_blocked_notice`]).
+    fn tell_trade_blocked(&mut self, session: SessionId) {
+        if let Some(own) = self.members.get(&session).map(|member| member.entity) {
+            let notice = trade_blocked_notice(own);
+            self.deliver_frame(session, vec![notice], super::Delivery::Reliable);
+        }
+    }
+
     /// The post `subject` names for `session`'s player: a placed object of [`TRADING_POST`] in
     /// its world, or a spawn of it in its world's entry of either form ([`WorldHost::entry_spawn`],
     /// [`spawn_prefab`], the `merchants` pattern); `None` for anything else.
@@ -81,10 +152,18 @@ impl WorldHost {
 
     /// `session`'s player uses the post `post` (module docs): listed, at its TRV mastery;
     /// `false` when refused, counted.
-    pub(super) fn use_post(&mut self, session: SessionId, post: EntityId) -> bool {
+    pub(super) fn use_post(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        post: EntityId,
+    ) -> bool {
         let Some(mastery) = self.members.get(&session).map(|m| m.mastery.level) else {
             return false;
         };
+        if self.trade_blocked(store, session, TradeBlockRefusal::Post) {
+            return false;
+        }
         match (self.registry).use_post(session, post, mastery, Instant::now()) {
             Ok(events) => {
                 trace!(session = %session, "a trading post used");
@@ -105,13 +184,13 @@ impl WorldHost {
 
     /// `session`'s client sent `PendingPlayerAdded` naming its own player on the entity `post`:
     /// a use of it when it is a post the player is not listed at yet.
-    pub(crate) fn post_used(&mut self, session: SessionId, post: u64) {
+    pub(crate) fn post_used(&mut self, store: &mut Store, session: SessionId, post: u64) {
         let post = i64::try_from(post).ok();
         match post.and_then(|post| self.trading_post_at(session, post)) {
             Some(post) if self.place_of(session) == Some((post, false)) => {
                 trace!(session = %session, "PendingPlayerAdded of a listed player; nothing to do");
             }
-            Some(post) => _ = self.use_post(session, post),
+            Some(post) => _ = self.use_post(store, session, post),
             None => debug!(session = %session, "PendingPlayerAdded on no trading post; ignored"),
         }
     }
@@ -122,12 +201,20 @@ impl WorldHost {
     /// (ours: the partner may have picked it first).
     pub(crate) fn initiate_trade(
         &mut self,
+        store: &mut Store,
         session: SessionId,
         post: Option<EntityId>,
         other: EntityId,
         now: Instant,
     ) {
         let place = self.place_of(session);
+        if self.trade_blocked(store, session, TradeBlockRefusal::Trade) {
+            if !place.is_some_and(|(_, trading)| trading) {
+                let ended = self.registry.cancel_trade(session, now);
+                self.route(ended, None);
+            }
+            return;
+        }
         let post = post.or(place.filter(|(_, trading)| !trading).map(|(post, _)| post));
         let started = post
             .ok_or(TradeRefusal::NotPending)
@@ -475,6 +562,31 @@ fn post_update(post: EntityId, delta: &Delta) -> RawMessage {
 /// `WORLD_LOC_NOTIFICATION {1: "$TradingPost_InsufficientSpace", 3: -65536}`, "You do not have
 /// enough room in your inventory to receive these items." (the key FACT, the client's own accept
 /// check; its use here and the crafting notice's form ours).
+/// What a trade-blocked account is told: `TradeLimitChanged (1, 0, code)` on its own player
+/// `own`'s 0x7FE, which the client shows as `$PleaseContactCSForSupport`, "Error {0} ... your
+/// account has been blocked from trading", in a notice and a chat line (FACT
+/// [`net_event::TRADE_LIMIT_CHANGED`]). `SendBlockedMessage ()` shows the same from the
+/// component's own fields, which trvd does not keep.
+pub(crate) fn trade_blocked_notice(own: EntityId) -> RawMessage {
+    let params = [
+        Param::Int(TRADE_BLOCKED_KIND),
+        Param::Int(0),
+        Param::Int(TRADE_BLOCKED_CODE),
+    ];
+    protocol::net_event_message(
+        own.0,
+        net_event::TRADE_LIMIT_CHANGED,
+        &params,
+        net_event::TRADE_LIMITS_COMPONENT_ID,
+    )
+}
+
+/// [`net_event::TRADE_LIMIT_CHANGED`]'s kind that shows the block (FACT).
+pub(crate) const TRADE_BLOCKED_KIND: i64 = 1;
+
+/// The error number its `{0}` shows; ours.
+pub(crate) const TRADE_BLOCKED_CODE: i64 = 1;
+
 fn no_room_notice() -> RawMessage {
     use libretrv_codec::Message;
     libretrv_codec::generated::exe_103_457::WorldLocNotification {

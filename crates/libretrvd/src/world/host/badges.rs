@@ -8,10 +8,11 @@
 //! bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`, the
 //! goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its floor
 //! set), the souls of a dragon, Paragon levels across classes, classes at a level and power rank
-//! (the subclass badge), a class owned for its entitlement, or a tier of no counter met as
+//! (the subclass badge), a class owned for its entitlement, friends made (the store's list), or a
+//! tier of no counter met as
 //! data/metrics.yaml's `badges` says. Those of no counter are checked at the join and when what
 //! they read changes: a Paragon level, a level up or a subclass chosen, a class given (a store
-//! purchase, a coin, a claim or an admin's grant), a soul or a recipe item consumed. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
+//! purchase, a coin, a claim or an admin's grant), a soul or a recipe item consumed, a friend made. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
 //! Year dragon's tier is met by earning the mount (data/metrics.yaml), whose child rule writes the
 //! bronze badge's row beside it, outside the tier's mark (`super::collections`); the tier then pays
 //! at the next check, and both writes hold once.
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use libretrv_admin::results::BadgeHeld;
 use libretrv_content::tables::{BadgeGroup, BadgeTier, Goal, PLAYER_METRICS, collection_type};
 use libretrv_store::claims::UNCLAIMED;
-use libretrv_store::{AccountId, Actor, Store, StoreError};
+use libretrv_store::{AccountId, Actor, Relation, Store, StoreError};
 use libretrv_world::{SessionId, WorldContent};
 use tracing::{debug, warn};
 
@@ -84,6 +85,8 @@ impl WorldHost {
             .filter(|(_, m)| m.tally.as_ref().is_some_and(|t| t.due));
         let due: Vec<SessionId> = due.map(|(session, _)| *session).collect();
         for session in due {
+            // Titles first: the badges' check sets the goals of the titles still unowned.
+            self.earn_titles(store, session);
             self.check_badges(store, session, None);
         }
     }
@@ -138,6 +141,7 @@ impl WorldHost {
                 *goal = (*goal).min(target);
             }
         }
+        self.title_goals(session, &mut goals);
         let tally = self
             .members
             .get_mut(&session)
@@ -157,6 +161,14 @@ impl WorldHost {
     /// and not at the next join.
     pub(super) fn class_badges_due(&mut self, session: SessionId) {
         self.badges_due(session);
+    }
+
+    /// Marks `account`'s player's badges due when it is in this world, after a friend made
+    /// (`crate::friends`): the Friends Added badge is met by no counter.
+    pub(crate) fn friends_badges_due(&mut self, account: AccountId) {
+        if let Some(session) = self.session_of_account(account) {
+            self.badges_due(session);
+        }
     }
 
     fn badges_due(&mut self, session: SessionId) {
@@ -193,6 +205,10 @@ impl WorldHost {
                 let asked = (*level, *power_rank);
                 let at = self.registry.classes_at(store, session, asked);
                 at.is_ok_and(|at| at >= SUBCLASS_BADGE_CLASSES)
+            }
+            Goal::Friends { count } => {
+                let friends = store.friends().count(member.account, Relation::Friend);
+                friends.is_ok_and(|friends| i64::try_from(friends).unwrap_or(i64::MAX) >= *count)
             }
             Goal::Entitlement { name } => {
                 let owned = store.profile().owned_classes(member.account);
@@ -327,7 +343,8 @@ impl WorldHost {
             Ok(gave) => {
                 self.tell_gave(account, gave);
                 if let Some(session) = session.filter(|_| gained > 0) {
-                    self.mastery_told(session, before, after, &[]);
+                    let track = libretrv_world::progress::Track::Trv;
+                    self.mastery_told(session, track, (before, after), &[]);
                 }
                 *paid = marked;
                 true
@@ -346,7 +363,8 @@ impl WorldHost {
         };
         self.end_pass();
         if given && after.level > before.level {
-            self.pay_mastery(store, account, after.level);
+            let track = libretrv_world::progress::Track::Trv;
+            self.pay_mastery(store, account, track, after.level);
         }
         given
     }

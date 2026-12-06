@@ -145,11 +145,43 @@ impl WorldHost {
         self.live_events = events;
     }
 
-    /// The `scheduledeventservice`'s 0x2FA at `now`, the entry's events brought up to it; `None`
-    /// without them, when the entry's goes as captured.
+    /// The `scheduledeventservice`'s 0x2FA at `now`, the entry's events brought up to it, with
+    /// the Chaos Forge's event while it is on ([`WorldHost::chaos_forge_on`]); `None` without
+    /// them, when the entry's goes as captured.
     pub(crate) fn live_events_body(&self, now: std::time::Instant) -> Option<Vec<u8>> {
         let events = self.live_events.as_deref()?;
-        Some(events.at(self.registry.wall_ms(now)).body())
+        let wall = self.registry.wall_ms(now);
+        let events = events.at(wall);
+        let events = if self.chaos_forge_on() {
+            events.with_chaos_forge(wall)
+        } else {
+            events
+        };
+        Some(events.body())
+    }
+
+    /// Turns the Chaos Forge's weekly event on or off (`world.chaos_forge_event`; the hook a
+    /// calendar turns by the week): each entry from then shows it live or not
+    /// ([`WorldHost::live_events_body`]), and a Chaos Forge forging changes the second stat too
+    /// while it is on ([`WorldHost::chaos_event`]).
+    pub(crate) fn set_chaos_forge_event(&mut self, on: bool) {
+        self.chaos_forge_event = on;
+    }
+
+    /// Whether the Chaos Forge's weekly event is on: its switch, or the calendar's Second Stat
+    /// Reroll week (data/events.yaml `second_stat_reroll`).
+    pub(super) fn chaos_forge_on(&self) -> bool {
+        self.chaos_forge_event || self.bonus_on(crate::world::content::Bonus::SecondStatReroll)
+    }
+
+    /// The field 0 of the Chaos Forge's event a forging goes by: its value while the event is on
+    /// ([`WorldHost::chaos_forge_on`]) and the entries carry the event list ([`EventSchedule`]);
+    /// `None` otherwise, as an entry without the list shows no event. A player in a world when the
+    /// event turns is told at its next entry (module docs of `live_events`), its forging following
+    /// it at once (ours).
+    pub(crate) fn chaos_event(&self) -> Option<i64> {
+        (self.chaos_forge_on() && self.live_events.is_some())
+            .then_some(crate::world::content::CHAOS_FORGE_X)
     }
 
     /// `session`'s player's `Interrupt ()` at `now`: its craft ends after the items due

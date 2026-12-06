@@ -337,8 +337,11 @@ impl MobPrefab {
         let first = self.abilities.first().unwrap_or(&mob.ability);
         abilities.set_index(0, self.slots, 0, slot(first, view.ability.0)?)?;
         // Its other slots' abilities, each under an id of its own.
+        // A boss modification's past them name their own (libretrv_world::MobView::added).
         for &(index, id) in &view.slots {
-            let Some(path) = self.abilities.get(usize::from(index)) else {
+            let added = view.added.iter().find(|(slot, _)| *slot == index);
+            let added = added.map(|(_, path)| prefab_key(path));
+            let Some(path) = (self.abilities.get(usize::from(index))).or(added.as_ref()) else {
                 continue;
             };
             if u64::from(index) >= self.slots || index == 0 {
@@ -615,6 +618,7 @@ pub(crate) fn plain_view(
         from: None,
         ai_flags: 0,
         scale: 1.0,
+        added: Vec::new(),
     }
 }
 

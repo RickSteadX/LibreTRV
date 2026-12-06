@@ -39,6 +39,9 @@ NET_NM:
       - CHAT_MESSAGE
       - CLUB_STATE
       - DO_NOT_DISTURB
+      - FRIEND_ERROR
+      - FRIEND_STATUS
+      - MAX_LEVEL_BROADCAST
       - NM_ACCOUNT_ID
       - NM_ACK
       - NM_CHANNEL_LEFT
@@ -50,6 +53,10 @@ NET_NM:
       - NM_USERNAME
       - NM_WORD_LIST
       - NM_WORLD_INFO
+      - PRIME_LEVEL_BROADCAST
+      - SOCIAL_ENTRY
+      - WORLD_INVITE
+      - WORLD_JOIN_RESULT
   fields:
     - num: 0
       name: unknown_0

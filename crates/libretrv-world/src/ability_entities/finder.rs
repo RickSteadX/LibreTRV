@@ -20,6 +20,9 @@
 //!   `FUN_1407f2e90`, `FUN_1408b94c0`), the 0x108's leaving out (`FUN_1405fc500`), and that f1
 //!   takes type 0 whatever the shape (FACT `FUN_1406c80e0`); INFERRED that its list is the players;
 //!   INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies.
+//!   A finder of allies ([`Finder::finds_allies`]) taking type 44 takes the players' followers
+//!   too, owned by their players, which pass a `HasTag` or `HasComponent` alone, so no ally is
+//!   hit or healed (ours: Ally Up's, the owner's decision 12 that allies never fight).
 //! - Source [`PHYSICS`]: the same, whose bodies meet the shape at the caster's posed bone
 //!   (`Sim::anchor`), else at its feet; the source's groups and mask are not read (128 and 1038 in
 //!   each of the install's, which meet a player's body and a mob's); FACT the place, the turn and
@@ -235,6 +238,19 @@ fn candidates(
             .collect();
         targets.extend(bodies);
     }
+    // A finder of allies takes the followers as creatures, never hostile (module docs).
+    if finder.finds_allies() && takes(&CANDIDATE_TYPES[1..]) {
+        let root = root_of(&sim.ents, caster);
+        let allies: Vec<Target> = (sim.ents.ally.keys().copied())
+            .filter(|&id| targets.iter().all(|target| target.entity != id))
+            .filter_map(|id| Some(sim.target(id, sim.at(id, now)?, root, now)))
+            .map(|ally| Target {
+                hostile: false,
+                ..ally
+            })
+            .collect();
+        targets.extend(allies);
+    }
     let left = leaves == Leaves::Holder { kept: false } && owner == caster;
     let names_owner =
         (finder.filter.nodes().iter()).any(|node| finder_class(node.name()) == Some(IS_OWNER));
@@ -323,15 +339,18 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
         Filter::Class { name, tag, owner } => (name.as_str(), tag, *owner),
     };
     let id = target.entity;
+    let ally = sim.ents.ally.contains_key(&id);
     match finder_class(name) {
         // No filter passes every one.
         _ if name.is_empty() => true,
+        // An ally passes a tag or component test alone (module docs).
+        class if ally && !matches!(class, Some(HAS_TAG | HAS_COMPONENT)) => false,
         // Ours: trvd keeps no target its foe cannot hurt, so what is hostile is hurtable.
         Some(HOSTILE | HURTABLE | HOSTILE_VALID_TARGET) => target.hostile,
         Some(FRIENDLY) => !target.hostile,
         Some(IS_OWNER) => id == by.owner.unwrap_or(by.id),
         Some(class @ (HAS_TAG | HAS_COMPONENT)) => {
-            let own = sim.ents.owner.get(&id).copied();
+            let own = (sim.ents.owner.get(&id).copied()).or_else(|| sim.ally_owner(id));
             let owned = match owner {
                 TagOwner::Any => true,
                 TagOwner::Searcher => own == Some(by.id),

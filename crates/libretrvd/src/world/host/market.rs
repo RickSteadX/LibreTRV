@@ -55,8 +55,13 @@ use libretrv_world::SessionId;
 use libretrv_world::market::{BOUGHT_SLOTS_KEY, ListingAsk, MarketRefusal, PurchaseAsk};
 use tracing::{debug, info, trace, warn};
 
+use super::trade::TradeBlockRefusal;
 use super::{Delivery, WorldHost};
 use crate::protocol::{self, MarketAnswer, MarketRequest};
+
+/// The failure code a trade-blocked account's Marketplace request gets: "general failure"
+/// (FACT `FUN_1402eb890`), with the block's notice beside it ([`WorldHost::trade_blocked`]).
+const TRADE_BLOCKED_FAILURE: i32 = protocol::MARKET_GENERAL_FAILURE;
 use crate::world::inventory::item_place;
 use crate::world::net_event::{AddListing, PurchaseListing, SlotAsk};
 
@@ -259,6 +264,13 @@ impl WorldHost {
             return Ok(());
         };
         let (own, mastery, bought) = (member.entity.0, member.mastery.level, member.market.bought);
+        // A trade-blocked seller (`account.trade_block`; `trade`): told, and the request failed.
+        if self.trade_blocked(store, session, TradeBlockRefusal::Listing) {
+            let kind = MarketRequest::AddListing;
+            let failed = protocol::market_failure(own, kind, asked.request, TRADE_BLOCKED_FAILURE);
+            self.deliver_frame(session, vec![failed], Delivery::Reliable);
+            return Ok(());
+        }
         let ask = ListingAsk {
             slot: u32::try_from(asked.slot).unwrap_or(u32::MAX),
             item: item_place(asked.container, asked.item_slot),
@@ -466,6 +478,12 @@ impl WorldHost {
             return Ok(None);
         };
         let (own, mastery, buyer) = (member.entity.0, member.mastery.level, member.account);
+        if self.trade_blocked(store, session, TradeBlockRefusal::Purchase) {
+            let kind = MarketRequest::Purchase;
+            let failed = protocol::market_failure(own, kind, asked.request, TRADE_BLOCKED_FAILURE);
+            self.deliver_frame(session, vec![failed], Delivery::Reliable);
+            return Ok(None);
+        }
         let ask = PurchaseAsk {
             id: &asked.id,
             currency: &asked.currency,

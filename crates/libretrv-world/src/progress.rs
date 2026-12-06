@@ -136,6 +136,37 @@ impl Progress {
         (progress, levels)
     }
 
+    /// This progress after `amount` more experience earned in play: [`Progress::gain`], or on a
+    /// `trial` class levels up to [`crate::TRIAL_LEVEL`] and no experience once there (module
+    /// docs of `crate::class`). Also how many class levels it gained and how much of `amount`
+    /// counted, which the player is told (`GrantExperience`; 0 at the cap, which the client
+    /// shows in its trial form, `$XPGainedTrialFormat`).
+    #[must_use]
+    pub fn earned(self, amount: u32, trial: bool) -> (Self, u32, u32) {
+        if !trial {
+            let (after, levels) = self.gain(amount);
+            return (after, levels, amount);
+        }
+        let mut progress = self;
+        let mut left = amount;
+        let mut levels = 0;
+        while progress.level < crate::TRIAL_LEVEL {
+            let Some(need) = progress.to_next() else {
+                break;
+            };
+            if left < need {
+                progress.xp += left;
+                left = 0;
+                break;
+            }
+            left -= need;
+            progress.level += 1;
+            progress.xp = 0;
+            levels += 1;
+        }
+        (progress, levels, amount - left)
+    }
+
     /// The experience this progress holds in all, from level 1 at 0: every level's below its
     /// own, the Paragon levels' and the experience into the current one.
     #[must_use]
@@ -163,6 +194,68 @@ impl Progress {
                 let gained = after.total().saturating_sub(self.total());
                 (after, u32::try_from(gained).unwrap_or(u32::MAX))
             }
+        }
+    }
+}
+
+/// A mastery track: TRV mastery (0x1C4, `prefabs/meta/meta.binfab`), Geode mastery (0x360,
+/// `geodemeta.binfab`) or Battle Level (0x2C2, `pvpmeta.binfab`), which read alike (FACT, the
+/// three components' shared layout and visitor) and each give the stats of their levels under
+/// their own label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Track {
+    /// TRV mastery.
+    Trv,
+    /// Geode mastery.
+    Geode,
+    /// Battle Level, the PvP track.
+    Pvp,
+}
+
+impl Track {
+    /// Every track.
+    pub const ALL: [Self; 3] = [Self::Trv, Self::Geode, Self::Pvp];
+
+    /// The track's table in `content`.
+    #[must_use]
+    pub fn table(self, content: &crate::WorldContent) -> &MasteryTable {
+        match self {
+            Self::Trv => &content.mastery,
+            Self::Geode => &content.geode_mastery,
+            Self::Pvp => &content.pvp_mastery,
+        }
+    }
+
+    /// The collectables' multipliers of the track in `content`; the TRV track's for Battle
+    /// Level, whose file pays no collectable's source (FACT, its sources are 23 to 27 alone).
+    #[must_use]
+    pub fn multipliers(
+        self,
+        content: &crate::WorldContent,
+    ) -> &libretrv_content::tables::Multipliers {
+        match self {
+            Self::Trv | Self::Pvp => &content.multipliers,
+            Self::Geode => &content.geode_multipliers,
+        }
+    }
+
+    /// The source its stats go under.
+    #[must_use]
+    pub fn source(self) -> crate::stats::Source {
+        match self {
+            Self::Trv => crate::stats::Source::Mastery,
+            Self::Geode => crate::stats::Source::GeodeMastery,
+            Self::Pvp => crate::stats::Source::PvpMastery,
+        }
+    }
+
+    /// The label of its stats.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trv => crate::stats::MASTERY_LABEL,
+            Self::Geode => crate::stats::GEODE_MASTERY_LABEL,
+            Self::Pvp => crate::stats::PVP_MASTERY_LABEL,
         }
     }
 }
@@ -266,6 +359,21 @@ pub fn coin_usable(coin: ExperienceCoin, level: u32) -> bool {
         || (i64::from(level) < coin.below_level && i64::from(MAX_LEVEL) >= coin.below_level)
 }
 
+/// What `coin` used makes of `progress`, usable there ([`coin_usable`]): its f0 experience gained,
+/// or for a coin of none with an f4 level (a Class Boost) that level with no experience into it.
+/// Also the levels gained and the experience that took it there.
+#[must_use]
+pub fn coin_progress(coin: ExperienceCoin, progress: Progress) -> (Progress, u32, u32) {
+    if coin.experience <= 0 && coin.below_level > 0 {
+        let level = u32::try_from(coin.below_level).unwrap_or(MAX_LEVEL);
+        let (after, gained) = progress.changed(ProgressChange::SetLevel(level));
+        return (after, after.level.saturating_sub(progress.level), gained);
+    }
+    let amount = u32::try_from(coin.experience.max(0)).unwrap_or(u32::MAX);
+    let (after, levels) = progress.gain(amount);
+    (after, levels, amount)
+}
+
 /// An experience coin used ([`Registry::use_experience_coin`]).
 #[derive(Debug)]
 pub struct CoinUsed {
@@ -287,12 +395,16 @@ impl Registry {
     /// `session`'s player uses its experience coin `item`: one taken, and its f0 experience given
     /// to the active class as a kill's is, not boosted nor slowed (FACT text: "When consumed,
     /// immediately grants 10,000 Experience Points to your currently active class"; the Minor
-    /// Experience Coin's 10,000 takes a class from level 1 to 10, as its text says).
+    /// Experience Coin's 10,000 takes a class from level 1 to 10, as its text says). A coin of no
+    /// experience with an f4 level, a Class Boost (`item/consumable/xp_level_5_set`, `_25_set`:
+    /// f0 0, f4 5 or 25, FACT), sets the class to that level instead ("Sets your current class to
+    /// level 25", FACT text), told as the experience that took it there (ours).
     ///
     /// # Errors
     ///
-    /// [`InventoryRefusal::NoItem`] for an item that is no coin it holds, or one its active
-    /// class's level may not use ([`coin_usable`], which the client tests before it sends);
+    /// [`InventoryRefusal::NoItem`] for an item that is no coin it holds, one its active class's
+    /// level may not use ([`coin_usable`]), or any coin on a trial class (`$NoTrialClassError`),
+    /// all of which the client tests before it sends (FACT `FUN_14024ae80`);
     /// [`InventoryError::NotInWorld`].
     pub fn use_experience_coin(
         &mut self,
@@ -306,7 +418,7 @@ impl Registry {
             .get(&player.class)
             .copied()
             .unwrap_or_default();
-        if !coin_usable(coin, level.level) {
+        if !coin_usable(coin, level.level) || player.trial {
             return Err(InventoryRefusal::NoItem.into());
         }
         let used = EntityId(u64::try_from(item).unwrap_or_default());
@@ -321,8 +433,7 @@ impl Registry {
             .ok_or(InventoryError::NotInWorld)?;
         player.inventory = tried;
         let class = player.class;
-        let amount = u32::try_from(coin.experience.max(0)).unwrap_or(u32::MAX);
-        let (progress, levels) = level.gain(amount);
+        let (progress, levels, amount) = coin_progress(coin, level);
         player.progress.insert(class, progress);
         let gained = WorldEvent::ExperienceGained {
             player: entity,

@@ -104,19 +104,21 @@ pub fn channel_left(connection: u64, class: &str, world_id: i64) -> RawMessage {
 
 /// What the AS sends once a world change's transfer went out, frame by frame, as S1's AS did
 /// (OBSERVED, w1 section 1, step 7): the old world's channel left, then the old say channel left,
-/// the new world's two channels joined and the new world assignment.
+/// the new world's two channels joined (`muted`: the player is muted in the world and the say
+/// channel, [`muted_flag`](super::muted_flag)) and the new world assignment.
 #[must_use]
 pub fn world_change_notices(
     connection: u64,
     old_world_id: i64,
     new: &WorldInfo,
+    muted: [bool; 2],
 ) -> Vec<Vec<RawMessage>> {
     vec![
         vec![channel_left(connection, WORLD_CHANNEL, old_world_id)],
         vec![
             channel_left(connection, SAY_CHANNEL, old_world_id),
-            channel_joined(connection, WORLD_CHANNEL, new.world_id),
-            channel_joined(connection, SAY_CHANNEL, new.world_id),
+            channel_joined(connection, WORLD_CHANNEL, new.world_id, muted[0]),
+            channel_joined(connection, SAY_CHANNEL, new.world_id, muted[1]),
             net_nm(connection, world_info(new)),
         ],
     ]

@@ -34,7 +34,7 @@ use crate::ts::{self, Ts};
 /// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
 /// account's entitlements, 5 since it holds its claims, 6 since it holds its counters and scores, 7
 /// since it holds its market listings.
-const CANONICAL_FORMAT: u32 = 7;
+pub(crate) const CANONICAL_FORMAT: u32 = 7;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -532,6 +532,8 @@ pub struct ResetReport {
     pub board_scores: u64,
     /// Rows removed from `market_listings`: its listings, whatever their state.
     pub listings: u64,
+    /// Rows removed from `titles` and `name_colours`.
+    pub titles: u64,
     /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
     pub before_hash: String,
     /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
@@ -552,6 +554,7 @@ impl ResetReport {
             + self.metrics
             + self.board_scores
             + self.listings
+            + self.titles
     }
 }
 
@@ -561,7 +564,7 @@ impl std::fmt::Display for ResetReport {
             f,
             "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}, \
              items {}, wallets {}, account_entitlements {}, claims {}, player_metrics {}, \
-             board_scores {}, market_listings {}",
+             board_scores {}, market_listings {}, titles {}",
             self.snapshot,
             self.characters,
             self.inventory,
@@ -573,7 +576,8 @@ impl std::fmt::Display for ResetReport {
             self.claims,
             self.metrics,
             self.board_scores,
-            self.listings
+            self.listings,
+            self.titles
         )
     }
 }
@@ -583,6 +587,19 @@ impl Profiles<'_> {
     pub fn load(&self, account: AccountId) -> Result<Profile> {
         accounts::ensure_exists(&self.store.conn, account)?;
         load(&self.store.conn, account)
+    }
+
+    /// The value of `key` in `account`'s profile `extra`, read alone: `None` without one.
+    pub fn extra(&self, account: AccountId, key: &str) -> Result<Option<Value>> {
+        let extra = (self.store.conn)
+            .query_row(
+                "SELECT extra_json FROM profile_meta WHERE account_id = ?1",
+                [account],
+                |row| json_column(row, 0),
+            )
+            .optional()?
+            .flatten();
+        Ok(extra.and_then(|mut extra| extra.get_mut(key).map(Value::take)))
     }
 
     /// Canonical JSON of the live profile (sorted keys, rows in key order, `modified_locally`
@@ -813,7 +830,7 @@ impl Profiles<'_> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
         let new = insert_collections(&tx, account, granted)?;
-        items::write(&tx, account, filled, emptied)?;
+        items::write(&tx, account, filled, emptied, crate::ItemSource::World)?;
         tx.commit()?;
         Ok(new)
     }
@@ -882,7 +899,7 @@ impl Profiles<'_> {
         let before_hash = encoding::sha256_hex(before_json.as_bytes());
         let reason = format!("before {RESET_ACTION}");
         let snapshot = insert_snapshot(&tx, account, &reason, &before_json)?;
-        let mut removed = [0u64; 9];
+        let mut removed = [0u64; 11];
         for (count, table) in removed.iter_mut().zip([
             "characters",
             "inventory",
@@ -893,6 +910,8 @@ impl Profiles<'_> {
             "player_metrics",
             "board_scores",
             "market_listings",
+            "titles",
+            "name_colours",
         ]) {
             let deleted = tx.execute(
                 &format!("DELETE FROM {table} WHERE account_id = ?1"),
@@ -901,7 +920,7 @@ impl Profiles<'_> {
             *count = u64::try_from(deleted).unwrap_or(u64::MAX);
         }
         let [characters, inventory, collections, profile_meta, items, ..] = removed;
-        let [.., claims, metrics, board_scores, listings] = removed;
+        let [.., claims, metrics, board_scores, listings, titles, colours] = removed;
         let (wallets, entitlements) = shop::close(&tx, account, RESET_ACTION)?;
         let report = ResetReport {
             snapshot,
@@ -916,6 +935,7 @@ impl Profiles<'_> {
             metrics,
             board_scores,
             listings,
+            titles: titles + colours,
             before_hash,
             after_hash: hash(&tx, account)?,
         };
@@ -960,7 +980,7 @@ impl Profiles<'_> {
         for &(key, value) in extras {
             set_extra(&tx, account, key, value.clone())?;
         }
-        items::write(&tx, account, filled, emptied)?;
+        items::write(&tx, account, filled, emptied, crate::ItemSource::World)?;
         tx.commit()?;
         Ok(())
     }

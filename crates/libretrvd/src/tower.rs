@@ -131,7 +131,7 @@ async fn open(
     difficulty: i64,
 ) -> Result<(), String> {
     let text = |key: &str| {
-        let names = &shared.world_content.names;
+        let names = &shared.world_content.get().names;
         names.get(key).map_or_else(|| key.to_owned(), Clone::clone)
     };
     let no_floor = || text(NO_FLOOR);
@@ -321,7 +321,7 @@ pub(crate) async fn sweep_run(
         .and_then(|level| u8::try_from(level).ok())
         .and_then(ZoneLevel::new);
     let label = format!("{kit}-{floor}-{difficulty:?}").to_ascii_lowercase();
-    let (tower, content) = (Arc::clone(&desk.tower), Arc::clone(&shared.world_content));
+    let (tower, content) = (Arc::clone(&desk.tower), shared.world_content.get());
     let rooms = Arc::new(std::sync::Mutex::new(Vec::new()));
     let planned = Arc::clone(&rooms);
     let plan = move |marks: &[TowerArrival], seed| {
@@ -523,7 +523,7 @@ pub(crate) async fn floor_line(
     if !words.next()?.eq_ignore_ascii_case("!floor") {
         return None;
     }
-    let names = &shared.world_content.names;
+    let names = &shared.world_content.get().names;
     let refused = names.get(NO_FLOOR).map_or(NO_FLOOR, String::as_str);
     if !shared.chat_accounts.ids().any(|admin| admin == account) {
         return Some(refused.to_owned());

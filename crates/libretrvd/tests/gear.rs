@@ -2945,3 +2945,168 @@ async fn a_gem_at_its_top_level_goes_up_a_tier_for_its_converter_and_keeps_its_r
     harness.wait_for_sessions(0).await;
     harness.stop().await;
 }
+
+/// Twelve Improve Stats on four highest-level empowered Stellar gems pay each Gem Forger tier in
+/// reach at its count of stats at 100 %, and each Builder's Focus tier at its count of gems; both
+/// counters show in the own 0x1F2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn twelve_improve_stats_pay_each_gem_forger_tier_at_its_count() {
+    use libretrv_content::tables::{
+        BadgeGroup, BadgeTable, BadgeTier, Booster, Claim, Claims, GemStatRange, GemTier, GemTiers,
+        Goal,
+    };
+    use libretrvd::world::net_event::Param;
+    const FOCUS: &str = "item/gem/booster/augment2";
+
+    let glim = Material {
+        prefab: GLIM.into(),
+        count: 1,
+    };
+    let offered = [(upgrade_type::ADD_GEM_STAT_BONUS, vec![glim])];
+    let content = forge_content(upgrade_station::GEM_FORGE, &offered, BTreeMap::new());
+    let mut items = content.items.items.clone();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        booster: Some(Booster {
+            augment: 0.5,
+            ..Booster::default()
+        }),
+        ..ItemDef::new(FOCUS)
+    });
+    let ranges = [
+        (0, 100.0, 200.0, 20.0),
+        (7, 1.0, 2.0, 0.5),
+        (22, 10.0, 20.0, 2.0),
+    ];
+    let range = |(stat, low, high, step)| GemStatRange {
+        stat,
+        op: 1,
+        low,
+        high,
+        step,
+    };
+    let tier = GemTier {
+        highest_level: 5,
+        stat_count: 3,
+        ranges: ranges.map(range).to_vec(),
+        ..GemTier::default()
+    };
+    // The 103-475 groups, counters and targets (FACT), each tier's own claim a cubit.
+    let badges = [
+        ("singlegemstat_badge", 47, [1, 3, 6, 9, 18, 27]),
+        ("allgemstats_badge", 48, [1, 2, 3, 5, 7, 9]),
+    ];
+    let groups = badges.map(|(id, metric, targets)| BadgeGroup {
+        id: id.into(),
+        tiers: (0..6)
+            .map(|rank| BadgeTier {
+                rank,
+                rewards: vec![format!("{id}_{rank}")],
+                class: "upgradegems".into(),
+                goal: Goal::Metric {
+                    metric,
+                    target: targets[usize::try_from(rank).unwrap()],
+                },
+            })
+            .collect(),
+    });
+    let rewards: Vec<(String, String)> = (groups.iter().flat_map(|g| &g.tiers))
+        .map(|t| (t.rewards[0].clone(), format!("badge_{}", t.rewards[0])))
+        .collect();
+    let claim = |key: &String| {
+        let mut object = libretrv_entity::ObjectBuilder::new("claimpoints").unwrap();
+        object.set_in(0, 11, Val::Bool(true)).unwrap();
+        let claim = Claim {
+            kind: "claimpoints".into(),
+            object: object.encode(),
+            auto: true,
+            points: 1,
+            ..Claim::default()
+        };
+        (key.clone(), claim)
+    };
+    let claims = Claims::from_claims(rewards.iter().map(|(_, key)| claim(key)));
+    let mut content = content
+        .with_items(ItemCatalog::from_items(items))
+        .with_gem_tiers(GemTiers {
+            tiers: BTreeMap::from([(110, tier)]),
+        });
+    let none: [((String, i64), String); 0] = [];
+    content.badges = BadgeTable::from_parts(groups.to_vec(), rewards, none);
+    content.claims = claims;
+    // In the bag four Stellar gems of the empowered tier 110 at its highest level, each of three
+    // rolls of a fraction of 0.5 and a step; 20 Glim and 12 foci of +0.5.
+    let modifier = |stat, amount| json!({"stat": stat, "op": 1, "amount": amount, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let roll = |stat, low, high| json!({"stat": stat, "op": 1, "ups": [0.5, -1.0], "low": low, "high": high});
+    let gem = json!({"gem": {"tier": 110, "level": 5, "rarity": item_rarity::STELLAR1,
+        "stats": [modifier(0, 170.0), modifier(7, 2.0), modifier(22, 17.0)],
+        "rolls": [roll(0, 120.0, 220.0), roll(7, 1.5, 2.5), roll(22, 12.0, 22.0)]}});
+    let bag = |at: u32| row(ContainerKind::Adventure, at, GEM, 1, Some(gem.clone()));
+    let mut rows: Vec<ItemRow> = (0..4).map(bag).collect();
+    rows.push(row(ContainerKind::Currency, 0, GLIM, 20, None));
+    rows.push(row(ContainerKind::Currency, 1, FOCUS, 12, None));
+    let (mut harness, tap, mut session, forge) =
+        at_forge(900_000_000_000_789, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let completed = || -> Vec<Vec<Param>> {
+        let messages = tap.messages(Leg::World, Dir::ToClient);
+        let events = messages
+            .iter()
+            .filter(|m| m.type_id == wire::WorldNetEvent::TYPE_ID)
+            .map(server_event);
+        let badges = events.filter(|(_, name, _)| name == "OnCompletedBadge");
+        badges.map(|(_, _, params)| params).collect()
+    };
+    let tier = |group: &str, rank| vec![Param::text(group), Param::Int(rank)];
+    // The tiers paid by each upgrade: the stats at 100 % are 1 to 12, the gems 1 at every third.
+    let mut paid = Vec::new();
+    let before = own_updates(&tap, own, 0x196).len();
+    for upgrade in 1..=12 {
+        paid.extend(match upgrade {
+            1 => vec![tier("singlegemstat_badge", 0)],
+            3 => vec![tier("singlegemstat_badge", 1), tier("allgemstats_badge", 0)],
+            6 => vec![tier("singlegemstat_badge", 2), tier("allgemstats_badge", 1)],
+            9 => vec![tier("singlegemstat_badge", 3), tier("allgemstats_badge", 2)],
+            _ => Vec::new(),
+        });
+        let (gem, stat) = ((upgrade - 1) / 3, (upgrade - 1) % 3);
+        let mut event = upgrade_item(
+            global_slot(ContainerKind::Adventure, gem).unwrap(),
+            upgrade_type::ADD_GEM_STAT_BONUS,
+            forge,
+        );
+        event.params[4] = NetParam::text(FOCUS);
+        event.params[5] = NetParam::Int(i64::try_from(stat).unwrap());
+        session.send_net_event(&event).await.unwrap();
+        wait_for_record(&tap, "the upgrade and its tiers", |_| {
+            own_updates(&tap, own, 0x196).len() >= before + upgrade
+                && completed().len() >= paid.len()
+        })
+        .await;
+        assert_eq!(completed(), paid, "upgrade {upgrade}");
+    }
+    // The counters, as the last 0x1F2 deltas told them.
+    let told = |metric: u64| {
+        let mut runs = own_updates(&tap, own, 0x1f2).into_iter().rev();
+        runs.find_map(|run| {
+            let update = UpdateView::parse(&run).unwrap();
+            let patch = update.component(0x1f2)?.patch(0, 0)?;
+            patch
+                .entries
+                .into_iter()
+                .find_map(|(at, change)| match change {
+                    Change::Update(value) | Change::Replace(value) if at == metric => Some(value),
+                    _ => None,
+                })
+        })
+    };
+    wait_for_record(&tap, "12 stats and 4 gems", |_| {
+        (told(47), told(48)) == (Some(Val::Int(12)), Some(Val::Int(4)))
+    })
+    .await;
+    assert_eq!(completed(), paid, "no tier after the ninth upgrade");
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}

@@ -88,6 +88,22 @@ pub enum StoreError {
     #[error("placed object {0} not found")]
     ObjectNotFound(ObjectId),
 
+    /// No spam report has this id.
+    #[error("spam report {0} not found")]
+    ReportNotFound(i64),
+
+    /// The spam report was resolved already.
+    #[error("spam report {0} is resolved already")]
+    ReportResolved(i64),
+
+    /// No address ban has this id.
+    #[error("address ban {0} not found")]
+    AddressBanNotFound(i64),
+
+    /// A backup could not be written or kept.
+    #[error("backup: {0}")]
+    Backup(String),
+
     /// The placed object holds items in its own storage (a community chest's): it stays.
     #[error("placed object {0} holds items")]
     ObjectHoldsItems(ObjectId),
@@ -191,6 +207,8 @@ impl StoreError {
             | Self::AreaNotFound(_)
             | Self::ClubNotFound(_)
             | Self::ObjectNotFound(_)
+            | Self::ReportNotFound(_)
+            | Self::AddressBanNotFound(_)
             | Self::Market(MarketError::NotFound) => ErrorClass::NotFound,
             Self::InvalidInput(_) => ErrorClass::Invalid,
             Self::WorldNameTaken(_)
@@ -201,6 +219,7 @@ impl StoreError {
             | Self::InsufficientFunds { .. }
             | Self::BalanceOutOfRange { .. }
             | Self::InvalidStaging(_)
+            | Self::ReportResolved(_)
             | Self::Auth(_)
             | Self::Market(MarketError::Taken | MarketError::WrongState) => ErrorClass::Refused,
             Self::AdminRequired { .. } => ErrorClass::AdminOnly,
@@ -210,6 +229,7 @@ impl StoreError {
             | Self::ForeignKeysUnavailable
             | Self::SchemaTooNew { .. }
             | Self::MigrationIntegrity { .. }
+            | Self::Backup(_)
             | Self::Corrupt(_) => ErrorClass::Failure,
         }
     }

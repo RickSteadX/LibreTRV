@@ -22,10 +22,16 @@ use crate::{Error, Install};
 /// Where the badges live.
 pub const BADGES_PATH: &str = "prefabs/meta/badges.binfab";
 
+/// `KPlayerMetric` 47 and 48, which an `UpgradeGems` status reads ([`Goal::Metric`]).
+const GEM_STATS_FULLY_UPGRADED: i64 = 47;
+const GEMS_FULLY_UPGRADED: i64 = 48;
+
 /// What a tier's status asks for (FACT, the status classes of the badges exe map section 2.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Goal {
-    /// `metric`: a `KPlayerMetric` ([`super::PLAYER_METRICS`]) at `target` or above.
+    /// `metric`: a `KPlayerMetric` ([`super::PLAYER_METRICS`]) at `target` or above. `UpgradeGems`
+    /// reads as one too: its f0 picks 48 `GemsFullyUpgraded` (all of a gem's stats) over 47
+    /// `GemStatsFullyUpgraded`, its f1 the target (FACT `FUN_14060eba0`, `FUN_14060abd0`).
     Metric { metric: i64, target: i64 },
     /// `dragonsouls`: the souls consumed for a dragon, 3 to 10 (0x258).
     DragonSouls { dragon: i64, souls: i64 },
@@ -43,6 +49,9 @@ pub enum Goal {
     SubclassEquipped { level: i64, power_rank: i64 },
     /// `entitlementUnlocked`: owning the entitlement `name`.
     Entitlement { name: String },
+    /// `friends`: `count` friends or more (the Friends Added badge; FACT the client's own check,
+    /// its FriendsList count at or above f0, `FUN_14060e390`).
+    Friends { count: i64 },
     /// `none`: met by no counter.
     None,
     /// A status trvd does not serve ([`BadgeTier::class`] names it).
@@ -56,6 +65,14 @@ impl Goal {
         match class.to_ascii_lowercase().as_str() {
             "metric" => Self::Metric {
                 metric: number(0),
+                target: number(1),
+            },
+            "upgradegems" => Self::Metric {
+                metric: if number(0) == 0 {
+                    GEM_STATS_FULLY_UPGRADED
+                } else {
+                    GEMS_FULLY_UPGRADED
+                },
                 target: number(1),
             },
             "dragonsouls" => Self::DragonSouls {
@@ -76,6 +93,7 @@ impl Goal {
                 power_rank: number(1),
             },
             "entitlementunlocked" => Self::Entitlement { name: text(own, 0) },
+            "friends" => Self::Friends { count: number(0) },
             "none" => Self::None,
             _ => Self::NotServed,
         }
@@ -262,6 +280,18 @@ mod tests {
         let keys = silver.rewards.iter().flat_map(|id| table.claim_key(id));
         let keys: Vec<_> = keys.collect();
         assert_eq!(keys, ["badge_days_silver", "badge_cubits_100"]);
+        // Gem Forger counts stats (47), Builder's Focus gems (48).
+        let goals = |group: &str| -> Vec<Goal> {
+            let tiers = table.group(group).unwrap().tiers.iter();
+            tiers.map(|tier| tier.goal.clone()).collect()
+        };
+        let metric =
+            |metric, targets: [i64; 6]| targets.map(|target| Goal::Metric { metric, target });
+        assert_eq!(
+            goals("singlegemstat_badge"),
+            metric(47, [1, 3, 6, 9, 18, 27])
+        );
+        assert_eq!(goals("allgemstats_badge"), metric(48, [1, 2, 3, 5, 7, 9]));
         assert_eq!(table.unknown_rewards(), [("rampage_badge", 1, "cubits_10")]);
         // 375 badge templates; of the claims the tiers name, one is in no file.
         let file = Claims::parse(&install.read("prefabs/claim/badge.binfab").unwrap());
@@ -313,8 +343,9 @@ mod tests {
         let flags = (weekly.reset, weekly.contest_only, weekly.tracking);
         let kills = BoardSource::PlayerMetric { metric: 1 };
         assert_eq!((&weekly.source, flags), (&kills, (2, true, 1)));
-        // Every metric has its `$Metrics_<name>` text but three: the exe's text of 131 is
-        // `$Metrics_CommunityLuxionVote` and 138, 139 have none (FACT `FUN_1408136d0`).
+        // Every metric has its `$Metrics_<name>` text but five: the exe's text of 131 is
+        // `$Metrics_CommunityLuxionVote`, 138, 139 have none (FACT `FUN_1408136d0`), nor the
+        // 475 exe's Luxion Lands' 147, 148.
         let english = LanguageTable::load(&install, "en").unwrap();
         let text = |name: &&&str| english.get(&format!("$Metrics_{name}")).is_some();
         let silent: Vec<_> = PLAYER_METRICS[1..].iter().filter(|n| !text(n)).collect();
@@ -322,6 +353,8 @@ mod tests {
             "CommunityLeaderboardVote",
             "PetBuffsActivated",
             "ConcurrentPetBuffs",
+            "EventsLuxionLandsWeekly",
+            "EventsLuxionLandsDaily",
         ];
         assert_eq!(silent, wanted.iter().collect::<Vec<_>>());
         // Metrics 5 and 7 are the goals of the Blocks Destroyed and Dungeon Objectives shelves.

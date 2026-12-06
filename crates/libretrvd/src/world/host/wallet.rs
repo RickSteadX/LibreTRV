@@ -27,13 +27,14 @@ use libretrv_world::{
 };
 use tracing::{debug, error, warn};
 
+use super::carry;
 use super::claims::{AdHoc, new_row};
 use super::doublers::Doubled;
 use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
-    Catalog, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_PLAYER_CLASS,
-    GRANT_RECIPE, Product, PurchaseRefusal, granted_collectable,
+    Catalog, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_ITEM_LIMIT_EXPANSION,
+    GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal, granted_collectable,
 };
 
 /// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
@@ -220,6 +221,7 @@ impl WorldHost {
             .map(|(kind, key)| (*kind, key.as_str()))
             .collect();
         let (mut expansions, mut slots) = (0_u32, 0_u32);
+        let mut limits = BTreeMap::<&str, u32>::new();
         for (kind, target, count) in &product.grants {
             let recipe = content.recipes.get(target);
             let lacked = recipe.filter(|r| r.needs_unlock && !known.contains(&r.id));
@@ -229,6 +231,7 @@ impl WorldHost {
                 GRANT_RECIPE if lacked.is_some() => unlocks.push(entry(RECIPE_COLLECTION, target)),
                 GRANT_EXPANSION => expansions = expansions.saturating_add(*count),
                 GRANT_AUCTION_SLOT => slots = slots.saturating_add(*count),
+                GRANT_ITEM_LIMIT_EXPANSION => *limits.entry(target).or_default() += count,
                 GRANT_PLAYER_CLASS if !owned.contains(&class) => {
                     unlocks.push(entry(CLASS_COLLECTION, &class));
                     let id = content.classes.by_key(&class).map(|class| class.id);
@@ -270,9 +273,19 @@ impl WorldHost {
             .flatten();
         let slot_mark = slot_total.map(|total| serde_json::json!(total));
         let slot_marks = slot_mark.iter().map(|total| (BOUGHT_SLOTS_KEY, total));
+        // Carry limits expanded, the account's expansions kept with the grant (`carry`); none
+        // past a row's most.
+        let expanded = (!limits.is_empty())
+            .then(|| self.expanded(store, account, limits.iter().map(|(p, n)| (*p, *n))))
+            .flatten();
+        let limit_mark = expanded
+            .as_ref()
+            .map(|expanded| serde_json::json!(expanded));
+        let limit_marks = limit_mark.iter().map(|kept| (carry::EXPANSIONS_KEY, kept));
         let marks: Vec<(&str, &serde_json::Value)> = (marks.iter().copied())
             .chain(bag_marks)
             .chain(slot_marks)
+            .chain(limit_marks)
             .chain(doubled_marks.map(|(key, value)| (*key, value)))
             .collect();
         // A boost bought while one of its kind runs (FACT reason 12).
@@ -290,8 +303,11 @@ impl WorldHost {
         let timed = patron.filter(|_| days > 0);
         let timed = timed.map(|(key, _)| Timed { key, days, now_ms });
         let gives_money = product.gives_credits > 0 || product.gives_cubits > 0;
-        let nothing =
-            items.is_empty() && unlocks.is_empty() && bags.is_none() && slot_total.is_none();
+        let nothing = items.is_empty()
+            && unlocks.is_empty()
+            && bags.is_none()
+            && slot_total.is_none()
+            && expanded.is_none();
         if nothing && !gives_money && timed.is_none() {
             return Err(Refused(PurchaseRefusal::AlreadyOwn));
         }
@@ -371,6 +387,9 @@ impl WorldHost {
         let began = timed.is_some_and(|timed| self.lengthened(store, account, timed.key));
         if let Some(total) = slot_total {
             self.slots_bought(store, account, total);
+        }
+        if let Some(expanded) = expanded {
+            self.expansions_changed(account, expanded, shown);
         }
         let Some((session, entity)) = shown else {
             return Ok(Given {
@@ -579,6 +598,10 @@ impl WorldHost {
         };
         let began = member.patron.is_none() && ends.is_some();
         member.patron = ends;
+        // Patron may meet a title's rule (`titles`).
+        if let Some(tally) = member.tally.as_mut().filter(|_| began) {
+            tally.due = true;
+        }
         began
     }
 
@@ -654,7 +677,12 @@ impl WorldHost {
             };
             let mut held = after.entitlements.clone();
             held.insert(key.to_owned());
+            let chaos_factor = crate::world::content::ChaosFactorShown {
+                bonus: catalog.as_deref().map_or(0, |c| c.patron_chaos_factor().0),
+                ..after.chaos_factor
+            };
             let before = after.clone().with_patron(level).with_entitlements(held);
+            let before = before.with_chaos_factor(chaos_factor);
             self.send_changes(session, &before, &self.own_ids(entity), &after);
             self.tell_patron(session, 0);
         }

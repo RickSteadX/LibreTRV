@@ -319,7 +319,7 @@ fn a_failed_store_write_leaves_the_class_unchanged() {
 }
 
 #[test]
-fn with_a_starter_class_players_own_it_and_switch_only_to_classes_granted() {
+fn with_a_starter_class_players_own_it_and_try_the_others_until_granted() {
     let content = crate::common::content();
     let factory = crate::common::flat_worlds(&content.blocks);
     let classes: Vec<ClassId> = content.classes.iter().map(|class| class.id).collect();
@@ -343,17 +343,19 @@ fn with_a_starter_class_players_own_it_and_switch_only_to_classes_granted() {
         t.store.profile().owned_classes(alice).unwrap(),
         std::slice::from_ref(&starter_key)
     );
-    // Another class is refused until it is granted; a grant counts once.
-    assert!(matches!(
-        t.registry.switch_class(&mut t.store, SessionId(1), other),
-        Err(WorldError::ClassNotOwned(class)) if class == other
-    ));
+    // Another class is a trial until it is granted; a grant counts once and ends the trial.
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), other)
+        .unwrap();
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, other);
+    assert!(t.registry.on_trial(SessionId(1)));
     assert!(
         t.registry
             .grant_class(&mut t.store, SessionId(1), other, &[])
             .unwrap()
             .is_some()
     );
+    assert!(!t.registry.on_trial(SessionId(1)));
     assert!(
         t.registry
             .grant_class(&mut t.store, SessionId(1), other, &[])
@@ -361,9 +363,12 @@ fn with_a_starter_class_players_own_it_and_switch_only_to_classes_granted() {
             .is_none()
     );
     t.registry
+        .switch_class(&mut t.store, SessionId(1), starter)
+        .unwrap();
+    t.registry
         .switch_class(&mut t.store, SessionId(1), other)
         .unwrap();
-    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, other);
+    assert!(!t.registry.on_trial(SessionId(1)));
     let mut owned = vec![starter_key, other_key];
     owned.sort();
     assert_eq!(t.store.profile().owned_classes(alice).unwrap(), owned);

@@ -1,5 +1,6 @@
-//! The store's sales. A sale row lowers the prices of its products, or
-//! of every product of its tabs, in its currencies by its percent, rounded down, between its two
+//! The store's sales. A sale row lowers the prices of its products, of every product of its tabs,
+//! of every product whose id starts with one of its prefixes and, with `packs`, of every pack, in
+//! its currencies by its percent, rounded down, between its two
 //! times, and flags each lowered price, `MTXPrice` f2, which the client draws as SALE (FACT,
 //! `FUN_14037ebc0`); the book keeps no regular price (OBSERVED, the books' 20 % and 30 % sales). A
 //! purchase pays the lowered price. Where two sales hold a product, the deeper counts (ours).
@@ -27,6 +28,12 @@ pub(crate) struct SaleRow {
     /// The tabs whose every product is on sale.
     #[serde(default)]
     pub tabs: BTreeSet<String>,
+    /// The beginnings of the ids of the products on sale.
+    #[serde(default)]
+    pub prefixes: BTreeSet<String>,
+    /// Whether every pack is on sale.
+    #[serde(default)]
+    pub packs: bool,
     /// What it takes off, in percent: 1 to 99.
     pub percent: u32,
     /// The codes of the currencies whose prices it lowers; credits when left out.
@@ -37,7 +44,6 @@ pub(crate) struct SaleRow {
     /// When it ends, RFC 3339.
     pub until: String,
     /// Its source.
-    #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
 }
 
@@ -86,9 +92,10 @@ impl Sale {
 pub struct Sales(Vec<Sale>);
 
 impl Sales {
-    /// The sales of `rows`. A row of a percent not from 1 to 99, of times that do not read or end
-    /// before they begin, or of a currency not credits or cubits is left out with a warning.
-    pub(super) fn of(rows: &[SaleRow]) -> Self {
+    /// The sales of `rows`, `packs` the ids of the packs a row of `packs` puts on sale. A row of a
+    /// percent not from 1 to 99, of times that do not read or end before they begin, or of a
+    /// currency not credits or cubits is left out with a warning.
+    pub(super) fn of(rows: &[SaleRow], packs: &BTreeSet<String>) -> Self {
         let mut sales = Vec::new();
         for row in rows {
             let currencies = row.currencies.iter().map(|code| code.parse().ok());
@@ -100,7 +107,10 @@ impl Sales {
                 (Some(from), Some(until), Some(currencies))
                     if from < until && (1..100).contains(&row.percent) =>
                 {
-                    let row = row.clone();
+                    let mut row = row.clone();
+                    if row.packs {
+                        row.products.extend(packs.iter().cloned());
+                    }
                     sales.push(Sale {
                         row,
                         currencies,
@@ -111,6 +121,7 @@ impl Sales {
                 _ => warn!(
                     products = ?row.products,
                     tabs = ?row.tabs,
+                    src = %row.src,
                     "a store sale of a percent, a time or a currency trvd does not take, left out"
                 ),
             }
@@ -129,7 +140,15 @@ impl Sales {
             .0
             .iter()
             .filter(|sale| sale.from <= now && now < sale.until);
-        let row = |sale: &&Sale| sale.row.products.contains(id) || sale.row.tabs.contains(tab);
+        let row = |sale: &&Sale| {
+            let row = &sale.row;
+            row.products.contains(id)
+                || row.tabs.contains(tab)
+                || row
+                    .prefixes
+                    .iter()
+                    .any(|prefix| id.starts_with(prefix.as_str()))
+        };
         live.filter(row).max_by_key(|sale| sale.row.percent)
     }
 
@@ -146,5 +165,41 @@ impl Sales {
             .iter()
             .map(|p| sale.flagged(p).unwrap_or_else(|| p.clone()));
         Val::Obj(product.clone().with(PRICES, Val::List(prices.collect())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sale's prefixes and its packs put their products on sale, and no other, until it ends.
+    #[test]
+    fn a_sale_takes_its_prefixes_and_the_packs() {
+        let row = |prefixes: &[&str], packs| SaleRow {
+            products: BTreeSet::new(),
+            tabs: BTreeSet::new(),
+            prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+            packs,
+            percent: 50,
+            currencies: credits(),
+            from: "2030-01-01T11:00:00Z".to_owned(),
+            until: "2030-01-02T11:00:00Z".to_owned(),
+            src: "made up".to_owned(),
+        };
+        let packs = BTreeSet::from(["ZQ_PACK".to_owned()]);
+        let sales = Sales::of(&[row(&["FLASK_"], false), row(&[], true)], &packs);
+        let (now, end) = (
+            unix_ms("2030-01-01T12:00:00Z"),
+            unix_ms("2030-01-02T11:00:00Z"),
+        );
+        let (now, end) = (now.unwrap(), end.unwrap());
+        assert!(sales.on("FLASK_VIAL_AUTO", "MORE", now).is_some());
+        assert!(sales.on("ZQ_PACK", "DAILY_DEALS", now).is_some());
+        assert!(
+            sales
+                .on("NPC_FLASK_VIAL_AUTO_CREDIT", "NPC_STORE_FLASKS", now)
+                .is_none()
+        );
+        assert!(sales.on("FLASK_VIAL_AUTO", "MORE", end).is_none());
     }
 }

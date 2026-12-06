@@ -604,7 +604,8 @@ fn parse_range(data: &[u8], range: Range<usize>, delta: bool, table: bool) -> Do
 }
 
 /// The token of vector element `i`.
-pub(super) fn index_token(i: u64) -> u64 {
+#[must_use]
+pub fn index_token(i: u64) -> u64 {
     (i << 4) | 4
 }
 

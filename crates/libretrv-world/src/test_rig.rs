@@ -302,7 +302,11 @@ pub(crate) fn pvp(registry: &mut Registry, store: &mut Store, world: WorldId) {
     registry.set_pvp(store, ADMIN, world, true, None).unwrap();
 }
 
-/// `count` mobs of `seed` beside `session`'s player, born at `born`.
+/// How long the rig's mobs stand after their birth: the tests' timings hold them still for their
+/// first ticks, where the data's wake (40 ms, OBSERVED) would set them moving.
+pub(crate) const RIG_WAKE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `count` mobs of `seed` beside `session`'s player, born at `born`, standing [`RIG_WAKE`].
 pub(crate) fn spawn(
     registry: &mut Registry,
     session: u64,
@@ -310,6 +314,8 @@ pub(crate) fn spawn(
     count: usize,
     born: Instant,
 ) -> Vec<EntityId> {
+    let wake = seed.ai.wake.max(RIG_WAKE);
+    let seed = seed.waking_after(wake);
     registry
         .spawn_mobs(SessionId(session), seed, count, born)
         .unwrap()

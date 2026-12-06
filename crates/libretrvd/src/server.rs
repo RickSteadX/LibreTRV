@@ -108,7 +108,18 @@ pub struct Limits {
     pub pending_logins: usize,
     /// The chat lines a session may send.
     pub chat: ChatLimits,
+    /// The most players logged in at once (`limits.max_players`): a login past it waits in the
+    /// login queue (`crate::queue`). `None`, the default, sets no cap.
+    pub max_players: Option<usize>,
+    /// The most players in one hub, adventure world or Sky Realm, those on their way in among
+    /// them (`limits.world_players`): the next goes to another of its kind with room
+    /// (`crate::travel`). 64 by default; `None` sets no cap.
+    pub world_players: Option<usize>,
 }
+
+/// The most players in one world by default (`limits.world_players`): the owner's "up to 64
+/// players per world" (2026-11-12, the load bench's 64 a world).
+pub const WORLD_PLAYERS: usize = 64;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -119,6 +130,8 @@ impl Default for Limits {
             max_anomalies: 8,
             pending_logins: 32,
             chat: ChatLimits::default(),
+            max_players: None,
+            world_players: Some(WORLD_PLAYERS),
         }
     }
 }
@@ -321,6 +334,8 @@ pub struct ServerBuilder {
     public_world_address: String,
     allowed_cidrs: Vec<IpNet>,
     admin: Option<AdminSocket>,
+    /// The moderator socket (`admin.mod_socket`), served beside the admin socket.
+    moderator: Option<AdminSocket>,
     limits: Limits,
     timeouts: Timeouts,
     hub_entry: Option<Arc<HubEntry>>,
@@ -328,6 +343,10 @@ pub struct ServerBuilder {
     world_content: Option<Arc<WorldContent>>,
     class_numbering: Option<ClassNumbering>,
     chat_accounts: Vec<AccountId>,
+    /// The accounts whose `!` lines are moderation commands alone (`admin.moderators`).
+    chat_moderators: Vec<AccountId>,
+    /// Days a login's address is kept (`admin.address_days`).
+    address_days: u32,
     mobs: Option<Arc<MobCatalog>>,
     map_stream: Option<MapStreamSettings>,
     map_columns: Option<Arc<CapturedColumns>>,
@@ -343,6 +362,7 @@ pub struct ServerBuilder {
     spawn_shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
+    backups: crate::moderation::BackupPlan,
     ore_scale: Option<libretrv_world::adventure::ore::NodeScale>,
     column_level: u32,
     stream_pacing: StreamPacing,
@@ -350,10 +370,14 @@ pub struct ServerBuilder {
     void_rescue: libretrv_world::void_rescue::VoidRescue,
     /// `world.shed_on_rest`: a world that falls asleep lets go of its ground's caches.
     pub(crate) shed_on_rest: bool,
+    /// `world.chaos_forge_event`: the Chaos Forge's weekly event is on.
+    pub(crate) chaos_forge_event: bool,
+    /// `world.snap_back`: an impossible teleport is put back; off unless the config says so.
+    pub(crate) snap_back: bool,
     contests: bool,
     world_lifetime: Option<Duration>,
     world_idle_stop: Option<Duration>,
-    live_events: Arc<[String]>,
+    calendar: Arc<crate::world::content::Calendar>,
     telemetry: TelemetrySettings,
     /// Whether the map-data frames after the entry go compressed (`world.map_deflate`).
     pub(crate) map_deflate: bool,
@@ -366,6 +390,14 @@ pub struct ServerBuilder {
     traffic_file: Option<PathBuf>,
     /// Who may log in and how (`auth`).
     auth: crate::identity::AuthSettings,
+    /// The folder of world data files read over the built-in ones (`world.data_dir`).
+    data_dir: Option<PathBuf>,
+    /// trvd.yaml, which `server.reload` reads again (`crate::reload`); none in tests.
+    reload_from: Option<crate::reload::ConfigSource>,
+    /// Days the item ledger keeps (`store.item_log_days`).
+    item_log_days: u32,
+    /// The metrics scrape endpoint's listeners (`listen.metrics`, `crate::operations`).
+    metrics_addrs: Vec<SocketAddr>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -413,6 +445,7 @@ impl ServerBuilder {
                 IpNet::V6(Ipv6Net::new_assert(Ipv6Addr::LOCALHOST, 128)),
             ],
             admin: None,
+            moderator: None,
             limits: Limits::default(),
             timeouts: Timeouts::default(),
             hub_entry: None,
@@ -420,6 +453,8 @@ impl ServerBuilder {
             world_content: None,
             class_numbering: None,
             chat_accounts: Vec::new(),
+            chat_moderators: Vec::new(),
+            address_days: 30,
             mobs: None,
             map_stream: None,
             map_columns: None,
@@ -435,16 +470,19 @@ impl ServerBuilder {
             spawn_shrines: None,
             tower: None,
             adventure_stream: MapStreamSettings::default(),
+            backups: crate::moderation::BackupPlan::default(),
             ore_scale: None,
             column_level: libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL,
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
             void_rescue: libretrv_world::void_rescue::VoidRescue::default(),
             shed_on_rest: false,
+            chaos_forge_event: false,
+            snap_back: false,
             contests: true,
             world_lifetime: None,
             world_idle_stop: None,
-            live_events: Arc::new([]),
+            calendar: Arc::new(crate::world::content::Calendar::off()),
             telemetry: TelemetrySettings::default(),
             map_deflate: true,
             relaying: Relaying::default(),
@@ -452,6 +490,10 @@ impl ServerBuilder {
             traffic_file: None,
             minigame_archive: None,
             auth: crate::identity::AuthSettings::default(),
+            data_dir: None,
+            reload_from: None,
+            item_log_days: 30,
+            metrics_addrs: Vec::new(),
         }
     }
 
@@ -474,6 +516,13 @@ impl ServerBuilder {
                 source,
             })?),
         };
+        let mod_group = match &config.admin.mod_group {
+            None => None,
+            Some(name) => Some(resolve_group(name).map_err(|source| StartError::Admin {
+                path: config.admin.mod_socket.clone(),
+                source,
+            })?),
+        };
         let (limits, timeouts) = config.runtime_limits();
         let mut builder = Self::new(keys, version_check)
             .store_path(&config.store.db_path)
@@ -484,6 +533,7 @@ impl ServerBuilder {
             .public_world_address(config.world.public_world_address.clone())
             .allowed_cidrs(config.access.allowed_cidrs.clone())
             .admin_socket(&config.admin.socket, group)
+            .backups(config.store.backup_plan())
             .chat_accounts(
                 config
                     .admin
@@ -492,8 +542,20 @@ impl ServerBuilder {
                     .map(|&id| AccountId(id))
                     .collect(),
             )
+            .chat_moderators(
+                config
+                    .admin
+                    .moderators
+                    .iter()
+                    .map(|&id| AccountId(id))
+                    .collect(),
+            )
+            .address_days(config.admin.address_days)
             .limits(limits)
             .timeouts(timeouts);
+        if mod_group.is_some() {
+            builder = builder.moderator_socket(&config.admin.mod_socket, mod_group);
+        }
         if config.world.content == ContentSource::Install {
             builder = builder.blueprints(Arc::new(Blueprints::from_install(&config.install.path)));
         }
@@ -511,6 +573,8 @@ impl ServerBuilder {
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
         builder.void_rescue = config.world.void_rescue;
         builder.shed_on_rest = config.world.shed_on_rest;
+        builder.chaos_forge_event = config.world.chaos_forge_event;
+        builder.snap_back = config.world.snap_back;
         builder.contests = config.leaderboards.contests;
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
@@ -518,12 +582,22 @@ impl ServerBuilder {
         builder = builder.world_idle_stop(
             (config.world.idle_stop > 0).then(|| Duration::from_secs(config.world.idle_stop * 60)),
         );
-        builder.live_events = config.world.live_events.clone().into();
+        builder.calendar = Arc::new(crate::world::content::Calendar::new(
+            crate::world::content::CalendarData::builtin(),
+            config.world.calendar,
+            config.world.live_events.clone(),
+            (config.world.bonuses.iter())
+                .filter_map(|name| crate::world::content::Bonus::named(name))
+                .collect(),
+        ));
         builder.map_deflate = config.world.map_deflate;
         builder.build_profile = build_profile;
         builder.telemetry = config.telemetry_settings();
         builder = builder.network(&config.network);
         builder.traffic_file = Some(config.store.db_path.with_file_name(TRAFFIC_FILE));
+        builder.data_dir.clone_from(&config.world.data_dir);
+        builder.item_log_days = config.store.item_log_days;
+        builder.metrics_addrs.clone_from(&config.listen.metrics);
         if config.world.content == ContentSource::Install {
             builder
                 .minigame_archive
@@ -543,6 +617,30 @@ impl ServerBuilder {
     #[must_use]
     pub fn auth_listen(mut self, addrs: Vec<SocketAddr>) -> Self {
         self.auth_addrs = addrs;
+        self
+    }
+
+    /// The metrics scrape endpoint's listeners (`listen.metrics`, `crate::operations`); none by
+    /// default.
+    #[must_use]
+    pub fn metrics_listen(mut self, addrs: Vec<SocketAddr>) -> Self {
+        self.metrics_addrs = addrs;
+        self
+    }
+
+    /// A folder of world data files read over the built-in ones, at start and at each
+    /// `server.reload` (`world.data_dir`, `crate::reload`); none by default.
+    #[must_use]
+    pub fn data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
+        self
+    }
+
+    /// trvd.yaml as trvd was started from it, which `server.reload` and SIGHUP read again, and
+    /// the client build let in, whose patch a reload lets in (`crate::reload`).
+    #[must_use]
+    pub fn reload_from(mut self, source: crate::reload::ConfigSource) -> Self {
+        self.reload_from = Some(source);
         self
     }
 
@@ -626,6 +724,40 @@ impl ServerBuilder {
             path: path.as_ref().to_owned(),
             group,
         });
+        self
+    }
+
+    /// Serves the moderator endpoint on `path` (mode 0660, owned by `group` when given): the
+    /// moderation methods alone, for `group` and the admin socket's peers
+    /// ([`libretrv_admin::AccessPolicy::moderators`]).
+    #[must_use]
+    pub fn moderator_socket(mut self, path: impl AsRef<Path>, group: Option<u32>) -> Self {
+        self.moderator = Some(AdminSocket {
+            path: path.as_ref().to_owned(),
+            group,
+        });
+        self
+    }
+
+    /// The local accounts whose `!` chat lines are moderation commands alone
+    /// (`admin.moderators`: `!kick`, `!mute`, `!ban`, `!reports` ...).
+    #[must_use]
+    pub fn chat_moderators(mut self, accounts: Vec<AccountId>) -> Self {
+        self.chat_moderators = accounts;
+        self
+    }
+
+    /// Days a login's address is kept for alt links (`admin.address_days`); 0 keeps none.
+    #[must_use]
+    pub fn address_days(mut self, days: u32) -> Self {
+        self.address_days = days;
+        self
+    }
+
+    /// Where and how often the database is copied (`store.backup_*`; `crate::moderation`).
+    #[must_use]
+    pub fn backups(mut self, plan: crate::moderation::BackupPlan) -> Self {
+        self.backups = plan;
         self
     }
 
@@ -755,6 +887,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn map_columns(mut self, columns: Arc<CapturedColumns>) -> Self {
         self.map_columns = Some(columns);
+        self
+    }
+
+    /// The dungeon archive's `poi` folder (`world.dungeon_archive`), whose maps the coin games and
+    /// the PvP matches are played on; set from the configuration with the install's content.
+    #[must_use]
+    pub fn minigame_archive(mut self, root: PathBuf) -> Self {
+        self.minigame_archive = Some(root);
         self
     }
 
@@ -929,6 +1069,26 @@ impl ServerBuilder {
             .call(prepare_store)
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        // The maintenance lock and the message of the day an admin set (`crate::moderation`).
+        let (locked, motd) = store
+            .call(|store| {
+                let mut switches = store.moderation();
+                let locked = switches.setting(libretrv_store::ServerSetting::Locked)?;
+                let motd = switches.setting(libretrv_store::ServerSetting::Motd)?;
+                Ok::<_, StoreError>((locked.is_some(), motd))
+            })
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        if locked {
+            warn!("logins are locked to staff (trvctl server unlock opens them)");
+        }
+        let moderation = crate::moderation::Moderation::new(
+            self.backups.clone(),
+            db_path.clone(),
+            locked,
+            motd,
+            self.address_days,
+        );
         // The sign-up rules: trvd.yaml's, under what an admin switched (`auth.signup`).
         let switched = store
             .call(|store| store.auth().settings())
@@ -940,6 +1100,8 @@ impl ServerBuilder {
             .world_content
             .clone()
             .unwrap_or_else(tables::placeholder);
+        let (content, data_texts) = crate::reload::data_at_start(content, self.data_dir.as_deref())
+            .map_err(StartError::Invalid)?;
         let classes = self
             .class_numbering
             .clone()
@@ -978,7 +1140,17 @@ impl ServerBuilder {
             "the store sells the class page trvd builds from its class table: every class at the \
              class_page row's prices"
         );
-        let catalog = Catalog::load(class_page, data, &content, entry.players())
+        // The calendar's store sales beside the store data's (data/events.yaml `sales`).
+        let sales = self.calendar.sale_rows(crate::tower::now_ms());
+        let mut dated = std::borrow::Cow::Borrowed(data);
+        if !sales.is_empty() {
+            info!(
+                sales = sales.len(),
+                "the store's sales of the event calendar's years ahead"
+            );
+            dated.to_mut().sales.extend(sales);
+        }
+        let catalog = Catalog::load(class_page, &dated, &content, entry.players())
             .map_err(|error| StartError::Invalid(format!("the store's catalogue: {error}")))?;
         let catalog = Arc::new(catalog);
         let host_catalog = Arc::clone(&catalog);
@@ -996,12 +1168,20 @@ impl ServerBuilder {
             Some(_) => info!("the live events rotate from the hub entry's schedule"),
             None => info!("the hub entry has no event schedule that reads: no event is on"),
         }
-        let live_events = live_events.map(Arc::new);
+        let live_events = live_events
+            .map(|schedule| Arc::new(schedule.with_calendar(Arc::clone(&self.calendar))));
+        if self.calendar.is_on() {
+            info!(
+                "the yearly event calendar adds its events, bonuses and invasions (data/events.yaml)"
+            );
+        }
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
         let player_death = self.player_death;
         let void_rescue = self.void_rescue;
         let shed_on_rest = self.shed_on_rest;
+        let chaos_forge_event = self.chaos_forge_event;
+        let snap_back = self.snap_back;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into libretrv-world's model of them, which every column trvd sends comes from, and
@@ -1041,6 +1221,7 @@ impl ServerBuilder {
             let beyond = self.map_beyond;
             let radius = self.map_stream.map(|settings| settings.radius);
             let plaza = self.hub_plaza.clone();
+            let decorations = self.decorations.clone();
             let model = tokio::task::spawn_blocking(move || {
                 let mut stamp = None;
                 let mut model = match beyond {
@@ -1060,6 +1241,7 @@ impl ServerBuilder {
                             settings,
                             stamp.as_ref(),
                         )?
+                        .with_hub_decorations(decorations.as_deref())
                     }
                 };
                 let released = model.clear_lots(&plots);
@@ -1245,7 +1427,7 @@ impl ServerBuilder {
             }),
             marker: self.sky_marker.clone(),
             shrines: self.spawn_shrines.clone(),
-            live_events: Arc::clone(&self.live_events),
+            calendar: Arc::clone(&self.calendar),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
             column_level: self.column_level,
@@ -1257,6 +1439,7 @@ impl ServerBuilder {
         let (trips, trips_asked) = tokio::sync::mpsc::unbounded_channel();
         let (club_posts, club_posts_asked) = tokio::sync::mpsc::unbounded_channel();
         let (club_news, club_news_heard) = tokio::sync::mpsc::unbounded_channel();
+        let (shouts, shouts_heard) = crate::broadcasts::Shouts::new();
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let world_idle_stop = self.world_idle_stop;
@@ -1268,7 +1451,8 @@ impl ServerBuilder {
                 data,
                 root,
                 &content.challenges,
-                &self.live_events,
+                // The coin games' events at the start (ours: a restart takes the calendar's new).
+                &self.calendar.live_at(crate::tower::now_ms()),
             );
             Arc::new(made)
         });
@@ -1281,6 +1465,7 @@ impl ServerBuilder {
             &plays,
         ));
         let challenge_override: Arc<Mutex<crate::world::content::Override>> = Arc::default();
+        let pvp_open: Arc<Mutex<Option<crate::world::host::OpenMatch>>> = Arc::default();
         let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
         // The live clubs, one book for the club service and every world host (crate::clubs).
         let club_data = content.data.clubs().clone();
@@ -1305,6 +1490,8 @@ impl ServerBuilder {
             player_death,
             void_rescue,
             shed_on_rest,
+            chaos_forge_event,
+            snap_back,
             contests,
             admins,
             catalog: host_catalog,
@@ -1312,12 +1499,14 @@ impl ServerBuilder {
             tower: host_tower.map(|tower| (tower, tower_asks)),
             trips,
             club_news,
+            shouts,
             logs: libretrv_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
             clubs: Arc::clone(&clubs),
             club_posts,
             schedule: Arc::clone(&schedule),
             challenge_override: Arc::clone(&challenge_override),
+            pvp_open: Arc::clone(&pvp_open),
             live_events,
             minigames: minigames.clone(),
             telemetry: Arc::clone(&telemetry),
@@ -1334,6 +1523,8 @@ impl ServerBuilder {
                 host.settle_collections(store);
                 host.settle_costume_pieces(store);
                 let now = crate::travel::unix_now();
+                // Nobody is in them: the overflow worlds of the last run go (crate::travel).
+                host.drop_overflow_worlds(store);
                 host.restore_hub_name(store, now);
                 // Each world loads on its own thread after this, its entry's columns encoded
                 // there.
@@ -1384,17 +1575,17 @@ impl ServerBuilder {
         }
 
         notifier.status("starting: binding listeners");
-        let admin_listener = match &self.admin {
-            None => None,
-            Some(admin) => Some(
-                libretrv_admin::bind_admin_socket(&admin.path, admin.group).map_err(|source| {
-                    StartError::Admin {
-                        path: admin.path.clone(),
-                        source,
-                    }
-                })?,
-            ),
+        let bind_admin = |socket: &Option<AdminSocket>| match socket {
+            None => Ok(None),
+            Some(admin) => libretrv_admin::bind_admin_socket(&admin.path, admin.group)
+                .map(Some)
+                .map_err(|source| StartError::Admin {
+                    path: admin.path.clone(),
+                    source,
+                }),
         };
+        let admin_listener = bind_admin(&self.admin)?;
+        let mod_listener = bind_admin(&self.moderator)?;
         let mut as_listeners = Vec::with_capacity(self.as_addrs.len());
         for addr in &self.as_addrs {
             let bind_error = |source| StartError::Bind {
@@ -1414,6 +1605,16 @@ impl ServerBuilder {
             let listener = TcpListener::bind(addr).await.map_err(bind_error)?;
             let bound = listener.local_addr().map_err(bind_error)?;
             auth_listeners.push((listener, bound));
+        }
+        let mut metrics_listeners = Vec::with_capacity(self.metrics_addrs.len());
+        for addr in &self.metrics_addrs {
+            let bind_error = |source| StartError::Bind {
+                addr: *addr,
+                source,
+            };
+            let listener = TcpListener::bind(addr).await.map_err(bind_error)?;
+            let bound = listener.local_addr().map_err(bind_error)?;
+            metrics_listeners.push((listener, bound));
         }
         let world_net = WorldNet {
             ips: self.world_ips.clone(),
@@ -1462,7 +1663,7 @@ impl ServerBuilder {
         let shutdown = CancellationToken::new();
         let shared = Arc::new(Shared {
             conn: ConnSettings {
-                keys: self.keys.clone(),
+                keys: crate::reload::Live::new(self.keys.clone()),
                 max_client_frame: self.limits.max_client_frame,
                 max_login_frame: self.limits.max_login_frame,
                 max_anomalies: self.limits.max_anomalies,
@@ -1473,8 +1674,14 @@ impl ServerBuilder {
             },
             relaying: self.relaying,
             traffic,
-            version_check: self.version_check.clone(),
+            version_check: crate::reload::Live::new(self.version_check.clone()),
             build_profile: self.build_profile.clone(),
+            reload: crate::reload::Reloader::new(
+                self.reload_from,
+                self.data_dir.clone(),
+                data_texts,
+                self.item_log_days,
+            ),
             resp2_constant,
             store,
             threads,
@@ -1491,7 +1698,10 @@ impl ServerBuilder {
             limiter: ConnLimiter::new(self.limits.connections_per_ip),
             timeouts: self.timeouts,
             chat_accounts,
+            chat_moderators: self.chat_moderators.iter().copied().collect(),
             chat_limits: self.limits.chat,
+            queue: Arc::new(crate::queue::LoginQueue::new(self.limits.max_players)),
+            world_players: self.limits.world_players,
             mobs: self.mobs.clone(),
             catalog,
             blueprints: self.blueprints.clone(),
@@ -1509,22 +1719,28 @@ impl ServerBuilder {
             failure: Mutex::new(None),
             started: Instant::now(),
             daemon_uid,
-            world_content,
+            world_content: crate::reload::Live::shared(world_content),
             hub_columns: column_world.is_some(),
             map_deflate: self.map_deflate,
             world_lifetime,
             world_idle_stop,
-            live_events: Arc::clone(&self.live_events),
+            calendar: Arc::clone(&self.calendar),
             minigames,
             schedule,
             challenge_override,
             open_minigame: Mutex::new(None),
+            pvp_open,
             assignments: Mutex::new(std::collections::HashMap::new()),
             left_worlds: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
             engine_abilities: std::sync::OnceLock::new(),
+            moderation,
         });
+        // The addresses an admin denied, before any connection is taken.
+        if let Err(error) = crate::moderation::load_denied(&shared).await {
+            warn!(%error, "the address deny list was not read; it is empty until an admin changes it");
+        }
 
         let mut as_addrs = Vec::with_capacity(as_listeners.len());
         for (listener, addr) in as_listeners {
@@ -1537,6 +1753,13 @@ impl ServerBuilder {
             auth_addrs.push(addr);
             crate::web::serve(&shared, listener);
         }
+        let mut metrics_addrs = Vec::with_capacity(metrics_listeners.len());
+        for (listener, addr) in metrics_listeners {
+            metrics_addrs.push(addr);
+            crate::operations::serve_metrics(&shared, listener);
+        }
+        crate::reload::serve(&shared);
+        crate::operations::serve(&shared);
         for (hosted, spawn, slot, bound, thread) in bound_worlds {
             shared
                 .worlds
@@ -1547,25 +1770,39 @@ impl ServerBuilder {
         crate::travel::serve_trips(&shared, trips_asked);
         crate::clubs::serve_posts(&shared, club_posts_asked);
         crate::clubs::serve_fixture_news(&shared, club_news_heard);
+        crate::broadcasts::serve(&shared, shouts_heard);
         crate::telemetry::serve(&shared);
         crate::traffic::serve(&shared);
+        crate::moderation::serve_backups(&shared);
+        crate::moderation::serve_address_pruning(&shared);
         if let Some(path) = checkpoints.filter(|_| threaded) {
             crate::world_threads::serve_checkpoints(&shared, path);
         }
 
-        let (admin_path, admin_task) = match (self.admin, admin_listener) {
-            (Some(admin), Some(listener)) => {
-                let policy = AccessPolicy::new(daemon_uid, admin.group);
+        let admin_group = self.admin.as_ref().and_then(|admin| admin.group);
+        let serve_admin = |socket: Option<AdminSocket>, listener, policy| match (socket, listener) {
+            (Some(socket), Some(listener)) => {
                 let backend = Arc::new(Backend::new(Arc::clone(&shared)));
                 let stop = shared.shutdown.clone();
                 let serve = libretrv_admin::serve(listener, backend, policy, async move {
                     stop.cancelled().await;
                 });
                 let task = tokio::spawn(watch_admin(serve, Arc::clone(&shared)));
-                (Some(admin.path), Some(task))
+                (Some(socket.path), Some(task))
             }
             _ => (None, None),
         };
+        let (admin_path, admin_task) = serve_admin(
+            self.admin,
+            admin_listener,
+            AccessPolicy::new(daemon_uid, admin_group),
+        );
+        let mod_group = self.moderator.as_ref().and_then(|socket| socket.group);
+        let (mod_path, mod_task) = serve_admin(
+            self.moderator,
+            mod_listener,
+            AccessPolicy::moderators(daemon_uid, admin_group, mod_group),
+        );
 
         let worlds = shared.worlds.all();
         let summary = format!(
@@ -1591,8 +1828,11 @@ impl ServerBuilder {
             shared,
             as_addrs,
             auth_addrs,
+            metrics_addrs,
             admin_path,
             admin_task,
+            mod_path,
+            mod_task,
             store_actor: Some(actor),
         })
     }
@@ -1761,8 +2001,11 @@ pub(crate) struct Shared {
     pub(crate) relaying: Relaying,
     /// The byte and link accounting (`crate::traffic`, `trvctl net`).
     pub(crate) traffic: Arc<Traffic>,
-    pub(crate) version_check: String,
+    /// The version check clients must send, which a client patch may change (`crate::reload`).
+    pub(crate) version_check: crate::reload::Live<String>,
     pub(crate) build_profile: Option<String>,
+    /// What `server.reload` reads again (`crate::reload`).
+    pub(crate) reload: crate::reload::Reloader,
     /// `AUTH_RESP2` field 2, one value per process ([`crate::protocol::auth_resp2`]).
     pub(crate) resp2_constant: Token,
     pub(crate) store: StoreHandle,
@@ -1782,8 +2025,16 @@ pub(crate) struct Shared {
     pub(crate) timeouts: Timeouts,
     /// The accounts whose `!` chat lines are commands (`crate::chat`).
     pub(crate) chat_accounts: ChatAccounts,
+    /// The accounts whose `!` lines are moderation commands alone (`admin.moderators`;
+    /// `crate::chat_moderation`).
+    pub(crate) chat_moderators: std::collections::BTreeSet<AccountId>,
     /// The length and pace of the chat lines a session may send (`limits.chat_*`).
     pub(crate) chat_limits: ChatLimits,
+    /// The login queue past `limits.max_players` (`crate::queue`).
+    pub(crate) queue: Arc<crate::queue::LoginQueue>,
+    /// The most players in one hub, adventure world or Sky Realm (`limits.world_players`,
+    /// `crate::travel`).
+    pub(crate) world_players: Option<usize>,
     /// The mobs `!spawn` brings into being (`crate::chat`).
     pub(crate) mobs: Option<Arc<MobCatalog>>,
     /// The store's catalogue, its class page among it (`crate::world::shop`).
@@ -1817,7 +2068,8 @@ pub(crate) struct Shared {
     /// trvd's own uid, reported for audit rows the server wrote.
     pub(crate) daemon_uid: u32,
     /// The block palette, object items and class table the worlds run with.
-    pub(crate) world_content: Arc<WorldContent>,
+    /// The worlds' content, whose data a reload may change (`crate::reload`).
+    pub(crate) world_content: crate::reload::Live<WorldContent>,
     /// Whether the hubs' terrain is the entry's map columns: their map-data connections ask the
     /// world host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`),
     /// whose columns go out in the variant the hub's protection switch puts in force.
@@ -1830,9 +2082,10 @@ pub(crate) struct Shared {
     /// How long an adventure world, the Sky Realm or the lobby may stay empty before it stops
     /// (`world.idle_stop`; [`crate::travel::end_idle_worlds`]).
     pub(crate) world_idle_stop: Option<Duration>,
-    /// The live events (`world.live_events`), in force in the adventure worlds' zones
-    /// (`libretrv_world::worlds::Recipe::with_events`).
-    pub(crate) live_events: Arc<[String]>,
+    /// The event calendar (`world.calendar`, `world.live_events`, `world.bonuses`): the live
+    /// events in force in the zones of the adventure worlds made
+    /// (`libretrv_world::worlds::Recipe::with_events`), and their invasions.
+    pub(crate) calendar: Arc<crate::world::content::Calendar>,
     /// The coin games trvd plays, `None` without the dungeon archive, the hourly schedule and the
     /// admin's hold on it, which the hub portal's way in reads, and the game whose lobby takes the
     /// next player (`crate::travel`).
@@ -1840,6 +2093,9 @@ pub(crate) struct Shared {
     pub(crate) schedule: Arc<crate::world::content::Schedule>,
     pub(crate) challenge_override: Arc<Mutex<crate::world::content::Override>>,
     pub(crate) open_minigame: Mutex<Option<WorldId>>,
+    /// The PvP match whose lobby the hub's portal leads to, one cell for every host
+    /// (`crate::world::host::pvp`).
+    pub(crate) pvp_open: Arc<Mutex<Option<crate::world::host::OpenMatch>>>,
     /// The worlds `world.assign` sends accounts' logins to, in memory only
     /// ([`Shared::assigned`]).
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
@@ -1848,6 +2104,8 @@ pub(crate) struct Shared {
     left_worlds: Mutex<std::collections::HashMap<AccountId, LeftWorld>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
+    /// Bans, the lock, the message of the day, the countdown and backups (`crate::moderation`).
+    pub(crate) moderation: crate::moderation::Moderation,
     /// The abilities the engine runs, of [`Shared::world_content`]: one for every connection
     /// ([`Shared::engine_abilities`]).
     engine_abilities: std::sync::OnceLock<Arc<crate::world::actions::EngineAbilities>>,
@@ -1940,13 +2198,16 @@ impl Shared {
 
     /// The abilities the engine runs, of [`Shared::world_content`], made at the first call.
     pub(crate) fn engine_abilities(&self) -> Arc<crate::world::actions::EngineAbilities> {
-        let content = &self.world_content;
+        let content = self.world_content.get();
         let made = self.engine_abilities.get_or_init(|| {
-            Arc::new(crate::world::actions::EngineAbilities::of(
-                &content.abilities,
-                &content.prefabs,
-                &content.items,
-            ))
+            Arc::new(
+                crate::world::actions::EngineAbilities::of(
+                    &content.abilities,
+                    &content.prefabs,
+                    &content.items,
+                )
+                .with_forms(&content.forms, &content.abilities),
+            )
         });
         Arc::clone(made)
     }
@@ -2096,6 +2357,14 @@ where
                         drop(stream);
                         continue;
                     }
+                    if shared.moderation.denies(ip) {
+                        // An admin denied the address (`access.deny`); neither logged nor
+                        // counted with it.
+                        debug!(role, "connection refused: the address is denied");
+                        shared.telemetry.issue("admission", "address_denied");
+                        drop(stream);
+                        continue;
+                    }
                     let Some(permit) = shared.limiter.try_acquire(ip) else {
                         warn!(
                             role,
@@ -2159,8 +2428,11 @@ pub struct RunningServer {
     pub(crate) shared: Arc<Shared>,
     as_addrs: Vec<SocketAddr>,
     auth_addrs: Vec<SocketAddr>,
+    metrics_addrs: Vec<SocketAddr>,
     admin_path: Option<PathBuf>,
     admin_task: Option<JoinHandle<io::Result<()>>>,
+    mod_path: Option<PathBuf>,
+    mod_task: Option<JoinHandle<io::Result<()>>>,
     store_actor: Option<StoreActor>,
 }
 
@@ -2174,6 +2446,14 @@ impl std::fmt::Debug for RunningServer {
 }
 
 impl RunningServer {
+    /// Set once trvd stopped at the end of an admin's countdown that asked for a restart
+    /// (`server.shutdown` with `restart`): `main` then exits with
+    /// [`EXIT_RESTART`](crate::moderation::EXIT_RESTART).
+    #[must_use]
+    pub fn restart_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.shared.moderation.restart_flag()
+    }
+
     /// The bound AS addresses (with the ports the OS picked).
     #[must_use]
     pub fn as_addrs(&self) -> &[SocketAddr] {
@@ -2184,6 +2464,12 @@ impl RunningServer {
     #[must_use]
     pub fn auth_addrs(&self) -> &[SocketAddr] {
         &self.auth_addrs
+    }
+
+    /// The bound metrics scrape endpoint addresses (`listen.metrics`).
+    #[must_use]
+    pub fn metrics_addrs(&self) -> &[SocketAddr] {
+        &self.metrics_addrs
     }
 
     /// Every running world instance, in slot order.
@@ -2216,6 +2502,12 @@ impl RunningServer {
         self.admin_path.as_deref()
     }
 
+    /// The moderator socket, when one is served.
+    #[must_use]
+    pub fn moderator_socket(&self) -> Option<&Path> {
+        self.mod_path.as_deref()
+    }
+
     /// Operations on the live worlds that have no wire message yet (block edits, cornerstones,
     /// world changes) and reads of the world state, for tests and tools (crate::world::ops).
     #[must_use]
@@ -2232,8 +2524,10 @@ impl RunningServer {
     /// binary then exits with an error so that systemd restarts it.
     pub async fn run_until(self, signal: impl Future<Output = ()>) -> Result<(), RunError> {
         let fatal = self.shared.fatal.clone();
+        let stop = self.shared.moderation.stop.clone();
         let failed = tokio::select! {
             () = signal => false,
+            () = stop.cancelled() => false,
             () = fatal.cancelled() => true,
         };
         let failure = failed.then(|| {
@@ -2262,7 +2556,10 @@ impl RunningServer {
             .notifier
             .status("stopping: closing connections and the store");
         let grace = shared.timeouts.shutdown_grace;
-        if let Some(task) = self.admin_task.take() {
+        for task in [self.admin_task.take(), self.mod_task.take()]
+            .into_iter()
+            .flatten()
+        {
             match tokio::time::timeout(grace, task).await {
                 Ok(Ok(Ok(()))) => {}
                 Ok(Ok(Err(error))) => warn!(%error, "the admin endpoint failed"),
@@ -2270,11 +2567,15 @@ impl RunningServer {
                 Err(_) => warn!("the admin endpoint did not stop within the grace period"),
             }
         }
-        if let Some(path) = self.admin_path.as_deref()
-            && let Err(error) = std::fs::remove_file(path)
-            && error.kind() != io::ErrorKind::NotFound
+        for path in [self.admin_path.as_deref(), self.mod_path.as_deref()]
+            .into_iter()
+            .flatten()
         {
-            debug!(%error, path = %path.display(), "admin socket not removed");
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                debug!(%error, path = %path.display(), "admin socket not removed");
+            }
         }
         if tokio::time::timeout(grace, shared.tracker.wait())
             .await

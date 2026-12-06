@@ -15,8 +15,14 @@
 //!   ([`crate::gearcraft`]): a piece they give goes into the bag in place of the recipe's results
 //!   (ours), and what their other tags roll beside them; with no piece the results
 //!   are as any recipe's.
+//! - A mysticism recipe's completion effects (those under `effects/mysticism/`) go on the crafter
+//!   at each item, as an item's use puts its effects on: a buff's ends the last and puts on its
+//!   own, whose tag the potion recipes' requirement tests (FACT, field 19).
 //! - What trvd delivers: prefab results; auto-donation items (`auto_*`),
-//!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant); and what
+//!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant), each
+//!   item rolling the pick data/adventures.yaml's `bonus` holds for it from its step's seed (the
+//!   Clubit mint's piñatas, FACT its 0x226; [`crate::adventures::Bonus`]), into the bag as a
+//!   result is, outside the world types it names; and what
 //!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
 //!   says the player lacks ([`CraftRequest::lacks`]), one it has giving nothing. A recipe with a
 //!   result the host does not give is refused.
@@ -129,6 +135,10 @@ pub type RequirementTests<'a> = (
     &'a dyn Fn(&str) -> bool,
     &'a dyn Fn(&str) -> bool,
 );
+
+/// A node of a type `crate::requirements` does not test, as the host tests it; `None` for one it
+/// does not either ([`Registry::meets_with`]).
+pub type HostTest<'a> = &'a dyn Fn(&Requirement) -> Option<bool>;
 
 /// Where a craft stands ([`WorldEvent::Crafted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,11 +349,13 @@ fn delivery(result: &RecipeItem, items: &ItemCatalog) -> Option<Delivery> {
 }
 
 /// Whether `prefab` is an auto-donation item, a file named `auto_*` (OBSERVED, the 47 recipe
-/// results under `item/consumable/donation` and `item/quest`).
+/// results under `item/consumable/donation` and `item/quest`); a row of data/adventures.yaml
+/// `bonus` is one too (the community donations).
 fn is_auto(prefab: &str) -> bool {
     let name = prefab.rsplit('/').next().unwrap_or(prefab);
-    name.get(..5)
-        .is_some_and(|start| start.eq_ignore_ascii_case("auto_"))
+    let named = name.get(..5);
+    named.is_some_and(|start| start.eq_ignore_ascii_case("auto_"))
+        || (crate::adventures::AdventuresData::builtin().picks(prefab)).is_some()
 }
 
 /// Whether `recipe` makes the item at `prefab`: one of its results names it (ASCII case ignored).
@@ -381,6 +393,13 @@ pub fn next_reset(kind: i64, now: i64) -> Option<i64> {
         8 => Some(every(6 * HOUR, RESET_TIME)),
         _ => None,
     }
+}
+
+/// The game day counting at `now` (Unix milliseconds): the days since 1970-01-01 11:00 UTC, each
+/// from 11:00 UTC, the daily reset.
+#[must_use]
+pub fn game_day(now: i64) -> i64 {
+    (now - RESET_TIME).div_euclid(DAY)
 }
 
 /// The weekday of the game day counting at `now` (Unix milliseconds), Monday 0: the days since
@@ -430,7 +449,7 @@ impl Registry {
         let checked = self.with_subject(
             session,
             (request.lacks, request.completed, request.tagged),
-            request.mastery,
+            (request.mastery, &|_| None),
             |subject| check(subject, request, now, wall),
         );
         let batch = checked.ok_or(CraftRefusal::NotInWorld)??;
@@ -470,7 +489,21 @@ impl Registry {
         tests: RequirementTests<'_>,
         mastery: u32,
     ) -> bool {
-        self.with_subject(session, tests, mastery, |subject| {
+        self.meets_with(session, requirements, tests, (mastery, &|_| None))
+    }
+
+    /// [`Registry::meets`], with `host` testing the nodes of the types `crate::requirements`
+    /// does not (`None` for one it does not either, which fails): a title's counter, Patron,
+    /// entitlement, privilege or number of titles.
+    #[must_use]
+    pub fn meets_with(
+        &self,
+        session: SessionId,
+        requirements: &[Requirement],
+        tests: RequirementTests<'_>,
+        (mastery, host): (u32, HostTest<'_>),
+    ) -> bool {
+        self.with_subject(session, tests, (mastery, host), |subject| {
             subject.meets_all(requirements)
         })
         .unwrap_or(false)
@@ -482,13 +515,15 @@ impl Registry {
         &self,
         session: SessionId,
         (lacks, completed, tagged): RequirementTests<'_>,
-        mastery: u32,
+        (mastery, host): (u32, HostTest<'_>),
         test: impl FnOnce(&Subject<'_>) -> T,
     ) -> Option<T> {
         let (_, instance) = self.located(session).ok()?;
         let player = instance.player_state(session)?;
         let wall = self.wall_ms(Instant::now());
         let fixture_active = |prefab: &str| instance.club_fixture_active(prefab, wall);
+        // The host's tags, or one its effects carry (a season's `current_season_<season>`).
+        let tagged = |tag: &str| tagged(tag) || instance.sim.holds_tag(player.entity, tag);
         Some(test(&Subject {
             player,
             content: self.content(),
@@ -497,10 +532,12 @@ impl Registry {
             world: instance.sim.world_type,
             lacks,
             completed,
-            tagged,
+            tagged: &tagged,
             mastery,
             club: instance.club_standing(player.account),
             fixture_active: &fixture_active,
+            titles: self.titles_of(player.account),
+            host,
         }))
     }
 
@@ -572,12 +609,41 @@ impl Registry {
         })
     }
 
+    /// The seed of the picks of `session`'s player's running craft's auto-use items with an item
+    /// due at `now`, from its world's dice, and its world's type: `None` for a recipe of no
+    /// auto-use item with a pick, which draws no die.
+    fn craft_picks(
+        &mut self,
+        session: SessionId,
+        content: &WorldContent,
+        now: Instant,
+    ) -> Option<(u64, i64)> {
+        let batch = self.player(session)?.crafting.batch.as_ref()?;
+        if batch.due(now) <= batch.done {
+            return None;
+        }
+        let recipe = content.recipes.get(&batch.recipe)?;
+        let data = crate::adventures::AdventuresData::builtin();
+        let rolled = |result: &RecipeItem| {
+            delivery(result, &content.items) == Some(Delivery::Consumed)
+                && data
+                    .picks(&result.prefab)
+                    .is_some_and(|pick| pick.one_in.is_some())
+        };
+        if !recipe.results.iter().any(rolled) {
+            return None;
+        }
+        let instance = self.located_mut(session).ok()?;
+        Some((instance.sim.dice.roll(), instance.sim.world_type))
+    }
+
     /// Makes `session`'s player's items due at `now`, and ends its craft after its last, at one
     /// it cannot make, or with `stop`.
     fn craft_step(&mut self, session: SessionId, now: Instant, stop: bool) -> Vec<Outgoing> {
         let (content, wall) = (Arc::clone(self.content()), self.wall_ms(now));
         let ids = self.entity_ids().clone();
         let gearcraft = self.gearcraft(session, &content, now);
+        let picks = self.craft_picks(session, &content, now);
         let Ok((_, instance)) = self.located(session) else {
             return Vec::new();
         };
@@ -586,6 +652,18 @@ impl Registry {
             return Vec::new();
         };
         let (account, entity) = (player.account, player.entity);
+        let mystic = player
+            .crafting
+            .batch
+            .as_ref()
+            .map_or_else(Vec::new, |batch| {
+                let recipe = content.recipes.get(&batch.recipe);
+                let completion = recipe.iter().flat_map(|recipe| &recipe.completion);
+                completion
+                    .filter(|path| path.starts_with(MYSTICISM_EFFECTS))
+                    .cloned()
+                    .collect()
+            });
         let crafting = &mut player.crafting;
         let recipe = crafting
             .batch
@@ -615,6 +693,7 @@ impl Registry {
                 let maker = Maker {
                     content: &content,
                     gearcraft: gearcraft.as_ref(),
+                    picks,
                     given,
                 };
                 make(&mut player.inventory, recipe, steps, &maker)
@@ -676,9 +755,19 @@ impl Registry {
             grants,
         };
         events.extend(owner_and_others(session, crafted, entity, shown, others));
+        if !mystic.is_empty() {
+            for _ in 0..made {
+                events.extend(self.use_effects(session, &mystic, now));
+            }
+        }
         events
     }
 }
+
+/// Where a mysticism recipe's completion effects live (FACT, field 19 of the 105 mysticism
+/// recipes: the buffs' own and the removal of the last, the random payout's draw). They go on the
+/// crafter at a craft's item, as an item's use puts its effects on; the other recipes' wait (ours).
+const MYSTICISM_EFFECTS: &str = "effects/mysticism/";
 
 /// The craft `request` of `subject`'s player would run from `now`, `wall` on the host's clock,
 /// checked (section 3.2).
@@ -840,11 +929,13 @@ pub(crate) fn reaches(at: Position, stands: Position, content: &WorldContent) ->
     distance <= 2.0 * reach
 }
 
-/// What the items of a step are made with: the content, a gearcraft's roll, and the ids and the
+/// What the items of a step are made with: the content, a gearcraft's roll, the seed of its
+/// auto-use items' picks and the world's type ([`Registry::craft_picks`]), and the ids and the
 /// time, Unix milliseconds, of what they give.
 struct Maker<'a> {
     content: &'a WorldContent,
     gearcraft: Option<&'a Gearcraft>,
+    picks: Option<(u64, i64)>,
     given: (&'a EntityIds, i64),
 }
 
@@ -904,7 +995,18 @@ fn make_one(
     let results = results.filter(|result| delivery(result, items) == Some(Delivery::Bag));
     let results = results.filter(|result| row_count(result) > 0);
     let results = results.map(|result| ItemStack::new(result.prefab.clone(), row_count(result)));
-    for stack in pieces.into_iter().chain(results) {
+    // An auto-use item's pick, from the step's own seed.
+    let picks = maker.picks.into_iter().flat_map(|(seed, world)| {
+        let roll = crate::worldgen::mix(seed ^ u64::from(steps));
+        let consumed = recipe.results.iter();
+        let consumed =
+            consumed.filter(|result| delivery(result, items) == Some(Delivery::Consumed));
+        let data = crate::adventures::AdventuresData::builtin();
+        let picked = consumed.filter_map(move |result| data.bonus_of(&result.prefab, roll)?);
+        let picked = picked.filter(move |pick| pick.gives_in(world));
+        picked.filter_map(|pick| Some(ItemStack::new(pick.gives.clone()?, pick.count())))
+    });
+    for stack in pieces.into_iter().chain(results).chain(picks) {
         update.merge(inventory.add(&stack, items, ids, now)?);
     }
     // A full bag loses what the tags rolled, as it loses a block's item (ours).

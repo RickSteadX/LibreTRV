@@ -32,7 +32,17 @@
 //!
 //! The record is written at each request, completion and end, and at the leave when play moved it
 //! since (ours: a step alone waits in memory).
+//!
+//! While a yearly event runs (data/events.yaml, data/adventures.yaml `events`), the hub stands its
+//! daily givers as the server's objects, those its entry spawns already aside, and takes them away
+//! after; every player's completions hold its gates, which the givers' visibility asks for, told at
+//! once ([`WorldHost::follow_event_adventures`]). Off its event a giver offers nothing. With the
+//! calendar on (`world.calendar`, whose weekly bonuses the crystals follow), a game day's first
+//! entry holds that weekday's 24-hour adventure and pays its crystal's claim, both in the entry
+//! (ours: OBSERVED as one update after it), and the day's start while the player plays does so in
+//! one frame ([`WorldHost::login_crystal`]).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -42,17 +52,29 @@ use libretrv_entity::{UpdateBuilder, Val};
 use libretrv_store::{AccountId, Store};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
 use libretrv_world::golden_thread::ThreadData;
-use libretrv_world::{EntityId, SessionId};
+use libretrv_world::{EntityId, ObjectSpec, SessionId};
 use tracing::{debug, info, warn};
 
 use super::golden_thread::{done_count, fixed_done};
 use super::{Delivery, WorldHost};
-use crate::protocol::entity_update;
 use crate::protocol::objectives::{self, SOURCE_COMPONENT};
+use crate::protocol::{delta_update, entity_update};
 use crate::world::content::{Claiming, spawn_components, spawn_prefab, splitmix64};
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's adventures.
 pub(crate) const ADVENTURES_KEY: &str = "adventures";
+
+/// The milliseconds of a day.
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// The yearly events whose daily adventures the players and the hub here were last shown
+/// ([`WorldHost::follow_event_adventures`]): those whose gates the players hold and those whose
+/// givers the hub stands; `None` before the first.
+#[derive(Debug, Default)]
+pub(super) struct EventsShown {
+    gates: Option<Vec<String>>,
+    givers: Option<Vec<String>>,
+}
 
 /// The adventure the placed giver `entity` of `source` offers ([`AdventureSource::drawn`]),
 /// drawn from its entity id: one offer for the giver's life, the same to every player and in its
@@ -133,7 +155,8 @@ impl WorldHost {
         let given = self.threads_at_join(store, account, &mut adventurer);
         let book = Arc::clone(&self.registry.content().activities);
         let untracked = adventurer.untrack_hidden(&book, ThreadData::builtin());
-        if given || untracked {
+        let (put, gone) = adventurer.set_gates(&self.event_gates(), now);
+        if given || untracked || !put.is_empty() || !gone.is_empty() {
             self.keep_adventures(store, account, &adventurer);
         }
         Some(adventurer)
@@ -216,6 +239,7 @@ impl WorldHost {
         }
         let source = self.giver_at(session, giver);
         let offered = source.as_ref().is_some_and(|source| source.offers(id));
+        let offered = offered && self.giver_on(session, giver);
         if let Err(refusal) = self.accept_adventure(store, session, id, (giver, offered)) {
             debug!(?refusal, "an adventure request answered by nothing");
         }
@@ -413,6 +437,7 @@ impl WorldHost {
     /// The store thread's timer: each member's new day (f11 told), its adventures whose time
     /// ended (gone, told), and each one met, completed (module docs).
     pub(super) fn follow_adventures(&mut self, store: &mut Store) {
+        self.follow_event_adventures(store);
         let now = self.registry.wall_ms(Instant::now());
         let book = Arc::clone(&self.registry.content().activities);
         let sessions: Vec<SessionId> = (self.members.iter())
@@ -470,6 +495,193 @@ impl WorldHost {
                 self.complete_adventure(store, session, &id);
             }
         }
+        let due: Vec<SessionId> = (self.members.iter())
+            .filter(|(_, member)| {
+                (member.adventurer.as_ref()).is_some_and(|a| a.crystal_day != a.day_ends)
+            })
+            .map(|(session, _)| *session)
+            .collect();
+        for session in due {
+            self.login_crystal(store, session, now, true);
+        }
+    }
+
+    /// Holds `session`'s player's 24-hour adventure of the day at `now` and pays its crystal's
+    /// claim (module docs), when `told` in one frame: 0x23A f6 op 1 (f8 op 3 for one done
+    /// before), then the claim's goods and receipt; else its entry, still to come, shows them. A
+    /// day whose adventure or claim the install lacks holds none, as none does with the calendar
+    /// off.
+    pub(super) fn login_crystal(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        now: i64,
+        told: bool,
+    ) {
+        let book = Arc::clone(&self.registry.content().activities);
+        let member = self.members.get(&session);
+        let Some(day_ends) = (member.and_then(|member| member.adventurer.as_ref()))
+            .map(|adventurer| adventurer.day_ends)
+        else {
+            return;
+        };
+        let content = Arc::clone(self.registry.content());
+        let row = AdventuresData::builtin().login_crystal_of(day_ends - DAY_MS);
+        let row = row.filter(|row| content.claims.get(&row.claim).is_some());
+        let row = row.filter(|_| self.calendar.is_on());
+        let activity = row.and_then(|row| book.get(&row.adventure));
+        let metric = (activity.and_then(|activity| activity.objective.metric))
+            .map_or(0, |metric| self.metric_value(session, metric));
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let (account, own) = (member.account, member.entity.0);
+        let Some(adventurer) = member.adventurer.as_mut() else {
+            return;
+        };
+        let (Some(row), Some(activity)) = (row, activity) else {
+            adventurer.crystal_day = adventurer.day_ends;
+            return;
+        };
+        let mut record = adventurer.clone();
+        let Some((held, was_done)) = record.login_crystal(activity, now, metric) else {
+            return;
+        };
+        adventurer.crystal_day = record.crystal_day;
+        if !self.keep_adventures(store, account, &record) {
+            return;
+        }
+        let done = was_done.then(|| done_count(&record));
+        let definition = definition_of(&book, activity);
+        let held_count = record.held.len();
+        let mut frame = vec![objectives::accepted(
+            own,
+            (&held, definition),
+            held_count,
+            done,
+        )];
+        if let Some(member) = self.members.get_mut(&session) {
+            member.adventurer = Some(record);
+        }
+        let keys = std::slice::from_ref(&row.claim);
+        match self.give_claim(store, account, keys, Claiming::Items, &[]) {
+            Ok(gave) => {
+                frame.extend(gave.update);
+                frame.extend(gave.added.map(|delta| delta_update(own, &delta)));
+            }
+            Err(error) => warn!(?error, "the day's crystal was not given"),
+        }
+        info!(account = %account, adventure = held.id, "the day's 24-hour adventure held");
+        if told {
+            self.deliver_frame(session, frame, Delivery::Reliable);
+        }
+    }
+
+    /// The gates of the yearly events the calendar has on (module docs).
+    fn event_gates(&self) -> BTreeSet<String> {
+        AdventuresData::builtin().gates_of(&self.today.events)
+    }
+
+    /// Whether the giver `subject` names in `session`'s player's world may offer: any giver but a
+    /// yearly event's daily one off its event (module docs).
+    fn giver_on(&self, session: SessionId, subject: i64) -> bool {
+        let prefab = self.subject_prefab(session, subject);
+        let event = prefab.and_then(|of| {
+            AdventuresData::builtin()
+                .event_of_giver(&of)
+                .map(str::to_owned)
+        });
+        event.is_none_or(|event| self.today.events.contains(&event))
+    }
+
+    /// The yearly events' daily adventures as the calendar has them on (module docs): when those
+    /// events change, every player's gates, each change told at once, and the hub's givers, once
+    /// the hub here stands. Nothing before the calendar's day is worked out.
+    pub(super) fn follow_event_adventures(&mut self, store: &mut Store) {
+        let now = self.registry.wall_ms(Instant::now());
+        if self.today.until <= now {
+            return;
+        }
+        let data = AdventuresData::builtin();
+        let on: Vec<String> = (self.today.events.iter())
+            .filter(|key| data.events.contains_key(key.as_str()))
+            .cloned()
+            .collect();
+        if self.events_shown.gates.as_ref() != Some(&on) {
+            let gates = data.gates_of(&on);
+            let sessions: Vec<SessionId> = self.members.keys().copied().collect();
+            for session in sessions {
+                self.show_gates(store, session, &gates, now);
+            }
+            self.events_shown.gates = Some(on.clone());
+        }
+        if self.events_shown.givers.as_ref() == Some(&on) {
+            return;
+        }
+        let hub = self.registry.hub();
+        let Some(hub) = hub.filter(|&hub| self.registry.instance(hub).is_some()) else {
+            return;
+        };
+        let is_giver = |path: &str| data.event_of_giver(path).is_some();
+        let mut events = self.registry.take_objects(store, hub, is_giver);
+        let givers = (on.iter())
+            .filter_map(|key| data.events.get(key))
+            .flat_map(|row| &row.givers);
+        for giver in givers {
+            let spawned = |spawn| {
+                spawn_prefab(spawn).is_some_and(|of| {
+                    of.trim_start_matches("prefabs/")
+                        .eq_ignore_ascii_case(&giver.prefab)
+                })
+            };
+            if self.entry.spawn_burst().any(spawned) {
+                continue;
+            }
+            let spec = ObjectSpec {
+                path: giver.prefab.clone(),
+                cell: self.on_ground(hub, giver.at),
+                rotation: 0,
+            };
+            events.extend(self.registry.stand_object(store, hub, &spec));
+        }
+        self.route(events, None);
+        info!(events = ?on, "the hub stands the yearly events' daily givers");
+        self.events_shown.givers = Some(on);
+    }
+
+    /// `session`'s player's completions hold the event gates `gates` from `now`, a change told
+    /// and written at once.
+    fn show_gates(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        gates: &BTreeSet<String>,
+        now: i64,
+    ) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let (account, own) = (member.account, member.entity.0);
+        let Some(adventurer) = member.adventurer.as_mut() else {
+            return;
+        };
+        let (put, gone) = adventurer.set_gates(gates, now);
+        if put.is_empty() && gone.is_empty() {
+            return;
+        }
+        let record = adventurer.clone();
+        let change = objectives::Changed {
+            held_count: record.held.len(),
+            held_out: Vec::new(),
+            held_in: Vec::new(),
+            done_count: done_count(&record),
+            done_out: gone.iter().map(String::as_str).collect(),
+            done_in: put.iter().map(|gate| (gate.as_str(), now)).collect(),
+            tracked: None,
+        };
+        let update = objectives::changed(own, &change);
+        self.keep_adventures(store, account, &record);
+        self.deliver_frame(session, vec![update], Delivery::Reliable);
     }
 
     /// Completes `session`'s player's held adventure `id` now (module docs): the record its pay's
@@ -508,7 +720,10 @@ impl WorldHost {
         let marks = [(ADVENTURES_KEY, &record)];
         let data = AdventuresData::builtin();
         let roll = splitmix64(account.0.unsigned_abs() ^ now.unsigned_abs());
+        // A pick gives nothing in the world types its effects never run in (the club piñata's).
+        let world = self.registry.world_type_of(session).unwrap_or_default();
         let mut extra = Vec::new();
+        let mut pinatas = Vec::new();
         let adjust = |item: &str, count: u32| {
             if item.eq_ignore_ascii_case(&data.adventurine) {
                 return data.boosted(count, boost);
@@ -524,9 +739,16 @@ impl WorldHost {
                 .get(&done.claim)
                 .map(|claim| claim.items.clone());
             for (item, _) in items.unwrap_or_default() {
-                if let Some(Some(gives)) = data.bonus_of(&item, roll) {
-                    extra.push((gives.to_owned(), 1));
+                let Some(Some(pick)) = data.bonus_of(&item, roll) else {
+                    continue;
+                };
+                if !pick.gives_in(world) {
+                    continue;
                 }
+                if let Some(gives) = &pick.gives {
+                    extra.push((gives.clone(), pick.count()));
+                }
+                pinatas.extend(pick.spawns.clone());
             }
             let keys = [done.claim.clone()];
             let reward = super::claims::Reward {
@@ -535,6 +757,7 @@ impl WorldHost {
                 text: None,
                 adjust: Some(&adjust),
                 extra: &extra,
+                adhoc: &[],
             };
             match self.give_claim_with(store, account, reward, &marks) {
                 Ok(gave) => Some(gave),
@@ -554,8 +777,16 @@ impl WorldHost {
             None
         };
         info!(account = %account, adventure = done.id, paid = done.paid, "an adventure completed");
+        // A pick's piñata, born at the player once the claim is given (the club adventures').
+        if gave.is_some() {
+            for pinata in pinatas {
+                let born = self.registry.give_pinata(session, &pinata, Instant::now());
+                self.route(born, None);
+            }
+        }
         self.club_adventure_done(session, &done);
         self.step_experience(store, session, &done.id);
+        self.objective_titles(store, account, &done.id);
         // The tracked one after it, when it changed: the next step tracked with it, or none for
         // a tracked one that nothing replaces, in the same delta (OBSERVED, module docs).
         let tracked = (adventurer.tracked != tracked_before).then_some(adventurer.tracked.as_str());

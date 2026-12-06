@@ -28,6 +28,11 @@ listen:
   auth: []
   # auth:
   #   - 127.0.0.1:8791
+  # The metrics scrape endpoint, GET /metrics in Prometheus text (players, worlds, ticks, the
+  # store's queue, bytes, the budget): loopback, private or tailnet only. Empty serves none.
+  # deploy/prometheus-alerts.yml holds alert rules for it.
+  # metrics:
+  #   - 127.0.0.1:9187
 
 world:
   # First world port. Each world takes the lowest free port from here up, with no limit on
@@ -46,6 +51,14 @@ world:
   # caches, made again the same when a player comes back, at some CPU then. Worth it on a small
   # machine.
   shed_on_rest: false
+  # Whether the Chaos Forge's weekly event is on all the time: each entry lists it as this week's,
+  # and a Chaos Forge forging then changes a piece's second stat too. The calendar turns it on in
+  # its Second Stat Reroll weeks anyway.
+  chaos_forge_event: false
+  # Every move past a player's speed is logged, counted (player.where's move_strikes) and told to
+  # the chat admins; a far teleport with no teleport, respawn or interaction before it is also put
+  # back once. Off, nothing is put back.
+  # snap_back: false
   # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
   # player must reach it, including the client on this host, so use the LAN or WireGuard address
   # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com
@@ -125,9 +138,19 @@ world:
   # captures: keep them 0600 in a folder of 0700, as trvcap writes them.
   # lairs: /var/lib/trvd/lairs
   # The live events (shadowseve, snowfest, sunfest, bunfest): an event's dungeons, such as the
-  # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is listed here.
-  # Left out, none is.
+  # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is on. The calendar
+  # turns them on in their months; those listed here are on all the time.
   # live_events: [snowfest]
+  # The yearly event calendar (data/events.yaml), on by default: the month's event in the
+  # schedule and the Welcome screen, its live events in the worlds made while it runs, the
+  # season's and the event's player effects, the week's bonus, the invasions in Elite and higher
+  # worlds, and the cleanup of ended event items at a join. Off, only live_events and bonuses are.
+  # calendar: false
+  # Bonuses on all the time beside the calendar's: bonus_xp, extra_jump, fast_fishing,
+  # double_ore, double_pinata, double_star_bar, bonus_week, free_listing, fast_invasions,
+  # chaos_factor (twice the Chaos Factor's chests), second_stat_reroll (the Chaos Forge's
+  # second-stat event, as chaos_forge_event), prime_time, pvp_xp (twice a PvP win's Battle XP).
+  # bonuses: [double_star_bar]
   # Retired, leave it out: `product_books` once named the store's books cut from a capture. The
   # store sells the class page trvd builds from its class table and data/store.yaml's products;
   # the key is ignored with a warning so that old configurations start.
@@ -139,6 +162,13 @@ world:
   #            from: "2026-12-01T11:00:00Z", until: "2026-12-08T11:00:00Z", src: ours}]
   # Left out, the store sells data/store.yaml's rows.
   # store: /var/lib/trvd/store.yaml
+  # A folder of world data files read in place of the built-in ones (tuning.yaml, loot.yaml,
+  # mob_tiers.yaml, mobs.yaml, biomes.yaml, traps.yaml, liquids.yaml, fishing.yaml, clubs.yaml,
+  # spawn_layers.yaml; one it lacks is the built-in one), at start and at each `trvctl server
+  # reload`: the worlds made after a reload run with the new files, those running keep theirs
+  # until they end. mobs.yaml must keep the built-in roster's names and prefabs. The repository's
+  # data/ folder serves.
+  # data_dir: /var/lib/trvd/data
   # Map streaming: as a player walks, trvd sends the hub's map columns past the entry's 64, the
   # ground map_beyond names, and widens the hub to +-4096 blocks. Needs entry_content. Off by
   # default.
@@ -173,11 +203,11 @@ world:
   # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
   # and the world's stored edits behind the plaza then sit on other ground.
   # map_seed: 0
-  # The hub's plaza. `blueprint`, the default, writes the dungeon archive's e_g_start_cs over the
-  # plaza's columns (needs dungeon_archive and map_beyond: generated): its stations and NPCs stand
-  # where the blueprint marks them, and the entry's other NPCs on its floor. Without the archive,
-  # or with `captured`, the plaza is the captured one; the log says which.
-  # hub_plaza: blueprint
+  # The hub's plaza. `captured`, the default, is the plaza as captured. `blueprint` writes the
+  # dungeon archive's e_g_start_cs over the plaza's columns (needs dungeon_archive and map_beyond:
+  # generated): its stations and NPCs stand where the blueprint marks them, and the entry's other
+  # NPCs on its floor; without the archive the plaza is the captured one. The log says which.
+  # hub_plaza: captured
   # The geode hub, served from the atlas's geode item and the geode hub portals: one shared world
   # made on its first visit and kept, its entry and its ground as captured on a visit, flat ground
   # beyond, every block protected, no mobs. entry_content is the visit's `trvcap world-entry
@@ -221,6 +251,14 @@ telemetry:
 store:
   # SQLite database (WAL). Lives in trvd's StateDirectory.
   db_path: /var/lib/trvd/trvd.db
+  # Online backups (`trvctl server backup`, docs/runbooks/backups.md): checked copies written
+  # while trvd runs, into backup_dir (by default `backups` beside db_path), the newest backup_keep
+  # (1 to 1000) kept. backup_every_h (0 to 168) writes one every so many hours; 0 writes none.
+  # backup_dir: /var/lib/trvd/backups
+  backup_keep: 7
+  backup_every_h: 0
+  # Days each account's item moves are kept for `trvctl economy` (1 to 3650).
+  item_log_days: 30
 
 admin:
   # JSON-lines admin socket used by trvctl (mode 0660). Members of `group` may connect; root and
@@ -241,6 +279,19 @@ admin:
   # startup about a listed account the store does not hold or does not allow.
   chat_accounts: []
   # chat_accounts: [1]
+  # Moderators. With mod_group set, trvd serves a second socket at mod_socket (mode 0660, that
+  # group) with the moderation verbs alone (`trvctl --socket /run/trvd/mod.sock whoami` lists
+  # them: bans, mutes, trade blocks, kicks, notes, records, reports); the admin group may use it
+  # too. Null, the default, serves none.
+  mod_socket: /run/trvd/mod.sock
+  mod_group: null
+  # Local account ids whose "!" chat lines are moderation commands alone: !kick, !mute, !unmute,
+  # !ban, !unban, !tradeblock, !tradeunblock, !note, !record, !reports (chat_accounts have them
+  # too, and !say).
+  moderators: []
+  # Days each login's address is kept for alt links (`trvctl mod record`) and
+  # `trvctl mod deny --account`; 0 keeps none.
+  address_days: 30
 
 access:
   # Source networks allowed to open AS and world connections. Checked by trvd in addition to
@@ -316,6 +367,15 @@ limits:
   # admin.chat_accounts are not paced.
   chat_burst: 8
   chat_refill_ms: 1000
+  # The most players logged in at once; a login past it waits in the client's login queue, shown
+  # its place ("LS: Queue Position"), until one leaves. Staff and admin.chat_accounts pass it.
+  # 0, the default, sets no cap and no queue.
+  max_players: 0
+  # The most players in one hub, adventure world or Sky Realm, those on their way in among them.
+  # The next goes to another world of its kind with room, made for it when there is none (it ends
+  # a minute after its last player left); a friend's join of a full world gets "$WorldFullError".
+  # 0 sets no cap. Club worlds keep data/clubs.yaml's room; the tutorial its 32.
+  world_players: 64
 
 timeouts:
   # Seconds from connect until the handshake and login are done (AS: world assignment sent; world:

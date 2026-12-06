@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use libretrv_content::tables::Prefab;
+use libretrv_content::tables::{ALLY_TAG, Prefab};
 
 use super::{Chain, Entities, Marked, Place, Spawned};
 use crate::ability_entities::finder::STATIONARY_TARGET;
@@ -184,6 +184,9 @@ impl Entities {
                 self.place.insert(id, Place { at, yaw });
                 let team = prefab.and_then(|prefab| prefab.team);
                 self.team.insert(id, team.unwrap_or(PLAYER_TEAM));
+                // It holds effects a finder of allies puts on it, and its tag (`crate::allies`).
+                self.tags.insert(id, vec![ALLY_TAG.to_owned()]);
+                self.holder.insert(id, ());
                 self.ally.insert(id, follow);
             }
             Birth::Minion {

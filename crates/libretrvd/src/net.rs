@@ -79,21 +79,35 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
-/// The source networks allowed to connect.
-#[derive(Debug, Clone)]
+/// The source networks allowed to connect; a reload sets them anew (`crate::reload`).
+#[derive(Debug)]
 pub(crate) struct Acl {
-    allowed: Vec<IpNet>,
+    allowed: std::sync::RwLock<Vec<IpNet>>,
 }
 
 impl Acl {
     pub(crate) fn new(allowed: Vec<IpNet>) -> Self {
-        Self { allowed }
+        Self {
+            allowed: std::sync::RwLock::new(allowed),
+        }
     }
 
     /// Whether `peer` (canonicalized) lies in an allowed network.
     pub(crate) fn allows(&self, peer: IpAddr) -> bool {
         let peer = canonical_ip(peer);
-        self.allowed.iter().any(|net| net.contains(&peer))
+        let allowed = self
+            .allowed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        allowed.iter().any(|net| net.contains(&peer))
+    }
+
+    /// The networks allowed from now on.
+    pub(crate) fn set(&self, allowed: Vec<IpNet>) {
+        *self
+            .allowed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = allowed;
     }
 }
 
@@ -255,7 +269,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Settings of every connection's frame layer.
 #[derive(Clone)]
 pub(crate) struct ConnSettings {
-    pub(crate) keys: FramingKeys,
+    /// The framing key and IV, which a client patch may change (`crate::reload`).
+    pub(crate) keys: crate::reload::Live<FramingKeys>,
     /// Body and inflate limit for client-to-server frames.
     pub(crate) max_client_frame: u32,
     /// Body and payload limit for client-to-server frames until the connection has logged in.
@@ -596,8 +611,9 @@ impl Conn {
             ..FrameConfig::default()
         };
         let send_config = FrameConfig::default();
-        let recv = RecvDirection::new(&settings.keys, Direction::ClientToServer, &recv_config);
-        let send = SendDirection::new(&settings.keys, Direction::ServerToClient, &send_config);
+        let keys = settings.keys.get();
+        let recv = RecvDirection::new(&keys, Direction::ClientToServer, &recv_config);
+        let send = SendDirection::new(&keys, Direction::ServerToClient, &send_config);
         let addresses = stream.local_addr().ok().zip(stream.peer_addr().ok());
         let link = match &settings.traffic {
             Some(traffic) => traffic.open(addresses, role),
@@ -1252,7 +1268,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
         let settings = ConnSettings {
-            keys: keys.clone(),
+            keys: crate::reload::Live::new(keys.clone()),
             max_client_frame: 1 << 20,
             max_login_frame: 1 << 16,
             max_anomalies: 8,
@@ -1302,7 +1318,7 @@ mod tests {
         SockRef::from(&server).set_send_buffer_size(4096).unwrap();
         let shutdown = CancellationToken::new();
         let settings = ConnSettings {
-            keys: FramingKeys::new([7; 16], [9; 16]),
+            keys: crate::reload::Live::new(FramingKeys::new([7; 16], [9; 16])),
             max_client_frame: 1 << 20,
             max_login_frame: 1 << 16,
             max_anomalies: 8,

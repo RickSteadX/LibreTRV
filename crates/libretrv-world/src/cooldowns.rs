@@ -257,6 +257,38 @@ impl Cooldowns {
         })
     }
 
+    /// Starts `path`'s cooldown of `duration` seconds by force, whatever it held: one charge at
+    /// most and none left, no cooldown speed (f8), no VFX or sound; a start the server makes on
+    /// its own (a conveyance form's launcher at the mount, `crate::conveyance_forms`), told
+    /// whole as an op 1 the client reads as a fresh entry (FACT, the post-read `FUN_14065d2e0`).
+    /// Nothing for a duration of 0 or less.
+    pub fn force(&mut self, path: &str, duration: f64) -> Option<Started> {
+        if duration.is_nan() || duration <= 0.0 {
+            return None;
+        }
+        let cooldown = Cooldown {
+            duration,
+            remaining: duration,
+            charges: 0,
+            ..Cooldown::new(1, true)
+        };
+        self.entries.insert(path.to_owned(), cooldown.clone());
+        Some(Started {
+            path: path.to_owned(),
+            cooldown,
+            made: true,
+        })
+    }
+
+    /// Completes `path`'s entry now, erased, as its tick would at its end; `None` without one.
+    pub fn finish(&mut self, path: &str) -> Option<Completion> {
+        let entry = self.entries.remove(path)?;
+        let completed = [completion(path, &entry)];
+        self.watch_completed(&completed);
+        let [completed] = completed;
+        Some(completed)
+    }
+
     /// Whether `path` may begin: it has no entry, a charge left, or no time remaining (FACT,
     /// `FUN_14065c770`).
     #[must_use]

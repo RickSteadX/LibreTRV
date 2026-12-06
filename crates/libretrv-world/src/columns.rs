@@ -1821,6 +1821,9 @@ impl ColumnSet {
             recipe_sources: generator.recipe().sources,
             stamped,
             stamp_generated,
+            row: generator.row().name.as_str(),
+            lots: generator.plots().len(),
+            decorations: 0,
         };
         let template = generator.template().clone();
         Ok(Self {
@@ -1986,6 +1989,23 @@ impl ColumnSet {
     /// The generator of the ground behind the hub's plaza, when the set's beyond is that.
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         self.beyond.generator()
+    }
+
+    /// The set with its generated ground growing its row's decorations of `decorations`
+    /// ([`Generator::with_decorations`]); as before when the beyond is not generated.
+    #[must_use]
+    pub fn with_hub_decorations(
+        mut self,
+        decorations: &crate::adventure::decorations::Decorations,
+    ) -> Self {
+        if let Beyond::Generated(generator) = &self.beyond {
+            let grown = Generator::clone(generator).with_decorations(decorations);
+            if let Some(plaza) = &mut self.plaza {
+                plaza.decorations = grown.decorations_found();
+            }
+            self.beyond = Beyond::Generated(Arc::new(grown));
+        }
+        self
     }
 
     /// The adventure world's ground, when the set's beyond is that ([`ColumnSet::adventure`]).
@@ -3000,8 +3020,8 @@ impl Inner {
             return false;
         }
         match self.generated_at(x, z) {
-            // Every cell at or below the ground holds a block, none above.
-            Some(Spot::Generated(generator)) => return y <= generator.height(x, z),
+            // The ground's cells, its lots' and its decorations'.
+            Some(Spot::Generated(generator)) => return generator.is_solid(x, y, z),
             // The ground's and its decorations' cells; water is no block.
             Some(Spot::Adventure(ground)) => return ground.solid(x, y, z),
             Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
@@ -3022,7 +3042,7 @@ impl Inner {
 
     fn top_solid_y(&self, x: i32, z: i32) -> Option<i32> {
         match self.generated_at(x, z) {
-            Some(Spot::Generated(generator)) => return Some(generator.height(x, z)),
+            Some(Spot::Generated(generator)) => return Some(generator.top_solid(x, z)),
             Some(Spot::Adventure(ground)) => return Some(ground.top_solid(x, z)),
             Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
         }
@@ -3974,13 +3994,16 @@ mod tests {
         assert_eq!(terrain.beyond_top(), Some(40));
         let id = terrain.profile_id();
         assert!(id.starts_with("columns/2 columns=4 digest="), "{id}");
-        assert!(id.contains(" beyond=gen/1 seed=0 h0=40 recipe="), "{id}");
+        assert!(
+            id.contains(" beyond=gen/2 seed=0 h0=40 row=default:"),
+            "{id}"
+        );
         assert!(id.ends_with(" ground=1 spawn=63,64"), "{id}");
         let again = ColumnTerrain::from_set(plaza_set(0), &catalog(), [63, 64]).unwrap();
         assert_eq!(again.profile_id(), id);
         let other = ColumnTerrain::from_set(plaza_set(9), &catalog(), [63, 64]).unwrap();
         assert_ne!(other.profile_id(), id);
-        assert!(other.profile_id().contains(" beyond=gen/1 seed=9 h0=40 "));
+        assert!(other.profile_id().contains(" beyond=gen/2 seed=9 h0=40 "));
 
         // A spawn whose column is not protected: the plaza is the entry's columns.
         let entry = [[48, 48], [64, 48], [48, 64], [64, 64]]

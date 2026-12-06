@@ -23,8 +23,8 @@ use libretrv_entity::{
 use libretrv_world::zones::{CellSeeds, Placement, ZoneRule};
 
 use crate::protocol::{
-    CellOverride, INFO_CHANNEL, PLAYER_LINE_KIND, SCENARIO_CLASS, SYSTEM_LINE_KIND, Scenario,
-    WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
+    CellOverride, INFO_CHANNEL, INVADER_CLASS, PLAYER_LINE_KIND, SCENARIO_CLASS, SYSTEM_LINE_KIND,
+    Scenario, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
 };
 
 // The AS
@@ -177,6 +177,40 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                     };
                     (zone.int(22).unwrap_or_default(), f26)
                 }),
+                invaders: (zone.list(27).unwrap_or_default().into_iter())
+                    .filter_map(|invader| {
+                        let Val::Obj(invader) = invader else {
+                            return None;
+                        };
+                        let invader = Fields::new(INVADER_CLASS, invader);
+                        Some((invader.text(0)?, invader.texts(1)))
+                    })
+                    .collect(),
+                player_effects: (zone.list(28).unwrap_or_default().into_iter())
+                    .filter_map(|holder| {
+                        let Val::Obj(holder) = holder else {
+                            return None;
+                        };
+                        let Some(Val::Obj(held)) = holder.get(0, 1) else {
+                            return None;
+                        };
+                        let effects = match held.get(0, 0) {
+                            Some(Val::List(items)) => (items.iter())
+                                .filter_map(|item| match item {
+                                    Val::Str(path) => Some(path.clone()),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        let f1 = match held.get(0, 1) {
+                            Some(Val::Bool(value)) => *value,
+                            Some(Val::Int(value)) => *value != 0,
+                            _ => false,
+                        };
+                        Some((effects, f1))
+                    })
+                    .collect(),
             })
         })
         .collect::<Option<_>>()?;

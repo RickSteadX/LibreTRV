@@ -344,7 +344,13 @@ impl Wallets<'_> {
             profile::validate_collection(unlock)?;
             profile::write_collection(&tx, account, unlock, true)?;
         }
-        items::write(&tx, account, purchase.filled, purchase.emptied)?;
+        items::write(
+            &tx,
+            account,
+            purchase.filled,
+            purchase.emptied,
+            crate::ItemSource::Store,
+        )?;
         if let Some(actor) = purchase.admin {
             let target = account.audit_target();
             let record = AuditRecord {

@@ -21,7 +21,9 @@ use libretrv_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ClubSummary, DetachedClub, ItemMatch, ItemMatches,
     PendingLogin, ProtectedArea, PuppetStatus, WorldSummary,
 };
-use libretrv_admin::results::{CodeInfo, ListingReport, TicketInfo, TradePostReport};
+use libretrv_admin::results::{
+    AddressBanInfo, CodeInfo, ListingReport, ReportInfo, TicketInfo, TradePostReport,
+};
 use libretrv_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, CollectionListParams, CollectionParams,
@@ -39,7 +41,7 @@ use libretrv_admin::{
     ClaimsGrantParams, ClubParams, CraftingSkillParams, DailySetParams, GardenAgeParams,
     GoldenThreadParams, MetricsSetParams, TomeSetParams,
 };
-use libretrv_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
+use libretrv_admin::{CurrencyName, PvpOpenParams, StoreGrantParams, WalletGrantParams};
 use libretrv_admin::{ListingStateName, MarketCancelParams, MarketListParams};
 use libretrv_admin::{TelemetryExportParams, TelemetryReportParams, TelemetrySection};
 use serde::Deserialize;
@@ -52,9 +54,10 @@ use cli::{
     ChallengeCommand, ClaimsCommand, ClubCommand, CollectionCommand, Command, CornerstoneCommand,
     CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
     GoldenThreadCommand, ImportCommand, IncludeArg, InviteCommand, ItemCommand, LevelCommand,
-    ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, MobCommand, OnOff,
-    PuppetCommand, ServerCommand, SignupArg, StoreCommand, TelemetryCommand, TomeCommand,
-    TradeCommand, WalletCommand, WorldCommand, XpCommand,
+    ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, MobCommand, ModCommand,
+    MuteChannelArg, OnOff, PuppetCommand, PvpCommand, ServerCommand, SignupArg, StoreCommand,
+    TelemetryCommand, TitlesCommand, TomeCommand, TradeCommand, WalletCommand, WorldCommand,
+    XpCommand,
 };
 
 /// Success.
@@ -304,10 +307,8 @@ where
                     let bytes = write_private(&path, &value)
                         .map_err(|error| Failure::File(path.clone(), error))?;
                     let shown = render::clean(&path.display().to_string());
-                    writeln!(
-                        io.out,
-                        "telemetry export written to {shown} ({bytes} bytes)"
-                    )?;
+                    let what = request.method().replace('.', " ");
+                    writeln!(io.out, "{what} written to {shown} ({bytes} bytes)")?;
                 }
             }
             Ok(())
@@ -358,11 +359,149 @@ fn write_private(path: &Path, value: &Value) -> io::Result<usize> {
     Ok(text.len())
 }
 
+/// A `claims grant-all` stack, `PREFAB` or `PREFAB:COUNT`.
+fn stack_arg(text: &str) -> Result<libretrv_admin::operations::Stack, Failure> {
+    let (item, count) = match text.rsplit_once(':') {
+        Some((item, count)) => {
+            let count = count
+                .parse()
+                .map_err(|_| Failure::Usage(format!("{text}: the count is not a number")))?;
+            (item, count)
+        }
+        None => (text, 1),
+    };
+    let item = PrefabPath::new(item).map_err(|error| Failure::Usage(format!("{text}: {error}")))?;
+    Ok(libretrv_admin::operations::Stack { item, count })
+}
+
+/// A `server` verb's request but `metrics`'s.
+fn server_request(verb: ServerCommand) -> Result<Request, Failure> {
+    use libretrv_admin::{LockParams, MotdParams, ServerSayParams, ShutdownParams};
+    Ok(match verb {
+        ServerCommand::Metrics => Request::ServerMetrics,
+        ServerCommand::Reload => Request::ServerReload,
+        ServerCommand::State => Request::ServerState,
+        ServerCommand::Say { text, world } => Request::ServerSay(ServerSayParams { text, world }),
+        ServerCommand::Motd { text, .. } => Request::ServerMotd(MotdParams { text }),
+        ServerCommand::Lock => Request::ServerLock(LockParams { on: true }),
+        ServerCommand::Unlock => Request::ServerLock(LockParams { on: false }),
+        ServerCommand::Shutdown { cancel: true, .. } => Request::ServerShutdown(ShutdownParams {
+            seconds: None,
+            restart: false,
+            cancel: true,
+        }),
+        ServerCommand::Shutdown {
+            seconds,
+            restart,
+            yes,
+            ..
+        } => {
+            if !yes {
+                return Err(Failure::Usage(format!(
+                    "server shutdown stops trvd in {seconds} s for every player; re-run with \
+                     --yes to confirm"
+                )));
+            }
+            Request::ServerShutdown(ShutdownParams {
+                seconds: Some(seconds),
+                restart,
+                cancel: false,
+            })
+        }
+        ServerCommand::Backup => Request::ServerBackup,
+    })
+}
+
+/// A `mod` verb's request.
+fn mod_request(verb: ModCommand) -> Request {
+    use libretrv_admin::{
+        BanParams, KickParams, KickTo, MuteChannelName, MuteParams, ReportResolveParams,
+        ReportsListParams,
+    };
+    match verb {
+        ModCommand::Ban {
+            account,
+            reason,
+            minutes,
+        } => Request::AccountBan(BanParams {
+            account,
+            reason,
+            minutes,
+        }),
+        ModCommand::Unban { account } => Request::AccountUnban(AccountParams { account }),
+        ModCommand::Mute {
+            account,
+            reason,
+            minutes,
+            channel,
+        } => Request::AccountMute(MuteParams {
+            account,
+            reason,
+            minutes,
+            channel: channel.map(|channel| match channel {
+                MuteChannelArg::Say => MuteChannelName::Say,
+                MuteChannelArg::World => MuteChannelName::World,
+                MuteChannelArg::Global => MuteChannelName::Global,
+                MuteChannelArg::Club => MuteChannelName::Club,
+                MuteChannelArg::Whisper => MuteChannelName::Whisper,
+            }),
+        }),
+        ModCommand::Unmute { account } => Request::AccountUnmute(AccountParams { account }),
+        ModCommand::History { account } => Request::AccountSanctions(AccountParams { account }),
+        ModCommand::Kick { account, hub, line } => Request::SessionKick(KickParams {
+            account,
+            to: if hub { KickTo::Hub } else { KickTo::Off },
+            line,
+        }),
+        ModCommand::Reports { all } => Request::ReportsList(ReportsListParams { all }),
+        ModCommand::Resolve { id, outcome } => {
+            Request::ReportsResolve(ReportResolveParams { id, outcome })
+        }
+        ModCommand::TradeBlock {
+            account,
+            reason,
+            minutes,
+        } => Request::AccountTradeBlock(BanParams {
+            account,
+            reason,
+            minutes,
+        }),
+        ModCommand::TradeUnblock { account } => {
+            Request::AccountTradeUnblock(AccountParams { account })
+        }
+        ModCommand::Record { account } => Request::AccountRecord(AccountParams { account }),
+        ModCommand::Note { account, text } => {
+            Request::AccountNote(libretrv_admin::NoteParams { account, text })
+        }
+        ModCommand::Deny {
+            network,
+            account,
+            reason,
+            minutes,
+        } => Request::AccessDeny(libretrv_admin::DenyParams {
+            network,
+            account,
+            reason,
+            minutes,
+        }),
+        ModCommand::Undeny { id } => Request::AccessUndeny(libretrv_admin::UndenyParams { id }),
+        ModCommand::Denied { all } => {
+            Request::AccessDenied(libretrv_admin::DeniedListParams { all })
+        }
+    }
+}
+
 /// Turns the command line into requests, refusing destructive verbs without their flag.
 fn plan(command: Command) -> Result<Plan, Failure> {
     let request = match command {
         Command::Status => Request::Status,
+        Command::Whoami => Request::AdminRole,
+        Command::Command { account, line } => {
+            Request::PlayerCommand(libretrv_admin::PlayerCommandParams { account, line })
+        }
         Command::Server(ServerCommand::Metrics) => Request::ServerMetrics,
+        Command::Server(verb) => server_request(verb)?,
+        Command::Mod(verb) => mod_request(verb),
         Command::Net => Request::ServerNet,
         Command::Telemetry(verb) => {
             let (section, window, all, unanswered) = match verb {
@@ -436,6 +575,21 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Account(AccountCommand::Deny { account }) => {
             Request::AccountDeny(AccountParams { account })
         }
+        Command::Account(AccountCommand::Rename {
+            account,
+            name,
+            next_login,
+        }) => Request::AccountRename(libretrv_admin::RenameParams {
+            account,
+            name,
+            next_login,
+        }),
+        Command::Account(AccountCommand::ReclaimNames { days, apply }) => {
+            Request::AccountReclaimNames(libretrv_admin::ReclaimParams {
+                days: Some(days),
+                apply,
+            })
+        }
         Command::Account(AccountCommand::Privilege { account, level }) => {
             Request::AccountPrivilege(libretrv_admin::AccountPrivilegeParams {
                 account,
@@ -475,6 +629,52 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 confirm: true,
             })
         }
+        Command::Account(AccountCommand::Snapshots { account }) => {
+            Request::AccountSnapshots(AccountParams { account })
+        }
+        Command::Account(AccountCommand::Restore {
+            account,
+            snapshot,
+            yes,
+        }) => {
+            if !yes {
+                return Err(Failure::Usage(format!(
+                    "account restore replaces the profile of account {account} with snapshot \
+                     {snapshot} (the profile it replaces is snapshotted); re-run with --yes to \
+                     confirm"
+                )));
+            }
+            Request::AccountRestore(libretrv_admin::operations::RestoreParams {
+                account,
+                snapshot,
+                confirm: true,
+            })
+        }
+        Command::Account(AccountCommand::Export { account, output }) => {
+            let request = Request::AccountExport(AccountParams { account });
+            return Ok(Plan::Export { request, output });
+        }
+        Command::Account(AccountCommand::Delete { account, yes }) => {
+            if !yes {
+                return Err(Failure::Usage(format!(
+                    "account delete erases account {account} for good: its profile, items, \
+                     logins and name (the ledgers keep its bare id); re-run with --yes to confirm"
+                )));
+            }
+            Request::AccountDelete(libretrv_admin::operations::DeleteParams {
+                account,
+                confirm: true,
+            })
+        }
+        Command::Economy {
+            account,
+            item,
+            limit,
+        } => Request::EconomyFlow(libretrv_admin::operations::FlowParams {
+            account,
+            item,
+            limit,
+        }),
         Command::Import(ImportCommand::Status { account }) => {
             Request::ImportStatus(AccountParams { account })
         }
@@ -763,12 +963,26 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             node,
             action: action.into(),
         }),
-        Command::Mastery(MasteryCommand::Grant { account, amount }) => {
-            Request::MasteryGrant(MasteryGrantParams { account, amount })
-        }
-        Command::Mastery(MasteryCommand::Set { account, level }) => {
-            Request::MasterySet(MasterySetParams { account, level })
-        }
+        Command::Mastery(MasteryCommand::Grant {
+            account,
+            amount,
+            geode,
+            battle,
+        }) => Request::MasteryGrant(MasteryGrantParams {
+            account,
+            amount,
+            track: mastery_track(geode, battle),
+        }),
+        Command::Mastery(MasteryCommand::Set {
+            account,
+            level,
+            geode,
+            battle,
+        }) => Request::MasterySet(MasterySetParams {
+            account,
+            level,
+            track: mastery_track(geode, battle),
+        }),
         Command::Wallet(WalletCommand::Grant {
             account,
             currency,
@@ -825,6 +1039,22 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             account,
             group,
             rank,
+        }),
+        Command::Titles(TitlesCommand::List { account }) => {
+            Request::TitlesList(AccountParams { account })
+        }
+        Command::Titles(TitlesCommand::Grant {
+            account,
+            title,
+            colour,
+            days,
+            remove,
+        }) => Request::TitlesGrant(libretrv_admin::TitlesGrantParams {
+            account,
+            title,
+            colour,
+            days,
+            remove,
         }),
         Command::Adventures(AdventuresCommand::Show { account }) => {
             Request::AdventuresShow(AccountParams { account })
@@ -916,6 +1146,18 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             Request::ChallengeStart(ChallengeStartParams { key, minutes })
         }
         Command::Challenge(ChallengeCommand::Stop) => Request::ChallengeStop,
+        Command::Pvp(PvpCommand::Show) => Request::PvpShow,
+        Command::Pvp(PvpCommand::Open {
+            mode,
+            map,
+            kills,
+            minutes,
+        }) => Request::PvpOpen(PvpOpenParams {
+            mode,
+            map,
+            kills,
+            minutes,
+        }),
         Command::Club(ClubCommand::List) => Request::ClubList,
         Command::Club(ClubCommand::Show { club }) => Request::ClubShow(ClubParams { club }),
         Command::Club(ClubCommand::Disband { club }) => Request::ClubDisband(ClubParams { club }),
@@ -942,6 +1184,31 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             skill,
         }),
         Command::Trade(TradeCommand::List) => Request::TradeList,
+        Command::Trade(TradeCommand::History { account, limit }) => {
+            Request::TradeHistory(libretrv_admin::operations::TradeHistoryParams { account, limit })
+        }
+        Command::Claims(ClaimsCommand::GrantAll {
+            items,
+            text,
+            days,
+            yes,
+        }) => {
+            if !yes {
+                return Err(Failure::Usage(
+                    "claims grant-all gives every allowed account a claim; re-run with --yes to \
+                     confirm"
+                        .into(),
+                ));
+            }
+            Request::ClaimsGrantAll(libretrv_admin::operations::GrantAllParams {
+                items: items
+                    .iter()
+                    .map(|stack| stack_arg(stack))
+                    .collect::<Result<_, _>>()?,
+                text,
+                days,
+            })
+        }
         Command::Market(MarketCommand::List { account, state }) => {
             let state = state.map(|state| match state {
                 ListingStateArg::Open => ListingStateName::Open,
@@ -1418,10 +1685,20 @@ fn print_result(
         | Request::PlayerWhere(_)
         | Request::ClaimsList(_)
         | Request::ClaimsGrant(_)
+        | Request::ClaimsGrantAll(_)
+        | Request::ServerReload
+        | Request::AccountSnapshots(_)
+        | Request::AccountRestore(_)
+        | Request::AccountExport(_)
+        | Request::AccountDelete(_)
+        | Request::EconomyFlow(_)
+        | Request::TradeHistory(_)
         | Request::MetricsShow(_)
         | Request::MetricsSet(_)
         | Request::BadgesList(_)
         | Request::BadgesGrant(_)
+        | Request::TitlesList(_)
+        | Request::TitlesGrant(_)
         | Request::AdventuresShow(_)
         | Request::AdventuresGrant(_)
         | Request::AdventuresComplete(_)
@@ -1435,6 +1712,8 @@ fn print_result(
         | Request::ChallengeShow
         | Request::ChallengeStart(_)
         | Request::ChallengeStop
+        | Request::PvpOpen(_)
+        | Request::PvpShow
         | Request::GardenList(_)
         | Request::GardenAge(_)
         | Request::CraftingSkill(_)
@@ -1450,6 +1729,39 @@ fn print_result(
         Request::ClubRestore(_) => show(out, err, value, render::club_restored),
         Request::ClubPurge(_) => show(out, err, value, render::club_purged),
         Request::AuthRevoke(_) => show(out, err, value, render::tickets_revoked),
+        Request::AccountBan(_) | Request::AccountMute(_) | Request::AccountTradeBlock(_) => {
+            show(out, err, value, render::sanctioned)
+        }
+        Request::AccountUnban(_) | Request::AccountUnmute(_) | Request::AccountTradeUnblock(_) => {
+            show(out, err, value, render::lifted)
+        }
+        Request::AdminRole => show(out, err, value, render::role),
+        Request::AccountRecord(_) => show(out, err, value, render::record),
+        Request::AccountNote(_) => show(out, err, value, render::noted),
+        Request::AccessDeny(_) => show(out, err, value, render::denied_made),
+        Request::AccessUndeny(_) => show(out, err, value, |out, ban: &AddressBanInfo| {
+            render::address_bans(out, std::slice::from_ref(ban))
+        }),
+        Request::AccessDenied(_) => show(out, err, value, |out, list: &Vec<AddressBanInfo>| {
+            render::address_bans(out, list)
+        }),
+        Request::PlayerCommand(_) => show(out, err, value, render::command_reply),
+        Request::AccountSanctions(_) => show(out, err, value, render::sanctions),
+        Request::SessionKick(_) => show(out, err, value, render::kicked),
+        Request::ReportsList(_) => show(out, err, value, |out, list: &Vec<ReportInfo>| {
+            render::reports(out, list)
+        }),
+        Request::ReportsResolve(_) => show(out, err, value, |out, report: &ReportInfo| {
+            render::reports(out, std::slice::from_ref(report))
+        }),
+        Request::ServerSay(_) => show(out, err, value, render::announced),
+        Request::ServerMotd(_)
+        | Request::ServerLock(_)
+        | Request::ServerShutdown(_)
+        | Request::ServerState => show(out, err, value, render::server_state),
+        Request::ServerBackup => show(out, err, value, render::backup),
+        Request::AccountRename(_) => show(out, err, value, render::renamed),
+        Request::AccountReclaimNames(_) => show(out, err, value, render::reclaimed),
         Request::AuthStatus | Request::AuthSignup(_) => show(out, err, value, render::auth_status),
         Request::AuthSessions(_) => show(out, err, value, |out, list: &Vec<TicketInfo>| {
             render::tickets(out, list)
@@ -1547,6 +1859,15 @@ where
             )?;
             print_json(out, value)
         }
+    }
+}
+
+/// The mastery track of `--geode` or `--battle`.
+fn mastery_track(geode: bool, battle: bool) -> libretrv_admin::MasteryTrackName {
+    match (geode, battle) {
+        (true, _) => libretrv_admin::MasteryTrackName::Geode,
+        (_, true) => libretrv_admin::MasteryTrackName::Battle,
+        _ => libretrv_admin::MasteryTrackName::Trv,
     }
 }
 

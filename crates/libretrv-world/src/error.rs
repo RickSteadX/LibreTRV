@@ -54,6 +54,9 @@ pub enum RejectReason {
     /// ([`crate::clubs::Book::builds`]).
     #[error("the club's rank or zone forbids it")]
     Club,
+    /// A club's world whose garden holds its most planted cells (crate::club_garden).
+    #[error("the club's garden holds the most plants it may")]
+    GardenFull,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really

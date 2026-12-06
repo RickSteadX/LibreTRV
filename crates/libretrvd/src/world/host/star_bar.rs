@@ -3,8 +3,16 @@
 //! ([`STAR_BAR_KEY`]) and cached on its member from the join. A chest gives everyone it credits
 //! ([`libretrv_world::Registry::chest_credited`]) data/rewards.yaml's stars for its role, up to its
 //! group's daily cap and past it the cap's `after` (OBSERVED: +6 to 42, then +2), none once the
-//! day's fills are done; each 50 stars fill it, paying its tier. The same cap holds the charge
-//! the chest gives the tome on the bar (the `tomes` module), with nothing past it. A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
+//! day's fills are done; each 50 stars fill it, paying its tier, the day's last data/rewards.yaml's
+//! `star_bar` credits instead (the owner's 50, a Patron's `patron_times` that, twice in a Double
+//! Star Bar week), in the commit that keeps the bar, with no receipt: the Claims window lists only
+//! install claims and items, and no install claim gives 50 credits (FACT, 103-475's 22 claim
+//! files: those of credits give 100). The HUD's next reward, 0x148 f5, names an install claim,
+//! whose amount and icon the client reads from its own files (INFERRED, `FUN_14058b3d0` looks it
+//! up in the claims' registry; `FUN_1403655b0`), so before the last fill the HUD still shows that
+//! tier's own reward (cubits, a piñata and a Diamond Dragonite), not the credits. The same cap
+//! holds the charge the chest gives the tome on the bar (the `tomes` module), with nothing past
+//! it. A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
 //! one own update of 0x148 and 0x66, nothing else (OBSERVED: an update at every gain, none
 //! without). A day that ends while its player is in a world starts anew at the tick, told and
 //! not written (ours). On the day the shop's older daily claim paid, the bar has done one fill,
@@ -24,10 +32,12 @@ use libretrv_world::worlds::Biome;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::claims::Gave;
 use super::tomes::{OnBar, TOMES_KEY, TomeFill};
+use super::wallet::GiveError;
 use super::{Delivery, WorldHost, wallet};
 use crate::protocol::{self, LoginDays, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, Tomes};
-use crate::world::content::{Claiming, RewardsData};
+use crate::world::content::{Bonus, Claiming, Cost, Product, RewardsData};
 
 /// A dungeon chest broken, for the rewards of play: who broke it, its role, where it stood and
 /// its dungeon's biome ([`libretrv_world::WorldEvent::ChestBroken`]).
@@ -39,6 +49,9 @@ pub(super) const STAR_BAR_KEY: &str = "star_bar";
 /// The key under which the shop's older daily claim kept the end of the day it paid, read only
 /// for that day.
 const DAILY_CLAIM_PAID_KEY: &str = "daily_claim";
+
+/// The ledger's product of the credits the day's last fill pays (ours).
+const LAST_FILL_PRODUCT: &str = "star_bar_last_fill";
 
 /// A player's Star Bar.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +209,7 @@ impl WorldHost {
             stars: bar.stars,
             next: tiers.next(fills, patron).map(str::to_owned),
             fills: bar.fills,
+            doubled: self.bonus_on(Bonus::DoubleStarBar),
         }
     }
 
@@ -257,6 +271,7 @@ impl WorldHost {
         let (account, own) = (member.account, member.entity.0);
         let (patron, hidden) = (member.patron.is_some(), member.hidden);
         let (mut frame, mut goods, mut claims, mut parked) = (vec![], vec![], vec![], false);
+        let mut tome_fills = 0;
         let mut doubled = Vec::new();
         let (mut bar, mut tomes) = (None, None);
         if let Some(Gained {
@@ -275,9 +290,24 @@ impl WorldHost {
                 let mark = serde_json::to_value(&filled).unwrap_or_default();
                 let mut marks = vec![(STAR_BAR_KEY, &mark)];
                 marks.extend(charged_mark.as_ref().map(|mark| (TOMES_KEY, mark)));
-                let keys = [key];
-                let Ok(gave) = self.give_claim(store, account, &keys, Claiming::Items, &marks)
-                else {
+                // A Double Star Bar week pays the fill's claim twice (FACT "DOUBLE STAR BAR";
+                // ours, two receipts), the last fill's credits twice.
+                let twice = self.bonus_on(Bonus::DoubleStarBar);
+                let last = filled.fills == STAR_BAR_FILLS;
+                let credits =
+                    last.then(|| RewardsData::builtin().star_bar.last_fill(patron, twice));
+                let gave = match credits.flatten() {
+                    Some(credits) => self.pay_credits(store, account, credits, &marks),
+                    None => {
+                        let keys = if twice {
+                            vec![key.clone(), key]
+                        } else {
+                            vec![key]
+                        };
+                        self.give_claim(store, account, &keys, Claiming::Items, &marks)
+                    }
+                };
+                let Ok(gave) = gave else {
                     break;
                 };
                 frame.push(protocol::star_bar_filled(own));
@@ -305,6 +335,7 @@ impl WorldHost {
                     break;
                 };
                 frame.push(protocol::tome_filled(own, fill.used_up.is_some()));
+                tome_fills += 1;
                 parked |= gave.update.is_none() && gave.added.is_none();
                 goods.extend(gave.update.into_iter().chain(used));
                 claims.extend(gave.added);
@@ -344,6 +375,32 @@ impl WorldHost {
             None => {}
         }
         self.end_doubled(session, doubled);
+        // Each fill moves the `tomelevel` objectives (`golden_thread`).
+        for _ in 0..tome_fills {
+            self.adventure_event(session, &libretrv_world::adventures::Event::TomeCharged);
+        }
+    }
+
+    /// Pays `account` `credits` of play, the day's last fill's, with `marks` in their commit
+    /// (module docs).
+    fn pay_credits(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        credits: u32,
+        marks: &[(&str, &serde_json::Value)],
+    ) -> Result<Gave, GiveError> {
+        let product = Product {
+            id: LAST_FILL_PRODUCT.to_owned(),
+            gives_credits: credits,
+            ..Product::default()
+        };
+        let given = self.grant_inner(store, account, &product, Cost::Claim, marks, &[])?;
+        Ok(Gave {
+            update: given.update,
+            added: None,
+            doubled: given.doubled,
+        })
     }
 
     /// Keeps `bar` as `session`'s player's and tells its client, after `frame`, what changed, or

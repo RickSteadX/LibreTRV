@@ -164,7 +164,7 @@ impl Claims<'_> {
         for &(key, value) in marks {
             crate::profile::set_extra(&tx, account, key, value.clone())?;
         }
-        crate::items::write(&tx, account, spent.0, spent.1)?;
+        crate::items::write(&tx, account, spent.0, spent.1, crate::ItemSource::Claim)?;
         tx.commit()?;
         Ok(seqs)
     }

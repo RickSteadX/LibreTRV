@@ -5,6 +5,9 @@
 
 const TOKEN = document.querySelector('meta[name="trv-token"]').content;
 let META = null;
+// The methods trvd's socket serves to this page (admin.role): every one on the admin socket, the
+// moderation ones on the moderator socket; null when trvd does not say.
+let ALLOWED = null;
 
 // ----- calls -------------------------------------------------------------------------------
 
@@ -239,9 +242,10 @@ function buildInput(spec) {
 // wide}. Without build, the params are the values given. A destructive method (META.destructive)
 // asks first and is sent with "confirmed": true; a method that takes its own `confirm` gets it.
 
-const NEEDS_CONFIRM_PARAM = ['world.reset', 'world.regen', 'account.reset_profile', 'import.skip'];
+const NEEDS_CONFIRM_PARAM = ['world.reset', 'world.regen', 'account.reset_profile', 'account.restore', 'account.delete', 'import.skip'];
 
 function card(spec) {
+  if (ALLOWED && !ALLOWED.has(spec.method)) return '';
   const fields = (spec.fields || []).map(makeField);
   const extra = el('div', {});
   const output = el('div', {});
@@ -268,7 +272,7 @@ function card(spec) {
     let confirmed = false;
     if (destructive || spec.confirm) {
       const isDry = (spec.method === 'import.apply' && params && params.dry_run)
-        || (spec.method === 'gear.restat' && !(params && params.apply));
+        || ((spec.method === 'gear.restat' || spec.method === 'account.reclaim_names') && !(params && params.apply));
       if (!isDry) {
         const question = typeof spec.confirm === 'function' ? spec.confirm(params) : (spec.confirm || `Run ${spec.method}? It cannot be undone.`);
         if (!window.confirm(`${question}\n\n${JSON.stringify(shownParams(params))}`)) return;
@@ -368,6 +372,8 @@ const TABS = {
       if (!reply.ok) return;
       show(holder, table(reply.result, [['When', (r) => r.ts], ['uid', (r) => r.actor_uid], ['Action', (r) => r.action], ['Target', (r) => r.target], ['Note', (r) => r.note]]));
     }, wide: true }),
+    card({ title: 'Reload', method: 'server.reload', button: 'Reload', confirm: 'Read trvd.yaml and the data files again?',
+      note: 'The keys that may change live take effect, the others are listed as taking a restart; the worlds made from now on run with the new data files; a patched client build is let in.' }),
     card({ title: 'World thread', method: 'server.metrics', note: 'How busy the thread that runs every world was since trvd started, and on what, and what each world sent its players. It only reads.' }),
     card({ title: 'Network', method: 'server.net', note: 'The bytes each player\'s connections moved on the wire (both ways, after deflate and framing), their rate, round trip and resent share, the totals and the budget (network.budget). It only reads.', after: (reply, holder) => {
       if (!reply.ok) return;
@@ -379,6 +385,18 @@ const TABS = {
         el('p', { class: 'note' }, `since start in ${r.total.inbound} B, out ${r.total.outbound} B; ${r.day} (UTC) in ${r.today.inbound} B, out ${r.today.outbound} B${budget}`),
         table(r.players, [['Account', (p) => `#${p.account.id} ${p.account.label || ''}`], ['World', (p) => p.world], ['In B', (p) => p.bytes.inbound], ['Out B', (p) => p.bytes.outbound], ['Out B/s', (p) => p.rate.outbound], ['RTT ms', rtt], ['Resent %', resent]])));
     }, wide: true }),
+    card({ title: 'Server state', method: 'server.state', note: 'The maintenance lock, the message of the day, a shutdown counting down and the open spam reports. It only reads.' }),
+    card({ title: 'Announce', method: 'server.say', fields: [{ name: 'text', label: 'line' }, world({ optional: true })],
+      note: 'A system line in every player\'s chat, or in one world\'s.' }),
+    card({ title: 'Message of the day', method: 'server.motd', fields: [{ name: 'text', label: 'line', optional: true, help: 'empty: cleared' }],
+      note: 'The line every player reads in chat at login.' }),
+    card({ title: 'Maintenance lock', method: 'server.lock', fields: [{ name: 'on', label: 'locked', type: 'bool' }],
+      note: 'Locked, only staff (privilege 400 or more) and admin.chat_accounts log in; everyone else reads "The servers are temporarily locked". Kept over a restart; players online stay.' }),
+    card({ title: 'Shutdown', method: 'server.shutdown', fields: [{ name: 'seconds', type: 'int', optional: true, value: 300 },
+      { name: 'restart', type: 'bool' }, { name: 'cancel', label: 'call a countdown off', type: 'bool' }],
+      confirm: 'Count down to a stop of trvd (or call the countdown off)? Every player reads the official lines; logins lock at the last minute.',
+      note: 'restart: trvd exits with status 75, which systemd\'s Restart=on-failure starts again.' }),
+    card({ title: 'Backup', method: 'server.backup', note: 'A checked copy of the database while trvd runs, into store.backup_dir; the newest store.backup_keep are kept. docs/runbooks/backups.md restores one.' }),
     info('Config check', 'trvd check-config is a trvd command, not an admin method: run "trvd --config PATH check-config" on the server.'),
   ],
 
@@ -420,6 +438,14 @@ const TABS = {
       note: 'A test switch: all owns every collectable but the recipes and the badges play earns; earned, the default, is what the game gives every player and what the account earned. Its own collectables are kept either way.' }),
     card({ title: 'Reset profile', method: 'account.reset_profile', fields: [account()],
       confirm: 'Wipe this account\'s profile? Its next login starts from the generic profile (a snapshot is kept).' }),
+    card({ title: 'Profile snapshots', method: 'account.snapshots', fields: [account()], note: 'The copies the store took before an import, a reset or a restore.' }),
+    card({ title: 'Restore a snapshot', method: 'account.restore', fields: [account(), { name: 'snapshot', type: 'int' }],
+      confirm: 'Put this account\'s profile back as the snapshot holds it? The profile it replaces is snapshotted first. Refused while it is online.' }),
+    card({ title: 'Export account', method: 'account.export', fields: [account()], note: 'Everything the store holds of the account but its login secrets, as JSON; the export is audited.' }),
+    card({ title: 'Delete account', method: 'account.delete', fields: [account()],
+      confirm: 'Erase this account for good? Its profile, items, logins and name go; the ledgers keep its bare id. Refused while it is online.' }),
+    card({ title: 'Economy flow', method: 'economy.flow', fields: [account(), { name: 'item', type: 'prefab', optional: true }, { name: 'limit', type: 'int', optional: true }],
+      note: 'The account\'s newest item and currency moves, newest first. A world\'s moves show once it saved them.' }),
     card({ title: 'Allow a Glyph account', method: 'account.allow', fields: [
       { name: 'glyph_account_id', label: 'Glyph id' }, { name: 'display_name', label: 'name', optional: true }] }),
     card({ title: 'Deny', method: 'account.deny', fields: [account()], confirm: 'Take this account off the allow-list?' }),
@@ -462,6 +488,70 @@ const TABS = {
     card({ title: 'Revoke tickets', method: 'auth.revoke', fields: [account()], confirm: 'Revoke every ticket of this account and end its session? It logs in again with its password.' }),
   ],
 
+  Moderation: () => [
+    card({ title: 'Ban', method: 'account.ban', fields: [account(), { name: 'reason' }, { name: 'minutes', type: 'int', optional: true, help: 'empty: for good' }],
+      confirm: 'Ban this account? A player online leaves at once; its logins show the official "Your account has been banned" text.' }),
+    card({ title: 'Unban', method: 'account.unban', fields: [account()] }),
+    card({ title: 'Mute', method: 'account.mute', fields: [account(), { name: 'reason' }, { name: 'minutes', type: 'int', optional: true, help: 'empty: for good' },
+      { name: 'channel', type: 'select', options: ['say', 'world', 'global', 'club', 'whisper'], optional: true }],
+      note: 'The player reads chat but its lines are refused ("allowed to listen to this channel, but not speak"); every kind of chat, or the one chosen.' }),
+    card({ title: 'Unmute', method: 'account.unmute', fields: [account()] }),
+    card({ title: 'Kick', method: 'session.kick', fields: [account(), { name: 'to', type: 'select', options: ['off', 'hub'] }, { name: 'line', optional: true, placeholder: 'the official kick line when empty' }],
+      confirm: 'Kick this player? It reads the line, then is logged off or sent to the hub; it may come back at once.' }),
+    card({ title: 'Rename', method: 'account.rename', fields: [account(), { name: 'name', optional: true, placeholder: 'empty with the next login box' },
+      { name: 'next_login', label: 'player chooses at next login', type: 'bool' }],
+      confirm: 'Rename this player? A player online is logged off to come back under the new name.',
+      note: 'The game\'s name rules: 3 to 19 letters, digits or _, held by no other account in any letter case. With "player chooses", the name is freed and the name box opens at its next login.' }),
+    card({ title: 'Reclaim unused names', method: 'account.reclaim_names', fields: [{ name: 'days', type: 'int', value: 365 },
+      { name: 'apply', label: 'free them (else list only)', type: 'bool' }], wide: true,
+      confirm: 'Free the names of every account not logged in for that long? Their players choose a new name at their next login.',
+      after: (reply, holder) => {
+        if (!reply.ok) return;
+        show(holder, table(reply.result.accounts, [['Id', (r) => r.id], ['Name', (r) => r.label || '']]));
+      }, note: 'The official "Name Reclaim" freed names unused for over a year. 30 days at least.' }),
+    card({ title: 'History', method: 'account.sanctions', fields: [account()], wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      const r = reply.result;
+      show(holder, el('div', {},
+        el('p', { class: 'note' }, `${r.reports_open} spam report(s) open against it, ${r.reports_all} in all`),
+        table(r.sanctions, [['Id', (x) => x.id], ['Kind', (x) => (x.channel ? `${x.kind} (${x.channel})` : x.kind)], ['Made', (x) => x.created_at],
+          ['Ends', (x) => (x.kind === 'kick' ? '-' : x.ends_at || 'for good')], ['In force', (x) => x.in_force], ['Lifted', (x) => x.lifted_at || ''], ['Reason', (x) => x.reason]])));
+    } }),
+    card({ title: 'Spam reports', method: 'reports.list', fields: [{ name: 'all', label: 'resolved too', type: 'bool' }], wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      show(holder, table(reply.result, [['Id', (x) => x.id], ['Filed', (x) => x.created_at], ['Reporter', (x) => `#${x.reporter.id} ${x.reporter.label || ''}`],
+        ['Reported', (x) => `#${x.reported.id} ${x.reported.label || ''}`], ['Open against', (x) => x.against_open], ['Outcome', (x) => x.outcome || 'open']],
+        (x) => setContext('account', String(x.reported.id))));
+    }, note: 'The chat menu\'s Report Spam; the line itself is not kept. Click a row to make the reported player the current account.' }),
+    card({ title: 'Resolve a report', method: 'reports.resolve', fields: [{ name: 'id', type: 'int' }, { name: 'outcome', placeholder: 'what came of it' }] }),
+    card({ title: 'Record', method: 'account.record', fields: [account()], wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      const r = reply.result;
+      const label = (a) => `#${a.id} ${a.label || ''}`;
+      show(holder, el('div', {},
+        el('p', { class: 'note' }, `Last login ${r.last_login || 'never'}${r.online_in ? `; online in ${r.online_in}` : ''}. ${r.reports_open} spam report(s) open against it, ${r.reports_all} in all.`),
+        table(r.sanctions, [['Id', (x) => x.id], ['Kind', (x) => (x.channel ? `${x.kind} (${x.channel})` : x.kind)], ['Made', (x) => x.created_at],
+          ['Ends', (x) => (x.kind === 'kick' ? '-' : x.ends_at || 'for good')], ['In force', (x) => x.in_force], ['Reason', (x) => x.reason]]),
+        table(r.notes, [['Note', (x) => x.id], ['Written', (x) => x.created_at], ['By', (x) => x.author], ['Text', (x) => x.text]]),
+        el('p', { class: 'note' }, r.address_days ? `Accounts that logged in from one of its addresses in the last ${r.address_days} days:` : 'No login addresses are kept (admin.address_days: 0).'),
+        table(r.alts, [['Alt', (x) => label(x.account)], ['Shared addresses', (x) => x.shared], ['Last seen', (x) => x.last_seen]], (x) => setContext('account', String(x.account.id)))));
+    }, note: 'Sanctions, reports, notes and alts in one place; no address is shown. Click an alt to make it the current account.' }),
+    card({ title: 'Note', method: 'account.note', fields: [account(), { name: 'text', placeholder: 'for the other admins and moderators' }] }),
+    card({ title: 'Trade block', method: 'account.trade_block', fields: [account(), { name: 'reason' }, { name: 'minutes', type: 'int', optional: true, help: 'empty: for good' }],
+      note: 'No trading post, trade or Marketplace listing or buy; the player is told "your account has been blocked from trading" ($PleaseContactCSForSupport), and a trade it is in ends.' }),
+    card({ title: 'Trade unblock', method: 'account.trade_unblock', fields: [account()] }),
+    card({ title: 'Deny an address', method: 'access.deny', fields: [{ name: 'network', optional: true, placeholder: '192.0.2.7 or 192.0.2.0/24' }, account({ optional: true, help: 'or every address it logged in from' }),
+      { name: 'reason' }, { name: 'minutes', type: 'int', optional: true, help: 'empty: for good' }],
+      confirm: 'Refuse every connection from there? Players online from it are logged off.', note: 'A network, or an account\'s login addresses (kept admin.address_days).' }),
+    card({ title: 'Lift an address ban', method: 'access.undeny', fields: [{ name: 'id', type: 'int' }] }),
+    card({ title: 'Address bans', method: 'access.denied', fields: [{ name: 'all', label: 'lifted and ended too', type: 'bool' }], wide: true, after: (reply, holder) => {
+      if (!reply.ok) return;
+      show(holder, table(reply.result, [['Id', (x) => x.id], ['Network', (x) => x.network], ['Account', (x) => (x.account ? `#${x.account.id} ${x.account.label || ''}` : '-')],
+        ['Ends', (x) => x.ends_at || 'for good'], ['In force', (x) => x.in_force], ['Lifted', (x) => x.lifted_at || ''], ['Reason', (x) => x.reason]]));
+    } }),
+    card({ title: 'Who am I', method: 'admin.role', note: 'This page\'s role on trvd\'s socket (admin, or moderator on admin.mod_socket) and the methods it may call.' }),
+  ],
+
   Players: () => [
     card({ title: 'Who is online', method: 'status', button: 'Show', wide: true, after: async (reply, holder) => {
       if (!reply.ok) return;
@@ -478,6 +568,8 @@ const TABS = {
       (r) => setContext('account', String(r.session.account.id))));
     }, note: 'Click a row to make it the current account.' }),
     card({ title: 'Where is a player', method: 'player.where', fields: [account()] }),
+    card({ title: 'Run a ! command', method: 'player.command', fields: [account(), { name: 'line', placeholder: '!probe ore 3 2' }],
+      note: 'An online player runs a chat command line as its admin would in chat: !drop, !probe, !stamp, !unstamp, !pickup, !blueprints and the rest (!help lists them).' }),
     card({ title: 'Claims', method: 'claims.list', fields: [account()] }),
     card({ title: 'Counters', method: 'metrics.show', fields: [account()], note: 'The counters that are not 0, as of now.' }),
     card({ title: 'Set a counter', method: 'metrics.set', fields: [account(), { name: 'metric', placeholder: 'BoxesOpened' }, { name: 'value', type: 'int' }],
@@ -485,6 +577,10 @@ const TABS = {
     card({ title: 'Badges', method: 'badges.list', fields: [account()], note: 'Each badge group: the highest tier paid, whether one waits in Claims, and the next goal.' }),
     card({ title: 'Pay a badge tier', method: 'badges.grant', fields: [account(), { name: 'group', placeholder: 'boxesopened_badge' }, { name: 'rank', type: 'int' }],
       note: 'Pays the group\'s next tier as play would, waiting in Claims when the bag is full. Any other tier is refused.' }),
+    card({ title: 'Titles', method: 'titles.list', fields: [account()], note: 'The titles owned, where each is worn, and the name colours held until their expiry.' }),
+    card({ title: 'Give or take titles', method: 'titles.grant', fields: [account(), { name: 'title', optional: true, placeholder: 'metric_enemykills_1 or all' },
+      { name: 'colour', type: 'int', optional: true, placeholder: '1 Loyalty to 9 FishyBlue' }, { name: 'days', type: 'int', optional: true, placeholder: '7' }, { name: 'remove', type: 'bool' }],
+      note: 'A title of the world\'s TitleService and a name colour, given or taken (remove). A player in a world sees it at once.' }),
     card({ title: 'Adventures', method: 'adventures.show', fields: [account()], note: 'Those held with their progress and goal, those done, and today\'s counts by category.' }),
     card({ title: 'Give an adventure', method: 'adventures.grant', fields: [account(), { name: 'id', placeholder: 'adv_geode_gabbro_interact_critter' }],
       note: 'As its giver would, under the client\'s limits. The player must be in a world.' }),
@@ -499,6 +595,9 @@ const TABS = {
       note: 'Each player\'s rank, name and score in this period, or the one that ended last. Shadow Tower boards are -1 to -18, in seconds.' }),
     card({ title: 'Clear a leaderboard', method: 'boards.clear', fields: [{ name: 'board', type: 'int' }, account({ optional: true })],
       note: 'Removes this period\'s scores, every player\'s or one\'s. A board of a counter is set with Set a counter; the mastery and power rank boards, of stored values, are refused.', confirm: 'Remove these scores of this period?' }),
+    card({ title: 'Gift to every account', method: 'claims.grant_all', fields: [{ name: 'items', placeholder: 'item/crafting/flux:500, item/...' }, { name: 'text', optional: true, placeholder: 'GiftFromOperationsTeam' }, { name: 'days', type: 'int', optional: true }],
+      build: (v) => ({ ...v, items: v.items.split(',').map((s) => s.trim()).filter((s) => s).map((s) => { const at = s.lastIndexOf(':'); return at > 0 ? { item: s.slice(0, at), count: Number(s.slice(at + 1)) } : { item: s, count: 1 }; }) }),
+      confirm: 'Give every allowed account this claim?', note: 'One claim of up to 10 stacks for every allowed account, waiting until it expires (14 days without days).' }),
     card({ title: 'Give a claim', method: 'claims.grant', fields: [account(), { name: 'key', optional: true, placeholder: 'tome_flux' }, { name: 'item', label: 'or item', optional: true, placeholder: 'item/crafting/flux' }, { name: 'count', type: 'int', optional: true }, { name: 'text', optional: true, placeholder: 'GiftFromTrove' }],
       note: 'It waits in the Claims window until the player claims it. Name a template or an item.' }),
     card({ title: 'Star Bar', method: 'daily.set', fields: [account(), { name: 'stars', type: 'int', optional: true }, { name: 'fills', type: 'int', optional: true }, { name: 'new_day', label: 'new day', type: 'bool' }, { name: 'login_day', label: 'New Player day', type: 'int', optional: true }],
@@ -520,6 +619,8 @@ const TABS = {
     card({ title: 'Garden', method: 'garden.list', fields: [account()] }),
     card({ title: 'Age a garden', method: 'garden.age', fields: [account(), { name: 'hours', type: 'int' }], note: 'Moves every time of a standing garden back; it grows within a second.' }),
     card({ title: 'Set crafting skill', method: 'crafting.skill', fields: [account(), { name: 'profession', placeholder: 'gardening' }, { name: 'skill', type: 'int' }] }),
+    card({ title: 'Finished trades', method: 'trade.history', fields: [{ ...account(), optional: true }, { name: 'limit', type: 'int', optional: true }],
+      note: 'The newest finished trades, of one account or all: the two accounts and what each gave.' }),
     card({ title: 'Trades at posts', method: 'trade.list', button: 'Show', note: 'Each trading post in use: how many wait at it, and each trade\'s two accounts, states and offered stacks.' }),
     card({ title: 'Marketplace listings', method: 'market.list', fields: [account({ optional: true }), { name: 'state', type: 'select', options: ['open', 'expired', 'sold', 'revoked'], optional: true }],
       build: (values) => values, note: 'By seller, then slot; an open listing past its end shows as expired.' }),
@@ -610,6 +711,10 @@ const TABS = {
     card({ title: 'Start a challenge', method: 'challenge.start', fields: [{ name: 'key', placeholder: 'candy_quest' }, { name: 'minutes', type: 'int', optional: true, placeholder: '20' }],
       note: 'Runs a challenge of the rotation now, for 1 to 120 minutes, in every hub and adventure world, new ones too. Players of TRV mastery 10 and up take part.' }),
     card({ title: 'Stop the challenge', method: 'challenge.stop', note: 'Ends the run on now in every world; a scheduled one stays off until its own end.' }),
+    card({ title: 'PvP matches', method: 'pvp.show', note: 'The PvP matches on now: their phase, players, kills and deaths.' }),
+    card({ title: 'Open a PvP match', method: 'pvp.open', fields: [{ name: 'mode', placeholder: 'dm_10, dm_2, teamdm_3v3, teamdm_5v5' },
+      { name: 'map', optional: true, placeholder: 'e_g_pvp_arena[teekaym]' }, { name: 'kills', type: 'int', optional: true }, { name: 'minutes', type: 'int', optional: true, placeholder: '5' }],
+      note: 'A match on a PvP map of the dungeon archive; the hub stands its mode\'s portal while its lobby takes players (TRV mastery 10).' }),
     card({ title: 'Teleport a player', method: 'world.tp', note: 'To another world (a world change), or within its world to a point (the spawn without one).',
       fields: [account(), world(), { name: 'position', type: 'vec3', optional: true }] }),
     card({ title: 'Assign next logins', method: 'world.assign', note: 'Leave the world out for the hub.', fields: [account(), world({ optional: true })] }),
@@ -723,6 +828,8 @@ function openTab(name) {
 async function start() {
   const res = await fetch('/api/meta', { headers: { 'X-TRV-Token': TOKEN }, credentials: 'same-origin', cache: 'no-store' });
   META = await res.json();
+  const role = await api('admin.role', undefined, { quiet: true });
+  if (role.ok) ALLOWED = new Set(role.result.methods);
   const nav = document.getElementById('tabs');
   for (const name of Object.keys(TABS)) nav.append(el('button', { type: 'button', onclick: () => openTab(name) }, name));
   document.getElementById('clear').addEventListener('click', () => document.getElementById('entries').replaceChildren());

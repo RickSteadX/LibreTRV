@@ -18,9 +18,9 @@ use super::*;
 /// The players of [`clubs_fixture`]: the Master, a builder of rank 4 (Captain, the lowest
 /// official default holding Modify) and one of rank 5 (Enforcer, the lowest holding
 /// ZoneRestrictHigh and Bomb) of both clubs.
-const MASTER: u64 = 1;
-const MEMBER: u64 = 2;
-const CAPTAIN: u64 = 3;
+pub(super) const MASTER: u64 = 1;
+pub(super) const MEMBER: u64 = 2;
+pub(super) const CAPTAIN: u64 = 3;
 /// A visitor's session: its account holds no place in either club.
 const VISITOR: u64 = 4;
 
@@ -32,7 +32,7 @@ fn clubs_fixture() -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
 }
 
 /// [`clubs_fixture`] over `content`.
-fn clubs_fixture_over(
+pub(super) fn clubs_fixture_over(
     content: Arc<libretrv_world::WorldContent>,
 ) -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
     clubs_fixture_of(content, 1)
@@ -43,8 +43,16 @@ fn clubs_fixture_of(
     content: Arc<libretrv_world::WorldContent>,
     template: u32,
 ) -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
+    clubs_fixture_in(content, template, HubEntry::synthetic(None).unwrap())
+}
+
+/// [`clubs_fixture_of`] over the hub entry `entry`.
+fn clubs_fixture_in(
+    content: Arc<libretrv_world::WorldContent>,
+    template: u32,
+    entry: HubEntry,
+) -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
     // The hub's community chest service, which a club's world's chest services are built on.
-    let entry = HubEntry::synthetic(None).unwrap();
     let entry = Arc::new(entry.with_service(35, "gmworldinventory"));
     let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
     let accounts = ["Zqmaster", "Zqmember", "Zqcaptain"].map(|name| f.account(name));
@@ -90,7 +98,7 @@ fn clubs_fixture_of(
 /// `account`'s player of `session` joins `world`, as [`Fixture::join`] the hub; what it is sent.
 /// The club log entries posted to the club service so far (`WorldHost::club_log`), each its type,
 /// actor and count, by club.
-fn logs_posted(
+pub(super) fn logs_posted(
     posted: &mut tokio::sync::mpsc::UnboundedReceiver<crate::clubs::ClubPost>,
 ) -> Vec<(ClubId, u8, i64, i64)> {
     let mut logged = Vec::new();
@@ -103,7 +111,22 @@ fn logs_posted(
     logged
 }
 
-fn join_in(f: &mut Fixture, world: WorldId, session: u64, account: AccountId) -> OutboxReader {
+pub(super) fn join_in(
+    f: &mut Fixture,
+    world: WorldId,
+    session: u64,
+    account: AccountId,
+) -> OutboxReader {
+    join_told(f, world, session, account).0
+}
+
+/// [`join_in`], with what the join itself answers (the game connection's to send).
+fn join_told(
+    f: &mut Fixture,
+    world: WorldId,
+    session: u64,
+    account: AccountId,
+) -> (OutboxReader, Vec<RawMessage>) {
     let (outbox, reader) = outbox();
     let (map, map_reader) = map_outbox();
     f.maps.insert(session, map_reader);
@@ -123,13 +146,13 @@ fn join_in(f: &mut Fixture, world: WorldId, session: u64, account: AccountId) ->
         clock: None,
         started: None,
     };
-    f.host.join(&mut f.store, join).unwrap();
+    let told = f.host.join(&mut f.store, join).unwrap();
     f.host.client_loaded(SessionId(session));
-    reader
+    (reader, told)
 }
 
 /// The cell `dx` blocks east of `world`'s spawn, on its ground, and the cell under it.
-fn beside_spawn(f: &Fixture, world: WorldId, dx: i32) -> (BlockPos, BlockPos) {
+pub(super) fn beside_spawn(f: &Fixture, world: WorldId, dx: i32) -> (BlockPos, BlockPos) {
     let spawn = f.host.registry().instance(world).unwrap().spawn();
     let [x, y, z] = [spawn.x, spawn.y, spawn.z].map(|v| v.floor() as i32);
     (BlockPos::new(x + dx, y, z), BlockPos::new(x + dx, y - 1, z))
@@ -147,7 +170,7 @@ fn place(f: &mut Fixture, session: u64, pos: BlockPos) -> Result<(), RejectReaso
 }
 
 /// `actor`'s club request, as the club service makes it: the book's plan, the store, the book.
-fn ask(f: &mut Fixture, actor: AccountId, command: Command) {
+pub(super) fn ask(f: &mut Fixture, actor: AccountId, command: Command) {
     let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
     let plan = clubs.read().unwrap().plan(actor, command, 2_000).unwrap();
     let server = Actor::server();
@@ -1885,4 +1908,403 @@ fn a_terraformer_changes_a_club_zone_as_observed() {
         zone_after,
         "the zone's ground after the restart"
     );
+}
+
+/// A hub merchant's form-A spawn `id` over its prefab `prefab`, its 0x218 one catalog of one offer,
+/// `item` for `cost` of `price`, and its behaviour running (as the hub entry cut holds a served
+/// merchant's; `tests/store.rs`).
+fn hub_store_spawn(
+    prefab: &str,
+    id: u64,
+    item: &str,
+    (price, cost): (&str, i64),
+) -> wire::WorldSpawnEntity {
+    use libretrv_entity::{Body, Obj};
+    let none = Obj::new()
+        .with(0, Val::Str("none".into()))
+        .with(1, Val::Obj(Obj::new()));
+    let offer = Obj::new()
+        .with(0, Val::Str(item.into()))
+        .with(1, Val::Int(1))
+        .with(2, Val::Str(price.into()))
+        .with(3, Val::Int(cost))
+        .with(17, Val::Obj(none));
+    let catalog = Obj::new()
+        .with(0, Val::List(vec![Val::Obj(offer)]))
+        .with(4, Val::Int(-1));
+    let mut store = Body::new(0x218).unwrap();
+    (store.set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))).unwrap();
+    let mut host = Body::new(0xde).unwrap();
+    host.set(1, Val::Int(43)).unwrap();
+    let mut overrides = Vec::new();
+    for body in [store, host] {
+        let (wire, body) = (body.wire(), body.encode());
+        libretrv_codec::wire::put_varint(&mut overrides, wire);
+        libretrv_codec::wire::put_varint(&mut overrides, body.len() as u64);
+        overrides.extend_from_slice(&body);
+    }
+    wire::WorldSpawnEntity {
+        entity_id: Some(id),
+        entity: overrides.into(),
+        asset_path: Some(prefab.into()),
+        ..wire::WorldSpawnEntity::default()
+    }
+}
+
+/// U18's behaviour: a T2 market stands its merchants in the club's world (FACT, the market's
+/// blueprints): the Travelling Club Merchant with data/merchants.yaml's 21 offers, and the hub's
+/// flask merchant with its hub spawn's catalog. A member buys from both; a visitor's begin at the
+/// Travelling Merchant, whose prefab asks ClubMember (FACT, its 0x1DE), is cancelled, while the
+/// flask merchant, which asks nothing, serves it.
+#[test]
+fn a_t2_markets_merchants_sell_their_offers_to_a_member() {
+    use std::collections::HashSet;
+
+    use libretrv_content::blueprint::{Colour, Voxel};
+    use libretrv_content::tables::{ItemCatalog, ItemDef, NpcBrains, NpcStores};
+    use libretrv_store::{ClubChange, FixtureChange, ProgressRow};
+    use libretrv_world::club_fixtures::kind;
+    use libretrv_world::clubs::Plan;
+
+    use crate::world::host::FixtureBlueprints;
+    use crate::world::net_event::FixtureEvent;
+
+    const ADVENTURINE: &str = "item/currency/adventurine_01";
+    const FLUX: &str = "item/crafting/flux";
+    const GEM_BOX: &str = "item/lootbox/gems/empowered_club";
+    const HUB_OFFER: &str = "item/consumable/flask_hub_offer";
+    const TRAVELLING: &str = "npc/merchant_club_female_02";
+    const FLASKS: &str = "npc/merchant_hub_flasks";
+
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = [
+        (ADVENTURINE, "Crafting"),
+        (FLUX, "Crafting"),
+        (GEM_BOX, "Items"),
+        (HUB_OFFER, "Items"),
+    ];
+    let items =
+        ItemCatalog::from_items(items.map(|(path, category)| item(path, category)).to_vec());
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    // Neither prefab holds a catalog of its own; the Travelling Merchant's asks ClubMember.
+    let stores =
+        NpcStores::from_stores([(TRAVELLING, 0), (FLASKS, 0)]).with_members_only([TRAVELLING]);
+    content.npc_stores = Arc::new(stores);
+    content.npc_brains = Arc::new(NpcBrains::from_brains([
+        (TRAVELLING, "immobile"),
+        (FLASKS, "immobile"),
+    ]));
+    let hub = HubEntry::synthetic(None).unwrap();
+    let hub = hub.with_spawn(hub_store_spawn(FLASKS, 900_010, HUB_OFFER, (FLUX, 10)));
+    let (mut f, [master, member, _], club, world, _) = clubs_fixture_in(Arc::new(content), 1, hub);
+    let visitor = f.account("Zqvisitor");
+    let _to_master = join_in(&mut f, world, MASTER, master);
+    let mut to_member = join_in(&mut f, world, MEMBER, member);
+    let mut to_visitor = join_in(&mut f, world, VISITOR, visitor);
+
+    // A club of level 5, the market's, 4,000 Clubits in its vault: the market bought, placed in
+    // Utility 1 and raised to T2.
+    let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
+    let level = ProgressRow {
+        club,
+        experience: 0,
+        level: 5,
+        experience_today: 0,
+        day_ends: 0,
+    };
+    let funds = FixtureChange::Clubits {
+        club,
+        delta: 4_000,
+        cap: None,
+    };
+    let funded = vec![ClubChange::Progress(level), ClubChange::Fixture(funds)];
+    (f.store.clubs())
+        .write(Actor::server(), None, &funded)
+        .unwrap();
+    let plan = Plan {
+        changes: funded,
+        ..Plan::default()
+    };
+    clubs.write().unwrap().apply(&plan);
+    let market = "placeable/fixture/market";
+    (f.host).purchase_fixture(&mut f.store, SessionId(MASTER), (40 + MASTER, 0), market);
+    let ground = |pos: [i32; 3]| Voxel {
+        pos,
+        block_type: 21,
+        colour: Colour {
+            r: 90,
+            g: 90,
+            b: 90,
+        },
+        flags: 0,
+    };
+    let blueprint = |entities| {
+        let voxels = vec![ground([0, 0, 0]), ground([2, 0, 0])];
+        Arc::new(Blueprint {
+            version: 5,
+            origin: Some([0, 0, 0]),
+            bounds: None,
+            voxels,
+            entities,
+        })
+    };
+    let mut blueprints = FixtureBlueprints::default();
+    let t1 = "fixtures/fixture_market_01".to_owned();
+    blueprints.insert(t1, blueprint(Vec::new()), HashSet::new());
+    let merchants = vec![record([0, 1, 0], TRAVELLING), record([2, 1, 0], FLASKS)];
+    let t2 = "fixtures/fixture_market_02".to_owned();
+    blueprints.insert(t2, blueprint(merchants), HashSet::new());
+    let place = FixtureEvent::Place {
+        kind: kind::UTILITY,
+        index: 0,
+        slot: 2,
+    };
+    (f.host).club_fixture_event(&mut f.store, SessionId(MASTER), 9, place, &blueprints);
+    let raise = FixtureEvent::LevelUp { slot: 2 };
+    (f.host).club_fixture_event(&mut f.store, SessionId(MASTER), 10, raise, &blueprints);
+    let held = clubs.read().unwrap().club(club).unwrap().fixtures.owned[&2].tier;
+    assert_eq!(held, 1, "the market at T2");
+
+    // Both stand as the world's objects, shown to the member with their catalogs in 0x218.
+    let shown = drain(&mut to_member);
+    let instance = f.host.registry().instance(world).unwrap();
+    let entity = |path: &str| {
+        let object = instance.objects().find(|object| object.path == path);
+        object.and_then(|object| object.entity).expect(path).0
+    };
+    let (travelling, flasks) = (entity(TRAVELLING), entity(FLASKS));
+    let offers = |id: u64| {
+        let spawn = shown.iter().find_map(|message| {
+            let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
+            (spawn.entity_id == Some(id)).then_some(spawn)
+        });
+        let spawn = spawn.unwrap_or_else(|| panic!("no spawn of {id}"));
+        let overrides = libretrv_entity::UpdateView::parse_lenient(&spawn.entity).unwrap();
+        let store = overrides.component(0x218).expect("the spawn's 0x218");
+        let Some(Val::List(catalogs)) = store.get(1, 0) else {
+            panic!("0x218 s1 f0");
+        };
+        let Some(Val::Obj(catalog)) = catalogs.first() else {
+            panic!("no catalog");
+        };
+        match catalog.get(0, 0) {
+            Some(Val::List(offers)) => offers.len(),
+            _ => 0,
+        }
+    };
+    assert_eq!((offers(travelling), offers(flasks)), (21, 1));
+
+    // The visitor: the Travelling Merchant turns it away, the flask merchant serves it.
+    drain(&mut to_visitor);
+    let subject = |id: u64| i64::try_from(id).unwrap();
+    (f.host).world_interaction(&mut f.store, SessionId(VISITOR), subject(travelling), 3);
+    let cancelled = protocol::cancel_interaction(40 + VISITOR, 3);
+    assert!(drain(&mut to_visitor).contains(&cancelled));
+    (f.host).world_interaction(&mut f.store, SessionId(VISITOR), subject(flasks), 4);
+    assert!(
+        drain(&mut to_visitor).is_empty(),
+        "the flask merchant's begin stands"
+    );
+
+    // The member buys the Club Empowered Gem Box for 1,200 Adventurine, then the flask
+    // merchant's offer for 10 Flux.
+    let stacks = [
+        libretrv_world::ItemStack::new(ADVENTURINE, 1_300),
+        libretrv_world::ItemStack::new(FLUX, 15),
+    ];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &stacks,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_member);
+    let own = 40 + MEMBER;
+    (f.host).world_interaction(&mut f.store, SessionId(MEMBER), subject(travelling), 7);
+    assert!(
+        drain(&mut to_member).is_empty(),
+        "the Travelling Merchant's begin stands"
+    );
+    f.host.purchase(&mut f.store, SessionId(MEMBER), 0, 1);
+    let bought = drain(&mut to_member);
+    assert_eq!(
+        bought.last(),
+        Some(&protocol::purchase_completed(own, 1, true))
+    );
+    (f.host).world_interaction(&mut f.store, SessionId(MEMBER), subject(flasks), 8);
+    f.host.purchase(&mut f.store, SessionId(MEMBER), 0, 0);
+    let bought = drain(&mut to_member);
+    assert_eq!(
+        bought.last(),
+        Some(&protocol::purchase_completed(own, 0, true))
+    );
+    let inventory = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
+    let held = [ADVENTURINE, GEM_BOX, FLUX, HUB_OFFER].map(|path| inventory.count_of(path));
+    assert_eq!(held, [100, 1, 5, 1]);
+}
+
+#[test]
+fn a_heart_likes_its_club_world_which_the_player_then_holds_among_its_favourites() {
+    use libretrv_content::binfab::{self, Value};
+    use libretrv_entity::{Change, ComponentView, UpdateView, Val};
+    use libretrv_world::ObjectSpec;
+
+    const HEART: &str = "placeable/homeworldheart_interactive";
+    let (mut f, _, club, world, _) = clubs_fixture();
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_796_551_200_000);
+    let visitor = f.account("Zqvisitor");
+    let own = 40 + VISITOR;
+    let wire = protocol::wire_world_id(world.0);
+
+    // The own 0x114 in `frames`, as a delta.
+    let world_log = |frames: &[RawMessage]| -> Option<Vec<u8>> {
+        frames.iter().rev().find_map(|message| {
+            let to_own = message.type_id == wire::WorldEntityUpdate::TYPE_ID
+                && message.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(own));
+            to_own.then_some(())?;
+            let run = message.field(1)?.value.as_bytes()?;
+            let view = UpdateView::parse(run).ok()?;
+            Some(
+                view.component(protocol::WORLD_LOG_COMPONENT)?
+                    .body()
+                    .to_vec(),
+            )
+        })
+    };
+    // The favourites a 0x114 delta changes: the keys it puts, each with its f1 and f4, and the
+    // keys it removes, with the count after.
+    let favourites = |body: &[u8]| {
+        let view = ComponentView::parse_delta(protocol::WORLD_LOG_COMPONENT, body).unwrap();
+        assert!(view.notes().is_empty(), "{:?}", view.notes());
+        let patch = view.patch(0, 1).unwrap();
+        let put = (patch.entries.iter()).map(|(key, change)| {
+            let Change::Replace(Val::Obj(entry)) = change else {
+                panic!("not an inserted entry: {change:?}");
+            };
+            let name = entry.get(0, 1).cloned();
+            (*key as i64, name, entry.get(0, 4).cloned())
+        });
+        let removed: Vec<i64> = patch.removed.iter().map(|key| *key as i64).collect();
+        (put.collect::<Vec<_>>(), removed, patch.count)
+    };
+    // The like count of the definition a `WORLD_004DBA16` in `frames` carries.
+    let likes = |frames: &[RawMessage]| {
+        let told = frames
+            .iter()
+            .find_map(|message| wire::World004dba16::from_raw(message).ok())?;
+        let definition = told.unknown_2?.expose().clone();
+        let doc = binfab::parse_sections(&definition);
+        match doc.sections.first()?.get(11) {
+            Some(Value::Varint(likes)) => Some(*likes / 2),
+            _ => Some(0),
+        }
+    };
+    let status = |frames: &[RawMessage]| {
+        frames.iter().find_map(|message| {
+            let event = wire::WorldNetEvent::from_raw(message).ok()?;
+            (event.event_name == net_event::LIKE_STATUS_CHANGED).then_some(())?;
+            let params = net_event::parse_params(&event.params.bytes).ok()?;
+            Some((event.entity_id, event.event_constant, params))
+        })
+    };
+    let notice = |frames: &[RawMessage]| {
+        frames.iter().find_map(|message| {
+            let notice = wire::WorldLocNotification::from_raw(message).ok()?;
+            Some(notice.key)
+        })
+    };
+
+    // A visitor enters: the world goes into its history, by its club's name. A heart stands by
+    // the spawn.
+    let (mut to_visitor, told) = join_told(&mut f, world, VISITOR, visitor);
+    let body = world_log(&told).unwrap();
+    let (cell, _) = beside_spawn(&f, world, 3);
+    let heart = ObjectSpec {
+        path: HEART.to_owned(),
+        cell,
+        rotation: 0,
+    };
+    (f.host.registry).stand_object(&mut f.store, world, &heart);
+    let instance = f.host.registry().instance(world).unwrap();
+    let heart = instance.objects().find(|object| object.path == HEART);
+    let heart = heart.and_then(|object| object.entity).unwrap().0;
+    drain(&mut to_visitor);
+    let view = ComponentView::parse_delta(protocol::WORLD_LOG_COMPONENT, &body).unwrap();
+    let Some(Val::Map(history)) = view.get(0, 0) else {
+        panic!("no history");
+    };
+    let [(0, Val::Obj(visit))] = history.as_slice() else {
+        panic!("not one visit: {history:?}");
+    };
+    assert_eq!(visit.get(0, 0), Some(&Val::I64(wire)));
+    assert_eq!(visit.get(0, 1), Some(&Val::Str("Zq Crew".into())));
+
+    // Its heart's use likes the world: the event on the heart, the world's one like, and the
+    // world among the visitor's favourites, in that order.
+    let subject = i64::try_from(heart).unwrap();
+    f.host
+        .world_interaction(&mut f.store, SessionId(VISITOR), subject, 1);
+    let told = drain(&mut to_visitor);
+    let liked = Param::Int64(i64::try_from(own).unwrap());
+    let (actor, constant, params) = status(&told).unwrap();
+    assert_eq!(
+        (actor, constant, params),
+        (heart, Some(139), vec![liked.clone(), Param::Uint(2)])
+    );
+    assert_eq!(likes(&told), Some(1));
+    let name = Some(Val::Str("Zq Crew".into()));
+    let added = (wire, name.clone(), Some(Val::I64(club.0)));
+    assert_eq!(
+        favourites(&world_log(&told).unwrap()),
+        (vec![added.clone()], vec![], 1)
+    );
+    assert_eq!(f.store.likes().count(world).unwrap(), 1);
+    // Asked again by `AddToFavorites`, the like is refused as a duplicate.
+    f.host.add_to_favorites(&mut f.store, SessionId(VISITOR));
+    let told = drain(&mut to_visitor);
+    assert_eq!(
+        notice(&told).as_deref(),
+        Some("$WorldLike_Error_DuplicateLike")
+    );
+
+    // Back in the world, it holds the like among its favourites from the entry.
+    f.host.leave(&mut f.store, SessionId(VISITOR));
+    let (mut to_visitor, told) = join_told(&mut f, world, VISITOR, visitor);
+    let at_join = favourites(&world_log(&told).unwrap());
+    assert_eq!(at_join, (vec![added], vec![], 1));
+
+    // The heart's use again unlikes it; the Liked Worlds window's delete of a world not liked is
+    // refused, and so is a second unlike too soon after the first.
+    f.host
+        .world_interaction(&mut f.store, SessionId(VISITOR), subject, 2);
+    let told = drain(&mut to_visitor);
+    let (_, _, params) = status(&told).unwrap();
+    assert_eq!(params, [liked, Param::Uint(0)]);
+    assert_eq!(likes(&told), Some(0));
+    assert_eq!(
+        favourites(&world_log(&told).unwrap()),
+        (vec![], vec![wire], 0)
+    );
+    f.host
+        .remove_from_favorites(&mut f.store, SessionId(VISITOR), wire);
+    let told = drain(&mut to_visitor);
+    assert_eq!(notice(&told).as_deref(), Some("$WorldLike_Error_Throttled"));
+    f.host
+        .world_interaction(&mut f.store, SessionId(VISITOR), subject, 3);
+    drain(&mut to_visitor);
+    f.host
+        .world_interaction(&mut f.store, SessionId(VISITOR), subject, 4);
+    let told = drain(&mut to_visitor);
+    assert_eq!(notice(&told).as_deref(), Some("$WorldLike_Error_Throttled"));
+    assert_eq!(f.store.likes().count(world).unwrap(), 1);
 }

@@ -494,6 +494,17 @@ mod tests {
         assert!((bonuses.claim_factor(4, "challenge_level_2") - 2.0).abs() < f32::EPSILON);
         assert!(!bonuses.claims.contains_key(&0));
         assert!((bonuses.claim_factor(0, "challenge_level_2") - 1.0).abs() < f32::EPSILON);
+        // Each day names its global loot table; Wednesday its five world tables after it.
+        assert_eq!(bonuses.tables_on(0), ["LootTable_Global_Mon"]);
+        assert_eq!(bonuses.tables_on(6), ["LootTable_Global_Sunday"]);
+        let wednesday = bonuses.tables_on(2);
+        assert_eq!(wednesday.len(), 6, "{wednesday:?}");
+        assert_eq!(wednesday[0], "LootTable_Global_Weds");
+        assert!(
+            wednesday
+                .iter()
+                .any(|table| table == "LootTable_World_Prime_Gems")
+        );
         // The shop's Dragon Coin Boosts double the coins of their count.
         for coins in [50, 100, 250] {
             let path = format!("effects/effect_dragoncoin_double_{coins}");

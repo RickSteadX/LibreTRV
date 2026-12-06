@@ -61,6 +61,28 @@ pub(crate) fn lobs(
     lobs
 }
 
+/// The velocity at `speed` from `from` straight at a target aimed at `aim` and moving at
+/// `velocity`, where it will be when the shot gets there: the time t > 0 at which
+/// |aim − from + v t| = s t, or at `aim` when it outruns the shot (FACT `FUN_1408860d0`, a flat
+/// aimed trap's shot); `None` with `from` at `aim`.
+pub(crate) fn lead(
+    from: [f32; 3],
+    aim: [f32; 3],
+    velocity: [f32; 3],
+    speed: f32,
+) -> Option<[f32; 3]> {
+    let d = [0, 1, 2].map(|k| aim[k] - from[k]);
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (a, b) = (speed * speed - dot(velocity, velocity), dot(d, velocity));
+    let t = if a > 0.0 {
+        (b + (b * b + a * dot(d, d)).sqrt()) / a
+    } else {
+        0.0
+    };
+    let way = unit([0, 1, 2].map(|k| d[k] + velocity[k] * t))?;
+    Some(way.map(|k| k * speed))
+}
+
 /// The lob of `lobs` from `from` at `speed` under `gravity` that a `ThrowTarget`'s rule `arc`
 /// takes over `blocks` (FACT `FUN_1408865d0`): 1 the soonest, 2 of two or more the latest, when
 /// its path passes within √2 of where its target will be; else none.

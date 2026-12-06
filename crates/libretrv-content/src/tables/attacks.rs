@@ -184,6 +184,10 @@ pub struct DamageInfo {
     pub fuel_type: u32,
     /// Field 15: the amount it fills ([`DamageInfo::fuel_gain`]).
     pub fuel_amount: f32,
+    /// Field 19: the energy a player it lands on loses (INFERRED: the install's one holder of it,
+    /// `plasma_energy_drain`, a damage over time named so with no health damage, whose
+    /// requirement spares the two classes without energy).
+    pub energy: i64,
 }
 
 impl DamageInfo {
@@ -213,6 +217,7 @@ impl DamageInfo {
         stability_ignored: 0.0,
         fuel_type: 0,
         fuel_amount: 0.0,
+        energy: 0,
     };
 
     /// What one hit of it does to a block ([`BlockAttack`]); `None` without a power, or for one
@@ -621,6 +626,7 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
             .and_then(|kind| u32::try_from(kind).ok())
             .unwrap_or(default.fuel_type),
         fuel_amount: float(15).unwrap_or(default.fuel_amount),
+        energy: object.get(19).and_then(integer).unwrap_or(default.energy),
     }
 }
 

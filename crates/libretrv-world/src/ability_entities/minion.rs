@@ -320,7 +320,7 @@ impl Sim {
         let view = MinionView {
             entity: id,
             prefab: prefab.path.clone(),
-            skeleton: prefab.rig.as_ref().map(|(skeleton, _)| skeleton.clone()),
+            skeleton: prefab.rig.as_ref().map(|rig| rig.skeleton.clone()),
             armed: spawn.armed,
             position,
             velocity: if walks { spawn.velocity } else { [0.0; 3] },

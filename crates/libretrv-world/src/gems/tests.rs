@@ -319,3 +319,43 @@ fn the_override_takes_a_gem_as_given() {
     assert_eq!(amount(CRITICAL_HIT), Some(250.0));
     assert_eq!(amount(HEALTH_REGEN), Some(40.0));
 }
+
+/// The gem badges count the stats at 100 % of an empowered Stellar (or later) gem at its tier's
+/// highest level, and nothing of any other gem.
+#[test]
+fn the_gem_badges_count_full_stats_of_a_highest_level_empowered_stellar_gem() {
+    use crate::inventory::{GemData, GemRoll};
+    use libretrv_content::tables::item_rarity::{CRYSTAL1, RADIANT3, STELLAR1, STELLAR3};
+
+    let tiers = GemTiers {
+        tiers: [(2, tier()), (109, tier())].into(),
+    };
+    let content = content().with_gem_tiers(tiers);
+    let def = content.items.get("item/gem/large/zq_test").unwrap();
+    let roll = |up| GemRoll {
+        stat: 0,
+        op: 1,
+        ups: vec![up, -1.0, 1.0],
+        low: 0.0,
+        high: 1.0,
+    };
+    let gem = |tier, level, rarity, ups: [f32; 3]| GemData {
+        tier,
+        level,
+        rolls: ups.map(roll).to_vec(),
+        rarity,
+        ..GemData::default()
+    };
+    let counted = |gem: GemData| counts_full(&gem, def, &content);
+    assert_eq!(
+        counted(gem(109, 10, Some(STELLAR1), [1.0, 1.0, 0.5])),
+        (2, false)
+    );
+    assert_eq!(counted(gem(109, 10, Some(STELLAR3), [1.0; 3])), (3, true));
+    assert_eq!(counted(gem(109, 10, Some(CRYSTAL1), [1.0; 3])), (3, true));
+    // Below the highest level, a plain gem, a Radiant one, one of its prefab's rarity (none here).
+    assert_eq!(counted(gem(109, 9, Some(STELLAR1), [1.0; 3])), (0, false));
+    assert_eq!(counted(gem(2, 10, Some(STELLAR1), [1.0; 3])), (0, false));
+    assert_eq!(counted(gem(109, 10, Some(RADIANT3), [1.0; 3])), (0, false));
+    assert_eq!(counted(gem(109, 10, None, [1.0; 3])), (0, false));
+}

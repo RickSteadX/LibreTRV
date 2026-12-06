@@ -99,11 +99,23 @@ impl WorldHost {
         let (currency, paid) = cost.ok_or(PurchaseRefusal::InvalidCurrency)?;
         let claimed = catalog.deals().claim(&view, &sold.id);
         let claimed = claimed.map(|state| serde_json::to_value(state).unwrap_or_default());
-        let mark = claimed.as_ref().map(|state| (DEALS_KEY, state));
-        let cost = Cost::Paid(session, currency, paid);
-        let given = self.grant_marked(store, account, sold, cost, mark.as_slice())?;
-        let (update, settled) = (given.update, given.settled);
         let tab = sold.tab.clone().unwrap_or_default();
+        // An NPC store's product: its merchant's limit, and its count kept with the purchase.
+        let counted = self.npc_sale(session, (&sold.id, &tab), view.now)?;
+        let counts = counted
+            .as_ref()
+            .map(|c| serde_json::to_value(c).unwrap_or_default());
+        let mark = claimed.as_ref().map(|state| (DEALS_KEY, state));
+        let counts_mark = counts
+            .as_ref()
+            .map(|counts| (super::merchants::NPC_PURCHASES_KEY, counts));
+        let marks: Vec<_> = mark.into_iter().chain(counts_mark).collect();
+        let cost = Cost::Paid(session, currency, paid);
+        let given = self.grant_marked(store, account, sold, cost, &marks)?;
+        if let Some(counts) = counted {
+            self.npc_sold(session, counts);
+        }
+        let (update, settled) = (given.update, given.settled);
         Ok((
             tab,
             Bought::Paid {

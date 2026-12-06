@@ -18,6 +18,9 @@
 //! - the hub's coin game portal while its challenge runs: a game's world, the open one whose
 //!   lobby has a seat for the run, else one made now ([`serve_minigame`]), gone once its players
 //!   have ([`end_idle_minigames`]);
+//! - the hub's PvP portal while an admin's match takes players ([`open_pvp`]): the match's world
+//!   while its lobby has a seat ([`seat_in_match`]); its end sends its players, puppets too, to
+//!   the hub;
 //! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
 //!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
 //!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
@@ -64,10 +67,10 @@ use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{ParseLimits, RawField};
 use libretrv_content::tables::{ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PlacedPortal, SKY_PORTAL};
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
-use libretrv_world::WorldError;
 use libretrv_world::clubs::ClubId;
 use libretrv_world::pads::Pads;
 use libretrv_world::worlds::{TierRefusal, ZoneLevel};
+use libretrv_world::{Overflow, WorldError};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{info, warn};
 
@@ -102,6 +105,8 @@ pub(crate) enum Destination {
     GeodeHub,
     /// The coin game of the hub's run ([`serve_minigame`]).
     Minigame,
+    /// The PvP match of a world, while its lobby has a seat ([`seat_in_match`]).
+    Pvp(WorldId),
     /// A tutorial world with room, made when there is none ([`serve_tutorial`]).
     Tutorial,
 }
@@ -239,9 +244,78 @@ pub(crate) fn serve_trips(shared: &Arc<Shared>, mut trips: UnboundedReceiver<Tri
             if let Some(session) = served.registry.in_world(account) {
                 info!(%account, ?to, "world change through a placed portal");
                 let _ = change_world(&served, &session, to).await;
+            } else if let Some(puppet) = served.puppets.of_account(account) {
+                move_puppet(&served, puppet, to).await;
             }
         }
     });
+}
+
+/// Puppet `puppet`'s trip to `to`, as its player's world change: to the hub or a world by its id
+/// (a match's end sends its players home); nowhere else.
+async fn move_puppet(shared: &Arc<Shared>, puppet: u32, to: Destination) {
+    let world = match to {
+        Destination::Hub => live_hub(shared).await.map(|hub| hub.world.id),
+        Destination::World(world) | Destination::Pvp(world) => Some(world),
+        _ => None,
+    };
+    let Some(world) = world else {
+        return;
+    };
+    match shared.puppets.relocate(shared, puppet, world).await {
+        Ok(_) => info!(puppet, ?to, "a puppet's trip"),
+        Err(error) => warn!(puppet, ?to, %error, "a puppet's trip failed"),
+    }
+}
+
+/// `RequestSpecificWorld (int64 world)` of `session`'s player (FACT, on its own 0x2F0): a move to
+/// the world `wire` names on the wire, nothing when it stands there. A club's world goes as the
+/// club window's ENTER CLUB; a live adventure world or Sky Realm itself, past its tier's gate and
+/// with room, as a join of a player there; a hub, the geode hub or the lobby as their joins. Any
+/// other is refused `WORLD_NOT_FOUND`, or `WORLD_ACCESS_DENIED` for a world no request may enter
+/// (a run, a game, a tutorial; ours).
+pub(crate) async fn specific_world(shared: &Arc<Shared>, session: &Arc<Session>, wire: i64) {
+    if protocol::wire_world_id(session.assignment().world.0) == wire {
+        return;
+    }
+    match specific_destination(shared, session, wire).await {
+        Ok(to) => {
+            let _ = change_world(shared, session, to).await;
+        }
+        Err(code) => {
+            info!(session = session.id, code, "a specific world refused");
+            refuse(session, code);
+        }
+    }
+}
+
+/// Where [`specific_world`] goes, or its refusal's code.
+async fn specific_destination(
+    shared: &Arc<Shared>,
+    session: &Session,
+    wire: i64,
+) -> Result<Destination, i32> {
+    if let Some(club) = club_of_wire_world(shared, wire) {
+        return Ok(Destination::Club(club));
+    }
+    let instance = (shared.worlds.all().into_iter())
+        .find(|instance| instance.wire_world_id() == wire)
+        .ok_or(protocol::WORLD_NOT_FOUND)?;
+    let world = &instance.world;
+    let gate = match world.kind {
+        WorldKind::Hub => return Ok(Destination::Hub),
+        WorldKind::GeodeHub => return Ok(Destination::GeodeHub),
+        WorldKind::TowerLobby => return Ok(Destination::Lobby),
+        WorldKind::Adventure => world.tier.and_then(ZoneLevel::new),
+        WorldKind::SkyRealm => Some(libretrv_world::worlds::SKY_LEVEL),
+        _ => None,
+    };
+    let gate = gate.ok_or(protocol::WORLD_ACCESS_DENIED)?;
+    admit(shared, session, gate).await?;
+    if full(shared, &instance) {
+        return Err(protocol::WORLD_FULL);
+    }
+    Ok(Destination::World(world.id))
 }
 
 /// The live club whose world is `world` on the wire.
@@ -318,7 +392,7 @@ fn served_tier(shared: &Shared, tier: ZoneLevel) -> Option<Arc<Instance>> {
         .worlds
         .all()
         .into_iter()
-        .filter(|instance| instance.world.tier == Some(tier.get()))
+        .filter(|instance| instance.world.tier == Some(tier.get()) && !instance.world.overflow)
         .max_by_key(|instance| instance.world.id)
         .filter(|instance| {
             !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
@@ -335,9 +409,19 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// The hub that logins and the way home go to: the newest served hub, or a fresh one made and
-/// served now when it has expired ([`WorldHost::serve_new_hub`]). `None` without a hub, or when
-/// a fresh one cannot be served.
+/// served now when it has expired ([`WorldHost::serve_new_hub`]), or, while that one is full,
+/// another with room ([`with_room`]). `None` without a hub, or when a fresh one cannot be served.
 pub(crate) async fn live_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
+    let main = main_hub(shared).await?;
+    Some(
+        with_room(shared, Overflow::Hub, main)
+            .await
+            .unwrap_or_else(|(main, _)| main),
+    )
+}
+
+/// The hub of [`live_hub`] whether full or not.
+async fn main_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
     let live = |hub: &Arc<Instance>| {
         !libretrv_world::world_expired(&hub.world, shared.world_lifetime, unix_now())
     };
@@ -378,7 +462,7 @@ fn served_sky(shared: &Shared) -> Option<Arc<Instance>> {
         .worlds
         .all()
         .into_iter()
-        .filter(|instance| instance.world.kind == WorldKind::SkyRealm)
+        .filter(|instance| instance.world.kind == WorldKind::SkyRealm && !instance.world.overflow)
         .max_by_key(|instance| instance.world.id)
         .filter(|instance| {
             !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
@@ -401,6 +485,74 @@ async fn serve_sky(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     .await?;
     info!(world = %instance.world.id, port = instance.port, "the Sky Realm is served from a visit");
     Ok(instance)
+}
+
+/// Whether `instance` takes one more player under `limits.world_players`: fewer sessions are in
+/// it or on their way there than the cap.
+fn has_room(shared: &Shared, instance: &Instance) -> bool {
+    let cap = shared.world_players;
+    cap.is_none_or(|cap| shared.registry.assigned_count(instance.world.id) < cap)
+}
+
+/// Whether `instance`, a hub, an adventure world or a Sky Realm, holds `limits.world_players`
+/// already, so that a join of it by its id (a friend's) is refused `$WorldFullError`.
+pub(crate) fn full(shared: &Shared, instance: &Instance) -> bool {
+    let capped = matches!(
+        instance.world.kind,
+        WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
+    );
+    capped && !has_room(shared, instance)
+}
+
+/// Whether `instance` is a live world of `of`'s kind, its main world or one made beside it.
+fn of_kind(shared: &Shared, of: Overflow, instance: &Instance) -> bool {
+    let world = &instance.world;
+    let kind = match of {
+        Overflow::Hub => world.kind == WorldKind::Hub,
+        Overflow::Tier(tier) => world.tier == Some(tier.get()) && world.kind != WorldKind::SkyRealm,
+        Overflow::Sky => world.kind == WorldKind::SkyRealm,
+    };
+    kind && !libretrv_world::world_expired(world, shared.world_lifetime, unix_now())
+}
+
+/// A world of `of`'s kind with room for one more player (module docs, `limits.world_players`):
+/// `main`, the one its kind's visits go to, while it has room; else the oldest served overflow
+/// world of the kind with room; else one made now beside `main`
+/// ([`WorldHost::serve_overflow`]), which ends once empty ([`end_idle_overflow`]). The
+/// count is of sessions assigned, so joins that pick a world at the same instant may pass the
+/// cap by their number (ours, as the tutorial's). `Err` holds `main` and the code when no world
+/// could be made: the caller sends the player to `main` or refuses `$WorldFullError`.
+async fn with_room(
+    shared: &Arc<Shared>,
+    of: Overflow,
+    main: Arc<Instance>,
+) -> Result<Arc<Instance>, (Arc<Instance>, i32)> {
+    if has_room(shared, &main) {
+        return Ok(main);
+    }
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let mut others: Vec<Arc<Instance>> = (shared.worlds.all().into_iter())
+        .filter(|instance| instance.world.overflow && of_kind(shared, of, instance))
+        .collect();
+    others.sort_by_key(|instance| instance.world.id);
+    // The main world first: a player may have left it while this one waited.
+    let room = std::iter::once(&main)
+        .chain(&others)
+        .find(|i| has_room(shared, i));
+    if let Some(instance) = room {
+        return Ok(Arc::clone(instance));
+    }
+    let (beside, seed) = (main.world.id, fresh_seed());
+    let made = serve_made(shared, "an overflow world", move |store, host| {
+        host.serve_overflow(store, beside, of, seed)
+    });
+    match made.await {
+        Ok(instance) => {
+            info!(world = %instance.world.id, full = %beside, port = instance.port, "a world is served beside a full one");
+            Ok(instance)
+        }
+        Err(code) => Err((main, code)),
+    }
 }
 
 /// A fresh world's seed: random, else the clock's nanoseconds when the OS has no random.
@@ -621,6 +773,100 @@ async fn serve_minigame(shared: &Arc<Shared>, account: AccountId) -> Result<Arc<
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(world);
     info!(world = %world, port = instance.port, "a coin game's world is served");
     Ok(instance)
+}
+
+/// The match of `world` for `account`'s player on its way in through the hub's portal, while its
+/// lobby has a seat for it, held until the player's world login is due
+/// ([`WorldHost::pvp_seat`]); a fresh linger. `Err` holds the refusal's code: no such match, or
+/// no seat.
+async fn seat_in_match(
+    shared: &Arc<Shared>,
+    account: AccountId,
+    world: WorldId,
+) -> Result<Arc<Instance>, i32> {
+    let instance = served(shared, world)
+        .filter(|instance| instance.world.kind == WorldKind::Minigame)
+        .ok_or(protocol::WORLD_NOT_FOUND)?;
+    let hold = WORLD_INFO_AFTER_TRANSFER + shared.timeouts.world_login;
+    let seat = move |_: &mut Store, host: &mut WorldHost| {
+        let seated = host.pvp_seat(world, account, hold);
+        if seated {
+            host.keep_minigame(world);
+        }
+        seated
+    };
+    if instance.host.call_world(seat).await.unwrap_or(false) {
+        Ok(instance)
+    } else {
+        Err(protocol::WORLD_FULL)
+    }
+}
+
+/// `pvp.open`: a PvP match of `setup` in a world made now ([`WorldHost::serve_pvp`]), its lobby
+/// the one the hub's portal leads to; reported as `pvp.show` reports it.
+///
+/// # Errors
+///
+/// [`PvpRefusal`](crate::world::host::PvpRefusal) for a server without the archive, a mode or a
+/// map it lacks, or a world it cannot serve.
+pub(crate) async fn open_pvp(
+    shared: &Arc<Shared>,
+    params: libretrv_admin::PvpOpenParams,
+) -> Result<libretrv_admin::results::PvpReport, crate::world::host::PvpRefusal> {
+    use crate::world::host::{OpenMatch, PvpRefusal};
+    let refused = |refusal: PvpRefusal| {
+        shared.telemetry.refused(&refusal);
+        refusal
+    };
+    let Some(minigames) = &shared.minigames else {
+        return Err(refused(PvpRefusal::NoArchive));
+    };
+    let data = &minigames.data.pvp;
+    let Some(mode) = data.modes.get(&params.mode) else {
+        return Err(refused(PvpRefusal::NoMode(params.mode)));
+    };
+    let map = params.map.unwrap_or_else(|| data.map.clone());
+    if minigames.pvp_map(&map).is_none() {
+        return Err(refused(PvpRefusal::NoMap(map)));
+    }
+    let setup = crate::world::host::MatchSetup {
+        mode: params.mode.clone(),
+        map,
+        kills: params.kills.unwrap_or(mode.kills),
+        play_s: params
+            .minutes
+            .map_or(data.play_s, |minutes| f64::from(minutes) * 60.0),
+    };
+    let portal = mode.portal.clone();
+    let instance = {
+        let _creating = shared.worlds.creation_lock().lock().await;
+        serve_made(shared, "a PvP match", move |store, host| {
+            host.serve_pvp(store, setup)
+        })
+        .await
+        .map_err(|code| refused(PvpRefusal::Unserved(code)))?
+    };
+    let world = instance.world.id;
+    *shared
+        .pvp_open
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(OpenMatch { world, portal });
+    info!(world = %world, port = instance.port, mode = params.mode, "a PvP match is open");
+    let report = move |_: &mut Store, host: &mut WorldHost| host.pvp_report(world);
+    let report = instance.host.call_world(report).await.ok().flatten();
+    report.ok_or_else(|| refused(PvpRefusal::Unserved(protocol::WORLD_NOT_FOUND)))
+}
+
+/// `pvp.show`: the matches of the worlds served now.
+pub(crate) async fn pvp_reports(shared: &Shared) -> Vec<libretrv_admin::results::PvpReport> {
+    let mut reports = Vec::new();
+    let games = (shared.worlds.all().into_iter()).filter(|i| i.world.kind == WorldKind::Minigame);
+    for instance in games {
+        let world = instance.world.id;
+        let report = move |_: &mut Store, host: &mut WorldHost| host.pvp_report(world);
+        reports.extend(instance.host.call_world(report).await.ok().flatten());
+    }
+    reports
 }
 
 /// The world named by its id, `world`: the instance that serves it, else one served now when trvd
@@ -849,7 +1095,10 @@ pub(crate) async fn end_idle_worlds(
     let Some(linger) = shared.world_idle_stop else {
         return;
     };
-    let stops = |instance: &Instance| libretrv_world::stops_idle(instance.world.kind);
+    // An overflow world ends instead (`end_idle_overflow`).
+    let stops = |instance: &Instance| {
+        libretrv_world::stops_idle(instance.world.kind) && !instance.world.overflow
+    };
     let candidates: Vec<WorldId> = shared
         .worlds
         .all()
@@ -884,14 +1133,57 @@ pub(crate) async fn end_idle_worlds(
     }
 }
 
+/// How long an overflow world stays once nobody is in it or on the way there (ours: a minute,
+/// so a player who steps out and back finds it).
+pub(crate) const OVERFLOW_LINGER: Duration = Duration::from_secs(60);
+
+/// Ends the overflow worlds ([`with_room`]) that no session has been in or on its way to for
+/// `linger` at `now`, counted in `empty` from the first check that found each so
+/// ([`WorldHost::end_overflow`]): their rows deleted, their ports freed.
+pub(crate) async fn end_idle_overflow(
+    shared: &Shared,
+    empty: &mut HashMap<WorldId, Instant>,
+    now: Instant,
+    linger: Duration,
+) {
+    let overflow: Vec<WorldId> = (shared.worlds.all().into_iter())
+        .filter(|instance| instance.world.overflow)
+        .map(|instance| instance.world.id)
+        .collect();
+    let used = in_use(shared);
+    empty.retain(|world, _| overflow.contains(world) && !used.contains(world));
+    let mut due = Vec::new();
+    for world in overflow.into_iter().filter(|world| !used.contains(world)) {
+        let since = *empty.entry(world).or_insert(now);
+        if now.saturating_duration_since(since) >= linger {
+            due.push(world);
+        }
+    }
+    for world in due {
+        // As an idle stop: never while a world change picks its world and assigns it.
+        let _stopping = shared.worlds.idle_lock().write().await;
+        let _creating = shared.worlds.creation_lock().lock().await;
+        empty.remove(&world);
+        let Some(instance) = served(shared, world).filter(|_| !in_use(shared).contains(&world))
+        else {
+            continue;
+        };
+        let end = move |store: &mut Store, host: &mut WorldHost| host.end_overflow(store, world);
+        if instance.host.call_chore(end).await.unwrap_or(false) {
+            shared.worlds.stop(world).await;
+        }
+    }
+}
+
 /// Runs the clubs' fixture auto-pay (`crate::clubs::auto_pay`), [`end_idle_runs`],
-/// [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`] and
-/// [`end_idle_worlds`] every [`RUN_CHECK`] until trvd shuts down.
+/// [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
+/// [`end_idle_worlds`] and [`end_idle_overflow`] every [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
     shared.tracker.spawn(async move {
         let mut check = tokio::time::interval(RUN_CHECK);
         let mut empty = HashMap::new();
+        let mut overflow_empty = HashMap::new();
         loop {
             tokio::select! {
                 () = watched.shutdown.cancelled() => break,
@@ -902,6 +1194,8 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
                     end_idle_worlds(&watched, &mut empty, Instant::now()).await;
+                    let now = Instant::now();
+                    end_idle_overflow(&watched, &mut overflow_empty, now, OVERFLOW_LINGER).await;
                 }
             }
         }
@@ -930,6 +1224,12 @@ pub(crate) async fn change_world(
     result
 }
 
+/// [`with_room`]'s world, or its refusal's code: `$WorldFullError` when it found the kind's
+/// worlds full and could make no other.
+fn full_refused(room: Result<Arc<Instance>, (Arc<Instance>, i32)>) -> Result<Arc<Instance>, i32> {
+    room.map_err(|(_, code)| code)
+}
+
 /// Refuses a world change of `session` with `code`: `NM_WORLD_INFO {0: code}` on its AS
 /// connection, the player left where it is.
 pub(crate) fn refuse(session: &Session, code: i32) {
@@ -948,10 +1248,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Hub => live_hub(shared).await,
         Destination::Tier(tier) => {
             admit(shared, session, tier).await?;
-            match served_tier(shared, tier) {
-                Some(instance) => Some(instance),
-                None => Some(serve_tier(shared, tier).await?),
-            }
+            let main = match served_tier(shared, tier) {
+                Some(instance) => instance,
+                None => serve_tier(shared, tier).await?,
+            };
+            Some(full_refused(
+                with_room(shared, Overflow::Tier(tier), main).await,
+            )?)
         }
         // An admin's `world.tp`: a club's world, or one stopped idle, is served on demand.
         Destination::World(world) => serve_named(shared, world).await?,
@@ -962,7 +1265,11 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         // The atlas item's `ZoneRankPowerRank {4}` (FACT), as a tier of its level.
         Destination::SkyRealm => {
             admit(shared, session, libretrv_world::worlds::SKY_LEVEL).await?;
-            Some(serve_sky(shared).await?)
+            let main = match served_sky(shared) {
+                Some(instance) => instance,
+                None => serve_sky(shared).await?,
+            };
+            Some(full_refused(with_room(shared, Overflow::Sky, main).await)?)
         }
         // No level gate (OBSERVED: a player of about level 8 joined).
         Destination::GeodeHub => Some(serve_geode(shared).await?),
@@ -970,6 +1277,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
         Destination::Minigame => Some(serve_minigame(shared, session.account.id).await?),
+        Destination::Pvp(world) => Some(seat_in_match(shared, session.account.id, world).await?),
         Destination::Tutorial => Some(serve_tutorial(shared).await?),
         Destination::Club(club) => {
             crate::clubs::admits(shared, session, club)?;
@@ -1013,8 +1321,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         world_id: target.wire_world_id(),
         kind: target.world.kind,
     };
-    let frames =
-        protocol::world_change_notices(session.id, protocol::wire_world_id(left.world.0), &info);
+    let muted = crate::moderation::muted_world_channels(session);
+    let frames = protocol::world_change_notices(
+        session.id,
+        protocol::wire_world_id(left.world.0),
+        &info,
+        muted,
+    );
     let session = Arc::clone(session);
     tokio::spawn(async move {
         tokio::select! {

@@ -63,6 +63,7 @@ prefabs:
   - {prefab: "npc/affix_*", health: 0.4, damage: 0.35, source: "OBSERVED: an affix's summon, 5 births at 12 and 3 at 4 to 13 (aw)"}
   - {prefab: "npc/*caterpillar*small*", health: 0.25, damage: 0.6, source: "OBSERVED: a large caterpillar's split, 4 births at 5 (goldens) and 10 at 4 to 13 (aw)"}
   - {prefab: "npc/turkey*", health: 2.8, damage: 0.6, source: "OBSERVED: the Turkeytopia turkeys, 40 births at 8 to 13 (aw), drawn 1.5 times as large"}
+  - {prefab: "npc/giant_shadow", health: 3.8, damage: 1.1, source: "ours: WIKI 'similar in strength to bosses', a lair boss's numbers (1 + 2.8, 1.1); no capture holds one"}
   - {prefab: "npc/giantlands/biped_golem_ashen_basic", health: 4.5, source: "OBSERVED: 134 births at 10 and 13 (aw)"}
   - {prefab: "npc/giantlands/biped_golem_ashen_caster", health: 3.5, source: "OBSERVED: 102 births at 10 and 13 (aw), a shooter"}
   - {prefab: "npc/giantlands/tripod_radiant", health: 3.5, source: "OBSERVED: 75 births at 10 and 13 (aw)"}
@@ -96,3 +97,96 @@ fixed:
     experience: 115      # OBSERVED: 28 of 28 kills, plain and affixed alike; on no row of xp.kill
     source: "OBSERVED: the Radiant Ruins capture, 77 births of 51 giants alike in a level-4 world; their source UNKNOWN"
 
+
+# The boss modifications (WIKI "Boss Modifications": a boss has one at a time). A birth tagged `affixes` (spawn_layers.yaml's
+# `affixes`: world bosses, quest elites, and lair and dungeon mini bosses from that level) and not `noaffix` draws one by
+# `share` (ours: equal, as no file or exe table gives them; FACT component 0x140 "mob affixes" is the server's alone), the
+# same at its home at every waking (ours). Its parts are the FACT prefabs of abilities/NPC/affixes:
+# - tags: added to its birth's tags (0xD4 f1); health, speed, damage: its MaxHealth, MovementSpeed and stat 12 factors.
+# - held: effects it holds from its birth, told (0x102; OBSERVED world bosses born with an 0x102 affix effect).
+# - every: effects it puts on itself each `seconds` while it chases a target (the cadence ours).
+# - slots: abilities it takes in its free slots past its prefab's (FACT the addability_* effects name them), each used at
+#   its own cooldown (0x10E f3, 0x246 f4) while its target is within its 0x11E shape (FACT); OBSERVED affixed mini bosses
+#   drew 4 of 14 uses from such slots.
+# - struck: effects put on whoever's hit takes its health, cast by it (OBSERVED damage_shield on the player attacker).
+# A part the engine does not run whole is skipped at its use (logged); a mod none of whose parts runs is not drawn.
+mods:
+  - name: tank
+    tags: [brute]
+    health: 1.135
+    speed: 0.5
+    damage: 1.115
+    held: [abilities/npc/affixes/tags_brute]
+    source: "WIKI Tank (Bulky); FACT tags_brute; OBSERVED the Radiant Ruins brute giant: health 209999 over 184999, stat 8 34 over 68, stat 12 25.085 over 22.49 (INFERRED the same factors on every boss)"
+  - name: hard_hitter
+    tags: [berserk]
+    damage: 1.25
+    held: [abilities/npc/affixes/knockback, abilities/npc/affixes/tags_berserk]
+    source: "WIKI Hard Hitter; FACT knockback, tags_berserk; the damage factor ours"
+  - name: speedy
+    tags: [agile]
+    speed: 1.5
+    damage: 1.19
+    held: [abilities/npc/affixes/tags_agile]
+    source: "WIKI Speedy; FACT tags_agile; OBSERVED the Radiant Ruins agile giant: stat 8 102 over 68, stat 12 26.815 over 22.49 (INFERRED on every boss)"
+  - name: ignite
+    struck: [abilities/npc/affixes/damage_shield]
+    source: "WIKI Ignite!; FACT damage_shield, a damage over time; OBSERVED it on the player attacker 3 times (abilities-icemage.md 4.4)"
+  - name: teleport
+    every: [{effect: abilities/npc/affixes/teleport, seconds: 8}, {effect: abilities/npc/affixes/teleport_summon, seconds: 8}]
+    source: "WIKI Teleport (and its reverse); FACT teleport, teleport_summon (kind 0x14A, unread: not run)"
+  - name: toxic
+    every: [{effect: abilities/npc/affixes/stink_cloud, seconds: 8}]
+    source: "WIKI Toxic; FACT stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5"
+  - name: bees
+    every: [{effect: abilities/npc/affixes/spawn_bee, seconds: 12}]
+    source: "WIKI Bees!; FACT spawn_bee, two npc/affix_bee for 30 s"
+  - name: mirror
+    slots: [abilities/npc/affixes/spawn_clone]
+    source: "WIKI Mirror (Cloning); FACT addability_spawn_clone, spawn_clone (cooldown 5.5 s, reach 6), its clone tagged noaffix"
+  - name: gravity_well
+    held: [abilities/npc/affixes/aura_gravity_well]
+    every: [{effect: abilities/npc/affixes/pylon_gravity, seconds: 15}]
+    source: "WIKI Gravity Well; FACT aura_gravity_well, pylon_gravity (their aura and pylon unread: not run)"
+  - name: vortex
+    held: [abilities/npc/affixes/magnet_attract]
+    source: "WIKI Vortex; FACT magnet_attract, a pulse pulling within 10"
+  - name: nova
+    slots: [abilities/npc/affixes/nova]
+    source: "WIKI Nova; FACT addability_nova, nova (8 bullets in an arc, cooldown 5 s, reach 10)"
+  - name: meteor
+    every: [{effect: abilities/npc/affixes/spawn_meteor, seconds: 6}]
+    source: "WIKI Meteor; FACT spawn_meteor, scattered 1 to 4 about it"
+  - name: spiders
+    every: [{effect: abilities/npc/affixes/spawn_spiders, seconds: 15}]
+    source: "WIKI Spiders!; FACT spawn_spiders, three npc/affix_spider_brown for 30 s"
+  - name: mushroom_master
+    every: [{effect: abilities/npc/affixes/spawn_mushrooms, seconds: 10}]
+    source: "WIKI Mushroom Master; FACT spawn_mushrooms (its mushroom unread: not run)"
+  - name: thorns
+    every: [{effect: abilities/npc/affixes/spikes_effect_spawn, seconds: 12}]
+    source: "WIKI Thorns; FACT spikes_effect_spawn: 4 s of returned damage (spikes_returndamage_effect)"
+  - name: laser
+    slots: [abilities/npc/affixes/beam_magic]
+    source: "WIKI Laser; FACT addability_beam_magic, beam_magic (two beams, cooldown 6 s, reach 6)"
+  - name: turret
+    slots: [abilities/npc/affixes/turret]
+    source: "WIKI Turret; FACT addability_turret, turret (cooldown 11 s, reach 10); its pirate and flamethrower turrets left (flamethrower_effect_spawn unread)"
+  - name: healing_totem
+    every: [{effect: abilities/npc/affixes/pylon_healing, seconds: 15}]
+    source: "WIKI Healing Totem; FACT pylon_healing (its pylon unread: not run)"
+  - name: ice_comet
+    every: [{effect: abilities/npc/affixes/spawn_icecomet, seconds: 6}]
+    source: "WIKI Ice Comet; FACT spawn_icecomet, scattered 0.75 to 4.5 about it"
+  - name: shadow_chickens
+    slots: [abilities/npc/affixes/spawn_shadowchickens]
+    source: "WIKI Shadow Chicken (trovesaurus Empowered Enemies); FACT addability_spawn_shadowchickens (five for 60 s, cooldown 5.5 s, reach 6)"
+  - name: shadow_caster
+    every: [{effect: abilities/npc/affixes/spawn_fae_shadow_caster, seconds: 20}]
+    source: "WIKI Shadow Knight (trovesaurus Empowered Enemies); FACT spawn_fae_shadow_caster, one npc/affix_fae_shadow_caster for 60 s"
+  - name: frozen_touch
+    struck: [abilities/npc/affixes/frost_debuff_effect]
+    source: "WIKI Frozen Touch (trovesaurus Empowered Enemies); FACT frost_debuff_effect, 1 s slow; on the attacker as Ignite's (INFERRED)"
+  - name: saw_blade
+    every: [{effect: abilities/npc/affixes/spawn_sawblade, seconds: 12}]
+    source: "WIKI Saw Blade (trovesaurus Empowered Enemies); FACT spawn_sawblade (a ranked shooterBasic: not run)"

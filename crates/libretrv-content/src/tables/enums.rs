@@ -355,9 +355,10 @@ exe_enum! {
 
 /// `KPlayerMetric`, the player counters of 0x1F2 field 0, by value; 0 names none (FACT, the
 /// reflected table of the 103-457 exe: its order is not the names' string order, PVPPointsScored
-/// is 28). Badge goals and leaderboards read them.
+/// is 28; the 103-475 exe's table at `0x1413BB2F0` adds 147 and 148, the Luxion Lands' events).
+/// Badge goals and leaderboards read them.
 #[rustfmt::skip]
-pub const PLAYER_METRICS: [&str; 147] = [
+pub const PLAYER_METRICS: [&str; 149] = [
     "", "EnemyKills", "Deaths", "Revives", "Revived", "BlocksDestroyed", "BlocksPlaced",
     "QuestsCompleted", "MagicFindTriggers", "LootDropsSinceMagicFindTrigger", "ItemsDeconstructed",
     "ItemsFished", "BoxesOpened", "DaysLoggedIn", "ConsecutiveDaysLoggedIn",
@@ -395,7 +396,7 @@ pub const PLAYER_METRICS: [&str; 147] = [
     "OreMaxUber2Mined", "OreMaxUber3Mined", "TinyQuestsCompleted", "PetBuffsActivated",
     "ConcurrentPetBuffs", "PVPDeathmatchGamesWon", "PVPDeathmatchEnemyKills", "PVPDeathmatchDamage",
     "PVPTeamDeathmatchGamesWon", "PVPTeamDeathmatchEnemyKills", "PVPTeamDeathmatchDamage",
-    "PVPCTFGamesWon",
+    "PVPCTFGamesWon", "EventsLuxionLandsWeekly", "EventsLuxionLandsDaily",
 ];
 
 /// The `KPlayerMetric` value of a name, ASCII case ignored.

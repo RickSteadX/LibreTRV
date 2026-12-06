@@ -15,6 +15,10 @@ use libretrv_world::{Crafting, Progress};
 
 use crate::protocol::HeldCornerstones;
 
+/// The name colours a player holds, each `(KPlayerTitleColorType, until)` in Unix milliseconds,
+/// and the one it prefers ([`PlayerProfile::name_colours`]).
+pub type NameColours = (Vec<(i64, i64)>, i64);
+
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
 /// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health,
 /// the items, the stats and the wallet out.
@@ -25,12 +29,15 @@ pub struct PlayerProfile {
     pub name: String,
     /// The active class's wire number (crate::world::classes).
     pub active_class: i64,
-    /// The wire numbers of the classes the player owns, the active one included; none while its
-    /// starter class waits to be picked ([`PlayerProfile::starter_pending`]).
+    /// The wire numbers of the classes the player owns, the active one included but on a trial
+    /// ([`PlayerProfile::on_trial`]); none while its starter class waits to be picked
+    /// ([`PlayerProfile::starter_pending`]).
     pub owned_classes: Vec<i64>,
     /// Whether it waits to pick its starter class (the tutorial's class picker): it owns no class
     /// yet and shows its active class at level 0, 0x14 f3 true (OBSERVED, the tutorial's entry).
     pub starter_pending: bool,
+    /// Its class list's sort, 0x14 f13 (`SetClassSortOption`; 0 the client's default).
+    pub class_sort: i64,
     /// Where the player stands.
     pub position: [f32; 3],
     /// Its facing, a yaw in radians.
@@ -63,6 +70,10 @@ pub struct PlayerProfile {
     /// The styles it put over its gear, by class wire number and then item type: the style's
     /// name (0x1B6, `super::look`).
     pub styles: BTreeMap<i64, BTreeMap<i64, String>>,
+    /// The looks it put on its ally, by class wire number (0x1B6 f1 and f2, [`AllyLook`]).
+    pub ally_looks: BTreeMap<i64, AllyLook>,
+    /// Its Recently Acquired and Recently Equipped lists (0x1BC f20 and f19, [`RecentLists`]).
+    pub recent: RecentLists,
     /// Its classes' heads as the barbershop made them, by class wire number (0xDC f5 and f6,
     /// `super::look`).
     pub heads: super::look::CustomHeads,
@@ -82,6 +93,10 @@ pub struct PlayerProfile {
     /// Its TRV mastery as 0x1C4 shows it; `None`, a player without mastery, leaves 0x1C4 at the
     /// client's defaults.
     pub mastery: Option<MasteryShown>,
+    /// Its Geode mastery as 0x360 shows it, the same way; `None` leaves 0x360 at the defaults.
+    pub geode_mastery: Option<MasteryShown>,
+    /// Its Battle Level as 0x2C2 shows it, the same way; `None` leaves 0x2C2 at the defaults.
+    pub pvp_mastery: Option<MasteryShown>,
     /// What its account earned of the collectables, and its all-collections switch
     /// ([`super::PlayerBuilder::owns`]).
     pub collected: Collected,
@@ -100,6 +115,16 @@ pub struct PlayerProfile {
     pub privilege: i64,
     /// Its Patron level, the own section's field 26; 0 when it is no Patron.
     pub patron: i64,
+    /// Its Chaos Factor as its own 0xDA shows it: field 1 its base, field 4 the bonus added last
+    /// (`crate::world::host`'s `chaos_factor`); both 0 leave 0xDA at the client's defaults.
+    pub chaos_factor: ChaosFactorShown,
+    /// Its titles component 0x80A ([`crate::protocol::titles_body`]); empty for the client's
+    /// defaults, no title.
+    pub titles: Vec<u8>,
+    /// The name colours it holds, each `(KPlayerTitleColorType, until)` in Unix milliseconds, and
+    /// the one it prefers ([`crate::protocol::NO_NAME_COLOUR`] for none): the own section's
+    /// fields 25 and 29 (`crate::protocol::write_held_colours`).
+    pub name_colours: NameColours,
     /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
     /// bar slot (`super::PlayerBuilder::layout`).
     pub swaps: BTreeMap<String, super::Equippable>,
@@ -110,9 +135,10 @@ pub struct PlayerProfile {
     pub tiers: bool,
     /// Its cornerstones as its 0x96 shows them: those standing in its world, and its slots.
     pub cornerstones: HeldCornerstones,
-    /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
-    /// conveyance gives it (`crate::world::host::WorldHost::ride`).
-    pub launcher: Option<super::Equippable>,
+    /// The launchers its conveyance puts on its bar while it rides it, each at the slot type the
+    /// conveyance gives it (`crate::world::host::WorldHost::ride`), at most
+    /// [`super::MOST_LAUNCHERS`]: a two-headed dragon's two heads.
+    pub launchers: Vec<super::Equippable>,
     /// The particle mappings the boat it sails adds after its own in 0x1CA
     /// ([`super::costume::boat_mappings`]); empty off a boat.
     pub boat: EffectMappings,
@@ -136,6 +162,9 @@ pub struct PlayerProfile {
     /// Its account's NPC store purchases by offer key, 0xA6 f15
     /// ([`crate::protocol::npc_purchase_counts`]); none for the client's defaults.
     pub npc_purchases: BTreeMap<String, i64>,
+    /// Its account's carry limit expansions, its own 0x3C4 f0
+    /// (`protocol::item_expansions_body`); none for the client's defaults.
+    pub item_expansions: libretrv_world::item_limits::Expansions,
     /// What its 0x188 shows of its clubs (`protocol::clubs::badge_body`); the default for a player
     /// in no club, whose 0x188 keeps the client's defaults.
     pub club_badge: libretrv_world::clubs::Badge,
@@ -169,10 +198,29 @@ pub struct PlayerProfile {
     /// The polymorph it wears (`libretrv_world::Registry::polymorph`): its rig, animation set,
     /// footsteps and hidden slots while held.
     pub form: Option<Polymorph>,
+    /// The launcher of the conveyance form it holds (`libretrv_world::conveyance_forms`), by key,
+    /// with the fields its row gave it: its bar item carries them as a 0x222 override.
+    pub form_launcher: Option<(String, libretrv_content::tables::Launcher)>,
     /// What it rides as the others' copies are spawned with it, in 0xA2
     /// ([`crate::protocol::MountState`]); `None` leaves 0xA2 at the client's defaults, as its own
     /// entity has it.
     pub mount: Option<crate::protocol::MountState>,
+    /// The flags its client set and trvd keeps for it ([`ClientFlags`]).
+    pub flags: ClientFlags,
+}
+
+/// The flags a player's client sets on its own entity and trvd keeps between logins
+/// (`crate::world::host`'s `prefs` module), each at the client's default 0 or false until set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClientFlags {
+    /// Its tutorial steps triggered, a bit each, 0x1FE f0 (`SetTriggeredByIndex`).
+    pub tutorial: i64,
+    /// Its flagged achievements, a bit each, the entity's s1 f22 (`SetFlaggedAchievement`).
+    pub flagged: i64,
+    /// Whether its weapons show while it rides, 0xA2 f3 (`SetWeaponsVisible`), which the others
+    /// see too.
+    pub weapons_visible: bool,
 }
 
 /// What an account earned of the collectables: its rows, each kind's keys as the builder spells
@@ -203,6 +251,71 @@ impl Collected {
     pub fn insert(&mut self, kind: i64, key: impl Into<String>) -> bool {
         self.keys.entry(kind).or_default().insert(key.into())
     }
+}
+
+/// The looks a player put on its ally in one class, each a collectable's key, "" for none: the
+/// pet appearance (`EquipPetAppearance`, kind 3) and the geode companion appearance
+/// (`EquipGeodeCompanionAppearance`, kind 16), which its class's element of 0x1B6 holds in f1 and
+/// f2 (FACT, the handlers `FUN_1406cdcf0` and `FUN_1406ce720`; their unequips write ""). The
+/// store keeps them by class (`profile_meta`'s `extra`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AllyLook {
+    /// The pet appearance.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pet: String,
+    /// The geode companion appearance.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub companion: String,
+}
+
+/// A player's Recently Acquired or Recently Equipped list, 0x1BC f20 or f19: a map from a running
+/// number of the list's own to `{0: kind, 1: key}`, at most [`Recent::CAP`] entries, each new one
+/// past it dropping the oldest (OBSERVED aw, na: both at 50, each add removing the key 50 below
+/// it, f19's numbers apart from f20's).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Recent {
+    /// The number the next entry takes.
+    next: u64,
+    /// The entries by number: each `KCollectionType` and key.
+    entries: BTreeMap<u64, (i64, String)>,
+}
+
+impl Recent {
+    /// How many entries a list keeps (OBSERVED).
+    pub const CAP: usize = 50;
+
+    /// Adds `key` of kind `kind` under the next number, the oldest going past [`Recent::CAP`];
+    /// with `once`, an entry it already lists goes first (f19, OBSERVED aw: a re-equip removes
+    /// its key and adds a new one).
+    pub fn push(&mut self, kind: i64, key: &str, once: bool) {
+        if once {
+            self.entries
+                .retain(|_, (k, held)| !(*k == kind && held == key));
+        }
+        self.entries.insert(self.next, (kind, key.to_owned()));
+        self.next += 1;
+        while self.entries.len() > Self::CAP {
+            self.entries.pop_first();
+        }
+    }
+
+    /// Each entry: its number, kind and key, oldest first.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, i64, &str)> {
+        (self.entries.iter()).map(|(at, (kind, key))| (*at, *kind, key.as_str()))
+    }
+}
+
+/// A player's two recent lists ([`Recent`]), which the store keeps (`profile_meta`'s `extra`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentLists {
+    /// Recently Acquired, 0x1BC f20: each collectable earned, recipes aside (OBSERVED: styles,
+    /// wings, badges and pets in aw, na and the goldens, no recipe).
+    #[serde(default)]
+    pub acquired: Recent,
+    /// Recently Equipped, 0x1BC f19: each collectable put on the bar by `Equip` (OBSERVED aw, na:
+    /// mounts, pets, wings and the like; a style's `Equip` added none).
+    #[serde(default)]
+    pub equipped: Recent,
 }
 
 /// The collectables a player starred in its collections window, by `KCollectionType`: each kind's
@@ -303,6 +416,7 @@ impl PlayerProfile {
             active_class,
             owned_classes: vec![active_class],
             starter_pending: false,
+            class_sort: 0,
             position,
             facing: 0.0,
             health: None,
@@ -315,23 +429,30 @@ impl PlayerProfile {
             stats: None,
             unbound: BTreeSet::new(),
             styles: BTreeMap::new(),
+            ally_looks: BTreeMap::new(),
+            recent: RecentLists::default(),
             heads: BTreeMap::new(),
             weapon_hidden: 0,
             pole: String::new(),
             costumes: BTreeMap::new(),
             secondary: BTreeMap::new(),
             mastery: None,
+            geode_mastery: None,
+            pvp_mastery: None,
             loot_all_rarity: 0,
             collected: Collected::default(),
             recipes: BTreeSet::new(),
             crafting: Crafting::default(),
             privilege: 0,
             patron: 0,
+            chaos_factor: ChaosFactorShown::default(),
+            titles: Vec::new(),
+            name_colours: (Vec::new(), crate::protocol::NO_NAME_COLOUR),
             swaps: BTreeMap::new(),
             picks: BTreeMap::new(),
             tiers: false,
             cornerstones: HeldCornerstones::default(),
-            launcher: None,
+            launchers: Vec::new(),
             boat: EffectMappings::default(),
             tower: Vec::new(),
             deconstructed: Vec::new(),
@@ -340,6 +461,7 @@ impl PlayerProfile {
             entitlements: BTreeSet::new(),
             flash: false,
             npc_purchases: BTreeMap::new(),
+            item_expansions: BTreeMap::new(),
             club_badge: libretrv_world::clubs::Badge::default(),
             claims: Vec::new(),
             star_bar: None,
@@ -353,7 +475,9 @@ impl PlayerProfile {
             progression: Vec::new(),
             fuel: Vec::new(),
             form: None,
+            form_launcher: None,
             mount: None,
+            flags: ClientFlags::default(),
         }
     }
 
@@ -392,6 +516,23 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with `launcher` as its form's (see [`PlayerProfile::form_launcher`]).
+    #[must_use]
+    pub fn with_form_launcher(
+        mut self,
+        launcher: Option<(String, libretrv_content::tables::Launcher)>,
+    ) -> Self {
+        self.form_launcher = launcher;
+        self
+    }
+
+    /// This profile with its client's flags `flags` (see [`PlayerProfile::flags`]).
+    #[must_use]
+    pub fn with_flags(mut self, flags: ClientFlags) -> Self {
+        self.flags = flags;
+        self
+    }
+
     /// This profile riding as `mount` says (see [`PlayerProfile::mount`]).
     #[must_use]
     pub fn with_mount(mut self, mount: crate::protocol::MountState) -> Self {
@@ -399,10 +540,10 @@ impl PlayerProfile {
         self
     }
 
-    /// This profile with `launcher` on its bar (see [`PlayerProfile::launcher`]).
+    /// This profile with `launchers` on its bar (see [`PlayerProfile::launchers`]).
     #[must_use]
-    pub fn with_launcher(mut self, launcher: Option<super::Equippable>) -> Self {
-        self.launcher = launcher;
+    pub fn with_launchers(mut self, launchers: Vec<super::Equippable>) -> Self {
+        self.launchers = launchers;
         self
     }
 
@@ -438,6 +579,17 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_npc_purchases(mut self, counts: BTreeMap<String, i64>) -> Self {
         self.npc_purchases = counts;
+        self
+    }
+
+    /// This profile with its account's carry limit expansions (see
+    /// [`PlayerProfile::item_expansions`]).
+    #[must_use]
+    pub fn with_item_expansions(
+        mut self,
+        expansions: libretrv_world::item_limits::Expansions,
+    ) -> Self {
+        self.item_expansions = expansions;
         self
     }
 
@@ -567,6 +719,24 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with `sort` as its class list's sort (see [`PlayerProfile::class_sort`]).
+    #[must_use]
+    pub fn with_class_sort(mut self, sort: i64) -> Self {
+        self.class_sort = sort;
+        self
+    }
+
+    /// This profile playing its active class as a trial when `trial`: a class it does not own,
+    /// which 0x14 f4 shows unowned (`libretrv_world::Registry::on_trial`).
+    #[must_use]
+    pub fn on_trial(mut self, trial: bool) -> Self {
+        if trial {
+            let active = self.active_class;
+            self.owned_classes.retain(|class| *class != active);
+        }
+        self
+    }
+
     /// This profile with `privilege` as its privilege level (see [`PlayerProfile::privilege`]).
     #[must_use]
     pub fn with_privilege(mut self, privilege: i64) -> Self {
@@ -578,6 +748,22 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_patron(mut self, patron: i64) -> Self {
         self.patron = patron;
+        self
+    }
+
+    /// This profile with `shown` as its Chaos Factor (see [`PlayerProfile::chaos_factor`]).
+    #[must_use]
+    pub fn with_chaos_factor(mut self, shown: ChaosFactorShown) -> Self {
+        self.chaos_factor = shown;
+        self
+    }
+
+    /// This profile with its titles component and its name colours (see [`PlayerProfile::titles`]
+    /// and [`PlayerProfile::name_colours`]).
+    #[must_use]
+    pub fn with_titles_shown(mut self, (titles, name_colours): (Vec<u8>, NameColours)) -> Self {
+        self.titles = titles;
+        self.name_colours = name_colours;
         self
     }
 
@@ -599,6 +785,20 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_mastery(mut self, mastery: Option<MasteryShown>) -> Self {
         self.mastery = mastery;
+        self
+    }
+
+    /// This profile with `mastery` (see [`PlayerProfile::geode_mastery`]).
+    #[must_use]
+    pub fn with_geode_mastery(mut self, mastery: Option<MasteryShown>) -> Self {
+        self.geode_mastery = mastery;
+        self
+    }
+
+    /// This profile with `mastery` (see [`PlayerProfile::pvp_mastery`]).
+    #[must_use]
+    pub fn with_pvp_mastery(mut self, mastery: Option<MasteryShown>) -> Self {
+        self.pvp_mastery = mastery;
         self
     }
 
@@ -625,6 +825,20 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_styles(mut self, styles: BTreeMap<i64, BTreeMap<i64, String>>) -> Self {
         self.styles = styles;
+        self
+    }
+
+    /// This profile with the looks it put on its ally (see [`PlayerProfile::ally_looks`]).
+    #[must_use]
+    pub fn with_ally_looks(mut self, looks: BTreeMap<i64, AllyLook>) -> Self {
+        self.ally_looks = looks;
+        self
+    }
+
+    /// This profile with its recent lists (see [`PlayerProfile::recent`]).
+    #[must_use]
+    pub fn with_recent(mut self, recent: RecentLists) -> Self {
+        self.recent = recent;
         self
     }
 
@@ -779,12 +993,26 @@ impl fmt::Debug for PlayerProfile {
                 &self.secondary.values().map(Vec::len).sum::<usize>(),
             )
             .field("mastery", &self.mastery.as_ref().map(|_| "given"))
+            .field(
+                "geode_mastery",
+                &self.geode_mastery.as_ref().map(|_| "given"),
+            )
+            .field("pvp_mastery", &self.pvp_mastery.as_ref().map(|_| "given"))
+            .field("chaos_factor", &self.chaos_factor)
             .field("swaps", &self.swaps.len())
             .field("recipes", &self.recipes.len())
-            .field("launcher", &self.launcher.as_ref().map(|item| &item.path))
+            .field(
+                "launchers",
+                &self
+                    .launchers
+                    .iter()
+                    .map(|item| &item.path)
+                    .collect::<Vec<_>>(),
+            )
             .field("boat", &self.boat.particles.len())
             .field("form", &self.form.as_ref().map(|form| &form.skeleton))
             .field("mount", &self.mount)
+            .field("flags", &self.flags)
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",
@@ -792,6 +1020,17 @@ impl fmt::Debug for PlayerProfile {
             )
             .finish()
     }
+}
+
+/// A player's Chaos Factor as its own 0xDA shows it (FACT `FUN_140665dc0`: the stats window adds
+/// field 1, one thousandth of 0xA6 field 9, a bonus of another component's and field 4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChaosFactorShown {
+    /// Field 1, its base: data/store.yaml's `chaos_factor.base` and the Chaos Coins its account
+    /// used.
+    pub base: i64,
+    /// Field 4, the bonus added last: a Patron's.
+    pub bonus: i64,
 }
 
 /// The ids of a player's own entity.

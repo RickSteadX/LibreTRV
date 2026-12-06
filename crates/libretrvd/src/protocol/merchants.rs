@@ -17,7 +17,9 @@ use libretrv_entity::{BuildError, Delta, Obj, Val};
 use super::claims::delta_update;
 use super::events::action_event;
 use super::store::STORE_COMPONENT;
-use crate::world::net_event::{MERCHANT_COMPONENT_ID, ON_PURCHASE_COMPLETED, Param};
+use crate::world::net_event::{
+    MERCHANT_COMPONENT_ID, NPC_STORE_COMPONENT_ID, ON_PURCHASE_COMPLETED, Param,
+};
 
 /// 0xA6's field of the player's purchase counts (module docs).
 pub const NPC_PURCHASES_FIELD: u64 = 15;
@@ -56,4 +58,32 @@ pub fn purchase_completed(own: u64, offer: u64, ok: bool) -> RawMessage {
         &[Param::Uint(offer), Param::Uint(u64::from(ok))],
         MERCHANT_COMPONENT_ID,
     )
+}
+
+/// The NPC store component (FACT, index 268).
+const NPC_STORE_COMPONENT: u64 = 0x218;
+
+/// The store `store`'s event `name` on its 0x218: `OnDailyReset ()`, or `OnEventStarted` and
+/// `OnEventEnded` with the event's name `event` (FACT, the authority's senders `FUN_1406fe100`
+/// and `FUN_1406fded0`; OBSERVED `{0: store, 2: "OnDailyReset", 4: 268}`), no parameter when
+/// `event` is empty.
+#[must_use]
+pub fn npc_store_event(store: u64, name: &str, event: &str) -> RawMessage {
+    let params = [Param::Text(libretrv_codec::Secret::new(
+        event.as_bytes().to_vec(),
+    ))];
+    let params: &[Param] = if event.is_empty() { &[] } else { &params };
+    action_event(store, name, params, NPC_STORE_COMPONENT_ID)
+}
+
+/// The store `store`'s update to its catalogs `catalogs`: 0x218 s1 f0 whole, a list the client
+/// reads afresh (FACT, the vector reader's whole form, encoding.md section 3.1).
+///
+/// # Errors
+///
+/// [`BuildError`] when the catalogs do not fit the client's class.
+pub fn npc_store_catalogs_update(store: u64, catalogs: Vec<Val>) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(NPC_STORE_COMPONENT)?;
+    delta.set_in(1, 0, Val::List(catalogs))?;
+    Ok(delta_update(store, &delta))
 }

@@ -67,6 +67,9 @@ geode, discovery, modules, gems, chest1 to chest6, deleted, overflow.
     grants_help!(),
     "
 
+A moderator connects to the moderator socket (admin.mod_socket, --socket /run/trvd/mod.sock or
+TRVD_ADMIN_SOCK), which serves the moderation verbs alone; `trvctl whoami` lists them.
+
 Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
 3 cannot connect to trvd."
 );
@@ -106,6 +109,18 @@ pub struct Cli {
 pub enum Command {
     /// Show trvd's version, uptime, roles and connected players.
     Status,
+    /// Show this socket's role (admin or moderator) and the methods it serves.
+    Whoami,
+    /// Run a `!` chat command line as an online player, as its admin would in chat
+    /// (`!drop`, `!probe`, `!stamp`, `!unstamp`, `!pickup`, `!blueprints` ...).
+    Command {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The line, `!` first, quoted.
+        #[arg(value_parser = quiet::<ChatText>())]
+        line: ChatText,
+    },
     /// Show what trvd measured of its own work.
     #[command(subcommand)]
     Server(ServerCommand),
@@ -119,6 +134,10 @@ pub enum Command {
     /// Manage the account allow-list.
     #[command(subcommand)]
     Account(AccountCommand),
+    /// Moderation: bans, chat mutes and kicks, an account's history, the spam reports players
+    /// filed.
+    #[command(subcommand)]
+    Mod(ModCommand),
     /// trvd's own accounts (auth.mode libre): the sign-up switch, live tickets, issuing and
     /// revoking them.
     #[command(subcommand)]
@@ -192,6 +211,9 @@ pub enum Command {
     /// List a player's badges: the tiers paid and the next goal of each group.
     #[command(subcommand)]
     Badges(BadgesCommand),
+    /// List, give or take a player's titles and name colours.
+    #[command(subcommand)]
+    Titles(TitlesCommand),
     /// Show a player's adventures, give one, or complete one it holds.
     #[command(subcommand)]
     Adventures(AdventuresCommand),
@@ -210,6 +232,9 @@ pub enum Command {
     /// Show, start or stop the hourly challenge.
     #[command(subcommand)]
     Challenge(ChallengeCommand),
+    /// Open a PvP match, or show the matches on now.
+    #[command(subcommand)]
+    Pvp(PvpCommand),
     /// Count a player's plants, or make them grow.
     #[command(subcommand)]
     Garden(GardenCommand),
@@ -219,9 +244,23 @@ pub enum Command {
     /// List, show or disband clubs; list, restore or purge disbanded ones.
     #[command(subcommand)]
     Club(ClubCommand),
-    /// List the trades running at trading posts.
+    /// List the trades running at trading posts, or the finished ones.
     #[command(subcommand)]
     Trade(TradeCommand),
+    /// Show an account's newest item and currency moves, newest first: each item's rise or fall
+    /// as a write stored it (a world's save, a trade, the Marketplace, the store, a claim, a
+    /// restore), and each balance change. It only reads.
+    Economy {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Only this item's moves.
+        #[arg(long, value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
+        item: Option<PrefabPath>,
+        /// How many of each kind (1 to 1000; 50 without it).
+        #[arg(long, value_name = "N")]
+        limit: Option<u32>,
+    },
     /// List the Marketplace's listings, or cancel one.
     #[command(subcommand)]
     Market(MarketCommand),
@@ -235,6 +274,213 @@ pub enum Command {
 pub enum ServerCommand {
     /// Show how busy the world thread was since trvd started, and on what; it only reads.
     Metrics,
+    /// Read trvd.yaml and the data files of world.data_dir again: the keys that may change live
+    /// take effect (access.allowed_cidrs, admin.chat_accounts, store.item_log_days,
+    /// world.chaos_forge_event, world.data_dir), the others are listed as taking a restart; the
+    /// worlds made from now on run with the new data; a patched client build is let in. As
+    /// SIGHUP does.
+    Reload,
+    /// Show the maintenance lock, the message of the day, a shutdown counting down and the open
+    /// spam reports; it only reads.
+    State,
+    /// Put a line in every player's chat, or in one world's.
+    Say {
+        /// The line, quoted.
+        #[arg(value_parser = quiet::<ChatText>())]
+        text: ChatText,
+        /// Only this world's players (id or name).
+        #[arg(long)]
+        world: Option<WorldRef>,
+    },
+    /// Set the message of the day, the line every player reads at login, or clear it.
+    Motd {
+        /// The line, quoted; leave it out with --clear.
+        #[arg(value_parser = quiet::<ChatText>(), required_unless_present = "clear")]
+        text: Option<ChatText>,
+        /// Clear it.
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
+    },
+    /// Keep logins to staff (privilege 400 or more) and admin.chat_accounts; everyone else is
+    /// told the servers are locked. Kept over a restart; players online stay.
+    Lock,
+    /// Open logins again.
+    Unlock,
+    /// Count down to a stop with the official lines in chat (4 h, 2 h, 1 h, 30, 15, 10, 5, 3, 2
+    /// and 1 min, 30 and 15 s), lock logins at the last minute, then stop trvd. Requires --yes,
+    /// but for --cancel.
+    Shutdown {
+        /// Seconds until the stop, 0 to 86400.
+        #[arg(long = "in", value_name = "SECONDS", default_value_t = libretrv_admin::SHUTDOWN_SECONDS_DEFAULT)]
+        seconds: u32,
+        /// Exit with status 75, so that systemd's Restart=on-failure starts trvd again.
+        #[arg(long)]
+        restart: bool,
+        /// Call a countdown off instead.
+        #[arg(long, conflicts_with_all = ["restart", "yes"])]
+        cancel: bool,
+        /// Confirm the shutdown.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Write a checked copy of the database while trvd runs, keeping the newest store.backup_keep
+    /// (docs/runbooks/backups.md restores one).
+    Backup,
+}
+
+/// `mod` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ModCommand {
+    /// Keep an account from logging in, for good or for some minutes; a player online leaves at
+    /// once and the client shows the official "Your account has been banned" text.
+    Ban {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Why (admins only), quoted.
+        #[arg(long)]
+        reason: String,
+        /// Minutes it lasts; for good without.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(libretrv_admin::SANCTION_MINUTES_MAX)))]
+        minutes: Option<u32>,
+    },
+    /// Lift an account's bans.
+    Unban {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Keep a player from speaking in chat, every kind or one, for good or for some minutes; it
+    /// still reads chat.
+    Mute {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Why, quoted.
+        #[arg(long)]
+        reason: String,
+        /// Minutes it lasts; for good without.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(libretrv_admin::SANCTION_MINUTES_MAX)))]
+        minutes: Option<u32>,
+        /// The one kind of chat it covers; every kind without.
+        #[arg(long, value_enum)]
+        channel: Option<MuteChannelArg>,
+    },
+    /// Lift an account's chat mutes.
+    Unmute {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Show an account's bans, mutes and kicks, newest first, and the spam reports against it.
+    History {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Tell a player online a line, then log it off (or send it to the hub with --hub); it may
+    /// come back at once.
+    Kick {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Send it to the hub instead.
+        #[arg(long)]
+        hub: bool,
+        /// The line; the official "You have been kicked from world" without.
+        #[arg(long, value_parser = quiet::<ChatText>())]
+        line: Option<ChatText>,
+    },
+    /// List the spam reports players filed, open ones (or all), newest first.
+    Reports {
+        /// Resolved ones too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Close a spam report with what came of it.
+    Resolve {
+        /// The report's id.
+        id: u64,
+        /// What came of it, quoted.
+        #[arg(long)]
+        outcome: String,
+    },
+    /// Keep an account from trading at trading posts and in the Marketplace, for good or for
+    /// some minutes; it is told "your account has been blocked from trading".
+    TradeBlock {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Why, quoted.
+        #[arg(long)]
+        reason: String,
+        /// Minutes it lasts; for good without.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(libretrv_admin::SANCTION_MINUTES_MAX)))]
+        minutes: Option<u32>,
+    },
+    /// Lift an account's trade blocks.
+    TradeUnblock {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Show what moderation knows of an account: last login, sanctions, reports, notes and the
+    /// accounts that logged in from one of its addresses (alts).
+    Record {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Write a note on an account, for the other admins and moderators.
+    Note {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The note, quoted.
+        text: String,
+    },
+    /// Refuse every connection from an address or network (admins), or from each address an
+    /// account logged in from; players online from one are logged off.
+    Deny {
+        /// An address or a network (`192.0.2.7`, `192.0.2.0/24`).
+        #[arg(long, conflicts_with = "account", required_unless_present = "account")]
+        network: Option<String>,
+        /// Every address this account logged in from (local id or display name).
+        #[arg(long, value_parser = quiet::<AccountRef>())]
+        account: Option<AccountRef>,
+        /// Why, quoted.
+        #[arg(long)]
+        reason: String,
+        /// Minutes it lasts; for good without.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(libretrv_admin::SANCTION_MINUTES_MAX)))]
+        minutes: Option<u32>,
+    },
+    /// Lift an address ban.
+    Undeny {
+        /// The ban's id (`mod denied`).
+        id: u64,
+    },
+    /// List the address bans in force (or all).
+    Denied {
+        /// Lifted and ended ones too.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+/// A kind of chat a mute covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MuteChannelArg {
+    /// The say channel.
+    Say,
+    /// The world channel.
+    World,
+    /// Global channels.
+    Global,
+    /// Club channels.
+    Club,
+    /// Whispers.
+    Whisper,
 }
 
 /// `item` verbs.
@@ -420,9 +666,9 @@ impl From<ProgressionVerb> for libretrv_admin::ProgressionAction {
 }
 
 /// `collection` verbs. KIND is one of recipe, mount, magrider, flask, wings, tome, boat, sail,
-/// fishing_pole, fish, emblem, badge, aura, style, costume, secondary_skin. A recipe is named
-/// recipes/ID; every player knows the recipes that need no unlocking and the collectables the
-/// game gives every player, and those are refused.
+/// fishing_pole, fish, emblem, badge, aura, style, costume, secondary_skin, geode_companion,
+/// memento. A recipe is named recipes/ID; every player knows the recipes that need no unlocking
+/// and the collectables the game gives every player, and those are refused.
 #[derive(Debug, Subcommand)]
 pub enum CollectionCommand {
     /// Give a collectable, or with --kind alone every one of the kind.
@@ -526,6 +772,23 @@ pub enum ClaimsCommand {
         #[arg(long, requires = "item")]
         text: Option<String>,
     },
+    /// Give every allowed account one claim of up to 10 stacks, which waits in its Claims window
+    /// until it expires: those in a world see it at once, the others at their next login.
+    /// Requires --yes.
+    GrantAll {
+        /// Each stack, PREFAB or PREFAB:COUNT.
+        #[arg(required = true, value_name = "PREFAB[:COUNT]")]
+        items: Vec<String>,
+        /// Its text, the end of an `$AdHocClaim_` text (`GiftFromOperationsTeam` without it).
+        #[arg(long)]
+        text: Option<String>,
+        /// The days it waits (1 to 365; 14 without it).
+        #[arg(long, value_name = "DAYS")]
+        days: Option<u32>,
+        /// Confirm the gift.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 /// `metrics` verbs.
@@ -567,6 +830,35 @@ pub enum BadgesCommand {
         group: String,
         /// The tier's rank, 0 Bronze to 6 Trovium.
         rank: i64,
+    },
+}
+
+/// `titles` verbs.
+#[derive(Debug, Subcommand)]
+pub enum TitlesCommand {
+    /// A player's titles, where each is worn, and its name colours with their expiry.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Give a player a title of the world's TitleService (or all), a name colour, or both.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The title's id, such as metric_enemykills_1, or all.
+        #[arg(long)]
+        title: Option<String>,
+        /// A name colour, 1 Loyalty to 9 FishyBlue.
+        #[arg(long)]
+        colour: Option<i64>,
+        /// How many days the name colour lasts (7 when not given).
+        #[arg(long)]
+        days: Option<u32>,
+        /// Take the title and the colour instead.
+        #[arg(long)]
+        remove: bool,
     },
 }
 
@@ -686,6 +978,27 @@ pub enum ChallengeCommand {
     Stop,
 }
 
+/// `pvp` verbs.
+#[derive(Debug, Subcommand)]
+pub enum PvpCommand {
+    /// The matches on now: their phase, players and kills.
+    Show,
+    /// Open a match whose lobby takes players through the hub's portal of its mode.
+    Open {
+        /// Its mode: dm_10, dm_2, teamdm_3v3 or teamdm_5v5 (data/minigames.yaml).
+        mode: String,
+        /// A PvP map of the dungeon archive, a file stem such as `e_g_pvp_arena[teekaym]`.
+        #[arg(long, value_name = "MAP")]
+        map: Option<String>,
+        /// The kills that win, 1 to 500; the mode's without it.
+        #[arg(long, value_name = "N")]
+        kills: Option<u32>,
+        /// The longest play, 1 to 60 minutes; 5 without it.
+        #[arg(long, value_name = "N")]
+        minutes: Option<u32>,
+    },
+}
+
 /// `tome` verbs.
 #[derive(Debug, Subcommand)]
 pub enum TomeCommand {
@@ -784,6 +1097,16 @@ pub enum TradeCommand {
     /// Each trading post in use: how many players wait at it, and each trade's two accounts,
     /// their states, the stacks each offers and the seconds since the last change. It only reads.
     List,
+    /// The newest finished trades, of one account or all: when, the two accounts and what each
+    /// gave. It only reads.
+    History {
+        /// Only this account's (local id, or else its display name).
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: Option<AccountRef>,
+        /// How many (1 to 1000; 50 without it).
+        #[arg(long, value_name = "N")]
+        limit: Option<u32>,
+    },
 }
 
 /// `market` verbs.
@@ -830,15 +1153,27 @@ pub enum MasteryCommand {
         /// How much experience.
         #[arg(value_parser = clap::value_parser!(u32).range(1..=i64::from(MASTERY_GRANT_MAX)))]
         amount: u32,
+        /// Geode mastery instead.
+        #[arg(long, conflicts_with = "battle")]
+        geode: bool,
+        /// Battle Level, the PvP track, instead.
+        #[arg(long)]
+        battle: bool,
     },
     /// Set the TRV mastery level, up or down, with no experience into it (0: no mastery).
     Set {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The level, 0 to 1000.
+        /// The level, 0 to 1000 (Geode: 0 to 100, Battle: 0 to 50).
         #[arg(value_parser = clap::value_parser!(u32).range(0..=i64::from(MASTERY_LEVEL_MAX)))]
         level: u32,
+        /// Geode mastery instead.
+        #[arg(long, conflicts_with = "battle")]
+        geode: bool,
+        /// Battle Level, the PvP track, instead.
+        #[arg(long)]
+        battle: bool,
     },
 }
 
@@ -1085,6 +1420,31 @@ pub enum AccountCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
+    /// Rename an account's player by the game's name rules (3 to 19 letters, digits or '_', held
+    /// by no other account whatever the letter case), or with --next-login free its name for the
+    /// player to choose at its next login. A player online logs off to come back under it.
+    /// Audited.
+    Rename {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The new name.
+        #[arg(required_unless_present = "next_login", conflicts_with = "next_login")]
+        name: Option<String>,
+        /// Free the name; the player chooses one at its next login.
+        #[arg(long)]
+        next_login: bool,
+    },
+    /// List the names of accounts not logged in for --days (365 by default, the official "Name
+    /// Reclaim"), and with --apply free them for their players to choose again. Audited.
+    ReclaimNames {
+        /// Days without a login, 30 and up.
+        #[arg(long, default_value_t = libretrv_admin::RECLAIM_DAYS_DEFAULT, value_name = "D")]
+        days: u32,
+        /// Free the names; without it they are listed only.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Show recent logins refused because the account is unknown.
     Pending,
     /// Allow the account behind a pending login.
@@ -1150,6 +1510,47 @@ pub enum AccountCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// Confirm the reset.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// List the snapshots of an account's profile the store took (before an import, a reset or
+    /// a restore); it only reads.
+    Snapshots {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Put an account's profile back as one of its snapshots holds it, after snapshotting the
+    /// profile it replaces (so a restore is undone by restoring that one). Refused while the
+    /// account is online. Requires --yes.
+    Restore {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The snapshot's id (`account snapshots`).
+        snapshot: i64,
+        /// Confirm the restore.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Write everything the store holds of an account, as JSON, but its login secrets (for a
+    /// request for its data); the export is audited.
+    Export {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The file it goes to (mode 0600) instead of the output.
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Erase an account on request: its rows deleted, its name freed and its logins refused;
+    /// the currency, trade and Marketplace ledgers and the clubs' records stay under its bare
+    /// id. Refused while the account is online. It cannot be undone. Requires --yes.
+    Delete {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Confirm the erasure.
         #[arg(long, short = 'y')]
         yes: bool,
     },

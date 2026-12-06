@@ -9,8 +9,25 @@ chests:  # the stars and tome charge a quest chest gives, by the props row that 
   vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
 caps:    # what a group's chests give each player, in a game day from 11:00 UTC; past `stars` each chest gives `after`
   small: {stars: 42, after: 2, charge: 4094, src: "OBSERVED (na): 10 small chests gave +6 seven times, then +2 three times, ending at 48 of 50; 4 of 4 post-cap chests across goldens gave +2. The charge INFERRED, one day: the 4th small chest gave 410"}
+star_bar:  # the day's last Star Bar fill pays credits in place of the install's last tier claim (quest_star_bar_5)
+  last_fill_credits: 50  # the base; 0 pays the install's claim
+  patron_times: 2        # a Patron's last fill pays the base this many times; a Double Star Bar week doubles it again
+  src: "the owner's base, 2026-12-06; ours a Patron's twice it (the install's Patron tiers pay three times the
+    others', FACT $Store_Patron_DailyCubits 'Triple Star Bar!'); FACT no install claim gives 50 credits, so the HUD
+    still shows the last tier's own reward"
 claims:
   claim_all: 50              # a press claims at most this many; the rest fail with code 2
   claim_all_every_ms: 1000   # at most one press a second per session, server side
   claim_every_ms: 100        # one CLAIM in this window per session: FACT the client's own 0.1 s between presses
   src: ours; FACT that a limit exists ($Claims_TooManyToClaimAllAtOnce), its value UNKNOWN
+paragon:   # what Paragon levels pay besides their class's claims (the class prefab's fields 24, 25 and 28)
+  rollover: 1000   # WIKI: a class at Paragon level 1,000 loops back to 0 and re-collects every reward
+  # Prime Time, the calendar's switch (events.yaml prime_time): each Paragon level gained while it is on rolls `rolls`
+  # for the active class, `long_shade` in a world of zone level `zone` (data/lootboxes.yaml rolls).
+  prime_time:
+    rolls: paragon_prime_time
+    long_shade: paragon_prime_time_long_shade
+    zone: 15
+    src: "FACT the welcome text: All Paragon Levels have a chance to grant Primal Loops or Mystic Loops for your
+      active class, the Mystic when in Long Shade Difficulty (15) worlds; ours the rolls"
+  src: WIKI the rollover; FACT the HUD shows the level modulo 1,000

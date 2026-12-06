@@ -925,7 +925,10 @@ impl Look {
 }
 
 /// The styles component, 0x1B6, of `profile`: for each of the 18 classes its element, field 0
-/// the style name at each item type ([`STYLE_SLOTS`]), empty for none.
+/// the style name at each item type ([`STYLE_SLOTS`]), empty for none, field 1 its pet
+/// appearance and field 2 its geode companion appearance, "" for none
+/// ([`PlayerProfile::ally_looks`]; FACT, the handlers `FUN_1406cdcf0` and `FUN_1406ce720` write
+/// the active class's element at +0xe8 and +0x130).
 ///
 /// # Errors
 ///
@@ -943,9 +946,26 @@ pub(crate) fn styles_body(profile: &PlayerProfile) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The element of 0x1B6 field 0 of the class `class`: `{f0: its names by item type}`.
+/// The element of 0x1B6 field 0 of the class `class`: `{f0: its names by item type, f1: its pet
+/// appearance, f2: its geode companion appearance}`, the appearances when set.
 fn class_styles(profile: &PlayerProfile, class: usize) -> Val {
-    Val::Obj(Obj::new().with(0, Val::List(style_names(profile, class))))
+    let mut element = Obj::new().with(0, Val::List(style_names(profile, class)));
+    let (pet, companion) = ally_look(profile, class);
+    for (field, key) in [(1, pet), (2, companion)] {
+        if !key.is_empty() {
+            element = element.with(field, Val::Str(key));
+        }
+    }
+    Val::Obj(element)
+}
+
+/// The pet and geode companion appearances of `profile`'s class `class`, "" for none.
+fn ally_look(profile: &PlayerProfile, class: usize) -> (String, String) {
+    let look = i64::try_from(class)
+        .ok()
+        .and_then(|class| profile.ally_looks.get(&class));
+    look.map(|look| (look.pet.clone(), look.companion.clone()))
+        .unwrap_or_default()
 }
 
 /// The style names of `profile`'s class `class` by item type ([`STYLE_SLOTS`]), empty for none.
@@ -967,7 +987,8 @@ fn style_names(profile: &PlayerProfile, class: usize) -> Vec<Val> {
 
 /// The delta of 0x1B6 from `before`'s styles to `after`'s: each class whose styles changed, its
 /// element with the names that changed alone (OBSERVED na 11:21: one class's element, one name in
-/// it); `None` when no class's changed.
+/// it), and the ally appearances that changed (ours, the same form); `None` when no class's
+/// changed.
 ///
 /// # Errors
 ///
@@ -984,10 +1005,20 @@ pub(crate) fn styles_change(
             .filter(|(item, name)| was[*item] != *name)
             .map(|(item, name)| (item as u64, name))
             .collect();
-        if !items.is_empty() {
+        let (mut element, changed) = (Obj::new(), !items.is_empty());
+        if changed {
             let count = STYLE_SLOTS as u64;
-            let names = Obj::new().with(0, Val::Elements { count, items });
-            delta.set_index(0, CLASS_COUNT as u64, class as u64, Val::Obj(names))?;
+            element = element.with(0, Val::Elements { count, items });
+        }
+        let (was, now) = (ally_look(before, class), ally_look(after, class));
+        let looks = [(1, was.0, now.0), (2, was.1, now.1)];
+        let looks = looks.into_iter().filter(|(_, was, now)| was != now);
+        let looks: Vec<(u64, String)> = looks.map(|(field, _, now)| (field, now)).collect();
+        for (field, key) in &looks {
+            element = element.with(*field, Val::Str(key.clone()));
+        }
+        if changed || !looks.is_empty() {
+            delta.set_index(0, CLASS_COUNT as u64, class as u64, Val::Obj(element))?;
             any = true;
         }
     }

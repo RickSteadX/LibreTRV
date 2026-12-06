@@ -1933,6 +1933,356 @@ pub(crate) fn items_held(out: &mut dyn Write, report: &InventoryReport) -> io::R
     slots(out, &report.slots)
 }
 
+/// A sanction's end, for tables: `for good`, or its time.
+fn sanction_end(info: &libretrv_admin::results::SanctionInfo) -> String {
+    match (&info.ends_at, info.kind) {
+        (_, libretrv_admin::results::SanctionKindName::Kick) => "-".to_owned(),
+        (Some(end), _) => end.to_string(),
+        (None, _) => "for good".to_owned(),
+    }
+}
+
+fn sanction_kind(info: &libretrv_admin::results::SanctionInfo) -> String {
+    let kind = match info.kind {
+        libretrv_admin::results::SanctionKindName::Ban => "ban",
+        libretrv_admin::results::SanctionKindName::Mute => "mute",
+        libretrv_admin::results::SanctionKindName::Kick => "kick",
+        libretrv_admin::results::SanctionKindName::Trade => "trade block",
+    };
+    match info.channel {
+        Some(channel) => format!("{kind} ({})", channel.as_str()),
+        None => kind.to_owned(),
+    }
+}
+
+/// `mod ban` and `mod mute`.
+pub(crate) fn sanctioned(
+    out: &mut dyn Write,
+    made: &libretrv_admin::results::Sanctioned,
+) -> io::Result<()> {
+    let info = &made.sanction;
+    let online = if made.online {
+        "; the player was online"
+    } else {
+        ""
+    };
+    writeln!(
+        out,
+        "account {}: {} {} until {}{online}",
+        info.account,
+        sanction_kind(info),
+        info.id,
+        sanction_end(info)
+    )
+}
+
+/// `mod unban` and `mod unmute`.
+pub(crate) fn lifted(
+    out: &mut dyn Write,
+    lifted: &libretrv_admin::results::Lifted,
+) -> io::Result<()> {
+    writeln!(out, "account {}: {} lifted", lifted.account, lifted.lifted)
+}
+
+/// `mod history`.
+pub(crate) fn sanctions(
+    out: &mut dyn Write,
+    history: &libretrv_admin::results::AccountSanctions,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "account {}: {} spam report(s) open, {} in all",
+        history.account, history.reports_open, history.reports_all
+    )?;
+    if history.sanctions.is_empty() {
+        return writeln!(out, "no bans, mutes or kicks");
+    }
+    let mut table =
+        Table::new(["ID", "KIND", "MADE", "ENDS", "STATE", "REASON"]).right_aligned(&[0]);
+    for info in &history.sanctions {
+        let state = match (info.in_force, &info.lifted_at) {
+            (true, _) => "in force".to_owned(),
+            (false, Some(at)) => format!("lifted {at}"),
+            (false, None) => "over".to_owned(),
+        };
+        table.row([
+            info.id.to_string(),
+            sanction_kind(info),
+            info.created_at.to_string(),
+            sanction_end(info),
+            state,
+            clean(&info.reason),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `whoami`.
+pub(crate) fn role(
+    out: &mut dyn Write,
+    role: &libretrv_admin::results::RoleInfo,
+) -> io::Result<()> {
+    writeln!(out, "role: {}", role.role.as_str())?;
+    writeln!(out, "methods: {}", clean(&role.methods.join(", ")))
+}
+
+/// `mod record`.
+pub(crate) fn record(
+    out: &mut dyn Write,
+    record: &libretrv_admin::results::AccountRecord,
+) -> io::Result<()> {
+    let seen = (record.last_login.as_ref()).map_or_else(|| "never".to_owned(), ToString::to_string);
+    let online = (record.online_in.as_deref())
+        .map_or_else(String::new, |world| format!("; online in {}", clean(world)));
+    writeln!(out, "account {}: last login {seen}{online}", record.account)?;
+    sanctions(
+        out,
+        &libretrv_admin::results::AccountSanctions {
+            account: record.account.clone(),
+            sanctions: record.sanctions.clone(),
+            reports_open: record.reports_open,
+            reports_all: record.reports_all,
+        },
+    )?;
+    if record.notes.is_empty() {
+        writeln!(out, "no notes")?;
+    } else {
+        let mut table = Table::new(["NOTE", "WRITTEN", "BY", "TEXT"]).right_aligned(&[0]);
+        for note in &record.notes {
+            table.row([
+                note.id.to_string(),
+                note.created_at.to_string(),
+                clean(&note.author),
+                clean(&note.text),
+            ]);
+        }
+        table.write(out)?;
+    }
+    if record.address_days == 0 {
+        return writeln!(out, "no login addresses are kept (admin.address_days: 0)");
+    }
+    if record.alts.is_empty() {
+        return writeln!(
+            out,
+            "no other account logged in from its addresses (last {} days)",
+            record.address_days
+        );
+    }
+    let mut table = Table::new(["ALT", "SHARED", "LAST SEEN"]).right_aligned(&[1]);
+    for alt in &record.alts {
+        table.row([
+            alt.account.to_string(),
+            alt.shared.to_string(),
+            alt.last_seen.to_string(),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `mod note`.
+pub(crate) fn noted(
+    out: &mut dyn Write,
+    note: &libretrv_admin::results::NoteInfo,
+) -> io::Result<()> {
+    writeln!(out, "note {} written by {}", note.id, clean(&note.author))
+}
+
+/// `mod deny`.
+pub(crate) fn denied_made(
+    out: &mut dyn Write,
+    denied: &libretrv_admin::results::Denied,
+) -> io::Result<()> {
+    address_bans(out, &denied.bans)?;
+    writeln!(
+        out,
+        "{} player(s) online from them logged off",
+        denied.ended
+    )
+}
+
+/// `mod denied` and `mod undeny`.
+pub(crate) fn address_bans(
+    out: &mut dyn Write,
+    bans: &[libretrv_admin::results::AddressBanInfo],
+) -> io::Result<()> {
+    if bans.is_empty() {
+        return writeln!(out, "no address bans");
+    }
+    let mut table =
+        Table::new(["ID", "NETWORK", "ACCOUNT", "ENDS", "STATE", "REASON"]).right_aligned(&[0]);
+    for ban in bans {
+        let state = match (ban.in_force, &ban.lifted_at) {
+            (true, _) => "in force".to_owned(),
+            (false, Some(at)) => format!("lifted {at}"),
+            (false, None) => "over".to_owned(),
+        };
+        table.row([
+            ban.id.to_string(),
+            clean(&ban.network),
+            (ban.account.as_ref()).map_or_else(|| "-".to_owned(), ToString::to_string),
+            (ban.ends_at.as_ref()).map_or_else(|| "for good".to_owned(), ToString::to_string),
+            state,
+            clean(&ban.reason),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `command`.
+pub(crate) fn command_reply(
+    out: &mut dyn Write,
+    reply: &libretrv_admin::results::CommandReply,
+) -> io::Result<()> {
+    writeln!(out, "account {}: {}", reply.account, clean(&reply.reply))
+}
+
+/// `mod kick`.
+pub(crate) fn kicked(
+    out: &mut dyn Write,
+    kicked: &libretrv_admin::results::Kicked,
+) -> io::Result<()> {
+    let to = match kicked.to {
+        libretrv_admin::KickTo::Off => "logged off",
+        libretrv_admin::KickTo::Hub => "sent to the hub",
+    };
+    writeln!(
+        out,
+        "account {}: {to} (kick {})",
+        kicked.account, kicked.sanction
+    )
+}
+
+/// `mod reports` and `mod resolve`.
+pub(crate) fn reports(
+    out: &mut dyn Write,
+    reports: &[libretrv_admin::results::ReportInfo],
+) -> io::Result<()> {
+    if reports.is_empty() {
+        return writeln!(out, "no spam reports");
+    }
+    let mut table = Table::new(["ID", "FILED", "REPORTER", "REPORTED", "OPEN", "OUTCOME"])
+        .right_aligned(&[0, 4]);
+    for report in reports {
+        table.row([
+            report.id.to_string(),
+            report.created_at.to_string(),
+            report.reporter.to_string(),
+            report.reported.to_string(),
+            report.against_open.to_string(),
+            report
+                .outcome
+                .as_deref()
+                .map_or_else(|| "open".to_owned(), clean),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `server say`.
+pub(crate) fn announced(
+    out: &mut dyn Write,
+    announced: &libretrv_admin::results::Announced,
+) -> io::Result<()> {
+    writeln!(out, "the line went to {} player(s)", announced.players)
+}
+
+/// `server state`, `lock`, `unlock`, `motd` and `shutdown`.
+pub(crate) fn server_state(
+    out: &mut dyn Write,
+    state: &libretrv_admin::results::ServerState,
+) -> io::Result<()> {
+    let locked = if state.locked {
+        "locked to staff"
+    } else {
+        "open"
+    };
+    writeln!(out, "logins: {locked}")?;
+    match &state.motd {
+        Some(motd) => writeln!(out, "message of the day: {}", clean(motd))?,
+        None => writeln!(out, "message of the day: none")?,
+    }
+    match &state.shutdown {
+        Some(shutdown) => {
+            let restart = if shutdown.restart { " (restart)" } else { "" };
+            writeln!(
+                out,
+                "shutdown: at {} in {} s{restart}",
+                shutdown.at, shutdown.seconds_left
+            )?;
+        }
+        None => writeln!(out, "shutdown: none")?,
+    }
+    writeln!(out, "open spam reports: {}", state.open_reports)?;
+    match state.max_players {
+        Some(cap) => writeln!(
+            out,
+            "players: at most {cap}, {} in the login queue",
+            state.login_queue
+        ),
+        None => writeln!(out, "players: no cap"),
+    }
+}
+
+/// `account rename`.
+pub(crate) fn renamed(
+    out: &mut dyn Write,
+    renamed: &libretrv_admin::results::Renamed,
+) -> io::Result<()> {
+    match &renamed.account.label {
+        Some(_) => writeln!(out, "renamed {}", renamed.account)?,
+        None => writeln!(
+            out,
+            "{} chooses a new name at the next login",
+            renamed.account
+        )?,
+    }
+    if renamed.ended > 0 {
+        writeln!(
+            out,
+            "logged off to come back under it: {} session(s)",
+            renamed.ended
+        )?;
+    }
+    Ok(())
+}
+
+/// `account reclaim-names`.
+pub(crate) fn reclaimed(
+    out: &mut dyn Write,
+    reclaimed: &libretrv_admin::results::Reclaimed,
+) -> io::Result<()> {
+    let what = if reclaimed.applied {
+        "freed"
+    } else {
+        "would free (dry run; add --apply)"
+    };
+    writeln!(
+        out,
+        "names unused for {} days: {} {what}",
+        reclaimed.days,
+        reclaimed.accounts.len()
+    )?;
+    for account in &reclaimed.accounts {
+        writeln!(out, "  {account}")?;
+    }
+    Ok(())
+}
+
+/// `server backup`.
+pub(crate) fn backup(
+    out: &mut dyn Write,
+    backup: &libretrv_admin::results::BackupReport,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "backup written: {} ({} bytes); {} kept, {} removed",
+        clean(&backup.path),
+        backup.bytes,
+        backup.kept,
+        backup.removed
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

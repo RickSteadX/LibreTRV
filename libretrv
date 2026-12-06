@@ -194,14 +194,20 @@ others() {
 }
 
 scan_file() {
-	local f=$1 fmt created key
+	local f=$1 fmt created key captured
 	fmt=$(meta_format "$f")
 	created=$(json_str created_utc "$(meta_line "$f")")
+	# A hub's cuts go by when they were captured (their session's name starts with its time),
+	# then by when they were cut: the newest capture's hub wins.
+	captured=$(json_str session "$(meta_line "$f")")
+	captured=${captured%%_*}
+	[[ $captured =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || captured=0
+	key="$captured $created"
 	case $fmt in
 	world-entry/2)
-		if is_geode_entry "$f"; then cand geode_entry "$created" "$f"; else cand entry "$created" "$f"; fi
+		if is_geode_entry "$f"; then cand geode_entry "$key" "$f"; else cand entry "$key" "$f"; fi
 		;;
-	map-columns/1) cand map_columns "$created" "$f" ;;
+	map-columns/1) cand map_columns "$key" "$f" ;;
 	base-stats/1) cand base_stats "$created" "$f" ;;
 	cornerstone/1)
 		key=0

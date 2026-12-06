@@ -35,7 +35,7 @@ use libretrv_codec::RawMessage;
 use libretrv_content::tables::{Grant, RecipeItem};
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use libretrv_world::GrantError;
-use libretrv_world::progression::{Change, InWorld, Refusal, Status};
+use libretrv_world::progression::{Change, Held, InWorld, Refusal, Status};
 use libretrv_world::{ItemStack, SessionId, WorldContent};
 use serde::Deserialize;
 use tracing::{debug, info, warn};
@@ -423,21 +423,41 @@ impl WorldHost {
     }
 }
 
-/// Whether `member`'s player holds `tag`: an upgrade it holds in a system trvd serves gives it
-/// (`upgradeTags`, [`Grant::Tags`]; module docs).
-pub(super) fn holds_tag(content: &WorldContent, member: &super::Member, tag: &str) -> bool {
+/// What `member`'s held upgrades in the systems trvd serves grant the world
+/// ([`libretrv_world::progression::Held`]): their tags and their effects' paths.
+pub(super) fn held_grants(content: &WorldContent, member: &super::Member) -> Held {
+    let mut held = Held::default();
+    for upgrade in held_upgrades(content, member) {
+        match &upgrade.grant {
+            Grant::Tags(tags) => held
+                .tags
+                .extend(tags.iter().map(|tag| tag.to_ascii_lowercase())),
+            Grant::Effects(effects) => held.effects.extend(effects.iter().cloned()),
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The upgrades `member` holds in the served systems.
+fn held_upgrades<'c>(
+    content: &'c WorldContent,
+    member: &'c super::Member,
+) -> impl Iterator<Item = &'c libretrv_content::tables::Upgrade> {
     let systems = (member.progression.iter())
         .filter(|(name, _)| served().iter().any(|served| served == *name))
         .filter_map(|(name, status)| Some((content.progression.get(name)?, status)));
-    systems.into_iter().any(|(system, status)| {
-        let held = status
-            .upgrades
-            .iter()
-            .filter_map(|id| system.upgrades.get(id));
-        held.into_iter().any(|upgrade| match &upgrade.grant {
-            Grant::Tags(tags) => tags.iter().any(|held| held.eq_ignore_ascii_case(tag)),
-            _ => false,
-        })
+    systems.flat_map(|(system, status)| {
+        (status.upgrades.iter()).filter_map(|id| system.upgrades.get(id))
+    })
+}
+
+/// Whether `member`'s player holds `tag`: an upgrade it holds in a system trvd serves gives it
+/// (`upgradeTags`, [`Grant::Tags`]; module docs).
+pub(super) fn holds_tag(content: &WorldContent, member: &super::Member, tag: &str) -> bool {
+    held_upgrades(content, member).any(|upgrade| match &upgrade.grant {
+        Grant::Tags(tags) => tags.iter().any(|held| held.eq_ignore_ascii_case(tag)),
+        _ => false,
     })
 }
 

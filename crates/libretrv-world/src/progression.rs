@@ -37,14 +37,17 @@
 //!   nothing given back, then the creation roots held again; the unlocks and the claim records
 //!   stay.
 //!
-//! A held upgrade's effects are worn under [`crate::abilities::PROGRESSION_WORN`] and its
-//! [`worn_path`], each kept on until its upgrade ends (`Registry::wear`).
+//! A held upgrade that grants something is worn under [`crate::abilities::PROGRESSION_WORN`] and
+//! its [`worn_path`] until its upgrade ends (`Registry::wear`): its effects go on as the class's
+//! own, its stats under [`crate::stats::Source::Progression`] (the Depths of the Angler's boat
+//! acceleration and turn rate, ours: the client reads the sheet), and its tags are the world's to
+//! read ([`worn_tags`]: the Depths' catch procs, `crate::angler`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use libretrv_content::tables::{
-    Grant, Material, Param, ProgressionSystem, ProgressionSystems, RecipeItem, Requirement,
-    reset_mode,
+    Grant, Material, Modifier, Param, ProgressionSystem, ProgressionSystems, RecipeItem,
+    Requirement, reset_mode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,18 +59,104 @@ pub fn worn_path(system: &str, node: &str) -> String {
     format!("{system}/{node}")
 }
 
-/// The effect prefabs the upgrade worn under `path` ([`worn_path`]) puts on; none for a path of
-/// no upgrade or one that grants no effects.
+/// What a player's held upgrades grant that the world reads besides their worn effects
+/// ([`Registry::hold`]): their tags, in small letters, which the gearcraft trees test
+/// ([`crate::gearcraft::Subject`]), and the paths of every effect they grant, ready or not, such as
+/// the dungeon listener the engine does not run ([`crate::gearcraft::DUNGEON_LISTENER`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The tags.
+    pub tags: BTreeSet<String>,
+    /// The effects' paths.
+    pub effects: BTreeSet<String>,
+}
+
+impl Registry {
+    /// `session`'s player's upgrades now grant `held`: none at its join until the host says, a
+    /// transfer's too. A player in no world is skipped.
+    pub fn hold(&mut self, session: SessionId, held: Held) {
+        if let Some(player) = self.player_mut(session) {
+            player.held = held;
+        }
+    }
+}
+
+/// What the upgrade worn under `path` ([`worn_path`]) grants; `None` for a path of no upgrade or
+/// one that grants nothing.
 #[must_use]
-pub fn worn_effects<'s>(systems: &'s ProgressionSystems, path: &str) -> &'s [String] {
+pub fn worn_grant<'s>(systems: &'s ProgressionSystems, path: &str) -> Option<&'s Grant> {
     let upgrade = path.split_once('/').and_then(|(system, node)| {
         let system = systems.get(system)?;
         system.upgrades.get(node)
     });
-    match upgrade.map(|upgrade| &upgrade.grant) {
+    upgrade
+        .map(|upgrade| &upgrade.grant)
+        .filter(|grant| grants(grant))
+}
+
+/// Whether `grant` gives anything.
+fn grants(grant: &Grant) -> bool {
+    match grant {
+        Grant::Effects(effects) | Grant::Tags(effects) => !effects.is_empty(),
+        Grant::Stats(modifiers) => !modifiers.is_empty(),
+        Grant::Nothing => false,
+    }
+}
+
+/// The effect prefabs the upgrade worn under `path` ([`worn_path`]) puts on; none for a path of
+/// no upgrade or one that grants no effects.
+#[must_use]
+pub fn worn_effects<'s>(systems: &'s ProgressionSystems, path: &str) -> &'s [String] {
+    match worn_grant(systems, path) {
         Some(Grant::Effects(effects)) => effects,
         _ => &[],
     }
+}
+
+/// Whether an upgrade worn under `paths` gives `tag`, by ASCII case ([`worn_tags`] without its
+/// set).
+pub fn wears_tag<'p>(
+    systems: &ProgressionSystems,
+    paths: impl IntoIterator<Item = &'p str>,
+    tag: &str,
+) -> bool {
+    let mut grants = paths
+        .into_iter()
+        .filter_map(|path| worn_grant(systems, path));
+    grants.any(|grant| match grant {
+        Grant::Tags(tags) => tags.iter().any(|own| own.eq_ignore_ascii_case(tag)),
+        _ => false,
+    })
+}
+
+/// The tags the upgrades worn under `paths` give, lower-cased.
+pub fn worn_tags<'p>(
+    systems: &ProgressionSystems,
+    paths: impl IntoIterator<Item = &'p str>,
+) -> BTreeSet<String> {
+    let grants = paths
+        .into_iter()
+        .filter_map(|path| worn_grant(systems, path));
+    let tags = grants.filter_map(|grant| match grant {
+        Grant::Tags(tags) => Some(tags),
+        _ => None,
+    });
+    tags.flatten().map(|tag| tag.to_ascii_lowercase()).collect()
+}
+
+/// The stat modifiers the upgrades worn under `paths` add, in their order.
+pub fn worn_stats<'p>(
+    systems: &ProgressionSystems,
+    paths: impl IntoIterator<Item = &'p str>,
+) -> Vec<Modifier> {
+    let grants = paths
+        .into_iter()
+        .filter_map(|path| worn_grant(systems, path));
+    let stats = grants.filter_map(|grant| match grant {
+        Grant::Stats(modifiers) => Some(modifiers),
+        _ => None,
+    });
+    stats.flatten().cloned().collect()
 }
 
 /// What the rules ask of a player besides its status.
@@ -194,15 +283,13 @@ impl Status {
         self.upgrades.iter().any(|held| held == id)
     }
 
-    /// The paths its held upgrades of `system` that put effects on are worn under ([`worn_path`]).
+    /// The paths its held upgrades of `system` that grant something are worn under
+    /// ([`worn_path`]).
     #[must_use]
     pub fn worn(&self, system: &ProgressionSystem) -> Vec<String> {
         let effects = |id: &&String| {
-            let grant = system
-                .upgrades
-                .get(id.as_str())
-                .map(|upgrade| &upgrade.grant);
-            matches!(grant, Some(Grant::Effects(effects)) if !effects.is_empty())
+            let grant = system.upgrades.get(id.as_str());
+            grant.is_some_and(|upgrade| grants(&upgrade.grant))
         };
         let held = self.upgrades.iter().filter(effects);
         held.map(|id| worn_path(&system.name, id)).collect()

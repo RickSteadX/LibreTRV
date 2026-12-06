@@ -1,0 +1,48 @@
+# Backing up and restoring trvd's database
+
+trvd keeps everything a player owns in one SQLite file, `store.db_path` (by default
+`/var/lib/trvd/trvd.db`, WAL mode). trvd copies it while it runs; restoring a copy needs trvd
+stopped.
+
+## Backups
+
+- `trvctl server backup` writes one now. trvd copies the database with `VACUUM INTO` on a
+  read-only connection of its own (one consistent snapshot; players go on playing), into
+  `store.backup_dir` (by default `backups` beside the database), as `trvd-<UTC time>.db` with
+  mode 0600, and checks the copy with `PRAGMA quick_check`. It then removes all but the newest
+  `store.backup_keep` copies (7 by default). Other files in the folder are left alone. The
+  command prints the copy's path and size; the audit log has a `server.backup` row.
+- `store.backup_every_h: N` in trvd.yaml writes one every N hours (0, the default, writes none).
+  A failure is logged and audited; trvd goes on.
+- A copy holds the accounts, profiles, worlds, clubs, market, sanctions and the audit log. It
+  does not hold the files beside the database: `traffic.json`, the telemetry folder and
+  `auth.secrets_dir` (the login keys). Copy those apart if you need them; a lost key folder means
+  new keys and new launch kits for every player.
+- Take copies off the machine now and then (`rsync`, `scp`): a copy on the same disk does not
+  survive the disk.
+
+## Restoring a copy
+
+1. List the copies: `ls -l /var/lib/trvd/backups/`. Pick one; copies are named by their UTC time.
+2. Check it, read-only: `sqlite3 -readonly /var/lib/trvd/backups/trvd-20261206T030000Z.db
+   'PRAGMA integrity_check;'` must print `ok`.
+3. Warn the players and stop trvd: `trvctl server shutdown --in 300 --yes`, or at once
+   `sudo systemctl stop trvd`.
+4. Keep the current database aside, with its WAL files:
+   `sudo mkdir /var/lib/trvd/replaced && sudo mv /var/lib/trvd/trvd.db* /var/lib/trvd/replaced/`.
+5. Put the copy in place under the database's name, owned by trvd, mode 0600:
+   `sudo install -o trvd -g trvd -m 0600 /var/lib/trvd/backups/trvd-20261206T030000Z.db
+   /var/lib/trvd/trvd.db`. Do not copy a `-wal` or `-shm` file with it: a backup has none.
+6. Start trvd: `sudo systemctl start trvd`. It migrates an older copy's schema forward at start.
+   `trvctl status` and `trvctl account list` show it serving.
+7. Once the players are back and all is well, remove `/var/lib/trvd/replaced`.
+
+Everything after the copy's time is lost: logins, items, block edits, market sales, and the
+bans and reports made since. A copy from a newer trvd than the one installed does not open (trvd
+refuses a schema it does not know); install that trvd again first.
+
+## Testing a copy without stopping trvd
+
+Copy the backup again (trvd migrates a database it opens), and start a second trvd on a copy of
+trvd.yaml whose `store.db_path` names that copy, with other listen ports, another admin socket
+and `store.backup_every_h: 0`. Never point a second trvd at the live database.

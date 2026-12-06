@@ -217,21 +217,21 @@ fn the_class_adds_its_levels_records_and_15_a_level() {
         ]),
         ..ClassGear::default()
     };
-    let at_two = class_modifiers(Some(&levels), 2);
+    let at_two = class_modifiers(Some(&levels), 2, false);
     assert_eq!(at_two.len(), 3);
     assert!(at_two.iter().all(|m| m.label == CLASS_LABEL));
     assert_eq!((at_two[0].stat, at_two[0].amount), (25, 30.0));
     assert_eq!((at_two[1].stat, at_two[2].stat), (2, 0));
     // A class without level records still has its level's power rank.
     assert_eq!(
-        class_modifiers(None, 1),
+        class_modifiers(None, 1, false),
         [power_rank_modifier(15, CLASS_LABEL)]
     );
     // A base of 1,000 health is 1,300 with the first level's 30 %.
     let mut base = [0.0; STAT_COUNT];
     base[MAX_HEALTH] = 1000.0;
     let mut sheet = StatSheet::new(base);
-    sheet.set(Source::Class, class_modifiers(Some(&levels), 1));
+    sheet.set(Source::Class, class_modifiers(Some(&levels), 1, false));
     sheet.set_context(context(true));
     assert_eq!((sheet.max_health(), sheet.power_rank()), (1300.0, 15));
 }
@@ -288,7 +288,7 @@ fn modifiers_alike_are_merged_as_the_authority_s_adder_merges_them() {
     let mut base = [0.0; STAT_COUNT];
     base[MAX_HEALTH] = 1000.0;
     let mut sheet = StatSheet::new(base);
-    sheet.set(Source::Class, class_modifiers(Some(&levels), 2));
+    sheet.set(Source::Class, class_modifiers(Some(&levels), 2, false));
     sheet.set_context(context(true));
     assert_eq!(sheet.modifiers().len(), 2, "the power rank and one record");
     assert_eq!((sheet.max_health(), sheet.power_rank()), (1500.0, 30));

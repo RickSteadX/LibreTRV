@@ -10,13 +10,32 @@
 //!
 //! | RPC (component) | Payload | Request |
 //! |---|---|---|
-//! | `SetPlacement` (50) | `(vec3 block, vec3, int, int)` | [`BuildRequest::Place`] of the held block item at the first vec3; [`BuildRequest::PlaceObject`] of a held item that places an object (`libretrv_world::ObjectCatalog`), turned by the fourth parameter |
+//! | `SetPlacement` (50) | `(vec3 from, vec3 to, int rotation, int value)` | [`BuildRequest::Place`] of the held block item on the line of cells from the first vec3 to the second ([`line_cells`]), each cell's data word carrying the rotation and the value ([`tool_bits`]); [`BuildRequest::PlaceObject`] of a held item that places an object (`libretrv_world::ObjectCatalog`) on the first vec3, turned by the fourth parameter |
 //! | `DamageBlocks` (69) | `(list[vec3])` | [`BuildRequest::Damage`] of each block |
 //! | `ConfirmBlockDestruction` (69) | `(vec3)` | [`BuildRequest::Destroy`]; on a placed object's cell, its pick-up |
 //! | `SetTarget` (69) | `(vec3)` | none (no answer OBSERVED) |
 //!
 //! The world host carries a request out against libretrv-world ([`super::host::WorldHost::build`]),
 //! only within [`BUILD_REACH`] of where libretrv-world has the player.
+//!
+//! # Dragged lines
+//!
+//! The building tool places a line of blocks between `SetPlacement`'s two corners (FACT 457: the
+//! apply `FUN_14077f260`, the authority's too through `FUN_14077fbb0`): `FUN_14077ebc0` walks the
+//! cells a line from the first corner's centre to the second's crosses (`FUN_140903c60`, a voxel
+//! traversal, [`line_cells`]), at most a cap of them, `min(the player's count of the item, 20)`
+//! (`FUN_14077ef20`; INFERRED that the count is the build bag's), 1 for a block of kind 177 or an
+//! item with the component of index 0x1ED (wire 0x3DA). A line the cap or a cell's check stops
+//! before its second corner is refused whole; else every cell gets the block, with the same data
+//! word. trvd's checks of a cell are a placement's: free, within reach, a cell the player may build
+//! on ([`super::host::WorldHost::build`]). WIKI: patch 7/7/15, "click and drag".
+//!
+//! # Frameworks
+//!
+//! A framework item (`libretrv_content::tables::ItemDef::framework`) sends `SetPlacement (vec3
+//! cell, int rotation)` (FACT 457, the tool `FUN_1401330b0`); trvd builds its blueprint at once
+//! with its model origin on the cell, turned by the rotation's quarter turns as a placed object is
+//! ([`super::stamp::framework_turn`]; INFERRED both), through libretrv-world's frameworks.
 //!
 //! # Placed objects
 //!
@@ -120,18 +139,48 @@ pub(crate) const MAP_FRAME_BYTES: usize = 64 * 1024;
 /// Edge of a map chunk in blocks (FACT, s9 section 1).
 const CHUNK_EDGE: i32 = 16;
 
+/// Most cells a dragged line places (FACT 457 `FUN_14077ef20`, module docs).
+pub(crate) const MAX_LINE: usize = 20;
+
+/// The block kind a line of which is one cell (FACT 457 `FUN_14077ef20`: type 177).
+pub(crate) const SINGLE_KIND: u16 = 177;
+
+/// The component wire id whose item places one cell at a time (FACT 457 `FUN_14077ef20`: index
+/// 0x1ED, wire id twice the index).
+pub(crate) const SINGLE_COMPONENT: u64 = 0x3DA;
+
+/// The building tool's bits of a placed cell's data word, wire bits 24 to 28 (FACT 457
+/// `FUN_14077f260`, docs/research/protocol-map/world.md section 2.1).
+pub(crate) const TOOL_MASK: u32 = 0x1F00_0000;
+
 /// A build request of one player (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BuildRequest {
-    /// Place the block the held item at `item` (its prefab path) places at `pos`
-    /// ([`BlockCatalog::item_block`]).
-    Place { pos: [i32; 3], item: Bytes },
+    /// Place the block the held item at `item` (its prefab path) places
+    /// ([`BlockCatalog::item_block`]) at `pos`, or on the line from `pos` to `to` (module docs),
+    /// each cell's data word carrying `tool` in its bits 24 to 28 ([`tool_bits`]).
+    Place {
+        pos: [i32; 3],
+        item: Bytes,
+        to: Option<[i32; 3]>,
+        tool: u32,
+    },
     /// Place the object the held item at `item` places on the cell `pos`, turned by
     /// `orientation` (`SetPlacement`'s fourth parameter; module docs).
     PlaceObject {
         pos: [i32; 3],
         item: Bytes,
         orientation: i64,
+    },
+    /// Build the framework of the held item at `item` (its prefab path), the blueprint `name`, on
+    /// the cell `pos`, turned by `rotation` (module docs); `blueprint` is that blueprint once the
+    /// connection has read it off the async runtime.
+    Framework {
+        pos: [i32; 3],
+        item: Bytes,
+        rotation: i64,
+        name: String,
+        blueprint: Option<super::stamp::Loaded>,
     },
     /// Wear the blocks at `positions` down.
     Damage { positions: Vec<[i32; 3]> },
@@ -145,6 +194,7 @@ impl BuildRequest {
         match self {
             Self::Place { .. } => "place",
             Self::PlaceObject { .. } => "place object",
+            Self::Framework { .. } => "framework",
             Self::Damage { .. } => "damage",
             Self::Destroy { .. } => "destroy",
         }
@@ -170,12 +220,6 @@ fn block_of(value: &Param) -> Option<[i32; 3]> {
     ])
 }
 
-/// `SetPlacement`'s block: the first vec3 of `(vec3, vec3, int, int)` (FACT layout; the second
-/// vec3 equalled the first in 5 of the 6 S1 placements, its meaning is UNKNOWN).
-pub(crate) fn placement_block(payload: &[u8]) -> Option<[i32; 3]> {
-    placement(payload).map(|(pos, _)| pos)
-}
-
 /// `SetPlacement`'s block and its fourth parameter, the orientation (0 when it is missing or not
 /// an int). OBSERVED in S1: the ints (0, 0) with the 5 blocks, (0, 1) with the crafting station,
 /// whose spawn came turned a quarter (docs/research/s9-map-columns.md section 14).
@@ -190,6 +234,126 @@ pub(crate) fn placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
         }
         _ => None,
     }
+}
+
+/// A framework's `SetPlacement`: its cell and rotation, `(vec3, int)` (FACT 457 `FUN_1401330b0`),
+/// or the building tool's `(vec3, vec3, int, int)` read as [`placement`]; a missing int reads 0.
+pub(crate) fn framework_placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
+    match payload_params(payload)?.as_slice() {
+        [Param::Vec3(_), Param::Vec3(_), ..] => placement(payload),
+        [cell @ Param::Vec3(_), rest @ ..] => {
+            let rotation = match rest {
+                [Param::Int(rotation), ..] => *rotation,
+                _ => 0,
+            };
+            Some((block_of(cell)?, rotation))
+        }
+        _ => None,
+    }
+}
+
+/// The blueprint name of a framework's 0x324 path (its file stem: `frameworks/FW_x.blueprint`
+/// and `2024/placeables/frameworks/FW_x` both name `FW_x`, as the install's blueprints are found by
+/// stem).
+pub(crate) fn framework_name(path: &str) -> &str {
+    let stem = path.rsplit('/').next().unwrap_or(path);
+    stem.strip_suffix(".blueprint").unwrap_or(stem)
+}
+
+/// `SetPlacement`'s two corners, its rotation and its value, `(vec3, vec3, int, int)`; a missing
+/// int reads 0.
+pub(crate) fn placement_line(payload: &[u8]) -> Option<([i32; 3], [i32; 3], i64, i64)> {
+    match payload_params(payload)?.as_slice() {
+        [from @ Param::Vec3(_), to @ Param::Vec3(_), rest @ ..] => {
+            let int = |at: usize| match rest.get(at) {
+                Some(Param::Int(value)) => *value,
+                _ => 0,
+            };
+            Some((block_of(from)?, block_of(to)?, int(0), int(1)))
+        }
+        _ => None,
+    }
+}
+
+/// The building tool's bits of the data word of a cell it places turned by `rotation` with the
+/// value `value`: `(rotation & 7) << 24 | (value & 3) << 27` (FACT 457 `FUN_14077f260`; the
+/// client's own tool starts with value 3, `FUN_140778d50`).
+pub(crate) fn tool_bits(rotation: i64, value: i64) -> u32 {
+    // Masked to 3 and 2 bits, each fits.
+    ((rotation & 7) as u32) << 24 | ((value & 3) as u32) << 27
+}
+
+/// The data word of a placed cell of `material_data` with the tool's bits `tool`: the material's
+/// value in bits 0 to 23, the tool's in 24 to 28 (`(data & 0xE0FFFFFF) | tool`, FACT 457).
+pub(crate) fn placed_word(material_data: u32, tool: u32) -> u32 {
+    (material_data & !TOOL_MASK) | (tool & TOOL_MASK)
+}
+
+/// The cells a dragged line from `from` to `to` places, in order, at most `cap` (module docs):
+/// the client's own walk (FACT 457 `FUN_140903c60` with `FUN_140780050`), each cell crossed by the
+/// segment between the corners' centres, stepping along the axis whose next boundary is nearest
+/// (ties to y, then z before x). `None` when the cap stops it before `to`, as the client refuses
+/// it whole.
+pub(crate) fn line_cells(from: [i32; 3], to: [i32; 3], cap: usize) -> Option<Vec<[i32; 3]>> {
+    let mut cells: Vec<[i32; 3]> = Vec::new();
+    // The visit: false once the cap is reached, the walk then stopped.
+    let mut visit = |cell: [i32; 3]| {
+        if cells.len() >= cap {
+            return false;
+        }
+        cells.push(cell);
+        true
+    };
+    let walked = if from == to {
+        visit(from)
+    } else {
+        let start = from.map(|at| at as f32 + 0.5);
+        let end = to.map(|at| at as f32 + 0.5);
+        let delta: [f32; 3] = std::array::from_fn(|axis| end[axis] - start[axis]);
+        let length = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
+        let direction = delta.map(|d| d / length);
+        let step = direction.map(|d| if d >= 0.0 { 1 } else { -1 });
+        let mut cell = from;
+        let mut next: [f32; 3] = std::array::from_fn(|axis| {
+            let edge = cell[axis] + i32::from(step[axis] > 0);
+            if direction[axis] == 0.0 {
+                f32::MAX
+            } else {
+                (edge as f32 - start[axis]) / direction[axis]
+            }
+        });
+        let span: [f32; 3] = std::array::from_fn(|axis| {
+            if direction[axis] == 0.0 {
+                f32::MAX
+            } else {
+                step[axis] as f32 / direction[axis]
+            }
+        });
+        let mut walked = visit(cell);
+        while walked {
+            let axis = if next[0] < next[1] {
+                if next[2] <= next[0] { 2 } else { 0 }
+            } else if next[2] <= next[1] {
+                2
+            } else {
+                1
+            };
+            next[axis] += span[axis];
+            cell[axis] += step[axis];
+            let past = if step[axis] > 0 {
+                cell[axis] > to[axis]
+            } else {
+                cell[axis] < to[axis]
+            };
+            if past {
+                break;
+            }
+            walked = visit(cell);
+        }
+        walked
+    };
+    let short = cells.len() == cap && cells.last() != Some(&to);
+    (walked && !short).then_some(cells)
 }
 
 /// Quarter turns of a placed object from `SetPlacement`'s orientation int (module docs).
@@ -329,16 +493,17 @@ mod tests {
             Param::Int(3),
         ]);
         assert!((17..=24).contains(&place.len()), "{}", place.len());
-        assert_eq!(placement_block(&place), Some([70, 91, -12]));
         assert_eq!(placement(&place), Some(([70, 91, -12], 3)));
+        let line = placement_line(&place);
+        assert_eq!(line, Some(([70, 91, -12], [69, 91, -10], 0, 3)));
         // Without the ints the orientation is 0.
         let bare = payload(&[Param::Vec3([1, 2, 3]), Param::Vec3([1, 2, 3])]);
         assert_eq!(placement(&bare), Some(([1, 2, 3], 0)));
         assert_eq!(quarter_turns(1), 1);
         assert_eq!(quarter_turns(5), 1);
         assert_eq!(quarter_turns(-1), 3);
-        assert_eq!(placement_block(&payload(&[Param::Vec3([1, 2, 3])])), None);
-        assert_eq!(placement_block(b"\x00"), None);
+        assert_eq!(placement_line(&payload(&[Param::Vec3([1, 2, 3])])), None);
+        assert_eq!(placement_line(b"\x00"), None);
         // DamageBlocks (list[vec3])·00: `16 02 01 10 <x y z> 00`.
         let damage = [
             0x16, 0x02, 0x01, 0x10, 0x80, 0x01, 0xa0, 0x01, 0x81, 0x01, 0x00,
@@ -360,6 +525,65 @@ mod tests {
             None
         );
         assert_eq!(target_block(&payload(&[Param::text("")])), None);
+    }
+
+    #[test]
+    fn a_frameworks_placement_and_blueprint_name_read() {
+        let short = payload(&[Param::Vec3([3, 4, 5]), Param::Int(2)]);
+        assert_eq!(framework_placement(&short), Some(([3, 4, 5], 2)));
+        let bare = payload(&[Param::Vec3([3, 4, 5])]);
+        assert_eq!(framework_placement(&bare), Some(([3, 4, 5], 0)));
+        let long = payload(&[
+            Param::Vec3([3, 4, 5]),
+            Param::Vec3([3, 4, 5]),
+            Param::Int(0),
+            Param::Int(1),
+        ]);
+        assert_eq!(framework_placement(&long), Some(([3, 4, 5], 1)));
+        assert_eq!(
+            framework_name("frameworks/FW_undead_tree_large.blueprint"),
+            "FW_undead_tree_large"
+        );
+        assert_eq!(
+            framework_name("2024/placeables/frameworks/FW_wrestling_ring"),
+            "FW_wrestling_ring"
+        );
+    }
+
+    #[test]
+    fn a_drag_walks_the_clients_line_and_is_refused_past_its_cap() {
+        let line = payload(&[
+            Param::Vec3([0, 5, 0]),
+            Param::Vec3([6, 5, 0]),
+            Param::Int(2),
+            Param::Int(3),
+        ]);
+        assert_eq!(placement_line(&line), Some(([0, 5, 0], [6, 5, 0], 2, 3)));
+        assert_eq!(tool_bits(2, 3), 0x1A00_0000);
+        assert_eq!(placed_word(0xFF2C_7001, tool_bits(2, 3)), 0xFA2C_7001);
+        // Seven cells along x, in order.
+        let cells = line_cells([0, 5, 0], [6, 5, 0], 20).unwrap();
+        assert_eq!(cells, (0..7).map(|x| [x, 5, 0]).collect::<Vec<_>>());
+        // Backwards too, and a single cell.
+        assert_eq!(line_cells([2, 0, 0], [0, 0, 0], 3).unwrap().len(), 3);
+        assert_eq!(line_cells([1, 2, 3], [1, 2, 3], 1), Some(vec![[1, 2, 3]]));
+        // A cap short of the second corner refuses the whole line.
+        assert_eq!(line_cells([0, 5, 0], [6, 5, 0], 5), None);
+        assert_eq!(
+            line_cells([0, 5, 0], [6, 5, 0], 7).map(|c| c.len()),
+            Some(7)
+        );
+        assert_eq!(line_cells([0, 0, 0], [0, 0, 0], 0), None);
+        // A diagonal crosses through edges: the tie steps y before x, so each cell touches the last.
+        let diagonal = line_cells([0, 0, 0], [2, 2, 0], 20).unwrap();
+        assert_eq!(
+            diagonal,
+            [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 2, 0], [2, 2, 0]]
+        );
+        for pair in diagonal.windows(2) {
+            let steps: i32 = (0..3).map(|i| (pair[1][i] - pair[0][i]).abs()).sum();
+            assert_eq!(steps, 1);
+        }
     }
 
     #[test]

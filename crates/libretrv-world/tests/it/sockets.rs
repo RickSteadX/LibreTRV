@@ -310,3 +310,16 @@ fn a_gem_trashed_from_its_slot_takes_its_stats() {
     );
     assert_eq!(stood(&t), before);
 }
+
+/// An empowered gem, bound to no class (0x2D2 f2 −1), is worn once socketed
+/// (`Registry::class_gems`), which the engine runs when its power is ready.
+#[test]
+fn an_empowered_all_class_gem_socketed_is_worn() {
+    let mut t = harness();
+    alice_and_bob(&mut t);
+    assert!(t.registry.class_gems(SessionId(1)).is_empty());
+    t.registry.socket_gem(SessionId(1), 2, 2, BAG).unwrap();
+    let worn = t.registry.class_gems(SessionId(1));
+    let worn: Vec<&str> = worn.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(worn, [SWAP]);
+}

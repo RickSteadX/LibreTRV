@@ -4994,7 +4994,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
 
 /// A player's turret's bullet wears no block; its owner's, or a mob's turret's, wears the wall.
 #[test]
-fn a_players_turrets_bullet_wears_no_block_but_its_owners_and_a_mobs_turrets_do() {
+fn a_players_turrets_bullet_wears_no_block_but_its_owners_a_mobs_turrets_and_a_mobs_own_do() {
     const MATE_BULLET: &str = "abilities/test/mate_bullet";
     let mut mate = projectile(MATE_BULLET, 0x40F, None, hit(100, ""), 0.0);
     if let Some(projectile) = &mut mate.projectile {
@@ -5016,16 +5016,26 @@ fn a_players_turrets_bullet_wears_no_block_but_its_owners_and_a_mobs_turrets_do(
         (alice, Some(own), 19),
     ];
     rig.wall(&rows.map(|(_, _, z)| [4, 33, z]));
+    rig.wall(&[[4, 33, 22]]);
     let mut events = Vec::new();
+    let bullet = |caster, parent, z: i32| EntitySpawn {
+        parent,
+        velocity: [25.0, 0.0, 0.0],
+        life: Some(1.0),
+        ..EntitySpawn::new(MATE_BULLET, [1.5, 33.5, z as f32 + 0.5], caster)
+    };
     for (caster, parent, z) in rows {
-        let spawn = EntitySpawn {
-            parent,
-            velocity: [25.0, 0.0, 0.0],
-            life: Some(1.0),
-            ..EntitySpawn::new(MATE_BULLET, [1.5, 33.5, z as f32 + 0.5], caster)
-        };
-        events.extend(rig.spawn(spawn, 0));
+        events.extend(rig.spawn(bullet(caster, parent, z), 0));
     }
+    // A mob's own bullet, which carries its swing (`Sim::mob_shot`), wears as its mob.
+    let swing = Some(hit(100, "").hit);
+    events.extend(rig.spawn(
+        EntitySpawn {
+            swing,
+            ..bullet(mob, None, 22)
+        },
+        0,
+    ));
     for ms in (40..=200).step_by(40) {
         events.extend(rig.tick(ms));
     }
@@ -5036,7 +5046,8 @@ fn a_players_turrets_bullet_wears_no_block_but_its_owners_and_a_mobs_turrets_do(
             _ => None,
         })
         .collect();
-    assert_eq!(worn, BTreeMap::from([(13, alice), (16, mob)]), "{events:?}");
+    let want = BTreeMap::from([(13, alice), (16, mob), (22, mob)]);
+    assert_eq!(worn, want, "{events:?}");
 }
 
 /// A turret never shoots while its `Shoot` gate finds no line to its target (FACT `FUN_140700920`).
@@ -10740,7 +10751,8 @@ fn a_players_knockback_guard_stops_a_mobs_push_and_lifts_by_its_knock_up_alone()
     let uses = vec![item_burst(&path("guard")), capped];
     let mut rig = Rig::new(uses, vec![guard("guard", -1.0), guard("capped", 0.5)]);
     let abilities = &rig.view().content().abilities;
-    assert!(abilities.engine_ready(BURST) && !abilities.engine_ready(&path("capped_cast")));
+    // A guard with a capacity runs too, and goes once its hits reach it (`effects::shield`).
+    assert!(abilities.engine_ready(BURST) && abilities.engine_ready(&path("capped_cast")));
     let alice = rig.join_seeded(1, |mut seed| {
         seed.base_stats[MAX_HEALTH] = 10_000.0;
         seed
@@ -12777,8 +12789,7 @@ fn a_player_out_of_play_has_no_cubes_of_a_drop() {
     let die = |rig: &mut Rig, session| {
         let at = rig.at(0);
         let players = &mut rig.instance().sim.players;
-        players.get_mut(&SessionId(session)).unwrap().death =
-            Some(crate::instance::Death { at, allowed: false });
+        players.get_mut(&SessionId(session)).unwrap().death = Some(crate::instance::Death::at(at));
     };
     die(&mut rig, 4);
     let told = urn_burst(&mut rig, alice, 0.5, 10);
@@ -13371,7 +13382,9 @@ fn the_doubloons_component_finders_read_and_turn_the_plunderbuss_alone_ready() {
     let own = [("fuelupgrade".to_owned(), TagOwner::Searcher)];
     assert!(users.iter().all(|(_, names)| names == &own));
     // And First Mate, its gem's and the dead cannon2, whose turrets' hides run, and
-    // Man o' War and its gem's, whose turrets throw.
+    // Man o' War and its gem's, whose turrets throw. The turret's own throw is ready too, held
+    // and as its brain's use, now that a mob's throw runs its slow (BrainThrow::runs_on_mob;
+    // its 0x72 f10 is 0.5 in 103-457 and 103-475 alike, and a turret stands).
     let turned = turned_ready(&real, |reach| reach.iter().any(|p| !named(p).is_empty()));
     let items = [
         "cannon",
@@ -13379,13 +13392,16 @@ fn the_doubloons_component_finders_read_and_turn_the_plunderbuss_alone_ready() {
         "cannon_bomb",
         "man_o_war",
         "man_o_war_bomb",
+        "man_o_war_effect_turret_shoot",
         "passive_spawndoubloon",
     ];
     assert_eq!(
         turned.uses,
         items.map(|item| format!("abilities/piratelord/{item}"))
     );
-    assert!(turned.brain.is_empty() && turned.own.is_empty());
+    let shoot = "abilities/piratelord/man_o_war_effect_turret_shoot";
+    assert_eq!(turned.brain, [shoot]);
+    assert!(turned.own.is_empty());
 }
 
 // one removal time, a minion's hide, the PvP and PvE-only effects
@@ -19404,7 +19420,7 @@ fn a_jump_or_a_placed_block_stops_the_players_energy_regen_for_1_5_s() {
     let at = BlockPos::new(6, 33, 6);
     let placed = rig
         .registry
-        .place_held_block(SessionId(3), at, Block::Palette(STONE), block)
+        .place_held_block(SessionId(3), at, Block::Palette(STONE), block, None)
         .unwrap();
     assert!(placed.change.is_some());
     for session in [1, 3] {
@@ -19717,7 +19733,7 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         }
     }
     eprintln!("ready prefabs whose told state moves (why, reached from): {ready:?}");
-    // The gems' too, none worn yet (`Registry::class_gems`): the kill aura's stats child, untold
+    // The gems' too (worn, `Registry::class_gems`): the kill aura's stats child, untold
     // as the goldens show it (OBSERVED: 0 adds against its blast's 9, four Boomeranger probes).
     let gems = (real.items.under("")).filter(|item| item.gem.is_some());
     let gem_reach = gems.filter_map(|item| Some(prefabs.reach(uses.get(&item.path)?.reaches())));
@@ -19745,8 +19761,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // and drain and its clone's drain (unlisted), Force Flash's pulse of a transient tag alone
     // (unlisted), the Vanguardian's stance boost and the Solarion's five Prismatic Burst stats,
     // fuel tiers' stats children, the Dino Tamer's two mounts' stats children, the subclass
-    // passives' stats children (the Bard's and the Knight's mount tiers), and the all-class
-    // Pyrodisc gems' aura stats, which trvd does not socket.
+    // passives' stats children (the Bard's and the Knight's mount tiers), the all-class
+    // Pyrodisc gems' aura stats, which trvd does not socket, and the lucky allies' coin and
+    // pinzoin pulses of a transient tag alone (unlisted), worn with their lists.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -19757,6 +19774,8 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/crimefighter/super_buff_melee_spawn_effects".into(),
         "abilities/dinotamer/dinomount_effect_stats".into(),
         format!("{idol}_lifetime_short"),
+        "abilities/equipment/proc_coin_aoe_splitter".into(),
+        "abilities/equipment/proc_pinzoin_aoe_splitter".into(),
         "abilities/gems/increase_attack_speed".into(),
         "abilities/gems/npcdeath_damage_aura_stats".into(),
         "abilities/lunarlancer/revamp/madness_effect_stats".into(),

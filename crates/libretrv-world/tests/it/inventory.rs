@@ -1678,3 +1678,99 @@ fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
         .remove_object(&mut t.store, SessionId(1), cell, now)
         .unwrap();
 }
+
+/// The Ego Potion's use (FACT, the install: `item/consumable/head_big` spawns
+/// `effects/effect_head_big`, a unique 0x156 of factor 3 with s1 f6 for 60 s): it takes one and
+/// scales its player's head, not its body, until its time runs out; a second use while it runs is
+/// answered `OnBlocked (true, "")` and takes nothing (FACT `FUN_140675090`, `FUN_140138e00`).
+#[test]
+fn an_ego_potion_scales_the_head_for_its_time_and_a_second_use_while_it_runs_is_blocked() {
+    use libretrv_content::tables::{Effect, EffectBase, EffectDetail, Prefab, Prefabs, prefab_key};
+    const EGO: &str = "item/consumable/zq_head_big";
+    const BIG_HEAD: &str = "effects/zq_effect_head_big";
+    let base = EffectBase {
+        world_check: true,
+        duration: 60.0,
+        player_factor: 1.0,
+        unique: true,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let detail = EffectDetail::Resize {
+        factor: 3.0,
+        other_parts: true,
+    };
+    let big_head = Prefab {
+        path: prefab_key(BIG_HEAD),
+        components: vec![0x156, 0x104],
+        effect: Some(Effect {
+            component: 0x156,
+            base,
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let ego = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        components: vec![0x00, 0x62, 0x68, 0x31C],
+        spawns: vec![BIG_HEAD.into()],
+        ..ItemDef::new(EGO)
+    };
+    let mut items = items().items;
+    items.push(ego);
+    let content = Arc::unwrap_or_clone(content()).with_items(ItemCatalog::from_items(items));
+    let content = Arc::new(content.with_prefabs(Prefabs::from_prefabs([big_head])));
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let alice = t.account("Alice");
+    let entity = joined_entity(&t.join(1, alice), 1);
+    let world = hub(&t.registry);
+    let start = Instant::now();
+    let loot = drop_for(1, vec![ItemStack::new(EGO, 2)]);
+    t.registry.drop_loot(world, loot, start).unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let potion = inventory.container(ContainerKind::Adventure).unwrap();
+    let potion = i64::try_from(potion.get(0).unwrap().item.id.0).unwrap();
+    assert!(t.registry.effect_use_of(SessionId(1), potion));
+    let head = |events: &[libretrv_world::Outgoing]| {
+        events.iter().find_map(|out| match out.event {
+            WorldEvent::PlayerHeadResized { player, factor } if player == entity => Some(factor),
+            _ => None,
+        })
+    };
+    let resized = |events: &[libretrv_world::Outgoing]| {
+        (events.iter()).any(|out| matches!(out.event, WorldEvent::PlayerResized { .. }))
+    };
+    let used = (t.registry)
+        .use_effect_item(SessionId(1), potion, start)
+        .unwrap();
+    assert_eq!(head(&used), Some(3.0));
+    assert!(!resized(&used), "the body keeps its size");
+    let count = |t: &Harness| t.registry.inventory(SessionId(1)).unwrap().count_of(EGO);
+    assert_eq!(count(&t), 1);
+    let again = start + Duration::from_secs(30);
+    let blocked = (t.registry)
+        .use_effect_item(SessionId(1), potion, again)
+        .unwrap();
+    let answers: Vec<_> = (blocked.iter())
+        .filter_map(|out| match &out.event {
+            WorldEvent::ConsumableBlocked {
+                applied, reason, ..
+            } => Some((*applied, reason.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [(true, String::new())]);
+    assert_eq!(head(&blocked), None);
+    assert_eq!(count(&t), 1, "the item stays");
+    assert_eq!(
+        head(&t.registry.tick(start + Duration::from_secs(59))),
+        None
+    );
+    assert_eq!(
+        head(&t.registry.tick(start + Duration::from_secs(61))),
+        Some(1.0)
+    );
+}

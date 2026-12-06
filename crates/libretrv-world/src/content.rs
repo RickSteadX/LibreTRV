@@ -68,6 +68,15 @@ pub struct WorldContent {
     /// The collectables' mastery multipliers ([`Multipliers`]); every key at 1 unless read or
     /// given.
     pub multipliers: Multipliers,
+    /// The Geode mastery track ([`MasteryTable`], [`crate::stats::Source::GeodeMastery`]); empty
+    /// unless read or given, when no Geode level gives anything.
+    pub geode_mastery: MasteryTable,
+    /// The collectables' Geode mastery multipliers; every key at 1 unless read or given (the
+    /// install's give a key it does not list 0).
+    pub geode_multipliers: Multipliers,
+    /// The PvP track, Battle Level ([`MasteryTable`], [`crate::stats::Source::PvpMastery`]); empty
+    /// unless read or given, when no Battle Level gives anything.
+    pub pvp_mastery: MasteryTable,
     /// The loot pools' styles by item type, each appearance's type its item type's where it
     /// names none, which an admin's random piece draws its look from; empty unless read or given.
     pub styles: BTreeMap<i64, Vec<Appearance>>,
@@ -195,6 +204,9 @@ pub struct WorldContent {
     /// ([`NpcStores`]): a placed store trvd has no catalog for is not shown; empty unless read or
     /// given.
     pub npc_stores: Arc<NpcStores>,
+    /// The conveyances that put their rider in a form on foot
+    /// ([`crate::conveyance_forms`]); none unless read or given.
+    pub forms: crate::conveyance_forms::ConveyanceForms,
 }
 
 impl WorldContent {
@@ -214,6 +226,9 @@ impl WorldContent {
             power_ranks: PowerRankTable::default(),
             mastery: MasteryTable::default(),
             multipliers: Multipliers::default(),
+            geode_mastery: MasteryTable::default(),
+            geode_multipliers: Multipliers::default(),
+            pvp_mastery: MasteryTable::default(),
             styles: BTreeMap::new(),
             style_groups: BTreeMap::new(),
             names: BTreeMap::new(),
@@ -260,6 +275,7 @@ impl WorldContent {
             activities: Arc::default(),
             npc_brains: Arc::default(),
             npc_stores: Arc::default(),
+            forms: crate::conveyance_forms::ConveyanceForms::default(),
         }
     }
 
@@ -483,6 +499,21 @@ impl WorldContent {
         self
     }
 
+    /// This content with `mastery` as its Geode mastery track and `multipliers` as its
+    /// multipliers.
+    #[must_use]
+    pub fn with_geode_mastery(mut self, mastery: MasteryTable, multipliers: Multipliers) -> Self {
+        (self.geode_mastery, self.geode_multipliers) = (mastery, multipliers);
+        self
+    }
+
+    /// This content with `mastery` as its PvP track, Battle Level.
+    #[must_use]
+    pub fn with_pvp_mastery(mut self, mastery: MasteryTable) -> Self {
+        self.pvp_mastery = mastery;
+        self
+    }
+
     /// This content with `ranks` as its power rank table.
     #[must_use]
     pub fn with_power_ranks(mut self, ranks: PowerRankTable) -> Self {
@@ -495,6 +526,16 @@ impl WorldContent {
     /// every other table the world needs from the user's install; only archive files are read,
     /// through libretrv-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
+        Self::from_install_with(install, locale, Vec::new())
+    }
+
+    /// [`WorldContent::from_install`] with `effects` in its table of prefabs too, and what they
+    /// reach: the effects the host puts on players itself (trvd's event calendar's).
+    pub fn from_install_with(
+        install: &Install,
+        locale: &str,
+        effects: Vec<String>,
+    ) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
         let items = tables::load_placeable_items(install)?;
@@ -552,8 +593,16 @@ impl WorldContent {
         let data = Arc::clone(crate::data::Data::builtin());
         let recipes = RecipeBook::load(install)?;
         let progression = ProgressionSystems::load(install)?;
+        let claims = Claims::load(install)?;
         let roots = world_prefabs(&data, &catalog, &recipes, &progression, &fishing);
-        let (mut abilities, prefabs) = AbilityUses::load(install, &catalog, roots)?;
+        let forms = crate::conveyance_forms::ConveyanceForms::builtin();
+        let roots = roots
+            .into_iter()
+            .chain(paragon_prefabs(&class_gear, &claims, &catalog))
+            .chain(effects)
+            .chain(forms.roots());
+        let (mut abilities, mut prefabs) = AbilityUses::load(install, &catalog, roots)?;
+        forms.apply(&mut abilities, &mut prefabs);
         crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
         // What a wear leaves off of a flask the engine runs by its use alone
         // (`Instance::put_on_worn`).
@@ -621,7 +670,6 @@ impl WorldContent {
         let lootboxes = LootboxBook::load(&catalog, &gem_tiers, LootboxData::builtin());
         let auras = AuraBook::load(install);
         let professions = Professions::load(install)?;
-        let claims = Claims::load(install)?;
         let star_bar = StarBarTiers::load(install)?;
         let floor_sets = FloorSets::load(install)?;
         let shot_keys = ShotKeys::load(install, &abilities);
@@ -664,6 +712,9 @@ impl WorldContent {
             power_ranks,
             mastery,
             multipliers: Multipliers::load(install)?,
+            geode_mastery: MasteryTable::load_geode(install)?,
+            geode_multipliers: Multipliers::load_geode(install)?,
+            pvp_mastery: MasteryTable::load_pvp(install)?,
             styles,
             style_groups,
             names,
@@ -713,6 +764,7 @@ impl WorldContent {
             activities: Arc::new(Activities::load(install)?),
             npc_brains: Arc::new(NpcBrains::load(install)?),
             npc_stores: Arc::new(NpcStores::load(install)?),
+            forms: forms.clone(),
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -858,9 +910,12 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 /// the dungeon props, the Shadow Tower vaults' loot items, the community chests, the allies of
 /// the item catalog and the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects (the
-/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the effects the
-/// progression systems' upgrades put on ([`crate::progression`]) and each fishing pole's cast:
-/// its projectile, explosion and bobber, which the world spawns itself ([`crate::fishing`]).
+/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the piñatas the
+/// auto-use items' picks birth ([`crate::adventures::Bonus::spawns`]), the club fixtures' worn
+/// effects ([`crate::club_fixtures::FixtureDef::effects`]), the effects the
+/// progression systems' upgrades put on ([`crate::progression`]), the donations' and weekly net
+/// boxes' use effects ([`crate::lootbox::donated`]) and each fishing pole's cast: its projectile,
+/// explosion and bobber, which the world spawns itself ([`crate::fishing`]).
 fn world_prefabs(
     data: &crate::data::Data,
     catalog: &ItemCatalog,
@@ -879,6 +934,10 @@ fn world_prefabs(
         Prop::Vault,
     ]);
     let floors = crate::tower::TowerData::builtin().floors.iter();
+    // The piñatas the auto-use items' picks birth (`crate::adventures::Bonus::spawns`).
+    let picks = &crate::adventures::AdventuresData::builtin().bonus;
+    let donated = (catalog.items.iter())
+        .filter(|item| crate::lootbox::donates(&libretrv_content::tables::prefab_key(&item.path)));
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
@@ -893,11 +952,23 @@ fn world_prefabs(
                 .filter_map(|item| item.ally_npc.clone()),
         )
         .chain(catalog.items.iter().flat_map(|item| item.spawns.clone()))
+        // What a conveyance's rider holds (`Registry::ride_abilities`): the Uplands' glide
+        // reduction immunity of some mounts and wings lies outside the abilities' folder.
+        .chain((catalog.items.iter()).flat_map(|item| item.riding_abilities.clone()))
+        // What every player in an official zone wears (`crate::zone_effects`).
+        .chain(crate::worlds::official::AdventureWorlds::builtin().player_effects())
         .chain(data.player_jump_effects().iter().cloned())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain(crate::gearcraft::splitters())
+        .chain(picks.values().filter_map(|pick| pick.spawns.clone()))
+        .chain(
+            crate::club_fixtures::data()
+                .effect_paths()
+                .map(str::to_owned),
+        )
         .chain(progression.effect_paths().into_iter().map(str::to_owned))
+        .chain(donated.flat_map(|item| item.use_effects.clone()))
         .chain(fishing.poles.values().flat_map(|pole| {
             [&pole.projectile, &pole.explosion, &pole.bobber]
                 .into_iter()
@@ -905,6 +976,25 @@ fn world_prefabs(
                 .cloned()
         }))
         .collect()
+}
+
+/// The use effects of the items the classes' Paragon claims give (`ClassGear::paragon`), which a
+/// Paragon level gives as what they give (the world host's `paragon`).
+fn paragon_prefabs<'a>(
+    class_gear: &'a BTreeMap<String, ClassGear>,
+    claims: &'a Claims,
+    catalog: &'a ItemCatalog,
+) -> impl Iterator<Item = String> + 'a {
+    let rewards = class_gear.values().map(|gear| &gear.paragon);
+    let keys = rewards.flat_map(|paragon| {
+        let levels = paragon.levels.values().flatten();
+        levels.chain(&paragon.every).chain(&paragon.prime)
+    });
+    let items = keys
+        .filter_map(|key| claims.get(key))
+        .flat_map(|claim| &claim.items);
+    let used = items.filter_map(|(item, _)| catalog.get(item));
+    used.flat_map(|def| def.use_effects.iter().cloned())
 }
 
 /// The styles of `pools` by the item type each pool is of, its file named after the type's

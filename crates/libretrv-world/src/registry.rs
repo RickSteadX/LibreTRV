@@ -26,7 +26,7 @@ use std::time::Instant;
 use libretrv_content::tables::{DamageInfo, Modifier, SPROUT_KIND};
 use libretrv_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
-    ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
+    ProfileMeta, ProtectedArea, Store, StoreError, World, WorldId, WorldKind,
 };
 use serde_json::{Map, Value};
 use tracing::{debug, error, info, warn};
@@ -51,12 +51,12 @@ use crate::instance::{
 };
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY, Sweep};
 use crate::loot::{ItemStack, LootDrop};
-use crate::loot_tags::{Drawn, RollAt};
+use crate::loot_tags::{Drawn, LootTags, RollAt};
 use crate::mobs::{MobSeed, MobView};
 use crate::new_start::{self, NewStart};
 use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
 use crate::pads::Pads;
-use crate::progress::Progress;
+use crate::progress::{Progress, Track};
 use crate::provisional;
 use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
 use crate::terrain::FlatTerrain;
@@ -206,6 +206,25 @@ impl WorldFactory for FlatWorlds {
     }
 }
 
+/// The event bonuses of the worlds' own rules (trvd's calendar, data/events.yaml `bonuses`):
+/// none by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bonuses {
+    /// A broken ore gives its own item twice (FACT language row "DOUBLE ORE"; ours, the ore's
+    /// own item, not its rolls).
+    pub double_ore: bool,
+    /// Every weekday's bonus is on, a Bonus Week's: a loot roll of some weekdays holds every day
+    /// ([`crate::loot_tags::Roll::days`]; WIKI Bonus Bonanza, every Daily Bonus at once).
+    pub every_day: bool,
+    /// Each player's piñata roll is drawn twice (FACT "DOUBLE PINATA"; ours, two draws).
+    pub double_pinata: bool,
+    /// A Marketplace listing takes no fee (OBSERVED S1's `auctionlistingfee_free`).
+    pub free_listing: bool,
+    /// Every kill's and quest's experience +100 % of its base, beside the ExperienceBoost
+    /// modifiers (FACT "+100% Base Experience"; OBSERVED tf: no stat row told, server-side).
+    pub bonus_xp: bool,
+}
+
 /// Registry settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistryOptions {
@@ -293,6 +312,12 @@ pub struct PlayerSeed {
     /// The player's TRV mastery level ([`crate::progress::Mastery`]), whose power rank its stats
     /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
     pub mastery: u32,
+    /// The player's Geode mastery level, whose power rank and Light its stats hold
+    /// ([`crate::stats::Source::GeodeMastery`]); 0, none, by [`PlayerSeed::new`].
+    pub geode_mastery: u32,
+    /// The player's Battle Level, whose BattleFactor its stats hold
+    /// ([`crate::stats::Source::PvpMastery`]); 0, none, by [`PlayerSeed::new`].
+    pub pvp_mastery: u32,
     /// The account's privilege level ([`Registry::set_privilege`]); 0, a player's, by
     /// [`PlayerSeed::new`].
     pub privilege: i64,
@@ -352,6 +377,8 @@ impl PlayerSeed {
             daily_bonus: Vec::new(),
             club_fixtures: Vec::new(),
             mastery: 0,
+            geode_mastery: 0,
+            pvp_mastery: 0,
             privilege: 0,
             columns: true,
             progress: BTreeMap::new(),
@@ -460,6 +487,20 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_mastery(mut self, level: u32) -> Self {
         self.mastery = level;
+        self
+    }
+
+    /// This seed at Geode mastery `level` (see [`PlayerSeed::geode_mastery`]).
+    #[must_use]
+    pub fn with_geode_mastery(mut self, level: u32) -> Self {
+        self.geode_mastery = level;
+        self
+    }
+
+    /// This seed at Battle Level `level` (see [`PlayerSeed::pvp_mastery`]).
+    #[must_use]
+    pub fn with_pvp_mastery(mut self, level: u32) -> Self {
+        self.pvp_mastery = level;
         self
     }
 
@@ -836,10 +877,22 @@ pub struct Registry {
     deaths: bool,
     /// What a move below the world does ([`Registry::set_void_rescue`]).
     void_rescue: crate::void_rescue::VoidRescue,
+    /// The event bonuses on in every world ([`Registry::set_bonuses`]).
+    bonuses: Bonuses,
+    /// The yearly events' loot on today ([`Registry::set_holiday_loot`]).
+    holiday_loot: Arc<[crate::loot_tags::Roll]>,
+    /// A lootbox table drawn as one item instead ([`Registry::set_featured`]).
+    pub(crate) featured: Option<(String, String)>,
+    /// What the event item cleanup takes from a joining player ([`Registry::set_expired`]).
+    expired: Arc<crate::inventory::Expired>,
     /// The item carry limits ([`Registry::set_item_limits`]).
     item_limits: crate::item_limits::ItemLimits,
     /// The accounts of a privilege the carry limits pass ([`Registry::set_privilege`]).
     unlimited: BTreeSet<AccountId>,
+    /// Each account's carry limit expansions ([`Registry::set_expansions`]).
+    expansions: BTreeMap<AccountId, crate::item_limits::Expansions>,
+    /// The titles each account owns and wears, as the host says ([`Registry::set_titles`]).
+    titles: BTreeMap<AccountId, crate::requirements::HeldTitles>,
     /// Inventory changes not yet written, by account.
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
     /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
@@ -898,6 +951,54 @@ pub enum Act {
         /// The mob's tags.
         tags: Vec<String>,
     },
+    /// Loot pieces Magic Find tried were dealt to it (`Registry::drop_each`).
+    PiecesDealt {
+        /// How many.
+        pieces: u32,
+        /// Those dealt after the last Magic Find raised, when it raised any.
+        after_raise: Option<u32>,
+    },
+    /// An upgrade at the Gem Forge took stats of a gem that counts ([`crate::gems::counts_full`])
+    /// to 100 % (`crate::forge`).
+    GemStatsFull {
+        /// The stats that went to 100 %.
+        stats: u32,
+        /// Whether the gem's last stat below 100 % went with them.
+        whole: bool,
+    },
+    /// It cleared a floor of a delve at a depth. Nothing notes it before trvd serves the delve
+    /// world (type 17), whose floors note it through [`Registry::note_act`].
+    DelveCleared {
+        /// The delve's kind.
+        kind: DelveKind,
+        /// The floor's depth.
+        depth: u32,
+    },
+    /// It completed a five-star (rank 5) dungeon, within its time limit or not. Nothing notes it
+    /// before trvd serves the five-star dungeons.
+    FiveStarCleared {
+        /// Whether it beat the time limit (FACT `$Metrics_DungeonsRank5Bonus`, "Rank 5 Dungeons
+        /// Completed in Time Limit").
+        in_time: bool,
+    },
+    /// It completed a wave of a five-star dungeon's waves. Nothing notes it before trvd serves
+    /// them.
+    FiveStarWave {
+        /// The wave, from 1.
+        wave: u32,
+    },
+}
+
+/// A delve's kind (FACT, the delve boards' kinds: 0 public, 1 private, 2 challenge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelveKind {
+    /// From the hub's Public Delve Queue.
+    Public,
+    /// Through a private gateway.
+    Private,
+    /// The week's Challenge Delve.
+    Challenge,
 }
 
 /// The worlds trvd serves, each in a registry of its own on a thread of its own: trvd keeps
@@ -909,7 +1010,13 @@ pub enum Act {
 pub struct ServedWorlds {
     served: Arc<std::sync::RwLock<BTreeSet<WorldId>>>,
     kept: Arc<Mutex<BTreeMap<WorldId, crate::instance::Keepsake>>>,
+    /// Each account's game day and its finds of the daily loot rolls that day, by item
+    /// ([`crate::loot_tags::Roll::daily`]): counted across worlds, forgotten at a restart (ours).
+    finds: Arc<Mutex<BTreeMap<AccountId, DayFinds>>>,
 }
+
+/// A game day and the finds of the daily loot rolls that day, by item ([`ServedWorlds`]).
+type DayFinds = (i64, BTreeMap<String, u32>);
 
 impl ServedWorlds {
     /// `world` is served.
@@ -945,6 +1052,23 @@ impl ServedWorlds {
 
     fn kept(&self) -> std::sync::MutexGuard<'_, BTreeMap<WorldId, crate::instance::Keepsake>> {
         (self.kept.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `account`'s finds of the daily loot rolls on game `day`, by item.
+    pub(crate) fn finds_on(&self, account: AccountId, day: i64) -> BTreeMap<String, u32> {
+        let finds = (self.finds.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let today = finds.get(&account).filter(|(on, _)| *on == day);
+        today.map(|(_, found)| found.clone()).unwrap_or_default()
+    }
+
+    /// `account` found `item` of a daily loot roll once more on game `day`.
+    pub(crate) fn found(&self, account: AccountId, day: i64, item: &str) {
+        let mut finds = (self.finds.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (on, found) = finds.entry(account).or_default();
+        if *on != day {
+            (*on, *found) = (day, BTreeMap::new());
+        }
+        *found.entry(item.to_owned()).or_default() += 1;
     }
 }
 
@@ -1030,6 +1154,17 @@ fn free_name(store: &mut Store, base: &str) -> Result<String, WorldError> {
         name = format!("{base}-{n}");
     }
     Ok(name)
+}
+
+/// What an overflow world is made beside ([`Registry::overflow_world`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    /// The hub logins go to.
+    Hub,
+    /// The adventure world of a tier.
+    Tier(ZoneLevel),
+    /// The Sky Realm.
+    Sky,
 }
 
 /// Whether `suffix` is one or more `-<n>`, as [`free_name`] appends.
@@ -1230,8 +1365,14 @@ impl Registry {
             dice: Dice::default(),
             deaths: true,
             void_rescue: crate::void_rescue::VoidRescue::default(),
+            bonuses: Bonuses::default(),
+            holiday_loot: Arc::from([]),
+            featured: None,
+            expired: Arc::default(),
             item_limits: crate::item_limits::ItemLimits::default(),
             unlimited: BTreeSet::new(),
+            expansions: BTreeMap::new(),
+            titles: BTreeMap::new(),
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
             new_start: None,
@@ -1258,6 +1399,12 @@ impl Registry {
     /// The shared content tables.
     pub fn content(&self) -> &Arc<WorldContent> {
         &self.content
+    }
+
+    /// The content the worlds opened from now on run with, and the registry reads; an open
+    /// world keeps the one it was opened with.
+    pub fn set_content(&mut self, content: Arc<WorldContent>) {
+        self.content = content;
     }
 
     /// The counter every entity id comes from ([`EntityIds`]): a [`Registry::commit_held`] change
@@ -1483,8 +1630,33 @@ impl Registry {
         clears
     }
 
+    /// What each club's world's garden did since the last call (crate::club_garden): its world,
+    /// its club and the news.
+    pub fn take_garden_news(
+        &mut self,
+    ) -> Vec<(
+        WorldId,
+        crate::clubs::ClubId,
+        crate::club_garden::GardenNews,
+    )> {
+        let worlds = self.instances.iter_mut();
+        let news = worlds.filter_map(|(&world, instance)| {
+            let (club, news) = instance.take_garden_news()?;
+            Some((world, club, news))
+        });
+        news.collect()
+    }
+
+    /// `session`'s player's client asks at `now` of the club garden plant whose upkeep entity is
+    /// `entity` (`TouchGardening`; `Instance::touch_club_plant`). Whether its record changed.
+    pub fn touch_gardening(&mut self, session: SessionId, entity: EntityId, now: Instant) -> bool {
+        let wall = self.wall_ms(now);
+        let instance = self.located_mut(session);
+        instance.is_ok_and(|instance| instance.touch_club_plant(session, entity, wall))
+    }
+
     /// Notes `session`'s player's `act` for [`Registry::take_acts`].
-    pub(crate) fn note_act(&mut self, session: SessionId, act: Act) {
+    pub fn note_act(&mut self, session: SessionId, act: Act) {
         self.acts.push((session, act));
     }
 
@@ -1856,6 +2028,74 @@ impl Registry {
         Ok(Some(world))
     }
 
+    /// A world made now beside `beside`, the live world of its kind that is full (trvd's players'
+    /// cap, the owner's 64 a world): a hub named after [`RegistryOptions::hub_name`], a world of the
+    /// tier or a Sky Realm, with a number while another world holds the name, made from `seed`, with
+    /// `beside`'s PvP and protection switches and its protected areas (audited as `world.renew`),
+    /// marked an overflow world ([`World::overflow`]), loaded. It is never the hub logins go to
+    /// ([`Registry::hub`]) nor the newest world of its kind or tier.
+    pub fn overflow_world(
+        &mut self,
+        store: &mut Store,
+        beside: WorldId,
+        of: Overflow,
+        seed: u32,
+    ) -> Result<WorldId, WorldError> {
+        let full = store
+            .worlds()
+            .get(beside)?
+            .ok_or(WorldError::UnknownWorld(beside))?;
+        let world = match of {
+            Overflow::Hub => {
+                let name = free_name(store, &self.options.hub_name)?;
+                let spec = WorldSpec::new(&name, WorldKind::Hub, None);
+                self.renew(store, &spec, Some(&full))?
+            }
+            Overflow::Tier(tier) => {
+                let name = free_name(store, &tier.world_name())?;
+                let spec = WorldSpec::tier(&name, TierWorld::new(tier, seed));
+                self.renew(store, &spec, Some(&full))?
+            }
+            Overflow::Sky => {
+                let name = free_name(store, SKY_WORLD_NAME)?;
+                let spec = WorldSpec::tier(&name, TierWorld::sky(seed));
+                self.renew(store, &spec, Some(&full))?
+            }
+        };
+        store
+            .worlds()
+            .mark_overflow(self.options.server, world.id)?;
+        self.load(store, world.id)?;
+        info!(world = %world.id, full = %beside, "a world opens beside a full one");
+        Ok(world.id)
+    }
+
+    /// At startup, before the worlds load: the overflow worlds an earlier run left
+    /// ([`World::overflow`]) go with their rows, as an empty one goes
+    /// ([`Registry::end_overflow`]). Returns them.
+    pub fn drop_overflow_worlds(&mut self, store: &mut Store) -> Result<Vec<WorldId>, WorldError> {
+        let left = store.worlds().overflow()?;
+        for &world in &left {
+            self.drop_world(store, world);
+            info!(world = %world, "an overflow world of an earlier run ended");
+        }
+        Ok(left)
+    }
+
+    /// Ends `world` when it is an overflow world ([`World::overflow`]) with no player: unloaded
+    /// and deleted with its rows, as a run's world is. Whether it ended.
+    pub fn end_overflow(&mut self, store: &mut Store, world: WorldId) -> bool {
+        let empty = self
+            .instances
+            .get(&world)
+            .is_some_and(|instance| instance.world().overflow && instance.player_count() == 0);
+        if empty {
+            self.drop_world(store, world);
+            info!(world = %world, "an empty overflow world ended");
+        }
+        empty
+    }
+
     /// Creates `spec`'s world, audited with [`RegistryOptions::server`]. After `previous`, the
     /// world it takes over from, it starts with its PvP and protection switches and its protected
     /// areas in place of the factory's initial ones, so what an admin set stays (audited as
@@ -2073,8 +2313,13 @@ impl Registry {
         )?;
         instance.set_deaths(self.deaths);
         instance.set_void_rescue(self.void_rescue);
+        instance.sim.bonus_xp = self.bonuses.bonus_xp;
         instance.set_class_numbers(self.class_blocks.clone());
         instance.set_club(club);
+        // A club's world's garden (crate::club_garden).
+        if instance.keeps_club_garden() {
+            instance.load_club_garden(store.worlds().garden(world)?);
+        }
         // A world stopped idle comes back as it was (Registry::stop_idle).
         if let Some(kept) = self.served.kept().remove(&world) {
             instance.come_back(kept);
@@ -2478,18 +2723,20 @@ impl Registry {
 
     /// With a starter class ([`RegistryOptions::starter_class`]): an account that owns no class is
     /// given the starter (a gameplay write), unless it `waits` to pick its own
-    /// ([`Registry::starter_waits`]), when it shows the starter owning none; a stored class it does
-    /// not own gives way to the starter. Without one, `class` as it is. Whether it gave the starter
-    /// now rides along.
+    /// ([`Registry::starter_waits`]), when it shows the starter owning none; a class it stored
+    /// (`stored`) and does not own is a trial it left in, which goes on (INFERRED: the official
+    /// progression keeps its active class and owned flags as they were); the default class, not
+    /// stored and not owned, gives way to the starter. Without one, `class` as it is. Whether it
+    /// gave the starter now, and whether it plays a trial, ride along.
     fn owned_class(
         &self,
         store: &mut Store,
         account: AccountId,
-        class: ClassId,
+        (class, stored): (ClassId, bool),
         waits: bool,
-    ) -> Result<(ClassId, bool), WorldError> {
+    ) -> Result<(ClassId, bool, bool), WorldError> {
         let Some(starter) = self.options.starter_class else {
-            return Ok((class, false));
+            return Ok((class, false, false));
         };
         let starter_key = &self
             .content
@@ -2500,15 +2747,17 @@ impl Registry {
         let owned = store.profile().owned_classes(account)?;
         if owned.is_empty() {
             if waits {
-                return Ok((starter, false));
+                return Ok((starter, false, false));
             }
             store.profile().grant_class_local(account, starter_key)?;
-            return Ok((starter, true));
+            return Ok((starter, true, false));
         }
         Ok(if self.owns(&owned, class) {
-            (class, false)
+            (class, false, false)
+        } else if stored {
+            (class, false, true)
         } else {
-            (starter, false)
+            (starter, false, false)
         })
     }
 
@@ -2646,10 +2895,20 @@ impl Registry {
         store: &mut Store,
         account: AccountId,
     ) -> Result<ClassId, WorldError> {
+        Ok(self.chosen_class(store, account)?.0)
+    }
+
+    /// [`Registry::stored_class`], and whether the store held it (not the default).
+    fn chosen_class(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<(ClassId, bool), WorldError> {
         let fallback = || {
             self.content
                 .classes
                 .default_class()
+                .map(|class| (class, false))
                 .ok_or_else(|| WorldError::InvalidContent("the class table is empty".into()))
         };
         let stored = store
@@ -2659,7 +2918,7 @@ impl Registry {
             .and_then(|meta| meta.value.active_class_id)
             .map(ClassId);
         match stored {
-            Some(class) if self.content.classes.contains(class) => Ok(class),
+            Some(class) if self.content.classes.contains(class) => Ok((class, true)),
             Some(class) => {
                 warn!(account = %account, class = %class, "stored class is not in the class table; using the default class");
                 fallback()
@@ -2764,9 +3023,9 @@ impl Registry {
         // A fresh account goes on the new-account start before its starter class makes it hold
         // something.
         self.on_new_start(store, seed.account)?;
-        let class = self.stored_class(store, seed.account)?;
+        let class = self.chosen_class(store, seed.account)?;
         let waits = self.starter_waits(store, seed.account, world)?;
-        let (class, given) = self.owned_class(store, seed.account, class, waits)?;
+        let (class, given, trial) = self.owned_class(store, seed.account, class, waits)?;
         let mut inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
         if given {
@@ -2785,6 +3044,13 @@ impl Registry {
         let swept = inventory.decay(&self.content.items, &self.ids, now, Sweep::Join);
         let quick_slots = (!swept.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
         self.note_inventory(seed.account, &swept, quick_slots);
+        // The event items whose event ended (trvd's calendar).
+        let expired = inventory.expire(&self.content.items, &self.expired);
+        if !expired.is_empty() {
+            debug!(account = %seed.account, "the event item cleanup took a player's ended event items");
+        }
+        let quick_slots = (!expired.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
+        self.note_inventory(seed.account, &expired, quick_slots);
         // An offer a crash or a full bag left goes back first; a stack that does not fit stays in
         // the Escrow, harmless while no trade is open.
         let (poured, _) = inventory.pour_escrow(&self.content.items, &self.ids, now);
@@ -2814,10 +3080,15 @@ impl Registry {
             &seed.progress,
             (&inventory, &unbound),
         );
-        stats.set(
-            crate::stats::Source::Mastery,
-            self.mastery_source(seed.mastery),
-        );
+        // A trial's sheet lacks the owned class's bit (crate::class).
+        stats.set_context(crate::stats::owned_context(stats.context(), !trial));
+        for (track, level) in [
+            (Track::Trv, seed.mastery),
+            (Track::Geode, seed.geode_mastery),
+            (Track::Pvp, seed.pvp_mastery),
+        ] {
+            stats.set(track.source(), self.mastery_source(track, level));
+        }
         stats.set(crate::stats::Source::Patron, seed.patron);
         stats.set(crate::stats::Source::DailyBonus, seed.daily_bonus);
         stats.set(crate::stats::Source::ClubFixtures, seed.club_fixtures);
@@ -2846,6 +3117,7 @@ impl Registry {
                 account: seed.account,
                 name: seed.name.or(account.display_name),
                 class,
+                trial,
                 entity: seed.entity,
                 health: Health::full(max_health),
                 death: None,
@@ -3057,20 +3329,41 @@ impl Registry {
         self.located_mut(session)?.client_loaded(session)
     }
 
-    /// A player switches class: to an owned one when [`RegistryOptions::starter_class`] is set,
-    /// else to any class of the catalog. The class is stored first (`profile_meta.active_class_id`,
-    /// keeping the row's other fields), then the others are told; if the store fails nothing
-    /// changes. The switch drops the player's interaction and ends, with their removals, the
-    /// effects that come from an item of a self-cast the engine began on it
-    /// ([`crate::abilities`]), and resets the fuel pools a switch resets and drops the others of
-    /// 0x1CC's f1 map ([`crate::fuel`]). The caller then calls [`Registry::switch_cooldowns`] and
-    /// [`Registry::wear`].
+    /// A player switches class: to any class of the catalog; where classes are owned
+    /// ([`RegistryOptions::starter_class`]) one it does not own is a trial (`crate::class`), refused
+    /// while it owns none (its starter not yet picked). The class is stored first
+    /// (`profile_meta.active_class_id`, keeping the row's other fields), then the others are told;
+    /// if the store fails nothing changes. The switch drops the player's interaction and ends,
+    /// with their removals, the effects that come from an item of a self-cast the engine began on
+    /// it ([`crate::abilities`]), and resets the fuel pools a switch resets and drops the others
+    /// of 0x1CC's f1 map ([`crate::fuel`]). The caller then calls [`Registry::switch_cooldowns`]
+    /// and [`Registry::wear`].
     pub fn switch_class(
         &mut self,
         store: &mut Store,
         session: SessionId,
         class: ClassId,
     ) -> Result<Vec<Outgoing>, WorldError> {
+        Ok(self.switch_class_starting(store, session, class, &[])?.0)
+    }
+
+    /// [`Registry::switch_class`], and on a trial's first play of the class (no progress in it
+    /// yet) the class at level 1 with `starter`, its starter items at their slots, each in its
+    /// slot when that is empty, as the game's `SetClass` does for a class at level 0 (components.md
+    /// 0x14, FACT `FUN_1406469c0`); an owned class had them at its grant
+    /// ([`Registry::grant_class`]). The slots they changed come too, noted for the flush, for the
+    /// switch's own update.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::switch_class`].
+    pub fn switch_class_starting(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        class: ClassId,
+        starter: &[(ContainerKind, usize, ItemStack)],
+    ) -> Result<(Vec<Outgoing>, InventoryUpdate), WorldError> {
         if !self.content.classes.contains(class) {
             return Err(WorldError::UnknownClass(class));
         }
@@ -3079,15 +3372,31 @@ impl Registry {
             .player_state(session)
             .ok_or(WorldError::UnknownSession(session))?;
         if player.class == class {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), InventoryUpdate::default()));
         }
         let account = player.account;
-        if self.options.starter_class.is_some()
-            && !self.owns(&store.profile().owned_classes(account)?, class)
-        {
-            return Err(WorldError::ClassNotOwned(class));
-        }
+        let fresh = !player.progress.contains_key(&class);
+        let trial = match self.options.starter_class {
+            Some(_) => {
+                let owned = store.profile().owned_classes(account)?;
+                if owned.is_empty() {
+                    return Err(WorldError::ClassNotOwned(class));
+                }
+                !self.owns(&owned, class)
+            }
+            None => false,
+        };
         persist_class(store, account, class)?;
+        let ids = self.entity_ids().clone();
+        let mut started = InventoryUpdate::default();
+        if let Some(player) = self.player_mut(session) {
+            player.trial = trial;
+            if trial && fresh {
+                player.progress.insert(class, Progress::START);
+                started = crate::grants::put_empty(&mut player.inventory, starter, &ids);
+            }
+        }
+        self.note_inventory(account, &started, None);
         let instance = self.located_mut(session)?;
         let mut events = instance.set_class(session, class)?;
         // The pools its definitions name go back to 0, stamped by the wall clock, as the switch
@@ -3103,16 +3412,25 @@ impl Registry {
             player.unbound = unbound;
         }
         events.extend(self.restat(session, Restat::ALL));
-        Ok(events)
+        Ok((events, started))
+    }
+
+    /// Whether `session`'s player plays its class as a trial (`crate::class`); false for a player
+    /// in no world.
+    #[must_use]
+    pub fn on_trial(&self, session: SessionId) -> bool {
+        self.player(session).is_some_and(|player| player.trial)
     }
 
     /// Grants `class` to the player of `session` (a gameplay write to libretrv-store's class
     /// collection), so that it may switch to it, and puts each of `starter`, the class's starter
     /// items at their slots, in its slot when that is empty: the game's `SetClass` grants them on
     /// the class's first play (components.md 0x14, FACT `FUN_1406469c0`), and a filled slot gets
-    /// nothing (ours: no second weapon for an account that holds it). `None` when the player owned
-    /// the class before; else what the starter items changed, noted for the flush and with the
-    /// events that tell it, which a caller that tells the change itself leaves out.
+    /// nothing (ours: no second weapon for an account that holds it). A grant of the class it
+    /// plays as a trial ends the trial: its stats take the owned class's bit back, told with the
+    /// events (`crate::class`). `None` when the player owned the class before; else what the
+    /// starter items changed, noted for the flush and with the events that tell it, which a
+    /// caller that tells the change itself leaves out.
     pub fn grant_class(
         &mut self,
         store: &mut Store,
@@ -3139,8 +3457,19 @@ impl Registry {
             .player_mut(session)
             .ok_or(WorldError::UnknownSession(session))?;
         let update = crate::grants::put_empty(&mut player.inventory, starter, &ids);
+        let ended = player.trial && player.class == class;
+        if ended {
+            player.trial = false;
+        }
         self.note_inventory(account, &update, None);
-        let events = self.gear_outcome(session, update.clone(), &[]);
+        let mut events = self.gear_outcome(session, update.clone(), &[]);
+        if ended {
+            let what = Restat {
+                class: true,
+                equipment: false,
+            };
+            events.extend(self.restat(session, what));
+        }
         Ok(Some(crate::grants::HeldChange {
             online: true,
             update,
@@ -3168,7 +3497,8 @@ impl Registry {
 
     /// A player places `block`, which its held item `item` places, at `pos` (trvd:
     /// `SetPlacement`), as [`Registry::edit_block`], one `item` leaving its build bag (OBSERVED,
-    /// docs/research/drops.md); refused ([`RejectReason::NotHeld`]) when it holds none.
+    /// docs/research/drops.md), its cell carrying `word` as its data word where that is given (the
+    /// building tool's rotation); refused ([`RejectReason::NotHeld`]) when it holds none.
     ///
     /// # Errors
     ///
@@ -3179,6 +3509,7 @@ impl Registry {
         pos: BlockPos,
         block: Block,
         item: &str,
+        word: Option<u32>,
     ) -> Result<EditApplied, WorldError> {
         let at = self.held_slot(session, pos, item)?;
         let seed = (self.content.plants.item(item)).filter(|plant| plant.kind == SPROUT_KIND);
@@ -3188,7 +3519,13 @@ impl Registry {
                 let instance = self.located_mut(session)?;
                 instance.plant(session, pos, block, (item, refusals), planted)?
             }
-            None => self.edit_block(session, pos, block)?,
+            None => (self.located_mut(session)?).edit_worded(
+                session,
+                pos,
+                block,
+                word,
+                EditCause::Place,
+            )?,
         };
         if applied.change.is_some() {
             let spent = self.spend(session, at);
@@ -3199,6 +3536,69 @@ impl Registry {
             }
         }
         Ok(applied)
+    }
+
+    /// `session`'s player builds, with the framework item `item` of its build bag placed at `pos`,
+    /// the framework whose blocks are `cells` ([`crate::frameworks`]): one `item` leaves the bag
+    /// when a block was placed, and the wear of each cell it changed ends. What the players are
+    /// told, and the cells that changed.
+    ///
+    /// # Errors
+    ///
+    /// [`RejectReason::NotHeld`] when the bag holds no `item`, else as the framework's cells are
+    /// refused ([`WorldError::EditRejected`]), nothing placed.
+    pub fn build_framework(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        item: &str,
+        cells: &[BlockChange],
+    ) -> Result<(Vec<Outgoing>, Vec<BlockPos>), WorldError> {
+        let at = self.held_slot(session, pos, item)?;
+        let (mut events, placed) = (self.located_mut(session)?).build_framework(session, cells)?;
+        if !placed.is_empty() {
+            events.extend(self.spend(session, at));
+        }
+        if let Some(world) = self.world_of(session) {
+            for &cell in &placed {
+                self.forget_wear(world, cell);
+            }
+        }
+        Ok((events, placed))
+    }
+
+    /// How many of `item` the build bag of `session`'s player holds, all its slots together: the
+    /// count a dragged line of the block is capped by (trvd's `crate::world::build`; INFERRED
+    /// that the client's count is the bag's).
+    #[must_use]
+    pub fn held_count(&self, session: SessionId, item: &str) -> u64 {
+        let Ok((_, instance)) = self.located(session) else {
+            return 0;
+        };
+        let bag = instance
+            .player_state(session)
+            .and_then(|player| player.inventory.container(ContainerKind::Build));
+        let slots = bag.into_iter().flat_map(|bag| bag.slots().flatten());
+        let held = slots.filter(|slot| slot.item.prefab.eq_ignore_ascii_case(item));
+        held.map(|slot| u64::from(slot.count)).sum()
+    }
+
+    /// Whether `session`'s player may place a block at `pos` now: the edit's own rules (bounds,
+    /// protected areas, cornerstones, a placed object's cell), asked without placing anything, so
+    /// that a dragged line is refused whole (trvd's `crate::world::build`).
+    #[must_use]
+    pub fn may_place(&self, session: SessionId, pos: BlockPos) -> bool {
+        self.located(session)
+            .is_ok_and(|(_, instance)| instance.may_place(session, pos))
+    }
+
+    /// The first of the client's placement rules `rules` (an item's 0x64 section 1 field 4) that
+    /// refuses the item at `pos` in the world of `session`'s player, as its bit
+    /// ([`crate::placement_rules`]); `None` when none does, or the player is in no world.
+    #[must_use]
+    pub fn placement_refusal(&self, session: SessionId, pos: BlockPos, rules: i64) -> Option<i64> {
+        let (_, instance) = self.located(session).ok()?;
+        instance.placement_refusal(pos, rules)
     }
 
     /// The build bag slot of `session`'s player that a placement at `pos` takes `item` from: the
@@ -3666,6 +4066,7 @@ impl Registry {
                 let reach = loot.map_or(near.reach, |loot| loot.reach);
                 let looters = instance.chest_looters(by, at, (reach, near.most));
                 let fell = Fell {
+                    source: crate::loot_tags::Source::Chest,
                     tags: prefab.map_or(&[][..], |prefab| &prefab.tags),
                     loot,
                     at,
@@ -3688,10 +4089,29 @@ impl Registry {
         events
     }
 
+    /// The game weekdays on at `now` for loot rolls (a bit each, Monday's the lowest): today's,
+    /// every one in a Bonus Week ([`Bonuses::every_day`]); and whether the player of `session` is
+    /// a Patron, whose daily rolls and Daily Bonus are the larger.
+    fn loot_days(&self, session: SessionId, now: Instant) -> (u8, bool) {
+        let today = u8::try_from(crate::crafting::weekday(self.wall_ms(now))).unwrap_or(0);
+        let days = if self.bonuses.every_day {
+            0x7F
+        } else {
+            1 << today
+        };
+        let patron = self
+            .player(session)
+            .is_some_and(|player| !player.stats.holds(crate::stats::Source::Patron, &[]));
+        (days, patron)
+    }
+
     /// The loot of `fell` for each of `looters`, one roll of the registry's dice in all: its own
     /// pieces ([`crate::drops::piece_count`], [`crate::drops::of_chest`], for its class and by its
-    /// Magic Find) and its own roll of the tags ([`crate::loot_tags`]), falling where `fell`
-    /// stands; a failure is logged as `source`'s.
+    /// Magic Find), its own roll of the tags ([`crate::loot_tags`]), of the tables its loot
+    /// modifiers add ([`crate::boosts`], the Drop Booster's), of the events' on today
+    /// ([`Registry::set_holiday_loot`]) and its upgrades' Vaults
+    /// ([`crate::gearcraft::dungeon_bonus`]), falling where `fell` stands; a failure is logged as
+    /// `source`'s.
     fn drop_each(
         &mut self,
         world: WorldId,
@@ -3718,7 +4138,9 @@ impl Registry {
             level,
             floor,
             biome,
+            source: Some(fell.source),
         };
+        let game_day = crate::crafting::game_day(self.wall_ms(now));
         let mut events = Vec::new();
         for (turn, &looter) in (1..).zip(looters) {
             let seed = crate::worldgen::mix(seed ^ turn);
@@ -3735,18 +4157,67 @@ impl Registry {
             });
             let (pieces, raised): (Vec<ItemStack>, Vec<bool>) =
                 pieces.unwrap_or_default().into_iter().unzip();
+            if let Ok(dealt @ 1..) = u32::try_from(raised.len()) {
+                let last = raised.iter().rposition(|&raised| raised);
+                let after = last.and_then(|last| u32::try_from(raised.len() - 1 - last).ok());
+                let after_raise = after;
+                self.acts.push((
+                    looter,
+                    Act::PiecesDealt {
+                        pieces: dealt,
+                        after_raise,
+                    },
+                ));
+            }
+            // The looter's day of the daily rolls, counted across worlds (`ServedWorlds::finds_on`).
+            let account = self.player(looter).map(|player| player.account);
+            let found = account.map(|account| self.served.finds_on(account, game_day));
+            let (days, patron) = self.loot_days(looter, now);
             let at_level = RollAt {
                 wearer: wearer.as_ref(),
                 biome: fell.biome,
+                days,
+                finds: found.as_ref().map(|found| (found, patron)),
+                source: Some(fell.source),
+                patron,
                 ..RollAt::new(difficulty, level)
             };
             let tables = &content.loot_tags;
             let tagged = tables.roll(fell.tags, at_level, seed.rotate_left(31), &content);
+            if let Some(account) = account {
+                for item in &tagged.daily {
+                    self.served.found(account, game_day, item);
+                }
+            }
+            let looter_entity = self.player(looter).map(|player| player.entity);
+            let instance = self.instances.get(&world);
+            let added = (instance.zip(looter_entity))
+                .map(|(instance, entity)| instance.modifier_tables(entity, fell.tags))
+                .unwrap_or_default();
+            let modified = tables.roll(&added, at_level, seed.rotate_left(53), &content);
+            let holiday = Arc::clone(&self.holiday_loot);
+            let holiday =
+                LootTags::roll_each(&holiday[..], at_level, seed.rotate_left(59), &content);
             let raised = (raised.iter().enumerate())
                 .filter_map(|(at, &raised)| raised.then_some(at))
                 .collect();
+            // A dungeon chest's Gearcrafter's Vaults by the looter's upgrades.
+            let route = content.data.vault_route();
+            let subject = crate::gearcraft::Subject::of(self, looter, route);
+            let held = self.player(looter).map(|player| &player.held.effects);
+            let bonus = subject.zip(held).map(|(subject, held)| {
+                let seed = seed.rotate_left(47);
+                crate::gearcraft::dungeon_bonus(&content, (&subject, held), fell.tags, seed)
+            });
             let drawn = Drawn {
-                items: [pieces, tagged.items].concat(),
+                items: [
+                    pieces,
+                    tagged.items,
+                    modified.items,
+                    holiday.items,
+                    bonus.unwrap_or_default(),
+                ]
+                .concat(),
                 raised,
                 ..tagged
             };
@@ -3810,6 +4281,7 @@ impl Registry {
                 continue;
             };
             let fell = Fell {
+                source: crate::loot_tags::Source::Kill,
                 tags: &death.tags,
                 loot: Some(loot),
                 at: death.at,
@@ -3884,7 +4356,17 @@ impl Registry {
             for (turn, (session, own)) in (1..).zip(rolling) {
                 self.acts.push((session, Act::PinataLooted));
                 let book = &content.lootboxes;
-                let drawn = book.roll_pinata(&content, &pinata, own, seed ^ turn);
+                let mut drawn = book.roll_pinata(&content, &pinata, own, seed ^ turn);
+                if self.bonuses.double_pinata {
+                    // A second draw ([`Bonuses::double_pinata`]).
+                    let again = book.roll_pinata(&content, &pinata, own, seed ^ turn ^ 0xD0B1_E000);
+                    let offset = drawn.items.len();
+                    drawn
+                        .raised
+                        .extend(again.raised.iter().map(|at| at + offset));
+                    drawn.items.extend(again.items);
+                    drawn.found.extend(again.found);
+                }
                 events.extend(self.drop_drawn(world, session, at, drawn, now, "a piñata's"));
             }
         }
@@ -3909,7 +4391,8 @@ impl Registry {
 
     /// What `tags` roll (data/loot_tags.yaml) dropped for the player of `owner` at the centre of
     /// the cell `pos` of `world` ([`Registry::drop_drawn`]): a garden plant's harvest, half a
-    /// block over its upkeep entity, or a grown resource plant's break (crate::garden).
+    /// block over its upkeep entity, a grown resource plant's break (crate::garden) or a wild
+    /// plant's harvest, each a plant's loot to the Daily Bonus.
     fn drop_tags(
         &mut self,
         world: WorldId,
@@ -3923,8 +4406,12 @@ impl Registry {
         let at = [pos.x as f32 + 0.5, pos.y as f32, pos.z as f32 + 0.5];
         let instance = self.instances.get(&world);
         let wearer = self.wearer(owner).ok();
+        let (days, patron) = self.loot_days(owner, now);
         let roll_at = RollAt {
             wearer: wearer.as_ref(),
+            days,
+            patron,
+            source: Some(crate::loot_tags::Source::Plant),
             ..RollAt::new(0, instance.map_or(1, |instance| zone_at(instance, at)))
         };
         let drawn = content
@@ -3980,8 +4467,12 @@ impl Registry {
         let mut events = Vec::new();
         for (at, loot) in due {
             let wearer = self.wearer(loot.owner).ok();
+            let (days, patron) = self.loot_days(loot.owner, now);
             let at = RollAt {
                 wearer: wearer.as_ref(),
+                days,
+                patron,
+                source: Some(crate::loot_tags::Source::Wave),
                 ..at
             };
             let roll = crate::loot_tags::LootTags::roll_each;
@@ -4045,9 +4536,13 @@ impl Registry {
                 .and_then(|item| item.loot)
                 .map_or(1, |loot| loot.count as u32);
             let wearer = self.wearer(session).ok();
+            let (days, patron) = self.loot_days(session, now);
             let roll_at = RollAt {
                 pieces: pieces.max(1),
                 wearer: wearer.as_ref(),
+                days,
+                patron,
+                source: Some(crate::loot_tags::Source::Vault),
                 ..RollAt::new(opened.difficulty as usize, zone)
             };
             let drawn = self
@@ -4311,6 +4806,15 @@ impl Registry {
             .unwrap_or_default()
     }
 
+    /// The player of `session` pressed the block at `cell`, an LED, a Numbers, an Instrument or
+    /// a Music Note block (`crate::instance`'s presses): its cell's new data word kept and told to
+    /// every player present; where the player may not build there, its cell as shown sent to that
+    /// player again, nothing changed. `None` where no such block shows there.
+    pub fn press_block(&mut self, session: SessionId, cell: BlockPos) -> Option<Vec<Outgoing>> {
+        let world = self.world_of(session)?;
+        self.instances.get_mut(&world)?.press_block(session, cell)
+    }
+
     /// The player of `session` pressed the liquid source at `cell` at `now` ([`crate::flow`]):
     /// turned off or on, its cell told to every player present; where the player may not build
     /// there, its cell as shown sent to that player again, nothing changed. `None` where no source
@@ -4364,6 +4868,46 @@ impl Registry {
         }
     }
 
+    /// The event bonuses on in every world from now on ([`Bonuses`]).
+    pub fn set_bonuses(&mut self, bonuses: Bonuses) {
+        self.bonuses = bonuses;
+        for instance in self.instances.values_mut() {
+            instance.sim.bonus_xp = bonuses.bonus_xp;
+        }
+    }
+
+    /// The rolls every mob's death and dungeon chest's break gives each of its looters from now
+    /// on beside its own (`Registry::drop_each`): the yearly events' on today (data/events.yaml
+    /// `loot`, the official `LootTable_GlobalHoliday`'s place); none by default.
+    pub fn set_holiday_loot(&mut self, rolls: Vec<crate::loot_tags::Roll>) {
+        self.holiday_loot = rolls.into();
+    }
+
+    /// The yearly events' loot on ([`Registry::set_holiday_loot`]).
+    #[must_use]
+    pub fn holiday_loot(&self) -> &[crate::loot_tags::Roll] {
+        &self.holiday_loot
+    }
+
+    /// What the event item cleanup takes from each player at its join from now on
+    /// ([`crate::inventory::Inventory::expire`]): nothing by default.
+    pub fn set_expired(&mut self, expired: Arc<crate::inventory::Expired>) {
+        self.expired = expired;
+    }
+
+    /// The event bonuses on ([`Registry::set_bonuses`]).
+    #[must_use]
+    pub fn bonuses(&self) -> Bonuses {
+        self.bonuses
+    }
+
+    /// From now on a lockbox's `table:` row naming `featured`'s table gives its item instead, one
+    /// of it (trvd's Chaos Chest week, the table `chaos_featured_current`); `None` draws every
+    /// table as the file has it.
+    pub fn set_featured(&mut self, featured: Option<(String, String)>) {
+        self.featured = featured;
+    }
+
     /// What a move below the world does in every world from now on ([`crate::void_rescue`];
     /// trvd's `world.void_rescue`): by default the player is put back where it last stood.
     pub fn set_void_rescue(&mut self, rescue: crate::void_rescue::VoidRescue) {
@@ -4396,9 +4940,72 @@ impl Registry {
         }
     }
 
+    /// The titles `account` owns and wears from now on, which its requirements test (trvd: the
+    /// store's titles, at a join and at each change).
+    pub fn set_titles(&mut self, account: AccountId, titles: crate::requirements::HeldTitles) {
+        self.titles.insert(account, titles);
+    }
+
+    /// The titles `account` owns and wears ([`Registry::set_titles`]); none before the host said.
+    pub(crate) fn titles_of(&self, account: AccountId) -> &crate::requirements::HeldTitles {
+        self.titles
+            .get(&account)
+            .unwrap_or(&crate::requirements::NO_TITLES)
+    }
+
     /// Whether `account` passes the carry limits ([`Registry::set_privilege`]).
     pub(crate) fn unlimited(&self, account: AccountId) -> bool {
         self.unlimited.contains(&account)
+    }
+
+    /// `account`'s carry limit expansions from now on (trvd: the host's records at a join, and
+    /// each grant's change; [`crate::item_limits`]).
+    pub fn set_expansions(
+        &mut self,
+        account: AccountId,
+        expansions: crate::item_limits::Expansions,
+    ) {
+        self.expansions.insert(account, expansions);
+    }
+
+    /// `account`'s carry limit expansions ([`Registry::set_expansions`]); `None` before the host
+    /// said.
+    #[must_use]
+    pub fn expansions_of(&self, account: AccountId) -> Option<&crate::item_limits::Expansions> {
+        self.expansions.get(&account)
+    }
+
+    /// What `account`'s expansion adds to `prefab`'s carry limit ([`Registry::set_expansions`]);
+    /// 0 before the host said.
+    #[must_use]
+    pub fn expansion(&self, account: AccountId, prefab: &str) -> u32 {
+        let expansions = self.expansions.get(&account);
+        let expansion = expansions.and_then(|e| e.get(&prefab.to_ascii_lowercase()));
+        expansion.copied().unwrap_or(0)
+    }
+
+    /// How many more of `prefab` `session`'s player may take by its carry limit
+    /// ([`crate::item_limits`]): its stacks and its listings counted, its expansion added; `None`
+    /// for an item without a limit, an account past the limits or a player in no world.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when its listings do not read.
+    pub fn carry_room(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+        prefab: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let Some(player) = self.player(session) else {
+            return Ok(None);
+        };
+        if self.item_limits.limit(prefab).is_none() || self.unlimited(player.account) {
+            return Ok(None);
+        }
+        let held = crate::item_limits::held(store, player.account, &player.inventory, prefab)?;
+        let expansion = self.expansion(player.account, prefab);
+        Ok(self.item_limits.room(prefab, held, expansion))
     }
 
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
@@ -4753,8 +5360,20 @@ impl Registry {
                             .and_then(|instance| biome_of(instance, pos))
                     })
                     .flatten();
+                let (days, patron) = self.loot_days(session, now);
+                let at = RollAt {
+                    days,
+                    patron,
+                    ..RollAt::new(0, 0)
+                };
                 let dice = &mut self.dice;
-                let items = crate::drops::of_break(cell, biome, &self.content, || dice.roll());
+                let content = &self.content;
+                let mut items = crate::drops::of_break(cell, biome, content, at, || dice.roll());
+                if self.bonuses.double_ore {
+                    // The ore's own item twice ([`Bonuses::double_ore`]).
+                    let own = crate::drops::of_ore(cell, &self.content.items);
+                    items.extend(own);
+                }
                 if !items.is_empty() {
                     let at = Position::centre_of(pos);
                     ores.push(crate::loot::LootDrop {
@@ -4901,7 +5520,7 @@ impl Registry {
             },
         };
         let unresolved = content.unresolved;
-        let (voxels, outside) = cornerstone::fit(content, LOT_DIMS);
+        let (voxels, words, outside) = cornerstone::fit(content, LOT_DIMS);
         let (fixtures, garden, unfit) = cornerstone::fixtures_of(fixtures.as_ref(), &voxels);
         if unresolved + outside + unfit > 0 {
             warn!(
@@ -4914,6 +5533,7 @@ impl Registry {
         }
         Ok(Content {
             voxels,
+            words,
             fixtures,
             garden,
             settings,
@@ -5389,9 +6009,15 @@ impl Registry {
                 account: player.account,
                 name: player.name,
                 class: player.class,
+                trial: player.trial,
                 entity: None,
                 health,
-                death: player.death,
+                // Its tombstone stays behind, gone with its leave.
+                death: (player.death).map(|death| crate::instance::Death {
+                    asked: false,
+                    tombstone: None,
+                    ..death
+                }),
                 columns: player.columns,
                 progress: player.progress,
                 subclasses: player.subclasses,
@@ -5706,6 +6332,46 @@ impl Registry {
             instance.set_pvp(on);
         }
         Ok(changed)
+    }
+
+    /// Puts PvP in force for `world`, or ends it, without storing the switch: a PvP match's play
+    /// (trvd's `pvp`), whose world goes with the match. Nothing for a world not loaded.
+    pub fn hold_pvp(&mut self, world: WorldId, on: bool) {
+        if let Some(instance) = self.instances.get_mut(&world) {
+            instance.set_pvp(on);
+        }
+    }
+
+    /// The player or mob whose chain the entity `entity` of `world` is (a turret's bullet its
+    /// player's), `entity` itself for any other: who a kill counts for.
+    #[must_use]
+    pub fn hitter_of(&self, world: WorldId, entity: EntityId) -> EntityId {
+        self.instances.get(&world).map_or(entity, |instance| {
+            crate::ability_entities::root_of(&instance.sim.ents, entity)
+        })
+    }
+
+    /// Puts `session`'s player on the side `side` of a PvP match, or on none: its team's players
+    /// do not hurt it, and its knockouts and respawns take it to the side's spawns
+    /// ([`crate::minigame::Side`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn set_side(
+        &mut self,
+        session: SessionId,
+        side: Option<crate::minigame::Side>,
+    ) -> Result<(), WorldError> {
+        let instance = self.located_mut(session)?;
+        let entity = (instance.sim.players.get(&session))
+            .map(|player| player.entity)
+            .ok_or(WorldError::UnknownSession(session))?;
+        match side {
+            Some(side) => instance.sim.sides.insert(entity, side),
+            None => instance.sim.sides.remove(&entity),
+        };
+        Ok(())
     }
 
     /// Turns the official protection of `world` on or off as [`Registry::set_pvp`] turns PvP
@@ -6052,6 +6718,8 @@ impl Registry {
 /// What drops loot where it broke or fell ([`Registry::drop_each`]): its prefab's tags and 0x4E,
 /// where, the difficulty and zone level its tags roll at, and a dungeon chest's biome.
 struct Fell<'a> {
+    /// What fell, a mob or a chest, which the Daily Bonus reads.
+    source: crate::loot_tags::Source,
     tags: &'a [String],
     loot: Option<libretrv_content::tables::LootSpec>,
     at: [f32; 3],

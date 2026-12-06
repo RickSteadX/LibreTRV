@@ -20,8 +20,8 @@
 
 use libretrv_codec::generated::exe_103_457::net_events;
 use libretrv_content::tables::{
-    CLUB_CARD_COMPONENT, COIN_COMPONENT, LOCKBOX_COMPONENT, TERRAFORMER_COMPONENT,
-    UNLOCKER_COMPONENT,
+    BROADCAST_COMPONENT, CLUB_CARD_COMPONENT, COIN_COMPONENT, LOCKBOX_COMPONENT,
+    TERRAFORMER_COMPONENT, UNLOCKER_COMPONENT,
 };
 
 pub use libretrv_codec::netevent::{
@@ -78,6 +78,10 @@ pub const UNLOCK_STARTER_CLASS: &str = "UnlockStarterClass";
 /// The picker's close, `SetStarterClassSelected ()` on the own player, field 4 = 10, after the
 /// pick's `SetClass` (OBSERVED).
 pub const SET_STARTER_CLASS_SELECTED: &str = "SetStarterClassSelected";
+
+/// The class list's sort, `SetClassSortOption (int)` on the own player, field 4 = 10 (OBSERVED 0
+/// in na, 1 in aw; FACT, it writes 0x14 f13, `FUN_1406468e0`).
+pub const SET_CLASS_SORT_OPTION: &str = "SetClassSortOption";
 
 /// The class and subclass of a `SetSubclass`: its first two parameters, integers of any kind; the
 /// force flag after them is the authority's own and is not read (ours).
@@ -273,6 +277,22 @@ pub(crate) const UNEQUIP: &str = "Unequip";
 /// The client starred or unstarred a collectable, `(int KCollectionType, string key, bool)`, on
 /// 0x1BC (FACT, `FUN_140650d60`).
 pub(crate) const SET_FAVORITE: &str = "SetFavorite";
+/// The Titles window's requests on the titles component 0x80A (FACT, the senders
+/// `FUN_1401654c0`, `FUN_1401661f0`, and the window's `FUN_1401c3350`, `FUN_1401c3520`):
+/// `EquipTitle (string id, int location)` and `UnequipTitle (string id, int location)`, 1 a
+/// prefix and 2 a suffix; its `SetFavorite (string id, bool)` and `SetSeen (string id)`.
+pub(crate) const EQUIP_TITLE: &str = "EquipTitle";
+/// See [`EQUIP_TITLE`].
+pub(crate) const UNEQUIP_TITLE: &str = "UnequipTitle";
+/// See [`EQUIP_TITLE`].
+pub(crate) const SET_SEEN: &str = "SetSeen";
+/// Field 4 of the Titles window's events: 1029, 0x80A's index, the component each sender finds by
+/// index 0x405 and sends through (FACT); the set gives them none. It tells the titles'
+/// `SetFavorite` from 0x1BC's.
+pub(crate) const TITLES_COMPONENT_ID: u32 = 1029;
+/// The name colour the player prefers, `(int KPlayerTitleColorType)`, -1 the default (FACT,
+/// `FUN_140491960`, from the Titles window's colour box).
+pub(crate) const SET_PREFERRED_NAME_COLOR_TYPE: &str = "SetPreferredNameColorType";
 /// The client traded two favourites' places, `(int KCollectionType, string key, string key)`, on
 /// 0x1BC (FACT, `FUN_1406511a0`).
 pub(crate) const SWAP_FAVORITE_POSITIONS: &str = "SwapFavoritePositions";
@@ -284,6 +304,16 @@ pub(crate) const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
 /// A style taken off, `(string name)`, on 0x1B6 (FACT, `FUN_1406ce460`: the client sends it for
 /// the collections window's removal of a style).
 pub(crate) const UNEQUIP_APPEARANCE_SERVER: &str = "UnequipAppearanceServer";
+/// A pet look put on the ally, `(string key)`, on 0x1B6 (FACT, `FUN_1406cdcf0` writes the active
+/// class's f1; the collections window sends it for an owned pet, `FUN_140195120`).
+pub(crate) const EQUIP_PET_APPEARANCE: &str = "EquipPetAppearance";
+/// The pet look taken off, `()`, on 0x1B6 (FACT, as [`EQUIP_PET_APPEARANCE`]: f1 "").
+pub(crate) const UNEQUIP_PET_APPEARANCE: &str = "UnequipPetAppearance";
+/// A geode companion look put on, `(string key)`, on 0x1B6 (FACT, `FUN_1406ce720` writes the
+/// active class's f2; sent for an owned companion, `FUN_140195120`).
+pub(crate) const EQUIP_GEODE_COMPANION_APPEARANCE: &str = "EquipGeodeCompanionAppearance";
+/// The geode companion look taken off, `()`, on 0x1B6 (FACT: f2 "").
+pub(crate) const UNEQUIP_GEODE_COMPANION_APPEARANCE: &str = "UnequipGeodeCompanionAppearance";
 /// A costume or a secondary skin put on, `(string name)`, on the costume component 0x1AC (FACT,
 /// `FUN_140728aa0` sends it from the client).
 pub(crate) const EQUIP_SKIN: &str = "EquipSkin";
@@ -308,6 +338,12 @@ pub(crate) const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
 pub const OPEN_PORTAL: &str = "OpenPortal";
 /// Its field 4: 317, the portal notice 0x27A.
 pub const OPEN_PORTAL_COMPONENT: u32 = component(OPEN_PORTAL);
+/// A club garden plant's interactive asked of, `(int64 interactive)` on the own 0x3A0 (FACT, the
+/// set's signature; the sender `FUN_14013d490`): its record made or rolled
+/// (libretrv_world::club_garden).
+pub(crate) const TOUCH_GARDENING: &str = "TouchGardening";
+/// Its field 4: 464, the own 0x3A0.
+pub(crate) const TOUCH_GARDENING_COMPONENT: u32 = component(TOUCH_GARDENING);
 /// The client's use of a block, `(vec3i cell)`, without field 4: at a station the client opens
 /// its tower window itself (FACT, `FUN_1408cf860`).
 pub(crate) const INTERACT_WITH_BLOCK: &str = "InteractWithBlock";
@@ -344,17 +380,15 @@ pub(crate) const CLASS_PROGRESS_COMPONENT: u32 = component(GRANT_EXPERIENCE);
 /// `FUN_14013e2d0`; OBSERVED: the official server's mastery grants and level ups carried 226, the
 /// geode track's 432, in the goldens).
 pub(crate) const MASTERY_COMPONENT: u32 = 226;
+/// The Geode mastery's (0x360) registry index, 432, its grants' and level ups' field 4 (FACT
+/// components.md; OBSERVED on its grants).
+pub(crate) const GEODE_MASTERY_COMPONENT: u32 = 432;
 
 // a player's death and respawn (docs/research/ps4-stub.md section 4)
 
 /// A player's death begins, `()`, on the health component: first in the PS4 server stub's death
 /// capture (INFERRED for PC; the name and its component FACT).
 pub(crate) const ON_DEATH_SAVE: &str = "OnDeathSave";
-/// The death screen shown or put away, `(bool)`, on the death screen component 0x2B4: shown only
-/// while the player's health is 0 or below (FACT, the handler `FUN_140241990`).
-pub(crate) const SHOW_DEATH_UI: &str = "ShowDeathUI";
-/// Field 4 of `ShowDeathUI`: 346, the death screen 0x2B4, the set's component of it.
-pub(crate) const DEATH_SCREEN_COMPONENT: u32 = component(SHOW_DEATH_UI);
 /// A player died, `()`, no field 4: the own client turns its respawn keys on (FACT, slot 0x208 of
 /// the player entity's vtable, `FUN_140491270`, `FUN_140241510`).
 pub(crate) const ON_PLAYER_DEATH: &str = "OnPlayerDeath";
@@ -445,6 +479,13 @@ pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
 /// The quick-slot mode, `(int mode)`: 1 when the player enters build mode, 0 when it leaves
 /// (`KQuickSlotMode`: 0 Adventure, 1 Build, 2 PVP, 3 Discovery; OBSERVED, s7-net-events section 10).
 pub const SET_MODE: &str = "SetMode";
+
+/// The fixture quick slot, `(int slot)` on the quick-slot component 0x5E (FACT, its handler
+/// `FUN_140789220` and `FUN_140789360`): the authority, with no fixture slot held, makes the
+/// inventory slot the fixture quick slot (f6) and the selected slot (f4) and switches to build
+/// mode; -1 empties both. The official server calls it itself after `StartPlacement`
+/// (`FUN_14067c9c0`) and when the fixture is placed or taken away (`FUN_14067ab20`).
+pub const SET_FIXTURE_QUICK_SLOT_AND_MODE: &str = "SetFixtureQuickSlotAndMode";
 
 /// A jump, `(i64 jump counter)`, no field 4, sent with a `DisableWingsMovement` and relayed to
 /// the others under the same names (OBSERVED, s7-net-events section 6).
@@ -580,6 +621,17 @@ pub const CLUB_COMPONENT_ID: u32 = (crate::protocol::clubs::CLUB_COMPONENT / 2) 
 /// `(string name, i64, i64)`, which the card's name prompt sends through the item RPC path
 /// (FACT, `FUN_1402306c0`, `FUN_1402308f0`; the wrapping INFERRED).
 pub const CLUB_CARD_COMPONENT_ID: u32 = (CLUB_CARD_COMPONENT / 2) as u32;
+/// The broadcast item component 0x1F0's index, 248, field 4 of a phone's use (FACT, the set's
+/// `BroadcastMessage`, `BroadcastForFriend`, `BroadcastForClub` and `BroadcastPVPPortal`).
+pub const BROADCAST_COMPONENT_ID: u32 = (BROADCAST_COMPONENT / 2) as u32;
+/// `(string text)` on a phone's 0x1F0: a Proclaim-a-Phone's line.
+pub const BROADCAST_MESSAGE: &str = "BroadcastMessage";
+/// `(int64 friend)` on a phone's 0x1F0: a friend phone's friend.
+pub const BROADCAST_FOR_FRIEND: &str = "BroadcastForFriend";
+/// `()` on a Club Phone's 0x1F0.
+pub const BROADCAST_FOR_CLUB: &str = "BroadcastForClub";
+/// `()` on a PvP-a-Phone's 0x1F0.
+pub const BROADCAST_PVP_PORTAL: &str = "BroadcastPVPPortal";
 /// The terraformer component 0x152's index, 169, field 3 of its item RPCs (FACT; OBSERVED 2).
 pub const TERRAFORMER_COMPONENT_ID: u32 = (TERRAFORMER_COMPONENT / 2) as u32;
 /// `(uint zone key)`: the zone a terraformer's player picked, sent once its camera arrived, in
@@ -590,6 +642,40 @@ pub const START_ZONE_CHANGE: &str = "StartZoneChange";
 /// The server's `()` that ends the client's terraform mode (OBSERVED 2, the first answer to
 /// [`START_ZONE_CHANGE`]; INFERRED its meaning); the client sends it itself on a No.
 pub const CANCEL: &str = "Cancel";
+/// The Name Change Card's component, 0xFA (FACT, `item/namechanger`'s; protocol-map
+/// components.md: it handles `ResetName`, `OnNameChangeReponse`, `OnConsumedItem`).
+pub const NAME_CHANGER_COMPONENT: u64 = 0xFA;
+/// [`NAME_CHANGER_COMPONENT`]'s index, 125, field 4 of its events (FACT, the set's
+/// `OnConsumedItem`).
+pub const NAME_CHANGER_COMPONENT_ID: u32 = (NAME_CHANGER_COMPONENT / 2) as u32;
+/// The Club Rename Tag's component, 0x2EC (FACT, `item/clubrenamer`'s; it handles `ResetName` and
+/// `OnNameChangeReponse`).
+pub const CLUB_RENAMER_COMPONENT: u64 = 0x2EC;
+/// [`CLUB_RENAMER_COMPONENT`]'s index, 374 (FACT, components.md).
+pub const CLUB_RENAMER_COMPONENT_ID: u32 = (CLUB_RENAMER_COMPONENT / 2) as u32;
+/// `(string name)` on a Name Change Card's 0xFA, the name its window took (FACT, the sender
+/// `FUN_1406fc7e0`); `(i64 club, string name)` on a Club Rename Tag's 0x2EC (FACT,
+/// `FUN_140231210`).
+pub const RESET_NAME: &str = "ResetName";
+/// The server's answer to [`RESET_NAME`] (sic): `(string text)` on the card's 0xFA, a refusal the
+/// client shows in a dialog over the window it keeps open (FACT `FUN_1406fc650`,
+/// `FUN_140261260`); `(int code)` on the tag's 0x2EC, 0x1D `$ClubRename_Success`, 0x1F
+/// `$ClubRename_NameTaken`, 0x20 `$ClubRename_BadName`, else `$ClubRename_Failure` (FACT
+/// `FUN_140231100`).
+pub const ON_NAME_CHANGE_RESPONSE: &str = "OnNameChangeReponse";
+/// [`ON_NAME_CHANGE_RESPONSE`]'s code for a club renamed with the tag (FACT `FUN_140231100`).
+pub const CLUB_RENAMED: i32 = 0x1D;
+/// ... for a name another club holds.
+pub const CLUB_RENAME_NAME_TAKEN: i32 = 0x1F;
+/// ... for a name the club rules refuse.
+pub const CLUB_RENAME_BAD_NAME: i32 = 0x20;
+/// ... for anything else, `$ClubRename_Failure` (any other code; 0x1E ours).
+pub const CLUB_RENAME_FAILED: i32 = 0x1E;
+/// `()` on a Name Change Card's 0xFA, the rename done: the client closes the window and leaves the
+/// world to log in again under the new name (FACT `FUN_1406fc650`, `FUN_140261160`:
+/// `$NameChangeInstructions`, "Changing your name will require you to leave this world and be
+/// reconnected").
+pub const ON_CONSUMED_ITEM: &str = "OnConsumedItem";
 /// `(i64 club)`: the club put last in the player's order; the invite prompt's accept sends it
 /// after `CLUB_INVITE_ACCEPT` (FACT, `FUN_140233ca0`).
 pub(crate) const ADD_TO_DISPLAY_PRIORITY_LIST: &str = "AddToDisplayPriorityList";
@@ -1117,6 +1203,37 @@ pub(crate) const ACCEPT_OFFER: &str = "AcceptOffer";
 pub(crate) const CANCEL_TRADE: &str = "CancelTrade";
 /// Field 4 of the trade's requests: 113, the own Escrow 0xE2.
 pub(crate) const ESCROW_COMPONENT_ID: u32 = component(INITIATE_TRADE);
+/// `InvitePlayer (string name, int)` on the inviter's own 0x2F0: `/joinme`, the chat menu's and
+/// the Friends window's Invite (FACT `FUN_140686650`, `FUN_14024dca0`; the int UNKNOWN).
+pub(crate) const INVITE_PLAYER: &str = "InvitePlayer";
+/// `JoinPlayer (string name)` on the joiner's own 0x2F0: the Friends window's JOIN and an
+/// invite's JOIN (FACT `FUN_14033a060`, `FUN_140257a10`).
+pub(crate) const JOIN_PLAYER: &str = "JoinPlayer";
+/// `NotifyIniviteSent (string, bool)`, the server's acknowledgement of an invite (FACT
+/// `FUN_140258f80`; the exe's spelling).
+pub(crate) const NOTIFY_INVITE_SENT: &str = "NotifyIniviteSent";
+/// `OnRequestDenied (int reason, bool invite)`, an invite or a join refused (FACT `FUN_140259310`;
+/// the 103-457 net-event seed lacks it, the 475 exe holds the name).
+pub(crate) const ON_REQUEST_DENIED: &str = "OnRequestDenied";
+/// The world invites' component 0x2F0, index 376: field 4 of [`INVITE_PLAYER`], [`JOIN_PLAYER`]
+/// and the server's answers on it (FACT).
+pub(crate) const SOCIAL_COMPONENT_ID: u32 = component(INVITE_PLAYER);
+/// `RequestSpecificWorld (int64 world)` on the own 0x2F0 (FACT, its handler on the authority
+/// `FUN_1406b6830`): a move to that world, the world on the wire.
+pub(crate) const REQUEST_SPECIFIC_WORLD: &str = "RequestSpecificWorld";
+/// `AddToFavorites ()` on the own 0x114: the Homeworld Heart's like of the world the player stands
+/// in (FACT, the heart's interaction `FUN_14071f5e0` sends it when the world is no favourite).
+pub(crate) const ADD_TO_FAVORITES: &str = "AddToFavorites";
+/// `RemoveFromFavorites (int64 world)` on the own 0x114: the heart's unlike of its world, and the
+/// Liked Worlds window's delete (FACT, `FUN_14071f5e0`, `FUN_1403681e0`).
+pub(crate) const REMOVE_FROM_FAVORITES: &str = "RemoveFromFavorites";
+/// Field 4 of the favourites' events: 138, the own 0x114.
+pub(crate) const WORLD_LOG_COMPONENT_ID: u32 = component(ADD_TO_FAVORITES);
+/// `LikeStatusChanged (int64 player, bool liked)` on a Homeworld Heart (OBSERVED 2, cl).
+pub(crate) const LIKE_STATUS_CHANGED: &str = "LikeStatusChanged";
+/// Field 4 of [`LIKE_STATUS_CHANGED`]: 139, the heart's 0x116 (OBSERVED 2; exe-103-457 gives the
+/// event no component).
+pub(crate) const HEART_COMPONENT_ID: u32 = 139;
 /// The trade's requests (`crate::world::game`), each with [`ESCROW_COMPONENT_ID`].
 pub(crate) const TRADE_EVENTS: [&str; 4] =
     [INITIATE_TRADE, LOCK_INVENTORY, ACCEPT_OFFER, CANCEL_TRADE];
@@ -1131,6 +1248,13 @@ pub(crate) const PENDING_PLAYER_REMOVED: &str = "PendingPlayerRemoved";
 pub(crate) const TRADE_TERMINATED: &str = "TradeTerminated";
 /// Field 4 of the trading post's events: 30, the post's 0x3C.
 pub(crate) const TRADE_POST_COMPONENT_ID: u32 = component(PENDING_PLAYER_ADDED);
+/// The trade limits' notice, `(int kind, int _, int code)` on the own player's 0x7FE (FACT, its
+/// reader `FUN_1401347a0` and handler `FUN_140134e10` by the vtable's 0xd0 slot): kind 1 shows
+/// `$PleaseContactCSForSupport` with `code` for `{0}`, as a notice and a chat line. The protocol
+/// map's empty parameter list is wrong.
+pub(crate) const TRADE_LIMIT_CHANGED: &str = "TradeLimitChanged";
+/// Field 4 of [`TRADE_LIMIT_CHANGED`]: 1023, the own 0x7FE.
+pub(crate) const TRADE_LIMITS_COMPONENT_ID: u32 = component(TRADE_LIMIT_CHANGED);
 
 /// The Marketplace's requests on the own 0x290, each with a fresh `i64` request id first that its
 /// answer echoes (FACT, their senders; trading design F23). `AddListingInternal (req, listing
@@ -1449,6 +1573,18 @@ pub(crate) const NOTIFY_FINISHED: &str = "NotifyFinished";
 pub(crate) const ON_PURCHASE_COMPLETED: &str = "OnPurchaseCompleted";
 /// Field 4 of the NPC store's events: 270, the player's own 0x21C.
 pub(crate) const MERCHANT_COMPONENT_ID: u32 = component(PURCHASE);
+/// An NPC store's reset, `()` on the store's own 0x218: the authority sends it at each daily
+/// reset as it renews its offers' keys (FACT, `FUN_1406fe100`; OBSERVED after every store's
+/// spawn in tf).
+pub(crate) const ON_DAILY_RESET: &str = "OnDailyReset";
+/// An event an offer of an NPC store names started, `(string name)` on its 0x218 (FACT,
+/// `FUN_1406fded0`).
+pub(crate) const ON_EVENT_STARTED: &str = "OnEventStarted";
+/// An event an offer of an NPC store names ended, `(string name)` on its 0x218 (FACT, the
+/// client's handler of 0x218).
+pub(crate) const ON_EVENT_ENDED: &str = "OnEventEnded";
+/// Field 4 of an NPC store's own events: 268, its 0x218.
+pub(crate) const NPC_STORE_COMPONENT_ID: u32 = component(ON_DAILY_RESET);
 /// Field 4 of the barbershop's events: 110, the own head 0xDC (`crate::world::host`'s
 /// `barbershop`).
 pub(crate) const HEAD_COMPONENT_ID: u32 = component("ApplyPreview");
@@ -1502,6 +1638,11 @@ pub const CONSUME: &str = "Consume";
 /// and particle (0x25A fields 2 and 3) on that entity when it is not 0, then shows "Ascended {0}
 /// {1} Dragon Souls" (FACT, `FUN_14024a150`, `FUN_140249e00`; OBSERVED 4 of 4 the own entity).
 pub(crate) const ON_CONSUMED: &str = "OnConsumed";
+/// A title item's use done or refused on its 0x812, each with the own entity first (FACT
+/// `FUN_1405e81a0`, `FUN_1401646d0`; `crate::protocol::title_item_used`).
+pub(crate) const ON_SUCCESS: &str = "OnSuccess";
+/// See [`ON_SUCCESS`].
+pub(crate) const ON_FAILURE: &str = "OnFailure";
 /// The dragon soul component 0x25A's index, the component a soul's [`CONSUME`] and its
 /// `OnConsumed` name (FACT, the client class `0x140249bd0`; OBSERVED 4 of 4).
 pub const DRAGON_SOUL_COMPONENT_ID: u32 = 301;
@@ -1509,6 +1650,10 @@ pub const DRAGON_SOUL_COMPONENT_ID: u32 = 301;
 /// [`ON_CONSUMED`] after it shows (FACT the handler; the order
 /// INFERRED).
 pub(crate) const SET_RANDOM_COLLECTABLE_NAME: &str = "SetRandomCollectableName";
+/// The Chaos Coin's component 0x212's index, 265 (FACT, the component schema; the install's two
+/// Chaos Coins, `item/unlocker/chaos` and `chaos_notrade`, alone hold it), the component its
+/// [`CONSUME`] names (INFERRED, as a dragon soul's on its own component; no capture holds one).
+pub const CHAOS_COIN_COMPONENT_ID: u32 = 265;
 /// The collectable component 0x1BE's index, field 4 of [`CONSUME`] (FACT, `FUN_140249cd0`). The
 /// set's `Consume` is another component's.
 pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
@@ -1527,7 +1672,7 @@ pub(crate) const COIN_COMPONENT_ID: u32 = (COIN_COMPONENT / 2) as u32;
 pub(crate) const UNLOCKER_COMPONENT_ID: u32 = (UNLOCKER_COMPONENT / 2) as u32;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 18] = [
+pub const ACTION_EVENTS: [&str; 20] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -1542,7 +1687,9 @@ pub const ACTION_EVENTS: [&str; 18] = [
     FINISH_TELEPORT,
     RECEIVE_ITEM_RPC_FROM_CLIENT,
     SET_MODE,
+    SET_FIXTURE_QUICK_SLOT_AND_MODE,
     START_EMOTE,
+    START_SPECIAL,
     REQUEST_IMMEDIATE_RESPAWN,
     USER_REQUEST_REMOVE_EFFECT,
     RESYNC_RNG,
@@ -1584,6 +1731,80 @@ pub const SCOREBOARD_COMPONENT_ID: u32 = 335;
 pub const SET_STAT_RESCALER: &str = "SetStatRescaler";
 /// Field 4 of `SetStatRescaler` (FACT, the set's component).
 pub const STAT_RESCALER_COMPONENT_ID: u32 = component(SET_STAT_RESCALER);
+/// A PvP match's winner, `IndividualVictory (int64)` on the announcer (FACT the event).
+pub const INDIVIDUAL_VICTORY: &str = "IndividualVictory";
+/// The match's line on the announcer, `SendInfo (string)` (OBSERVED twice in a coin game, at the
+/// prepare and the spawn, its text redacted; FACT no handler in the client, so its 345 the
+/// capture's).
+pub const SEND_INFO: &str = "SendInfo";
+/// `ResetParticles ()` on a player's PvP state 0x248 (OBSERVED once per player at a coin game's
+/// prepare).
+pub const RESET_PARTICLES: &str = "ResetParticles";
+/// `SetDyingVFX (bool)` on a player's death effects 0x40: whether its death shatters it (FACT the
+/// field; OBSERVED false at a coin game's join, lobby end and end, true at its spawn).
+pub const SET_DYING_VFX: &str = "SetDyingVFX";
+/// Field 4 of `SetDyingVFX` (FACT).
+pub const DYING_VFX_COMPONENT_ID: u32 = component(SET_DYING_VFX);
+/// `ShowDeathUI (bool)` on the own player: whether a death shows the death screen (OBSERVED
+/// beside each `SetDyingVFX` of a coin game, on the own player alone).
+pub const SHOW_DEATH_UI: &str = "ShowDeathUI";
+/// Field 4 of `ShowDeathUI` (FACT).
+pub const DEATH_UI_COMPONENT_ID: u32 = component(SHOW_DEATH_UI);
+/// Field 4 of `ResetParticles` (FACT, 0x248's index).
+pub const PVP_STATE_COMPONENT_ID: u32 = component(RESET_PARTICLES);
+
+// The client's own flags and its relays (`crate::world::host`'s `prefs` module)
+
+/// A tutorial step's flag, `SetTriggeredByIndex (int index, bool on)` on the own 0x1FE: bit `index`
+/// of its int64 f0 (FACT, `FUN_1407b5f40`; OBSERVED na 1, index 1, answered by the own 0x1FE
+/// `{0: mask}` 105 ms later).
+pub const SET_TRIGGERED_BY_INDEX: &str = "SetTriggeredByIndex";
+/// Field 4 of [`SET_TRIGGERED_BY_INDEX`]: 255, the tutorial component 0x1FE (OBSERVED na).
+pub const TUTORIAL_COMPONENT_ID: u32 = 255;
+/// The story popup was shown, `()` on the own 0x23A (OBSERVED na 1; nothing answered).
+pub const SEND_TUTORIAL_STORY_POPUP_SHOWN: &str = "SendTutorialStoryPopupShown";
+/// The Bomber Royale how-to was shown, `()` on the own 0x23A (FACT, its sender `0x1403c23d0`).
+pub const SEND_TUTORIAL_BOMBER_ROYALE_SHOWN: &str = "SendTutorialBomberRoyaleShown";
+/// A flagged achievement, `SetFlaggedAchievement (int n)`: bit `n` of the entity's s1 f22, an
+/// owner-only int64 (FACT, `FUN_1408d0a70`); no component (FACT, the schema set).
+pub const SET_FLAGGED_ACHIEVEMENT: &str = "SetFlaggedAchievement";
+/// Weapons shown while mounted, `SetWeaponsVisible (bool)` on the own 0xA2: its f3 (FACT,
+/// `FUN_140771150`, `FUN_140771b00`).
+pub const SET_WEAPONS_VISIBLE: &str = "SetWeaponsVisible";
+/// Field 4 of [`SET_WEAPONS_VISIBLE`]: 81, the mount state 0xA2.
+pub const MOUNT_STATE_COMPONENT_ID: u32 = component(SET_WEAPONS_VISIBLE);
+/// A special animation, `StartSpecial (string anim, bool)` on the own 0x58 (FACT, its sender
+/// `0x14027a570`; the epic pose's `/pose` among them).
+pub const START_SPECIAL: &str = "StartSpecial";
+/// How the others see a [`START_SPECIAL`]: `StartClientSpecial (string, bool)` on the player's
+/// 0x58 (FACT, the authority's sender).
+pub const START_CLIENT_SPECIAL: &str = "StartClientSpecial";
+/// A jump the authority saw end on the ground before its `EndJumpWithId`, `(i64 jump)`, no field 4,
+/// to the jumper and the others (OBSERVED 87: aw 53, na 27, cl 7).
+pub const LANDED_JUMP_WITH_ID: &str = "LandedJumpWithId";
+/// A glide's end, `Deactivate ()` on the player's gliding 0x1EA, to the others (OBSERVED 59).
+pub const DEACTIVATE: &str = "Deactivate";
+/// Field 4 of a glide's [`DEACTIVATE`]: 245, the gliding component 0x1EA (OBSERVED 58 of 59).
+pub const GLIDING_COMPONENT_ID: u32 = 245;
+/// The authority's correction of its player, `Correct (f64 client time, vec3f position, vec3f
+/// velocity)` on the own entity, field 4 = 28 (OBSERVED aw 2, 35 bytes; the exe's sender lists the
+/// first two).
+pub const CORRECT: &str = "Correct";
+/// The forge's selected slot let go, `ResetUpgradeSlot ()` on the own 0x372 (OBSERVED na 1, the
+/// own 0x372 `{0: -1}` 117 ms later).
+pub const RESET_UPGRADE_SLOT: &str = "ResetUpgradeSlot";
+/// An item's downgrade, `DowngradeItem (int, int, i64)` on the own 0x372 (FACT, its sender; no
+/// capture, and what the authority does with it UNKNOWN).
+pub const DOWNGRADE_ITEM: &str = "DowngradeItem";
+/// Field 4 of the 0x372 events: 441.
+pub const UPGRADE_SLOT_COMPONENT_ID: u32 = component(RESET_UPGRADE_SLOT);
+/// The item upgrade slot's wire id, twice [`UPGRADE_SLOT_COMPONENT_ID`].
+pub const UPGRADE_SLOT_WIRE: u64 = 2 * UPGRADE_SLOT_COMPONENT_ID as u64;
+/// The barbershop's head pick, `SetHead (int)`, and its change mark, `SetDirty ()`, on the own
+/// 0xDC (FACT, the from-client handler `0x140667270`; no capture).
+pub const HEAD_LEFTOVERS: [&str; 2] = ["SetHead", "SetDirty"];
+/// The client's debug switches it may send (FACT, their senders): no player's to set.
+pub const DEBUG_EVENTS: [&str; 3] = ["SetDrawInteractorDebug", "DebugWings", "SetAdvanceAnim"];
 
 #[cfg(test)]
 mod tests {
@@ -1642,6 +1863,11 @@ mod tests {
             (HIDE_EQUIPMENT_SLOT, component(HIDE_EQUIPMENT_SLOT), 66),
             (SET_ROTATION_LOCAL, TRANSFORM_COMPONENT_ID, 23),
             (SET_MODE, component(SET_MODE), 47),
+            (
+                SET_FIXTURE_QUICK_SLOT_AND_MODE,
+                component(SET_FIXTURE_QUICK_SLOT_AND_MODE),
+                47,
+            ),
             (SET_CLIENT_MOUNTED, component(SET_CLIENT_MOUNTED), 81),
         ];
         for (name, constant, literal) in generated {

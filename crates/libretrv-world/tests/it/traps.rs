@@ -1,5 +1,5 @@
-//! The dungeons' trap blocks (`libretrv_world::traps`): a player and a mob on spikes, with a made-up
-//! spike block, and in the install's acid.
+//! The dungeons' trap blocks (`libretrv_world::traps`): a player and a mob on spikes a player
+//! placed, with a made-up spike block, and in the install's acid.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,6 +19,9 @@ use crate::common::*;
 /// The made-up palette's spikes: kind 150, value 0.
 const SPIKES: Block = Block::Palette(BlockId(8));
 
+/// The made-up palette's air vent: kind 151, value 0, facing +z.
+const AIR_VENT: Block = Block::Palette(BlockId(9));
+
 fn harness() -> Harness {
     let mut palette = palette();
     palette.entries.push(PaletteEntry {
@@ -28,6 +31,14 @@ fn harness() -> Harness {
         flags: None,
         value: None,
         raw: [Some(300), Some(0), Some(0)],
+    });
+    palette.entries.push(PaletteEntry {
+        index: 9,
+        path: "placeable/block/gameplay/airvent".into(),
+        block_type: None,
+        flags: None,
+        value: None,
+        raw: [Some(302), Some(0), Some(0)],
     });
     let blocks = BlockCatalog::from_palette(&palette).unwrap();
     let content = WorldContent::new(blocks, ClassCatalog::from_classes(&class_table()).unwrap());
@@ -90,21 +101,70 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
         tell(t.registry.tick(start + Duration::from_millis(ms)), ms);
     }
     assert_eq!(hurts, [(0, 0.05), (1_000, 0.05)]);
-    // A mob born 3 blocks beside her, on the spike there, is never hurt.
+    // A mob born 3 blocks beside her, on the spike she placed there, is hurt by its share from no
+    // one at most once a second, the mobs' boxes looked at every 250 ms.
     let at = |ms: u64| start + Duration::from_millis(ms);
     let born = t
         .registry
         .spawn_mobs(SessionId(1), mob("fae", 1_100.0), 1, at(2_440));
     assert_eq!(born.unwrap().mobs[0].home, [8, y, 0]);
-    let mut hits = 0;
-    for ms in (2_480..=3_400).step_by(40) {
+    let mut hits = Vec::new();
+    for ms in (2_480..=4_200).step_by(40) {
         let told = to(&t.registry.tick(at(ms)), 1);
-        hits += told
-            .iter()
-            .filter(|event| matches!(event, WorldEvent::MobHit { .. }))
-            .count();
+        hits.extend(told.into_iter().filter_map(|event| match event {
+            WorldEvent::MobHit {
+                attacker: EntityId(0),
+                kind: HitKind::Trap,
+                amount,
+                ..
+            } => Some((ms, amount)),
+            _ => None,
+        }));
     }
-    assert_eq!(hits, 0);
+    // (It may then leave the spike for her.)
+    assert!(!hits.is_empty() && hits[0].0 <= 2_440 + 290, "{hits:?}");
+    assert!(hits.iter().all(|&(_, amount)| (amount - 55.0).abs() < 1e-6));
+    assert!(hits.windows(2).all(|pair| pair[1].0 - pair[0].0 >= 1_000));
+}
+
+/// A mob born on an air vent a player placed is launched at the vent's velocity, up 20 and 10
+/// along +z, once.
+#[test]
+fn a_mob_on_a_placed_air_vent_is_launched() {
+    let mut t = harness();
+    let world = t
+        .registry
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let y = SURFACE + 1;
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let feet = Position::new(5.5, y as f32, 0.5);
+    (t.registry)
+        .move_player_at(SessionId(1), feet, Rotation::default(), [0.0; 3], at(0))
+        .unwrap();
+    t.edit(1, BlockPos::new(8, y, 0), AIR_VENT).unwrap();
+    let born = t
+        .registry
+        .spawn_mobs(SessionId(1), mob("fae", 1_100.0), 1, at(40));
+    let mob = born.unwrap().mobs[0].entity;
+    let mut launches = Vec::new();
+    for ms in (80..=1_600).step_by(40) {
+        let told = to(&t.registry.tick(at(ms)), 1);
+        launches.extend(told.into_iter().filter_map(|event| match event {
+            WorldEvent::MobMoved {
+                mob: moved,
+                velocity,
+                ..
+            } if moved == mob && velocity[1] > 0.0 => Some(velocity),
+            _ => None,
+        }));
+    }
+    assert_eq!(launches.first(), Some(&[0.0, 20.0, 10.0]), "{launches:?}");
 }
 
 /// The install's acid hurts a player a copy at a time outside the hub.

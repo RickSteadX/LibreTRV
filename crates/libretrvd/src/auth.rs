@@ -107,8 +107,16 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
             conn.end_reason("login_refused");
             refusal.log();
             refusal.count(shared, &mut conn);
-            if shared.auth.libre_key().is_some() && refusal.names_the_account() {
-                tell_refused(shared, &mut conn, conn_id).await;
+            let told = match refusal {
+                Refusal::Banned(_) => Some(Told::Banned),
+                Refusal::Locked(_) => Some(Told::Locked),
+                _ if shared.auth.libre_key().is_some() && refusal.names_the_account() => {
+                    Some(Told::Refused)
+                }
+                _ => None,
+            };
+            if let Some(told) = told {
+                tell_refused(shared, &mut conn, conn_id, told).await;
             }
             return;
         }
@@ -117,8 +125,14 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
             Some(accepted) => accepted,
             None => return,
         },
+        Ok(Ok(LoggedIn::Queued(queued))) => match wait_queue(shared, &mut conn, queued).await {
+            Some(accepted) => accepted,
+            None => return,
+        },
     };
     let session = Arc::clone(&accepted.session);
+    session.set_address(peer);
+    crate::moderation::logged_in_from(shared, session.account.id, peer).await;
     if let Err(error) = notify(shared, &mut conn, &accepted).await {
         conn.end_reason("login_unfinished");
         info!(%error, "the login's notices were not all sent; the session ends");
@@ -135,15 +149,29 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
     conn.log_unparsed();
     drop(guard);
     crate::clubs::logged_out(shared, &session);
+    crate::friends::logged_out(shared, &session);
 }
 
 /// A login held at a gate (`crate::signup`) until it passes ([`pass_gate`]): its claim on the
-/// account's id and what its notices need.
+/// account's id, what its notices need and its seat (`crate::queue`).
 struct HeldLogin {
     claim: LoginClaim,
     held: Held,
     glyph: u64,
     masked: String,
+    admission: crate::queue::Admission,
+}
+
+/// A login that waits in the login queue (`crate::queue`) until its turn ([`wait_queue`]), then
+/// goes on to its gate, if any.
+struct QueuedLogin {
+    claim: LoginClaim,
+    account: AccountInfo,
+    reserved: Reserved,
+    gate: Option<crate::signup::Gate>,
+    glyph: u64,
+    masked: String,
+    place: crate::queue::Place,
 }
 
 /// An AS login past its ticket and account checks.
@@ -152,6 +180,61 @@ enum LoggedIn {
     Ready(Accepted),
     /// Held at a gate, its RESP1 and RESP2 sent and its follow-up in.
     Held(HeldLogin),
+    /// In the login queue, its RESP1 and RESP2 sent and its follow-up in.
+    Queued(QueuedLogin),
+}
+
+/// Waits `login`'s turn in the login queue (`crate::queue::wait_turn`), then holds it at its
+/// gate ([`pass_gate`]) or places and accepts it ([`place`]); `None` when the login ended there.
+async fn wait_queue(shared: &Arc<Shared>, conn: &mut Conn, login: QueuedLogin) -> Option<Accepted> {
+    let QueuedLogin {
+        claim,
+        account,
+        reserved,
+        gate,
+        glyph,
+        masked,
+        place: at,
+    } = login;
+    let connection = reserved.id;
+    let turn = crate::queue::wait_turn(shared, conn, connection, at, gate.is_none());
+    let admission = match turn.await {
+        Ok(admission) => admission,
+        Err(error) => {
+            conn.end_reason("login_queued");
+            info!(%error, "the login ended in the login queue");
+            return None;
+        }
+    };
+    if let Some(gate) = gate {
+        let held = HeldLogin {
+            claim,
+            held: Held {
+                gate,
+                account,
+                reserved,
+            },
+            glyph,
+            masked,
+            admission,
+        };
+        return pass_gate(shared, conn, held).await;
+    }
+    let placed = place(shared, claim, account, reserved, glyph, None).await;
+    drop(admission);
+    match placed {
+        Ok(placed) => Some(Accepted {
+            first_sent: true,
+            masked,
+            ..placed
+        }),
+        Err(refusal) => {
+            conn.end_reason("login_refused");
+            refusal.log();
+            let _ = conn.send(&protocol::login_refused(connection)).await;
+            None
+        }
+    }
 }
 
 /// Holds `login` at its gate (`crate::signup::pass`), then places and accepts it ([`place`]);
@@ -162,6 +245,7 @@ async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> O
         held,
         glyph,
         masked,
+        admission,
     } = login;
     let connection = held.reserved.id;
     let passed = match crate::signup::pass(shared, conn, &held).await {
@@ -177,7 +261,9 @@ async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> O
         NameBox::Named => Some(Naming::Chosen),
         NameBox::Closed => None,
     };
-    match place(shared, claim, passed.account, held.reserved, glyph, naming).await {
+    let placed = place(shared, claim, passed.account, held.reserved, glyph, naming).await;
+    drop(admission);
+    match placed {
         Ok(placed) => Some(Accepted {
             first_sent: true,
             masked,
@@ -196,6 +282,8 @@ async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> O
 pub(crate) enum AccountDecision {
     Unknown,
     Denied(AccountId),
+    /// An admin's ban holds (`crate::moderation`).
+    Banned(AccountId),
     NeedsRelay(AccountId, ImportState),
     Local(AccountInfo),
 }
@@ -221,6 +309,11 @@ enum Refusal {
         token: Option<String>,
     },
     Denied(AccountId),
+    /// An admin's ban holds: told `$LoginBanned` in either auth mode.
+    Banned(AccountId),
+    /// The servers are locked to staff (`server.lock`, a countdown's last minute): told
+    /// `$ServersLocked` in either auth mode.
+    Locked(AccountId),
     ImportNeeded(AccountId, ImportState),
     NoHub,
     Store(String),
@@ -295,6 +388,14 @@ impl Refusal {
             Self::Denied(account) => {
                 info!(account = %account, "login refused: the account is denied")
             }
+            Self::Banned(account) => info!(
+                account = %account,
+                "login refused: the account is banned (trvctl mod history shows why)"
+            ),
+            Self::Locked(account) => info!(
+                account = %account,
+                "login refused: the servers are locked to staff (trvctl server unlock)"
+            ),
             Self::ImportNeeded(account, ImportState::Armed) => warn!(
                 account = %account,
                 "login refused: a re-import is armed for this account and needs the import \
@@ -342,15 +443,19 @@ enum Naming {
 
 /// Whether `account`'s player chooses its name in game at this login (auth.md P5, the owner's
 /// answer): it has no display name and either a sign-up made it (its client id is a libre one,
-/// `libretrv_store::LIBRE_ID_BASE` on) or it is new, made under the new-account start or holding
+/// `libretrv_store::LIBRE_ID_BASE` on), an admin freed its name (`libretrv_store::Account::
+/// rename_due`, `crate::renames`) or it is new, made under the new-account start or holding
 /// nothing its first join would put on it (`start`: the start is configured;
 /// [`libretrv_world::new_start`]). An older Glyph-era account without a name keeps `Player<id>`.
 fn needs_name(store: &mut Store, account: &AccountInfo, start: bool) -> bool {
     let signed_up = |store: &mut Store| {
         let stored = store.accounts().get(account.id).ok().flatten();
-        stored
-            .and_then(|stored| stored.glyph_account_id().parse::<u64>().ok())
-            .is_some_and(|wire| wire >= libretrv_store::LIBRE_ID_BASE)
+        stored.is_some_and(|stored| {
+            // An admin's forced rename, a reclaimed name (`crate::renames`).
+            let libre = (stored.glyph_account_id().parse::<u64>().ok())
+                .is_some_and(|wire| wire >= libretrv_store::LIBRE_ID_BASE);
+            libre || stored.rename_due
+        })
     };
     let new = |store: &mut Store| {
         libretrv_world::new_start::is_new_start(store, account.id).unwrap_or(false)
@@ -374,7 +479,7 @@ async fn login(
     }
     let handshake = wire::AuthHandshake::from_raw_owned(first, conn.parse_limits())
         .map_err(Refusal::Malformed)?;
-    let accepted = protocol::version_matches(&handshake.version, &shared.version_check);
+    let accepted = protocol::version_matches(&handshake.version, &shared.version_check.get());
     if let Some(tally) = conn.tally() {
         tally.client_version(&handshake.version, accepted);
     }
@@ -417,11 +522,31 @@ async fn login(
             });
         }
         AccountDecision::Denied(id) => return Err(Refusal::Denied(id)),
+        AccountDecision::Banned(id) => return Err(Refusal::Banned(id)),
         AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
         AccountDecision::Local(account) => AccountInfo {
             ticket: admitted.map(|admitted| admitted.digest),
             ..account
         },
+    };
+    if shared.moderation.locked() {
+        let (id, checking) = (account.id, Arc::clone(shared));
+        let passes = shared
+            .store
+            .call(move |store| crate::moderation::passes_lock(&checking, store, id))
+            .await
+            .unwrap_or(false);
+        if !passes {
+            return Err(Refusal::Locked(id));
+        }
+    }
+    // Past `limits.max_players` the login waits its turn after its follow-up (crate::queue).
+    let admission = match shared.queue.admit_now(crate::queue::live(shared)) {
+        Some(admission) => Some(admission),
+        None if crate::queue::passes(shared, account.id).await => {
+            Some(crate::queue::Admission::free())
+        }
+        None => None,
     };
     let reserved = shared.registry.reserve().map_err(|_| Refusal::Random)?;
     let resp1 = reserved.resp1();
@@ -437,8 +562,20 @@ async fn login(
         }
         None => None,
     };
-    let ready = match gate {
-        Some(gate) => {
+    let ready = match (admission, gate) {
+        (None, gate) => {
+            debug!(?gate, "the login waits in the login queue");
+            LoggedIn::Queued(QueuedLogin {
+                claim,
+                account,
+                reserved,
+                gate,
+                glyph,
+                masked,
+                place: shared.queue.join(),
+            })
+        }
+        (Some(admission), Some(gate)) => {
             debug!(?gate, "the login is held at a gate");
             LoggedIn::Held(HeldLogin {
                 claim,
@@ -449,12 +586,14 @@ async fn login(
                 },
                 glyph,
                 masked,
+                admission,
             })
         }
-        None => LoggedIn::Ready(Accepted {
-            masked,
-            ..place(shared, claim, account, reserved, glyph, None).await?
-        }),
+        (Some(admission), None) => {
+            let placed = place(shared, claim, account, reserved, glyph, None).await;
+            drop(admission);
+            LoggedIn::Ready(Accepted { masked, ..placed? })
+        }
     };
     let followup = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
     let answer = [
@@ -554,6 +693,7 @@ async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Resu
     }
     let named = login.naming != Naming::No;
     let clubs = crate::clubs::login_states(shared, session);
+    crate::moderation::load_mutes(shared, session).await;
     let notices = protocol::login_notices(&protocol::LoginNotices {
         connection: session.id,
         glyph: login.glyph,
@@ -561,10 +701,21 @@ async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Resu
         named,
         world: &login.world,
         clubs: &clubs,
+        muted: crate::moderation::muted_world_channels(session),
     });
     for frame in notices.iter().skip(1) {
         conn.send_frame(frame).await?;
     }
+    // The friends list, in a frame of its own after the world's (OBSERVED; crate::friends),
+    // then the word list in one of its own (OBSERVED) and the message of the day.
+    let list = crate::friends::login_list(shared, session).await;
+    conn.send_frame(&[list]).await?;
+    conn.send_frame(&[protocol::word_list(session.id, &session.language())])
+        .await?;
+    for line in crate::moderation::login_lines(shared, session.id) {
+        conn.send(&line).await?;
+    }
+    crate::renames::logged_in(shared, session.account.id).await;
     info!(
         session = session.id,
         account = %session.account.id,
@@ -600,10 +751,11 @@ async fn choose_name(
         let wanted = typed.clone();
         let chosen = shared
             .store
-            .call(move |store| {
-                store
+            .call(move |store| match inappropriate(&wanted) {
+                Some(refusal) => Ok(Err(refusal)),
+                None => store
                     .accounts()
-                    .choose_name(Actor::server(), account, &wanted)
+                    .choose_name(Actor::server(), account, &wanted),
             })
             .await;
         let refusal = match chosen {
@@ -634,13 +786,29 @@ async fn choose_name(
     }
 }
 
-/// What the client shows of a refused name (ours: the official texts are UNKNOWN; the client
-/// shows the result's text as it comes).
+/// [`libretrv_store::NameRefusal::Inappropriate`] for a name of the right form that the word
+/// list refuses (`libretrv_world::words::WordList::refuses_name`); `None` otherwise, the store's
+/// own rules still to come.
+pub(crate) fn inappropriate(name: &str) -> Option<libretrv_store::NameRefusal> {
+    let list = libretrv_world::words::WordList::builtin();
+    (libretrv_store::NameRefusal::of_form(name).is_none() && list.refuses_name(name))
+        .then_some(libretrv_store::NameRefusal::Inappropriate)
+}
+
+/// What the client shows of a refused name: the install's key of the refusal, which the client
+/// shows in its language. FACT: the keys are in the language file and in no exe string, so the
+/// official server sent them; the dialog that shows the text (`FUN_14034ea80`, from
+/// `FUN_140363520`) also takes `NM_RECV_LOGIN`'s bare `$LoginRejected`, so it looks a key up
+/// (INFERRED). An account named already gets `$PlayerName_ErrorUnknown` (ours).
 pub(crate) fn name_refusal_text(refusal: libretrv_store::NameRefusal) -> &'static str {
+    use libretrv_store::NameRefusal;
     match refusal {
-        libretrv_store::NameRefusal::Form => "A name is 3 to 16 letters, digits or underscores.",
-        libretrv_store::NameRefusal::Taken => "That name is taken.",
-        libretrv_store::NameRefusal::Named => "That name cannot be chosen now.",
+        NameRefusal::TooShort => "$Name_TooShort",
+        NameRefusal::TooLong => "$Name_TooLong",
+        NameRefusal::InvalidCharacter => "$Name_InvalidCharacter",
+        NameRefusal::Taken => "$PlayerName_ErrorDuplicate",
+        NameRefusal::Inappropriate => "$PlayerName_ErrorInappropriate",
+        NameRefusal::Named => "$PlayerName_ErrorUnknown",
     }
 }
 
@@ -727,29 +895,51 @@ fn check_login(
     Ok(Ok((decision, ticket)))
 }
 
-/// Tells a refused libre login it was refused, as far as the client can show it (module docs):
-/// throwaway `AUTH_RESP1` and `AUTH_RESP2`, the follow-up awaited, then `NM_REQUEST_NAME {0: 2}`,
-/// and the connection kept until the client closes it or [`REFUSAL_LINGER`] passes.
-async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64) {
+/// How a refused login is told ([`tell_refused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// `NM_REQUEST_NAME {0: 2}`, `$LoginGenericError`, after the follow-up (libre mode).
+    Refused,
+    /// `AUTH_RESP2` with the result 14, `$LoginBanned`; the client sends no follow-up.
+    Banned,
+    /// `NM_WORLD_INFO {0: 3}`, `$ServersLocked`, after the follow-up.
+    Locked,
+}
+
+/// Tells a refused login it was refused, as far as the client can show it (module docs):
+/// throwaway `AUTH_RESP1` and `AUTH_RESP2` (a ban's result in it, [`Told::Banned`]), the
+/// follow-up awaited, then `NM_REQUEST_NAME {0: 2}` or `NM_WORLD_INFO {0: 3}`, and the connection
+/// kept until the client closes it or [`REFUSAL_LINGER`] passes.
+async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64, told: Told) {
     let (Ok(resp1), Ok(followup)) = (
         Token::positive_i63(),
         Token::in_range(protocol::RESP2_TOKEN_MIN),
     ) else {
         return;
     };
+    let (followup, constant) = (followup.as_u64(), shared.resp2_constant.as_u64());
     let answer = [
         protocol::auth_resp1(resp1.as_i64()),
-        protocol::auth_resp2(followup.as_u64(), shared.resp2_constant.as_u64()),
+        match told {
+            Told::Banned => protocol::auth_resp2_banned(followup, constant),
+            Told::Refused | Told::Locked => protocol::auth_resp2(followup, constant),
+        },
     ];
     if conn.send_all(&answer).await.is_err() {
         return;
     }
-    let followed = tokio::time::timeout(REFUSAL_FOLLOWUP, await_followup(conn)).await;
-    if !matches!(followed, Ok(Ok(()))) {
-        return;
-    }
-    if conn.send(&protocol::login_refused(conn_id)).await.is_err() {
-        return;
+    if told != Told::Banned {
+        let followed = tokio::time::timeout(REFUSAL_FOLLOWUP, await_followup(conn)).await;
+        if !matches!(followed, Ok(Ok(()))) {
+            return;
+        }
+        let refused = match told {
+            Told::Locked => protocol::login_locked(conn_id),
+            Told::Refused | Told::Banned => protocol::login_refused(conn_id),
+        };
+        if conn.send(&refused).await.is_err() {
+            return;
+        }
     }
     debug!("the refusal was told; waiting for the client to close");
     let closed = async { while conn.recv().await.is_ok() {} };
@@ -786,6 +976,9 @@ fn decide(
 ) -> Result<AccountDecision, StoreError> {
     if !account.allowed {
         return Ok(AccountDecision::Denied(account.id));
+    }
+    if crate::moderation::banned(store, account.id)? {
+        return Ok(AccountDecision::Banned(account.id));
     }
     let account = if account.import_state == ImportState::Staged(ImportKind::First) {
         store.import().apply_first(Actor::server(), account.id)?;
@@ -929,6 +1122,24 @@ async fn on_message(
             return Ok(Next::LoggedOut);
         }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
+        // A GM's `/lobby <command> <rest>` (crate::chat_moderation::lobby_line).
+        wire::Exe0f4e5584::TYPE_ID => match wire::Exe0f4e5584::from_raw_with(&message, limits) {
+            Ok(lobby) => {
+                let text = |field: &Option<libretrv_codec::Secret<String>>| {
+                    field
+                        .as_ref()
+                        .map_or_else(String::new, |text| text.expose().clone())
+                };
+                let (command, rest) = (text(&lobby.unknown_0), text(&lobby.unknown_1));
+                let reply = crate::chat_moderation::lobby_line(shared, session, &command, &rest);
+                conn.send(&protocol::system_line(session.id, &reply.await))
+                    .await?;
+            }
+            Err(error) => {
+                conn.outcome(wire::Exe0f4e5584::TYPE_ID, Outcome::Undecodable);
+                debug!(%error, "a /lobby line does not decode; skipped");
+            }
+        },
         wire::AuthSessionData::TYPE_ID => {
             match wire::AuthSessionData::from_raw_with(&message, limits) {
                 // Inner messages carry the RESP2 echo, names or chat: only their type is logged
@@ -980,7 +1191,17 @@ async fn session_data(
                     return Ok(());
                 }
             };
-            if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX)
+            if channel.eq_ignore_ascii_case(protocol::TRADE_CHANNEL) {
+                // `/join trade` and Settings' "Join Trade Chat" (crate::chat): the channel
+                // named "Trade" whatever the case asked.
+                if !session.join_channel(protocol::TRADE_CHANNEL) {
+                    debug!("the trade chat channel past the most a session keeps; not relayed");
+                }
+                let muted = session.muted(libretrv_store::MuteChannel::Global).is_some();
+                conn.send(&protocol::trade_channel_joined(session.id, muted))
+                    .await?;
+                debug!("trade chat channel joined");
+            } else if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX)
                 && channel.len() <= protocol::MAX_CHANNEL_NAME
             {
                 // The name holds the player's name: it is echoed and kept for the chat relay,
@@ -988,11 +1209,34 @@ async fn session_data(
                 if !session.join_channel(&channel) {
                     debug!("a global chat channel past the most a session keeps; not relayed");
                 }
-                conn.send(&protocol::global_channel_joined(session.id, &channel))
-                    .await?;
+                let muted = session.muted(libretrv_store::MuteChannel::Global).is_some();
+                conn.send(&protocol::global_channel_joined(
+                    session.id, &channel, muted,
+                ))
+                .await?;
                 debug!("global chat channel joined");
             } else {
                 debug!("a channel join trvd does not confirm; ignored");
+            }
+        }
+        Some(wire::SdSetLanguage::TYPE_ID) => {
+            // The client's language: the word list again, filed under it, when it is not the
+            // one the login's list went under (`protocol::word_list`).
+            let language = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::SdSetLanguage(asked)) => asked.language,
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("a language does not decode; skipped");
+                    return Ok(());
+                }
+            };
+            if !protocol::language_code(&language) {
+                *outcome = Outcome::Ignored("a language that is no language code; ignored");
+                debug!("a language that is no language code; ignored");
+            } else if session.set_language(&language) {
+                debug!(%language, "the client's language; its word list follows");
+                conn.send_frame(&[protocol::word_list(session.id, &language)])
+                    .await?;
             }
         }
         Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
@@ -1007,7 +1251,13 @@ async fn session_data(
             let answer = match envelope.inner_with(conn.parse_limits()) {
                 Ok(wire::AuthSessionDataInner::SdSetPresence(presence)) => {
                     let online = presence.unknown_0.unwrap_or(false);
+                    let changed = session.hidden() == online;
                     session.set_hidden(!online);
+                    // The friends see the change (crate::friends); a login's first presence
+                    // comes before its world, whose entry tells them.
+                    if changed && session.phase() == crate::sessions::Phase::InWorld {
+                        crate::friends::announce(shared, session, true);
+                    }
                     protocol::system_line(session.id, protocol::presence_line(online))
                 }
                 Ok(wire::AuthSessionDataInner::DoNotDisturb(asked)) => {
@@ -1059,6 +1309,42 @@ async fn session_data(
                 }
             }
         }
+        Some(
+            wire::FriendAdd::TYPE_ID
+            | wire::FriendSetState::TYPE_ID
+            | wire::IgnoreByName::TYPE_ID
+            | wire::ReportSpam::TYPE_ID,
+        ) => {
+            // The friends list's requests (crate::friends); their names are never logged.
+            let name = |name: &Option<libretrv_codec::Secret<String>>| {
+                name.as_ref()
+                    .map_or_else(String::new, |name| name.expose().clone())
+            };
+            let answers = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::FriendAdd(asked)) => {
+                    crate::friends::add(shared, session, &name(&asked.name)).await
+                }
+                Ok(wire::AuthSessionDataInner::FriendSetState(asked)) => {
+                    let (other, state) = (asked.account.unwrap_or_default(), asked.state);
+                    let state = state.unwrap_or_default();
+                    crate::friends::set_state(shared, session, other, state).await
+                }
+                Ok(wire::AuthSessionDataInner::IgnoreByName(asked)) => {
+                    crate::friends::ignore(shared, session, &name(&asked.name)).await
+                }
+                Ok(wire::AuthSessionDataInner::ReportSpam(asked)) => {
+                    vec![crate::friends::report_spam(shared, session, &name(&asked.name)).await]
+                }
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("a friends list request does not decode; skipped");
+                    return Ok(());
+                }
+            };
+            for answer in &answers {
+                conn.send(answer).await?;
+            }
+        }
         Some(inner @ (wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID)) => {
             // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
             // the item's id (SD_ATLAS_JOIN) or kind (SD_JOIN_WORLD); the account and location
@@ -1105,8 +1391,14 @@ async fn session_data(
                     .send(&crate::chat::whisper(shared, session, to, text))
                     .await;
             }
-            let data = &shared.world_content.data;
+            let data = &shared.world_content.get().data;
             if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text).await {
+                return conn.send(&protocol::system_line(session.id, &reply)).await;
+            }
+            // A moderator's or an admin's moderation line (`crate::chat_moderation`).
+            if let Some(reply) =
+                crate::chat_moderation::answer_line(shared, session.account.id, text).await
+            {
                 return conn.send(&protocol::system_line(session.id, &reply)).await;
             }
             match shared.chat_accounts.command(session.account.id, text, data) {

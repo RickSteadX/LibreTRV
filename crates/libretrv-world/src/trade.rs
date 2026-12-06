@@ -1050,7 +1050,8 @@ impl Registry {
                     return true;
                 };
                 let kept = held.saturating_sub(of(&offers[to], prefab));
-                if !limits.admits(prefab, kept, of(&offers[from], prefab)) {
+                let expansion = self.expansion(taker.account, prefab);
+                if !limits.admits(prefab, kept, of(&offers[from], prefab), expansion) {
                     debug!(prefab = %prefab, "a trade past a carry limit; refused");
                     return true;
                 }

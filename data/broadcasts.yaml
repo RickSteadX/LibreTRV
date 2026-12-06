@@ -1,0 +1,35 @@
+# The lines told to every player of the server (crate::broadcasts, docs/flows.md "Broadcasts"): a rare loot, a class at
+# its max level or a prime Paragon level, a phone's line. The lines' forms are the client's (FACT, the 103-457 exe); this
+# file holds what only the server decides.
+# src per row: FACT | OBSERVED | WIKI | INFERRED | ours.
+loot:
+  # NM_LOOT_ANNOUNCEMENT for a box's draw of its rare tier (its third tag) when the box has other tiers too, so a box
+  # that only ever gives its rare tier (the class foci, a key's sure draw of one) is not told: ours. OBSERVED 4 lines
+  # in aw, na, cl and tf, all from boxes; the official rule is not known.
+  rare_tier: true
+  # Items told from any box whatever the tier drawn, by prefab path (each * any text, case ignored): ours, after the
+  # OBSERVED lines (a whole dragon egg twice, the 3-day Patron unlocker twice).
+  items: [item/dragon/egg/*, item/unlocker/patron_*]
+  # Never told, though a row above names them: a dragon egg's fragments (ours).
+  except: ["*_fragment*"]
+  # Told in the window too ("looted an amazingly rare {0} from the {1}. GG!", f6), not in the chat alone (f5):
+  # OBSERVED, the Primordial egg from the Empowered Gem Box; the rest ours.
+  window: [item/dragon/egg/primordial_notrade, item/dragon/egg/infineon_notrade]
+levels:
+  # MAX_LEVEL_BROADCAST when a class reaches its max level, PRIME_LEVEL_BROADCAST at a prime Paragon level (the class's
+  # field 24 list, as the HUD counts levels modulo 1,000): ours, both on.
+  max: true
+  prime: true
+  # The lines' colour, red, green and blue: OBSERVED, 50, 205, 50 in the 4 captured lines.
+  colour: [50, 205, 50]
+phones:
+  # Seconds between two lines of one account's phones, refused with $Broadcast_TooSpammy and the phone kept: the plan's
+  # decision 9 (cooldowns on); 60 ours.
+  cooldown_s: 60
+  # What a friend phone leaves on the friend's name: a KPlayerTitleColorType (FACT, the exe's enum) for hours, preferred
+  # when the friend prefers none. The item texts say 24 h for the Heart-a-Phone and 12 h for the Hart-a-Phone (FACT,
+  # languages/en); the Fishy-Phone's 24 h is ours.
+  marks:
+    friend: {colour: 5, hours: 24}
+    pinzo: {colour: 8, hours: 12}
+    fish: {colour: 9, hours: 24}

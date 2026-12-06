@@ -76,7 +76,7 @@ impl CreatureShots {
     pub fn load(install: &Install, prefabs: &Prefabs) -> Self {
         let mut by = BTreeMap::new();
         for creature in prefabs.iter() {
-            let Some((skeleton, set)) = &creature.rig else {
+            let Some(super::PrefabRig { skeleton, set, .. }) = creature.rig.as_deref() else {
                 continue;
             };
             let shooters: Vec<_> = creature

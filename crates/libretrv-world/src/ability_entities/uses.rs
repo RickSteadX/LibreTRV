@@ -292,7 +292,7 @@ impl Sim {
     /// The spawns of the creature `id`'s spawn `pattern`, each where its shape puts it from `id`'s
     /// feet and facing (module docs): what flies as a creature's shot, a roster birth's landing as
     /// its plain swing (`Sim::mob_shot`'s form).
-    fn pattern_spawns(
+    pub(crate) fn pattern_spawns(
         &mut self,
         blocks: &Blocks,
         id: EntityId,

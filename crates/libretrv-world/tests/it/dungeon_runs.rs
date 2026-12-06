@@ -2690,11 +2690,11 @@ fn a_zone_9_chest_drops_echoes_at_the_aw_rate() {
     }
 }
 
-/// A zone-9 lair chest's Chaos Chest and flux rocks come at the observed small-chest rates: a
-/// Chaos Chest 7 % (2 of 30 at zones 4 and up), a Flux Crystal 10 %, a Relic and an Artifact 2 %
-/// each (6, 1 and 1 of 58); a zone-2 one gives the flux but no Chaos Chest.
+/// A lair chest's flux rocks come at the observed small-chest rates, a Flux Crystal 10 %, a Relic
+/// and an Artifact 2 % each (6, 1 and 1 of 58), at zones 9 and 2; its `chaoschestdrop` gives no
+/// Chaos Chest at either (the owner's, 2026-12-06: OBSERVED 7 % at zones 4 and up).
 #[test]
-fn a_lair_chests_chaos_chest_and_flux_come_at_the_observed_rates() {
+fn a_lair_chests_flux_comes_at_the_observed_rates_and_no_chaos_chest() {
     use libretrv_world::loot_tags::{LootTags, RollAt};
     const CHAOS: &str = "item/lootbox/chaoschest_notrade";
     let (tables, content) = (LootTags::builtin(), content());
@@ -2712,7 +2712,7 @@ fn a_lair_chests_chaos_chest_and_flux_come_at_the_observed_rates() {
         "item/fluxrock_03",
     ];
     for (zone, bands) in [
-        (9, [180..=380, 300..=500, 30..=130, 30..=130]),
+        (9, [0..=0, 300..=500, 30..=130, 30..=130]),
         (2, [0..=0, 300..=500, 30..=130, 30..=130]),
     ] {
         let mut counts = [0u32; 4];
@@ -3039,6 +3039,105 @@ fn a_dead_mob_gives_its_killer_the_kill_and_each_player_near_its_own_glim() {
             );
         }
     }
+}
+
+/// The weekday Daily Bonus and an event's loot at a kill (data/loot.yaml `daily_bonus`,
+/// `Registry::set_holiday_loot`): a mob's sure Radiant Shard comes once on a Monday and twice on
+/// a Tuesday, whose `LootTable_Global_Tues` doubles them, or on a Monday of a Bonus Week; with an
+/// event's rows on, its box falls beside them, and Magic Find's tries are noted for the counter.
+#[test]
+fn a_tuesday_kill_rolls_the_days_table_and_an_events_rows() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+    use libretrv_world::loot_tags::LootTags;
+    use libretrv_world::{Act, Bonuses};
+    const SHARD: &str = "item/crafting/radiantshard";
+    const PLUMED: &str = "item/lootbox/event/november2023";
+    // Monday 2026-11-23, 12:00 UTC, and the Tuesday after.
+    const MONDAY: i64 = 1_795_435_200_000;
+    const TUESDAY: i64 = MONDAY + 86_400_000;
+    let rows = "zq_day: [{items: {item/crafting/radiantshard: [1, 1]}}]\n\
+                zq_event: [{items: {item/lootbox/event/november2023: [1, 1]}}]";
+    let tables = LootTags::parse(rows).unwrap();
+    let event = tables.rolls("zq_event").to_vec();
+    // A mob that always deals one piece.
+    let prefab = Prefab {
+        path: "npc/zq_digger".into(),
+        tags: vec!["zq_day".into()],
+        loot: Some(LootSpec {
+            count: 1.0,
+            floor: 0,
+            reach: 45.0,
+        }),
+        ..Default::default()
+    };
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let shots = content_for_shots(1.0, 3.0);
+    let prefabs = shots.prefabs.iter().cloned().chain([prefab.clone()]);
+    let items = (shots.items.items.iter().cloned())
+        .chain([SHARD, PLUMED].map(stack))
+        .collect();
+    let mut content = (*shots)
+        .clone()
+        .with_prefabs(Prefabs::from_prefabs(prefabs))
+        .with_items(ItemCatalog::from_items(items))
+        .with_loot_tags(tables);
+    // The install names Tuesday's global table (FACT, prefabs/loot/dailybonus f4).
+    content.daily_bonus.tables = [(1, vec!["LootTable_Global_Tues".to_owned()])].into();
+    let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
+    let zone = ZoneLevel::new(8).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let seed = PlayerSeed::new(t.account("Alice"));
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let alice = joined_entity(&joined.unwrap(), 1);
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    // Alice kills a mob at `wall`: her collected stacks by prefab, and the pieces noted dealt.
+    let kill = |t: &mut Harness, now: Instant, wall: i64| {
+        t.registry.set_wall_clock(now, wall);
+        let mut seed = mob("fae", 1.0);
+        seed.prefab = Some(Arc::new(prefab.clone()));
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+        let at = spawned.mobs[0].position;
+        let at = Position::new(at[0], at[1], at[2]);
+        let moved = (t.registry).move_player(SessionId(1), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+        let later = now + Duration::from_millis(100);
+        let struck =
+            t.registry
+                .strike(SessionId(1), Strike::Ability, Some(&BLOW), later, &everyone);
+        let mut got = std::collections::BTreeMap::new();
+        for outgoing in struck.unwrap().events {
+            if let WorldEvent::LootCollected(cube) = &outgoing.event
+                && cube.owner == alice
+            {
+                *got.entry(cube.prefab.clone()).or_insert(0) += cube.count;
+            }
+        }
+        let dealt: u32 = (t.registry.take_acts().into_iter())
+            .filter_map(|(_, act)| match act {
+                Act::PiecesDealt { pieces, .. } => Some(pieces),
+                _ => None,
+            })
+            .sum();
+        (got.get(SHARD).copied(), got.get(PLUMED).copied(), dealt)
+    };
+    assert_eq!(kill(&mut t, now, MONDAY), (Some(1), None, 1));
+    now += Duration::from_secs(1);
+    assert_eq!(kill(&mut t, now, TUESDAY), (Some(2), None, 1));
+    now += Duration::from_secs(1);
+    t.registry.set_bonuses(Bonuses {
+        every_day: true,
+        ..Bonuses::default()
+    });
+    assert_eq!(kill(&mut t, now, MONDAY), (Some(2), None, 1));
+    t.registry.set_bonuses(Bonuses::default());
+    t.registry.set_holiday_loot(event);
+    now += Duration::from_secs(1);
+    assert_eq!(kill(&mut t, now, MONDAY), (Some(1), Some(1), 1));
 }
 
 /// Experience by tier in a zone level 12 world, with Alice's class at level 22, which counts zone
@@ -4364,7 +4463,13 @@ fn the_sky_realms_giants_plants_and_ore_give_its_loot() {
     let breaks = |cell: Cell, biome: Biome| {
         let mut given = std::collections::BTreeMap::new();
         for seed in 0..4_000_u64 {
-            let items = libretrv_world::drops::of_break(cell, Some(biome), &content, || seed);
+            let items = libretrv_world::drops::of_break(
+                cell,
+                Some(biome),
+                &content,
+                libretrv_world::loot_tags::RollAt::new(0, 0),
+                || seed,
+            );
             for item in items {
                 *given.entry(item.prefab).or_insert(0) += item.count;
             }

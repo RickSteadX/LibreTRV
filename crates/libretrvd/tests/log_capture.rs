@@ -210,9 +210,10 @@ async fn client_walk(harness: &Harness) -> (String, [i64; 8]) {
         "{arrived:?} {session_b:?} {identity_b:?} {events_b:?}"
     ));
     client_output.push_str(&format!("{:?}", session_b.close().await));
+    // An event trvd leaves unhandled, its text parameter a marker (kinds only reach the log).
     session
         .send_net_event(&libretrv_client::NetEvent {
-            name: "InvitePlayer".to_owned(),
+            name: "RequestSpecificWorld".to_owned(),
             params: vec![
                 libretrv_client::NetParam::text(CLIENT_EMAIL),
                 libretrv_client::NetParam::Int(0),
@@ -454,6 +455,9 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
             break assignment;
         }
     };
+    // The friends list and the word list.
+    as_conn.expect(wire::NetNm::TYPE_ID).await;
+    as_conn.expect(wire::NetNm::TYPE_ID).await;
     let addr = SocketAddr::from(([127, 0, 0, 1], assignment.port));
     // A global chat channel whose name holds a marker: echoed, never logged.
     as_conn
@@ -513,6 +517,8 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     world.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = libretrvd::reading::parse_local_player_loaded(&loaded).unwrap();
+    // The respawn gate open, then `OnLoginBonus`.
+    world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
     world.expect(wire::WorldNetEvent::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     for marker in [NAME, CLASS_MARKER] {

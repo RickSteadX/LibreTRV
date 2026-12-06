@@ -109,7 +109,8 @@ AUTH_RESP2:
       kind: result
       optional: true
       sensitive: secret
-      notes: Result in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: 'Result (FACT, protocol/seeds/exe-103-457/messages.json): the login''s outcome; 0 or absent goes on, 4 shows $CSOpenedCharacter,
+        14 $LoginBanned, any other $LoginAccessDenied, as "text\n(#code)", and ends the login; the text is not shown (FACT FUN_1400fb800)'
     - num: 1
       name: followup_token
       kind: int
@@ -141,8 +142,12 @@ AUTH_SESSION_DATA:
       - CLUB_INVITE_ACCEPT
       - CLUB_INVITE_DECLINE
       - DO_NOT_DISTURB
+      - FRIEND_ADD
+      - FRIEND_SET_STATE
+      - IGNORE_BY_NAME
       - NM_CHANNEL_LEFT
       - NM_USERNAME
+      - REPORT_SPAM
       - SD_ATLAS_JOIN
       - SD_JOIN_WORLD
       - SD_LOGIN_FOLLOWUP

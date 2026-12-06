@@ -116,7 +116,14 @@ biomes:
     large_bosses: {shadow_knight: 3}                 # OBSERVED aw
     dungeon_mobs: {golem_ashen_basic: 10, crab_ashen: 5, caterpillar_ashen_large: 5, golem_ashen_caster: 4, pentapod_radiant: 4}   # INFERRED aw: the 28 mobs within 30 blocks of a lair boss
     lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
-    dungeons: {density: 6.5, skulls: {lair: 0.22, lesser: 0.82}}   # today's: 4 path hexes, 9 holding, 11 lair-likes; skulls OBSERVED aw and na: 11 of 50 lair quests, 18 of 22 lesser
+    dungeons:
+      density: 6.5
+      skulls: {lair: 0.22, lesser: 0.82}   # today's: 4 path hexes, 9 holding, 11 lair-likes; skulls OBSERVED aw and na: 11 of 50 lair quests, 18 of 22 lesser
+      # The shroom outposts (FACT, the archive's lone blueprints; OBSERVED aw, 28 whole Uplands hexes of a level-10
+      # world: 7 records on the plates, 15 on the floor; their merchants stand in them).
+      outposts:
+        - {kit: shrine/giantlands/e_giantlands_outpost_shroom_topside, upper: true, per_hex: 0.25}
+        - {kit: shrine/giantlands/e_giantlands_outpost_shroom_underside, upper: false, per_hex: 0.54}
   pirate:
     open_ground: []                                  # ours, as the sea's until a row of its own
     bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # INFERRED aw: the isles' bosses, every one seen a large dungeon's

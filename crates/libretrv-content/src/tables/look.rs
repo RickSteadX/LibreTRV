@@ -425,30 +425,49 @@ fn skin_parts(rig: &Object<'_>) -> Vec<SkinPart> {
         .unwrap_or_default()
         .iter()
         .filter_map(first_section)
-        .filter_map(|part| {
-            Some(SkinPart {
-                model: part.str(0)?.to_owned(),
-                attach_point: part.str(1).unwrap_or_default().to_owned(),
-                extra: part.str(2).unwrap_or_default().to_owned(),
-                scale: match part.get(3) {
-                    Some(Value::Fixed32(bits)) => f32::from_bits(*bits),
-                    _ => 1.0,
-                },
-                flag: part
-                    .get(5)
-                    .and_then(Value::as_zigzag)
-                    .is_none_or(|v| v != 0),
-                priorities: match part.get(6) {
-                    Some(Value::Object(o)) => o
-                        .fields
-                        .iter()
-                        .filter_map(|f| Some((f.number, f.value.as_zigzag()?)))
-                        .collect(),
-                    _ => Vec::new(),
-                },
-            })
-        })
+        .filter_map(skin_part)
         .collect()
+}
+
+/// The parts of a prefab's rig 0x50 (its field 1, a map of `PartAttachment`s by key), in key
+/// order.
+pub(crate) fn rig_parts(rig: &Object<'_>) -> Vec<SkinPart> {
+    match rig.get(1) {
+        Some(Value::Map { entries, .. }) => {
+            let mut parts: Vec<(u64, &Value<'_>)> =
+                entries.iter().map(|(key, part)| (*key, part)).collect();
+            parts.sort_by_key(|(key, _)| *key);
+            (parts.into_iter())
+                .filter_map(|(_, part)| skin_part(first_section(part)?))
+                .collect()
+        }
+        _ => skin_parts(rig),
+    }
+}
+
+/// One `PartAttachment`; `None` without a model.
+fn skin_part(part: &Object<'_>) -> Option<SkinPart> {
+    Some(SkinPart {
+        model: part.str(0)?.to_owned(),
+        attach_point: part.str(1).unwrap_or_default().to_owned(),
+        extra: part.str(2).unwrap_or_default().to_owned(),
+        scale: match part.get(3) {
+            Some(Value::Fixed32(bits)) => f32::from_bits(*bits),
+            _ => 1.0,
+        },
+        flag: part
+            .get(5)
+            .and_then(Value::as_zigzag)
+            .is_none_or(|v| v != 0),
+        priorities: match part.get(6) {
+            Some(Value::Object(o)) => o
+                .fields
+                .iter()
+                .filter_map(|f| Some((f.number, f.value.as_zigzag()?)))
+                .collect(),
+            _ => Vec::new(),
+        },
+    })
 }
 
 /// An object element: an object, or the first of its sections.

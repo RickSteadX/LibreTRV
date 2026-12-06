@@ -39,6 +39,22 @@
 //! with the kind's f2 whole, and a swap of a key that is no favourite with `OnSwapFavoriteFail`
 //! (FACT, `FUN_140651020`). The client waits for the answer (FACT).
 //!
+//! The geode companions (kind 16) and the mementos (kind 18) are owned like the fish: by rows,
+//! keyed as their collection tables list them (`collection_geodecompanion`, `collection_memento`;
+//! FACT). A memento comes from its unlocker or its craft; a companion joins once its item reaches
+//! the player's bags (FACT `$Collections_Category_GeodeCompanion_Description`, "Unlocked when you
+//! obtain a companion from Geode"; [`WorldHost::collect_companions`]), and pays its Geode mastery.
+//!
+//! A player's ally looks (`EquipPetAppearance (key)`, `EquipGeodeCompanionAppearance (key)` and
+//! their unequips on 0x1B6, which the collections window sends for an owned pet or companion,
+//! FACT `FUN_140195120`) are kept per class ([`ALLY_LOOKS_KEY`]) and shown in 0x1B6 f1 and f2 of
+//! the active class's element, to the player and the others ([`WorldHost::ally_look`]). The pet
+//! look puts its pet's NPC beside the player in place of the ally on its bar's, which keeps its
+//! stats and effects (ours: no capture shows the official ally); a look with no ally on the bar
+//! shows nothing. Its Recently Acquired (0x1BC f20: each collectable earned, recipes aside) and
+//! Recently Equipped (f19: each `Equip` of the bar) lists are kept ([`RECENT_KEY`],
+//! [`crate::world::content::RecentLists`]).
+//!
 //! Recipes are kind 1: every player knows those that need no unlocking, which the builder lists,
 //! and those it unlocked are the store's [`RECIPE_COLLECTION`] rows, which an admin's
 //! `collection.grant` and `collection.remove` of kind recipe add and delete. A player in a world
@@ -48,7 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use libretrv_admin::CollectionKindName;
-use libretrv_content::tables::{Modifier, collection_type};
+use libretrv_content::tables::{Modifier, collection_type, item_type};
 use libretrv_store::{AccountId, Actor, MarkerWork, RECIPE_COLLECTION};
 use libretrv_store::{Store, StoreError};
 use libretrv_world::new_start;
@@ -61,7 +77,7 @@ use super::progress::MASTERY_PAID_KEY;
 use super::{COLLECTIONS_KEY, Delivery, EquipRefusal, Member, WorldHost};
 use crate::admin::audit;
 use crate::protocol;
-use crate::world::content::{Collected, Favorites, HubEntry, PlayerProfile};
+use crate::world::content::{AllyLook, Collected, Favorites, HubEntry, PlayerProfile};
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps an account's favourites
 /// ([`crate::world::content::Favorites`]).
@@ -70,6 +86,33 @@ pub(crate) const FAVORITES_KEY: &str = "favorites";
 /// The key of `profile_meta`'s `extra` under which trvd keeps an account's all-collections
 /// switch (module docs): `true` on, absent or `false` off.
 pub(crate) const COLLECTIONS_ALL_KEY: &str = "collections_all";
+
+/// The key of `profile_meta`'s `extra` under which trvd keeps a player's ally looks, by class
+/// wire number ([`crate::world::content::AllyLook`]).
+pub(crate) const ALLY_LOOKS_KEY: &str = "ally_looks";
+
+/// The key of `profile_meta`'s `extra` under which trvd keeps a player's recent lists
+/// ([`crate::world::content::RecentLists`]).
+pub(crate) const RECENT_KEY: &str = "recent";
+
+/// Which of its ally's looks a player sets (module docs): 0x1B6 f1 or f2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AllyLookKind {
+    /// The pet look (`EquipPetAppearance`), of a pet (kind 3).
+    Pet,
+    /// The geode companion look (`EquipGeodeCompanionAppearance`), of a companion (kind 16).
+    Companion,
+}
+
+impl AllyLookKind {
+    /// The `KCollectionType` of its looks.
+    fn kind(self) -> i64 {
+        match self {
+            Self::Pet => collection_type::PET,
+            Self::Companion => collection_type::GEODE_COMPANION,
+        }
+    }
+}
 
 /// The marker store migration 18 leaves for trvd's next start (module docs).
 pub(crate) const MIGRATION_MARKER: &str = "migration18_collections_earned";
@@ -710,14 +753,22 @@ impl WorldHost {
             return Vec::new();
         };
         let content = std::sync::Arc::clone(self.registry.content());
-        let wanted = self
-            .entry
-            .players()
-            .chosen_on_bar(&profile)
-            .into_iter()
-            .find(|(_, slot_type)| *slot_type == ALLY_SLOT_TYPE)
-            .and_then(|(key, _)| content.items.get(key)?.ally_npc.clone())
+        let players = self.entry.players();
+        let mut chosen = players.chosen_on_bar(&profile).into_iter();
+        let chosen = chosen.find(|(_, slot_type)| *slot_type == ALLY_SLOT_TYPE);
+        // The active class's pet look, which the profile holds while it owns it (module docs).
+        let look = (profile.ally_looks.get(&profile.active_class))
+            .map(|look| look.pet.as_str())
+            .filter(|pet| !pet.is_empty());
+        let npc_of = |key: &str| content.items.get(key)?.ally_npc.clone();
+        let wanted = chosen
+            .and_then(|(key, _)| look.and_then(npc_of).or_else(|| npc_of(key)))
             .map(|npc| npc_prefab(&npc));
+        // Its gardening effects tend as it moves (`garden`).
+        let tenders = chosen.map(|(key, _)| super::garden::ally_tenders(key, &content));
+        if let Some(member) = self.members.get_mut(&session) {
+            member.ally_tenders = tenders.unwrap_or_default();
+        }
         let now = std::time::Instant::now();
         let held = self.registry.ally_of(session, now).map(|ally| ally.npc);
         if held == wanted {
@@ -728,6 +779,175 @@ impl WorldHost {
             Err(error) => {
                 debug!(session = %session, %error, "no ally set");
                 Vec::new()
+            }
+        }
+    }
+
+    /// `session`'s player put the look `key` of kind `which` on its ally in its active class, or
+    /// took it off (`None`), as the authority does (FACT `FUN_1406ce270`, `FUN_1406cdcf0`,
+    /// `FUN_1406ce720`; module docs): stored ([`ALLY_LOOKS_KEY`]), 0x1B6's class element changed in
+    /// place for the player and the others of its world, and a pet look's NPC beside it
+    /// ([`WorldHost::sync_ally`]). A look already on, or not on, changes nothing. Refused: a key of
+    /// no collectable of the kind, or one the player does not own.
+    pub(crate) fn ally_look(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        which: AllyLookKind,
+        key: Option<&str>,
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        let mut looks = member.ally_looks.clone();
+        let before = self
+            .player_profile(store, session)
+            .ok_or(EquipRefusal::NotInWorld)?;
+        let players = self.entry.players();
+        let key = match key {
+            Some(key) => {
+                let kind = which.kind();
+                let key = players.collectable_key(kind, key);
+                let key = key.filter(|key| players.owns(&before, kind, key));
+                key.ok_or(EquipRefusal::Unknown)?.to_owned()
+            }
+            None => String::new(),
+        };
+        let look = looks.entry(before.active_class).or_default();
+        let held = match which {
+            AllyLookKind::Pet => &mut look.pet,
+            AllyLookKind::Companion => &mut look.companion,
+        };
+        if *held == key {
+            return Ok(());
+        }
+        *held = key;
+        looks.retain(|_, look| *look != AllyLook::default());
+        self.store_extra(store, account, ALLY_LOOKS_KEY, &looks)?;
+        if let Some(member) = self.members.get_mut(&session) {
+            member.ally_looks = looks;
+        }
+        let after = self
+            .player_profile(store, session)
+            .ok_or(EquipRefusal::NotInWorld)?;
+        let ids = self.own_ids(entity);
+        if let Some(changes) = self.entry.changes(&before, &ids, &after, &ids) {
+            let update = super::encode::class_switch_update;
+            if !changes.own.is_empty() {
+                let own = vec![update(entity.0, changes.own)];
+                self.deliver_frame(session, own, Delivery::Reliable);
+            }
+            if !changes.others.is_empty() {
+                let others = [update(entity.0, changes.others)];
+                self.deliver_to_mates(session, &others, Delivery::Reliable);
+            }
+        }
+        if which == AllyLookKind::Pet {
+            self.sync_ally(store, session);
+        }
+        debug!(account = %account, ?which, "an ally look changed");
+        Ok(())
+    }
+
+    /// Adds the collectables `collected` to `session`'s player's Recently Acquired list, its
+    /// recipes aside (module docs), and stores its lists; the caller shows them.
+    pub(super) fn recently_acquired(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        collected: &[(i64, String)],
+    ) {
+        let collected = collected
+            .iter()
+            .filter(|(kind, _)| *kind != collection_type::RECIPE);
+        self.note_recent(store, session, |recent| {
+            for (kind, key) in collected {
+                recent.acquired.push(*kind, key, false);
+            }
+        });
+    }
+
+    /// Adds the collectable `key` of kind `kind` that `session`'s player put on its bar to its
+    /// Recently Equipped list, once (module docs), and stores its lists; the caller shows them.
+    pub(super) fn recently_equipped(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (kind, key): (i64, &str),
+    ) {
+        self.note_recent(store, session, |recent| {
+            recent.equipped.push(kind, key, true)
+        });
+    }
+
+    /// `session`'s player's recent lists changed by `change`, stored when they changed.
+    fn note_recent(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        change: impl FnOnce(&mut crate::world::content::RecentLists),
+    ) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let (account, was) = (member.account, member.recent.clone());
+        change(&mut member.recent);
+        let recent = member.recent.clone();
+        if recent != was
+            && let Err(error) = self.store_extra(store, account, RECENT_KEY, &recent)
+        {
+            warn!(%error, "a player's recent collectables not stored");
+        }
+    }
+
+    /// Notes the geode companions an inventory change `out` put in its own player's bags that
+    /// its account has not earned, for [`WorldHost::collect_companions`].
+    pub(super) fn note_companions(&mut self, out: &Outgoing) {
+        let libretrv_world::WorldEvent::InventoryChanged { player, update } = &out.event else {
+            return;
+        };
+        let content = Arc::clone(self.registry.content());
+        let players = self.entry.players();
+        let Some(member) = self.members.get_mut(&out.to) else {
+            return;
+        };
+        if member.entity != *player {
+            return;
+        }
+        let slots = update.changes.iter().flat_map(|change| &change.slots);
+        let prefabs = slots.filter_map(|(_, slot)| Some(slot.as_ref()?.item.prefab.as_str()));
+        let companion = |prefab: &&str| {
+            let def = content.items.get(prefab);
+            def.is_some_and(|def| def.item_type == item_type::GEODE_COMPANION)
+        };
+        for prefab in prefabs.filter(companion) {
+            let kind = collection_type::GEODE_COMPANION;
+            let Some(key) = players.collectable_key(kind, prefab) else {
+                continue;
+            };
+            let earned = players.earned_of(&member.collected, kind, key);
+            if !earned && !member.companions.iter().any(|held| held == key) {
+                member.companions.push(key.to_owned());
+            }
+        }
+    }
+
+    /// Each player whose bags took a geode companion its account had not earned
+    /// ([`WorldHost::note_companions`]) earns it (module docs): kept as its row, shown, its
+    /// mastery paid.
+    pub(super) fn collect_companions(&mut self, store: &mut Store) {
+        let due = self
+            .members
+            .iter_mut()
+            .filter(|(_, m)| !m.companions.is_empty());
+        let due: Vec<(SessionId, AccountId, Vec<String>)> = due
+            .map(|(session, m)| (*session, m.account, std::mem::take(&mut m.companions)))
+            .collect();
+        for (session, account, keys) in due {
+            let kind = collection_type::GEODE_COMPANION;
+            let given = keys.iter().map(|key| (kind, key.as_str()));
+            match self.collect(store, account, given) {
+                Ok(new) => self.show_collected(store, session, &new, true),
+                Err(error) => warn!(%error, "a geode companion's collectable not stored"),
             }
         }
     }

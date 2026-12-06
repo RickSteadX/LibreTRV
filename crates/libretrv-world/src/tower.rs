@@ -149,6 +149,9 @@ pub struct Floor {
     /// The zone name its Pinnacle shows (FACT, the zone keys).
     #[serde(default = "pinnacle_zone")]
     pub zone: String,
+    /// The lighting its Pinnacle's zone shows (OBSERVED, the 103-463 capture's six Pinnacles).
+    #[serde(default = "pinnacle_lighting")]
+    pub lighting: String,
     pub loot: [String; 3],
     pub souls: BTreeMap<String, [u32; 3]>,
 }
@@ -158,6 +161,26 @@ pub const PINNACLE_ZONE: &str = "$Objective_ShadowPinnacle";
 
 fn pinnacle_zone() -> String {
     PINNACLE_ZONE.to_owned()
+}
+
+/// A Pinnacle's zone lighting unless its floor names another (OBSERVED: 5 of the 6 Pinnacles of
+/// the 103-463 capture; the Altar of the Moon's `lunar`).
+pub const PINNACLE_LIGHTING: &str = "prefabs/zonelighting/undead";
+
+fn pinnacle_lighting() -> String {
+    PINNACLE_LIGHTING.to_owned()
+}
+
+/// A run's Pinnacle as its world's definition shows it ([`crate::pads::Pads::pinnacle_zone`]):
+/// its pad, and its floor's zone name and lighting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnacleZone {
+    /// The pad of its room, the run's last.
+    pub pad: usize,
+    /// Its zone's name ([`Floor::zone`]).
+    pub name: String,
+    /// Its zone's lighting ([`Floor::lighting`]).
+    pub lighting: String,
 }
 
 /// The Titans' and their summons' numbers by prefab, which take the place of the tiers' for them
@@ -454,6 +477,8 @@ impl TowerData {
                 step: 1,
                 gem_box: None,
                 found: None,
+                days: Vec::new(),
+                daily: None,
             })
         });
         self.drops = drops.collect();

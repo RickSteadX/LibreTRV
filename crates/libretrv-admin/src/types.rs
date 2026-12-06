@@ -619,11 +619,15 @@ pub enum CollectionKindName {
     Costume,
     /// Secondary skins (17), by the skin's file stem.
     SecondarySkin,
+    /// Geode companions (16), by their item paths (`item/companion/...`).
+    GeodeCompanion,
+    /// Mementos (18), by their unlockers' item paths (`item/unlocker/delve/...`).
+    Memento,
 }
 
 impl CollectionKindName {
     /// Every kind, in this order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Recipe,
         Self::Mount,
         Self::Ally,
@@ -641,6 +645,8 @@ impl CollectionKindName {
         Self::Style,
         Self::Costume,
         Self::SecondarySkin,
+        Self::GeodeCompanion,
+        Self::Memento,
     ];
 
     /// The game's `KCollectionType`.
@@ -664,6 +670,8 @@ impl CollectionKindName {
             Self::Style => 0,
             Self::Costume => 4,
             Self::SecondarySkin => 17,
+            Self::GeodeCompanion => 16,
+            Self::Memento => 18,
         }
     }
 
@@ -694,6 +702,8 @@ impl CollectionKindName {
             Self::Style => "style",
             Self::Costume => "costume",
             Self::SecondarySkin => "secondary_skin",
+            Self::GeodeCompanion => "geode_companion",
+            Self::Memento => "memento",
         }
     }
 }

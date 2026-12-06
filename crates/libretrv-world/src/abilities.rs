@@ -138,6 +138,11 @@ pub const CLASS_WORN: u64 = 0;
 /// are (ours: the exe's upgrade source is UNKNOWN).
 pub const PROGRESSION_WORN: u64 = u64::MAX;
 
+/// The item id of a club fixture's effect in what a player wears ([`Registry::wear`]): no item,
+/// its path the effect, which it puts on as the class's own are
+/// ([`crate::club_fixtures::effects_of`]; ours: the exe's fixture source is UNKNOWN).
+pub const FIXTURE_WORN: u64 = u64::MAX - 1;
+
 /// The source, section 0 f1, a 0x10E's finder cast with f20 true stores on its effects: −1, its
 /// caster (0x0C f0) the caster (FACT `FUN_1407428b0` → `FUN_1406c22a0`, note section 4.3).
 pub(crate) const FINDER_CAST_SOURCE: i64 = -1;
@@ -3826,7 +3831,8 @@ impl Instance {
             ability.is_some_and(|ability| ability.worn_effects().is_some())
                 || (*item == CLASS_WORN && content.abilities.class_worn(path).next().is_some())
                 || (*item == PROGRESSION_WORN
-                    && !crate::progression::worn_effects(&content.progression, path).is_empty())
+                    && crate::progression::worn_grant(&content.progression, path).is_some())
+                || (*item == FIXTURE_WORN && content.prefabs.get(path).is_some())
         });
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -3870,7 +3876,8 @@ impl Instance {
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`; `Sim::apply_worn`), and for [`CLASS_WORN`] its f30's ready ones with the
-    /// source 0 (`Sim::apply_class_worn`), as for [`PROGRESSION_WORN`] its upgrade's ready ones.
+    /// source 0 (`Sim::apply_class_worn`), as for [`PROGRESSION_WORN`] its upgrade's ready ones
+    /// and for [`FIXTURE_WORN`] its effect when ready.
     /// Without `cools` a slot cooldown 0x322 among them starts nothing: a respawn's (OBSERVED c1, 1 of 1: no flask `CooldownComplete` after it, while
     /// that session's class switch gave the flask's 5 s; INFERRED for the install's two other
     /// 0x322, the Crimefighter's and the Solarion's, which no worn list names).
@@ -3893,9 +3900,9 @@ impl Instance {
             Class,
         }
         let mut events = Vec::new();
-        // An item wears its whole list, but a flask or an emblem whose list holds a listener the
-        // engine does not run yet wears each effect whose own chain is ready, as a class's own;
-        // the content's load names those left off.
+        // An item wears its whole list, but a flask, an emblem or an ally whose list holds an
+        // effect the engine does not run yet wears each effect whose own chain is ready, as a
+        // class's own; the content's load names those left off.
         let ready = |path: &str| Readiness::of_chain(path, &content.prefabs).chain_ready();
         self.sim.quiet_slots = !cools;
         for on in worn.iter_mut().filter(|on| put(on)) {
@@ -3903,14 +3910,22 @@ impl Instance {
             let abilities = &content.abilities;
             let flask =
                 abilities.drinkable(&on.path) || crate::flask::in_flask(abilities, &on.path);
-            let each = flask && !abilities.engine_ready(&on.path);
+            let ally = abilities.ally(&on.path);
+            let each = (flask || ally) && !abilities.engine_ready(&on.path);
+            let runs = |effect: &str| {
+                if ally {
+                    abilities.ally_runs(&on.path, effect)
+                } else {
+                    ready(effect)
+                }
+            };
             let effects: Vec<(&str, By)> = match content
                 .abilities
                 .get(&on.path)
                 .and_then(AbilityUse::worn_effects)
             {
                 Some(uses) => (uses.effects.iter())
-                    .filter(|effect| !each || ready(effect))
+                    .filter(|effect| !each || runs(effect))
                     .map(|effect| (effect.as_str(), By::Item { casts: uses.casts }))
                     .collect(),
                 _ if on.item == CLASS_WORN => (content.abilities.class_worn(&on.path))
@@ -3924,6 +3939,7 @@ impl Instance {
                         .map(|effect| (effect, By::Class))
                         .collect()
                 }
+                _ if on.item == FIXTURE_WORN && ready(&on.path) => vec![(&*on.path, By::Class)],
                 _ => continue,
             };
             for (effect, by) in effects {
@@ -3948,6 +3964,9 @@ impl Instance {
     }
 }
 
+/// Which of a player's held lists of effects ([`Instance::hold_effects`]).
+type HeldList = fn(&mut Player) -> &mut (Vec<String>, Vec<EntityId>);
+
 impl Instance {
     /// [`Registry::ride_abilities`] for `session`'s player, a player of the instance.
     pub(crate) fn ride_abilities(
@@ -3956,14 +3975,37 @@ impl Instance {
         abilities: Vec<String>,
         now: Instant,
     ) -> Vec<Outgoing> {
+        self.hold_effects(session, |player| &mut player.riding, abilities, now)
+    }
+
+    /// [`Registry::form_effects`] for `session`'s player, a player of the instance.
+    pub(crate) fn form_effects(
+        &mut self,
+        session: SessionId,
+        effects: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.hold_effects(session, |player| &mut player.form, effects, now)
+    }
+
+    /// `session`'s player holds `abilities` in its `list` from now on: what the ones before put
+    /// on ends, and these go on, cast by it, as a class's own worn ability; the same list changes
+    /// nothing.
+    fn hold_effects(
+        &mut self,
+        session: SessionId,
+        list: HeldList,
+        abilities: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
-        if player.riding.0 == abilities {
+        if list(player).0 == abilities {
             return Vec::new();
         }
         let holder = player.entity;
-        let (_, held) = std::mem::replace(&mut player.riding, (abilities.clone(), Vec::new()));
+        let (_, held) = std::mem::replace(list(player), (abilities.clone(), Vec::new()));
         let mut events = self.sim.end_effects(held, true);
         let mut put = Vec::new();
         for path in &abilities {
@@ -3978,7 +4020,7 @@ impl Instance {
             events.extend(self.run_spawns(applied.spawns, now));
         }
         if let Some(player) = self.player_mut(session) {
-            player.riding.1 = put;
+            list(player).1 = put;
         }
         events
     }
@@ -4131,9 +4173,11 @@ impl Registry {
         bar: Vec<String>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar, (now, false, true)))
-            .unwrap_or_default()
+        let events = (self.located_mut(session))
+            .map(|instance| instance.wear(session, worn, bar, (now, false, true)));
+        let mut events = events.unwrap_or_default();
+        events.extend(self.wear_progression_stats(session));
+        events
     }
 
     /// `session`'s player rides with `abilities`, the riding abilities of its conveyance (0xA0 s1
@@ -4154,6 +4198,63 @@ impl Registry {
             .unwrap_or_default()
     }
 
+    /// `session`'s player holds `effects`, a conveyance form's polymorph, no-ride and scale
+    /// ([`crate::conveyance_forms`]), none once the form ends: what the ones before put on ends
+    /// and these go on as effects it holds until the host ends them or its death does, cast by
+    /// it as [`Registry::ride_abilities`]' are. The same list changes nothing.
+    pub fn form_effects(
+        &mut self,
+        session: SessionId,
+        effects: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.form_effects(session, effects, now))
+            .unwrap_or_default()
+    }
+
+    /// `session`'s player's cooldown of `path` starts now at `seconds`, whatever it held, with no
+    /// charge left and no cooldown speed ([`crate::cooldowns::Cooldowns::force`]): a conveyance
+    /// form's launcher at the mount, before any shot ([`crate::conveyance_forms`]). Told to the
+    /// owner alone as an op 1.
+    pub fn force_cooldown(
+        &mut self,
+        session: SessionId,
+        path: &str,
+        seconds: f64,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let entity = player.entity;
+        let started = player.cooldowns_mut().force(path, seconds);
+        started
+            .map(|started| Outgoing::new(session, started.told(entity)))
+            .into_iter()
+            .collect()
+    }
+
+    /// `session`'s player's cooldown of `path` completes now, if it runs
+    /// ([`crate::cooldowns::Cooldowns::finish`]): a conveyance form's launcher at the form's end.
+    /// Told to the owner alone.
+    pub fn finish_cooldown(&mut self, session: SessionId, path: &str) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let entity = player.entity;
+        let completion = player.cooldowns_mut().finish(path);
+        completion
+            .map(|completion| {
+                let event = WorldEvent::CooldownCompleted {
+                    player: entity,
+                    completion,
+                };
+                Outgoing::new(session, event)
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// [`Registry::wear`] at a join, its slot cooldowns started by none (`Instance::put_on_worn`;
     /// OBSERVED, S1: each of its flask completions after a class switch or a change, none after
     /// an entry).
@@ -4164,9 +4265,11 @@ impl Registry {
         bar: Vec<String>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar, (now, false, false)))
-            .unwrap_or_default()
+        let events = (self.located_mut(session))
+            .map(|instance| instance.wear(session, worn, bar, (now, false, false)));
+        let mut events = events.unwrap_or_default();
+        events.extend(self.wear_progression_stats(session));
+        events
     }
 
     /// [`Registry::wear`] at a class switch: what the items taken off put on ends as part of the
@@ -4178,9 +4281,11 @@ impl Registry {
         bar: Vec<String>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar, (now, true, true)))
-            .unwrap_or_default()
+        let events = (self.located_mut(session))
+            .map(|instance| instance.wear(session, worn, bar, (now, true, true)));
+        let mut events = events.unwrap_or_default();
+        events.extend(self.wear_progression_stats(session));
+        events
     }
 
     /// The text key `key` of `session`'s player's animation at `now` (`Instance::text_key`).

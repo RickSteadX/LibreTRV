@@ -1,0 +1,58 @@
+# The ground trvd generates behind the hub's plaza (docs/worldgen.md section 2,
+# libretrv_world::hub_ground). The hub's world names its season's biome generator (FACT, the
+# 2026-12-05 hub's WORLD_DATA: biome/hub/winterhub_center over tundra01; hub/autumn, hub/spring,
+# hub/summer named beside it), so the ground follows what the plaza shows: the first row by name
+# whose `surface` is the plaza edge's ground cell (kind, material value) gives it, `default`
+# otherwise.
+#
+# relief: h = round(Hs + s * (H0 + rise + amplitude * n - Hs)), n the noise of `octaves` octaves
+#   of value noise, wavelengths `wavelength`, /2, /4, weights 1, persistence, persistence^2, s the
+#   smoothstep over `ramp` blocks from the plaza's edge, H0 its edge's median ground.
+# soil: `edge`, the edge's layers by depth; `tree`, the surface cell over the soil cell down to the
+#   exe's soil tree (floor(simplex sampler, scale 100, out 4..12) at the block column, no seed),
+#   the deep cell below.
+# growth: decorations, the install's blueprints by name, `density` per 10,000 block columns,
+#   drawn on a 24-block grid by weight, each trying up to 12 spots in its square for one whose
+#   ground under its base lies within a block of its origin's, standing a block over that, its
+#   cells written whole into the ground; never over the plaza, nor standing in a lot.
+# lots: empty cornerstone lots, `share` of the map columns within `reach` columns of the plaza
+#   (no two sharing an edge), each a pit of 51 cells of the cornerstone base with a plot on it.
+# tint: the two tint fields of a chunk's corners, value noise of `wavelength` corners, 0.5 +
+#   spread * n, the plaza's values blended in over `ramp` corners; the second field's noise has a
+#   lattice every two heights.
+
+default:
+  # Ours (docs/worldgen.md decision D3): hills about 100 blocks apart, 16 blocks up and down.
+  relief: {amplitude: 16, wavelength: 96, octaves: 3, persistence: 0.5, rise: 0, ramp: 48}
+  soil: edge
+
+winter:
+  # The winter hub's tundra (OBSERVED, the 2026-12-05 hub's 903 map columns beyond its plaza;
+  # docs/worldgen.md section 2, M13).
+  surface: [100, 0]
+  # Tops sd 3.8, 0 to +7 over the plaza's edge, autocorrelation 0.91 / 0.76 / 0.41 / 0.07 at 8 /
+  # 16 / 32 / 48 blocks, the first two map columns out at the edge's height: fitted.
+  relief: {amplitude: 10, wavelength: 48, octaves: 2, persistence: 0.3, rise: 1, ramp: 32}
+  # Snow one cell deep over permafrost, stone from the soil tree's depth (exact in 89.6 % of the
+  # block columns, within one in 91.3 %).
+  soil: tree
+  # 586 of the 614 objects of 20 cells or more matched to these (26.6 per 10,000 block columns):
+  # spike 01 269, spike 03 154, spike 02 131, plume 29, hill 3. The density and weights are fitted
+  # (ours, over seeds 0 to 2) so that what stands, the big ones refused more on the slopes, comes
+  # out as those counts: 597 to 613 objects, spike 01 / 02 / 03 / plume 240 / 106 / 153 / 29 at
+  # seed 0.
+  growth:
+    density: 29
+    weights:
+      e_s_ice_spike_01: 256
+      e_s_ice_spike_03: 214
+      e_s_ice_spike_02: 125
+      e_s_ice_plume_01: 50
+      e_s_ice_hill_01: 12
+  # 73 of the 903 map columns, 1 to 16 columns from the plaza, 3 pairs sharing an edge; the
+  # reach past the capture is ours (75 of the generated lots fall within its map columns).
+  lots: {share: 0.081, reach: 18}
+  # Both fields 0.14 to 0.86 (5 % to 95 %), sd 0.21, autocorrelation 0.86 / 0.54 / 0.25 at 4 / 8
+  # / 12 corners; the second 0.71 / 0.20 one and two heights apart, the first none. Fitted: sd
+  # 0.20 / 0.19, 0.81 / 0.50 / 0.23.
+  tint: {wavelength: 16, spread: 0.54, ramp: 4}

@@ -85,10 +85,7 @@ pub fn other_keys() -> FramingKeys {
 
 /// A client configuration for tests: the fake account and generous timeouts.
 pub fn config() -> ClientConfig {
-    let mut config = ClientConfig::new(
-        TestIdentity::new(ACCOUNT).expect("identity"),
-        "STABLE-103-455",
-    );
+    let mut config = ClientConfig::new(TestIdentity::new(ACCOUNT).expect("identity"), VERSION);
     config.timeouts = Timeouts::uniform(Duration::from_secs(5));
     // Most fake connections never close their side; do not wait long for them on close.
     config.timeouts.close = Duration::from_millis(300);
@@ -303,11 +300,16 @@ impl ServerConn {
     }
 }
 
+/// The version string [`config`] sends in its handshakes.
+pub const VERSION: &str = "STABLE-103-455";
+
 /// The fake AS and world listeners.
 pub struct FakeServer {
     as_listener: TcpListener,
     world_listener: TcpListener,
     keys: FramingKeys,
+    /// The version its AS handshake expects ([`VERSION`] unless [`FakeServer::expecting`]).
+    version: String,
 }
 
 impl FakeServer {
@@ -322,6 +324,15 @@ impl FakeServer {
             as_listener: TcpListener::bind("127.0.0.1:0").await.expect("bind as"),
             world_listener: TcpListener::bind("127.0.0.1:0").await.expect("bind world"),
             keys,
+            version: VERSION.to_owned(),
+        }
+    }
+
+    /// The same, its AS handshake expecting `version` (an install's profile's).
+    pub fn expecting(self, version: &str) -> Self {
+        Self {
+            version: version.to_owned(),
+            ..self
         }
     }
 
@@ -331,6 +342,7 @@ impl FakeServer {
             as_listener: TcpListener::bind(addr).await.ok()?,
             world_listener: TcpListener::bind(addr).await.ok()?,
             keys,
+            version: VERSION.to_owned(),
         })
     }
 
@@ -709,12 +721,17 @@ pub struct AsSeen {
     pub global_channel: String,
 }
 
-/// Server side of the AS handshake: expects `AUTH_HANDSHAKE` (version STABLE-103-455) and
-/// accepts it.
+/// Server side of the AS handshake: expects `AUTH_HANDSHAKE` (version [`VERSION`]) and accepts
+/// it.
 pub async fn as_handshake(conn: &mut ServerConn) {
+    as_handshake_of(conn, VERSION).await;
+}
+
+/// [`as_handshake`] expecting `version`.
+pub async fn as_handshake_of(conn: &mut ServerConn, version: &str) {
     let hs = conn.expect(msgs::AuthHandshake::TYPE_ID).await;
     let typed = msgs::AuthHandshake::from_raw(&hs.raw).expect("typed handshake");
-    assert_eq!(typed.version, "STABLE-103-455");
+    assert_eq!(typed.version, version);
     assert_eq!((typed.unknown_1.as_str(), typed.unknown_2), ("1", 1));
     assert_eq!(hs.flag, Flag::Plain);
     conn.send(&ack(msgs::AuthHandshakeAck::TYPE_ID)).await;
@@ -916,7 +933,7 @@ pub async fn serve_login(server: &FakeServer) -> LoggedIn {
 /// [`serve_login`] with a chosen world assignment.
 pub async fn serve_login_with(server: &FakeServer, assignment: &RawMessage) -> LoggedIn {
     let mut as_conn = server.accept_as().await;
-    as_handshake(&mut as_conn).await;
+    as_handshake_of(&mut as_conn, &server.version).await;
     let as_seen = as_login(&mut as_conn, assignment).await;
     let mut world = server.accept_world().await;
     let world_hs = world_handshake(&mut world).await;

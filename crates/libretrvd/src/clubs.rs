@@ -96,7 +96,7 @@ use crate::net::lock;
 use crate::protocol::{self, clubs as wire};
 use crate::server::Shared;
 use crate::sessions::Session;
-use crate::world::host::{CardTake, FixtureBlueprints};
+use crate::world::host::{CardTake, FixtureBlueprints, ItemRename};
 use crate::world::net_event::{ClubEvent, FixtureEvent};
 
 /// `CLUB_COMMAND` f0 of each `/club` word trvd serves (FACT `FUN_140485b90`).
@@ -907,6 +907,94 @@ pub(crate) async fn invite_answer(
         Command::Decline { club }
     };
     ask_book(shared, session, asked, &named, Loud::Yes).await;
+}
+
+/// Renames `club` to `name` with `session`'s player's Club Rename Tag `item` (`ResetName (i64
+/// club, string name)` on the tag's 0x2EC): the book's plan of the Master's rename, as the club
+/// window's own `Rename` plans it, stored with the tag's take in one commit
+/// (`crate::world::host::WorldHost::rename_club_with_tag`), then the clients told. The answer is
+/// the tag's own `OnNameChangeReponse (int)`, never the club window's line: 0x1D the rename, 0x1F
+/// a name taken, 0x20 a name the rules refuse, else a failure that keeps the tag (FACT the codes,
+/// `FUN_140231100`).
+pub(crate) async fn rename_with_tag(
+    shared: &Arc<Shared>,
+    session: &Arc<Session>,
+    item: i64,
+    club: i64,
+    name: &str,
+) {
+    use crate::world::net_event as ev;
+    let clubs = &shared.clubs;
+    let _gate = clubs.gate.lock().await;
+    let account = session.account.id;
+    let host = shared.host_of(account);
+    let answer = |code: i32| {
+        let params = [ev::Param::Int(code.into())];
+        let component = ev::CLUB_RENAMER_COMPONENT;
+        let posted =
+            host.post_world(move |_, world| world.rename_answer(account, item, component, &params));
+        if !posted {
+            debug!("a Club Rename Tag's answer found no world thread");
+        }
+    };
+    let command = Command::Rename {
+        club: ClubId(club),
+        name: name.trim().to_owned(),
+    };
+    let ask = command.ask();
+    let planned = clubs
+        .read()
+        .plan(account, command, crate::travel::unix_now());
+    let mut plan = match planned {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            shared.telemetry.refused(&refusal);
+            info!(account = %account, %refusal, "a Club Rename Tag's rename refused");
+            return answer(match refusal {
+                ClubRefusal::NameTaken => ev::CLUB_RENAME_NAME_TAKEN,
+                ClubRefusal::BadName => ev::CLUB_RENAME_BAD_NAME,
+                _ => ev::CLUB_RENAME_FAILED,
+            });
+        }
+    };
+    let (by, changes) = (plan.by, plan.changes.clone());
+    let taken = host.call_world(move |store, world| {
+        world.rename_club_with_tag(store, account, item, by, &changes)
+    });
+    match taken.await {
+        Ok(ItemRename::Done) => {}
+        Ok(ItemRename::NoItem) => {
+            return debug!("a Club Rename Tag's rename with no tag in the bag; ignored");
+        }
+        Ok(ItemRename::NameTaken) => {
+            shared.telemetry.refused(&ClubRefusal::NameTaken);
+            return answer(ev::CLUB_RENAME_NAME_TAKEN);
+        }
+        Ok(ItemRename::Refused(_) | ItemRename::Failed) | Err(_) => {
+            return answer(ev::CLUB_RENAME_FAILED);
+        }
+    }
+    info!(account = %account, club, "club renamed with a Club Rename Tag");
+    plan.lines.clear();
+    done(shared, session, &plan, ask);
+}
+
+/// `account`'s player now goes by `name` (`None` while it has none): its place in each club's
+/// book, then each club's state sent again to its members online (`crate::renames`).
+pub(crate) fn member_renamed(shared: &Shared, account: AccountId, name: Option<&str>) {
+    let changed = shared
+        .clubs
+        .book
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .renamed(account, name);
+    if changed.is_empty() {
+        return;
+    }
+    let online = online(shared);
+    for club in changed {
+        send_state(shared, &online, club, None);
+    }
 }
 
 /// Answers `refusal` of a request asking `ask`: counted, and its line to the asker, its one

@@ -24,18 +24,17 @@ zone_aliases:
   neon city: neoncity
   luminopolis: neoncity
 
-# The objective types whose progress trvd sees, adventures' and the golden thread's steps alike, each with the hook
-# that moves it (ours). A type not listed is accepted and tracked but never progresses in play: walk, jump, trigger and
-# Mastery (event steps only, their meaning on the official server is unknown and no capture names one), and a metric
-# with no feed in data/metrics.yaml (Delves, 5-star dungeons, Battle Royale, PvP matches, tiny quests, the Ring Polisher,
-# hearts, invaders: content trvd does not run).
+# The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
+# moves it (ours). A type not listed is accepted and tracked but never progresses in play: tinyquestinstacompleted and
+# upgradepath (tiny quests and the Geodian's paths, which trvd does not run), and a metric with no feed in
+# data/metrics.yaml or whose feed's worlds trvd does not run (Delves, 5-star dungeons, Battle Royale, tiny quests,
+# the Ring Polisher, hearts, invaders).
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   npckilled: {hook: "a mob's kill, its killer alone", src: ours}
-  quest: {hook: "a quest chest that credits the player (dungeons and lairs)", src: "OBSERVED: progress at a dungeon's end"}
   itemfished: {hook: "a catch", src: ours}
-  interacted: {hook: "a world interaction, by the entity's prefab (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step"}
+  interacted: {hook: "a world interaction, by the entity's prefab, and an item's use (a box opened or used, a key at a vault), by the item's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
   activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}
   craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: ours}
   equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "FACT: the step's f0 slot types, f1 collection types"}
@@ -46,18 +45,129 @@ progress:
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
   blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
-  requestWorld: {hook: "the first move of a world entry, its kind and zone level (Event::Entered); trvd has no Delve", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2"}
+  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby) (Event::Entered); trvd has no Delve nor the Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
+  objectivesetall: {hook: "its parts, all of them done completes it", src: INFERRED}
+  quest: {hook: "a quest chest that credits the player, at its world's zone level; a step that names quests takes those alone (Event::Quest)", src: "OBSERVED: progress at a dungeon's end; FACT: f0 the names, f1 a zonelevel requirement"}
+  statTotal: {hook: "a stat's total at each power-rank change, the total held at the hold (Event::StatTotal)", src: "FACT: stat 25 at 60, the hidden power-rank thread"}
+  classlevel: {hook: "the highest class level after each level change, the level held at the hold (Event::ClassLevel)", src: "FACT: f0 the level; ours the highest class"}
+  mastery: {hook: "the TRV mastery level at each rise, the level held at the hold (Event::Mastery)", src: "FACT: f0 the level; ours the TRV track"}
+  equipGem: {hook: "a gem socketed (Event::GemEquipped)", src: ours}
+  itemupgrade: {hook: "a forge's upgrade by its KItemUpgradeType (Event::Upgraded)", src: "FACT: f0 the types, f1 the count"}
+  upgradematerial: {hook: "a forge's upgrade by the materials its cost took (Event::Upgraded)", src: "FACT: f0 the gem dusts, f1 the count"}
+  subclassequipped: {hook: "a subclass set (Event::Subclass)", src: ours}
+  tomelevel: {hook: "a tome's fill at a quest chest (Event::TomeCharged)", src: "FACT: \"Fully Charge your Tome\""}
+  collectionUnlock: {hook: "a collectable earned in play, by its KCollectionType and key (Event::CollectionUnlocked)", src: "FACT: f0 the types, f1 the keys, f4 the count"}
+  trigger: {hook: "an effect holding an objective trigger (0x392) on the player, by its key (Event::Triggered)", src: "FACT: the mantra's quest effect names mantra_sleep_healthregeneration"}
+  jump: {hook: "each BeginJumpWithId (Event::Jumped)", src: "INFERRED: \"Jump 10 times\""}
+  walk: {hook: "the blocks moved on the ground, told each 10 (Event::Walked)", src: ours}
+  challengeCompleted: {hook: "a level of an hourly challenge reached (Event::ChallengeCompleted)", src: ours}
+  mount: {hook: "a mount summoned, as mounttype (Event::Mounted)", src: INFERRED}
 
-# The auto-use item each adventure claim pays beside its Adventurine (item/consumable/donation/auto_adventure_complete_*,
-# FACT the claims), whose ability rolls 0x226 weighted picks (FACT, prefabs/abilities/item/donation/*). trvd takes the
-# item out of the payout and rolls its pick here instead: `one_in` the pick's odds against the dummy and `gives` the
-# prefab of the pick. A row without them is dropped with nothing given: the Geodian and club picks (reliquary loot,
-# topside cache loot, the club piñata's splitter) roll loot tables trvd does not hold (ours).
+# The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its
+# Adventurine (FACT the claims) and those a recipe makes (the Clubit mint's, FACT the recipes), whose abilities roll 0x226
+# weighted picks (FACT, prefabs/abilities/item/donation/*). trvd takes a claim's item out of the payout, consumes a
+# recipe's, and rolls its pick here instead: `one_in` the pick's odds against the dummy, `gives` the prefab of the pick and
+# `count` how many (one when unset), `spawns` the piñata born at the player with it, and `never_in` the world types where
+# the pick gives nothing (its effects' 0x1DE WorldType never). A row without them is dropped with nothing given: the
+# Geodian picks (reliquary loot, topside cache loot) roll loot tables trvd does not hold (ours).
 bonus:
   item/consumable/donation/auto_adventure_complete_trovian:
     {one_in: 4, gives: item/lootbox/adventure/ugc_adventure_box, src: "FACT: dummy 3 : 1 auto_adventure_box_loot, a Locked Adventurine Strongbox"}
-  item/consumable/donation/auto_adventure_complete_club: {src: "FACT: dummy 2 : 1 the club piñata's splitter; not rolled"}
+  item/consumable/donation/auto_adventure_complete_club:
+    one_in: 3
+    gives: item/pinata_clubit
+    spawns: npc/pinata_clubit
+    never_in: [12]
+    src: "FACT: dummy 2 : 1 auto_adventure_complete_club_splitter, which spawns npc/pinata_clubit (club_pinata_spawn) and
+      drops 1 item/pinata_clubit (club_pinata_loot_restricted), both WorldType never 12; born at the player's feet, ours"
+  item/consumable/donation/auto_clubit_create_01:
+    {one_in: 20, gives: item/pinata_clubit, src: "FACT: dummy 19 : 1 club_pinata_loot_01, 1 Clubit piñata"}
+  item/consumable/donation/auto_clubit_create_02:
+    one_in: 20
+    gives: item/pinata_clubit
+    count: 9
+    src: "FACT: dummy 19 : 1 club_pinata_loot_02, 9 Clubit piñatas; OBSERVED 18 piñatas in 56 grand mints"
   item/consumable/donation/auto_adventure_complete_geodian_hub: {src: "FACT: dummy 3 : 1 reliquary_loot; not rolled"}
   item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "FACT: dummy 2 : 1 topside_cache_loot; not rolled"}
+  # The community donation station's two results (data/events.yaml's drive): their use puts on nothing (FACT, 0x10E with
+  # no effect), so a donation is used up as it is made; the drive's own count and its contest claims are the official
+  # server's (ours: not counted).
+  item/consumable/community_donation/item_crafting_events_nov2021_turkey_coin_autoconsume: {src: "FACT: autoconsume"}
+  item/consumable/community_donation/item_crafting_events_december2024_pristine_snow: {src: "INFERRED: as the turkey coin's, the same components"}
+
+# The yearly events' daily adventures, by data/events.yaml key. While an event runs its givers stand in the hub as the
+# server's objects, each offering the one adventure of its prefab's pool (FACT, their 0x336), and every player's 0x23A
+# completions hold its `gates`, the personal objectives the givers' 0x1DE asks for (FACT), which its questline would
+# complete (ours: trvd does not run the event questlines). A giver the hub's entry spawns already is not stood again;
+# off its event a giver offers nothing. `at` a giver's cell, its height the hub's ground there; OBSERVED where a hub
+# capture held the giver (October: hub-conn18, November: na-hub-conn8), else ours, on November's cells. September's
+# givers ask for a banner's tag instead (FACT), and December's for a tag of data/events.yaml's December effects.
+events:
+  february:
+    gates: [event_feb2026_08, event_feb2026_12]
+    givers:
+      - {prefab: npc/events/2025/february_hub_heckbug_hunter_adventure, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/2025/february_hub_heckbug_helper_adventure, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/2025/february_hub_heckbug_heartwarmer_adventure, at: [31, 83, 56], src: ours}
+  april:
+    gates: [event_april2026_06]
+    givers:
+      - {prefab: npc/events/bunfest/biped_hero_bunfest_warrior, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/bunfest/medium_bunfest_lady, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/bunfest/pebble_bunfest_ambassador, at: [31, 83, 56], src: ours}
+  july:
+    gates: [event_july2026_02, event_july2026_04, event_july2026_06]
+    givers:
+      - {prefab: npc/events/2026/july2026_panatea_rep, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/2026/july2026_carys_rep, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/2026/july2026_tysorion_rep, at: [31, 83, 56], src: ours}
+  august:
+    gates: [event_august2026_12]
+    givers:
+      - {prefab: npc/events/2025/august_hub_daily_delve, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/2025/august_hub_daily_endurance, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/2025/august_hub_daily_enemies, at: [31, 83, 56], src: ours}
+  september:
+    givers:
+      - {prefab: npc/events/2025/september_hub_bat_candy_junk_daily, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/2025/september_hub_bee_healthy_daily, at: [34, 83, 59], src: ours}
+  october:
+    gates: [event_october2026_17]
+    givers:
+      - {prefab: npc/hub/october2025_cat_daily_book, at: [107, 86, 59], src: OBSERVED}
+      - {prefab: npc/hub/october2025_cat_daily_instrument, at: [107, 86, 69], src: OBSERVED}
+      - {prefab: npc/hub/october2025_cat_daily_memories, at: [111, 86, 69], src: OBSERVED}
+  november:
+    gates: [event_november2026_14]
+    givers:
+      - {prefab: npc/events/2023/nov2023_qubes_leprechaun, at: [39, 83, 49], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_dino, at: [34, 83, 59], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_lunar, at: [31, 83, 56], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_pride, at: [31, 83, 50], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_stqubes_knight, at: [41, 83, 52], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_wolf, at: [38, 84, 55], src: OBSERVED}
+  december:
+    gates: [event_december2026_10]
+    givers:
+      - {prefab: npc/events/2024/december_hub_quest_candy, at: [39, 83, 49], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_fae, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_highlands, at: [31, 83, 56], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_neon, at: [31, 83, 50], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_spires, at: [41, 83, 52], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_undead, at: [38, 84, 55], src: ours}
+
+# The day's 24-hour adventure, held at a player's first entry of each game day (from 11:00 UTC) with its crystal's
+# claim paid beside it, while the calendar runs (config world.calendar; ours) (OBSERVED, one own update after
+# OnLoginBonus: 0x23A f6 op 1 from the entry for 24 h, f8 op 3, and the bonus_login claim's receipt;
+# dailybar/map-goldens.md §3). By the weekday the game day starts on, Monday first: OBSERVED Tuesday, Wednesday,
+# Friday and Sunday; INFERRED the others, after the weekday bonus.
+login_crystal:
+  - {day: monday, adventure: adv_auto_24hour_keyfrag_01, claim: adventurecrystal_auto_24h_keyfrag_01_bonus_login, src: INFERRED}
+  - {day: tuesday, adventure: adv_auto_24hour_ore_01, claim: adventurecrystal_adv_auto_24h_ore_01_bonus_login, src: OBSERVED}
+  - {day: wednesday, adventure: adv_auto_24hour_gemupgrades_01, claim: adventurecrystal_adv_auto_24h_gemupgrades_01_bonus_login, src: OBSERVED}
+  - {day: thursday, adventure: adv_auto_24hour_adventure_01, claim: adventurecrystal_adv_auto_24h_adventure_01_bonus_login, src: INFERRED}
+  - {day: friday, adventure: adv_auto_24hour_challenge_01, claim: adventurecrystal_adv_auto_24h_challenge_01_bonus_login, src: OBSERVED}
+  - {day: saturday, adventure: adv_auto_24hour_dungeons_01, claim: adventurecrystal_adv_auto_24h_dungeons_01_bonus_login, src: INFERRED}
+  - {day: sunday, adventure: adv_auto_24hour_magicfind_01, claim: adventurecrystal_adv_auto_24h_magicfind_01_bonus_login, src: OBSERVED}

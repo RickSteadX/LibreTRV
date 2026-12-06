@@ -168,7 +168,9 @@ impl WorldHost {
                 return Ok(None);
             }
         };
-        let definition = self.terraformed_definition(site.world, &made.template.terraformed, now);
+        let likes = store.likes().count(site.world).unwrap_or_default();
+        let zones = &made.template.terraformed;
+        let definition = self.terraformed_definition(site.world, zones, likes, now);
         // In the official tick's order: `Cancel`, the definition, the item's take.
         let cancel = self.cancel(session, item, container);
         self.deliver_frame(
@@ -235,11 +237,13 @@ impl WorldHost {
     }
 
     /// `WORLD_004DBA16 {0: the world, 2: its whole definition}` with its terraformed zones `zones`,
-    /// its clock at `now` (module docs); none when the world is no live club's.
-    fn terraformed_definition(
+    /// its like count `likes` (`likes`) and its clock at `now` (module docs); none when the world
+    /// is no live club's.
+    pub(super) fn terraformed_definition(
         &self,
         world: WorldId,
         zones: &[ClubZone],
+        likes: u32,
         now: Instant,
     ) -> Option<RawMessage> {
         let instance = self.registry.instance(world)?;
@@ -260,6 +264,7 @@ impl WorldHost {
             [spawn[0], spawn[2]],
         )
         .encode();
+        let definition = protocol::with_world_likes(&definition, likes).unwrap_or(definition);
         let clock = self.clocks.get(&world).map(|clock| clock.time_at(now));
         let definition = match clock.and_then(|time| protocol::with_world_time(&definition, time)) {
             Some(clocked) => clocked,
@@ -308,7 +313,7 @@ impl WorldHost {
     }
 
     /// The players in `world`.
-    fn sessions_in(&self, world: WorldId) -> Vec<SessionId> {
+    pub(super) fn sessions_in(&self, world: WorldId) -> Vec<SessionId> {
         let mut sessions: Vec<SessionId> = (self.members.keys())
             .filter(|&&session| self.registry.world_of(session) == Some(world))
             .copied()

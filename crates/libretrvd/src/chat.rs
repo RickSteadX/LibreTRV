@@ -18,6 +18,7 @@
 //! | the say channel of the speaker's world | the players of its world shown the speaker; their clients show it over the speaker's head within 40 blocks and drop it farther away (FACT, [`protocol::player_line`]) |
 //! | the world channel of the speaker's world | the players of its world shown the speaker |
 //! | a global channel the speaker joined | every player in a world who joined a global channel of the same language (the part of its name after `#`), each on its own channel's name: S1's client got the other players' global lines on the name it had joined, 27 of 27 (OBSERVED, s7-spawn-and-chat section 6.2), and a name holds the player's own name (INFERRED) |
+//! | the trade channel, "Trade" (`/join trade`, Settings' "Join Trade Chat"; [`protocol::TRADE_CHANNEL`]) | every player in a world who joined it; no Mastery gate (ours, plan decision 9: a small server), a mute of the global channels mutes it too (ours) |
 //! | a club's channel the speaker's client was joined to (`crate::clubs`), when the speaker's rank holds Speak | every player in any world joined to that channel whose rank holds Listen ([`crate::clubs::chat_listeners`]); a speaker without Speak gets the refusal's line instead |
 //!
 //! A line on any other channel, and a line from a player in no world, is not relayed. A line is
@@ -31,10 +32,11 @@
 //! The addressee's session notes the sender, whom its `/reply` answers ([`reply`], crate::slash).
 //! A player marked offline (`/hide`, `SD_SET_PRESENCE {0: 0}`, answered `$LS_MarkedOffline`) is
 //! offline to whispers and lists; one in do-not-disturb mode (`/dnd`) refuses them with
-//! `$ChatError_TargetDND` (WIKI: "players cannot whisper or invite you").
+//! `$ChatError_TargetDND` (WIKI: "players cannot whisper or invite you"). A player who ignores
+//! the whisperer (`crate::friends`) is offline to it.
 //!
-//! `/chatlist` lists the players on a channel ([`channel_list`]), `/leave` leaves a global one
-//! ([`leave`]).
+//! `/chatlist` lists the players on a channel ([`channel_list`]), `/leave` leaves a global one or
+//! the trade channel ([`leave`]).
 //!
 //! | Command | What it does |
 //! |---|---|
@@ -71,7 +73,7 @@ use std::sync::{Arc, LazyLock};
 use libretrv_admin::{PrefabPath, TowerDifficulty};
 use libretrv_codec::RawMessage;
 use libretrv_content::kiwi::Cell;
-use libretrv_store::{AccountId, Actor};
+use libretrv_store::{AccountId, Actor, MuteChannel};
 use libretrv_world::clubs::ClubId;
 use libretrv_world::data::{Data, MobId};
 use libretrv_world::inventory::InventoryRefusal;
@@ -130,28 +132,43 @@ const STAMP_USAGE: &str =
 
 const BLUEPRINTS_USAGE: &str = "Usage: !blueprints <prefix>, for example !blueprints e_f_";
 
-/// The accounts whose `!` lines are commands (`admin.chat_accounts`).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ChatAccounts(BTreeSet<AccountId>);
+/// The accounts whose `!` lines are commands (`admin.chat_accounts`); a reload sets them anew
+/// (`crate::reload`).
+#[derive(Debug, Default)]
+pub(crate) struct ChatAccounts(std::sync::RwLock<BTreeSet<AccountId>>);
 
 impl ChatAccounts {
     pub(crate) fn new(accounts: impl IntoIterator<Item = AccountId>) -> Self {
-        Self(accounts.into_iter().collect())
+        Self(std::sync::RwLock::new(accounts.into_iter().collect()))
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeSet<AccountId>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The accounts from now on.
+    pub(crate) fn set(&self, accounts: impl IntoIterator<Item = AccountId>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = accounts.into_iter().collect();
     }
 
     /// Whether `account` is one of them: an admin's account.
     pub(crate) fn contains(&self, account: AccountId) -> bool {
-        self.0.contains(&account)
+        self.read().contains(&account)
     }
 
     /// Whether chat commands are off.
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.read().is_empty()
     }
 
     /// The accounts, in id order.
-    pub(crate) fn ids(&self) -> impl Iterator<Item = AccountId> + '_ {
-        self.0.iter().copied()
+    pub(crate) fn ids(&self) -> impl Iterator<Item = AccountId> + use<> {
+        self.read().iter().copied().collect::<Vec<_>>().into_iter()
     }
 
     /// The command in a chat line of `account`, its mob names `data`'s: `None` when the line holds
@@ -163,7 +180,7 @@ impl ChatAccounts {
         text: &str,
         data: &Data,
     ) -> Option<Result<Command, CommandError>> {
-        if self.0.contains(&account) {
+        if self.contains(account) {
             parse(text, data)
         } else {
             None
@@ -577,9 +594,11 @@ fn help_text(data: &Data) -> String {
          !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
-         !drop <prefab> [count]. {}",
+         !drop <prefab> [count]; moderation: {}, {}. {}",
         max_spawn_count(data),
         TowerData::builtin().floors.len(),
+        crate::chat_moderation::USAGE,
+        crate::chat_moderation::SAY_USAGE,
         names_line(data)
     )
 }
@@ -595,7 +614,7 @@ const BLUEPRINTS_UNREADABLE: &str = "The blueprints cannot be read; see trvd's l
 /// Carries out a command of `account`'s player.
 async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Reply {
     match command {
-        Command::Help => Reply::new("listed", help_text(&shared.world_content.data)),
+        Command::Help => Reply::new("listed", help_text(&shared.world_content.get().data)),
         Command::Where => {
             let found = shared
                 .host_of(account)
@@ -653,7 +672,7 @@ async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Repl
 /// `admin.chat_accounts` check: for the admin endpoint's puppets (`crate::world::puppets`), whose
 /// caller is the admin already.
 pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &str) -> String {
-    let data = &shared.world_content.data;
+    let data = &shared.world_content.get().data;
     let reply = match parse(line, data) {
         None => Reply::new("no command", "Not a command; commands start with !."),
         Some(Err(error)) => error.reply(data),
@@ -1047,7 +1066,7 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
 /// `!spawn`: the mob's prefab from the mob catalog, the births with fresh ids from libretrv-world's
 /// one counter of them, then the activations [`protocol::ACTIVATION_DELAY`] later.
 async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) -> Reply {
-    let name = shared.world_content.data.mob(mob).name.clone();
+    let name = shared.world_content.get().data.mob(mob).name.clone();
     match spawn_mobs(
         shared,
         account,
@@ -1241,24 +1260,37 @@ enum Audience {
     World,
     /// A global channel the speaker joined, of this language.
     Global(String),
+    /// The trade channel, which the speaker joined.
+    Trade,
     /// The chat channel of this club, which the speaker's client was joined to.
     Club(ClubId),
 }
 
 impl Audience {
+    /// The kind of chat a mute of it names (`crate::moderation`).
+    fn mute_channel(&self) -> MuteChannel {
+        match self {
+            Self::Say => MuteChannel::Say,
+            Self::World => MuteChannel::World,
+            Self::Global(_) | Self::Trade => MuteChannel::Global,
+            Self::Club(_) => MuteChannel::Club,
+        }
+    }
+
     /// The channel's kind, for logs.
     fn name(&self) -> &'static str {
         match self {
             Self::Say => "say",
             Self::World => "world",
             Self::Global(_) => "global",
+            Self::Trade => "trade",
             Self::Club(_) => "club",
         }
     }
 }
 
 /// Who hears a line `session` sent on `channel`: `None` for a channel that is neither the say nor
-/// the world channel of its world, nor a global or club channel its client joined.
+/// the world channel of its world, nor a global, trade or club channel its client joined.
 fn audience(session: &Session, channel: &str) -> Option<Audience> {
     let world = protocol::wire_world_id(session.assignment().world.0);
     let club = protocol::clubs::club_of_channel(channel);
@@ -1273,6 +1305,8 @@ fn audience(session: &Session, channel: &str) -> Option<Audience> {
         Some(Audience::World)
     } else if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX) && session.joined(channel) {
         Some(Audience::Global(channel_language(channel).to_owned()))
+    } else if channel == protocol::TRADE_CHANNEL && session.joined(channel) {
+        Some(Audience::Trade)
     } else {
         None
     }
@@ -1307,6 +1341,14 @@ pub(crate) async fn relay(
     text: &str,
     channel: &str,
 ) -> Result<(), ConnError> {
+    if let Some(audience) = audience(session, channel)
+        && session.muted(audience.mute_channel()).is_some()
+    {
+        debug!(session = session.id, "a muted player's chat line; refused");
+        return conn
+            .send(&protocol::chat_error(session.id, protocol::CHAT_MUTED))
+            .await;
+    }
     match spread(shared, session, text, channel).await {
         Some(echo) => conn.send(&echo).await,
         None => Ok(()),
@@ -1385,6 +1427,20 @@ pub(crate) async fn spread(
                 }
             }
         }
+        Audience::Trade => {
+            let listeners = shared.registry.in_world_sessions().into_iter();
+            let listeners = listeners.filter(|listener| listener.id != session.id);
+            for listener in listeners.filter(|listener| listener.joined(protocol::TRADE_CHANNEL)) {
+                if listener.post_line(protocol::player_line(
+                    listener.id,
+                    &speaker.name,
+                    text,
+                    protocol::TRADE_CHANNEL,
+                )) {
+                    heard += 1;
+                }
+            }
+        }
         Audience::Club(club) => {
             let listeners = crate::clubs::chat_listeners(shared, session, *club)?;
             for listener in listeners {
@@ -1444,11 +1500,20 @@ pub(crate) fn reply(shared: &Shared, session: &Session, text: &str) -> RawMessag
 }
 
 fn whisper_to(session: &Session, addressee: &Session, text: &str) -> RawMessage {
+    if session.muted(MuteChannel::Whisper).is_some() {
+        debug!(session = session.id, "a muted player's whisper; refused");
+        return protocol::chat_error(session.id, protocol::CHAT_MUTED);
+    }
     let own = shown_name(session);
     let name = shown_name(addressee);
     if addressee.id != session.id {
-        if addressee.hidden() {
-            debug!(session = session.id, "a whisper to a player marked offline");
+        // A player who ignores the whisperer is offline to it (crate::friends; WIKI the block,
+        // INFERRED the answer).
+        if addressee.hidden() || crate::friends::ignores(addressee, session.account.id) {
+            debug!(
+                session = session.id,
+                "a whisper to a player marked offline or ignoring"
+            );
             return protocol::chat_error(session.id, protocol::CHAT_PLAYER_OFFLINE);
         }
         if addressee.dnd() {
@@ -1484,6 +1549,7 @@ pub(crate) fn channel_list(shared: &Shared, session: &Session, channel: &str) ->
     let on = |other: &Session| match &audience {
         Audience::Say | Audience::World => other.assignment().world == world,
         Audience::Global(language) => other.global_channel(language).is_some(),
+        Audience::Trade => other.joined(protocol::TRADE_CHANNEL),
         Audience::Club(_) => false,
     };
     if matches!(audience, Audience::Club(_)) {
@@ -1499,10 +1565,16 @@ pub(crate) fn channel_list(shared: &Shared, session: &Session, channel: &str) ->
     protocol::channel_list(session.id, channel, names)
 }
 
-/// `/leave`'s answer for `channel` (`NM_CHANNEL_LEFT`): a global channel the player joined is
-/// left and confirmed as a world change confirms one (module docs); its world's channels and a
-/// club's get `$ChatError_InvalidForChannel` (ours), any other `$ChatError_ChannelDoesNotExist`.
+/// `/leave`'s answer for `channel` (`NM_CHANNEL_LEFT`): a global channel or the trade channel
+/// (whatever the case) the player joined is left and confirmed as a world change confirms one
+/// (module docs); its world's channels and a club's get `$ChatError_InvalidForChannel` (ours), any
+/// other `$ChatError_ChannelDoesNotExist`.
 pub(crate) fn leave(session: &Session, channel: &str) -> RawMessage {
+    let channel = if channel.eq_ignore_ascii_case(protocol::TRADE_CHANNEL) {
+        protocol::TRADE_CHANNEL
+    } else {
+        channel
+    };
     if session.leave_channel(channel) {
         debug!(session = session.id, "global chat channel left");
         return protocol::left_channel(session.id, channel);
@@ -1529,7 +1601,10 @@ pub(crate) async fn answer(
     let account = session.account.id;
     let (command, reply) = match parsed {
         Ok(command) => (command.name(), run(shared, account, command).await),
-        Err(error) => (error.command(), error.reply(&shared.world_content.data)),
+        Err(error) => (
+            error.command(),
+            error.reply(&shared.world_content.get().data),
+        ),
     };
     info!(
         session = session.id,

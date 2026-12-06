@@ -499,6 +499,9 @@ pub struct ClubWorld {
     pub capacity: u32,
     /// How many members may come in past [`ClubWorld::capacity`] (WIKI ten).
     pub members_over: u32,
+    /// The most planted cells its garden holds (OBSERVED 500, the worlds' `gardeningservice`
+    /// f2; crate::club_garden).
+    pub garden_cap: usize,
 }
 
 /// data/clubs.yaml, read and checked ([`crate::data::Data::clubs`]).
@@ -586,6 +589,7 @@ struct WorldFile {
     template: u32,
     capacity: u32,
     members_over: u32,
+    garden_cap: usize,
 }
 
 impl ClubData {
@@ -667,6 +671,7 @@ impl ClubData {
                 template: file.world.template,
                 capacity: file.world.capacity,
                 members_over: file.world.members_over,
+                garden_cap: file.world.garden_cap,
             },
             vault_objects: file.vault_objects,
             log: file.log,
@@ -1870,6 +1875,21 @@ impl Book {
             .collect();
         held.sort_unstable();
         held.into_iter().map(|(_, club)| club).collect()
+    }
+
+    /// `account`'s name is now `name` (`None` while it has none) in each club it holds a place
+    /// in, as the store's join reads it (a rename); the clubs it changed.
+    pub fn renamed(&mut self, account: AccountId, name: Option<&str>) -> Vec<ClubId> {
+        let mut changed = Vec::new();
+        for club in self.clubs.values_mut() {
+            if let Some(member) = club.members.get_mut(&account)
+                && member.name.as_deref() != name
+            {
+                member.name = name.map(str::to_owned);
+                changed.push(club.id);
+            }
+        }
+        changed
     }
 
     /// Notes what was seen of `account` in each club it holds a place in: its power rank at a

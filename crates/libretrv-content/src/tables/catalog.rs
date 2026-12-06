@@ -487,6 +487,9 @@ pub struct DecayRule {
     /// Field 0 (default 1, which no rule of 103-457 changes): how many a firing takes, −1 the
     /// whole stack.
     pub quantity: i64,
+    /// Field 4: an Event rule's (kind 6) schedule event id (FACT, 264 rules of 103-475, e.g.
+    /// `november2026_event_reward`); `None` when empty.
+    pub event: Option<String>,
 }
 
 impl DecayRule {
@@ -498,6 +501,7 @@ impl DecayRule {
             kind: int(held, 3).unwrap_or(-1),
             duration: float(held, 1).unwrap_or(1.0),
             quantity: int(held, 0).unwrap_or(1),
+            event: Some(text(held, 4)).filter(|event| !event.is_empty()),
         })
     }
 }
@@ -526,6 +530,88 @@ pub struct ExperienceCoin {
     /// f4: a use needs the active class below this level, and the top level at it or above;
     /// 0 or less, any level (FACT `FUN_1406765c0`).
     pub below_level: i64,
+}
+
+/// A title item's component (index 1033): section 1 f0 the titles its use gives, f1 whether it
+/// gives one of those the player lacks, drawn, rather than all, f2 that a use giving nothing new
+/// is refused, f3 and f4 a particle and a sound (FACT, the 475 install's 160 such items of the 349
+/// `item/consumable/titles/*`; the server's use `FUN_1405e81a0`). The other 189 carry no 0x812,
+/// only a 0x10E of `effects/emptyeffect`: each gives the title of its own name (INFERRED, 182 of
+/// them name a title of the service), with no answer of its own ([`TitleItem::answered`]).
+pub const TITLE_ITEM_COMPONENT: u64 = 0x812;
+
+/// Where the title items lie ([`TITLE_ITEM_COMPONENT`]).
+const TITLE_ITEMS: &str = "item/consumable/titles/";
+
+/// What a title item's use gives ([`TITLE_ITEM_COMPONENT`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TitleItem {
+    /// The titles, by the TitleService's id.
+    pub titles: Vec<String>,
+    /// Whether a use gives one of them, drawn, rather than all.
+    pub one: bool,
+    /// Whether it carries the 0x812 that the use's answers name; false for an item of the title of
+    /// its name alone.
+    pub answered: bool,
+}
+
+/// The broadcast item component, 0x1F0 ([`BroadcastItem`]).
+pub const BROADCAST_COMPONENT: u64 = 0x1f0;
+
+/// A broadcast item's 0x1F0 section 1, the phones (FACT, the 103-457 exe: the shared class
+/// `0x140631dc0`, its enum table `KBroadcastType` at `0x141355560`; the install's 10
+/// `item/broadcast_*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BroadcastItem {
+    /// f0, its `KBroadcastType`: [`BroadcastItem::FREE_FORM`] to [`BroadcastItem::PINZO`]. The
+    /// client asks for a line of text for a free-form one and for a friend for the friend, fish
+    /// and Pinzo ones (FACT `FUN_140211870`).
+    pub kind: i64,
+    /// f1, the line's colour, red, green and blue of 0 to 255.
+    pub colour: [u8; 3],
+    /// f2: the Trove Mastery Rank its use asks (20 on all but the PvP ones, 1 there).
+    pub mastery: i64,
+    /// f3: the line's text key; empty on the free-form ones.
+    pub key: String,
+    /// f4: the portal it places (`placeable/portal/pvp_interactive` on all).
+    pub portal: String,
+}
+
+impl BroadcastItem {
+    /// `FreeForm`: Proclaim-a-Phone, `BroadcastMessage (string)`.
+    pub const FREE_FORM: i64 = 0;
+    /// `FriendPhone`: Heart-a-Phone, `BroadcastForFriend (int64)`.
+    pub const FRIEND: i64 = 1;
+    /// `ClubPhone`: Club Phone, `BroadcastForClub ()`.
+    pub const CLUB: i64 = 2;
+    /// `PVPPortal`: PVP-a-Phone, `BroadcastPVPPortal ()`.
+    pub const PVP_PORTAL: i64 = 3;
+    /// `FishPhone`: Fishy-Phone, `BroadcastForFriend (int64)`.
+    pub const FISH: i64 = 4;
+    /// `PinzoPhone`: Hart-a-Phone, `BroadcastForFriend (int64)`.
+    pub const PINZO: i64 = 5;
+
+    fn read(section: &Object<'_>) -> Self {
+        // A float of 0 to 255 to its byte; the cast saturates.
+        let channel = |value: f32| value.round() as u8;
+        let colour = super::effects::floats(section, 1, [0.0; 3]);
+        Self {
+            kind: int(section, 0).unwrap_or_default(),
+            colour: colour.map(channel),
+            mastery: int(section, 2).unwrap_or_default(),
+            key: text(section, 3),
+            portal: text(section, 4),
+        }
+    }
+
+    /// Its colour as the broadcast lines carry it: red, green and blue in the top three bytes, the
+    /// lowest 0 (FACT, the client's handlers read the bytes so; OBSERVED, the Heart-a-Phone's
+    /// 224, 72, 85 as -532130560).
+    #[must_use]
+    pub fn packed_colour(&self) -> i32 {
+        let [red, green, blue] = self.colour;
+        i32::from_be_bytes([red, green, blue, 0])
+    }
 }
 
 /// What fills a tome or a leaflet, and what a fill pays (0x284).
@@ -573,6 +659,12 @@ pub struct ItemDef {
     pub item_type: i64,
     /// 0x4A field 0: the model, a blueprint name.
     pub blueprint: Option<String>,
+    /// 0x324 field 0: the blueprint a framework item builds where it is placed
+    /// (`frameworks/FW_*.blueprint`; FACT 457, the client's framework tool `FUN_1401330b0`).
+    pub framework: Option<String>,
+    /// 0x64 section 1 field 4: where the item may be placed, the client's rule bits (FACT 457
+    /// `FUN_14080cc40`; 0 for none).
+    pub placement_rules: i64,
     /// 0x82: how it equips.
     pub equip: Option<Equip>,
     /// 0x100: gear's rolls and level.
@@ -593,6 +685,9 @@ pub struct ItemDef {
     pub movement: Vec<MountMovement>,
     /// 0xD4 fields 0 and 1: its tags (a hull's `galleon` or `clipper`).
     pub tags: Vec<String>,
+    /// 0x10E section 1 field 2: the effects its use puts on (a donation's drop, FACT the
+    /// `item/consumable/donation/*` prefabs).
+    pub use_effects: Vec<String>,
     /// 0x2E2: what owning the collectable grants.
     pub collection_bonus: Option<CollectionBonus>,
     /// 0x2D2: a gem's tier, colours, class and level.
@@ -655,6 +750,10 @@ pub struct ItemDef {
     pub dragon_soul: Option<(i64, i64)>,
     /// 0x2E0: an experience coin.
     pub experience_coin: Option<ExperienceCoin>,
+    /// The titles its use gives ([`TITLE_ITEM_COMPONENT`]).
+    pub title_item: Option<TitleItem>,
+    /// 0x1F0: a broadcast item, a phone.
+    pub broadcast: Option<BroadcastItem>,
     /// 0x336: an adventure crystal's adventure, which its use accepts at once and takes the item
     /// (FACT `FUN_1405f6130`: the authority's begin on an item holding 0x336 and 0x62 f23 accepts
     /// its offer and destroys it).
@@ -682,6 +781,8 @@ impl ItemDef {
             rarity_override: -1,
             item_type: -1,
             blueprint: None,
+            framework: None,
+            placement_rules: 0,
             equip: None,
             gear: None,
             appearance: None,
@@ -691,6 +792,7 @@ impl ItemDef {
             conveyance_kinds: Vec::new(),
             movement: Vec::new(),
             tags: Vec::new(),
+            use_effects: Vec::new(),
             collection_bonus: None,
             gem: None,
             teaches: Vec::new(),
@@ -716,6 +818,8 @@ impl ItemDef {
             badge_bonus: None,
             dragon_soul: None,
             experience_coin: None,
+            title_item: None,
+            broadcast: None,
             adventure: None,
             whole: false,
         }
@@ -768,6 +872,10 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         kind: entity.kind,
         components: entity.components.iter().map(|(kind, _)| *kind).collect(),
         blueprint: component(&entity, 0x4a, |o| text(o, 0)),
+        framework: component(&entity, 0x324, |o| text(o, 0)).filter(|path| !path.is_empty()),
+        placement_rules: second(0x64)
+            .and_then(|placement| int(&placement, 4))
+            .unwrap_or_default(),
         equip: component(&entity, 0x82, |o| Equip {
             slot_type: int(o, 0).unwrap_or_default(),
             modifiers: Modifier::read_list(o, 1),
@@ -829,6 +937,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     })
                     .collect()
             })
+            .unwrap_or_default(),
+        use_effects: second(0x10E)
+            .map(|cast| strings(&cast, 2))
             .unwrap_or_default(),
         tags: component(&entity, TAGS_COMPONENT, |o| {
             [strings(o, 0), strings(o, 1)].concat()
@@ -966,6 +1077,20 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             experience: int(&coin, 0).unwrap_or_default(),
             below_level: int(&coin, 4).unwrap_or_default(),
         }),
+        title_item: second(TITLE_ITEM_COMPONENT)
+            .map(|titles| TitleItem {
+                titles: strings(&titles, 0),
+                one: boolean(&titles, 1, false),
+                answered: true,
+            })
+            .or_else(|| {
+                let name = path.strip_prefix(TITLE_ITEMS)?;
+                Some(TitleItem {
+                    titles: vec![name.to_owned()],
+                    ..TitleItem::default()
+                })
+            }),
+        broadcast: second(BROADCAST_COMPONENT).map(|phone| BroadcastItem::read(&phone)),
         adventure: sections(ADVENTURE_SOURCE_COMPONENT)
             .map(|doc| AdventureSource::read(&doc.sections))
             .filter(|source| !source.pool.is_empty() && consumes_its_offer(&entity)),

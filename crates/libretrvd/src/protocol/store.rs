@@ -171,6 +171,64 @@ pub fn patron_level_change(own: u64, level: i64) -> RawMessage {
     net_event_message(own, name, &[Param::Int(level)], BONUS_COMPONENT_ID)
 }
 
+/// The Chaos Factor and account bonuses component (FACT, the component schema: index 109,
+/// [`BONUS_COMPONENT_ID`]).
+pub const CHAOS_FACTOR_COMPONENT: u64 = 0xda;
+
+/// The Chaos Factor's notice after a reward with more left today, `{0}` the rewards left (FACT
+/// key, "Chaos Factor reward granted!\nYou have {0} rewards remaining today.").
+pub const CHAOS_FACTOR_NAG: &str = "$ChaosFactorGrantNag";
+/// The Chaos Factor's notice after the day's last reward (FACT key; OBSERVED aw 1, at a lair's
+/// clear).
+pub const CHAOS_FACTOR_FINAL: &str = "$ChaosFactorGrantFinal";
+
+/// 0xDA's fields 1 and 4 of `shown`: the own entity's Chaos Factor base and its bonus, both owner
+/// only (FACT `FUN_140665dc0`, flags 0x102 and 0x82).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn chaos_factor_body(
+    shown: crate::world::content::ChaosFactorShown,
+) -> Result<Body, BuildError> {
+    let mut body = Body::new(CHAOS_FACTOR_COMPONENT)?;
+    body.set(1, Val::Int(shown.base))?
+        .set(4, Val::Int(shown.bonus))?;
+    Ok(body)
+}
+
+/// `$ChaosCoinUsedFormat`, "Your Chaos Factor has increased to {0}!" (FACT key, ui.binfab).
+pub const CHAOS_COIN_USED: &str = "$ChaosCoinUsedFormat";
+
+/// `OnConsumed ()` on the Chaos Coin component of `item`, a coin in `container` used up by the own
+/// entity `own` ([`item_rpc_reply`]; INFERRED: the dragon soul's answer on the coin's component,
+/// whose `OnConsumed` takes nothing, docs/research/protocol-map/net-events.md).
+#[must_use]
+pub fn chaos_coin_consumed(own: u64, container: u32, item: i64) -> RawMessage {
+    let component = net_event::CHAOS_COIN_COMPONENT_ID.into();
+    item_rpc_reply(own, container, item, net_event::ON_CONSUMED, component, &[])
+}
+
+/// The Chaos Factor's notice after a reward with `left` more today: `WORLD_LOC_NOTIFICATION
+/// {1: key, 3: -65536}`, the nag's with `{4: [left]}` (OBSERVED the final's form, aw 1; INFERRED
+/// the nag's argument in field 4, as the club notices carry theirs).
+#[must_use]
+pub fn chaos_factor_notice(left: u32) -> RawMessage {
+    use libretrv_codec::Message;
+    use libretrv_codec::generated::exe_103_457 as wire;
+    let (key, args) = match left {
+        0 => (CHAOS_FACTOR_FINAL, None),
+        left => (CHAOS_FACTOR_NAG, Some(vec![left.to_string()])),
+    };
+    wire::WorldLocNotification {
+        key: key.to_owned(),
+        unknown_3: Some(super::SYSTEM_LINE_KIND),
+        unknown_4: args,
+        ..wire::WorldLocNotification::default()
+    }
+    .to_raw()
+}
+
 /// The ability bar component (s1-gameplay-messages section 12.3).
 pub use libretrv_entity::wires::ABILITY_BAR as ABILITY_BAR_COMPONENT;
 

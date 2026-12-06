@@ -29,6 +29,7 @@ use libretrv_world::inventory::{
     InventoryChange, InventoryUpdate, Item, ItemData, QuickSlotChange, QuickSlotMode, QuickSlots,
     Slot, gem_slot,
 };
+use libretrv_world::item_limits::Expansions;
 use libretrv_world::lootbox::Karma;
 
 use super::entities::entity_update;
@@ -805,6 +806,42 @@ pub const DECONSTRUCTED: u64 = 0x214;
 /// The own entity's karma (FACT, component 0x2A4): f0 `[{0: key, 1: count}]`, a lockbox's key its
 /// path, whose count the LOOT BOX window draws (`FUN_1406ec090`; OBSERVED at every login).
 pub const KARMA: u64 = 0x2a4;
+
+/// The own entity's carry limit expansions (FACT, index 482): f0, an owner-only string map of
+/// the element class 0xA6 f15 holds (FACT, the schema), each item path to `{0: amount}` (INFERRED,
+/// that class's form at 0xA6 f15; `libretrv_world::item_limits`).
+pub const ITEM_EXPANSIONS: u64 = 0x3c4;
+
+/// 0x3C4 f0 of `expansions` ([`ITEM_EXPANSIONS`]).
+fn expansion_entries(expansions: &Expansions) -> Val {
+    let element = |amount: u32| Val::Obj(Obj::new().with(0, Val::Int(i64::from(amount))));
+    let entries = expansions
+        .iter()
+        .map(|(path, amount)| (path.clone(), element(*amount)));
+    Val::StrMap(entries.collect())
+}
+
+/// The own entity's 0x3C4 of its `expansions` ([`ITEM_EXPANSIONS`]).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn item_expansions_body(expansions: &Expansions) -> Result<Body, BuildError> {
+    let mut body = Body::new(ITEM_EXPANSIONS)?;
+    body.set(0, expansion_entries(expansions))?;
+    Ok(body)
+}
+
+/// The own entity `own`'s update to its `expansions`: 0x3C4 f0 whole ([`ITEM_EXPANSIONS`]).
+///
+/// # Errors
+///
+/// [`BuildError`] when the field does not fit the client's class, a bug here.
+pub fn item_expansions_update(own: u64, expansions: &Expansions) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(ITEM_EXPANSIONS)?;
+    delta.set(0, expansion_entries(expansions))?;
+    Ok(super::claims::delta_update(own, &delta))
+}
 
 /// The own entity's 0x2A4 of its lockbox `karma` ([`KARMA`]).
 ///

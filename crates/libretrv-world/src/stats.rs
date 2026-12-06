@@ -23,10 +23,13 @@
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: trvd's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
 //! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
 //! | [`Source::Mastery`] | `metamods` | the power rank of the player's TRV mastery level and the stat records of its levels, summed: health, damage, Magic Find and the named levels' flasks, mining and crafting speed ([`mastery_modifiers`]) | `FUN_1406f6200`, `FUN_1406f63c0`, `FUN_1406f68e0` |
+//! | [`Source::GeodeMastery`] | `geodemetamods` | the same of the player's Geode mastery level over the Geode track: +5 power rank and +10 Light a level ([`mastery_modifiers`]) | the same; the label FACT, an exe string beside `metamods` |
+//! | [`Source::PvpMastery`] | `pvpmetamods` | the same of the player's Battle Level over the PvP track: +2 BattleFactor at six of its levels ([`mastery_modifiers`]) | the same; the label FACT, an exe string beside `metamods`, and 0x2C2's vtable's |
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`]), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (trvd: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
 //! | [`Source::ClubFixtures`] | each fixture effect's own (`armor1fixturemods`) | the 0x110 mods of the primary club's active fixtures' tiers, outside world types 10, 12 and 17 ([`Granted::ClubFixtures`], [`crate::club_fixtures`]) | the effects' 0x110 (FACT inst); INFERRED that the server adds them, as gear's |
+//! | [`Source::Progression`] | the upgrade's own (`fishing_tree_acceleration`) | the `stats` of the player's held progression upgrades ([`crate::progression::worn_stats`]), put on with their wear | ours: the official server's sheet unseen (the Depths of the Angler's stats 19 and 20, FACT the install) |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! The conveyance its player rides adds the movement modifiers of the kind it moves as
@@ -56,7 +59,7 @@ use crate::class::ClassId;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::gear::GEAR_TYPES;
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, Item, ItemData, class_slot};
-use crate::progress::Progress;
+use crate::progress::{Progress, Track};
 use crate::registry::Registry;
 use libretrv_store::{WorldId, WorldKind};
 
@@ -128,6 +131,13 @@ pub(crate) const GEM_EFFICIENCY: usize = 33;
 /// the official entities).
 pub const MASTERY_LABEL: &str = "metamods";
 
+/// The Geode mastery's label (FACT, the exe string beside [`MASTERY_LABEL`] and `pvpmetamods`;
+/// INFERRED that the 0x360 class names it as the 0x1C4 class names its own).
+pub const GEODE_MASTERY_LABEL: &str = "geodemetamods";
+
+/// Battle Level's label (FACT, the exe string, which 0x2C2's vtable names).
+pub const PVP_MASTERY_LABEL: &str = "pvpmetamods";
+
 /// The class progression's label (FACT, `FUN_140645890`).
 pub const CLASS_LABEL: &str = "classmods";
 
@@ -155,8 +165,13 @@ const ACCOUNT_WIDE: [usize; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 3
 /// The bound of every running value (FACT, `FUN_1408f35b0`).
 const BOUND: f32 = 1e9;
 
-/// The context bit of a PvP world.
-const PVP: i64 = 2;
+/// The context bit of a PvP world: a player in the PvP state ([`Registry::pvp_state`]) has it
+/// (FACT `FUN_1408f5f70`, the world's combat mode).
+pub const PVP: i64 = 2;
+
+/// The class level whose rows a player in the PvP state has at least (FACT `FUN_140645890`: in
+/// that state the rows of every level above the player's up to 30 are added too).
+pub const PVP_CLASS_LEVEL: u32 = 30;
 
 /// A modifier flag: applies only outside PvP (bit 7, while the context lacks bit 1).
 const NOT_IN_PVP: i64 = 0x80;
@@ -200,6 +215,10 @@ pub enum Source {
     Chosen,
     /// The TRV mastery.
     Mastery,
+    /// The Geode mastery.
+    GeodeMastery,
+    /// Battle Level, the PvP track.
+    PvpMastery,
     /// The gems socketed in the active class's twelve gem slots ([`GEM_LABEL`]).
     Gems,
     /// The armor stat, which follows the others ([`armor_modifiers`]).
@@ -211,6 +230,9 @@ pub enum Source {
     /// The buffs of the player's primary club's active fixtures; the host gives them
     /// ([`Granted::ClubFixtures`], [`crate::club_fixtures::buffs_of`]).
     ClubFixtures,
+    /// The `stats` of its held progression upgrades, put on with their wear
+    /// ([`crate::progression::worn_stats`]).
+    Progression,
     // The interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
@@ -239,11 +261,14 @@ impl Source {
             | Self::Bonuses
             | Self::Chosen
             | Self::Mastery
+            | Self::GeodeMastery
+            | Self::PvpMastery
             | Self::Gems
             | Self::Armor
             | Self::Patron
             | Self::DailyBonus
-            | Self::ClubFixtures => true,
+            | Self::ClubFixtures
+            | Self::Progression => true,
             Self::Cast(_) | Self::Effect(_) => false,
         }
     }
@@ -336,6 +361,19 @@ impl StatSheet {
     #[must_use]
     pub fn context(&self) -> i64 {
         self.context
+    }
+
+    /// Whether `source` holds `modifiers` as [`StatSheet::set`] would set them.
+    #[must_use]
+    pub fn holds(&self, source: Source, modifiers: &[Modifier]) -> bool {
+        let modifiers = if source.merges() {
+            merged(modifiers.to_vec())
+        } else {
+            modifiers.to_vec()
+        };
+        let held = self.sources.get(&source).into_iter().flatten();
+        let held: Vec<&Modifier> = held.filter_map(|key| self.modifiers.get(key)).collect();
+        held.len() == modifiers.len() && held.iter().zip(&modifiers).all(|(a, b)| *a == b)
     }
 
     /// Replaces `source`'s modifiers with `modifiers`, merged as the authority's adder merges them
@@ -740,6 +778,23 @@ pub fn context(owned: bool) -> i64 {
     WORLD_CONTEXT | if owned { OWNED_CLASS } else { 0 }
 }
 
+/// `context` with [`PVP`] set in the PvP state, cleared out of it, its other bits kept.
+#[must_use]
+pub fn pvp_context(context: i64, pvp: bool) -> i64 {
+    if pvp { context | PVP } else { context & !PVP }
+}
+
+/// `context` with [`OWNED_CLASS`] set while the active class is `owned`, cleared on a trial
+/// (`crate::class`; FACT `FUN_140645890`), its other bits kept.
+#[must_use]
+pub fn owned_context(context: i64, owned: bool) -> i64 {
+    if owned {
+        context | OWNED_CLASS
+    } else {
+        context & !OWNED_CLASS
+    }
+}
+
 /// A power rank modifier of `amount` under `label`: `{f0 25, f1 Add, f2 amount, f3 label, f5
 /// 0x33}` (FACT, `FUN_1408142c0`).
 #[must_use]
@@ -759,13 +814,19 @@ pub fn power_rank_modifier(amount: i64, label: &str) -> Modifier {
 
 /// The class progression's modifiers at `level`: the power rank of the level, 15 × it, then the
 /// stat records of every level from 1 to it, all labelled [`CLASS_LABEL`] (FACT,
-/// `FUN_140645890`).
+/// `FUN_140645890`); in the PvP state `pvp` the records of every level up to
+/// [`PVP_CLASS_LEVEL`] at least (FACT, the same), the power rank the level's still (PVP_RANK).
 #[must_use]
-pub fn class_modifiers(gear: Option<&ClassGear>, level: u32) -> Vec<Modifier> {
+pub fn class_modifiers(gear: Option<&ClassGear>, level: u32, pvp: bool) -> Vec<Modifier> {
     let mut modifiers = vec![power_rank_modifier(15 * i64::from(level), CLASS_LABEL)];
+    let rows = if pvp {
+        level.max(PVP_CLASS_LEVEL)
+    } else {
+        level
+    };
     modifiers.extend(
         gear.into_iter()
-            .flat_map(|gear| gear.stats_at(u64::from(level)))
+            .flat_map(|gear| gear.stats_at(u64::from(rows)))
             .map(|record| Modifier {
                 label: CLASS_LABEL.to_owned(),
                 ..record.clone()
@@ -910,7 +971,8 @@ pub fn gem_modifiers<'a>(
 
 /// The authority's rebuild of the gems' stats (FACT, `FUN_140690ef0`): each gem's Gem Gain from
 /// `sheet` first ([`crate::sockets::follow_gains`], `FUN_1406914d0`), then the gems' source of
-/// class block `block` ([`gem_source`]). Its change, and the gems patched.
+/// class block `block` ([`gem_source`]), none while the sheet's context holds [`PVP`] (FACT
+/// `FUN_140690e00` skips the gems in the PvP state). Its change, and the gems patched.
 pub(crate) fn rebuild_gems(
     content: &WorldContent,
     block: usize,
@@ -918,7 +980,12 @@ pub(crate) fn rebuild_gems(
     sheet: &mut StatSheet,
 ) -> (StatChange, InventoryUpdate) {
     let gains = crate::sockets::follow_gains(inventory, block, sheet, content);
-    let change = sheet.set(Source::Gems, gem_source(content, block, inventory));
+    let gems = if sheet.context() & PVP == 0 {
+        gem_source(content, block, inventory)
+    } else {
+        Vec::new()
+    };
+    let change = sheet.set(Source::Gems, gems);
     (change, gains)
 }
 
@@ -1073,37 +1140,36 @@ pub fn armor_modifiers(
         .collect()
 }
 
-/// The modifiers of TRV mastery `level` (FACT, `FUN_1406f68e0`, `FUN_1406f6200`): its power
-/// rank ([`MasteryTable::power_rank`]) as one power rank modifier, none at 0, then the stat
+/// The modifiers of mastery `level` of a track (FACT, `FUN_1406f68e0`, `FUN_1406f6200`): its
+/// power rank ([`MasteryTable::power_rank`]) as one power rank modifier, none at 0, then the stat
 /// records of its levels ([`MasteryTable::stats`]) summed as the adder merges them ([`merged`]),
-/// all labelled [`MASTERY_LABEL`] (INFERRED for the records, as the class's take
-/// [`CLASS_LABEL`]).
+/// all labelled `label`, [`MASTERY_LABEL`] or [`GEODE_MASTERY_LABEL`] (INFERRED for the records,
+/// as the class's take [`CLASS_LABEL`]).
 #[must_use]
 pub fn mastery_modifiers(
     level: u32,
     table: &MasteryTable,
     ranks: &PowerRankTable,
+    label: &str,
 ) -> Vec<Modifier> {
     let power_rank = table.power_rank(level, ranks);
-    let power_rank = (power_rank > 0).then(|| power_rank_modifier(power_rank, MASTERY_LABEL));
+    let power_rank = (power_rank > 0).then(|| power_rank_modifier(power_rank, label));
     let stats = table.stats(level).map(|record| Modifier {
-        label: MASTERY_LABEL.to_owned(),
+        label: label.to_owned(),
         ..record.clone()
     });
     merged(power_rank.into_iter().chain(stats).collect())
 }
 
 impl Registry {
-    /// The mastery modifiers of `level` ([`mastery_modifiers`]) from the world's content.
-    pub(crate) fn mastery_source(&self, level: u32) -> Vec<Modifier> {
+    /// The modifiers of `track`'s `level` ([`mastery_modifiers`]) from the world's content.
+    pub(crate) fn mastery_source(&self, track: Track, level: u32) -> Vec<Modifier> {
         let content = self.content();
-        mastery_modifiers(level, &content.mastery, &content.power_ranks)
+        let table = track.table(content);
+        mastery_modifiers(level, table, &content.power_ranks, track.label())
     }
 
-    /// Sets `session`'s player's TRV mastery `level` in its stats (an admin's change, trvd's
-    /// `mastery.grant` and `mastery.set`; [`mastery_modifiers`]): every player of its world is
-    /// told the change ([`WorldEvent::StatsChanged`]) and the player its power rank when it
-    /// changed ([`WorldEvent::PowerRankChanged`]), as a restat tells them.
+    /// Sets `session`'s player's TRV mastery `level` in its stats ([`Registry::set_track`]).
     ///
     /// # Errors
     ///
@@ -1113,7 +1179,24 @@ impl Registry {
         session: SessionId,
         level: u32,
     ) -> Result<Vec<Outgoing>, crate::WorldError> {
-        let modifiers = self.mastery_source(level);
+        self.set_track(session, Track::Trv, level)
+    }
+
+    /// Sets `session`'s player's `track` mastery `level` in its stats (an admin's change, a grant
+    /// of play; [`mastery_modifiers`]): every player of its world is told the change
+    /// ([`WorldEvent::StatsChanged`]) and the player its power rank when it changed
+    /// ([`WorldEvent::PowerRankChanged`]), as a restat tells them.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    pub fn set_track(
+        &mut self,
+        session: SessionId,
+        track: Track,
+        level: u32,
+    ) -> Result<Vec<Outgoing>, crate::WorldError> {
+        let modifiers = self.mastery_source(track, level);
         let (_, instance) = self.located(session)?;
         let sessions: Vec<SessionId> = instance.sessions().collect();
         let player = self
@@ -1125,7 +1208,7 @@ impl Registry {
             size: player.stats.modifiers().len(),
             ..StatChange::default()
         };
-        change.merge(player.stats.set(Source::Mastery, modifiers));
+        change.merge(player.stats.set(track.source(), modifiers));
         let after = player.stats.power_rank();
         if change.is_empty() {
             return Ok(Vec::new());
@@ -1153,7 +1236,10 @@ impl Registry {
         };
         let mut sheet = player.stats.clone();
         let mut sources = vec![
-            (Source::Class, self.class_source(class, &player.progress)),
+            (
+                Source::Class,
+                self.class_source(class, &player.progress, false),
+            ),
             (Source::Subclass, Vec::new()),
             (Source::Gems, self.gem_source(class, &player.inventory)),
         ];
@@ -1164,14 +1250,16 @@ impl Registry {
         Some(sheet.power_rank())
     }
 
-    /// The class progression's modifiers of `class` at the level `progress` gives it.
+    /// The class progression's modifiers of `class` at the level `progress` gives it, in the PvP
+    /// state `pvp` or not ([`class_modifiers`]).
     fn class_source(
         &self,
         class: ClassId,
         progress: &BTreeMap<ClassId, Progress>,
+        pvp: bool,
     ) -> Vec<Modifier> {
         let level = progress.get(&class).copied().unwrap_or_default().level;
-        class_modifiers(self.class_gear(class), level)
+        class_modifiers(self.class_gear(class), level, pvp)
     }
 
     /// The modifiers of the subclass of `class` among `subclasses`, at that class's level in
@@ -1315,14 +1403,16 @@ impl Registry {
         let mut sheet = StatSheet::new(*base);
         sheet.set(Source::Bonuses, bonuses);
         sheet.set(Source::Chosen, chosen);
-        sheet.set(Source::Class, self.class_source(class, progress));
+        sheet.set(Source::Class, self.class_source(class, progress, pvp));
         let subclass = self.subclass_source(class, subclasses, progress, pvp);
         sheet.set(Source::Subclass, subclass);
         for (source, modifiers) in self.equipment_sources(class, inventory, unbound) {
             sheet.set(source, modifiers);
         }
-        sheet.set(Source::Gems, self.gem_source(class, inventory));
-        sheet.set_context(context(true));
+        if !pvp {
+            sheet.set(Source::Gems, self.gem_source(class, inventory));
+        }
+        sheet.set_context(pvp_context(context(true), pvp));
         let armor = armor_modifiers(
             self.class_gear(class),
             &sheet,
@@ -1357,14 +1447,14 @@ impl Registry {
             return (StatChange::default(), None, InventoryUpdate::default());
         };
         let mut sources = given;
+        let pvp = self
+            .world_of(session)
+            .is_some_and(|world| self.pvp_state(world));
         if what.class {
             sources.push((
                 Source::Class,
-                self.class_source(player.class, &player.progress),
+                self.class_source(player.class, &player.progress, pvp),
             ));
-            let pvp = self
-                .world_of(session)
-                .is_some_and(|world| self.pvp_state(world));
             let subclass =
                 self.subclass_source(player.class, &player.subclasses, &player.progress, pvp);
             sources.push((Source::Subclass, subclass));
@@ -1397,6 +1487,10 @@ impl Registry {
             size: player.stats.modifiers().len(),
             ..StatChange::default()
         };
+        if what.class {
+            let context = owned_context(player.stats.context(), !player.trial);
+            change.merge(player.stats.set_context(pvp_context(context, pvp)));
+        }
         for (source, modifiers) in sources {
             change.merge(player.stats.set(source, modifiers));
         }
@@ -1432,6 +1526,26 @@ impl Registry {
         modifiers: Vec<Modifier>,
     ) -> Result<Vec<Outgoing>, crate::WorldError> {
         self.set_granted_all(session, vec![(granted, modifiers)])
+    }
+
+    /// `session`'s player's [`Source::Progression`] as its worn progression upgrades give it, told
+    /// as a restat when it changed.
+    pub(crate) fn wear_progression_stats(&mut self, session: SessionId) -> Vec<Outgoing> {
+        let Some(player) = self.player(session) else {
+            return Vec::new();
+        };
+        let worn = player.worn.iter();
+        let worn = worn.filter(|on| on.item == crate::abilities::PROGRESSION_WORN);
+        let paths = worn.map(|on| on.path.as_str());
+        let modifiers = crate::progression::worn_stats(&self.content().progression, paths);
+        if player.stats.holds(Source::Progression, &modifiers) {
+            return Vec::new();
+        }
+        let what = Restat {
+            class: false,
+            equipment: false,
+        };
+        self.restat_with(session, what, vec![(Source::Progression, modifiers)])
     }
 
     /// [`Registry::set_granted`] of each source of `given`, told as one restat.

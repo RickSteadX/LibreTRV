@@ -1537,16 +1537,6 @@ EXE_066DD714:
     exe: {ctor: '0x1409d0ad0', vtable: '0x141173c90', struct_vtable: '0x141174960', schema_builder: '0x1409dea70', handlers: [], builders: []}
   notes: 'The direction is from the client''s code: the client neither receives nor builds it (no handler and no builder in
     this exe) (FACT).'
-EXE_06722E4A:
-  id: '0x06722E4A'
-  direction: both
-  connection: unknown
-  provenance:
-    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
-      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
-    exe_hits: 10
-    exe: {ctor: '0x1409a0850', vtable: '0x14116f1c0', struct_vtable: '0x141084b00', schema_builder: '0x1409b8870', handlers: ['0x140256690'], builders: ['0x140256690']}
-  notes: 'The direction is from the client''s code: the client receives and builds it (FACT).'
 EXE_067D5D77:
   id: '0x067D5D77'
   direction: unknown
@@ -3699,61 +3689,68 @@ EXE_0FFE76A6:
     exe: {ctor: '0x14096efc0', vtable: '0x14116b6b0', struct_vtable: '0x14116cb80', schema_builder: '0x14097f930', handlers: [], builders: []}
   notes: 'The direction is from the client''s code: the client neither receives nor builds it (no handler and no builder in
     this exe) (FACT).'
-FRIEND_ACKNOWLEDGE:
+FRIEND_ADD:
   id: '0x07BADD32'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 2
     exe: {ctor: '0x14099f4c0', vtable: '0x14116fd30', struct_vtable: '0x1411713a0', schema_builder: '0x1409b7d90', handlers: [], builders: ['0x14024f5b0', '0x1403389c0', '0x1404c0190']}
-  notes: 'Name proposed from the client''s code (INFERRED: builder near $Friend_Acknowledgement). The direction is from the
-    client''s code: the client builds it (FACT).'
+  notes: 'A friend request by name (FACT): the Friends window''s + (FUN_14024f5b0), /friend and the chat menu''s Add as Friend
+    (FUN_1404c0190 case 1), carried in AUTH_SESSION_DATA as the rig saw (ours, notes/backlog2/r0.md EV36); the client prints
+    $Friend_Acknowledgement itself. Earlier proposed name FRIEND_ACKNOWLEDGE. The direction is from the client''s code: the
+    client builds it (FACT).'
 FRIEND_ERROR:
   id: '0x086487B3'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 10
     exe: {ctor: '0x14099f190', vtable: '0x141170150', struct_vtable: '0x1411720e0', schema_builder: '0x1409b7ce0', handlers: ['0x14024e050'], builders: []}
-  notes: 'Name proposed from the client''s code (INFERRED: handler strings $FriendError_TargetDoesNotExist, $FriendError_AlreadyFriends
-    ...). The direction is from the client''s code: the client registers a receive handler for it (FACT).'
-FRIEND_REMOVE:
+  notes: 'A refusal or acknowledgement of a friend request or an ignore (FACT FUN_14024e050: $FriendError_ keys by f0, f1
+    their {0}), registered on the AS dispatcher DAT_1413c0b58 (FACT FUN_14024fe10), so carried in NET_NM. Name proposed
+    from the client''s code. The direction is from the client''s code: the client registers a receive handler for it (FACT).'
+FRIEND_SET_STATE:
   id: '0x0808B746'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 2
     exe: {ctor: '0x14099f370', vtable: '0x141170240', struct_vtable: '0x1411713e0', schema_builder: '0x1409b7e10', handlers: [], builders: ['0x14024f4f0', '0x140338a50', '0x1403397c0', '0x140468bc0']}
-  notes: 'Name proposed from the client''s code (INFERRED: builder called from the removeFriend UI action). The direction is
-    from the client''s code: the client builds it (FACT).'
-FRIEND_REQUEST:
-  id: '0x0083A32F'
-  direction: c2s
-  connection: unknown
-  provenance:
-    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
-      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
-    exe_hits: 3
-    exe: {ctor: '0x1409a4b10', vtable: '0x14116f3d0', struct_vtable: '0x141171460', schema_builder: '0x1409baf70', handlers: [], builders: ['0x1404c0190']}
-  notes: 'Name proposed from the client''s code (INFERRED: builder near FriendsList, /whisper, $Friend_Acknowledgement). The
+  notes: 'Sets the asker''s relationship with an entry of its list (FACT): 3 accepts a request (the prompt FUN_14024f4f0,
+    /acceptallfriends FUN_140468bc0), 4 declines it or cancels an outgoing one, 5 removes a friend or an ignored player
+    (FUN_140338a50). Carried in AUTH_SESSION_DATA (INFERRED, as FRIEND_ADD). Earlier proposed name FRIEND_REMOVE. The
     direction is from the client''s code: the client builds it (FACT).'
 FRIEND_STATUS:
   id: '0x079ECF9B'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 14
     exe: {ctor: '0x14095cea0', vtable: '0x14116a328', struct_vtable: '0x14116a818', schema_builder: '0x140961280', handlers: ['0x1404412f0', '0x1404c1a60', '0x1404ec810'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handled by three functions next to the FriendsList UI). The direction
-    is from the client''s code: the client registers a receive handler for it (FACT).'
+    is from the client''s code: the client registers a receive handler for it (FACT). OBSERVED 17 times, only as a NET_NM
+    inner type (aw, cl, tf): a phone''s line (crate::protocol::phone_line). Listed in NET_NM''s inner.'
+IGNORE_BY_NAME:
+  id: '0x051B3535'
+  direction: c2s
+  connection: as
+  provenance:
+    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
+      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
+    exe_hits: 2
+    exe: {ctor: '0x1409a0070', vtable: '0x141170780', struct_vtable: '0x141171420', schema_builder: '0x1409b8480', handlers: [], builders: ['0x14024dc40', '0x1403389c0', '0x140473ac0']}
+  notes: 'Ignores a player by name (FACT): /ignore (FUN_140473ac0), the chat menu''s Ignore (FUN_14024dc40) and the Ignored
+    tab''s prompt; answered FRIEND_ERROR 5, $FriendError_AddedIgnore. Carried in AUTH_SESSION_DATA (INFERRED, as FRIEND_ADD).
+    Earlier proposed name SOCIAL_ACTION_BY_NAME. The direction is from the client''s code: the client builds it (FACT).'
 KEY_EXCHANGE:
   id: '0x01AE72B3'
   direction: both
@@ -3882,14 +3879,15 @@ MAPDATA_PLANT_STAGE:
 MAX_LEVEL_BROADCAST:
   id: '0x030801D8'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 10
     exe: {ctor: '0x14095cae0', vtable: '0x14116a3b8', struct_vtable: '0x14116a918', schema_builder: '0x140961120', handlers: ['0x1404c17a0'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handler string $MaxLevelBroadcast). The direction is from the client''s
-    code: the client registers a receive handler for it (FACT).'
+    code: the client registers a receive handler for it (FACT). OBSERVED 4 times, only as a NET_NM inner type; its handler
+    sits on NET_NM''s dispatcher (FACT DAT_1413c0b58). Listed in NET_NM''s inner.'
 MUSEUM_WORLD_REQUESTED:
   id: '0x037FE438'
   direction: s2c
@@ -3974,14 +3972,15 @@ PLATFORM_SESSION_JOIN:
 PRIME_LEVEL_BROADCAST:
   id: '0x0964710C'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 10
     exe: {ctor: '0x14095d0c0', vtable: '0x14116a4d8', struct_vtable: '0x14116a958', schema_builder: '0x140961530', handlers: ['0x1404c1c70'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handler string $PrimeLevelBroadast). The direction is from the client''s
-    code: the client registers a receive handler for it (FACT).'
+    code: the client registers a receive handler for it (FACT). Its handler sits on NET_NM''s dispatcher (FACT DAT_1413c0b58),
+    as MAX_LEVEL_BROADCAST''s does; not captured. Listed in NET_NM''s inner.'
 PVP_INVITE:
   id: '0x025BBA7E'
   direction: both
@@ -4038,6 +4037,18 @@ RENAME_WORLD_RESULT:
   notes: 'Name proposed from the client''s code (INFERRED: handler FUN_140441550 shows $SlashCommand_RenameWorld_SuccessFormat
     when f0 == 0 (f0 a result code, f1 and f2 strings)). The direction is from the client''s code: the client registers
     a receive handler for it (FACT).'
+REPORT_SPAM:
+  id: '0x0083A32F'
+  direction: c2s
+  connection: as
+  provenance:
+    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
+      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
+    exe_hits: 3
+    exe: {ctor: '0x1409a4b10', vtable: '0x14116f3d0', struct_vtable: '0x141171460', schema_builder: '0x1409baf70', handlers: [], builders: ['0x1404c0190']}
+  notes: 'The chat menu''s Report Spam (FACT FUN_1404c0190 case 4, sent through the AS dispatcher DAT_1413c0b58); answered
+    CHAT_ERROR 5, $ChatError_SpamReported. Earlier proposed name FRIEND_REQUEST. The direction is from the client''s code:
+    the client builds it (FACT).'
 REQUEST_FAILED:
   id: '0x0726950E'
   direction: s2c
@@ -4085,17 +4096,6 @@ SLASH_COMMAND_LIST_REQUEST:
     exe: {ctor: '0x14095d240', vtable: '0x14116a358', struct_vtable: '0x14116aa18', schema_builder: '0x1409616c0', handlers: [], builders: ['0x1403077f0']}
   notes: 'Name proposed from the client''s code (INFERRED: the chat parser (FUN_1403077f0) builds it with f0 = 0 when a line
     starts with "/" and the command list has not arrived, after registering a one-shot handler for 0x0AEDCEA5). The direction
-    is from the client''s code: the client builds it (FACT).'
-SOCIAL_ACTION_BY_NAME:
-  id: '0x051B3535'
-  direction: c2s
-  connection: unknown
-  provenance:
-    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
-      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
-    exe_hits: 2
-    exe: {ctor: '0x1409a0070', vtable: '0x141170780', struct_vtable: '0x141171420', schema_builder: '0x1409b8480', handlers: [], builders: ['0x14024dc40', '0x1403389c0', '0x140473ac0']}
-  notes: 'Name proposed from the client''s code (INFERRED: builder called from inviteFriend / inviteToPVP UI actions). The direction
     is from the client''s code: the client builds it (FACT).'
 SOCIAL_CHANGE:
   id: '0x02FE1685'
@@ -4266,18 +4266,31 @@ WORLD_HANDSHAKE_DONE:
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
     exe: {ctor: '0x1409cfb10', vtable: '0x141173cc0', struct_vtable: '0x141175160', schema_builder: '0x1409de0a0', handlers: [], builders: ['0x14043c410']}
+WORLD_INVITE:
+  id: '0x06722E4A'
+  direction: both
+  connection: as
+  provenance:
+    source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
+      writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
+    exe_hits: 10
+    exe: {ctor: '0x1409a0850', vtable: '0x14116f1c0', struct_vtable: '0x141084b00', schema_builder: '0x1409b8870', handlers: ['0x140256690'], builders: ['0x140256690']}
+  notes: 'An invitation to join the inviter''s world (FACT): its handler FUN_140256690, registered on the AS dispatcher
+    DAT_1413c0b58 beside CHAT_MESSAGE''s, queues it (a second one of the same inviter only updates the world) and
+    FUN_140254a30 prompts $JoinInvitationFormat with JOIN, which sends JoinPlayer with the inviter''s name. Name ours. The
+    direction is from the client''s code: the client receives and builds it (FACT).'
 WORLD_JOIN_RESULT:
   id: '0x08E2C055'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 10
     exe: {ctor: '0x1409a0b70', vtable: '0x141170330', struct_vtable: '0x141171860', schema_builder: '0x1409b8b00', handlers: ['0x1402568e0'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handler strings $CannotJoinTarget, $WorldAccessDenied, $WorldFullError,
-    $ServersLocked, $WorldPVPRestricted ...). The direction is from the client''s code: the client registers a receive handler
-    for it (FACT).'
+    $ServersLocked, $WorldPVPRestricted ...), registered on the AS dispatcher DAT_1413c0b58 (FACT FUN_140257730), so carried
+    in NET_NM. The direction is from the client''s code: the client registers a receive handler for it (FACT).'
 WORLD_LEADERBOARD_ENTRIES:
   id: '0x0BCDAC2C'
   direction: s2c

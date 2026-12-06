@@ -432,15 +432,15 @@ fn with_trvds_atlas(service: &Part<ServiceEntity>) -> Option<Part<ServiceEntity>
 }
 
 /// The first of `services` that holds a Daily Bonus 0x228, by index, with it on each weekday,
-/// Monday 0 ([`crate::protocol::daily_bonus_body`]); `None` when none holds one or one cannot be
-/// built (logged once).
+/// Monday 0, then on each in a Bonus Week, 7 on ([`crate::protocol::daily_bonus_body`]); `None`
+/// when none holds one or one cannot be built (logged once).
 fn daily_bonus_days(services: &[Part<ServiceEntity>]) -> Option<(usize, Vec<Part<ServiceEntity>>)> {
     let wire = crate::protocol::DAILY_BONUS_SERVICE;
     services.iter().enumerate().find_map(|(at, service)| {
         let view = EntityView::parse(&service.part.entity).ok()?;
         let captured = view.component(wire)?;
-        let days = (0..7).map(|weekday| {
-            let body = crate::protocol::daily_bonus_body(captured, weekday);
+        let days = (0..14).map(|day| {
+            let body = crate::protocol::daily_bonus_body(captured, day % 7, day >= 7);
             let body = body
                 .inspect_err(
                     |error| warn!(%error, "the entry's Daily Bonus keeps its captured day"),
@@ -525,6 +525,30 @@ fn with_component_as(
     let mut ours = service.clone();
     ours.part.entity = Bytes::from(rebuilt(Some(body)));
     Some(ours)
+}
+
+/// The hub's `invasion` service as an invaded adventure world's: its path's `invasion_hub`
+/// `invasion_standard`, its 0x18A `body`; `None` (logged) when it is not the hub's form.
+fn invaded(service: &Part<ServiceEntity>, body: &[u8]) -> Option<Part<ServiceEntity>> {
+    let path = (libretrv_entity::EntityView::parse(&service.part.entity).ok())
+        .and_then(|view| Some(view.component(0)?.body().to_vec()))
+        .and_then(|own| {
+            let (hub, standard) = (
+                crate::protocol::HUB_INVASION,
+                crate::protocol::STANDARD_INVASION,
+            );
+            renamed_path(&own, hub, standard)
+        });
+    let swapped = path
+        .and_then(|path| with_component(service, 0, &path))
+        .and_then(|swapped| with_component(&swapped, crate::protocol::INVASION_COMPONENT, body));
+    if swapped.is_none() {
+        error!(
+            service = service.part.id,
+            "the hub's invasion service is not its form; no invasion is shown"
+        );
+    }
+    swapped
 }
 
 /// `body` with its one length-prefixed string that ends in `end` ending in `/<kind>` in its place,
@@ -666,6 +690,14 @@ fn transform_offsets(blob: &[u8], form_b: bool) -> Option<(usize, Option<usize>)
     position.map(|p| (p, facing))
 }
 
+/// Which way `spawn` faces: its transform's yaw, radians, else none.
+fn spawn_yaw(spawn: &wire::WorldSpawnEntity) -> Option<f32> {
+    let (_, facing) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
+    let floats = spawn.entity.get(facing?..facing? + 16)?;
+    let float = |i: usize| f32::from_le_bytes(std::array::from_fn(|b| floats[i * 4 + b]));
+    Some(2.0 * float(1).atan2(float(3)))
+}
+
 /// Where `spawn` stands: its transform's position, else none.
 fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]> {
     let (at, _) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
@@ -722,6 +754,39 @@ const PLAZA_DECOR: [&str; 4] = [
 /// How far from where it stood a spawn of the entry is put on the plaza's floor, in blocks
 /// ([`HubEntry::on_plaza`]; ours).
 const FLOOR_REACH: i32 = 24;
+
+/// The Title Registrar and the featured-biome props that stand around it (OBSERVED, the hub
+/// entries: 13 props within about 15 blocks of it), for which the plaza blueprint holds no marker
+/// (FACT): on the plaza they keep their place by it, wherever its marker puts it
+/// ([`HubEntry::on_plaza`]; ours).
+const TITLE_REGISTRAR: &str = "npc/merchant_hub_titles";
+const BIOME_PROPS: &str = "placeable/hub/biome_rotation_";
+
+/// The Title Registrar's move onto its plaza marker ([`HubEntry::on_plaza`]): from where the entry
+/// stands it, to the marker, turned `quarters` quarter turns.
+#[derive(Debug, Clone, Copy)]
+struct RegistrarMove {
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u8,
+}
+
+impl RegistrarMove {
+    /// Where a spawn standing at `at` and facing `yaw` stands and faces after the same move.
+    fn of(self, at: [f32; 3], yaw: Option<f32>) -> ([f32; 3], Option<f32>) {
+        let [dx, dy, dz] = [0, 1, 2].map(|i| at[i] - self.from[i]);
+        // A yaw of a quarter turn takes +x to −z (`crate::protocol::yaw_quaternion`).
+        let (dx, dz) = match self.quarters {
+            1 => (dz, -dx),
+            2 => (-dx, -dz),
+            3 => (-dz, dx),
+            _ => (dx, dz),
+        };
+        let turn = f32::from(self.quarters) * std::f32::consts::FRAC_PI_2;
+        let yaw = yaw.map(|yaw| (yaw + turn).rem_euclid(std::f32::consts::TAU));
+        ([self.to[0] + dx, self.to[1] + dy, self.to[2] + dz], yaw)
+    }
+}
 
 /// What [`HubEntry::on_plaza`] did with the entry's spawns, by counts, and the markers of the
 /// plaza blueprint no spawn took.
@@ -1322,6 +1387,27 @@ impl HubEntry {
         self.without_spawns_where(|spawn| lots.contains(&spawn_column(spawn)) && tends(spawn))
     }
 
+    /// How the first marker of [`TITLE_REGISTRAR`] among `markers` moves the entry's Title
+    /// Registrar, as [`HubEntry::on_plaza`] puts it there; `None` without either.
+    fn registrar_on(&self, markers: &[libretrv_world::ObjectSpec]) -> Option<RegistrarMove> {
+        let marker =
+            (markers.iter()).find(|marker| marker.path.eq_ignore_ascii_case(TITLE_REGISTRAR))?;
+        let spawn = (self.spawn_burst.iter())
+            .map(|part| &part.part)
+            .find(|spawn| {
+                spawn_prefab(spawn)
+                    .is_some_and(|prefab| prefab.eq_ignore_ascii_case(TITLE_REGISTRAR))
+            })?;
+        let to_yaw = crate::protocol::placed_object_yaw(marker.rotation);
+        let turn = to_yaw - spawn_yaw(spawn).unwrap_or(to_yaw);
+        let quarters = (turn / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0) as u8;
+        Some(RegistrarMove {
+            from: spawn_position(spawn)?,
+            to: crate::protocol::placed_object_position(marker.cell.to_array()),
+            quarters,
+        })
+    }
+
     /// The entry with its spawns stood on the hub's plaza blueprint (`libretrv_world::hub_plaza`)
     /// and what it did ([`PlazaPlacement`]). `markers` are the blueprint's objects, `covers`
     /// whether a block column is the plaza's, `stands` whether a body stands in a cell (air there
@@ -1331,6 +1417,8 @@ impl HubEntry {
     /// - stands on a marker of its prefab no other spawn took, facing the marker's way (ours: the
     ///   blueprint marks the official station and NPC spots; the spawn keeps its captured parts,
     ///   such as a merchant's catalogs);
+    /// - a featured-biome prop keeps its place by the Title Registrar, turned as its marker turns
+    ///   it, and stands on the floor nearest that place (ours);
     /// - else, in the plaza, one of the old plaza's look (its signs, decorations, banners and
     ///   guide arrows) is left out, and any other stands on the nearest cell of the floor within
     ///   24 blocks, one or two cells over the ground, that no marker or other spawn holds (ours),
@@ -1356,12 +1444,20 @@ impl HubEntry {
             .collect();
         let mut entry = self.clone();
         let mut gone: HashSet<usize> = HashSet::new();
+        let registrar = self.registrar_on(markers);
         for (index, part) in entry.spawn_burst.iter_mut().enumerate() {
             let spawn = &part.part;
             let Some(position) = spawn_position(spawn) else {
                 continue;
             };
             let prefab = spawn_prefab(spawn).unwrap_or_default();
+            let lower = prefab.to_ascii_lowercase();
+            let follows = registrar.filter(|_| lower.starts_with(BIOME_PROPS));
+            let follows = follows.map(|move_by| move_by.of(position, spawn_yaw(spawn)));
+            let (position, yaw) = match follows {
+                Some((to, yaw)) if covers(to[0].floor() as i32, to[2].floor() as i32) => (to, yaw),
+                _ => (position, None),
+            };
             let marker = free.iter_mut().find(|marker| {
                 marker.is_some_and(|marker| marker.path.eq_ignore_ascii_case(&prefab))
             });
@@ -1378,7 +1474,6 @@ impl HubEntry {
             if !covers(cell[0], cell[2]) {
                 continue;
             }
-            let lower = prefab.to_ascii_lowercase();
             let floor = (!PLAZA_DECOR.iter().any(|decor| lower.starts_with(decor)))
                 .then(|| {
                     (0..=FLOOR_REACH).find_map(|reach| {
@@ -1393,7 +1488,7 @@ impl HubEntry {
                 .flatten();
             let moved = floor.and_then(|at| {
                 let position = [at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 0.5];
-                Some((at, spawn_moved(spawn, position, None)?))
+                Some((at, spawn_moved(spawn, position, yaw)?))
             });
             match moved {
                 Some((at, moved)) => {
@@ -1517,17 +1612,20 @@ impl HubEntry {
     /// [`HUB_ONLY_SERVICES`] and the own line, in the hub's order. The players are this entry's.
     #[must_use]
     pub fn adventure(&self, descriptor: wire::WorldData, columns: &[[i32; 2]]) -> Self {
-        self.adventure_with_dungeons(descriptor, columns, None)
+        self.adventure_with_dungeons(descriptor, columns, None, None)
     }
 
     /// [`HubEntry::adventure`], with `dungeon_map`, a `worldmapdungeon` body
-    /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given.
+    /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given; and
+    /// with the hub's `invasion` service kept as the adventure worlds' (`invasion_standard`,
+    /// OBSERVED aw) with `invasion`'s 0x18A (`crate::protocol::invasion_body`), when given.
     #[must_use]
     pub fn adventure_with_dungeons(
         &self,
         descriptor: wire::WorldData,
         columns: &[[i32; 2]],
         dungeon_map: Option<&[u8]>,
+        invasion: Option<&[u8]>,
     ) -> Self {
         let mut captured = Vec::new();
         let mut script: [Vec<Slot>; 3] = Default::default();
@@ -1573,11 +1671,16 @@ impl HubEntry {
                     let Some(service) = self.services.get(at) else {
                         continue;
                     };
-                    let hub_only = service
-                        .part
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| HUB_ONLY_SERVICES.contains(&name));
+                    let name = service.part.name.as_deref();
+                    let invaded = invasion
+                        .filter(|_| name == Some("invasion"))
+                        .and_then(|body| invaded(service, body));
+                    if let Some(invaded) = invaded {
+                        services.push(invaded);
+                        script[PLAYER_LOADED].push(Slot::Service(services.len() - 1));
+                        continue;
+                    }
+                    let hub_only = name.is_some_and(|name| HUB_ONLY_SERVICES.contains(&name));
                     if !hub_only {
                         let ours = dungeon_map
                             .and_then(|body| with_component(service, super::DUNGEON_MAP, body));
@@ -1702,6 +1805,53 @@ impl HubEntry {
         self
     }
 
+    /// The entry with the service `name`, whose entity `entity` makes under the id it is given,
+    /// after its last service: the first id above its services' that none of its entities holds
+    /// (OBSERVED: an adventure world's own services follow the hub's, aw's `crystal_gear_generator`
+    /// 45 after 44). Left out, with an error, when that id is above every id the entry names,
+    /// where trvd's counter hands out its own.
+    #[must_use]
+    pub fn with_own_service(mut self, name: &str, entity: impl FnOnce(u64) -> Vec<u8>) -> Self {
+        let spawns = self
+            .spawn_burst
+            .iter()
+            .filter_map(|part| part.part.entity_id);
+        let held: HashSet<u64> = (self.services().map(|service| service.id))
+            .chain(spawns)
+            .chain(self.entities.iter().copied())
+            .chain([self.captured_own])
+            .collect();
+        let mut id = self.services().map(|service| service.id).max().unwrap_or(0) + 1;
+        while held.contains(&id) {
+            id += 1;
+        }
+        if id > self.highest_entity_id {
+            error!(
+                service = name,
+                "no entity id is free below trvd's own; the service is left out"
+            );
+            return self;
+        }
+        let service = ServiceEntity {
+            id,
+            name: Some(name.to_owned()),
+            entity: Bytes::from(entity(id)),
+        };
+        self.services.push(Part {
+            part: service,
+            subst: Vec::new(),
+        });
+        self.entities.insert(id);
+        let loaded = &mut self.script[PLAYER_LOADED];
+        let last = loaded
+            .iter()
+            .rposition(|slot| matches!(slot, Slot::Service(_)));
+        let at = last.map_or(loaded.len(), |last| last + 1);
+        loaded.insert(at, Slot::Service(self.services.len() - 1));
+        self.summary.services = self.services.len();
+        self
+    }
+
     /// The entry with `body` in place of the component `wire` of the service that holds it, as
     /// captured otherwise; with an error and as it was when no service holds it in the hub's form.
     #[must_use]
@@ -1782,8 +1932,8 @@ impl HubEntry {
     }
 
     /// The item carry limits the entry's `ItemRestrictionService` holds, which its client reads
-    /// too: each `ItemLimit` row of its 0x3C2, `{0: limit, 1: item path}`
-    /// (`libretrv_world::item_limits`); none without one.
+    /// too: each `ItemLimit` row of its 0x3C2, `{0: limit, 1: item path, 2: the most its
+    /// expansions add}` (`libretrv_world::item_limits`); none without one.
     #[must_use]
     pub fn item_limits(&self) -> ItemLimits {
         let rows = self.services().find_map(|service| {
@@ -1797,7 +1947,13 @@ impl HubEntry {
             };
             let row = |row: Val| match row {
                 Val::Obj(row) => match (row.get(0, 1), row.get(0, 0)) {
-                    (Some(Val::Str(path)), Some(Val::Int(limit))) => Some((path.clone(), *limit)),
+                    (Some(Val::Str(path)), Some(Val::Int(limit))) => {
+                        let most = match row.get(0, 2) {
+                            Some(Val::Int(most)) => *most,
+                            _ => 0,
+                        };
+                        Some((path.clone(), *limit, most))
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -2037,6 +2193,11 @@ impl HubEntry {
             let bonus = crate::protocol::login_bonus(entry.entity_id);
             messages.insert(at + 1, bonus);
         }
+        // The respawn gate open, right after it (OBSERVED, every entry of the four captures).
+        if let Some(at) = loaded {
+            let gate = crate::protocol::respawn_gate_open(entry.entity_id);
+            messages.insert(at + 1, gate);
+        }
         if profile.privilege != 0 {
             for message in &mut messages {
                 if let Some(level) = privilege_level(message, entry.entity_id, profile.privilege) {
@@ -2152,17 +2313,17 @@ impl HubEntry {
         self.players.collectable(kind, key).is_some()
     }
 
-    /// The TRV mastery's body (0x1C4) of `mastery` for the own entity and for the others'
-    /// view of it ([`PlayerBuilder::mastery_body`], [`libretrv_entity::others_body`]). `None`,
+    /// The body of the mastery component `wire` (0x1C4 or 0x360) of `mastery` for the own entity
+    /// and for the others' view of it ([`PlayerBuilder::mastery_body`], [`libretrv_entity::others_body`]). `None`,
     /// logged, when the builder fails, a bug.
     #[must_use]
-    pub fn mastery(&self, mastery: &MasteryShown) -> Option<(Vec<u8>, Vec<u8>)> {
+    pub fn mastery(&self, wire: u64, mastery: &MasteryShown) -> Option<(Vec<u8>, Vec<u8>)> {
         let own = self
             .players
-            .mastery_body(mastery)
+            .mastery_body(wire, mastery)
             .inspect_err(|build| error!(%build, "the mastery could not be built"))
             .ok()?;
-        let others = libretrv_entity::others_body(super::MASTERY, &own)
+        let others = libretrv_entity::others_body(wire, &own)
             .inspect_err(|error| error!(%error, "the others' mastery could not be built"))
             .ok()?;
         Some((own, others))
@@ -2275,6 +2436,11 @@ impl HubEntry {
                     descriptor.world = world.into();
                 } else if entry.world_time.is_some() {
                     warn!("the world definition did not read; its clock went as built");
+                }
+                let liked = (entry.world_likes)
+                    .and_then(|likes| crate::protocol::with_world_likes(&descriptor.world, likes));
+                if let Some(world) = liked {
+                    descriptor.world = world.into();
                 }
                 descriptor.encode()
             }
@@ -2804,6 +2970,8 @@ mod tests {
                 wire::WorldServiceState::TYPE_ID,
                 wire::WorldServiceState::TYPE_ID,
                 wire::WorldLocalPlayerLoaded::TYPE_ID,
+                // The respawn gate open, then the capture's update.
+                wire::WorldEntityUpdate::TYPE_ID,
                 wire::WorldEntityUpdate::TYPE_ID
             ]
         );
@@ -2935,7 +3103,7 @@ mod tests {
             upper: false,
         }]);
         let adventure =
-            hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map));
+            hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map), None);
         let service = adventure
             .services()
             .find(|service| service.id == 12)
@@ -2950,6 +3118,64 @@ mod tests {
                 .body(),
             crate::world::content::atlas_body()
         );
+    }
+
+    /// A prime world's entry lists the Crystal gear service after its others, under the first id
+    /// above theirs; its 0x40A holds loot.yaml's rows and each level's pieces by item type name
+    /// (`protocol::crystal_gear_entity`).
+    #[test]
+    fn a_prime_world_entry_lists_the_crystal_gear_service() {
+        use libretrv_content::binfab::{Value, parse_sections};
+        use libretrv_content::tables::{ItemDef, item_type};
+        let crystal = &libretrv_world::data::Data::builtin().loot().gear.crystal;
+        let piece = |path: &str, kind| ItemDef {
+            item_type: kind,
+            ..ItemDef::new(path)
+        };
+        let items = ItemCatalog::from_items(vec![
+            piece("equipment/geode/crystal_helm_drop_05", item_type::HAT),
+            piece("equipment/geode/crystal_face_drop_05", item_type::FACE),
+        ]);
+        let hub = hub(&rich_lines(&[]));
+        let adventure = hub.adventure(hub.descriptor().unwrap().clone(), &[]);
+        let last = adventure
+            .services()
+            .map(|service| service.id)
+            .max()
+            .unwrap();
+        let prime = adventure.with_own_service(protocol::CRYSTAL_GEAR_SERVICE, |id| {
+            protocol::crystal_gear_entity(id, crystal, &items)
+        });
+        let loaded = prime.player_loaded_messages(&entry(OWN + 1));
+        let mut states = loaded
+            .iter()
+            .filter_map(|m| wire::WorldServiceState::from_raw(m).ok());
+        let state = states.next_back().unwrap();
+        assert_eq!(
+            (state.service_name.as_deref(), state.entity_id),
+            (Some(protocol::CRYSTAL_GEAR_SERVICE), Some(last + 1))
+        );
+        let view = EntityView::parse(&state.entity).unwrap();
+        assert_eq!((view.kind(), view.id()), (0x36, (last + 1).cast_signed()));
+        let path = view.component(0).unwrap().body();
+        assert!(path.windows(9).any(|at| at == b"prime_cry"));
+        let body = view.component(protocol::CRYSTAL_GEAR_COMPONENT).unwrap();
+        let doc = parse_sections(body.body());
+        assert!(doc.is_complete());
+        let root = doc.root().unwrap();
+        assert_eq!(root.items(0).unwrap().len(), crystal.rows.len());
+        let Some(Value::Map { entries, .. }) = root.get(1) else {
+            panic!("no pieces map");
+        };
+        let (_, Value::Object(level_5)) = entries.iter().find(|(key, _)| *key == 26).unwrap()
+        else {
+            panic!("no Crystal 5 pieces");
+        };
+        let Some(Value::StringMap { entries, .. }) = level_5.get(0) else {
+            panic!("no slots");
+        };
+        let slots: Vec<&[u8]> = entries.iter().map(|(name, _)| *name).collect();
+        assert_eq!(slots, [&b"Face"[..], b"Hat"]);
     }
 
     #[test]
@@ -3042,6 +3268,7 @@ mod tests {
                 wire::WorldServiceState::TYPE_ID,
                 wire::WorldServiceState::TYPE_ID,
                 wire::WorldLocalPlayerLoaded::TYPE_ID,
+                wire::WorldEntityUpdate::TYPE_ID,
             ]
         );
         // A player an admin made staff gets its privilege in that event (`account.privilege`).
@@ -3303,7 +3530,9 @@ mod tests {
             Some(i128::from(filled.wire_world_id))
         );
         let loaded = open.player_loaded_messages(&filled);
-        assert_eq!(loaded.len(), 1);
+        // It and the respawn gate open after it.
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(crate::reading::parse_respawn_gate(&loaded[1]), Some(true));
         let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[0]).unwrap();
         assert_eq!(own.entity_id, 4_300);
         let own = own.own_entity.unwrap().bytes;
@@ -3456,5 +3685,46 @@ mod tests {
         });
         let spawned = spawned.expect("Qubesly 04 sent with the world data");
         assert!(spawned.entity_id.is_some_and(|id| id > highest));
+    }
+
+    /// On the plaza a featured-biome prop keeps its place by the Title Registrar, which the
+    /// blueprint's marker moves and turns: a prop 3 blocks along +x of it, the registrar turned a
+    /// quarter (−90°, [`crate::protocol::placed_object_yaw`]), stands 3 blocks along +z of the
+    /// marker, on the floor, turned with it.
+    #[test]
+    fn the_biome_props_follow_the_title_registrar_onto_its_marker() {
+        let placed = |id: u64, prefab: &str, at: [f32; 3]| {
+            let transform = crate::protocol::transform_component(at, None, Some(0.0));
+            let message = crate::protocol::object_spawn(id, prefab, transform, at);
+            wire::WorldSpawnEntity::from_raw(&message).unwrap()
+        };
+        let hub = HubEntry::synthetic(None).unwrap();
+        let hub = hub.with_spawn(placed(901, TITLE_REGISTRAR, [46.5, 83.0, 34.5]));
+        let prop = "placeable/hub/biome_rotation_neon_interactive";
+        let hub = hub.with_spawn(placed(902, prop, [49.5, 83.0, 34.5]));
+        let marker = libretrv_world::ObjectSpec {
+            path: TITLE_REGISTRAR.to_owned(),
+            cell: libretrv_world::BlockPos::new(86, 84, 61),
+            rotation: 1,
+        };
+        let stands = |[_, y, _]: [i32; 3]| y == 84;
+        let (on, placement) = hub.on_plaza(&[marker], |_, _| true, stands, 83, |_| true);
+        assert_eq!((placement.on_markers, placement.on_floor), (1, 1));
+        let stood = |prefab: &str| {
+            let spawn = on
+                .spawn_burst()
+                .find(|spawn| spawn_prefab(spawn).as_deref() == Some(prefab));
+            let spawn = spawn.unwrap();
+            (spawn_position(spawn).unwrap(), spawn_yaw(spawn).unwrap())
+        };
+        let quarter = crate::protocol::placed_object_yaw(1);
+        let (registrar, turned) = stood(TITLE_REGISTRAR);
+        assert_eq!(registrar, [86.5, 84.0, 61.5]);
+        let (at, yaw) = stood(prop);
+        assert_eq!(at, [86.5, 84.0, 64.5]);
+        assert!(
+            (yaw - turned).abs() < 1e-4 && (yaw - quarter).abs() < 1e-4,
+            "{yaw}"
+        );
     }
 }

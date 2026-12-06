@@ -67,6 +67,8 @@ vault_chest_bonus: 15
 # centre column's top. No residents, dungeons or traps in either; `linger_s` the seconds an empty world stays.
 # `capacity` is the players a club's world holds, visitors and members (WIKI patch 03/03/15: 60; OBSERVED its
 # NM_WORLD_INFO f7 60), and `members_over` how many members may still come in when it is full (WIKI 03/24/15: ten).
+# `garden_cap` is the most planted cells a club's world keeps, sprouts counted (OBSERVED 500: every world's
+# gardeningservice f2, the client's `$PlaceableNotWhenAtMaxGardening` limit; ours that sprouts count).
 world:
   biome: peaceful
   rings: 2
@@ -74,6 +76,7 @@ world:
   template: 2
   capacity: 60
   members_over: 10
+  garden_cap: 500
 # A vault club's world (WIKI: not modifiable): every block protected, and in template 2 these objects around the
 # spawn, each an offset in blocks from the spawn column on the floor, turned `turns` quarter turns (OBSERVED, the
 # capture's vault: its seven objects, their cells and facings). Template 1's vaults keep their own three chests.

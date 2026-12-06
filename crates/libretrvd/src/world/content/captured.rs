@@ -38,9 +38,10 @@ pub(super) const OWN_ENTITY_FIELD: u32 = 2;
 const MAX_FILE: u64 = 16 << 20;
 
 /// How each message of the file is parsed. S1's hub entry holds at most 6 fields per message and
-/// nothing nested; these bounds leave room for other entries.
+/// nothing nested; the 2026-12-05 hub's a column whose overrides take 8,266 field slots, its other
+/// messages at most 190 (OBSERVED); these bounds leave room for other entries.
 const MESSAGE_LIMITS: ParseLimits = ParseLimits {
-    max_fields: 4096,
+    max_fields: 1 << 14,
     max_depth: 8,
     max_messages: 1,
 };
@@ -1321,7 +1322,7 @@ mod tests {
             lines.insert(3, line("world_data", &tiny(MESSAGE_LIMITS.max_fields), ""));
         }
         *lines.last_mut().unwrap() = format!(r#"{{"type":"end","messages":{}}}"#, 5 + many);
-        // The column and WORLD_DATA come first, so the 16th of them goes over.
+        // The column and WORLD_DATA come first, so the last but one of them goes over.
         refused(
             lines,
             &format!(

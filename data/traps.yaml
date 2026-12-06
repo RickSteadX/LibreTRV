@@ -39,15 +39,41 @@ kinds:
     behaviour: touch
     on_touch: vanish          # to air, keeping its value; OBSERVED
     after_ms: 3700            # from a player's first touch; OBSERVED, 35 of 37 at 3.6 to 3.8 s
-  155:                        # aimed turret, the mortar
-    behaviour: aimed          # lobs at the nearest player; FACT, the class FUN_140554ef0
-    prefab: abilities/environment/trap_aimed_bomb_projectile
-    values_below: 2           # blue 0 and red 1, the lobbed entries (FUN_1405554b0); ours: not the flat 4 and 5, the geode or spider ones
-    period_ms: 4000           # FACT, those entries' +0x28
+  155:                        # aimed turret: the mortars, the flat turrets, the geode wall turrets and the spider web turrets
+    behaviour: aimed          # shoots at the nearest living player; FACT, the class FUN_140554ef0, its pick FUN_140554fd0
     step_ms: 2000             # its value's slot, (value & 3) × step; FACT, the class's +0x28
-    speed: 10                 # FACT, the entries' +0x20; their gravity, −10, is the prefab's
+    speed: 10                 # FACT, every entry's +0x20
     life: 4.0                 # seconds; FACT DAT_14134f0b4
     near: 1.4142135           # a lob whose path passes this near where its target will be; FACT FUN_1405a7410, √2
+    shots:                    # by the cell's value, FACT FUN_1401ebd30's table (0x30 bytes an entry; +0x10 prefab, +0x24 gravity, +0x28 period); values 2, 3 and past 16 shoot nothing (ours: the exe's default entry, DAT_14134f0b8, not read)
+      - values: [0, 1]        # aimed_lobbed_turret_blue, _red: the mortars
+        prefab: abilities/environment/trap_aimed_bomb_projectile
+        gravity: -10          # lobbed (FUN_1408861f0)
+        period_ms: 4000
+      - values: [4, 5]        # aimed_flat_turret_blue, _red
+        prefab: abilities/environment/trap_aimed_bomb_projectile
+        gravity: 0            # straight at where its target will be (FUN_1408860d0)
+        period_ms: 4000
+      - values: [6]           # geode_aimed_flat_turret_wallpurple
+        prefab: abilities/environment/geode_trap_aimed_bomb_projectile_green
+        gravity: 0
+        period_ms: 12000
+      - values: [7, 9, 10, 11, 12, 13, 14]  # 7 geode_aimed_flat_turret_wallgreen; 9 to 14 no block of the 459 dump
+        prefab: abilities/environment/geode_trap_aimed_bomb_projectile
+        gravity: 0
+        period_ms: 12000
+      - values: [8]           # geode_aimed_flat_turret_wallorange
+        prefab: abilities/environment/geode_trap_aimed_bomb_projectile_blue
+        gravity: 0
+        period_ms: 12000
+      - values: [15]          # aimed_turret_spider_green
+        prefab: abilities/environment/web_turret_spider_green_projectile
+        gravity: 0
+        period_ms: 2000
+      - values: [16]          # aimed_turret_spider_black
+        prefab: abilities/environment/web_turret_spider_black_projectile
+        gravity: 0
+        period_ms: 2000
   156:                        # falling trap
     behaviour: falling        # drops on a player under it; FACT, the class FUN_140558790, its tick FUN_1405589b0
     prefab: abilities/environment/trap_falling

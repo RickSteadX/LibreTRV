@@ -1,7 +1,7 @@
-//! A coin game's wire forms: its world's services (the game, 0x286; the scoreboard, 0x29E; the
-//! team, 0x2EE; the respawn rule, 0x28A), their updates and the announcer's events (OBSERVED,
-//! the captured FountainIsland game; the fields FACT from the schema's classes, their meanings
-//! where the capture shows them).
+//! A coin game's and a PvP match's wire forms: its world's services (the game, 0x286; the
+//! scoreboard, 0x29E; the teams, 0x2EE; the respawn rule, 0x28A), their updates and the
+//! announcer's events (OBSERVED, the captured FountainIsland game; the fields FACT from the
+//! schema's classes, their meanings where the capture shows them; a match's use of them ours).
 
 use libretrv_codec::RawMessage;
 use libretrv_content::binfab::{self, Field, Object, Value};
@@ -23,6 +23,8 @@ pub const TEAMS_COMPONENT: u64 = 0x2EE;
 pub const RESPAWN_COMPONENT: u64 = 0x28A;
 /// A player's team (FACT, index 6, f1 the team).
 const TEAM_COMPONENT: u64 = 0xC;
+/// A player's PvP state (FACT, index 292).
+const PVP_STATE_COMPONENT: u64 = 0x248;
 
 /// The entity kind byte of a world service (OBSERVED).
 const SERVICE_KIND: u8 = 0x36;
@@ -43,7 +45,28 @@ pub const RESPAWN_KIND: &str = "respawn_minigame";
 pub const GAME_TEAM: i64 = 11;
 
 /// The team's colour, `0xRRGGBBAA` (OBSERVED: grey).
-const TEAM_COLOUR: u32 = 0x8080_80FF;
+pub const TEAM_COLOUR: u32 = 0x8080_80FF;
+
+/// A team of a game's `pvpteams`: its id and colour (`0xRRGGBBAA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Team {
+    /// Its id, the players' 0x0C f1 and the scoreboard's team key.
+    pub id: i64,
+    /// Its colour.
+    pub colour: u32,
+}
+
+/// A coin game's teams: its one, [`GAME_TEAM`], grey (OBSERVED).
+pub const COIN_TEAMS: [Team; 1] = [Team {
+    id: GAME_TEAM,
+    colour: TEAM_COLOUR,
+}];
+
+/// The scoreboard's type, f8, of a coin game (OBSERVED 1); a PvP match keeps the default 0
+/// (INFERRED: the PvP scorecard).
+pub const COIN_BOARD: i64 = 1;
+/// See [`COIN_BOARD`].
+pub const PVP_BOARD: i64 = 0;
 
 /// The scoreboard timer's label (INFERRED: 14 characters, the language's `$Minigame_Time`,
 /// "Time").
@@ -135,38 +158,43 @@ pub fn game_state(service: u64, state: State) -> Result<RawMessage, BuildError> 
     Ok(delta_update(service, &delta))
 }
 
-/// The scoreboard service `id` of the challenge `key`, no player in it yet (OBSERVED: f8 1, f9 and
-/// f11 0, f10 the key; the others at their defaults).
+/// The scoreboard service `id` of the challenge `key`, of the type `kind` ([`COIN_BOARD`],
+/// [`PVP_BOARD`]), no player in it yet (OBSERVED: f8 1, f9 and f11 0, f10 the key; the others at
+/// their defaults).
 ///
 /// # Errors
 ///
 /// [`BuildError`] as [`game_service`].
-pub fn scoreboard_service(id: u64, key: &str) -> Result<ServiceEntity, BuildError> {
+pub fn scoreboard_service(id: u64, key: &str, kind: i64) -> Result<ServiceEntity, BuildError> {
     let mut body = Body::new(SCOREBOARD_COMPONENT)?;
-    body.set(8, Val::Int(1))?
+    body.set(8, Val::Int(kind))?
         .set(9, Val::Int(0))?
         .set(10, Val::Str(key.to_owned()))?
         .set(11, Val::Int(0))?;
     Ok(service(id, SCOREBOARD_SERVICE, &body))
 }
 
-/// The `pvpteams` body of a coin game: its one team, [`GAME_TEAM`] (OBSERVED: f1 1, grey; its
-/// 3-letter name not shown, ours empty).
+/// The `pvpteams` body of the teams `teams`, as a coin game's one, [`COIN_TEAMS`] (OBSERVED: f1
+/// 1, grey; its 3-letter name not shown, ours empty).
 ///
 /// # Errors
 ///
 /// [`BuildError`] as [`game_service`].
-pub fn teams_body() -> Result<Vec<u8>, BuildError> {
-    Ok(teams()?.encode())
+pub fn teams_body(teams: &[Team]) -> Result<Vec<u8>, BuildError> {
+    Ok(teams_of(teams)?.encode())
 }
 
-fn teams() -> Result<Body, BuildError> {
-    let team = Obj::new()
-        .with(0, Val::I64(GAME_TEAM))
-        .with(1, Val::Int(1))
-        .with(2, Val::Color(TEAM_COLOUR));
+fn teams_of(teams: &[Team]) -> Result<Body, BuildError> {
+    let team = |team: &Team| {
+        Val::Obj(
+            Obj::new()
+                .with(0, Val::I64(team.id))
+                .with(1, Val::Int(1))
+                .with(2, Val::Color(team.colour)),
+        )
+    };
     let mut body = Body::new(TEAMS_COMPONENT)?;
-    body.set(0, Val::List(vec![Val::Obj(team)]))?;
+    body.set(0, Val::List(teams.iter().map(team).collect()))?;
     Ok(body)
 }
 
@@ -176,8 +204,8 @@ fn teams() -> Result<Body, BuildError> {
 /// # Errors
 ///
 /// [`BuildError`] as [`game_service`].
-pub fn teams_service(id: u64) -> Result<ServiceEntity, BuildError> {
-    Ok(service_at(id, TEAMS_SERVICE, "", &teams()?))
+pub fn teams_service(id: u64, teams: &[Team]) -> Result<ServiceEntity, BuildError> {
+    Ok(service_at(id, TEAMS_SERVICE, "", &teams_of(teams)?))
 }
 
 /// A coin game's respawn rule: f0 0 at the origin, a respawn after 3 s (OBSERVED: s1 f0 3.0).
@@ -239,15 +267,16 @@ impl Row {
     }
 }
 
-/// A change of the scoreboard: rows inserted or patched, the timer, the team's score, the end.
+/// A change of the scoreboard: rows inserted or patched, the timer, the teams and their scores,
+/// the end.
 #[derive(Debug, Clone, Default)]
 pub struct Board {
     inserted: Vec<(u64, Row)>,
     patched: Vec<(u64, Row)>,
-    team_score: Option<i64>,
-    team_added: bool,
+    team_scores: Vec<(i64, i64)>,
+    teams_added: Vec<i64>,
     timer: Option<Option<f64>>,
-    over: bool,
+    winner: Option<i64>,
 }
 
 impl Board {
@@ -265,17 +294,17 @@ impl Board {
         self
     }
 
-    /// The team added to f0 (OBSERVED at the spawn: `{11: {0: 11}}`).
+    /// The team `team` added to f0 (OBSERVED at a coin game's spawn: `{11: {0: 11}}`).
     #[must_use]
-    pub fn team(mut self) -> Self {
-        self.team_added = true;
+    pub fn team(mut self, team: i64) -> Self {
+        self.teams_added.push(team);
         self
     }
 
-    /// The team's score now `score` (OBSERVED: f0's entry f1, at each pickup).
+    /// The team `team`'s score now `score` (OBSERVED: f0's entry f1, at each pickup).
     #[must_use]
-    pub fn team_score(mut self, score: i64) -> Self {
-        self.team_score = Some(score);
+    pub fn team_score(mut self, team: i64, score: i64) -> Self {
+        self.team_scores.push((team, score));
         self
     }
 
@@ -287,10 +316,11 @@ impl Board {
         self
     }
 
-    /// The game over and won by [`GAME_TEAM`] (f3, f6).
+    /// The game over and won by the team `winner` (f3, f6; OBSERVED [`GAME_TEAM`] in a coin
+    /// game).
     #[must_use]
-    pub fn over(mut self) -> Self {
-        self.over = true;
+    pub fn over(mut self, winner: i64) -> Self {
+        self.winner = Some(winner);
         self
     }
 
@@ -301,13 +331,13 @@ impl Board {
     /// [`BuildError`] as [`game_service`].
     pub fn update(self, service: u64) -> Result<Option<RawMessage>, BuildError> {
         let mut delta = Delta::new(SCOREBOARD_COMPONENT)?;
-        if self.team_added {
-            let team = Obj::new().with(0, Val::I64(GAME_TEAM));
-            delta.insert_entry(0, GAME_TEAM.cast_unsigned(), Val::Obj(team))?;
+        for id in self.teams_added {
+            let team = Obj::new().with(0, Val::I64(id));
+            delta.insert_entry(0, id.cast_unsigned(), Val::Obj(team))?;
         }
-        if let Some(score) = self.team_score {
+        for (id, score) in self.team_scores {
             let team = Obj::new().with(1, Val::I64(score));
-            delta.patch_entry(0, GAME_TEAM.cast_unsigned(), Val::Obj(team))?;
+            delta.patch_entry(0, id.cast_unsigned(), Val::Obj(team))?;
         }
         match self.timer {
             Some(Some(ends)) => {
@@ -327,21 +357,21 @@ impl Board {
         for (key, row) in self.patched {
             delta.patch_entry(4, key, Val::Obj(row.fields))?;
         }
-        if self.over {
-            delta.set(3, Val::Bool(true))?.set(6, Val::I64(GAME_TEAM))?;
+        if let Some(winner) = self.winner {
+            delta.set(3, Val::Bool(true))?.set(6, Val::I64(winner))?;
         }
         Ok((!delta.is_empty()).then(|| delta_update(service, &delta)))
     }
 }
 
-/// `entity`'s team now [`GAME_TEAM`] (OBSERVED: the own 0x0C f1 11 at the spawn).
+/// `entity`'s team now `team` (OBSERVED: the own 0x0C f1 11 at a coin game's spawn).
 ///
 /// # Errors
 ///
 /// [`BuildError`] as [`game_service`].
-pub fn team_change(entity: u64) -> Result<RawMessage, BuildError> {
+pub fn team_change(entity: u64, team: i64) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(TEAM_COMPONENT)?;
-    delta.set(1, Val::I64(GAME_TEAM))?;
+    delta.set(1, Val::I64(team))?;
     let mut run = UpdateBuilder::new();
     run.push_delta(&delta);
     Ok(entity_update(entity, &[run.bytes()]))
@@ -395,10 +425,62 @@ pub fn time_warning(own: u64) -> RawMessage {
     announced(own, net_event::TIME_WARNING, &[])
 }
 
-/// `TeamVictory (GAME_TEAM)` on the player `entity`.
+/// `TeamVictory (team)` on the player `entity` (OBSERVED [`GAME_TEAM`] in a coin game).
 #[must_use]
-pub fn team_victory(entity: u64) -> RawMessage {
-    announced(entity, net_event::TEAM_VICTORY, &[Param::Int64(GAME_TEAM)])
+pub fn team_victory(entity: u64, team: i64) -> RawMessage {
+    announced(entity, net_event::TEAM_VICTORY, &[Param::Int64(team)])
+}
+
+/// `IndividualVictory (winner)` on the player `entity`: the free-for-all's winner, its entity
+/// (INFERRED the parameter).
+#[must_use]
+pub fn individual_victory(entity: u64, winner: u64) -> RawMessage {
+    let winner = Param::Int64(winner.cast_signed());
+    announced(entity, net_event::INDIVIDUAL_VICTORY, &[winner])
+}
+
+/// `SendInfo (text)` on the own entity `own` (OBSERVED on the announcer).
+#[must_use]
+pub fn send_info(own: u64, text: &str) -> RawMessage {
+    let text = Param::Text(text.as_bytes().to_vec().into());
+    announced(own, net_event::SEND_INFO, &[text])
+}
+
+/// `ResetParticles ()` on the player `entity`'s PvP state.
+#[must_use]
+pub fn reset_particles(entity: u64) -> RawMessage {
+    let id = net_event::PVP_STATE_COMPONENT_ID;
+    net_event_message(entity, net_event::RESET_PARTICLES, &[], id)
+}
+
+/// `SetDyingVFX (on)` on the player `entity` (a bool travels as 0 or 2, OBSERVED).
+#[must_use]
+pub fn dying_vfx(entity: u64, on: bool) -> RawMessage {
+    let id = net_event::DYING_VFX_COMPONENT_ID;
+    let on = Param::Uint(if on { 2 } else { 0 });
+    net_event_message(entity, net_event::SET_DYING_VFX, &[on], id)
+}
+
+/// `ShowDeathUI (on)` on the own entity `own`.
+#[must_use]
+pub fn death_ui(own: u64, on: bool) -> RawMessage {
+    let id = net_event::DEATH_UI_COMPONENT_ID;
+    let on = Param::Uint(if on { 2 } else { 0 });
+    net_event_message(own, net_event::SHOW_DEATH_UI, &[on], id)
+}
+
+/// The own player `own`'s PvP state 0x248 f1, "in a PvP match", now `on` (INFERRED: the death
+/// screen and the leave prompt read it).
+///
+/// # Errors
+///
+/// [`BuildError`] as [`game_service`].
+pub fn in_match(own: u64, on: bool) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(PVP_STATE_COMPONENT)?;
+    delta.set(1, Val::Bool(on))?;
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&delta);
+    Ok(entity_update(own, &[run.bytes()]))
 }
 
 /// `SyncTimer (0, clock)` on the scoreboard service `service`.
@@ -424,9 +506,23 @@ pub fn hide_flag_scores(service: u64) -> RawMessage {
 /// `SetStatRescaler (2)` on the own entity `own`: the minigame's stat ranges.
 #[must_use]
 pub fn minigame_stats(own: u64) -> RawMessage {
-    let id = net_event::STAT_RESCALER_COMPONENT_ID;
-    net_event_message(own, net_event::SET_STAT_RESCALER, &[Param::Int(2)], id)
+    stat_ranges(own, MINIGAME_RANGES)
 }
+
+/// `SetStatRescaler (ranges)` on the own entity `own`: [`MINIGAME_RANGES`] (OBSERVED) or
+/// [`PVP_RANGES`].
+#[must_use]
+pub fn stat_ranges(own: u64, ranges: i64) -> RawMessage {
+    let id = net_event::STAT_RESCALER_COMPONENT_ID;
+    let ranges = [Param::Int(ranges)];
+    net_event_message(own, net_event::SET_STAT_RESCALER, &ranges, id)
+}
+
+/// The minigame's stat ranges, `SetStatRescaler`'s 2 (OBSERVED, a coin game).
+pub const MINIGAME_RANGES: i64 = 2;
+/// The PvP stat ranges, 1 (INFERRED: the client loads pvp's ranges before the minigame's,
+/// `FUN_14081cb20`).
+pub const PVP_RANGES: i64 = 1;
 
 #[cfg(test)]
 mod tests {
@@ -437,20 +533,27 @@ mod tests {
     #[test]
     fn a_coin_games_forms_build() {
         game_service(43, "poi/a_map", [3.0, 105.0, 20.0, 60.0]).unwrap();
-        scoreboard_service(46, "minigame_collect_a").unwrap();
-        teams_body().unwrap();
+        scoreboard_service(46, "minigame_collect_a", COIN_BOARD).unwrap();
+        teams_body(&COIN_TEAMS).unwrap();
         respawn_body().unwrap();
         game_state(43, State::Playing).unwrap();
-        team_change(70).unwrap();
+        team_change(70, GAME_TEAM).unwrap();
+        in_match(70, true).unwrap();
         let row = Row::joined(70, 70, "Tester", 7.5).scored(6, &[(2, 1), (3, 1)]);
         let board = Board::default()
             .insert(70, row)
-            .team()
-            .team_score(6)
+            .team(GAME_TEAM)
+            .team_score(GAME_TEAM, 6)
             .timer(Some(9.0));
         assert!(board.update(46).unwrap().is_some());
-        let end = Board::default().timer(None).over();
+        let end = Board::default().timer(None).over(GAME_TEAM);
         assert!(end.update(46).unwrap().is_some());
+        // SetDyingVFX's false and true as captured: `02 00`, `02 02`.
+        let vfx = |on| net_event::encode_params(&[Param::Uint(if on { 2 } else { 0 })]);
+        assert_eq!(
+            (vfx(false), vfx(true)),
+            (vec![0x02, 0x00], vec![0x02, 0x02])
+        );
         let params = net_event::encode_params(&[Param::Int(8), Param::F64(1.5), Param::Uint(2)]);
         assert_eq!(&params[..3], &[0x00, 0x10, 0x0c]);
         assert_eq!(&params[11..], &[0x02, 0x02]);

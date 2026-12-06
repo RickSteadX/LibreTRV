@@ -19,12 +19,31 @@
 //!   (FACT the dump: field 5 is 1 for open and 2 for pool fishing, `KFishingType`).
 //! - The baits, `effects/fishingbait/*`: 0x7F2 section 0 field 4 the seconds, section 1 field 0
 //!   the uses and section 2 fields 0 to 2 the rarity, trophy and speed keys. Section 2's fields 3
-//!   to 6 name bonus tags no file defines and are not read.
+//!   to 6 are the bait's own bonus ([`BaitBonus`]): f3 the uses it gives back, f4 the tag its
+//!   fisher must hold, f5 the seconds between two and f6 its chance (FACT the values: `[1, 1]`,
+//!   `bonus_bait_proc_tag`, 60, 0.15 on the crafted baits; INFERRED the reading, from the Depths'
+//!   Better Lures, "Sometimes restores a lure when you catch a fish", which gives that tag).
+//! - The nets, `item/fishing/nets/**`: an item's 0x7F8 section 1 its throw (f0 the projectile, f1
+//!   its speed, f2 its gravity) and section 2 f0 its explosion, whose 0x7F6 holds the catch: f0 a
+//!   reach, f1 the fish (5 by the schema's default; −3 on the shipped nets), f2 the cell kinds it
+//!   fishes and f3 the flowing kinds with their still ones ([`Net`]; FACT the values, INFERRED f0
+//!   and f1's −3).
+//! - The daily bonus fish, `abilities/daily/daily_fish_*` ([`DAILY_PROCS`]): a splitter (0x5C) of
+//!   one catch proc per liquid, open or pool, and Patron or not (0x1DE `patron`), each a pick of
+//!   a drop of `<liquid>_<pools|nonpools>_daily_<rarity>_loot`, read as [`ProcPrefab`]s beside the
+//!   Depths' own.
 //! - The pools, `placeable/fishingpools/**`: the body of their 0x64 material (kind 179), field 0
 //!   the catches before it empties, 6 the server's table key, 7 its liquid kind and 8 its rarity
 //!   key. The body is kept whole too: a placed pool's cell carries it to the client, as a seed's
 //!   does ([`super::plants`]; INFERRED, the official pool cells carry a body, `libretrv_world`'s
 //!   decorations module docs).
+//! - The Depths of the Angler's effects, `abilities/progression/fishing/*` ([`ProcPrefab`]): the
+//!   catch procs (0x7FA) its upgrades wear and what they apply, an effect list (0x5C), a weighted
+//!   pick (0x226) or a drop (0x1D4 with its 0x4E, or a loot tag of its 0xD4), each with its 0x1DE
+//!   conditions. A proc's section 2 is read as the install fills it (FACT the values; INFERRED
+//!   their reading): f1 the chance, f4 the `KFishingEvent`s it hears (1 Caught on every catch
+//!   proc), f5 where (1 open liquid, 2 a pool, 3 both: the daily procs' 1 and 2 and the Aura's
+//!   3), f6 the fish it hears (any when empty).
 
 use std::collections::BTreeMap;
 
@@ -33,6 +52,7 @@ use serde::Serialize;
 use super::catalog::{float, int, item_def, objects, strings, text};
 use super::effects::{SPAWNER_COMPONENT, TAGS_COMPONENT, double, prefab_key, whole, wholes};
 use super::items::PLACEMENT_COMPONENT;
+use super::recipes::Requirement;
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
@@ -69,8 +89,26 @@ pub const BAIT_COMPONENT: u64 = 0x7F2;
 /// A fish item's catch data, `{0: weight in hundredths of a pound, 1: size class, 2: version}`
 /// (index 311; FACT, visitor `0x1408f0d70`, tooltip `FUN_140389520`).
 pub const FISH_CATCH_COMPONENT: u64 = 0x26E;
-/// The daily proc's component whose section 2 lists the fish (FACT, the dump).
-const DAILY_COMPONENT: u64 = 0x7FA;
+/// The catch proc, whose section 2 lists the fish a daily counts (FACT, the dump) and the
+/// events a Depths effect hears (index 1021).
+pub const CATCH_PROC_COMPONENT: u64 = 0x7FA;
+/// Where the Depths of the Angler's effects live.
+pub const PROCS_DIR: &str = "prefabs/abilities/progression/fishing/";
+/// The daily bonus fish's procs (module docs).
+pub const DAILY_PROCS: &str = "prefabs/abilities/daily/daily_fish_*.binfab";
+/// Where the fishing nets live.
+pub const NETS_DIR: &str = "prefabs/item/fishing/nets/";
+/// A fishing net's item component (index 1020; FACT, the schema and the nets).
+pub const NET_COMPONENT: u64 = 0x7F8;
+/// A net explosion's catch (index 1019; FACT, the schema: a server-side component, no client
+/// factory).
+pub const NET_CATCH_COMPONENT: u64 = 0x7F6;
+/// `KFishingEvent` Caught (FACT, the exe's value table).
+pub const CAUGHT: i64 = 1;
+/// A proc's f5 bit for a catch in open liquid, and for one in a pool (INFERRED, module docs).
+pub const OPEN_CATCH: i64 = 1;
+/// See [`OPEN_CATCH`].
+pub const POOL_CATCH: i64 = 2;
 
 /// A fishing pole (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -147,6 +185,42 @@ pub struct Bait {
     pub speed: i64,
 }
 
+/// A bait's own bonus, 0x7F2 section 2 fields 3 to 6 (module docs): on a catch of a fisher holding
+/// `tag`, at `chance` and no sooner than `cooldown` seconds after the last, from `uses[0]` to
+/// `uses[1]` uses given back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BaitBonus {
+    /// Field 3: the least and most uses it gives back.
+    pub uses: [i64; 2],
+    /// Field 4: the tag its fisher must hold.
+    pub tag: String,
+    /// Field 5: seconds between two.
+    pub cooldown: f64,
+    /// Field 6: its chance, 0 to 1.
+    pub chance: f64,
+}
+
+/// A fishing net (module docs): its throw and its explosion's catch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Net {
+    /// 0x7F8 section 1 field 0: the projectile it throws.
+    pub projectile: String,
+    /// Field 1: the throw's speed.
+    pub speed: f32,
+    /// Field 2: the throw's gravity.
+    pub gravity: f32,
+    /// Section 2 field 0: its explosion, which holds the catch.
+    pub explosion: String,
+    /// The explosion's 0x7F6 f0 (0.3 by the schema's default).
+    pub reach: f32,
+    /// f1, as the file holds it (5 by the schema's default).
+    pub fish: i64,
+    /// f2: the cell kinds it fishes.
+    pub kinds: Vec<i64>,
+    /// f3: each flowing kind with the still kind it is fished as.
+    pub flows: Vec<[i64; 2]>,
+}
+
 /// A fishing pool's body (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Pool {
@@ -160,6 +234,56 @@ pub struct Pool {
     pub rarity: i64,
     /// The whole body, as its cell's block entity carries it (module docs).
     pub body: Vec<u8>,
+}
+
+/// A catch proc, 0x7FA (module docs): on an event of `events` of a catch where `kinds` lets in
+/// and of a fish `fish` lists, at `chance`, `effect` goes on the fisher.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CatchProc {
+    /// Section 1 field 0: the effect it applies.
+    pub effect: String,
+    /// Section 2 field 0: seconds before it fires again (300 on the Pool Reset, 0 on the others;
+    /// INFERRED a cooldown).
+    pub cooldown: f64,
+    /// Section 2 field 1: its chance, 0 to 1.
+    pub chance: f64,
+    /// Section 2 field 4: the `KFishingEvent`s it hears.
+    pub events: Vec<i64>,
+    /// Section 2 field 5: where, by [`OPEN_CATCH`] and [`POOL_CATCH`].
+    pub kinds: i64,
+    /// Section 2 field 6: the fish it hears, prefab keys; any when empty.
+    pub fish: Vec<String>,
+}
+
+/// What a prefab of [`PROCS_DIR`] does when it goes on (module docs).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum ProcLink {
+    /// A catch proc.
+    Proc(CatchProc),
+    /// 0x5C: each of these effects.
+    Each(Vec<String>),
+    /// 0x226: one of these by weight; an empty path is none.
+    Pick(Vec<(String, f32)>),
+    /// 0x1D4 with its 0x4E: `count` of `item` (f0, f5), else what the loot tag `tag` of its 0xD4
+    /// holds.
+    Drop {
+        /// 0x4E f5, a prefab key; empty for a tag's drop.
+        item: String,
+        /// 0x4E f0.
+        count: u32,
+        /// The first tag of its 0xD4.
+        tag: String,
+    },
+}
+
+/// A prefab of [`PROCS_DIR`]: what it does, and the 0x1DE conditions that must all hold on its
+/// holder for it to go on.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProcPrefab {
+    /// What it does.
+    pub link: ProcLink,
+    /// Its conditions.
+    pub requires: Vec<Requirement>,
 }
 
 /// Fishing's tables (module docs).
@@ -187,6 +311,13 @@ pub struct FishingBook {
     pub baits: BTreeMap<String, Bait>,
     /// The pools, by prefab key (`placeable/fishingpools/water/normal_mix`).
     pub pools: BTreeMap<String, Pool>,
+    /// The Depths of the Angler's effects and the daily bonus fish's, by prefab key
+    /// (`abilities/progression/fishing/coin_spawner`).
+    pub procs: BTreeMap<String, ProcPrefab>,
+    /// The baits' own bonuses, by effect prefab key; a bait without one is not listed.
+    pub bait_bonuses: BTreeMap<String, BaitBonus>,
+    /// The nets, by item prefab key (`item/fishing/nets/all_liquids_all_pools/net`).
+    pub nets: BTreeMap<String, Net>,
 }
 
 impl FishingBook {
@@ -253,13 +384,44 @@ impl FishingBook {
             book.read_candidates(entry.path(), &data?);
         }
         for (entry, data) in install.scan(install.entries(&format!("{BAITS_DIR}**.binfab"))?) {
-            if let Some(bait) = Bait::read(&data?) {
+            let data = data?;
+            if let Some(bait) = Bait::read(&data) {
                 book.baits.insert(prefab_key(entry.path()), bait);
+            }
+            if let Some(bonus) = BaitBonus::read(&data) {
+                book.bait_bonuses.insert(prefab_key(entry.path()), bonus);
+            }
+        }
+        let mut catches = BTreeMap::new();
+        for (entry, data) in install.scan(install.entries(&format!("{NETS_DIR}**.binfab"))?) {
+            match NetLink::read(&data?) {
+                Some(NetLink::Item(net)) => {
+                    book.nets.insert(prefab_key(entry.path()), net);
+                }
+                Some(NetLink::Catch(net)) => {
+                    catches.insert(prefab_key(entry.path()), net);
+                }
+                None => {}
+            }
+        }
+        for net in book.nets.values_mut() {
+            if let Some(caught) = catches.get(&net.explosion) {
+                (net.reach, net.fish) = (caught.reach, caught.fish);
+                net.kinds.clone_from(&caught.kinds);
+                net.flows.clone_from(&caught.flows);
             }
         }
         for (entry, data) in install.scan(install.entries(&format!("{POOLS_DIR}**.binfab"))?) {
             if let Some(pool) = Pool::read(&data?) {
                 book.pools.insert(prefab_key(entry.path()), pool);
+            }
+        }
+        let procs_glob = format!("{PROCS_DIR}*.binfab");
+        let procs = install.entries(&procs_glob)?;
+        let daily = install.entries(DAILY_PROCS)?;
+        for (entry, data) in install.scan(procs.into_iter().chain(daily)) {
+            if let Some(proc) = ProcPrefab::read(&data?) {
+                book.procs.insert(prefab_key(entry.path()), proc);
             }
         }
         let mut chain = BTreeMap::new();
@@ -311,7 +473,7 @@ impl FishingBook {
         let Ok(entity) = binfab::parse_entity(data) else {
             return;
         };
-        let Some(daily) = entity.component(DAILY_COMPONENT) else {
+        let Some(daily) = entity.component(CATCH_PROC_COMPONENT) else {
             return;
         };
         let doc = binfab::parse_sections(daily);
@@ -346,6 +508,88 @@ impl FishingBook {
     #[must_use]
     pub fn pool(&self, path: &str) -> Option<&Pool> {
         self.pools.get(&prefab_key(path))
+    }
+
+    /// The Depths effect `path`.
+    #[must_use]
+    pub fn proc(&self, path: &str) -> Option<&ProcPrefab> {
+        self.procs.get(&prefab_key(path))
+    }
+
+    /// The own bonus of the bait effect `path`.
+    #[must_use]
+    pub fn bait_bonus(&self, path: &str) -> Option<&BaitBonus> {
+        self.bait_bonuses.get(&prefab_key(path))
+    }
+
+    /// The net item `path`.
+    #[must_use]
+    pub fn net(&self, path: &str) -> Option<&Net> {
+        self.nets.get(&prefab_key(path))
+    }
+}
+
+impl ProcPrefab {
+    /// The prefab of `data`, `None` when it holds none of the links of [`ProcLink`].
+    fn read(data: &[u8]) -> Option<Self> {
+        let entity = binfab::parse_entity(data).ok()?;
+        let doc = |wire| entity.component(wire).map(binfab::parse_sections);
+        let requires = doc(super::REQUIREMENTS_COMPONENT).map_or_else(Vec::new, |doc| {
+            let items = doc.root().and_then(|root| root.items(0));
+            items
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Requirement::read)
+                .collect()
+        });
+        let link = if let Some(doc) = doc(CATCH_PROC_COMPONENT) {
+            let (applies, heard) = (doc.sections.get(1)?, doc.sections.get(2)?);
+            ProcLink::Proc(CatchProc {
+                effect: prefab_key(&text(applies, 0)),
+                cooldown: double(heard, 0).unwrap_or(0.0),
+                chance: double(heard, 1).unwrap_or(1.0),
+                events: wholes(heard, 4),
+                kinds: whole(heard, 5).unwrap_or(OPEN_CATCH),
+                fish: strings(heard, 6)
+                    .iter()
+                    .map(|path| prefab_key(path))
+                    .collect(),
+            })
+        } else if let Some(doc) = doc(super::RANDOM_EFFECT_COMPONENT) {
+            let entries = objects(doc.sections.get(1)?, 0).map(|entry| {
+                let path = text(entry, 0);
+                let path = if path.is_empty() {
+                    path
+                } else {
+                    prefab_key(&path)
+                };
+                (path, float(entry, 1).unwrap_or(0.0))
+            });
+            ProcLink::Pick(entries.collect())
+        } else if let Some(doc) = doc(super::APPLY_EFFECTS_COMPONENT) {
+            let each = strings(doc.sections.get(1)?, 0);
+            ProcLink::Each(each.iter().map(|path| prefab_key(path)).collect())
+        } else if doc(super::DROP_COMPONENT).is_some() {
+            let table = doc(super::DROP_TABLE_COMPONENT)?;
+            let table = table.root()?;
+            let tags = doc(TAGS_COMPONENT);
+            let tag = tags.as_ref().and_then(|tags| tags.root());
+            let item = text(table, 5);
+            ProcLink::Drop {
+                item: if item.is_empty() {
+                    item
+                } else {
+                    prefab_key(&item)
+                },
+                count: whole(table, 0).map_or(0, |count| u32::try_from(count).unwrap_or(0)),
+                tag: tag
+                    .and_then(|tags| strings(tags, 0).into_iter().next())
+                    .unwrap_or_default(),
+            }
+        } else {
+            return None;
+        };
+        Some(Self { link, requires })
     }
 }
 
@@ -426,6 +670,62 @@ impl Bait {
             trophy: key(1),
             speed: key(2),
         })
+    }
+}
+
+impl BaitBonus {
+    /// The bonus of a bait effect prefab, `None` without one: no tag, or no use to give back.
+    fn read(data: &[u8]) -> Option<Self> {
+        let entity = binfab::parse_entity(data).ok()?;
+        let doc = binfab::parse_sections(entity.component(BAIT_COMPONENT)?);
+        let keys = doc.sections.get(2)?;
+        let uses = wholes(keys, 3);
+        let bonus = Self {
+            uses: [0, 1].map(|at| uses.get(at).copied().unwrap_or(0)),
+            tag: text(keys, 4),
+            cooldown: double(keys, 5).unwrap_or(0.0),
+            chance: double(keys, 6).unwrap_or(0.0),
+        };
+        (!bonus.tag.is_empty() && bonus.uses[1] > 0).then_some(bonus)
+    }
+}
+
+/// A prefab of [`NETS_DIR`] as the nets read it.
+enum NetLink {
+    /// A net item, its explosion's catch not yet read.
+    Item(Net),
+    /// A net explosion's catch.
+    Catch(Net),
+}
+
+impl NetLink {
+    fn read(data: &[u8]) -> Option<Self> {
+        let entity = binfab::parse_entity(data).ok()?;
+        let doc = |wire| entity.component(wire).map(binfab::parse_sections);
+        if let Some(net) = doc(NET_COMPONENT) {
+            let (throw, catch) = (net.sections.get(1)?, net.sections.get(2)?);
+            return Some(Self::Item(Net {
+                projectile: prefab_key(&text(throw, 0)),
+                speed: float(throw, 1).unwrap_or(1.0),
+                gravity: float(throw, 2).unwrap_or(-15.0),
+                explosion: prefab_key(&text(catch, 0)),
+                ..Net::default()
+            }));
+        }
+        let catch = doc(NET_CATCH_COMPONENT)?;
+        let catch = catch.root()?;
+        let pairs = catch.items(3).unwrap_or_default().iter();
+        let flows = pairs.filter_map(|pair| {
+            let pair = pair.as_items()?;
+            Some([pair.first()?.as_zigzag()?, pair.get(1)?.as_zigzag()?])
+        });
+        Some(Self::Catch(Net {
+            reach: float(catch, 0).unwrap_or(0.3),
+            fish: whole(catch, 1).unwrap_or(5),
+            kinds: wholes(catch, 2),
+            flows: flows.collect(),
+            ..Net::default()
+        }))
     }
 }
 

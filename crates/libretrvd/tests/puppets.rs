@@ -489,11 +489,174 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     }
     assert!(dead, "the puppet still lives after twelve abilities");
     until_event(&mut player.world, puppet.entity, "OnPlayerDeath").await;
-    // respawn_delay later it asks to respawn, as a client does, and the player sees it live again.
-    let combat = &libretrv_world::data::Data::builtin().tuning().combat;
-    let died = std::time::Instant::now();
+    // It asks to respawn, as a client does once respawn_delay (0, the PC server's) has passed, and
+    // the player sees it live again.
     until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
-    assert!(died.elapsed() >= combat.respawn_delay - Duration::from_millis(200));
+}
+
+/// A PvP map in the archive folder `poi`: a floor with two free-for-all spawns 12 blocks apart.
+fn write_pvp_map(poi: &std::path::Path, name: &str) {
+    use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};
+    let voxel = |pos, block_type, b| Voxel {
+        pos,
+        block_type,
+        colour: Colour { r: 0, g: 0, b },
+        flags: 0,
+    };
+    let mut voxels: Vec<Voxel> = (-10..=10)
+        .flat_map(|x| (-10..=10).map(move |z| voxel([x, 0, z], 3, 9)))
+        .collect();
+    voxels.push(voxel([-6, 1, 0], 38, 37));
+    voxels.push(voxel([6, 1, 0], 38, 37));
+    let bytes = blueprint::encode(&Blueprint::from_voxels(voxels, Vec::new())).unwrap();
+    std::fs::write(poi.join(format!("{name}.blueprint")), bytes).unwrap();
+}
+
+/// Two puppets in an admin-opened match: the full lobby starts it, the kills count, the match
+/// ends at its kills, the winner's 750 Battle XP take it to Battle Level 2 (700), the loser's
+/// 500 leave it at 1, and both go back to the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_pvp_match_plays_to_its_kills_pays_battle_xp_and_goes_home() {
+    use libretrv_admin::results::{MasteryReport, MetricsReport, PvpReport};
+    use libretrv_admin::{AccountParams, MasteryGrantParams, MasteryTrackName};
+    use libretrv_admin::{PvpOpenParams, WorldRef};
+    use libretrv_content::tables::MasteryTable;
+
+    let archive = tempfile::tempdir().unwrap();
+    write_pvp_map(archive.path(), "e_g_pvp_test");
+    // The install's first Battle Levels and its win and loss points (FACT, pvpmeta.binfab).
+    let battle = MasteryTable {
+        deltas: vec![0, 0, 700, 1000],
+        level_rewards: vec![Vec::new(); 4],
+        points: BTreeMap::from([(23, 750), (24, 500)]),
+        ..MasteryTable::default()
+    };
+    let content = Arc::unwrap_or_clone(libretrvd::world::tables::placeholder());
+    let options = Options {
+        minigame_archive: Some(archive.path().to_owned()),
+        world_content: Some(Arc::new(content.with_pvp_mastery(battle))),
+        ..Options::default()
+    };
+    let harness = Harness::start_with(options).await;
+    assert_eq!(harness.allow_and_skip(PUPPET_ACCOUNT, "Red").await, 1);
+    assert_eq!(harness.allow_and_skip(HIDDEN_ACCOUNT, "Blue").await, 2);
+    let (red, blue) = (add(&harness, 1, true).await, add(&harness, 2, true).await);
+    let hub = red.world;
+    let opened: PvpReport = harness
+        .admin()
+        .await
+        .call_as(&Request::PvpOpen(PvpOpenParams {
+            mode: "dm_2".into(),
+            map: Some("e_g_pvp_test".into()),
+            kills: Some(2),
+            minutes: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!((opened.phase.as_str(), opened.kills), ("lobby", 2));
+    let match_now = || async {
+        let shown: Vec<PvpReport> = harness
+            .admin()
+            .await
+            .call_as(&Request::PvpShow)
+            .await
+            .unwrap();
+        shown.into_iter().find(|m| m.world == opened.world).unwrap()
+    };
+    for puppet in [red.id, blue.id] {
+        let world = WorldRef::Id(opened.world);
+        let moved = act(&harness, puppet, PuppetAction::World { world }).await;
+        assert_eq!(moved.world, opened.world);
+    }
+    // The lobby is full: the match plays after its countdown.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while match_now().await.phase != "playing" {
+        assert!(Instant::now() < deadline, "{:?}", match_now().await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Red strikes Blue where it stands until Blue has died twice.
+    let mut report = match_now().await;
+    for _ in 0..400 {
+        if report.phase != "playing" {
+            break;
+        }
+        let [x, y, z] = status(&harness, blue.id).await.position;
+        act(
+            &harness,
+            red.id,
+            PuppetAction::Teleport { x: x + 1.0, y, z },
+        )
+        .await;
+        let strike = PuppetAction::Ability {
+            path: None,
+            aim: None,
+        };
+        act(&harness, red.id, strike).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        report = match_now().await;
+    }
+    assert_eq!(report.phase, "over", "{report:?}");
+    let of = |id: u64| report.players.iter().find(|p| p.account.0 == id).unwrap();
+    assert_eq!((of(1).kills, of(2).deaths), (2, 2), "{report:?}");
+    assert_eq!((of(2).kills, of(1).deaths), (0, 0), "{report:?}");
+
+    // Paid at the tick after the end: the counters, then Battle Level as a grant finds it.
+    let metrics = |id: u64| {
+        let account = AccountRef::Id(AccountId(id));
+        let request = Request::MetricsShow(AccountParams { account });
+        let harness = &harness;
+        async move {
+            let report: MetricsReport = harness.admin().await.call_as(&request).await.unwrap();
+            report.metrics
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !metrics(1).await.contains_key("PVPGamesWon") {
+        assert!(Instant::now() < deadline, "{:?}", metrics(1).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let red_counts = metrics(1).await;
+    let counted = [
+        "PVPGamesWon",
+        "PVPDeathmatchGamesWon",
+        "PVPEnemyKills",
+        "PVPGamesPlayed",
+    ];
+    let counted = counted.map(|name| red_counts.get(name).copied());
+    assert_eq!(
+        counted,
+        [Some(1), Some(1), Some(2), Some(1)],
+        "{red_counts:?}"
+    );
+    assert_eq!(metrics(2).await.get("PVPDeaths"), Some(&2));
+    for (id, level, xp) in [(1, 2, 50), (2, 1, 500)] {
+        let report: MasteryReport = harness
+            .admin()
+            .await
+            .call_as(&Request::MasteryGrant(MasteryGrantParams {
+                account: AccountRef::Id(AccountId(id)),
+                amount: 1,
+                track: MasteryTrackName::Battle,
+            }))
+            .await
+            .unwrap();
+        assert_eq!((report.before.level, report.before.xp), (level, xp));
+    }
+
+    // Both are back in the hub after the match.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (red, blue) = (
+            status(&harness, red.id).await,
+            status(&harness, blue.id).await,
+        );
+        if red.world == hub && blue.world == hub {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not home: {red:?} {blue:?}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -584,16 +747,18 @@ async fn until_found<T>(
     }
 }
 
-/// The data rewrites of faes that neither die nor walk, and hurt little ([`Stage::retune`]): the
-/// level 0 row's health (mob_tiers.yaml), their speed, and the row's stat 12, so that a swing
-/// (stat 0, 6, times it) deals 1.
-const STILL_FAES: [(&str, &str); 3] = [
+/// The data rewrites of faes that neither die, walk nor fly off a hit, and hurt little
+/// ([`Stage::retune`]): the level 0 row's health (mob_tiers.yaml), their speed, the row's stat 12,
+/// so that a swing (stat 0, 6, times it) deals 1, and its Stability.
+const STILL_FAES: [(&str, &str); 4] = [
     (
         "{level: 0, health: 1100, ",
         "{level: 0, health: 1000000000, ",
     ),
     ("    8: 68.0 ", "    8: 0.01 "),
     ("outgoing: 0.95, ", "outgoing: 0.17, "),
+    // A Stability that takes the whole of a knockback's strength (FACT `FUN_1408c0d70`).
+    ("stability: 5, ", "stability: 100000, "),
 ];
 const STILL_TUNING: [(&str, &str); 1] = [("walk_speed: 2.04 ", "walk_speed: 0.0003 ")];
 
@@ -660,6 +825,28 @@ impl Stage {
         let data = libretrv_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap();
         let data = data.with_mob_tiers(&tiers).unwrap();
         Arc::make_mut(&mut self.content).data = Arc::new(data);
+    }
+
+    /// The prefab `path` with its inline periodic apply, a fuse's, a minute apart: it then goes
+    /// off by hits alone within a run.
+    fn slow_fuse(&mut self, path: &str) {
+        use libretrv_content::tables::{EffectDetail, Prefabs, prefab_key};
+        let content = Arc::make_mut(&mut self.content);
+        let (key, mut slowed) = (prefab_key(path), 0);
+        let mut prefabs: Vec<_> = content.prefabs.iter().cloned().collect();
+        let held = prefabs.iter_mut().filter(|prefab| prefab.path == key);
+        let inline = held.flat_map(|prefab| prefab.at_spawn.iter_mut().flat_map(|a| &mut a.inline));
+        for effect in inline.filter_map(|inline| inline.prefab.as_mut()?.effect.as_mut()) {
+            if let EffectDetail::Periodic(periodic) = &mut effect.detail {
+                periodic.period = 60.0;
+                slowed += 1;
+            }
+        }
+        assert_eq!(slowed, 1, "{path}");
+        let old = &content.prefabs;
+        let prefabs = (Prefabs::from_prefabs(prefabs).with_missing(old.missing()))
+            .with_unreadable(old.unreadable());
+        content.prefabs = prefabs;
     }
 
     /// The install's classes, with the world's content.
@@ -1067,6 +1254,40 @@ async fn mob_beside(harness: &Harness, puppet: u32) -> libretrv_admin::results::
     }
 }
 
+/// A still fae ([`STILL_FAES`]) spawned by `puppet`, which then stands 2 blocks before it, facing
+/// it; the fae as `puppet` sees it there.
+async fn still_fae_ahead(harness: &Harness, puppet: u32) -> libretrv_admin::results::SeenMob {
+    let seen = status(harness, puppet).await.mobs;
+    let fae = libretrv_admin::MobName::new("fae").unwrap();
+    act(harness, puppet, PuppetAction::Spawn { mob: fae, count: 1 }).await;
+    let new = |mob: &libretrv_admin::results::SeenMob| {
+        let npc = (mob.asset_path.as_deref()).is_some_and(|path| path.starts_with("npc/"));
+        npc && !mob.dying && seen.iter().all(|old| old.entity != mob.entity)
+    };
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    let entity = loop {
+        if let Some(fae) = status(harness, puppet)
+            .await
+            .mobs
+            .iter()
+            .find(|mob| new(mob))
+        {
+            break fae.entity;
+        }
+        assert!(std::time::Instant::now() < deadline, "no fae came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let fae = |mobs: Vec<libretrv_admin::results::SeenMob>| {
+        mobs.into_iter()
+            .find(|mob| mob.entity == entity)
+            .expect("the fae")
+    };
+    let [x, y, z] = fae(status(harness, puppet).await.mobs).position;
+    act(harness, puppet, PuppetAction::Teleport { x, y, z: z - 2.0 }).await;
+    act(harness, puppet, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+    fae(status(harness, puppet).await.mobs)
+}
+
 /// The damage of each hit of one use of `path` by `puppet`, aimed at `mob`'s middle, once it hit.
 async fn dealt_on(
     harness: &Harness,
@@ -1278,9 +1499,9 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
     // A plain pistol, which the charged shot wants.
     let pistol = Gear::plain("equipment/adventure/weapon_pistol_clubits_01");
     let run = ClassRun::start("gunslinger", 3, Some(pistol), |stage| {
-        // A hundredth of the damage dealt, so that a fae lives through the full charge to show
-        // the weakness its explosion leaves.
-        stage.base.0[libretrv_world::combat::OUTGOING_DAMAGE] = 0.01;
+        // Faes that neither die, so that one lives through the full charge to show the weakness
+        // its explosion leaves, nor move, so that a shot aimed at one meets it.
+        stage.retune(&STILL_FAES, &STILL_TUNING);
         stage.hub = Some(1);
         stage.players()
     });
@@ -1314,7 +1535,7 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
         gun("basic_shoot_stability"),
     );
     let weakness = gun("charge_shot_damage_multiplier_effect");
-    let fae = mob_beside(&harness, puppet.id).await;
+    let fae = still_fae_ahead(&harness, puppet.id).await;
     let before = energy_told(&harness, puppet.id).await;
     dealt_on(&harness, puppet.id, &gun("charge_shot"), &fae).await;
     let log = until_all(&mut player.world, |log| {
@@ -1345,7 +1566,7 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
     // on the puppet in map 1, an applier's.
     tokio::time::sleep(Duration::from_millis(3_500)).await;
     for _ in 0..3 {
-        let fae = mob_beside(&harness, puppet.id).await;
+        let fae = still_fae_ahead(&harness, puppet.id).await;
         dealt_on(&harness, puppet.id, &gun("basic_shoot"), &fae).await;
     }
     let shot = until_all(&mut player.world, |log| {
@@ -1399,6 +1620,8 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
     let run = ClassRun::start("dracolyte", 5, None, |stage| {
         // A thousandth of its damage, which only its collections' bonuses keep above 0.
         stage.base.0[libretrv_world::combat::OUTGOING_DAMAGE] = 0.001;
+        // Burnt Offering's idol by the flame's hits alone: its fuse takes 1 health a second.
+        stage.slow_fuse(&format!("{DRACO}/idol_bomb_effect_idol"));
         stage.all_collections = true;
         stage.hub = Some(dracolyte);
         stage.players()
@@ -1970,10 +2193,14 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     let Some(mut stage) = Stage::open() else {
         return;
     };
-    // Faes that do not die and hit for 60 (6 times a stat 12 of 10), about the 5 % of a 1,000
-    // health phoenix the share once dealt.
+    // Faes that do not die, nor fly off the phoenix's hits, and hit for 60 (6 times a stat 12 of
+    // 10), about the 5 % of a 1,000 health phoenix the share once dealt.
     stage.retune(
-        &[STILL_FAES[0], ("outgoing: 0.95, ", "outgoing: 10.0, ")],
+        &[
+            STILL_FAES[0],
+            STILL_FAES[3],
+            ("outgoing: 0.95, ", "outgoing: 10.0, "),
+        ],
         &[],
     );
     // The puppet's account, the class gem in the Solarion's first gem slot.
@@ -2039,47 +2266,52 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
             && server_event(m).0 == me
             && server_event(m).1 == name
     };
-    // The watcher's messages for `span`.
-    let during = async |world: &mut Client, span: Duration| {
-        let (end, mut log) = (std::time::Instant::now() + span, Vec::new());
-        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
-            match world.read(left).await {
-                Some(Read::Message(message)) => log.push(message),
-                Some(Read::Closed) => panic!("the server closed the connection"),
-                None => {}
-            }
-        }
-        log
-    };
-    // The watcher's messages until `done` holds of them, within `within`.
+    // The watcher's messages up to the one with which `done` holds, within `within`. `done` is
+    // shown each message once, as it comes: a fight's thousands are not read again at each.
     let until =
-        async |world: &mut Client, within: Duration, done: &dyn Fn(&[RawMessage]) -> bool| {
+        async |world: &mut Client, within: Duration, done: &mut dyn FnMut(&RawMessage) -> bool| {
             let (deadline, mut log) = (std::time::Instant::now() + within, Vec::new());
-            while !done(&log) {
+            loop {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "not seen in {within:?}"
                 );
                 match world.read(Duration::from_secs(1)).await {
-                    Some(Read::Message(message)) => log.push(message),
+                    Some(Read::Message(message)) => {
+                        let ended = done(&message);
+                        log.push(message);
+                        if ended {
+                            return log;
+                        }
+                    }
                     Some(Read::Closed) => panic!("the server closed the connection"),
                     None => {}
                 }
             }
-            log
         };
+    // Whether `m` is a phoenix's spawn.
+    let a_phoenix = |m: &RawMessage| !phoenixes(std::slice::from_ref(m)).is_empty();
     let mut seen = Vec::new();
 
     // The switch: a volley at radiance 0 flies one arrow, and one phoenix comes 4 s on (OBSERVED
     // 4.08 s), at the puppet, with `noloot`. The class and its level set again wear nothing anew.
+    // The watcher reads while the admin calls run, so that the phoenix's time is when it came.
     act(&harness, puppet.id, class("solarion")).await;
     let switched = std::time::Instant::now();
-    act(&harness, puppet.id, ability("basic_attack", None)).await;
-    act(&harness, puppet.id, class("solarion")).await;
-    level_set().await;
-    let mut log = until_all(&mut player.world, |log| !phoenixes(log).is_empty()).await;
-    let born = switched.elapsed().as_secs_f32();
-    log.extend(during(&mut player.world, Duration::from_millis(500)).await);
+    let mut watched = Watched::default();
+    let calls = async {
+        act(&harness, puppet.id, ability("basic_attack", None)).await;
+        act(&harness, puppet.id, class("solarion")).await;
+        level_set().await;
+    };
+    watched.during(&mut player.world, calls).await;
+    let first = |log: &[RawMessage]| log.iter().position(a_phoenix);
+    let at = watched.until(&mut player.world, 0, first).await;
+    let born = (watched.at[at] - switched).as_secs_f32();
+    watched
+        .read_for(&mut player.world, Duration::from_millis(500))
+        .await;
+    let log = watched.log;
     let (phoenix, _, lootless) = phoenixes(&log)[0];
     assert!((3.5..=5.0).contains(&born) && lootless, "{born}");
     assert_eq!(phoenixes(&log).len(), 1);
@@ -2096,11 +2328,22 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     };
     until_all(&mut player.world, |log| log.iter().any(follows)).await;
     // Too far: it goes with no egg, and the next comes within 4.5 s.
-    act(&harness, puppet.id, teleport(x + 36.0, y, z)).await;
-    let mut log = until_all(&mut player.world, |log| gone(log, phoenix)).await;
-    let removed = std::time::Instant::now();
-    log.extend(until_all(&mut player.world, |log| !phoenixes(log).is_empty()).await);
-    assert!(removed.elapsed() <= Duration::from_millis(4500));
+    let mut watched = Watched::default();
+    watched
+        .during(
+            &mut player.world,
+            act(&harness, puppet.id, teleport(x + 36.0, y, z)),
+        )
+        .await;
+    let went = |log: &[RawMessage]| {
+        log.iter()
+            .position(|m| gone(std::slice::from_ref(m), phoenix))
+    };
+    let went = watched.until(&mut player.world, 0, went).await;
+    let next = watched.until(&mut player.world, went, first).await;
+    let removed = watched.at[went + next] - watched.at[went];
+    assert!(removed <= Duration::from_millis(4500), "{removed:?}");
+    let log = watched.log;
     assert!(spawns(&log, "familiar_egg").is_empty());
     let phoenix = phoenixes(&log).last().unwrap().0;
 
@@ -2138,8 +2381,14 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     // The faes kill the phoenix, the puppet out of their way: an egg, which Guiding Light hatches.
     act(&harness, puppet.id, fae()).await;
     act(&harness, puppet.id, teleport(here[0] + 12.0, y, z)).await;
-    let laid = |log: &[RawMessage]| !spawns(log, "familiar_egg").is_empty() && gone(log, phoenix);
-    let log = until(&mut player.world, TIMEOUT * 6, &laid).await;
+    let (mut egg_laid, mut phoenix_gone) = (false, false);
+    let mut laid = |m: &RawMessage| {
+        let m = std::slice::from_ref(m);
+        egg_laid |= !spawns(m, "familiar_egg").is_empty();
+        phoenix_gone |= gone(m, phoenix);
+        egg_laid && phoenix_gone
+    };
+    let log = until(&mut player.world, TIMEOUT * 6, &mut laid).await;
     let (egg, laid, _) = spawns(&log, "familiar_egg")[0];
     assert_eq!(phoenixes(&log).len(), 0);
     act(&harness, puppet.id, PuppetAction::Despawn).await;
@@ -2164,8 +2413,8 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     // The faes kill the puppet: its phoenix or egg goes with the death, within 0.25 s of it, and a
     // phoenix comes about 7 s after the respawn (the protection's 3 s, then the delay's 4 s).
     act(&harness, puppet.id, fae()).await;
-    let died = |log: &[RawMessage]| log.iter().any(|m| event(m, "OnPlayerDeath"));
-    let log = until(&mut player.world, TIMEOUT * 9, &died).await;
+    let mut died = |m: &RawMessage| event(m, "OnPlayerDeath");
+    let log = until(&mut player.world, TIMEOUT * 9, &mut died).await;
     let death = std::time::Instant::now();
     seen.extend(log);
     let alive = |log: &[RawMessage]| {
@@ -2185,18 +2434,19 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
         seen.push(message);
     }
     eprintln!("gone {:?} after the death", death.elapsed());
-    act(&harness, puppet.id, PuppetAction::Despawn).await;
-    let respawn = |log: &[RawMessage]| log.iter().any(|m| event(m, "OnPlayerResurrect"));
-    let mut after = until_all(&mut player.world, respawn).await;
-    let respawned = std::time::Instant::now();
-    assert!(phoenixes(&after).is_empty());
-    after.extend(
-        until(&mut player.world, TIMEOUT, &|log| {
-            !phoenixes(log).is_empty()
-        })
-        .await,
-    );
-    let back = respawned.elapsed().as_secs_f32();
+    let mut watched = Watched::default();
+    watched
+        .during(
+            &mut player.world,
+            act(&harness, puppet.id, PuppetAction::Despawn),
+        )
+        .await;
+    let respawn = |log: &[RawMessage]| log.iter().position(|m| event(m, "OnPlayerResurrect"));
+    let risen = watched.until(&mut player.world, 0, respawn).await;
+    assert!(phoenixes(&watched.log[..=risen]).is_empty());
+    let back = risen + watched.until(&mut player.world, risen, first).await;
+    let back = (watched.at[back] - watched.at[risen]).as_secs_f32();
+    let mut after = watched.log;
     eprintln!("born {born} s after the switch, back {back} s after the respawn");
     assert!((6.5..=7.5).contains(&back), "{back}");
 
@@ -2207,11 +2457,22 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     after.extend(until_all(&mut player.world, |log| tail(log).is_some()).await);
     let (map, tail) = tail(&after).unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let switched = std::time::Instant::now();
-    act(&harness, puppet.id, class("knight")).await;
-    after.extend(until_all(&mut player.world, |log| removed_from(log, me, map, tail)).await);
-    // Its own end would come 3 s on.
-    assert!(switched.elapsed() <= Duration::from_millis(500));
+    let mut watched = Watched::default();
+    watched
+        .during(&mut player.world, act(&harness, puppet.id, class("knight")))
+        .await;
+    let told = |m: &RawMessage| reading::parse_class_update(m).is_some_and(|(who, _)| who == me);
+    let ended = |m: &RawMessage| removed_from(std::slice::from_ref(m), me, map, tail);
+    let ended = watched
+        .until(&mut player.world, 0, |log| log.iter().position(ended))
+        .await;
+    let told = watched
+        .until(&mut player.world, 0, |log| log.iter().position(told))
+        .await;
+    // Its own end would come 2 s after the switch.
+    let apart = watched.at[ended].max(watched.at[told]) - watched.at[ended].min(watched.at[told]);
+    assert!(apart <= Duration::from_millis(500), "{apart:?}");
+    after.extend(watched.log);
     let settled = std::time::Instant::now() + Duration::from_secs(1);
     while let Some(Read::Message(message)) = player.world.read(Duration::from_millis(100)).await {
         after.push(message);
@@ -2711,6 +2972,32 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
+    // The energy and how many times it was told, read together.
+    let tally = async || {
+        let status = status(&harness, puppet.id).await;
+        let name = "SetCombatEnergyLocal";
+        let told = status.received.iter().find(|m| m.name == name);
+        (status.energy.unwrap(), told.map_or(0, |told| told.count))
+    };
+    // Waits until the puppet was told a spend of `cost` or more since `before`, a tally. In the
+    // form nothing gains and the drain tells 1 at a time, so the energy lost beyond 1 a tell is
+    // what spends took; the puppet reads its tells on its own clock, so this waits for them.
+    let spent = async |(energy, told): (i64, u64), cost: i64| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            let (now, now_told) = tally().await;
+            let tells = (now_told - told) as i64;
+            if energy - now - tells >= cost - 1 {
+                return;
+            }
+            let late = std::time::Instant::now() >= deadline;
+            assert!(
+                !late,
+                "no spend of {cost}: {energy} to {now} in {tells} tells"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     let world = &mut player.world;
 
     // The switch put the moon at 0; the spear on, 24 blocks off the watcher.
@@ -2795,19 +3082,19 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     // Eclipse Spear at a fae, its spear; the combo hits; Lunar Slam by a fae stuns it.
     let fae = pack[0].clone();
     let [fx, fy, fz] = fae.position;
-    let (before, middle) = (energy().await.unwrap(), Some([fx, fy + 1.0, fz]));
+    let (before, middle) = (tally().await, Some([fx, fy + 1.0, fz]));
     act(&harness, puppet.id, ability("spear_throw_delegate", middle)).await;
     let spear = |log: &[RawMessage]| born(log, "spear_throw_transformed_effect_spear");
     until_seen(world, TIMEOUT, spear).await;
-    assert!(before - energy().await.unwrap() >= 10);
+    spent(before, 10).await;
     let (_, hits) = swing().await;
     assert!(hits > 0);
-    let before = energy().await.unwrap();
+    let before = tally().await;
     act(&harness, puppet.id, teleport([fx, fy, fz - 1.0])).await;
     act(&harness, puppet.id, ability("lunar_leap_delegate", None)).await;
     let stun = |log: &[RawMessage]| held(log, fae.entity, "lunar_leap_transformed_stun");
     until_seen(world, TIMEOUT, stun).await;
-    assert!(before - energy().await.unwrap() >= 10);
+    spent(before, 10).await;
 
     // Blessing of the Moon by the friend, 24 blocks the other way: the friends' aura on it.
     let by_friend = [x - 24.0, y, z];
@@ -2935,6 +3222,22 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
         }
         energy().await.expect("told")
     };
+    // The puppet's hits once `want` or more: it reads its own on its own clock, which may be
+    // behind what the watcher was shown.
+    let hits_reach = async |want: u64| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            let hits = status(&harness, puppet.id).await.hits_dealt;
+            if hits >= want {
+                return hits;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{hits} hits, not {want}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     // The fae's place and its distance from the puppet.
     let fae_at = async |fae: u64| {
         let now = status(&harness, puppet.id).await;
@@ -2966,7 +3269,7 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     }
     let third = |log: &[RawMessage]| held(log, me, "basic_attack_melee_third_combo");
     until_seen(world, TIMEOUT, third).await;
-    assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 3);
+    assert_eq!(hits_reach(before + 3).await - before, 3);
 
     // Force Flash 5 s after the switch, past the picker's 4 s but not its tier's 20 s (FACT
     // `FUN_1406479d0`): cancelled to the puppet, and nothing told.
@@ -3061,6 +3364,9 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
         teleport([fae_now[0], fy, fae_now[2] - 1.5]),
     )
     .await;
+    // The shot hits the fae in its own tick: its hit counted first, so that the count below is
+    // Eyebeam's alone.
+    let shot = status(&harness, puppet.id).await.hits_dealt;
     act(&harness, puppet.id, ability("basic_attack", None)).await;
     until_seen(world, TIMEOUT, |log| {
         born(log, "basic_attack_ranged_bullet")
@@ -3068,12 +3374,14 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     .await;
     let (told, before) = (
         energy_told(&harness, puppet.id).await,
-        status(&harness, puppet.id).await.hits_dealt,
+        hits_reach(shot + 1).await,
     );
     act(&harness, puppet.id, ability("energy_blast", None)).await;
     assert_eq!(full - energy_after(told).await, 70);
     let debuff = |log: &[RawMessage]| held(log, fae, "energy_blast_melee_damage_multiplier_effect");
     until_seen(world, TIMEOUT, debuff).await;
+    // Its strike counted, then a second more for another, as a held swing's loop would bring.
+    hits_reach(before + 1).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 1);
     let from = watched.log.len();
@@ -3139,6 +3447,25 @@ impl Watched {
                 }
                 Some(Read::Closed) => panic!("the server closed the connection"),
                 None => return,
+            }
+        }
+    }
+
+    /// What `call` gives, `conn`'s messages read meanwhile, so that each is stamped when it came
+    /// and not when an admin call ended.
+    async fn during<T>(&mut self, conn: &mut Client, call: impl Future<Output = T>) -> T {
+        let mut call = std::pin::pin!(call);
+        loop {
+            tokio::select! {
+                out = &mut call => return out,
+                read = conn.read(TIMEOUT) => match read {
+                    Some(Read::Message(message)) => {
+                        self.log.push(message);
+                        self.at.push(std::time::Instant::now());
+                    }
+                    Some(Read::Closed) => panic!("the server closed the connection"),
+                    None => {}
+                },
             }
         }
     }
@@ -3550,8 +3877,17 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     let hitting = ("outgoing: 0.95, ", "outgoing: 10.0, ");
     stage.retune(&[STILL_FAES[0], STILL_FAES[1], hitting], &STILL_TUNING);
     // No health regeneration, so that a told health that rises is a heal, and the energy full
-    // again at once, so that each spend tells the maximum less its cost.
+    // again at once, so that each spend tells the maximum less its cost. The class's own levels
+    // give HealthRegen too (+50 a level from level 2, 200 at level 5, in 103-457 and 103-475),
+    // which a heal's told health would carry from the last regeneration update on.
     stage.base.0[libretrv_world::stats::HEALTH_REGEN] = 0.0;
+    let regen = libretrv_world::stats::HEALTH_REGEN as i64;
+    let class = Arc::make_mut(&mut stage.content)
+        .class_gear
+        .get_mut("candybarbarian");
+    for records in class.expect("the class's gear").level_stats.values_mut() {
+        records.retain(|record| record.stat != regen);
+    }
     stage.base.0[libretrv_world::stats::ENERGY_REGEN] = 5_000.0;
     // The second puppet's account, Scoop n' Gloop in the Candy Barbarian's first gem slot.
     let gem = "item/gem/large/blue_candybarbarian_swap_t110";
@@ -4312,9 +4648,11 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     let fae = &pack[0];
     let at = [fae.position[0], fae.position[1], fae.position[2] - 2.5];
     stand(puppet, at, fae.position).await;
+    // Each shot's messages are read while it is pressed, so that their times are when they came.
     let shoot = async |watched: &mut Watched, world: &mut Client, times: usize| {
         for _ in 0..times {
-            press(puppet, "basic_melee", Some(fae.position)).await;
+            let shot = press(puppet, "basic_melee", Some(fae.position));
+            watched.during(world, shot).await;
             watched.read_for(world, Duration::from_millis(250)).await;
         }
     };
@@ -4353,7 +4691,9 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     let speed = "cannon_effect_turret_onspawn_owner_statmod";
     let tag = "cannon_effect_turret_upgrade_tag_1";
     let from = watched.log.len();
-    press(puppet, "cannon", Some(off(-1.5))).await;
+    watched
+        .during(world, press(puppet, "cannon", Some(off(-1.5))))
+        .await;
     let turret = |log: &[RawMessage]| born(log, "cannon_effect_turret").pop();
     let (first_at, first) = watched.until(world, from, turret).await;
     watched.until(world, from, hidden).await;
@@ -4373,7 +4713,9 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     let far = off(-16.0);
     stand(puppet, off(-14.0), far).await;
     let second_from = watched.log.len();
-    press(puppet, "cannon", Some(far)).await;
+    watched
+        .during(world, press(puppet, "cannon", Some(far)))
+        .await;
     let (second_at, second) = watched.until(world, second_from, turret).await;
     let (second_born, second) = (watched.at[second_from + second_at], second.entity);
     let three = |fuel: &Vec<Param>| fuel[0] == Param::Uint(4) && fuel[2] == Param::F32(3.0);
@@ -4392,7 +4734,7 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     stand(puppet, at, fae.position).await;
     let fed_from = watched.log.len();
     shoot(&mut watched, world, 14).await;
-    stand(puppet, off(-8.0), far).await;
+    watched.during(world, stand(puppet, off(-8.0), far)).await;
     let done = |log: &[RawMessage]| gone(log, second);
     let ended = fed_from + watched.until(world, fed_from, done).await;
     let ended = watched.at[ended];

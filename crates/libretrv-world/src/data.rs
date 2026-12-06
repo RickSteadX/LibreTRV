@@ -11,7 +11,7 @@
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
 //! and data whose names do not resolve or whose numbers are not above 0 is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -57,6 +57,28 @@ pub struct GoodKarma {
     /// The spawn layers whose zones bear it (`crate::npcs::good_karma`).
     #[serde(default)]
     pub layers: Vec<String>,
+}
+
+/// The hub's critters (mobs.yaml's `hub_critters`, `libretrv_world::critters`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubCritters {
+    /// The row of data/hub_ground.yaml whose hub they live in, the season they were seen in.
+    pub season: String,
+    /// How long a killed critter's home bears none.
+    #[serde(rename = "respawn_ms", deserialize_with = "millis")]
+    pub respawn: Duration,
+    /// Each critter's home.
+    pub homes: Vec<CritterHome>,
+}
+
+/// One critter of the hub: its mob, a roster name, and where it lives.
+#[allow(missing_docs)] // mobs.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CritterHome {
+    pub mob: String,
+    pub at: [f32; 3],
 }
 
 /// How a mob that shoots fires (mobs.yaml); its bullet and life are its ability's shooter's
@@ -227,6 +249,23 @@ pub struct DungeonRow {
     /// The shares of its dungeons' spots that hold Cursed Skulls in place of a boss
     /// ([`crate::skulls`]).
     pub skulls: SkullShares,
+    /// The outposts its hexes stand, each on its level, before their lairs.
+    pub outposts: Vec<OutpostRow>,
+}
+
+/// An outpost a biome's hexes stand (biomes.yaml's `dungeons.outposts`;
+/// [`crate::adventure::dungeons`]): a lone blueprint of the dungeon archive, never drawn among
+/// the lairs, with its NPCs and stations and no mob.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutpostRow {
+    /// Its blueprint, a path in the archive's `poi` folder without the extension, which names
+    /// the kit.
+    pub kit: String,
+    /// Whether it stands on a two-level zone's upper level, else on the ground under it.
+    pub upper: bool,
+    /// How many a hex holds: the whole part each time, one more at the fraction's chance.
+    pub per_hex: f64,
 }
 
 /// The shares of a biome's dungeon spots that hold Cursed Skulls in place of a boss
@@ -269,6 +308,7 @@ struct DungeonsRow {
     mobs: Option<bool>,
     density: Option<f64>,
     skulls: Option<SkullsRow>,
+    outposts: Option<Vec<OutpostRow>>,
 }
 
 impl DungeonsRow {
@@ -301,6 +341,8 @@ impl DungeonsRow {
                     .or(today.skulls.and_then(|top| top.lesser))
                     .unwrap_or(0.0),
             },
+            // A biome's own: the top row's would stand one biome's outposts in every one.
+            outposts: self.outposts.unwrap_or_default(),
         };
         let rising = |air: &[f64; 11]| {
             let inside = air.iter().all(|y| (4.0..=255.0).contains(y));
@@ -327,6 +369,10 @@ impl DungeonsRow {
         }
         if !share(row.skulls.lair) || !share(row.skulls.lesser) {
             let what = format!("biomes.yaml: {biome} dungeons.skulls are not shares");
+            return Err(DataError(what));
+        }
+        if !(row.outposts.iter()).all(|outpost| (0.0..=5.0).contains(&outpost.per_hex)) {
+            let what = format!("biomes.yaml: {biome} dungeons.outposts.per_hex is not 0 to 5");
             return Err(DataError(what));
         }
         Ok(row)
@@ -425,7 +471,7 @@ impl PrefabFactors {
 }
 
 /// Whether `text` fits `pattern`, each `*` of which stands for any text, ASCII case ignored.
-pub(crate) fn glob(pattern: &str, text: &str) -> bool {
+pub fn glob(pattern: &str, text: &str) -> bool {
     matches(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
 }
 
@@ -515,6 +561,65 @@ impl FixedMob {
     }
 }
 
+/// The most slots a [`BossMod`] fills (ours: a mob's 16 less its slot 0).
+const MOD_SLOTS: usize = 15;
+
+/// A boss modification (mob_tiers.yaml's `mods`; [`crate::mobs::affixes`]): what an affixed
+/// birth that draws it takes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BossMod {
+    /// Its name, the WIKI's in lower case.
+    pub name: String,
+    /// Its weight in the draw (1 by default).
+    #[serde(default = "one")]
+    pub share: f64,
+    /// The tags its birth adds.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Its MaxHealth factor.
+    #[serde(default = "one")]
+    pub health: f64,
+    /// Its MovementSpeed factor.
+    #[serde(default = "one_f32")]
+    pub speed: f32,
+    /// Its stat 12 factor.
+    #[serde(default = "one_f32")]
+    pub damage: f32,
+    /// The effects it holds from its birth.
+    #[serde(default)]
+    pub held: Vec<String>,
+    /// The effects it puts on itself each so often while it chases a target.
+    #[serde(default)]
+    pub every: Vec<ModCast>,
+    /// The abilities it takes in its free slots.
+    #[serde(default)]
+    pub slots: Vec<String>,
+    /// The effects it puts on whoever's hit takes its health.
+    #[serde(default)]
+    pub struck: Vec<String>,
+    /// Where the values come from.
+    pub source: String,
+}
+
+/// An effect a [`BossMod`] puts on its boss each `seconds`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModCast {
+    /// The effect's prefab.
+    pub effect: String,
+    /// Its period.
+    pub seconds: f32,
+}
+
+impl BossMod {
+    /// Whether its numbers change nothing.
+    #[must_use]
+    pub fn plain_numbers(&self) -> bool {
+        self.health == 1.0 && self.speed == 1.0 && self.damage == 1.0
+    }
+}
+
 /// mob_tiers.yaml, read and checked ([`Data::mob_tiers`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -525,6 +630,8 @@ pub struct MobTiers {
     prefabs: Vec<PrefabFactors>,
     #[serde(default)]
     fixed: Vec<FixedMob>,
+    #[serde(default)]
+    mods: Vec<BossMod>,
 }
 
 impl MobTiers {
@@ -544,6 +651,12 @@ impl MobTiers {
     #[must_use]
     pub fn fixed(&self, path: &str) -> Option<&FixedMob> {
         self.fixed.iter().find(|row| glob(&row.prefab, path))
+    }
+
+    /// The boss modifications, in the file's order.
+    #[must_use]
+    pub fn mods(&self) -> &[BossMod] {
+        &self.mods
     }
 
     /// The table of `text`, refused unless its levels are the 16 zone levels in order, and every
@@ -627,10 +740,29 @@ impl MobTiers {
                 )));
             }
         }
+        let mut names = BTreeSet::new();
+        for row in &tiers.mods {
+            let factors = [row.share, row.health, row.speed.into(), row.damage.into()];
+            let periods = row.every.iter().map(|cast| f64::from(cast.seconds));
+            let parts = [&row.tags, &row.held, &row.slots, &row.struck]
+                .into_iter()
+                .flatten()
+                .chain(row.every.iter().map(|cast| &cast.effect));
+            let fits = !row.name.is_empty()
+                && names.insert(row.name.as_str())
+                && factors.into_iter().chain(periods).all(above)
+                && (parts.clone().next().is_some() || !row.plain_numbers())
+                && parts.clone().all(|part| !part.trim().is_empty())
+                && row.slots.len() < MOD_SLOTS;
+            if !fits {
+                return Err(fault(format!("mods {}: a part out of range", row.name)));
+            }
+        }
         let sources = (tiers.levels.iter().map(|row| &row.source))
             .chain(roles.iter().map(|(_, role)| &role.source))
             .chain(tiers.prefabs.iter().map(|row| &row.source))
-            .chain(tiers.fixed.iter().map(|row| &row.source));
+            .chain(tiers.fixed.iter().map(|row| &row.source))
+            .chain(tiers.mods.iter().map(|row| &row.source));
         if sources.into_iter().any(|source| source.trim().is_empty()) {
             return Err(fault("a row without a source".to_owned()));
         }
@@ -1076,22 +1208,41 @@ pub struct Line {
     pub life: Option<f32>,
 }
 
-/// An aimed row's shot (traps.yaml): for a cell of a value below `values_below`, its `prefab` once
-/// a `period`, in its value's slot, (value & 3) × `step`, lobbed at `speed` under the prefab's
-/// gravity for `life` seconds, when its path comes within `near` of where its target will be.
+/// An aimed row's shots (traps.yaml): the entry of `shots` that names its cell's value, its
+/// `prefab` once its `period`, in its value's slot, (value & 3) × `step`, at `speed` under the
+/// entry's `gravity` for `life` seconds: lobbed when its path comes within `near` of where its
+/// target will be, or with no gravity shot straight at where its target will be.
 #[allow(missing_docs)] // traps.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Aimed {
-    pub prefab: String,
-    pub values_below: u32,
-    #[serde(rename = "period_ms", deserialize_with = "millis")]
-    pub period: Duration,
+    pub shots: Vec<AimedShot>,
     #[serde(rename = "step_ms", deserialize_with = "millis")]
     pub step: Duration,
     pub speed: f32,
     pub life: f32,
     pub near: f32,
+}
+
+impl Aimed {
+    /// The entry of the cell value `value`; `None` for a value no entry names.
+    #[must_use]
+    pub fn shot(&self, value: u32) -> Option<&AimedShot> {
+        self.shots.iter().find(|shot| shot.values.contains(&value))
+    }
+}
+
+/// One of an aimed row's entries (traps.yaml): the cell values it is for, its `prefab`, its
+/// `gravity` (0 a straight shot) and its `period`.
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimedShot {
+    pub values: Vec<u32>,
+    pub prefab: String,
+    pub gravity: f32,
+    #[serde(rename = "period_ms", deserialize_with = "millis")]
+    pub period: Duration,
 }
 
 /// A falling row's drop (traps.yaml): with a player in its cell's box grown `side` in x and z and
@@ -1187,6 +1338,7 @@ pub struct Tuning {
     pub void: VoidTuning,
     pub turf: TurfTuning,
     pub sky_water: SkyWaterTuning,
+    pub land_pools: LandPoolsTuning,
     pub caches: Caches,
 }
 
@@ -1223,6 +1375,32 @@ pub struct SkyWaterTuning {
     pub cells_most: usize,
     pub pool_share: f64,
     pub pool: String,
+}
+
+/// The land worlds' fishing pools at generation (tuning.yaml's `land_pools`,
+/// [`crate::adventure::pools`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandPoolsTuning {
+    pub spacing: f64,
+    pub reach: i32,
+    pub layers: BTreeMap<String, PoolLayerRow>,
+    /// The families under `placeable/fishingpools/<liquid>/`, each with its weight.
+    pub pools: Vec<(String, u32)>,
+}
+
+/// One `fishingpools_*` layer of tuning.yaml's `land_pools`.
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolLayerRow {
+    pub liquid: String,
+    pub rate: f64,
+    #[serde(default)]
+    pub rates: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub reach: Option<i32>,
 }
 
 /// A player below the world (tuning.yaml's `void`, [`crate::void_rescue`]).
@@ -1326,6 +1504,9 @@ pub struct LootRules {
     pub vault: LootVault,
     /// What a broken block gives beside its own item.
     pub blocks: BlockLoot,
+    /// The rows of the weekday Daily Bonus's loot tables ([`crate::loot_tags`]).
+    #[serde(default)]
+    pub daily_bonus: crate::loot_tags::DailyLoot,
 }
 
 /// loot.yaml's `blocks`: what a broken block gives beside its own item ([`crate::drops::of_break`]),
@@ -1503,6 +1684,102 @@ pub struct LootGear {
     pub vault_stars: i64,
     /// The loot pool groups a made piece's look comes from.
     pub looks: LootLooks,
+    /// Crystal gear's chances ([`crate::drops`]).
+    #[serde(default)]
+    pub crystal: LootCrystal,
+}
+
+/// loot.yaml's `gear.crystal`: the chance that a piece made in an adventure world is a Crystal
+/// piece instead ([`crate::drops`]), and the pieces it is one of.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootCrystal {
+    /// A piece's item path, `<slot>` one of `slots` and `<level>` its Crystal level, 1 to 5.
+    pub piece: String,
+    /// The slots of `piece`.
+    pub slots: Vec<String>,
+    /// The lowest zone level whose adventure worlds list the `crystal_gear_generator` service.
+    pub service_from: u8,
+    /// The chances, each of one Crystal level.
+    pub rows: Vec<CrystalRow>,
+}
+
+/// A row of loot.yaml's `gear.crystal.rows`: a percent chance per piece made where it holds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrystalRow {
+    /// Crystal1 to Crystal5.
+    pub rarity: DropRarity,
+    /// Its percent chance per piece.
+    pub chance: f32,
+    /// Its lowest and highest zone level.
+    pub zones: [u8; 2],
+    /// The biomes it holds in, any when left out.
+    #[serde(default)]
+    pub biomes: Vec<Biome>,
+    /// The sources it holds for, any when left out.
+    #[serde(default)]
+    pub from: Vec<crate::loot_tags::Source>,
+    /// Where its chance comes from.
+    pub src: Marker,
+}
+
+impl CrystalRow {
+    /// Its rarity, a `KItemRarity`.
+    #[must_use]
+    pub fn level(&self) -> i64 {
+        match self.rarity {
+            DropRarity::Is(rarity) => rarity,
+            DropRarity::Shadow => item_rarity::NONE,
+        }
+    }
+
+    /// Whether it holds for a piece of `source` made at zone level `level` in `biome`.
+    #[must_use]
+    pub fn holds(
+        &self,
+        level: u8,
+        biome: Option<Biome>,
+        source: Option<crate::loot_tags::Source>,
+    ) -> bool {
+        let [low, high] = self.zones;
+        let biome = self.biomes.is_empty() || biome.is_some_and(|b| self.biomes.contains(&b));
+        let from = self.from.is_empty() || source.is_some_and(|s| self.from.contains(&s));
+        (low..=high).contains(&level) && biome && from
+    }
+}
+
+impl LootCrystal {
+    /// The item paths of its pieces of the Crystal `rarity`, one per slot.
+    pub fn pieces(&self, rarity: i64) -> impl Iterator<Item = String> + '_ {
+        let level = rarity - item_rarity::CRYSTAL1 + 1;
+        self.slots.iter().map(move |slot| {
+            (self.piece.replace("<slot>", slot)).replace("<level>", &level.to_string())
+        })
+    }
+
+    /// The first fault: a row of no Crystal level, a chance off 0 to 100, zones past the highest
+    /// or backwards, or rows with no piece.
+    fn fault(&self) -> Option<String> {
+        let crystal = item_rarity::CRYSTAL1..=item_rarity::CRYSTAL5;
+        let max = ZoneLevel::MAX.get();
+        let fault = self.rows.iter().find_map(|row| {
+            let [low, high] = row.zones;
+            if !crystal.contains(&row.level()) {
+                Some(format!("{:?} is no Crystal level", row.rarity))
+            } else if !(0.0..=100.0).contains(&row.chance) {
+                Some(format!("chance {} is not from 0 to 100", row.chance))
+            } else if low > high || high > max {
+                Some(format!("zones {low} to {high} run backwards or past {max}"))
+            } else {
+                None
+            }
+        });
+        let pieceless =
+            !self.rows.is_empty() && (self.slots.is_empty() || !self.piece.contains("<level>"));
+        let fault = fault.or_else(|| pieceless.then(|| "rows with no piece".to_owned()));
+        fault.map(|fault| format!("gear.crystal: {fault}"))
+    }
 }
 
 /// loot.yaml's `gear.looks`: the groups of the loot pools (`prefabs/loot/<item type>`) a made
@@ -1645,7 +1922,7 @@ impl LootGear {
         ]);
         let empty = sums.find(|(_, total)| *total == 0);
         let empty = empty.map(|(key, _)| format!("{key}: weights that sum to 0"));
-        empty.or_else(|| self.looks.fault())
+        (empty.or_else(|| self.looks.fault())).or_else(|| self.crystal.fault())
     }
 }
 
@@ -1654,6 +1931,7 @@ impl LootGear {
 pub struct Data {
     mobs: Vec<Mob>,
     good_karma: Vec<GoodKarma>,
+    hub_critters: HubCritters,
     birth_stats: BTreeMap<u64, f32>,
     biomes: BTreeMap<Biome, BiomeMobs>,
     lots: BTreeMap<Biome, f64>,
@@ -1684,6 +1962,7 @@ struct MobsFile {
     boss_moves: BossMoves,
     roster: Vec<Row>,
     good_karma: Vec<GoodKarma>,
+    hub_critters: HubCritters,
 }
 
 #[derive(Deserialize)]
@@ -1778,6 +2057,21 @@ const CLUBS_YAML: &str = include_str!("../../../data/clubs.yaml");
 const SPAWN_LAYERS_YAML: &str = include_str!("../../../data/spawn_layers.yaml");
 
 impl Data {
+    /// The files this data is read from, which trvd's `world.data_dir` may hold in place of the
+    /// built-in ones.
+    pub const FILES: [&'static str; 10] = [
+        "mobs.yaml",
+        "biomes.yaml",
+        "tuning.yaml",
+        "traps.yaml",
+        "loot.yaml",
+        "mob_tiers.yaml",
+        "liquids.yaml",
+        "fishing.yaml",
+        "clubs.yaml",
+        "spawn_layers.yaml",
+    ];
+
     /// The data files built into the binary.
     ///
     /// # Panics
@@ -1799,6 +2093,45 @@ impl Data {
     /// A [`DataError`] naming the file: a text that does not parse, a name that resolves to
     /// nothing, or a number that is not above 0.
     pub fn parse(mobs: &str, biomes: &str, tuning: &str, traps: &str) -> Result<Self, DataError> {
+        Self::parse_files(&|file| match file {
+            "mobs.yaml" => mobs,
+            "biomes.yaml" => biomes,
+            "tuning.yaml" => tuning,
+            "traps.yaml" => traps,
+            file => Self::builtin_text(file).unwrap_or_default(),
+        })
+    }
+
+    /// The text built into the binary of `file`, one of [`Data::FILES`].
+    #[must_use]
+    pub fn builtin_text(file: &str) -> Option<&'static str> {
+        Some(match file {
+            "mobs.yaml" => MOBS_YAML,
+            "biomes.yaml" => BIOMES_YAML,
+            "tuning.yaml" => TUNING_YAML,
+            "traps.yaml" => TRAPS_YAML,
+            "loot.yaml" => LOOT_YAML,
+            "mob_tiers.yaml" => MOB_TIERS_YAML,
+            "liquids.yaml" => LIQUIDS_YAML,
+            "fishing.yaml" => FISHING_YAML,
+            "clubs.yaml" => CLUBS_YAML,
+            "spawn_layers.yaml" => SPAWN_LAYERS_YAML,
+            _ => return None,
+        })
+    }
+
+    /// The data of each of [`Data::FILES`]' texts as `text` gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Data::parse`].
+    pub fn parse_files<'t>(text: &dyn Fn(&str) -> &'t str) -> Result<Self, DataError> {
+        let (mobs, biomes, tuning, traps) = (
+            text("mobs.yaml"),
+            text("biomes.yaml"),
+            text("tuning.yaml"),
+            text("traps.yaml"),
+        );
         let (mobs_text, tuning_text) = (mobs, tuning);
         let mobs: MobsFile = read("mobs.yaml", mobs)?;
         let biomes: BiomesFile = read("biomes.yaml", biomes)?;
@@ -1864,10 +2197,11 @@ impl Data {
         tuning.ai.speed = *speed.ok_or_else(|| {
             DataError("mobs.yaml: defaults.birth_stats.8 (MovementSpeed) is missing".to_owned())
         })?;
-        let spawn_layers = crate::spawner::SpawnLayers::parse(SPAWN_LAYERS_YAML, &by_name)?;
+        let spawn_layers = crate::spawner::SpawnLayers::parse(text("spawn_layers.yaml"), &by_name)?;
         let data = Self {
             mobs: roster,
             good_karma: mobs.good_karma,
+            hub_critters: mobs.hub_critters,
             birth_stats: defaults.birth_stats,
             biomes: by_biome,
             lots,
@@ -1876,13 +2210,13 @@ impl Data {
             props: biomes.props,
             boss_moves: mobs.boss_moves,
             tuning,
-            mob_tiers: MobTiers::parse(MOB_TIERS_YAML)?,
-            liquids: crate::flow::Liquids::parse(LIQUIDS_YAML)?,
-            fishing: crate::fishing::FishingData::parse(FISHING_YAML)?,
-            clubs: crate::clubs::ClubData::parse(CLUBS_YAML)?,
+            mob_tiers: MobTiers::parse(text("mob_tiers.yaml"))?,
+            liquids: crate::flow::Liquids::parse(text("liquids.yaml"))?,
+            fishing: crate::fishing::FishingData::parse(text("fishing.yaml"))?,
+            clubs: crate::clubs::ClubData::parse(text("clubs.yaml"))?,
             traps: traps.kinds,
             trap_shared: traps.shared,
-            loot: read("loot.yaml", LOOT_YAML)?,
+            loot: read("loot.yaml", text("loot.yaml"))?,
             spawn_layers,
         };
         data.check()?;
@@ -1927,6 +2261,15 @@ impl Data {
                 .any(|other| other.name == *name);
             if !name.bytes().all(fits) || taken || self.find(name).is_some() {
                 let what = format!("mobs.yaml: good_karma {name:?} is not a name of its own");
+                return Err(DataError(what));
+            }
+        }
+        for home in &self.hub_critters.homes {
+            if self.find(&home.mob).is_none() || !home.at.iter().all(|v| v.is_finite()) {
+                let what = format!(
+                    "mobs.yaml: hub_critters {:?} is not a mob at a point",
+                    home.mob
+                );
                 return Err(DataError(what));
             }
         }
@@ -1995,7 +2338,8 @@ impl Data {
                 "loot.yaml: gear.{key} is not from 0 to {LEVEL_MAX}"
             )));
         }
-        if let Some(fault) = gear.fault().or_else(|| self.loot.blocks.fault()) {
+        let daily = || self.loot.daily_bonus.fault();
+        if let Some(fault) = (gear.fault().or_else(|| self.loot.blocks.fault())).or_else(daily) {
             return Err(DataError(format!("loot.yaml: {fault}")));
         }
         let boxes = self.loot.gem_boxes.keys();
@@ -2050,6 +2394,12 @@ impl Data {
         &self.good_karma
     }
 
+    /// The hub's critters (`libretrv_world::critters`).
+    #[must_use]
+    pub fn hub_critters(&self) -> &HubCritters {
+        &self.hub_critters
+    }
+
     /// The stats a mob's birth sets, by index, but its MaxHealth (its health).
     #[must_use]
     pub fn birth_stats(&self) -> &BTreeMap<u64, f32> {
@@ -2078,6 +2428,19 @@ impl Data {
     #[must_use]
     pub fn dungeon_row(&self, biome: Biome) -> &DungeonRow {
         &self.dungeons[&biome]
+    }
+
+    /// The data with its mobs' minds waking `wake` after their births (tuning.yaml `ai.wake_ms`):
+    /// for tests whose mobs stand through their first ticks.
+    #[must_use]
+    pub fn with_mob_wake(mut self, wake: Duration) -> Self {
+        self.tuning.ai.wake = wake;
+        self
+    }
+
+    /// Every biome's outposts' blueprints (`dungeons.outposts`), each with its biome.
+    pub fn outposts(&self) -> impl Iterator<Item = (Biome, &OutpostRow)> {
+        (self.dungeons.iter()).flat_map(|(biome, row)| row.outposts.iter().map(|o| (*biome, o)))
     }
 
     /// The data with `shares` of Cursed Skulls in every biome's dungeons: [`SkullShares::NONE`]
@@ -2272,9 +2635,9 @@ impl Data {
 
 /// The first number of a file's `value`, at `key`, that is not above 0, but for the places
 /// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, the player's
-/// base stats, which may be 0 as the client's constructor array's are, the garden hold's slack
-/// and a Pinnacle's Titan's wake, which are 0 as the official server's are, and the void's floor,
-/// a height.
+/// base stats, which may be 0 as the client's constructor array's are, the garden hold's slack,
+/// a Pinnacle's Titan's wake and the respawn delay, which are 0 as the official server's are, the
+/// void's floor, a height, and an aimed trap's entries' cell values and gravity (traps.yaml).
 fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<(), DataError> {
     use serde_norway::Value;
     match value {
@@ -2299,9 +2662,11 @@ fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<
                 "player.base_stats",
                 "gardening.hold_slack_ms",
                 "ai.titan_wake_ms",
+                "combat.respawn_delay_ms",
                 "void.below",
             ];
-            if any.contains(&key.as_str()) {
+            let shot = key.ends_with(".shots.values") || key.ends_with(".shots.gravity");
+            if any.contains(&key.as_str()) || shot {
                 Ok(())
             } else {
                 above_zero_all(file, &key, item)

@@ -19,8 +19,9 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, error, info, warn};
 
-use crate::access::{Access, AccessPolicy};
-use crate::request::Request;
+use crate::access::{Access, AccessPolicy, Role};
+use crate::request::{METHODS, Request};
+use crate::results::RoleInfo;
 use crate::wire::{
     AdminError, LineRead, MAX_LINE_BYTES, Response, decode_request, encode_response,
     read_line_capped,
@@ -28,6 +29,9 @@ use crate::wire::{
 
 /// Default path of trvd's admin socket.
 pub const DEFAULT_SOCKET_PATH: &str = "/run/trvd/admin.sock";
+
+/// Default path of trvd's moderator socket (`admin.mod_socket`).
+pub const DEFAULT_MOD_SOCKET_PATH: &str = "/run/trvd/mod.sock";
 
 /// Mode of the admin socket: owner and group may connect, nobody else.
 pub const SOCKET_MODE: u32 = 0o660;
@@ -215,7 +219,7 @@ async fn connection<B: AdminBackend>(
         };
         let response = match read {
             Ok(LineRead::Line) if line.iter().all(u8::is_ascii_whitespace) => continue,
-            Ok(LineRead::Line) => respond(&backend, actor, access, &line).await,
+            Ok(LineRead::Line) => respond(&backend, actor, access, policy.role(), &line).await,
             Ok(LineRead::TooLong) => {
                 warn!(
                     uid = actor.uid,
@@ -249,6 +253,7 @@ async fn respond<B: AdminBackend>(
     backend: &Arc<B>,
     actor: Actor,
     access: Access,
+    role: Role,
     line: &[u8],
 ) -> Response {
     let (id, request) = match decode_request(line) {
@@ -265,6 +270,29 @@ async fn respond<B: AdminBackend>(
     let method = request.method();
     if !access.is_granted() {
         return Response::error(Some(id), refusal(actor, access));
+    }
+    if !role.allows(method) {
+        debug!(
+            uid = actor.uid,
+            method, "a moderator's request for an admin method"
+        );
+        return Response::error(
+            Some(id),
+            AdminError::forbidden(format!(
+                "{method} is for admins; the moderator socket serves moderation alone"
+            )),
+        );
+    }
+    if let Request::AdminRole = request {
+        let methods = METHODS.iter().filter(|method| role.allows(method));
+        let info = RoleInfo {
+            role,
+            methods: methods.map(|method| (*method).to_owned()).collect(),
+        };
+        return Response {
+            id: Some(id),
+            outcome: to_result(&info).into(),
+        };
     }
     let mutating = request.is_mutating();
     let task_backend = Arc::clone(backend);

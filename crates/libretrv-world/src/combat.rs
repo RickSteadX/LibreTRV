@@ -88,8 +88,8 @@ pub enum RespawnRefusal {
     /// The player is alive.
     #[error("the player is alive")]
     Alive,
-    /// The player died less than its `respawn_delay` ago (the client's death screen waits for
-    /// the server's word, FACT, docs/research/ps4-stub.md section 4).
+    /// The player's respawn waits: a wave holds it, it is a Pinnacle's, whom the server raises, or
+    /// it died less than its `respawn_delay` ago (`Instance::respawn_waits`).
     #[error("the player died too recently to respawn")]
     TooSoon,
 }

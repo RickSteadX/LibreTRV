@@ -50,6 +50,28 @@ gear:
     # A gearcraft's piece: the install's only styles tagged $CollectableTag_Gearcrafting (FACT); that they dress
     # crafted pieces is INFERRED from their models (2024/equipment/crafted_*), none seen in aw or na.
     crafted: [GearcraftingPhysical, GearcraftingMagic]
+  # Crystal gear (libretrv_world::drops): a piece made in an adventure world is first a Crystal piece at a row's
+  # percent `chance`, the rows that hold there rolled from the highest level down, the first that hits. It is the
+  # install's piece of that level (FACT: equipment/geode/crystal_<slot>_drop_0<level>, each prefab at its level's
+  # rarity, 22 to 26) of a slot its looter wears, with the dropped stars; Magic Find neither raises it nor makes it
+  # likelier (WIKI Rarity).
+  crystal:
+    piece: equipment/geode/crystal_<slot>_drop_0<level>
+    slots: [face, helm, weapon_bow, weapon_fist, weapon_1h_sword, weapon_pistol, weapon_1h_spear, weapon_staff]
+    # OBSERVED (aw): of its 12 adventure worlds, Novice to Uber-7 and Uber-10, only the Uber-10 one (zone 13) lists
+    # the crystal_gear_generator service. Uber-8 and Uber-9 were not captured (ours: none).
+    service_from: 13
+    rows:
+      # OBSERVED (aw, that service's 0x40A): Crystal 1 to 4 at 0.02, 0.002, 0.0002 and 0.0002 (f1), Crystal 1 to 3
+      # from zone 13 and Crystal 4 from zone 14 (f3), to 100 (f4); INFERRED a chance per piece.
+      - {rarity: Crystal1, chance: 2, zones: [13, 15], src: OBSERVED}
+      - {rarity: Crystal2, chance: 0.2, zones: [13, 15], src: OBSERVED}
+      - {rarity: Crystal3, chance: 0.02, zones: [13, 15], src: OBSERVED}
+      - {rarity: Crystal4, chance: 0.02, zones: [14, 15], src: OBSERVED}
+      # WIKI Rarity: Crystal 4 in the Sundered Uplands (giantlands) at Uber-11, Crystal 5 in Long Shade's (Uber-12)
+      # dungeon chests; the rates ours. Geode Topside's and the Delves' wait for those worlds.
+      - {rarity: Crystal4, chance: 0.2, zones: [14, 15], biomes: [giantlands], src: ours}
+      - {rarity: Crystal5, chance: 0.1, zones: [15, 15], from: [chest], src: ours}
 # The gem box a gem_box roll gives, by zone level, under item/lootbox/gems/. FACT the names ("Uber (4)" tier 2,
 # "Fallow (6)" tier 3 ... "Long Shade (15)" tier 12); OBSERVED tiers 2, 5, 7, 9 from zones 5, 8, 10, 12.
 gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,
@@ -88,3 +110,29 @@ vault:
   # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart trvd to switch;
   # pieces already made stay.
   route: official
+# The weekday Daily Bonus's loot (libretrv_world::loot_tags): the rows of each table the install's prefabs/loot/dailybonus
+# names for a day (FACT the names: f4 LootTable_Global_<day>, f7 Wednesday's LootTable_World_*), on loot of play alone
+# (a mob's, a chest's, a vault's, a wave's, an ore's, a plant's or a harvest's; ours: no box, piñata, craft or catch). A
+# row multiplies the rolls that name its `items` (path starts; any when left out) where loot fell `from` (any when left
+# out): their chance, its part past 100 % the counts, or with `on: count` the counts alone. The official rows were the
+# server's (UNKNOWN); FACT the factors, the welcome screen's $Welcome_daily_bonus_details_* (WIKI "Daily Bonus" alike),
+# a Patron's the `_patron` text's, 1 + (f - 1) x patron. Left to their own rows: Thursday's Adventurine, Tuesday's
+# fish, Sunday's Chaos Chest rise (no magnitude) and Wednesday's Lustrous boxes (loot_tags.yaml); the stat rows are
+# trvd's (world/host/daily_bonus.rs).
+daily_bonus:
+  patron: 2
+  tables:
+    LootTable_Global_Mon:     # Delve Day: double Crystal, Shadow Shard and Inert Geode drops
+      - {items: [item/crafting/crystal, item/crafting/shadowshard, item/currency/delve_basic], factor: 2}
+    LootTable_Global_Tues:    # Gathering Day: double Radiant Shards, 50 % bonus ore, 20 % bonus harvest
+      - {items: [item/crafting/radiantshard], factor: 2}
+      - {from: [ore], factor: 1.5}
+      - {from: [plant], factor: 1.2}
+    LootTable_Global_Weds:    # Gem Day: 25 % bonus gem box chance (the tiered boxes; ours: not Lustrous or foci)
+      - {items: [item/lootbox/gems/tier], factor: 1.25}
+    LootTable_Global_Thurs:   # Adventure Day: double chance of adventure boxes and talismans
+      - {items: [item/lootbox/adventure/, item/crafting/talisman_], factor: 2}
+    LootTable_Global_Fri:     # Dragon Day: double chance of dragon fragments
+      - {items: [item/dragon/egg/], factor: 2}
+    LootTable_Global_Sunday:  # Loot Day: double chance of flux artifacts
+      - {items: [item/fluxrock_], factor: 2}

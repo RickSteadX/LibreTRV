@@ -1,12 +1,73 @@
-//! Who may use the admin endpoint, decided from the peer's kernel-reported credentials.
+//! Who may use the admin endpoint, decided from the peer's kernel-reported credentials, and what
+//! it may do there ([`Role`]).
 
 use std::fs;
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
 use crate::server::Actor;
 
-/// Access rule for the admin endpoint: root, the daemon's own uid, and members of one admin
-/// group (`trvd-admin` in the deployment).
+/// What an endpoint lets the peers it admits do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Every method: the admin socket.
+    Admin,
+    /// The methods of [`MODERATOR_METHODS`] alone: the moderator socket.
+    Moderator,
+}
+
+/// What a moderator may do (ours): read an account's record, the reports, the audit log, the
+/// trades (running and finished), an account's item and currency flow and where a player is;
+/// ban, mute, trade-block, kick and note an account; resolve a report. Granting, server switches,
+/// worlds and the address list stay with full admins.
+pub const MODERATOR_METHODS: [&str; 22] = [
+    "status",
+    "admin.role",
+    "account.list",
+    "account.record",
+    "account.sanctions",
+    "account.note",
+    "account.ban",
+    "account.unban",
+    "account.mute",
+    "account.unmute",
+    "account.trade_block",
+    "account.trade_unblock",
+    "session.kick",
+    "reports.list",
+    "reports.resolve",
+    "player.where",
+    "audit.tail",
+    "trade.list",
+    "trade.history",
+    "economy.flow",
+    "world.list",
+    "server.state",
+];
+
+impl Role {
+    /// Whether this role may call `method`.
+    pub fn allows(self, method: &str) -> bool {
+        match self {
+            Self::Admin => true,
+            Self::Moderator => MODERATOR_METHODS.contains(&method),
+        }
+    }
+
+    /// Its name, as written.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Moderator => "moderator",
+        }
+    }
+}
+
+/// Access rule for an admin endpoint: root, the daemon's own uid, and members of its groups (the
+/// admin socket's `trvd-admin`; the moderator socket's `trvd-mod`, beside the admin group), each
+/// with the policy's [`Role`].
 ///
 /// Membership is checked against the peer's effective gid and, through `/proc/<pid>/status`, its
 /// supplementary groups. Access is denied when the supplementary groups cannot be determined: no
@@ -16,6 +77,8 @@ use crate::server::Actor;
 pub struct AccessPolicy {
     daemon_uid: u32,
     admin_gid: Option<u32>,
+    mod_gid: Option<u32>,
+    role: Role,
 }
 
 /// Outcome of [`AccessPolicy::check`].
@@ -46,12 +109,31 @@ impl Access {
 }
 
 impl AccessPolicy {
-    /// A policy for a daemon running as `daemon_uid`, admitting members of `admin_gid` if set.
+    /// A policy for a daemon running as `daemon_uid`, admitting members of `admin_gid` if set,
+    /// as admins.
     pub fn new(daemon_uid: u32, admin_gid: Option<u32>) -> Self {
         Self {
             daemon_uid,
             admin_gid,
+            mod_gid: None,
+            role: Role::Admin,
         }
+    }
+
+    /// The moderator socket's policy: the peers [`Self::new`] admits and members of `mod_gid`,
+    /// each as a moderator.
+    pub fn moderators(daemon_uid: u32, admin_gid: Option<u32>, mod_gid: Option<u32>) -> Self {
+        Self {
+            daemon_uid,
+            admin_gid,
+            mod_gid,
+            role: Role::Moderator,
+        }
+    }
+
+    /// What the peers it admits may do.
+    pub fn role(&self) -> Role {
+        self.role
     }
 
     /// A policy whose daemon uid is this process's effective uid.
@@ -68,16 +150,21 @@ impl AccessPolicy {
         if let Some(access) = self.check_ids(actor) {
             return access;
         }
-        let Some(admin_gid) = self.admin_gid else {
+        if self.admin_gid.is_none() && self.mod_gid.is_none() {
             return Access::Denied;
-        };
+        }
         let Some(pid) = actor.pid else {
             return Access::Undeterminable;
         };
         match tokio::fs::read_to_string(format!("/proc/{pid}/status")).await {
-            Ok(status) => self.check_status(actor, admin_gid, &status),
+            Ok(status) => self.check_status(actor, &status),
             Err(_) => Access::Undeterminable,
         }
+    }
+
+    /// Whether `gid` is one of the policy's groups.
+    fn admits_group(&self, gid: u32) -> bool {
+        self.admin_gid == Some(gid) || self.mod_gid == Some(gid)
     }
 
     /// The decisions that need nothing beyond `SO_PEERCRED`.
@@ -86,7 +173,7 @@ impl AccessPolicy {
             Some(Access::Root)
         } else if actor.uid == self.daemon_uid {
             Some(Access::DaemonUser)
-        } else if self.admin_gid == Some(actor.gid) {
+        } else if self.admits_group(actor.gid) {
             Some(Access::PrimaryGroup)
         } else {
             None
@@ -94,14 +181,14 @@ impl AccessPolicy {
     }
 
     /// Supplementary-group decision from the text of `/proc/<pid>/status`.
-    fn check_status(&self, actor: &Actor, admin_gid: u32, status: &str) -> Access {
+    fn check_status(&self, actor: &Actor, status: &str) -> Access {
         let Some(creds) = ProcCreds::parse(status) else {
             return Access::Undeterminable;
         };
         if creds.euid != actor.uid || creds.egid != actor.gid {
             return Access::Undeterminable;
         }
-        if creds.groups.contains(&admin_gid) {
+        if creds.groups.iter().any(|gid| self.admits_group(*gid)) {
             Access::SupplementaryGroup
         } else {
             Access::Denied
@@ -253,25 +340,53 @@ mod tests {
     fn supplementary_groups_come_from_proc_status() {
         let policy = AccessPolicy::new(990, Some(975));
         assert_eq!(
-            policy.check_status(&actor(1001, 1001), 975, STATUS),
+            policy.check_status(&actor(1001, 1001), STATUS),
             Access::SupplementaryGroup
         );
         assert_eq!(
-            policy.check_status(&actor(1001, 1001), 976, STATUS),
+            AccessPolicy::new(990, Some(976)).check_status(&actor(1001, 1001), STATUS),
             Access::Denied
         );
         // A reused pid now owned by someone else must not lend its groups.
         assert_eq!(
-            policy.check_status(&actor(1002, 1001), 975, STATUS),
+            policy.check_status(&actor(1002, 1001), STATUS),
             Access::Undeterminable
         );
         assert_eq!(
-            policy.check_status(&actor(1001, 1002), 975, STATUS),
+            policy.check_status(&actor(1001, 1002), STATUS),
             Access::Undeterminable
         );
         assert_eq!(
-            policy.check_status(&actor(1001, 1001), 975, "garbage"),
+            policy.check_status(&actor(1001, 1001), "garbage"),
             Access::Undeterminable
+        );
+    }
+
+    /// The moderator socket admits its own group beside the admin group, every peer as a
+    /// moderator, who may moderate but not grant or switch the server.
+    #[test]
+    fn the_moderator_socket_admits_its_group_to_the_moderation_methods() {
+        let policy = AccessPolicy::moderators(990, Some(974), Some(975));
+        assert_eq!(policy.role(), Role::Moderator);
+        assert_eq!(
+            policy.check_ids(&actor(1001, 975)),
+            Some(Access::PrimaryGroup)
+        );
+        assert_eq!(
+            policy.check_status(&actor(1001, 1001), STATUS),
+            Access::SupplementaryGroup
+        );
+        assert_eq!(AccessPolicy::new(990, Some(974)).role(), Role::Admin);
+        assert!(Role::Moderator.allows("session.kick") && Role::Moderator.allows("account.mute"));
+        assert!(
+            !Role::Moderator.allows("inventory.grant") && !Role::Moderator.allows("server.lock")
+        );
+        assert!(Role::Admin.allows("inventory.grant"));
+        assert!(
+            MODERATOR_METHODS
+                .iter()
+                .all(|method| crate::METHODS.contains(method)),
+            "every moderator method is a method"
         );
     }
 

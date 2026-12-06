@@ -87,6 +87,27 @@ fn report(path: &Path) -> String {
         );
     }
 
+    // The titles of its TitleService, each written back as trvd lists it, the service's flags
+    // (not a favourite, new): byte for byte the service's own list.
+    if let Some(body) = entry.service_component(0x80c) {
+        let book = libretrv_content::tables::TitleBook::read(&body);
+        let mut list = Vec::new();
+        for (at, title) in book.iter().enumerate() {
+            libretrv_content::varint::write_uleb(
+                libretrv_content::binfab::index_token(at as u64),
+                &mut list,
+            );
+            list.extend_from_slice(&title.element(false, true));
+        }
+        let whole = body.windows(list.len()).any(|window| window == list);
+        let _ = writeln!(report, "the titles: {}, byte for byte: {whole}", book.len());
+        assert!(whole && !book.is_empty(), "the TitleService's titles");
+        // Granted by their rules: 155 (OBSERVED, the October hub capture), each with a rule.
+        let earned: Vec<_> = book.iter().filter(|title| title.earned).collect();
+        assert_eq!(earned.len(), 155, "the titles their rules grant");
+        assert!(earned.iter().all(|title| title.requirement.is_some()));
+    }
+
     let entity = entry.highest_entity_id() + 1;
     let embedded: Vec<u64> = (0..entry.embedded_entities() as u64)
         .map(|n| entity + 1 + n)

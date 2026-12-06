@@ -778,3 +778,53 @@ async fn a_club_world_is_entered_from_the_window() {
     a.close().await;
     b.close().await;
 }
+
+/// [`accounts`], A's club, and B's like of its world.
+fn liked_club(store: &mut Store) {
+    accounts(store);
+    let club = NewClub {
+        name: "Zq Crew".to_owned(),
+        kind: 0,
+        creator: AccountId(1),
+        primary: true,
+        position: 0,
+        joined_at: 1_000,
+        template: 2,
+    };
+    let made = store.clubs().create(Actor::server(), &club).unwrap();
+    store
+        .likes()
+        .like(AccountId(2), made.club.world, 1_000)
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_liked_club_world_is_requested_by_its_id_and_shows_its_like() {
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(liked_club)),
+        ..Options::default()
+    })
+    .await;
+    let mut admin = harness.admin().await;
+    let clubs: Vec<ClubSummary> = admin.call_as(&Request::ClubList).await.unwrap();
+    let crew = clubs.iter().find(|club| club.name == "Zq Crew").unwrap();
+    let world = i64::try_from(crew.world.0).unwrap();
+    let world = libretrvd::protocol::wire_world_id(world);
+
+    // B, in the hub, asks for the club's world by its id (`RequestSpecificWorld` on its own
+    // 0x2F0) and goes there, a visitor; the world's definition shows B's like.
+    let mut b = login(&harness, GLYPH_B).await;
+    let request = libretrv_client::NetEvent {
+        name: "RequestSpecificWorld".to_owned(),
+        params: vec![Param::Int64(world)],
+        constant: Some(376),
+    };
+    b.send_net_event(&request).await.unwrap();
+    into_club_world(&mut b, 10, 11).await;
+    assert_eq!(b.world_id(), Some(world));
+    let data = wire::WorldData::from_raw(b.world_data().unwrap()).unwrap();
+    let class = libretrvd::protocol::WORLD_DEFINITION_CLASS;
+    let definition = ObjectView::parse(class, &data.world).unwrap();
+    assert_eq!(definition.get(0, 11), Some(Val::Int(1)));
+    b.close().await;
+}

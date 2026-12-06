@@ -224,8 +224,21 @@ roster:
   - {name: affix_spider_brown, prefab: npc/affix_spider_brown}          # OBSERVED aw
   - {name: affix_chicken_shadow, prefab: npc/affix_chicken_shadow}      # OBSERVED aw
   - {name: affix_fae_shadow_caster, prefab: npc/affix_fae_shadow_caster, attack_state: shootattack}  # OBSERVED aw; FACT shooterBasic
+  - {name: affix_bee, prefab: npc/affix_bee}                            # FACT: spawn_bee's summon (mob_tiers.yaml's mods, Bees!)
   - {name: turkey, prefab: npc/turkey}                                  # OBSERVED aw: Turkeytopia
   - {name: turkey_shadow, prefab: npc/turkey_shadow}                    # OBSERVED aw: Turkeytopia's dragon layer
+  # The invaders of data/events.yaml `invasions`: FACT prefabs, ours the picks.
+  - {name: invader_hellbug, prefab: npc/events/hellbug/hellbug_red}
+  - {name: invader_ice_giant, prefab: npc/giant_ice}
+  - {name: invader_yeti, prefab: npc/events/dec2021/daily_snowfest_yeti}
+  - {name: invader_wolf, prefab: npc/events/2023/giant_wolf_alpha}
+  # The standard invader of data/events.yaml `invasions`: FACT prefab (meleeBasic, its 0x56 f6 14); WIKI the Uber
+  # worlds' invader outside the event invasions.
+  - {name: shadow_giant, prefab: npc/giant_shadow}
+  # The hub's critters (`hub_critters` below): FACT prefabs, meleeBasic with a 0x56 f6 of 0, so they never take a
+  # target.
+  - {name: ladybug_noaggro, prefab: npc/beetle_ladybug_noaggro}
+  - {name: shrike_noaggro, prefab: npc/bat_shrike_noaggro}
   # The Shadow Tower's floor types' mobs (shadow_tower.yaml): WIKI names, INFERRED prefabs.
   - {name: shadow_drone, prefab: npc/biped_shadow}
   - {name: shadow_spider, prefab: npc/spider_shadow}
@@ -289,11 +302,32 @@ roster:
   # The Sky Realm's islands' one hostile mob (OBSERVED, 51 seen; FACT the prefab, a meleeBasic with a 5-block search and
   # three moves); its numbers are mob_tiers.yaml's `fixed` row.
   - {name: radiant_giant, prefab: npc/giant_radiant}
+# The hub's critters (libretrv_world::critters), roster mobs that never take a target. OBSERVED cl and tf (the winter
+# hub of 2026-12-05): the same 7 ladybugs and 5 shrikes in both, each `at` where it was seen; each wakes and sleeps as
+# an open-ground resident (tuning.yaml `spawner`). `season`: the data/hub_ground.yaml row of the hub they live in (no
+# other season's hub was seen). `respawn_ms`: how long a killed one's home bears none; ours.
+hub_critters:
+  season: winter
+  respawn_ms: 120000
+  homes:
+    - {mob: ladybug_noaggro, at: [98.5, 86.0, -7.5]}
+    - {mob: ladybug_noaggro, at: [11.5, 83.0, 150.5]}
+    - {mob: ladybug_noaggro, at: [34.5, 88.0, 146.5]}
+    - {mob: ladybug_noaggro, at: [-16.5, 79.0, 106.5]}
+    - {mob: ladybug_noaggro, at: [-37.5, 79.0, 4.5]}
+    - {mob: ladybug_noaggro, at: [151.5, 82.0, 37.5]}
+    - {mob: ladybug_noaggro, at: [-78.5, 79.0, 26.5]}
+    - {mob: shrike_noaggro, at: [-14.5, 81.0, 137.5]}
+    - {mob: shrike_noaggro, at: [-45.5, 80.0, 98.5]}
+    - {mob: shrike_noaggro, at: [74.5, 86.0, -24.5]}
+    - {mob: shrike_noaggro, at: [139.5, 83.0, 7.5]}
+    - {mob: shrike_noaggro, at: [5.5, 85.0, -11.5]}
 # The Good Karma NPCs, not mobs a player fights and not `!spawn`'s: FACT their tags noaggro, noxp and noaffix, their
 # brains wanderer or immobile, team 1 and an adventure source (0x336). OBSERVED aw: born at their tier's health and
 # level like the open ground's mobs, 1 to 5 births in their zones' `*_goodkarma_spawns` layers (the comment's).
 # `layers`: the layers whose zones trvd places one in (libretrv_world::npcs), each the zone the capture saw it born in
-# (OBSERVED); the pirate-hat pebble's isles list no such layer, so trvd places none.
+# (OBSERVED), standing where that layer's points stand when it is a spawn layer (data/spawn_layers.yaml), else on the
+# ground. The isles list no Good Karma layer: the pirate-hat pebble takes their sea floor's (ours, where it was seen).
 good_karma:
   - {name: monkey_martialarts_ore_common, prefab: npc/goodkarma/monkey_martialarts_ore_common, layers: [highlands_goodkarma_spawns]}  # OBSERVED aw: highlands
   - {name: monkey_martialarts_ore_ice, prefab: npc/goodkarma/monkey_martialarts_ore_ice, layers: [tundra_goodkarma_spawns]}        # OBSERVED aw: tundra
@@ -303,6 +337,6 @@ good_karma:
   - {name: monkey_martialarts_plasma, prefab: npc/goodkarma/monkey_martialarts_plasma, layers: [neoncity_goodkarma_spawns]}          # OBSERVED aw: neon city
   - {name: monkey_martialarts_gl_ashen_fern, prefab: npc/goodkarma/monkey_martialarts_gl_ashen_fern, layers: [giantlands_lower_goodkarma_spawns]}  # OBSERVED aw: giantlands' lower level
   - {name: monkey_martialarts_gl_irradiant_powercell, prefab: npc/goodkarma/monkey_martialarts_gl_irradiant_powercell, layers: [giantlands_upper_goodkarma_spawns]}  # OBSERVED aw: giantlands' upper level
-  - {name: pebble_piratehat, prefab: npc/goodkarma/pebble_piratehat}                            # OBSERVED aw: isles sea floor
+  - {name: pebble_piratehat, prefab: npc/goodkarma/pebble_piratehat, layers: [isletreasure_underwaterspawns]}             # OBSERVED aw: isles sea floor
   - {name: pebble_snowman_head, prefab: npc/goodkarma/pebble_snowman_head, layers: [tundra_goodkarma_spawns]}                      # OBSERVED aw: tundra
   - {name: pebble_snowman_body, prefab: npc/goodkarma/pebble_snowman_body, layers: [tundra_goodkarma_spawns]}                      # OBSERVED aw: tundra

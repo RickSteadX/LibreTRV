@@ -2061,6 +2061,7 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
                 mobs: true,
                 density: 1.0,
                 skulls: SkullShares::NONE,
+                outposts: Vec::new(),
             };
             rows.insert(Biome::Highlands, row);
             (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
@@ -2241,6 +2242,7 @@ fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_wate
                 air: None,
                 mobs: true,
                 skulls: SkullShares::NONE,
+                outposts: Vec::new(),
             };
             rows.insert(Biome::Isles, row);
         });

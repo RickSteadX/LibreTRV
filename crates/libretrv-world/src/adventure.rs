@@ -58,8 +58,11 @@ pub mod harvest;
 pub mod lots;
 pub mod ore;
 mod overlay;
+pub mod pools;
 mod seats;
 mod shapes;
+/// The exe's soil tree, which the hub's generated ground reads too ([`crate::hub_ground`]).
+pub(crate) use shapes::toolbox::soil::tree as soil_tree;
 pub mod shrines;
 pub mod sky;
 pub mod spaced;
@@ -651,6 +654,8 @@ pub struct AdventureGround {
     under_reach: i32,
     /// For the Sky Realm, its water ([`sky::water`]), if it pours.
     water: Option<Arc<sky::water::Water>>,
+    /// For a land world, its fishing pools ([`pools`]), if it lays them.
+    pools: Option<Arc<pools::LandPools>>,
     /// Its starting zones' spawn shrines ([`shrines`]).
     shrines: Arc<shrines::Shrines>,
 }
@@ -1178,6 +1183,7 @@ impl AdventureGround {
             ore_rise: 0,
             under_reach: CAVE_DEPTH,
             water: None,
+            pools: None,
             shrines: Arc::default(),
         };
         ground.ore_reaches();
@@ -2642,6 +2648,9 @@ impl AdventureGround {
             return cell;
         }
         let mut profile = self.profile_alone(x, z);
+        if let Some(pool) = self.pool_cell(&profile, x, y, z) {
+            return pool;
+        }
         if y <= profile.height {
             if self.roots(&profile, y)
                 && let Some(root) =
@@ -2798,6 +2807,55 @@ impl AdventureGround {
     /// over its ground and its liquid, out of its runs.
     fn overlaid(profile: &Profile, y: i32) -> bool {
         y > profile.height.max(profile.water) && y < 256 && !profile.layers.in_add(y)
+    }
+
+    /// The ground with the land world's fishing pools `pools` laid ([`pools`]); the Sky Realm's
+    /// are its water's ([`sky::water`]).
+    #[must_use]
+    pub fn with_pools(mut self, pools: pools::LandPools) -> Self {
+        if self.sky.is_none() {
+            self.pools = Some(Arc::new(pools));
+        }
+        self
+    }
+
+    /// The fishing pools ([`pools`]) in the box from `low` to `high` (block columns, both
+    /// inclusive).
+    #[must_use]
+    pub fn pools_in(&self, low: [i32; 2], high: [i32; 2]) -> Vec<pools::Pool> {
+        match &self.pools {
+            Some(pools) if self.sky.is_none() => {
+                pools.laid_in(self, u64::from(self.world.seed), low, high)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The fishing pool's cell at `(x, y, z)`, `profile` its column's, if one stands there: only
+    /// a surface cell of a liquid its zone lays pools in looks for one.
+    fn pool_cell(&self, profile: &Profile, x: i32, y: i32, z: i32) -> Option<Cell> {
+        let pools = self.pools.as_ref()?;
+        let zone = &self.recipe.zones[self.zone_at(x, z)?];
+        let kind = profile.cell(y).kind;
+        let liquids = pools.liquids(&zone.layers);
+        if !liquids.iter().any(|liquid| liquid.still() == kind) || profile.cell(y + 1).kind != 0 {
+            return None;
+        }
+        let laid = self.pools_in([x, z], [x, z]);
+        laid.into_iter()
+            .find(|pool| pool.at[1] == y)
+            .map(|pool| pool.cell)
+    }
+
+    /// Whether a fishing pool may stand on the block column `(x, z)`: off the spawn's plateau, a
+    /// lot and a dungeon's ground.
+    fn pool_ground(&self, x: i32, z: i32) -> bool {
+        let (dx, dz) = (
+            f64::from(x) + 0.5 - self.spawn[0],
+            f64::from(z) + 0.5 - self.spawn[1],
+        );
+        let clear = PLATEAU_RADIUS + PLATEAU_RAMP;
+        dx * dx + dz * dz > clear * clear && !self.cleared(x, z)
     }
 
     /// The cell of the harvest layers' plant at `(x, y, z)`, in a cave's covered air when `cave`,
@@ -3138,6 +3196,22 @@ impl AdventureGround {
                 }
             }
         }
+        // The fishing pools in the liquids' surfaces ([`pools`]), over whatever stood there.
+        for pool in self.pools_in(origin, top) {
+            // Within the column: the conversions are exact.
+            let (x, z) = (
+                (pool.at[0] - origin[0]) as usize,
+                (pool.at[2] - origin[1]) as usize,
+            );
+            let key = (x, z, pool.at[1]);
+            if key.2 > profiles[x * edge + z].height {
+                grown.insert(key, pool.cell);
+            } else {
+                rooted.insert(key, pool.cell);
+            }
+            harvested.retain(|(at, _)| *at != key);
+            harvested.push((key, pool.body.to_vec()));
+        }
         // The dungeons' cells over all of it, and the records they carry (no two dungeons meet).
         let mut built: PointMap<(usize, usize, i32), Cell> = PointMap::default();
         let mut carried = Vec::new();
@@ -3354,6 +3428,10 @@ impl AdventureGround {
         if let Some(water) = &self.water {
             profile.push_str(&format!(" water={:016x}", water.rule().digest()));
         }
+        let zones = || self.recipe.zones.iter().map(|zone| zone.layers.as_slice());
+        if let Some(pools) = self.pools.as_ref().filter(|pools| pools.lists_any(zones())) {
+            profile.push_str(&format!(" pools={:016x}", pools.digest()));
+        }
         profile
     }
 
@@ -3536,6 +3614,32 @@ impl HarvestGround for AdventureGround {
                 })
             }
         }
+    }
+}
+
+impl pools::PoolGround for AdventureGround {
+    fn zone_layers(&self, x: i32, z: i32) -> Option<(&[&'static str], &str)> {
+        let zone = &self.recipe.zones[self.zone_at(x, z)?];
+        Some((&zone.layers, &zone.official?.path))
+    }
+
+    fn surface(&self, liquid: shapes::LiquidKind, x: i32, z: i32) -> Option<i32> {
+        if !self.pool_ground(x, z) {
+            return None;
+        }
+        let profile = self.profile_alone(x, z);
+        let still = liquid.still();
+        (1..255)
+            .rev()
+            .find(|&y| profile.cell(y).kind == still && profile.cell(y + 1).kind == 0)
+    }
+
+    fn surface_at(&self, liquid: shapes::LiquidKind, x: i32, y: i32, z: i32) -> bool {
+        if !self.pool_ground(x, z) {
+            return false;
+        }
+        let profile = self.profile_alone(x, z);
+        profile.cell(y).kind == liquid.still() && profile.cell(y + 1).kind == 0
     }
 }
 

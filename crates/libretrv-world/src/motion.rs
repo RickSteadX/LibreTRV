@@ -357,7 +357,14 @@ impl<'a> Blocks<'a> {
         {
             return Some(cell);
         }
-        block_cell(self.catalog, self.block_at(pos))
+        let cell = block_cell(self.catalog, self.block_at(pos))?;
+        // An edit's own data word (a turned or pressed block, crate::instance's cell words).
+        Some(
+            match self.edits.word(pos).filter(|_| pos.is_in(self.bounds)) {
+                Some(data) => Cell { data, ..cell },
+                None => cell,
+            },
+        )
     }
 
     /// The cell the client is shown at `pos` in the variant in force ([`Blocks::cell_at`]).

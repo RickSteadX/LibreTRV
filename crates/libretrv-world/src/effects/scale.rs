@@ -10,7 +10,11 @@
 //!
 //! The scale 0x156, the class 0x2BC derives from: its s1.f3 times its holder's 0x2E f4, 0x2A f0 and
 //! shape from its start to its end (FACT `FUN_140736f10`, `FUN_140737100`). No capture has one, so
-//! a player's size and box go to those who see it as a growth's do. Its capsule, which the client
+//! a player's size and box go to those who see it as a growth's do. One with s1 f6 (the Ego
+//! Potion's `effects/effect_head_big`, 3 for 60 s) leaves the body be and scales the float at
+//! +0x178 of its holder's attachments 0x178 instead, then redoes its head 0xDC (FACT, the same
+//! functions); trvd takes that float for 0x178 f2, the head's scale its skin gives (INFERRED, the
+//! costume's reading), and tells a player's to those who see it, a non-player's not (ours). Its capsule, which the client
 //! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on any holder
 //! (ours): on another than a player, a minion from its 0x20E's upgrade among them, its drawn size
 //! goes to those told of it as a 0x2BC's does, its add untold as every 0x156's; a minion's swings
@@ -88,7 +92,20 @@ impl Sim {
         if effect.component != RESIZE_COMPONENT {
             return;
         }
-        let (holder, factor) = (effect.holder, self.size_factor(effect.holder));
+        let holder = effect.holder;
+        if effect.state.head_scale.is_some() {
+            if self.ents.session.contains_key(&holder) {
+                let factor = self.effects.on(holder);
+                let factor = factor.filter_map(|held| held.state.head_scale).product();
+                let told = WorldEvent::PlayerHeadResized {
+                    player: holder,
+                    factor,
+                };
+                events.extend(self.to_viewers(holder, &told));
+            }
+            return;
+        }
+        let factor = self.size_factor(holder);
         let told = if self.ents.session.contains_key(&holder) {
             WorldEvent::PlayerResized {
                 player: holder,
@@ -109,10 +126,15 @@ impl Sim {
         factors.product()
     }
 
-    /// `entity`'s drawn size at the factor `factor` (module docs); `None` for one born of no
-    /// prefab.
-    fn scaled(&self, entity: EntityId, factor: f32) -> Option<WorldEvent> {
-        let prefab = self.prefab_of(entity)?;
+    /// `entity`'s drawn size at the factor `factor` (module docs), an ally's of its NPC prefab;
+    /// `None` for one born of no prefab.
+    pub(crate) fn scaled(&self, entity: EntityId, factor: f32) -> Option<WorldEvent> {
+        let npc = self
+            .ents
+            .ally
+            .get(&entity)
+            .map(|follow| follow.npc.as_str());
+        let prefab = (self.prefab_of(entity)).or_else(|| self.content.prefabs.get(npc?))?;
         let capsule = prefab.rigid_body.as_ref().and_then(|body| body.capsule);
         Some(WorldEvent::Scaled {
             entity,

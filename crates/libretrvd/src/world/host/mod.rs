@@ -80,6 +80,7 @@ use libretrv_store::{
 use libretrv_world::abilities::{AbilityInput, CLASS_WORN, PickedBy, engine_begins};
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::adventure::Decorations;
+use libretrv_world::adventure::pools::LandPools;
 use libretrv_world::adventure::sky::water::WaterRule;
 use libretrv_world::attack::{AttackReach, converter_tool};
 use libretrv_world::combat::MeleeReach;
@@ -90,6 +91,9 @@ use libretrv_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
 use libretrv_world::locks::{EARNED, Souls};
 use libretrv_world::loot::ItemStack;
 use libretrv_world::loot::LootDrop;
+use libretrv_world::nets::NetRefusal;
+use libretrv_world::placement_rules::AT_MAX_GARDENING;
+use libretrv_world::progress::Track;
 use libretrv_world::sockets::HeldSwap;
 use libretrv_world::tower::{Clears, Difficulty, Times, Tower, TowerData};
 use libretrv_world::wear::BlockTool;
@@ -100,7 +104,7 @@ use libretrv_world::{
     PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId, ShellTemplate,
     StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
 };
-use libretrv_world::{InitialArea, InstanceSetup, Rest, npcs};
+use libretrv_world::{InitialArea, InstanceSetup, RejectReason, Rest, npcs};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 
@@ -110,8 +114,8 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
-    self, Catalog, Equippable, EventSchedule, HubEntry, Look, MobCatalog, Override, OwnIds, Pick,
-    PlayerProfile, Schedule, boat_mappings, tower_update,
+    self, Calendar, Catalog, Equippable, EventSchedule, HubEntry, Look, MobCatalog, Override,
+    OwnIds, Pick, PlayerProfile, Schedule, boat_mappings, tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -121,8 +125,13 @@ mod admin;
 mod adventures;
 mod badges;
 mod barbershop;
+mod battle;
 mod boards;
+mod broadcasts;
+mod calendar;
+mod carry;
 mod challenges;
+mod chaos_factor;
 pub(crate) use barbershop::HeadEdit;
 pub(crate) use challenges::ChallengeRefusal;
 mod claims;
@@ -133,14 +142,18 @@ mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 pub(crate) use club_fixtures::{FixtureBlueprints, wanted_blueprints as wanted_fixture_blueprints};
 pub(crate) use clubs::CardTake;
+pub(crate) use renames::ItemRename;
 mod contests;
 pub(crate) use contests::Contests;
 pub(crate) use golden_thread::{GoldenThreadChange, begins_in_tutorial};
+pub(crate) use motion::{EXCUSE_INTERACTION, EXCUSE_TELEPORT};
+pub(crate) use prefs::FlagChange;
 pub(crate) use progression::ProgressionRefused;
 pub(crate) use star_bar::DailySet;
 pub(crate) use subclass::SubclassRefused;
 pub(crate) use tomes::TomeSet;
 mod collections;
+pub(crate) use collections::AllyLookKind;
 mod crafting;
 mod daily_bonus;
 mod deals;
@@ -149,23 +162,32 @@ mod doublers;
 mod encode;
 mod flask;
 mod forge;
+mod forms;
 mod garden;
 mod golden_thread;
+mod likes;
 mod lootbox;
 mod mapdata;
 mod market;
 mod merchants;
 mod minigame;
+mod motion;
 mod new_player;
 mod outbox;
+mod paragon;
 mod plots;
+mod prefs;
 mod progress;
 mod progression;
+mod pvp;
+pub(crate) use pvp::{MatchSetup, OpenMatch, PvpRefusal};
+mod renames;
 mod star_bar;
 mod starter;
 mod subclass;
 mod tally;
 pub(crate) mod terraform;
+mod titles;
 mod tomes;
 mod trade;
 mod unlocks;
@@ -178,6 +200,7 @@ pub(crate) use admin::{
     ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
     Whereabouts, WorldSwitch,
 };
+pub(crate) use broadcasts::{PhoneRefusal, PhoneUse, TOO_SPAMMY_KEY};
 pub(crate) use deconstruct::{Deconstruct, Operation};
 use encode::Via;
 pub(crate) use encode::class_switch_update;
@@ -190,8 +213,8 @@ pub(crate) use outbox::{
     Outbox, OutboxReader, Pushed, map_outbox, outbox,
 };
 pub(crate) use progress::{
-    DEVELOPER_PRIVILEGE, MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal,
-    STAFF_PRIVILEGE,
+    DEVELOPER_PRIVILEGE, MasteryMade, PLAYER_PRIVILEGE, PRIVILEGE_KEY, ProgressMade,
+    ProgressRefusal, STAFF_PRIVILEGE,
 };
 pub(crate) use tally::{DRAGONS, SOULS_ROW, row_name};
 pub(crate) use wallet::ClassBought;
@@ -273,6 +296,10 @@ pub(crate) struct Tick {
     position: Position,
     /// The client's velocity, if plausible ([`MAX_SPEED`]).
     velocity: Option<[f32; 3]>,
+    /// The client's clock at the update, which a `Correct` repeats.
+    time: f64,
+    /// Whether a teleport, a respawn or an interaction just before excuses a far move (`motion`).
+    excused: bool,
     /// When its `MovementUpdate` arrived.
     arrived: Instant,
     _slot: TickSlot,
@@ -281,6 +308,13 @@ pub(crate) struct Tick {
 impl Tick {
     pub(crate) fn arrived(&self) -> Instant {
         self.arrived
+    }
+
+    /// This tick, its move excused when `excused` (`motion`).
+    #[must_use]
+    pub(crate) fn excused(mut self, excused: bool) -> Self {
+        self.excused = excused;
+        self
     }
 }
 
@@ -309,6 +343,8 @@ impl TickGate {
             session,
             position: Position::new(x, y, z),
             velocity: plausible_velocity(update.velocity),
+            time: update.time,
+            excused: false,
             arrived: Instant::now(),
             _slot: TickSlot(Arc::clone(&self.0)),
         })
@@ -382,9 +418,9 @@ pub(crate) struct AdventureGrounds {
     /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
     /// them no shrine stands.
     pub(crate) shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
-    /// The live events (`world.live_events`), in force in its zones
-    /// ([`AdventureGround::with_events`]).
-    pub(crate) live_events: Arc<[String]>,
+    /// The event calendar, whose live events at a world's making are in force in its zones
+    /// ([`AdventureGround::with_events`]) and its dungeons' draw.
+    pub(crate) calendar: Arc<Calendar>,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
     /// The size of its ore nodes, the config's in place of data/tuning.yaml's.
@@ -424,7 +460,7 @@ impl AdventureGrounds {
             arrival: None,
             marker: None,
             shrines: None,
-            live_events: Arc::new([]),
+            calendar: Arc::new(Calendar::off()),
             stream: StreamSettings::default(),
             ore_scale: None,
             pool: None,
@@ -456,9 +492,11 @@ impl AdventureGrounds {
         content: &WorldContent,
     ) -> Result<ColumnTerrain, WorldError> {
         let scale = (self.ore_scale).unwrap_or(content.data.tuning().ore.node_scale);
+        // The events on at its making, the entry's too (`crate::world::adventure_entry`).
+        let live = self.calendar.live_at(crate::tower::now_ms());
         let mut ground = AdventureGround::new(world, self.template.clone())?
             .with_ore_scale(scale)
-            .with_events(&self.live_events);
+            .with_events(&live);
         if let Some((kit, source)) = self.arrival.as_ref().filter(|_| world.realm == Realm::Sky) {
             ground = match ground
                 .clone()
@@ -479,7 +517,7 @@ impl AdventureGrounds {
         }
         let ground = ground
             .with_decorations(Arc::clone(&self.decorations))
-            .with_dungeons(self.dungeons.clone())
+            .with_dungeons(self.dungeons.for_events(&live))
             .with_placed(placed.iter().map(|row| {
                 (
                     libretrv_world::zones::Hex::new(row.q, row.r),
@@ -487,7 +525,8 @@ impl AdventureGrounds {
                 )
             }))
             .with_lots(&content.data)
-            .with_water(WaterRule::of(&content.data, &content.blocks));
+            .with_water(WaterRule::of(&content.data, &content.blocks))
+            .with_pools(LandPools::of(&content.data, &content.blocks));
         let spawn = ground.spawn_column();
         let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
         Ok(self.pooled(ColumnTerrain::from_set(set, &content.blocks, spawn)?))
@@ -603,6 +642,10 @@ pub(crate) struct HostRecipe {
     pub(crate) void_rescue: libretrv_world::void_rescue::VoidRescue,
     /// `world.shed_on_rest` ([`WorldHost::fell_asleep`]).
     pub(crate) shed_on_rest: bool,
+    /// `world.chaos_forge_event` ([`WorldHost::set_chaos_forge_event`]).
+    pub(crate) chaos_forge_event: bool,
+    /// `world.snap_back` (`motion`).
+    pub(crate) snap_back: bool,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
@@ -612,6 +655,8 @@ pub(crate) struct HostRecipe {
     pub(crate) trips: UnboundedSender<crate::travel::Trip>,
     /// Where the clubs whose fixtures a host changed go ([`crate::clubs::serve_fixture_news`]).
     pub(crate) club_news: UnboundedSender<libretrv_store::ClubId>,
+    /// Where the lines for every player go ([`crate::broadcasts::serve`]).
+    pub(crate) shouts: crate::broadcasts::Shouts,
     /// The Loot Collector's records, shared by every host
     /// ([`libretrv_world::Registry::share_logs`]).
     pub(crate) logs: libretrv_world::deconstruct::SharedLogs,
@@ -626,6 +671,8 @@ pub(crate) struct HostRecipe {
     /// cell for every host.
     pub(crate) schedule: Arc<Schedule>,
     pub(crate) challenge_override: Arc<Mutex<Override>>,
+    /// The PvP match whose lobby the hub's portal leads to, one cell for every host (`pvp`).
+    pub(crate) pvp_open: Arc<Mutex<Option<OpenMatch>>>,
     /// The live events, built once at the start from the hub entry's; `None` without them.
     pub(crate) live_events: Option<Arc<EventSchedule>>,
     /// The coin games trvd plays, `None` without the dungeon archive.
@@ -656,6 +703,8 @@ impl HostRecipe {
         host.registry.set_void_rescue(self.void_rescue);
         host.registry.set_item_limits(self.entry.item_limits());
         host.shed_on_rest = self.shed_on_rest;
+        host.set_chaos_forge_event(self.chaos_forge_event);
+        host.snap_back = self.snap_back;
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
         host.set_contests(store, self.contests.clone());
@@ -667,10 +716,12 @@ impl HostRecipe {
         }
         host.set_trips(self.trips.clone());
         host.set_club_news(self.club_news.clone());
+        host.set_shouts(self.shouts.clone());
         host.registry.share_logs(self.logs.clone());
         host.registry.share_served(self.served.clone());
         host.set_schedule(Arc::clone(&self.schedule));
         host.share_challenge_override(Arc::clone(&self.challenge_override));
+        host.pvp_open = Arc::clone(&self.pvp_open);
         host.set_live_events(self.live_events.clone());
         host.set_minigames(self.minigames.clone());
         host.set_telemetry(Arc::clone(&self.telemetry));
@@ -731,16 +782,31 @@ pub(crate) struct HostedWorld {
     /// The world services its entry adds to the hub's: a club's world's chests
     /// ([`WorldHost::club_services`]), a coin game's game and scoreboard.
     pub(crate) services: Vec<crate::world::content::ServiceEntity>,
-    /// For a coin game's world, its map (the table's path), which its entry's definition gives
+    /// For a coin game's or a PvP match's world, its map, which its entry's definition gives
     /// ([`crate::world::minigame_entry`]).
-    pub(crate) map: Option<String>,
-    /// For a run's world, its Pinnacle's pad and zone name
+    pub(crate) map: Option<GameMap>,
+    /// For a run's world, its Pinnacle's pad, zone name and lighting
     /// ([`libretrv_world::pads::Pads::pinnacle_zone`]), which its entry's definition gives.
-    pub(crate) pinnacle: Option<(usize, String)>,
+    pub(crate) pinnacle: Option<libretrv_world::tower::PinnacleZone>,
     /// For a club's world, its terraformed zones (`libretrv_world::terraform`), which its entry's
     /// definition lists.
     pub(crate) terraformed: Vec<libretrv_world::club_world::ClubZone>,
 }
+
+/// A coin game's or a PvP match's map and look, for its entry ([`crate::world::minigame_entry`]).
+#[derive(Debug, Clone)]
+pub(crate) struct GameMap {
+    /// The map's path: the challenge table's, or the archive's for a match.
+    pub(crate) path: String,
+    /// A PvP match's scenario key and display name; `None` for a coin game.
+    pub(crate) pvp: Option<[String; 2]>,
+    /// Its `pvpteams` teams.
+    pub(crate) teams: Vec<crate::protocol::minigames::Team>,
+}
+
+/// The client's text of placement bit 0x04 (FACT, "There is a limit to how many plants can be
+/// placed in a club").
+const MAX_GARDENING: &str = "$PlaceableNotWhenAtMaxGardening";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's chosen collectables:
 /// an object from the `KCollectionType` (as text) to the key (`WorldHost::equip`).
@@ -969,6 +1035,8 @@ struct Member {
     slot_swaps: Vec<HeldSwap>,
     /// The polymorph its player wore when its look was last told ([`WorldHost::follow_form`]).
     form: Option<Polymorph>,
+    /// The key of the conveyance form its player holds ([`WorldHost::start_form`]).
+    shape: Option<String>,
     /// What its fuel pickers were last told to play, by key, none when absent
     /// ([`WorldHost::follow_fuel_picks`]).
     fuel_picks: BTreeMap<String, String>,
@@ -990,6 +1058,15 @@ struct Member {
     emblems: [String; 2],
     /// The styles it put over its gear, as the store keeps them ([`STYLES_KEY`]).
     styles: Styles,
+    /// The looks it put on its ally by class, as the store keeps them (`collections`'s
+    /// [`collections::ALLY_LOOKS_KEY`]).
+    ally_looks: BTreeMap<i64, crate::world::content::AllyLook>,
+    /// Its Recently Acquired and Recently Equipped lists, as the store keeps them (`collections`'s
+    /// [`collections::RECENT_KEY`]).
+    recent: crate::world::content::RecentLists,
+    /// The geode companions its bags took that it had not earned, collected at the next think
+    /// ([`WorldHost::collect_companions`]).
+    companions: Vec<String>,
     /// Its classes' barbershop heads, as the store keeps them (`barbershop`'s
     /// [`barbershop::HEADS_KEY`]), and the head its open preview has chosen so far.
     heads: (
@@ -1008,13 +1085,15 @@ struct Member {
     /// through a glide), which its bar keeps showing and owns until the ride ends, whatever its
     /// account's ownership says (`collections`).
     ride_pin: Vec<(i64, String)>,
-    /// The launcher on its bar while it rides that conveyance ([`PlayerProfile::launcher`]).
-    launcher: Option<Equippable>,
+    /// The launchers on its bar while it rides that conveyance ([`PlayerProfile::launchers`]).
+    launchers: Vec<Equippable>,
     /// The block converters that conveyance gives it, which wear what it passes
     /// ([`WorldHost::ride`]).
     converters: Vec<BlockConverter>,
     /// The riding abilities of that conveyance that water or harvest what it passes (`garden`).
     tenders: Vec<garden::Tender>,
+    /// The tenders its chosen ally's effects give it, ridden or not (`garden`).
+    ally_tenders: Vec<garden::Tender>,
     /// Its watering can's or Insta-Grower's hold under way (`garden`).
     hold: Option<garden::Hold>,
     /// The particle mappings of the boat it sails ([`PlayerProfile::boat`]).
@@ -1029,14 +1108,22 @@ struct Member {
     look: Option<Look>,
     /// Its TRV mastery, as the store keeps it (`progress::MASTERY_KEY`).
     mastery: libretrv_world::progress::Mastery,
+    /// Its Geode mastery, as the store keeps it (`progress::GEODE_MASTERY_KEY`).
+    geode_mastery: libretrv_world::progress::Mastery,
+    /// Its Battle Level, as the store keeps it (`progress::BATTLE_MASTERY_KEY`).
+    battle_mastery: libretrv_world::progress::Mastery,
     /// Its loot-all rarity, as the store keeps it ([`LOOT_RARITY_KEY`]): `Loot (0)` takes gear
     /// from it up.
     loot_rarity: i64,
+    /// Its class list's sort, as the store keeps it (`progress::CLASS_SORT_KEY`).
+    class_sort: i64,
     /// Its privilege level, as the store keeps it (`progress::PRIVILEGE_KEY`); 0 a player's.
     privilege: i64,
     /// When its account's Patron ends, Unix milliseconds by the registry's wall clock
     /// ([`WorldHost::patron_at_join`]); `None` when it is no Patron.
     patron: Option<i64>,
+    /// Its Chaos Factor, as the store keeps it (`chaos_factor::CHAOS_FACTOR_KEY`).
+    chaos_factor: chaos_factor::ChaosRecord,
     /// Its Star Bar, as the store keeps it (`star_bar::STAR_BAR_KEY`), on its day; `None` when the
     /// stored one did not read, its chests then giving it nothing ([`WorldHost::chest_rewards`]).
     star_bar: Option<star_bar::StarBar>,
@@ -1053,6 +1140,9 @@ struct Member {
     adventurer: Option<libretrv_world::adventures::Adventurer>,
     /// Whether play moved its adventures since they were last written.
     adventures_moved: bool,
+    /// Where it last moved and the blocks walked since its last `walk` step
+    /// ([`WorldHost::walked`]).
+    walk: Option<([f32; 3], f32)>,
     /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
     /// not run or the stored days did not read, its window then shut.
     new_player: Option<protocol::LoginDays>,
@@ -1098,6 +1188,15 @@ struct Member {
     market: market::MarketView,
     /// The fixture buffs of its primary club it was last given (`club_fixtures`).
     club_buffs: Vec<libretrv_content::tables::Modifier>,
+    /// The fixture effects beyond buffs it last wore (`club_fixtures`,
+    /// [`libretrv_world::abilities::FIXTURE_WORN`]).
+    club_worn: Vec<String>,
+    /// Its titles and name colours, as the store keeps them (`titles`).
+    titles: titles::Held,
+    /// The flags its client set, as the store keeps them (`prefs`).
+    flags: crate::world::content::ClientFlags,
+    /// Its movement checks in this world (`motion`).
+    moves: motion::MoveCheck,
 }
 
 /// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
@@ -1105,6 +1204,24 @@ const WORLD: &str = "world";
 const MAP_DATA: &str = "map-data";
 
 impl Member {
+    /// Its mastery of `track`.
+    fn track(&self, track: Track) -> libretrv_world::progress::Mastery {
+        match track {
+            Track::Trv => self.mastery,
+            Track::Geode => self.geode_mastery,
+            Track::Pvp => self.battle_mastery,
+        }
+    }
+
+    /// Its mastery of `track`, to change.
+    fn track_mut(&mut self, track: Track) -> &mut libretrv_world::progress::Mastery {
+        match track {
+            Track::Trv => &mut self.mastery,
+            Track::Geode => &mut self.geode_mastery,
+            Track::Pvp => &mut self.battle_mastery,
+        }
+    }
+
     /// Adds what it counted since the last call to `world`'s traffic.
     fn count_into(&mut self, world: &mut WorldTraffic) {
         world.add(&WorldTraffic {
@@ -1222,6 +1339,11 @@ pub(crate) struct WorldHost {
     catalog: Option<Arc<Catalog>>,
     /// Whether the players were last told a flash deal is live ([`WorldHost::tell_flash`]).
     flash: bool,
+    /// What the NPC stores' clock last saw ([`WorldHost::follow_store_clock`]).
+    store_clock: merchants::StoreClock,
+    /// The hub entries' store catalogs by prefab, read at their first use
+    /// ([`WorldHost::hub_stores`]).
+    hub_stores: std::sync::OnceLock<merchants::HubStores>,
     /// How many times the store's books had changed when the players were last told
     /// ([`WorldHost::tell_store`]); `None` before the first tick.
     store_changes: Option<usize>,
@@ -1251,6 +1373,9 @@ pub(crate) struct WorldHost {
     boards_end: Option<i64>,
     /// Whether falling asleep sheds the worlds' ground caches ([`WorldHost::fell_asleep`]).
     shed_on_rest: bool,
+    /// Whether an impossible teleport is put back (`world.snap_back`, `motion`); off in the
+    /// host's tests.
+    snap_back: bool,
     rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
     prunes_boards: bool,
     /// The contests it lists and pays and since when they pay, `None` while they are off
@@ -1268,12 +1393,32 @@ pub(crate) struct WorldHost {
     /// The live events, which each entry shows at its time and a craft is checked by
     /// ([`WorldHost::set_live_events`]); `None` without the entry's, when no event is on.
     live_events: Option<Arc<EventSchedule>>,
+    /// The event calendar, what it has on today ([`WorldHost::follow_calendar`]), the hub
+    /// entry's invasion service, which warns of each invader, and the worlds (with their seeds)
+    /// whose invasion is decided (`calendar`).
+    calendar: Arc<Calendar>,
+    today: content::Today,
+    /// The wall time the host first followed the calendar, Unix ms: the cleanup lists dated
+    /// before it are not run (`calendar`).
+    calendar_since: Option<i64>,
+    invasion_service: Option<u64>,
+    invasions_decided: HashSet<(WorldId, Option<i64>)>,
+    /// Whether the Chaos Forge's weekly event is on ([`WorldHost::set_chaos_forge_event`]).
+    chaos_forge_event: bool,
     /// The coin games trvd plays, `None` without the dungeon archive
     /// ([`WorldHost::set_minigames`]), the game of each coin game's world here, and the portal
     /// the hub here stands for its challenge (`minigame`).
     minigames: Option<Arc<crate::world::content::Minigames>>,
     games: HashMap<WorldId, minigame::Game>,
     minigame_portal: Option<Option<String>>,
+    /// The PvP match of each match's world here, the cell naming the one whose lobby the hub's
+    /// portal leads to, and the portal the hub here stands for it (`pvp`).
+    matches: HashMap<WorldId, pvp::Match>,
+    pvp_open: Arc<Mutex<Option<OpenMatch>>>,
+    pvp_portal: Option<Option<String>>,
+    /// The yearly events whose daily adventures the players and the hub here were last shown
+    /// (`adventures`).
+    events_shown: adventures::EventsShown,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
     telemetry: Arc<crate::telemetry::Telemetry>,
@@ -1285,6 +1430,8 @@ pub(crate) struct WorldHost {
     /// Where the clubs whose fixtures this host changed go, for `crate::clubs` to tell their
     /// members ([`WorldHost::set_club_news`]); none in a test.
     club_news: Option<UnboundedSender<libretrv_store::ClubId>>,
+    /// Where the lines for every player go ([`WorldHost::set_shouts`]); none in a test.
+    shouts: Option<crate::broadcasts::Shouts>,
     /// The end of the rent period the fixture buffs were last given for (`club_fixtures`).
     fixture_period_end: Option<i64>,
     /// The last think's phases (inbox, worlds, route, flush) and the engine events it routed,
@@ -1292,6 +1439,11 @@ pub(crate) struct WorldHost {
     last_think: ([std::time::Duration; 4], usize),
     /// The columns the worlds had made at the last metrics copy, while telemetry is on.
     columns_at_copy: u64,
+    /// The titles of the hub entry's `TitleService` (`titles`).
+    titles: Arc<libretrv_content::tables::TitleBook>,
+    /// Each loaded world's ended quests, by quest entity id: their cell and region shape, as 0xC6
+    /// f6 lists them (`golden_thread`'s `note_quest_end`).
+    quests_done: HashMap<libretrv_store::WorldId, BTreeMap<u64, ([i32; 3], i64)>>,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -1454,6 +1606,7 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         | WorldEvent::Knockout { victim, .. } => Some(victim.0),
         WorldEvent::Healed { target, .. } => Some(target.0),
         WorldEvent::RespawnAllowed { entity }
+        | WorldEvent::RespawnHeld { entity }
         | WorldEvent::PlayerRespawned { entity, .. }
         | WorldEvent::PlayerTaken { entity, .. } => Some(entity.0),
         WorldEvent::LiquidChanged { player, .. }
@@ -1500,6 +1653,7 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::ColumnsDue { .. } => "columns due",
         WorldEvent::PlayerDied { .. } => "player died",
         WorldEvent::RespawnAllowed { .. } => "respawn allowed",
+        WorldEvent::RespawnHeld { .. } => "respawn held",
         WorldEvent::PlayerRespawned { .. } => "player respawned",
         WorldEvent::PlayerTaken { .. } => "player taken",
         WorldEvent::InventoryChanged { .. } => "inventory changed",
@@ -1570,6 +1724,8 @@ impl WorldHost {
         classes
             .check(&world_content.classes)
             .map_err(|error| WorldError::InvalidConfig(error.to_string()))?;
+        let calendar = Arc::clone(&adventure.calendar);
+        let invasion_service = entry.service_holding(protocol::INVASION_COMPONENT);
         let mut flat = FlatWorlds::new(&world_content.blocks)?;
         flat.hub.config.interest_radius = interest_radius;
         flat.adventure.config.interest_radius = interest_radius;
@@ -1720,6 +1876,7 @@ impl WorldHost {
         let boards = boards::Boards::new(&registry.content().leaderboards, &BTreeSet::new());
         let boards = Arc::new(boards);
         let badge_recipes = badges::badge_recipes(registry.content());
+        let titles = Arc::new(Self::read_titles(&entry));
         let host = Self {
             registry,
             classes,
@@ -1748,10 +1905,13 @@ impl WorldHost {
             tower: None,
             trips: None,
             club_news: None,
+            shouts: None,
             fixture_period_end: None,
             terraforms: terraform::Terraforms::default(),
             catalog: None,
             flash: false,
+            store_clock: merchants::StoreClock::default(),
+            hub_stores: std::sync::OnceLock::new(),
             store_changes: None,
             think_phases: ThinkPhases::default(),
             tallies_due: None,
@@ -1763,6 +1923,7 @@ impl WorldHost {
             boards,
             boards_end: None,
             shed_on_rest: false,
+            snap_back: false,
             rankings: HashMap::new(),
             prunes_boards: false,
             contests: None,
@@ -1772,15 +1933,27 @@ impl WorldHost {
             challenge_override: Arc::default(),
             challenge_runs: HashMap::new(),
             live_events: None,
+            calendar,
+            today: content::Today::default(),
+            calendar_since: None,
+            invasion_service,
+            invasions_decided: HashSet::new(),
+            chaos_forge_event: false,
             minigames: None,
             games: HashMap::new(),
             minigame_portal: None,
+            matches: HashMap::new(),
+            pvp_open: Arc::default(),
+            pvp_portal: None,
+            events_shown: adventures::EventsShown::default(),
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
             clubs: None,
             club_posts: None,
             last_think: Default::default(),
             columns_at_copy: 0,
+            titles,
+            quests_done: HashMap::new(),
         };
         Ok(host)
     }
@@ -2034,6 +2207,8 @@ impl WorldHost {
             );
             self.leave(store, stale);
         }
+        // What the calendar has on: the cleanup at the registry's join, the bonuses at the seed.
+        self.follow_calendar(Instant::now());
         // A fresh account goes on the new-account start first, so that everything the join
         // reads sees its marker (libretrv_world::new_start).
         self.registry.on_new_start(store, join.account)?;
@@ -2068,16 +2243,25 @@ impl WorldHost {
             .with_progress(self.stored_progress(store, join.account))
             .with_subclasses(self.stored_subclasses(store, join.account));
         let mastery = self.stored_mastery(store, join.account);
-        self.pay_mastery(store, join.account, mastery.level);
+        self.pay_mastery(store, join.account, Track::Trv, mastery.level);
+        let geode_mastery = self.stored_track(store, join.account, Track::Geode);
+        self.pay_mastery(store, join.account, Track::Geode, geode_mastery.level);
+        let battle_mastery = self.stored_track(store, join.account, Track::Pvp);
+        self.pay_mastery(store, join.account, Track::Pvp, battle_mastery.level);
         // Not yet in the world, its Boosts not yet held: nothing is doubled, nothing ends.
         let (_, doubled, hidden) = self.pay_hidden(store, join.account);
         self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
-        let bonus_day = self.weekday();
+        let bonus_day = self.bonus_day();
         let club_buffs = self.club_buffs_for(join.account, join.world);
+        let club_worn = self.club_worn_for(join.account, join.world);
         let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
+        self.join_expansions(store, join.account);
+        let chaos_factor = self.stored_extra(store, join.account, chaos_factor::CHAOS_FACTOR_KEY);
         let seed = seed
             .with_mastery(mastery.level)
+            .with_geode_mastery(geode_mastery.level)
+            .with_pvp_mastery(battle_mastery.level)
             .with_privilege(privilege)
             .with_patron(self.patron_stats(patron.is_some()))
             .with_daily_bonus(self.daily_bonus_stats(bonus_day, patron.is_some()))
@@ -2086,10 +2270,14 @@ impl WorldHost {
         let selected = self.stored_selections(store, join.account);
         let favorites = self.stored_extra(store, join.account, collections::FAVORITES_KEY);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
+        let ally_looks = self.stored_extra(store, join.account, collections::ALLY_LOOKS_KEY);
+        let recent = self.stored_extra(store, join.account, collections::RECENT_KEY);
         let heads = self.stored_extra(store, join.account, barbershop::HEADS_KEY);
         let costumes = self.stored_extra(store, join.account, COSTUMES_KEY);
         let secondary = self.stored_extra(store, join.account, SECONDARY_SKINS_KEY);
         let loot_rarity = self.stored_extra(store, join.account, LOOT_RARITY_KEY);
+        let class_sort = self.stored_extra(store, join.account, progress::CLASS_SORT_KEY);
+        let flags = self.stored_extra(store, join.account, prefs::CLIENT_FLAGS_KEY);
         let recipes = self.stored_recipes(store, join.account);
         let karma = self.read_extra(store, join.account, lootbox::KARMA_KEY);
         if karma.is_none() {
@@ -2098,10 +2286,20 @@ impl WorldHost {
         let star_bar = self.star_bar_at_join(store, join.account);
         let tomes = self.tomes_at_join(store, join.account);
         let new_player = self.new_player_at_join(store, join.account, join.world);
-        let boosts: BTreeMap<String, u64> =
+        let mut boosts: BTreeMap<String, u64> =
             self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
+        // The boosts whose time runs offline too, with what is left of it.
+        let offline: BTreeMap<String, i64> =
+            self.stored_extra(store, join.account, lootbox::OFFLINE_BOOSTS_KEY);
+        let wall = self.registry.wall_ms(Instant::now());
+        boosts.extend(offline.into_iter().filter_map(|(path, end)| {
+            let left = u64::try_from(end.saturating_sub(wall)).ok()?;
+            (left > 0).then_some((path, left))
+        }));
         let progression = self.stored_progression(store, join.account);
         let npc_purchases = self.stored_extra(store, join.account, merchants::NPC_PURCHASES_KEY);
+        let titles = self.titles_at_join(store, join.account);
+        self.tell_titles(join.account, &titles);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let claims = self.listed_claims(store, join.account, join.started);
         let now = Instant::now();
@@ -2146,6 +2344,7 @@ impl WorldHost {
                 picks,
                 slot_swaps: Vec::new(),
                 form: None,
+                shape: None,
                 fuel_picks: BTreeMap::new(),
                 picked: None,
                 shown_name: join.shown_name,
@@ -2154,33 +2353,42 @@ impl WorldHost {
                 favorites,
                 emblems,
                 styles,
+                ally_looks,
+                recent,
+                companions: Vec::new(),
                 heads: (heads, None),
                 weapon_hidden: 0,
                 riding: None,
                 mount: protocol::MountState::ON_FOOT,
                 ride_pin: Vec::new(),
-                launcher: None,
+                launchers: Vec::new(),
                 converters: Vec::new(),
                 tenders: Vec::new(),
+                ally_tenders: Vec::new(),
                 hold: None,
                 boat: EffectMappings::default(),
                 costumes,
                 secondary,
                 look: None,
                 mastery,
+                geode_mastery,
+                battle_mastery,
                 loot_rarity,
+                class_sort,
                 collected,
                 recipes,
                 karma,
                 open_chest: None,
                 privilege,
                 patron,
+                chaos_factor,
                 star_bar,
                 bonus_day,
                 tomes,
                 challenger,
                 adventurer,
                 adventures_moved: false,
+                walk: None,
                 new_player,
                 hidden,
                 claims,
@@ -2195,10 +2403,17 @@ impl WorldHost {
                 npc_purchases,
                 market: market::MarketView::default(),
                 club_buffs,
+                club_worn,
+                titles,
+                flags,
+                moves: motion::MoveCheck::default(),
             },
         );
         self.keep_look(join.session);
         self.count_login_day(store, join.session, now);
+        // The day's 24-hour adventure and its crystal, which the entry shows (`adventures`).
+        let wall = self.registry.wall_ms(now);
+        self.login_crystal(store, join.session, wall, false);
         let progress = self
             .registry
             .player_progress(join.session)
@@ -2209,6 +2424,8 @@ impl WorldHost {
         self.count_paragon(join.session, &progress, true);
         // The boards of stored values start from them.
         self.score(join.session, boards::Source::Mastery, mastery.total as f64);
+        let geode = geode_mastery.total as f64;
+        self.score(join.session, boards::Source::GeodeMastery, geode);
         self.follow_class(join.session);
         // The spawn, built after the join, shows them; the badges and contests are checked at the
         // next think, after the entry (`badges`, `contests`).
@@ -2227,16 +2444,25 @@ impl WorldHost {
         // Its flask's charges, before the others are shown it (`flask`).
         self.seed_flask(store, join.session);
         let mut direct = self.route(events, Some(join.session));
+        self.hold_grants(join.session);
         let (worn, bar) = (self.worn(join.session), self.bar(join.session));
         let effects = self.registry.entry_wear(join.session, worn, bar, now);
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
+        // The season's and the events' effects (`calendar`).
+        direct.extend(self.calendar_effects(join.session, now));
+        // Its zone's player effects (`libretrv_world::zone_effects`).
+        let zoned = self.registry.put_on_zone(join.session, now);
+        direct.extend(self.route(zoned, Some(join.session)));
         let counts = self.doublers_at_join(store, join.session, join.account);
         direct.extend(counts.into_iter().map(Direct::Message));
         // Its own Marketplace slots, which the own entity holds at the client's defaults.
         let listings = self.market_at_join(store, join.session, now);
         direct.extend(listings.into_iter().map(Direct::Message));
+        // Its world history, this world added, and its liked worlds, on the own 0x114 (`likes`).
+        let log = self.world_log_at_join(store, join.session, join.world);
+        direct.extend(log.into_iter().map(Direct::Message));
         let baited = self.resume_bait(store, join.session, now);
         direct.extend(self.route(baited, Some(join.session)));
         let velocities = self.velocities_for(join.session, join.world);
@@ -2270,6 +2496,10 @@ impl WorldHost {
         }
         let own = self.ally_events(store, join.session);
         direct.extend(self.route(own, Some(join.session)));
+        // A puppet loads no world (`client_loaded`): it is in a match here at once (`pvp`).
+        if self.is_puppet(join.session) {
+            self.pvp_joined(join.session);
+        }
         Ok(direct)
     }
 
@@ -2336,6 +2566,9 @@ impl WorldHost {
         Some(
             shown
                 .with_owned(owned)
+                .on_trial(self.registry.on_trial(session))
+                .with_class_sort(member.map_or(0, |member| member.class_sort))
+                .with_flags(member.map(|member| member.flags).unwrap_or_default())
                 .with_entitlements(entitlements)
                 .with_progress(self.wire_progress(session))
                 .with_subclasses(self.wire_subclasses(session))
@@ -2383,6 +2616,16 @@ impl WorldHost {
                         .map(|member| member.styles.clone())
                         .unwrap_or_default(),
                 )
+                .with_ally_looks(
+                    member
+                        .map(|member| member.ally_looks.clone())
+                        .unwrap_or_default(),
+                )
+                .with_recent(
+                    member
+                        .map(|member| member.recent.clone())
+                        .unwrap_or_default(),
+                )
                 .with_heads(
                     member
                         .map(|member| member.heads.0.clone())
@@ -2398,17 +2641,30 @@ impl WorldHost {
                         .unwrap_or_default(),
                 )
                 .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
+                .with_geode_mastery(
+                    member.and_then(|member| self.shown_track(Track::Geode, member.geode_mastery)),
+                )
+                .with_pvp_mastery(
+                    member.and_then(|member| self.shown_track(Track::Pvp, member.battle_mastery)),
+                )
                 .with_loot_all_rarity(member.map_or(0, |member| member.loot_rarity))
                 .with_privilege(member.map_or(0, |member| member.privilege))
                 .with_patron(self.patron_level(session))
+                .with_chaos_factor(self.chaos_factor_shown(session))
+                .with_titles_shown(self.shown_titles(session))
                 .with_flash(self.flash)
                 .with_swaps(self.swap_ins(session))
                 .with_tiers(self.engine_class(session))
                 .with_picks(self.shown_picks(session))
                 .with_cornerstones(self.held_cornerstones(store, view.account))
-                .with_launcher(member.and_then(|member| member.launcher.clone()))
+                .with_launchers(
+                    member
+                        .map(|member| member.launchers.clone())
+                        .unwrap_or_default(),
+                )
                 .with_boat(member.map(|member| member.boat.clone()).unwrap_or_default())
                 .with_form(self.registry.polymorph(session))
+                .with_form_launcher(self.form_launcher(session))
                 .with_club_badge(self.club_badge(view.account))
                 .with_fuel(self.fuel_shown(session)),
         )
@@ -2467,6 +2723,8 @@ impl WorldHost {
         let profile = profile.with_progression(self.progression_shown(session));
         let purchases = self.members.get(&session).map(|m| m.npc_purchases.clone());
         let profile = profile.with_npc_purchases(purchases.unwrap_or_default());
+        let expansions = self.registry.expansions_of(account).cloned();
+        let profile = profile.with_item_expansions(expansions.unwrap_or_default());
         Some(profile.with_deconstructed(records))
     }
 
@@ -2478,7 +2736,8 @@ impl WorldHost {
     /// ([`Registry::refill`]), a progression bench's stands, its window the client's
     /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
     /// plot's is a claim (the `plots` module), a ready
-    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), a placed portal's
+    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), a Homeworld Heart's a
+    /// like or unlike of its club's world (`likes`), a placed portal's
     /// leading to a world trvd serves a world change there (`crate::travel`), an Origin Portal
     /// Potion's portal the teleport to its world's starting point, and anything else
     /// trvd does not serve is cancelled, for the player and those shown it
@@ -2502,7 +2761,13 @@ impl WorldHost {
         }
         let named = u64::try_from(subject).ok().map(EntityId);
         let now = Instant::now();
+        let key = self.usable_prefab(session, subject);
         if named.is_some_and(|key| self.registry.use_key(session, key, counter, now)) {
+            // A key's use at a vault moves the objectives that name the key (`adventures`).
+            if let Some(prefab) = &key {
+                let event = libretrv_world::adventures::Event::Interacted { prefab };
+                self.adventure_event(session, &event);
+            }
             return;
         }
         if named.is_some_and(|item| self.begin_hold(session, item, counter, now)) {
@@ -2536,7 +2801,7 @@ impl WorldHost {
         // A trading post lists the player, its window the client's (`trade`); a refused use is
         // cancelled.
         if let Some(post) = self.trading_post_at(session, subject) {
-            if !self.use_post(session, post) {
+            if !self.use_post(store, session, post) {
                 self.cancel_interaction(session, entity, counter);
             }
             return;
@@ -2547,6 +2812,10 @@ impl WorldHost {
             Some(Ok(())) => return,
             Some(Err(_)) => return self.cancel_interaction(session, entity, counter),
             None => {}
+        }
+        // A Homeworld Heart likes its club's world or unlikes it (`likes`).
+        if self.heart_interaction(store, session, subject, counter) {
+            return;
         }
         let content = self.registry.content();
         let chest = self
@@ -2602,6 +2871,13 @@ impl WorldHost {
         // (`adventures`).
         if self.giver_at(session, subject).is_some() {
             trace!(session = %session, "an adventure giver's dialog opened");
+            return;
+        }
+        // The hub's PvP portal: the open match's world (`pvp`).
+        if let Some(world) = self.pvp_portal_use(session, subject)
+            && self.take_trip(session, crate::travel::Destination::Pvp(world))
+        {
+            debug!(session = %session, "through the PvP match's portal");
             return;
         }
         // The hub's coin game portal: the game's world (`minigame`).
@@ -2775,6 +3051,12 @@ impl WorldHost {
     /// The store's catalogue, whose claims the players' mastery and dungeon chests pay.
     pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
         self.catalog = Some(catalog);
+    }
+
+    /// The content of the worlds made from now on, and of the registry's own reads; a running
+    /// world keeps its own (`crate::reload`).
+    pub(crate) fn set_content(&mut self, content: Arc<WorldContent>) {
+        self.registry.set_content(content);
     }
 
     /// Counts into `telemetry`, with a tally of its own on the thread.
@@ -3012,8 +3294,9 @@ impl WorldHost {
 
     /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
     /// open station there, the client's tower window its own; at a liquid source the source
-    /// turned off or on ([`Registry::press_source`]; INFERRED that the press is this message);
-    /// else nothing.
+    /// turned off or on ([`Registry::press_source`]; INFERRED that the press is this message); at
+    /// an LED, a Numbers, an Instrument or a Music Note block its press ([`Registry::press_block`],
+    /// FACT 457 the client's handlers); else nothing.
     pub(crate) fn use_station(&mut self, session: SessionId, cell: BlockPos) {
         let world = self.registry.world_of(session);
         let portal = world.and_then(|world| self.registry.portal(world, cell));
@@ -3023,6 +3306,8 @@ impl WorldHost {
                 cell,
             });
         } else if let Some(sent) = self.registry.press_source(session, cell, Instant::now()) {
+            self.route(sent, None);
+        } else if let Some(sent) = self.registry.press_block(session, cell) {
             self.route(sent, None);
         }
     }
@@ -3102,7 +3387,16 @@ impl WorldHost {
             .registry
             .inventory_request(session, request, now, unix_secs)?;
         self.route(events, None);
+        self.follow_food(session);
         Ok(())
+    }
+
+    /// After a change of `session`'s player's items: when what it wears of foods is not its
+    /// equipped food, what it wears follows ([`Registry::food_changed`]).
+    fn follow_food(&mut self, session: SessionId) {
+        if self.registry.food_changed(session) {
+            self.rewear(session);
+        }
     }
 
     /// `session`'s player's equip request (`EquipItem`, `UnequipItem` or `UnequipAndRemove`;
@@ -3133,6 +3427,7 @@ impl WorldHost {
         let Some(kept) = self.repick(session) else {
             self.route(events, None);
             self.follow_weapon(store, session, weapon);
+            self.follow_food(session);
             return Ok(());
         };
         // The bar's patches go in the equip's frame, after its update (the official update held
@@ -3150,6 +3445,7 @@ impl WorldHost {
         }
         self.end_pass();
         self.follow_weapon(store, session, weapon);
+        self.follow_food(session);
         Ok(())
     }
 
@@ -3174,7 +3470,11 @@ impl WorldHost {
                 index,
                 slot,
                 container,
-            } => self.registry.socket_gem(session, index, slot, container)?,
+            } => {
+                let events = self.registry.socket_gem(session, index, slot, container)?;
+                self.adventure_event(session, &libretrv_world::adventures::Event::GemEquipped);
+                events
+            }
             GemRequest::Remove {
                 index,
                 gem,
@@ -3219,6 +3519,7 @@ impl WorldHost {
         self.route(effects, None);
         self.follow_swaps(store, session);
         self.subclass_badges_due(session);
+        self.level_reached(session);
     }
 
     /// After a change of `session`'s player's gems from `before`: each item a swap, or its
@@ -3349,6 +3650,10 @@ impl WorldHost {
     /// in progress, as trvd's cancel (FACT `FUN_14072b450`), but a charged shooter's, whose
     /// client's own end sends its shot ([`WorldHost::follow_slot_swaps`]).
     fn follow_form(&mut self, store: &mut Store, session: SessionId) {
+        // A conveyance form whose effects a death took ends first, telling the look itself.
+        if self.form_lost(store, session) {
+            return;
+        }
         let form = self.registry.polymorph(session);
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -3527,6 +3832,7 @@ impl WorldHost {
         self.keep_bait(store, session, Instant::now());
         self.keep_flask(store, session);
         self.minigame_left(session);
+        self.pvp_left(session);
         let Some(mut member) = self.members.remove(&session) else {
             // One libretrv-world took in before its join stopped half-way (a panic) goes too.
             if let Ok(departure) = self.registry.leave(store, session) {
@@ -3583,12 +3889,18 @@ impl WorldHost {
             session,
             position,
             velocity,
+            time,
+            excused,
             arrived,
             _slot,
         } = tick;
         let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
+        let to = [position.x, position.y, position.z];
+        if !self.check_move(session, to, time, arrived, excused) {
+            return;
+        }
         if velocity.is_none() {
             self.count_desync("velocity_implausible");
         }
@@ -3641,6 +3953,7 @@ impl WorldHost {
         }
         self.tend_by_riding(session, position, rotation.yaw, arrived);
         self.minigame_moved(session, [position.x, position.y, position.z]);
+        self.walked(session, [position.x, position.y, position.z]);
         let period = self.transform_period;
         let actual = [position.x, position.y, position.z];
         let Some(member) = self.members.get_mut(&session) else {
@@ -3812,11 +4125,15 @@ impl WorldHost {
             Ok(true) => {
                 debug!(session = %session, "the player is in play: its client has loaded");
                 self.minigame_joined(session);
+                self.pvp_joined(session);
+                self.quests_done_at_load(session);
+                self.garden_records_told(session);
             }
             Ok(false) => {}
             Err(error) => trace!(session = %session, %error, "loaded, but in no world"),
         }
         self.world_entered(session);
+        self.tell_stores(session);
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]), each new one at once: kept by
@@ -4175,9 +4492,8 @@ impl WorldHost {
             return BTreeMap::new();
         }
         let abilities = &self.registry.content().abilities;
-        self.registry
-            .swaps(session)
-            .into_iter()
+        let swaps = self.registry.swaps(session).into_iter();
+        let swaps = swaps
             .filter(|swap| abilities.engine_ready(&swap.to))
             .filter_map(|swap| {
                 let ability = abilities.get(&swap.to)?;
@@ -4186,39 +4502,52 @@ impl WorldHost {
                     path: swap.to,
                 };
                 Some((swap.from, to))
-            })
-            .collect()
+            });
+        // A conveyance form's launcher stands in last (`forms`).
+        swaps.chain(self.form_swap(session)).collect()
     }
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`]),
-    /// whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one
-    /// beside it, or a 0x9A the engine can run (a vial or an emblem by each ready effect of its
-    /// list, `libretrv_world::flask::in_flask`), each by its id and path, then the class's own f30
+    /// whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one beside it, or a 0x9A
+    /// the engine can run (a vial, an emblem or the chosen ally by each ready effect of its list,
+    /// `libretrv_world::flask::in_flask`, [`libretrv_content::tables::AbilityUses::ally`]), each by
+    /// its id and path, then the class's own f30
     /// ([`CLASS_WORN`]), then its held progression upgrades
-    /// (`progression`), for a class in [`actions::ENGINE_CLASSES`]; none otherwise.
+    /// (`progression`), then its primary club's fixture effects (`club_fixtures`), for a class in
+    /// [`actions::ENGINE_CLASSES`], with its equipped food's 0x12A ([`Registry::class_food`]);
+    /// none otherwise.
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
         };
         let abilities = &self.registry.content().abilities;
-        // A flask by its use alone, a flask or an emblem by each effect of its list
-        // (`libretrv_world::flask`).
+        // A flask by its use alone, a flask, an emblem or an ally by each effect of its list
+        // (`libretrv_world::flask`, `libretrv_world::allies`).
         let wears = |path: &str| {
             (abilities.engine_ready(path)
                 || abilities.drinkable(path)
-                || libretrv_world::flask::in_flask(abilities, path))
+                || libretrv_world::flask::in_flask(abilities, path)
+                || abilities.ally(path))
                 && abilities.get(path).is_some_and(|ability| {
                     ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
         };
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
         let gems = self.registry.class_gems(session).into_iter();
+        let eats = |path: &str| {
+            abilities
+                .get(path)
+                .is_some_and(|a| a.worn_effects().is_some())
+        };
+        let food = self.registry.class_food(session);
         bar.map(|(path, id)| (id, path))
             .chain(gems)
             .filter(|(_, path)| wears(path))
+            .chain(food.filter(|(_, path)| eats(path)))
             .chain([(CLASS_WORN, class)])
             .chain(self.progression_worn(session))
+            .chain(self.fixture_worn(session))
             .collect()
     }
 
@@ -4517,9 +4846,19 @@ impl WorldHost {
             .world_of(session)
             .and_then(|world| self.registry.instance(world)?.player(session))
             .map(|view| view.class);
+        // A conveyance form ends with the class it was on (`forms`).
+        if had != Some(class) {
+            self.end_form(store, session);
+        }
         let before = self.player_profile(store, session);
         let before_ids = self.own_ids(entity);
-        let events = self.registry.switch_class(store, session, class)?;
+        // A trial's first play brings the class's starter weapon, as a grant does.
+        let starter = self.starter_weapon(class);
+        let (events, started) =
+            (self.registry).switch_class_starting(store, session, class, starter.as_slice())?;
+        let mut granted = granted.clone();
+        granted.merge(started);
+        self.keep_trial(session, class, wire);
         // Its fuel resets go before its update, as in the official switch frame, where both share
         // one frame (OBSERVED); the separate frame is ours. An attached
         // familiar goes or comes after them in that frame (OBSERVED).
@@ -4598,7 +4937,7 @@ impl WorldHost {
                     .map(|delta| (delta.wire(), delta.encode()))
                     .collect::<Vec<_>>()
             };
-            own.extend(deltas(granted));
+            own.extend(deltas(&granted));
             others.extend(deltas(&granted.for_others()));
         }
         // libretrv-world names who sees the switch (`ClassChanged`, which the encode table sends
@@ -4655,6 +4994,10 @@ impl WorldHost {
             let refit = self.registry.refit_flask(session, Instant::now());
             self.route(refit, None);
             own.extend(self.end_fold(session, entity.0));
+        }
+        // Its ally takes the new class's look (`collections`).
+        if changed {
+            self.sync_ally(store, session);
         }
         self.follow_swaps(store, session);
         Ok(ClassSwitch {
@@ -4728,6 +5071,7 @@ impl WorldHost {
         let routed_events = events.len();
         self.route_engine(store, events, now);
         self.count_acts();
+        self.collect_companions(store);
         self.follow_adventures(store);
         self.heroes_leave(store, now);
         self.new_login_days(store, now);
@@ -4735,18 +5079,28 @@ impl WorldHost {
         self.pay_contests(store, now);
         self.expire_patrons(store, now);
         self.follow_listings(store, now);
+        self.follow_calendar(now);
+        self.invade(now);
         self.new_star_days(now);
         self.new_bonus_days(now);
         self.follow_fixture_periods(now);
         self.follow_challenges(now);
         self.follow_minigames(store, now);
+        self.follow_matches(store, now);
         let decayed = self.registry.decay(now);
+        // A food used up by its clock is worn no more.
+        let changed: BTreeSet<SessionId> = decayed.iter().map(|out| out.to).collect();
         self.route(decayed, None);
+        for session in changed {
+            self.follow_food(session);
+        }
         self.tell_flash(now);
         self.tell_store(now);
+        self.follow_store_clock(now);
         self.tell_tallies(now);
         self.send_bursts();
         self.send_terraform_areas(now);
+        self.follow_club_gardens();
         self.stream_waiting();
         let routed = Instant::now();
         for member in self.members.values_mut() {
@@ -4777,7 +5131,11 @@ impl WorldHost {
     /// have told members catches up at the next think, which the store thread runs before it
     /// hands the host anything (`crate::store_actor`).
     pub(crate) fn rest(&self, now: Instant) -> Rest {
-        if !self.members.is_empty() || self.pass.is_some() || self.games_running() {
+        if !self.members.is_empty()
+            || self.pass.is_some()
+            || self.games_running()
+            || self.matches_running()
+        {
             return Rest::Busy;
         }
         let wall = self.registry.wall_ms(now);
@@ -4972,9 +5330,13 @@ impl WorldHost {
                 && *counter != 0
                 && (self.not_the_picked_item(session, *item, *counter)
                     || !self.registry.awaits_throw(session, *counter)
+                    || self.net_refused(session, *item, at)
                     || !self.take_thrown(store, session, *item, *container))
             {
                 *counter = 0;
+            }
+            if matches!(input, AbilityInput::Jumped) {
+                self.adventure_event(session, &libretrv_world::adventures::Event::Jumped);
             }
             let events = self.registry.ability_input(session, input, at);
             self.route_engine(store, events, at);
@@ -5071,6 +5433,31 @@ impl WorldHost {
         let mut chosen = players.chosen_on_bar(&profile).into_iter();
         let (key, _) = chosen.find(|(_, slot_type)| i64::try_from(*slot_type) == Ok(slot))?;
         self.registry.content().items.get(key).cloned()
+    }
+
+    /// Whether a throw of `item` at `now` is a fishing net's that its checks refuse
+    /// ([`Registry::net_throw`]): the player told why, `$FishNetFail_FullInventory` with the count
+    /// of its fish, and the refusal counted. False for any other item.
+    fn net_refused(&mut self, session: SessionId, item: u64, now: Instant) -> bool {
+        let held = self.registry.inventory(session);
+        let held = held.and_then(|held| held.usable(EntityId(item)));
+        let Some((.., slot)) = held else {
+            return false;
+        };
+        let prefab = slot.item.prefab.clone();
+        let Some(Err(refusal)) = self.registry.net_throw(session, &prefab, now) else {
+            return false;
+        };
+        debug!(%session, ?refusal, "a net's throw refused");
+        self.count_refused(&refusal);
+        let fish = self.registry.content().data.fishing().net_fish();
+        let args = match refusal {
+            NetRefusal::NoRoom => vec![fish.to_string()],
+            NetRefusal::NoBait => Vec::new(),
+        };
+        let notice = protocol::clubs::club_notice(refusal.key(), &args);
+        self.deliver_frame(session, vec![notice], Delivery::Reliable);
+        true
     }
 
     /// The take a throw of `item` makes first: whether it may fire, the item a thrower held in
@@ -5354,7 +5741,12 @@ impl WorldHost {
             _ => None,
         });
         let broke: Vec<_> = broke.collect();
+        let done = events
+            .iter()
+            .filter(|out| matches!(out.event, WorldEvent::DungeonCompleted { .. }));
+        let done: Vec<Outgoing> = done.cloned().collect();
         self.route_gains(store, events);
+        self.chaos_factor_rewards(store, &done);
         self.chest_rewards(store, &broke);
         self.challenge_chests(store, &broke);
     }
@@ -5455,8 +5847,8 @@ impl WorldHost {
     /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
     /// skin of the level, every other item it held kept with its id, then what it wears follows
     /// ([`WorldHost::follow_level`]) and the levels pay their mastery
-    /// ([`WorldHost::class_mastery`]). The others are told of the level up as the encode table
-    /// says.
+    /// ([`WorldHost::class_mastery`]); Paragon levels pay their claims ([`WorldHost::pay_paragon`]).
+    /// The others are told of the level up as the encode table says.
     fn progress_made(
         &mut self,
         store: &mut Store,
@@ -5504,11 +5896,23 @@ impl WorldHost {
         }
         self.score(session, boards::Source::Xp, f64::from(amount));
         self.count_paragon(session, &profile.progress, false);
+        if let Some(class) = self.active_class(session) {
+            let before = paragon::paragon_before(progress, amount);
+            self.pay_paragon(store, session, class, (before, progress));
+            self.broadcast_levels(
+                session,
+                class,
+                (progress.level.saturating_sub(levels), before),
+                progress,
+            );
+        }
         if levels > 0 {
             self.keep_look(session);
             self.follow_level(store, session);
             let grants = self.class_mastery(&profile, progress, levels);
             self.earn_mastery(store, session, &grants);
+            let told = self.class_geode_told(progress, levels);
+            self.earn_track(store, session, Track::Geode, &told);
         }
     }
 
@@ -5542,8 +5946,17 @@ impl WorldHost {
             return Ok(());
         }
         self.choose(store, session, kind, key)?;
-        // The `equipped` objectives of the collection type (`golden_thread`).
+        // The `equipped` objectives of the collection type (`golden_thread`), and of the bar slot
+        // it binds (ours: the fishing tutorial's step 01 names slot 27, the pole's).
         self.adventure_event(session, &libretrv_world::adventures::Event::Chose { kind });
+        let bar = crate::world::content::COLLECTION_KINDS.iter();
+        if let Some(of) = bar.into_iter().find(|of| of.kind == kind) {
+            let slot = i64::try_from(of.slot_type).unwrap_or(-1);
+            self.adventure_event(
+                session,
+                &libretrv_world::adventures::Event::Equipped { slot },
+            );
+        }
         Ok(())
     }
 
@@ -5575,9 +5988,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's choice of kind `kind` becomes `key` (empty: none), as [`WorldHost::equip`]
-    /// and [`WorldHost::unequip_collectable`] decided it: stored, the bar's slot in place (a fresh
-    /// id for a new collectable), the stats ([`WorldHost::regrant`]) and the ally
-    /// ([`WorldHost::sync_ally`]).
+    /// and [`WorldHost::unequip_collectable`] decided it: stored, a new one on its Recently
+    /// Equipped list (`collections`), the bar's slot in place (a fresh id for a new collectable),
+    /// the stats ([`WorldHost::regrant`]) and the ally ([`WorldHost::sync_ally`]).
     fn choose(
         &mut self,
         store: &mut Store,
@@ -5597,6 +6010,9 @@ impl WorldHost {
         let before_ids = self.own_ids(entity);
         if let Some(member) = self.members.get_mut(&session) {
             member.selected.insert(kind, key.to_owned());
+        }
+        if !key.is_empty() {
+            self.recently_equipped(store, session, (kind, key));
         }
         // A change of the bar's pole ends a cast (FACT 0x202 slot 34, `FUN_1406d4c90`).
         if kind == collection_type::FISHING_POLE {
@@ -5624,9 +6040,20 @@ impl WorldHost {
     /// and its stats: a new vial's or emblem's 0x322 starts the vial's own 5 s (OBSERVED, the new
     /// vial got the entry; `libretrv_world::flask`).
     fn rewear(&mut self, session: SessionId) {
+        self.hold_grants(session);
         let (worn, bar) = (self.worn(session), self.bar(session));
         let effects = self.registry.wear(session, worn, bar, Instant::now());
         self.route(effects, None);
+    }
+
+    /// The world learns what `session`'s player's held upgrades grant
+    /// (`progression::held_grants`).
+    fn hold_grants(&mut self, session: SessionId) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let held = progression::held_grants(self.registry.content(), member);
+        self.registry.hold(session, held);
     }
 
     /// What changed of `session`'s player's entity from the player of `before`, whose own entity
@@ -5781,6 +6208,10 @@ impl WorldHost {
         let events = self.registry.ability_input(session, ride, now);
         self.route_engine(store, events, now);
         let conveyance = self.ridden(store, session);
+        // A form's mount puts its rider in the form rather than the saddle (`forms`).
+        if mounted && let Some(mount) = &conveyance {
+            self.start_form(store, session, &mount.path);
+        }
         let speed = (conveyance.as_ref())
             .map(|def| libretrv_world::stats::conveyance_modifiers(def, riding.kind));
         self.registry.ride_stats(session, speed.unwrap_or_default());
@@ -5800,27 +6231,29 @@ impl WorldHost {
             .map(|hull| boat_mappings(&hull.tags))
             .unwrap_or_default();
         let abilities = &content.abilities;
-        let launcher = conveyance
+        // Each engine-ready launcher at a slot type of its own, a two-headed dragon's two heads.
+        let mut launchers: Vec<Equippable> = Vec::new();
+        let parts = conveyance
             .into_iter()
-            .flat_map(|conveyance| conveyance.accessories)
-            .filter(|part| part.kind == -1 || part.kind == riding.kind)
-            .map(|part| (prefab_key(&part.prefab), part.slot_type))
-            .find(|(path, _)| {
-                matches!(
-                    abilities.get(path).map(|use_| &use_.kind),
-                    Some(UseKind::Launcher(_))
-                ) && abilities.engine_ready(path)
-            })
-            .map(|(path, slot_type)| Equippable {
-                path,
-                slot_type: usize::try_from(slot_type).ok(),
-            });
+            .flat_map(|conveyance| conveyance.accessories);
+        for part in parts.filter(|part| part.kind == -1 || part.kind == riding.kind) {
+            let path = prefab_key(&part.prefab);
+            let launches = matches!(
+                abilities.get(&path).map(|use_| &use_.kind),
+                Some(UseKind::Launcher(_))
+            ) && abilities.engine_ready(&path);
+            let slot_type = usize::try_from(part.slot_type).ok();
+            let free = launchers.iter().all(|held| held.slot_type != slot_type);
+            if launches && free && launchers.len() < content::MOST_LAUNCHERS {
+                launchers.push(Equippable { path, slot_type });
+            }
+        }
         let pin = self.ride_pin(store, session, riding);
         let member = self.members.get_mut(&session)?;
         (member.converters, member.tenders) = (converters, tenders);
         // A pin taken shows what the bar showed; one let go may change it.
         let let_go = (member.ride_pin.iter()).any(|held| !pin.contains(held));
-        let worn = member.launcher != launcher || member.boat != boat;
+        let worn = member.launchers != launchers || member.boat != boat;
         if !worn && !let_go {
             member.ride_pin = pin;
             return None;
@@ -5828,7 +6261,7 @@ impl WorldHost {
         let before = self.player_profile(store, session)?;
         let before_ids = self.own_ids(entity);
         let member = self.members.get_mut(&session)?;
-        (member.launcher, member.boat, member.ride_pin) = (launcher, boat, pin);
+        (member.launchers, member.boat, member.ride_pin) = (launchers, boat, pin);
         let after = self.player_profile(store, session)?;
         self.renew(session, self.entry.renewed_roles(&before, &after));
         let players = self.entry.players();
@@ -6167,6 +6600,7 @@ impl WorldHost {
                 floor,
                 difficulty,
                 seconds,
+                flawless,
             } = outgoing.event
             else {
                 continue;
@@ -6203,7 +6637,7 @@ impl WorldHost {
             let clear =
                 protocol::floor_set_completed(entity.0, floor, difficulty as i64, seconds, list);
             if let Some(set) = row.map(|row| row.set.clone()) {
-                self.count_boss(outgoing.to, &set, difficulty);
+                self.count_boss(outgoing.to, (&set, difficulty), flawless);
             }
             let mut frame = vec![clear];
             match tower_update(entity.0, &self.tower_shown(store, account)) {
@@ -6390,24 +6824,54 @@ impl WorldHost {
         };
         trace!(session = %session, request = request.name(), "build request");
         match request {
-            BuildRequest::Place { pos, item } => {
+            BuildRequest::Place {
+                pos,
+                item,
+                to,
+                tool,
+            } => {
                 let block = build::item_block(&self.registry.content().blocks, &item);
-                let free = self
-                    .registry
-                    .instance(world)
-                    .is_some_and(|instance| instance.block_at(build::block_pos(pos)).is_air());
-                match block {
-                    Some(block) if free && build::within_reach(at, pos) => {
-                        self.place_block(world, session, pos, block, &item);
+                // A drag's line, refused whole past its cap (crate::world::build); the editor
+                // placed the line up to the tool's own cap.
+                let cells = match to {
+                    None => Some(vec![pos]),
+                    Some(to) => build::line_cells(pos, to, self.line_cap(session, &item, block)),
+                };
+                let shown = cells.clone().unwrap_or_else(|| {
+                    to.and_then(|to| build::line_cells(pos, to, build::MAX_LINE))
+                        .unwrap_or_else(|| vec![pos])
+                });
+                let placeable = |cell: &[i32; 3]| {
+                    let free = (self.registry.instance(world)).is_some_and(|instance| {
+                        instance.block_at(build::block_pos(*cell)).is_air()
+                    });
+                    let allowed =
+                        to.is_none() || self.registry.may_place(session, build::block_pos(*cell));
+                    let ruled = self.placement_refused(session, &item, *cell).is_none();
+                    free && allowed && ruled && build::within_reach(at, *cell)
+                };
+                match (block, cells) {
+                    (Some(block), Some(cells)) if cells.iter().all(placeable) => {
+                        for cell in cells {
+                            self.place_block(world, session, cell, block, &item, tool);
+                        }
                     }
-                    _ => {
+                    (block, cells) => {
                         debug!(
                             session = %session,
                             places_a_block = block.is_some(),
-                            free,
-                            "block placement refused; the editor gets the cell back"
+                            capped = cells.is_none(),
+                            cells = shown.len(),
+                            "block placement refused; the editor gets the cells back"
                         );
-                        self.show_cells(&[session], world, &[pos]);
+                        self.show_cells(&[session], world, &shown);
+                        let rule = |cell: &[i32; 3]| self.placement_refused(session, &item, *cell);
+                        if shown
+                            .iter()
+                            .any(|cell| rule(cell) == Some(AT_MAX_GARDENING))
+                        {
+                            self.max_gardening_told(session);
+                        }
                     }
                 }
             }
@@ -6416,6 +6880,16 @@ impl WorldHost {
                 item,
                 orientation,
             } => self.place_object(store, world, session, at, pos, &item, orientation),
+            BuildRequest::Framework {
+                pos,
+                item,
+                rotation,
+                name,
+                blueprint,
+            } => {
+                let held = (item.as_ref(), name.as_str(), blueprint.as_ref());
+                self.build_framework(world, session, at, pos, held, rotation);
+            }
             BuildRequest::Destroy { pos } => {
                 if !build::within_break_reach(at, pos) {
                     debug!(session = %session, "block removal out of reach; the editor gets it back");
@@ -6783,6 +7257,11 @@ impl WorldHost {
             self.show_cells(&[session], world, &[pos]);
             return;
         }
+        if let Some(rule) = self.placement_refused(session, item, pos) {
+            debug!(session = %session, rule, "object placement against its placement rules; the placer gets the cell back");
+            self.show_cells(&[session], world, &[pos]);
+            return;
+        }
         let rotation = build::quarter_turns(orientation);
         match self.registry.place_held_object(
             store,
@@ -6871,9 +7350,99 @@ impl WorldHost {
         }
     }
 
-    /// A block placed by a build request from the held item at `item`: libretrv-world's edit, which
-    /// takes one from the build bag ([`Registry::place_held_block`]) and ends any wear of the cell
-    /// when it changes it; the others learn of a change through its events
+    /// A framework placed by a build request ([`build`]'s frameworks), `held` the item, its
+    /// blueprint's name and the blueprint as read: its blocks planned as a stamp's
+    /// ([`crate::world::stamp::plan_stamp`]) with the model origin on `pos`, turned by `rotation`,
+    /// and built by libretrv-world ([`Registry::build_framework`]), one item from the build bag.
+    /// Refused whole, the placer getting the cell back, out of reach, against the item's placement
+    /// rules, without its blueprint, past a stamp's size or where a cell is refused. The
+    /// blueprint's objects are left out (ours).
+    fn build_framework(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        at: [f32; 3],
+        pos: [i32; 3],
+        (item, name, blueprint): (&[u8], &str, Option<&crate::world::stamp::Loaded>),
+        rotation: i64,
+    ) {
+        use crate::world::stamp;
+        let refused = |host: &mut Self, why: &str| {
+            debug!(session = %session, name, why, "a framework refused; the placer gets the cell back");
+            host.show_cells(&[session], world, &[pos]);
+        };
+        let Some(blueprint) = blueprint else {
+            return refused(self, "its blueprint does not read");
+        };
+        if !build::within_reach(at, pos) {
+            return refused(self, "out of reach");
+        }
+        if self.placement_refused(session, item, pos).is_some() {
+            return refused(self, "against its placement rules");
+        }
+        let turn = stamp::framework_turn(rotation);
+        let catalog = &self.registry.content().blocks;
+        let Ok(plan) = stamp::plan_stamp(&blueprint.0, pos, turn, catalog) else {
+            return refused(self, "too large or out of range");
+        };
+        let path = String::from_utf8_lossy(item);
+        let built =
+            (self.registry).build_framework(session, build::block_pos(pos), &path, &plan.cells);
+        match built {
+            Ok((events, placed)) => {
+                let (placed, objects) = (placed.len(), plan.objects.len());
+                debug!(session = %session, name, placed, objects, "a framework built");
+                self.route(events, None);
+            }
+            Err(error) => {
+                debug!(session = %session, name, %error, "a framework refused; the placer gets the cell back");
+                self.show_cells(&[session], world, &[pos]);
+            }
+        }
+    }
+
+    /// Tells `session`'s player that its club's world's garden is full, the client's own text of
+    /// placement bit 0x04 (FACT `$PlaceableNotWhenAtMaxGardening`; ours that trvd sends it, as its
+    /// count holds sprouts, which the client's does not).
+    fn max_gardening_told(&mut self, session: SessionId) {
+        let line = protocol::keyed_world_line(MAX_GARDENING, &[]);
+        self.deliver_frame(session, vec![line], Delivery::Reliable);
+    }
+
+    /// The first of the placement rules of the held item at `item` (its 0x64 section 1 field 4)
+    /// that refuses it at `pos` for `session`'s player, as its bit
+    /// ([`libretrv_world::placement_rules`]; the client checks them first, so trvd's refusal is
+    /// silent).
+    fn placement_refused(&self, session: SessionId, item: &[u8], pos: [i32; 3]) -> Option<i64> {
+        let path = std::str::from_utf8(item).ok()?;
+        let rules = self.registry.content().items.get(path)?.placement_rules;
+        (rules != 0)
+            .then(|| {
+                self.registry
+                    .placement_refusal(session, build::block_pos(pos), rules)
+            })
+            .flatten()
+    }
+
+    /// How many cells a dragged line of the held item at `item`, which places `block`, may place
+    /// for `session`'s player (crate::world::build, FACT 457 `FUN_14077ef20`): its build bag's
+    /// count of it, at most [`build::MAX_LINE`]; at most 1 for a block of [`build::SINGLE_KIND`]
+    /// or an item with [`build::SINGLE_COMPONENT`].
+    fn line_cap(&self, session: SessionId, item: &[u8], block: Option<BlockId>) -> usize {
+        let path = String::from_utf8_lossy(item);
+        let content = self.registry.content();
+        let kind = block.and_then(|block| content.blocks.material(block));
+        let single = kind.is_some_and(|m| m.block_type == i64::from(build::SINGLE_KIND))
+            || (content.items.get(&path)).is_some_and(|def| def.has(build::SINGLE_COMPONENT));
+        let held = self.registry.held_count(session, &path);
+        let cap = usize::try_from(held).map_or(build::MAX_LINE, |held| held.min(build::MAX_LINE));
+        if single { cap.min(1) } else { cap }
+    }
+
+    /// A block placed by a build request from the held item at `item`, its cell's data word
+    /// carrying the building tool's bits `tool` ([`build::placed_word`]): libretrv-world's edit,
+    /// which takes one from the build bag ([`Registry::place_held_block`]) and ends any wear of
+    /// the cell when it changes it; the others learn of a change through its events
     /// ([`WorldHost::route`]), and the editor gets the cell as the world now holds it
     /// ([`WorldHost::edited`]).
     fn place_block(
@@ -6883,20 +7452,33 @@ impl WorldHost {
         pos: [i32; 3],
         block: BlockId,
         item: &[u8],
+        tool: u32,
     ) {
         // `block` came from this path, so it is UTF-8.
         let item = String::from_utf8_lossy(item);
+        // The building tool's rotation and value in the cell's data word (crate::world::build).
+        let material = self.registry.content().blocks.material(block);
+        let cell = material.and_then(libretrv_world::material_cell);
+        let word = cell
+            .map(|cell| build::placed_word(cell.data, tool))
+            .filter(|word| cell.is_some_and(|cell| cell.data != *word));
         let placed = self.registry.place_held_block(
             session,
             build::block_pos(pos),
             Block::Palette(block),
             &item,
+            word,
         );
         if placed
             .as_ref()
             .is_ok_and(|applied| applied.change.is_some())
         {
             self.registry.forget_wear(world, build::block_pos(pos));
+        }
+        if let Err(WorldError::EditRejected(refused)) = &placed
+            && refused.reason == RejectReason::GardenFull
+        {
+            self.max_gardening_told(session);
         }
         self.edited(world, session, pos, placed);
     }
@@ -7050,9 +7632,12 @@ impl WorldHost {
         // The players sent `TeleportTo` by these events, and where: their columns follow
         // (`mapdata`'s "Teleports").
         let mut teleported: Vec<(SessionId, [f32; 3])> = Vec::new();
+        // The players who died, by their own copy of the death, and their killers.
+        let mut died: Vec<(SessionId, EntityId)> = Vec::new();
         // And a cast's begin's and reset's, the pole in the hand or gone (`encode`'s
         // `FishingState`).
         for out in &events {
+            self.note_companions(out);
             let changed = match &out.event {
                 WorldEvent::EquipmentChanged { player, .. }
                 | WorldEvent::FishingState {
@@ -7075,6 +7660,20 @@ impl WorldHost {
                 continue;
             }
             self.count(to, &event);
+            if let WorldEvent::PlayerDied { victim, killer, .. } = &event
+                && self.members.get(&to).is_some_and(|m| m.entity == *victim)
+            {
+                died.push((to, *killer));
+            }
+            self.note_quest_end(to, &event);
+            if let WorldEvent::ObjectiveChanged { player, change } = &event
+                && self
+                    .members
+                    .get(&to)
+                    .is_some_and(|member| member.entity == *player)
+            {
+                self.objective_effect(to, change);
+            }
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
             }
@@ -7172,6 +7771,10 @@ impl WorldHost {
         }
         for (session, at) in teleported {
             self.send_burst(session, at);
+        }
+        // A PvP match counts its deaths and kills (`pvp`).
+        for (victim, killer) in died {
+            self.pvp_died(victim, killer);
         }
         direct
     }

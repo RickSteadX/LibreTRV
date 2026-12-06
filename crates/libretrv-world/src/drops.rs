@@ -20,6 +20,12 @@
 //! carries the find's particles and sound ([`MAGIC_FIND_PARTICLES`], [`MAGIC_FIND_SOUND`];
 //! OBSERVED, 29 of 29 aw triggers, one line however many steps).
 //!
+//! A piece made in an adventure world is first a Crystal piece at loot.yaml's `gear.crystal`
+//! chances (`crystal`): the official prime worlds' `crystal_gear_generator` table for Crystal 1
+//! to 4 from Uber-10 (OBSERVED), and the WIKI's Sundered Uplands Crystal 4 and Long Shade chest
+//! Crystal 5 at our rates. It is the install's Crystal piece of that level of a slot its looter
+//! wears (FACT, `equipment/geode/crystal_*_drop_0N`), and Magic Find never raises it (WIKI).
+//!
 //! A made piece, a dropped one or a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its
 //! rarity and stars, no pearls, and a look drawn from one group of its item type's loot pool
 //! ([`look_of`], loot.yaml's `gear.looks`), so the Loot Collector can collect its style. A piece
@@ -102,13 +108,14 @@ pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
 }
 
 /// Where a source's loot pieces are drawn (module docs): its world's kind, the zone level, the
-/// least rarity of its pieces (its 0x4E f8) and the biome it fell in.
+/// least rarity of its pieces (its 0x4E f8), the biome it fell in and what it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PiecesAt {
     pub(crate) kind: libretrv_store::WorldKind,
     pub(crate) level: u8,
     pub(crate) floor: i64,
     pub(crate) biome: Option<Biome>,
+    pub(crate) source: Option<crate::loot_tags::Source>,
 }
 
 /// Where a made piece's look comes from ([`look_of`]).
@@ -184,6 +191,9 @@ pub(crate) fn of_chest(
     let rule = &content.data.tuning().loot.magic_find;
     let made = (0..count).filter_map(|turn| {
         let seed = crate::worldgen::mix(seed.wrapping_add(u64::from(turn) + 1));
+        if let Some(crystal) = self::crystal(content, at, wearer, seed.rotate_left(41)) {
+            return Some((crystal, false));
+        }
         let mut dice = Dice(seed);
         let drawn = rules.rarity_at(at.kind, at.level, &mut dice)?.max(at.floor);
         let most = rules.most_at(at.level);
@@ -198,6 +208,39 @@ pub(crate) fn of_chest(
         Some((piece, rarity > drawn))
     });
     made.collect()
+}
+
+/// The Crystal piece a piece made `at` for `wearer` is instead, drawn from `seed` (module docs,
+/// loot.yaml's `gear.crystal`): in an adventure world, the rows that hold there rolled from the
+/// highest level down, and for the first that hits a piece of its level of a slot `wearer`
+/// wears, an even pick, at the dropped stars; `None` when none hits or no such piece is there.
+fn crystal(content: &WorldContent, at: PiecesAt, wearer: &Wearer, seed: u64) -> Option<ItemStack> {
+    let rules = &content.data.loot().gear;
+    if at.kind != libretrv_store::WorldKind::Adventure || rules.crystal.rows.is_empty() {
+        return None;
+    }
+    let mut dice = Dice(seed);
+    let mut rows: Vec<_> = (rules.crystal.rows.iter())
+        .filter(|row| row.holds(at.level, at.biome, at.source))
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.level()));
+    let rarity = rows
+        .into_iter()
+        .find(|row| dice.unit() < row.chance / 100.0)?
+        .level();
+    let worn = wears(wearer);
+    let pieces: Vec<&ItemDef> = (rules.crystal.pieces(rarity))
+        .filter_map(|path| content.items.get(&path))
+        .filter(|def| worn(def))
+        .collect();
+    let at_piece = dice.below(i64::try_from(pieces.len()).ok()?);
+    let def = pieces.get(usize::try_from(at_piece).ok()?)?;
+    let stars = rules.stars.draw(&mut dice)?.0;
+    let from = LookFrom::Fell {
+        drawn: rarity,
+        biome: at.biome,
+    };
+    piece(content, def, (rarity, stars), from, seed)
 }
 
 /// A piece drawn at `rarity` once Magic Find is done with it (module docs): each step at
@@ -370,16 +413,28 @@ pub fn of_ore(cell: Cell, items: &ItemCatalog) -> Vec<ItemStack> {
 
 /// What breaking `cell`, which stood in `biome`, gives as cubes beside its block (module docs):
 /// an ore's item ([`of_ore`]), its model's `blocks.ores` rolls and the `blocks.any_ore` ones, or a
-/// plant's of its biome's `blocks.plants`, drawn from a seed `seed` gives when there are rolls.
+/// plant's of its biome's `blocks.plants`, drawn from a seed `seed` gives when there are any, at
+/// `at` (`RollAt::new(0, 0)` with the finder's days and Patron), the Daily Bonus boosting them
+/// as an ore's or a plant's ([`crate::loot_tags`]).
 #[must_use]
 pub fn of_break(
     cell: Cell,
     biome: Option<crate::worlds::Biome>,
     content: &WorldContent,
+    at: crate::loot_tags::RollAt<'_>,
     seed: impl FnOnce() -> u64,
 ) -> Vec<ItemStack> {
     let blocks = &content.data.loot().blocks;
     let mut items = of_ore(cell, &content.items);
+    let source = if cell.kind == ORE_KIND {
+        crate::loot_tags::Source::Ore
+    } else {
+        crate::loot_tags::Source::Plant
+    };
+    let at = crate::loot_tags::RollAt {
+        source: Some(source),
+        ..at
+    };
     let rolls: Vec<&crate::loot_tags::Roll> = if cell.kind == ORE_KIND {
         let model = ore_name(block_kinds::variant(cell.data));
         let own = model.and_then(|model| blocks.ores.get(model));
@@ -396,9 +451,11 @@ pub fn of_break(
     } else {
         Vec::new()
     };
-    if !rolls.is_empty() {
-        let at = crate::loot_tags::RollAt::new(0, 0);
-        items.extend(crate::loot_tags::LootTags::roll_each(rolls, at, seed(), content).items);
+    let boosted = at.days != 0 && !content.data.loot().daily_bonus.tables.is_empty();
+    if !rolls.is_empty() || (boosted && !items.is_empty()) {
+        let seed = seed();
+        at.boost(content, &mut items, seed.rotate_left(17));
+        items.extend(crate::loot_tags::LootTags::roll_each(rolls, at, seed, content).items);
     }
     items
 }
@@ -481,10 +538,11 @@ mod tests {
         };
         let content = WorldContent::new(catalog(), ClassCatalog::from_classes(&[class]).unwrap())
             .with_items(ItemCatalog::from_items(items.to_vec()));
+        let at = crate::loot_tags::RollAt::new(0, 0);
         let given = |value: u32| {
             let mut given = std::collections::BTreeMap::new();
             for seed in 0..4_000_u64 {
-                for item in of_break(ore_cell(value), None, &content, || seed) {
+                for item in of_break(ore_cell(value), None, &content, at, || seed) {
                     *given.entry(item.prefab).or_insert(0) += item.count;
                 }
             }
@@ -497,6 +555,112 @@ mod tests {
         assert_eq!(common["item/crafting/ore_common"], 4_000);
         assert!((4..=32).contains(&common[TROVE]), "{common:?}");
         assert!(!common.contains_key(FRAGMENT));
+    }
+
+    /// A Long Shade dungeon chest can give a Crystal 5 piece, of a slot its looter wears; its
+    /// mobs and an Uber-8 chest cannot, and an Uber-8 chest gives no Crystal piece at all
+    /// (loot.yaml `gear.crystal`).
+    #[test]
+    fn a_long_shade_chest_can_give_crystal_5_and_an_uber_8_chest_cannot() {
+        use crate::ClassCatalog;
+        use crate::gear::Wearer;
+        use crate::loot_tags::Source;
+        use libretrv_content::tables::{ClassInfo, Equip, Gear, item_rarity, item_type, slot_type};
+        use libretrv_store::WorldKind;
+        let item = |path: String, kind, slot, rarity| ItemDef {
+            category: "Equipment".into(),
+            name_key: format!("$prefabs_loot_{kind}_name"),
+            item_type: kind,
+            rarity,
+            equip: Some(Equip {
+                slot_type: slot,
+                modifiers: Vec::new(),
+                power_rank_key: 0,
+                class: -1,
+            }),
+            gear: Some(Gear {
+                level_requirement: 0,
+                upgrades: 0,
+                level: 0,
+                rolls: Vec::new(),
+                effects: String::new(),
+                bound: true,
+            }),
+            ..ItemDef::new(&path)
+        };
+        // The install's Crystal pieces of three slots at every level, besides one loot hat.
+        let mut items = vec![item(
+            "equipment/zq_hat".into(),
+            item_type::HAT,
+            slot_type::HAT,
+            0,
+        )];
+        let slots = [
+            ("helm", item_type::HAT, slot_type::HAT),
+            (
+                "weapon_1h_sword",
+                item_type::WEAPON_MELEE,
+                slot_type::WEAPON,
+            ),
+            ("weapon_bow", item_type::WEAPON_BOW, slot_type::WEAPON),
+        ];
+        for level in 1..=5 {
+            for (slot, kind, place) in slots {
+                let path = format!("equipment/geode/crystal_{slot}_drop_0{level}");
+                let mut def = item(path, kind, place, item_rarity::CRYSTAL1 + level - 1);
+                def.name_key = "$prefabs_equipment_crystal_name".into();
+                items.push(def);
+            }
+        }
+        let class = ClassInfo {
+            id: "zq".into(),
+            display_key: None,
+            display_name: None,
+            is_variant: false,
+        };
+        let content = WorldContent::new(catalog(), ClassCatalog::from_classes(&[class]).unwrap())
+            .with_items(ItemCatalog::from_items(items));
+        let knight = Wearer::of_types(&[item_type::WEAPON_MELEE]);
+        let given = |level, source| {
+            let at = PiecesAt {
+                kind: WorldKind::Adventure,
+                level,
+                floor: 0,
+                biome: None,
+                source: Some(source),
+            };
+            let mut given = std::collections::BTreeMap::new();
+            for seed in 0..4_000_u64 {
+                for (piece, raised) in of_chest(&content, at, (&knight, 0.0), 3, seed) {
+                    let ItemData::Gear(gear) = &piece.data else {
+                        panic!("{piece:?} is no gear");
+                    };
+                    assert!(!piece.prefab.contains("bow"), "the knight wears no bow");
+                    assert!(!raised || gear.rarity < item_rarity::CRYSTAL1);
+                    *given.entry(gear.rarity).or_insert(0) += 1;
+                }
+            }
+            given
+        };
+        let crystal = |given: &std::collections::BTreeMap<i64, u32>, rarity| {
+            given.get(&rarity).copied().unwrap_or_default()
+        };
+        let long_shade = given(15, Source::Chest);
+        assert!(
+            crystal(&long_shade, item_rarity::CRYSTAL5) > 0,
+            "{long_shade:?}"
+        );
+        assert!(
+            crystal(&long_shade, item_rarity::CRYSTAL1) > 100,
+            "{long_shade:?}"
+        );
+        let mobs = given(15, Source::Kill);
+        assert_eq!(crystal(&mobs, item_rarity::CRYSTAL5), 0, "{mobs:?}");
+        let uber_8 = given(11, Source::Chest);
+        assert!(
+            uber_8.keys().all(|&rarity| rarity < item_rarity::CRYSTAL1),
+            "{uber_8:?}"
+        );
     }
 
     #[test]

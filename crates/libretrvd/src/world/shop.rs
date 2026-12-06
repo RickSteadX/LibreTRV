@@ -8,6 +8,8 @@
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
+//! | `RequestSteamPurchase(string product, string currency, int64, uint)` | refused: trvd sells nothing for money; `HandlePurchaseUpdate` in S1's refusal form, `ProductNotPurchasable` (ours: the client's purchase wait ends on it, INFERRED) |
+//! | `RequestSteamPurchaseCancel`, `RequestSteamPurchaseFinalize` (int64, int64, uint), `RequestStoreURL(string)`, `RequestExternalPurchaseURL(string)`, `RequestEntitlementRefresh(int64, string)` | refused, none (ours: no Steam transaction is ever open, no store page is given, and 0xA6 f8 is whole already); each counted ([`RealMoneyRefusal`]) |
 //! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet, its buy-once key pending in 0xA6 f12, and in the next frame the own update that moves the key to f8 and empties f12 (OBSERVED, na's free class coin deal); anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
 //!
 //! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
@@ -54,14 +56,61 @@ pub(crate) const HANDLE_MTX_SCHEDULED_EVENT: &str = "HandleMTXScheduledEvent";
 /// The server's word that the player's Patron level changed (FACT, the exe's net events).
 pub(crate) const HANDLE_PATRON_LEVEL_CHANGE: &str = "HandlePatronLevelChange";
 
+/// The client buys a product with money through Steam (FACT, the exe's net events, 0xA6).
+pub(crate) const REQUEST_STEAM_PURCHASE: &str = "RequestSteamPurchase";
+/// The client's real-money store events trvd refuses, besides [`REQUEST_STEAM_PURCHASE`] (FACT,
+/// the exe's net events, 0xA6), each with its refusal.
+const REAL_MONEY: [(&str, RealMoneyRefusal); 5] = [
+    (
+        "RequestSteamPurchaseCancel",
+        RealMoneyRefusal::SteamPurchaseCancel,
+    ),
+    (
+        "RequestSteamPurchaseFinalize",
+        RealMoneyRefusal::SteamPurchaseFinalize,
+    ),
+    ("RequestStoreURL", RealMoneyRefusal::StoreUrl),
+    (
+        "RequestExternalPurchaseURL",
+        RealMoneyRefusal::ExternalPurchaseUrl,
+    ),
+    (
+        "RequestEntitlementRefresh",
+        RealMoneyRefusal::EntitlementRefresh,
+    ),
+];
+
 /// The client's store events trvd takes (module docs).
-pub const STORE_EVENTS: [&str; 5] = [
+pub const STORE_EVENTS: [&str; 11] = [
     REQUEST_PRODUCT_LIST,
     REQUEST_BALANCE_UPDATE,
     UPDATE_FEATURED_PRODUCT,
     REQUEST_PAYMENT_METHODS,
     REQUEST_PURCHASE,
+    REQUEST_STEAM_PURCHASE,
+    REAL_MONEY[0].0,
+    REAL_MONEY[1].0,
+    REAL_MONEY[2].0,
+    REAL_MONEY[3].0,
+    REAL_MONEY[4].0,
 ];
+
+/// A real-money store event trvd refuses (module docs): it sells nothing for money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealMoneyRefusal {
+    /// `RequestSteamPurchase`.
+    SteamPurchase,
+    /// `RequestSteamPurchaseCancel`.
+    SteamPurchaseCancel,
+    /// `RequestSteamPurchaseFinalize`.
+    SteamPurchaseFinalize,
+    /// `RequestStoreURL`.
+    StoreUrl,
+    /// `RequestExternalPurchaseURL`.
+    ExternalPurchaseUrl,
+    /// `RequestEntitlementRefresh`.
+    EntitlementRefresh,
+}
 
 /// Longest category and product id read (S1's longest product id has about 40 bytes).
 const MAX_KEY: usize = 128;
@@ -87,6 +136,13 @@ pub enum Request {
         /// The currency code.
         currency: Bytes,
     },
+    /// A real-money event, refused; a Steam purchase's product and currency, when they read.
+    RealMoney {
+        /// Which.
+        refusal: RealMoneyRefusal,
+        /// The Steam purchase's product id and currency code.
+        named: Option<(Bytes, Bytes)>,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -97,6 +153,7 @@ impl std::fmt::Debug for Request {
             Self::Featured => f.write_str("Featured"),
             Self::PaymentMethods => f.write_str("PaymentMethods"),
             Self::Purchase { product, .. } => write!(f, "Purchase(<{} bytes>)", product.len()),
+            Self::RealMoney { refusal, .. } => write!(f, "RealMoney({refusal:?})"),
         }
     }
 }
@@ -120,7 +177,16 @@ pub fn request(name: &str, params: &[Param]) -> Option<Request> {
             product: text(0)?,
             currency: text(1)?,
         }),
-        _ => None,
+        REQUEST_STEAM_PURCHASE => Some(Request::RealMoney {
+            refusal: RealMoneyRefusal::SteamPurchase,
+            named: text(0).zip(text(1)),
+        }),
+        other => (REAL_MONEY.iter())
+            .find(|(name, _)| *name == other)
+            .map(|(_, refusal)| Request::RealMoney {
+                refusal: *refusal,
+                named: None,
+            }),
     }
 }
 
@@ -140,7 +206,17 @@ pub fn answer(
             vec![protocol::product_book_response(own, book)]
         }
         Request::PaymentMethods => vec![protocol::payment_methods(own)],
-        Request::Balance | Request::Featured | Request::Purchase { .. } => Vec::new(),
+        Request::RealMoney {
+            named: Some((product, currency)),
+            ..
+        } => {
+            let refused = PurchaseRefusal::ProductNotPurchasable;
+            vec![refusal(own, product, currency, refused)]
+        }
+        Request::Balance
+        | Request::Featured
+        | Request::Purchase { .. }
+        | Request::RealMoney { .. } => Vec::new(),
     }
 }
 
@@ -326,6 +402,22 @@ mod tests {
         assert_eq!(params, [Param::text([0x3e, 0x2e, 0x00, 0x08, 0x1e])]);
         assert!(ask(&Request::Balance).is_empty());
         assert!(ask(&Request::Featured).is_empty());
+        // Real money: a Steam purchase refused as a purchase is, the rest answered by nothing.
+        let steam = [text(b"TROVE_CREDITPACK10"), text(b"USD")];
+        let steam = request(REQUEST_STEAM_PURCHASE, &steam).unwrap();
+        let (name, ..) = event_of(&ask(&steam)[0]);
+        assert_eq!(name, HANDLE_PURCHASE_UPDATE);
+        for (name, refusal) in REAL_MONEY {
+            let asked = request(name, &[text(b"x")]).unwrap();
+            assert_eq!(
+                asked,
+                Request::RealMoney {
+                    refusal,
+                    named: None
+                }
+            );
+            assert!(ask(&asked).is_empty() && STORE_EVENTS.contains(&name));
+        }
     }
 
     #[test]

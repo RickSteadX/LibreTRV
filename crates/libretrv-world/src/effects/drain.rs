@@ -4,11 +4,13 @@
 //! INFERRED); else, unless its holder is tagged [`NO_DRAIN`], a minion or a body loses f2 + f7 ×
 //! its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its
 //! whole most energy, set into debt and told to it ([`crate::energy`]). Readiness keeps a health
-//! drain off any other holder ([`libretrv_content::tables::Drain::takes_health`]).
+//! drain off any other holder ([`libretrv_content::tables::Drain::takes_health`]), but a heal's (f2
+//! and f7 neither above 0), which any holder takes as a heal by the drain's caster ([`Sim::heal`];
+//! ours that it is told as one).
 
 use std::time::{Duration, Instant};
 
-use libretrv_content::tables::{Drain, NO_DRAIN};
+use libretrv_content::tables::{Drain, HealingParameters, NO_DRAIN};
 
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
@@ -24,7 +26,7 @@ impl Sim {
         let period = Duration::try_from_secs_f32(drain.period).ok();
         let period = period.filter(|step| !step.is_zero());
         effect.state.next_fire = period.and_then(|step| due.checked_add(step));
-        let holder = effect.holder;
+        let (holder, caster) = (effect.holder, effect.caster);
         let session = self.ents.session.get(&holder).copied();
         let whole = (session.and_then(|session| self.players.get_mut(&session)))
             .map(|player| player.energy(now).integer());
@@ -39,7 +41,14 @@ impl Sim {
         // A holder with vitals that is no player and no mob: a minion or a body.
         let most = self.ents.vitals.get(&holder).map(|vitals| vitals.max);
         let body = session.is_none() && !self.ents.brain.contains_key(&holder);
-        if let Some(most) = most.filter(|_| body) {
+        if drain.heals() {
+            let heal = HealingParameters {
+                health_share: -drain.health_share,
+                health: -drain.health,
+                ..HealingParameters::default()
+            };
+            events.extend(self.heal(holder, caster, &heal, now));
+        } else if let Some(most) = most.filter(|_| body) {
             events.extend(self.drain_minion(holder, drain.taken(most), now));
         }
         if let (Some(session), Some(whole)) = (session, whole)

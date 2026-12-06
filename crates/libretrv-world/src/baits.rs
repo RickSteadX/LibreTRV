@@ -10,8 +10,11 @@
 //! icon (s0 f16) from the add. A tier-3 bait (`rarity_03`, `speed_03`, `trophy_03`) spawns a 0x5C
 //! instead, whose list names four variants of its bait, each with a 0x1DE over the tags
 //! `trophy_bait_recipe_04_tag` and `_05_tag` that exactly one meets (FACT the install,
-//! `bait_trophy_03_splitter`); the effects engine puts that one on, and nothing trvd holds gives
-//! those tags, so it is the plain one. The player keeps [`HeldBait`]: the keys and uses of the bait
+//! `bait_trophy_03_splitter`); the effects engine puts that one on, the tags those of the player's
+//! worn Depths upgrades (`crate::effects`' `Tags`). A catch may give uses back by the bait's own
+//! bonus ([`libretrv_content::tables::BaitBonus`], `Registry::bait_restore`): the uses its field
+//! 3 names, at its chance, its cooldown apart, while the fisher's Depths give its tag (Better
+//! Lures' `bonus_bait_proc_tag`), never past the bait's uses. The player keeps [`HeldBait`]: the keys and uses of the bait
 //! that went on, from the install's [`libretrv_content::tables::FishingBook`], and when it ends. It ends at its last use (the reel's),
 //! at its end, or at logout (WIKI: the regular Lure lasts until disconnect; ours for the others):
 //! the host keeps it across world changes within one login ([`Registry::kept_bait`],
@@ -24,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libretrv_content::tables::{
-    BAIT_COMPONENT, Bait, EffectDetail, ItemDef, Prefab, Prefabs, prefab_key,
+    BAIT_COMPONENT, Bait, BaitBonus, EffectDetail, ItemDef, Prefab, Prefabs, prefab_key,
 };
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -248,6 +251,74 @@ impl Registry {
         player.bait = Some(bait);
         instance.put_on_bait(session, now)
     }
+
+    /// The uses the bait `session`'s player holds at `now` gives back at a catch of a fish by its
+    /// own bonus (module docs), drawn from its world's dice; 0 for none: no bonus, its tag not
+    /// given by the player's Depths, its cooldown running or its chance missed.
+    pub(crate) fn bait_restore(&mut self, session: SessionId, now: Instant) -> i64 {
+        let content = Arc::clone(self.content());
+        let Some(bait) = self
+            .player(session)
+            .and_then(|player| player.held_bait(now))
+        else {
+            return 0;
+        };
+        let Some(bonus) = content.fishing.bait_bonus(&bait.effect) else {
+            return 0;
+        };
+        let key = bait.effect.clone();
+        if !self
+            .progression_tags(session)
+            .contains(&bonus.tag.to_ascii_lowercase())
+        {
+            return 0;
+        }
+        let Ok(instance) = self.located_mut(session) else {
+            return 0;
+        };
+        let Some(player) = instance.sim.players.get_mut(&session) else {
+            return 0;
+        };
+        let cooling = player.angler_cooling.entry(key);
+        let restored = bonus_uses(bonus, cooling, now, &mut instance.sim.dice);
+        if restored > 0 {
+            debug!(%session, restored, "a bait's bonus gave uses back");
+        }
+        restored
+    }
+}
+
+/// The uses `bonus` gives back at a catch at `now`, its cooldown's end in `cooling` (module docs):
+/// at its chance and past its cooldown, which then starts, an even draw in its field 3; else 0.
+fn bonus_uses(
+    bonus: &BaitBonus,
+    cooling: std::collections::btree_map::Entry<'_, String, Instant>,
+    now: Instant,
+    dice: &mut crate::combat::Dice,
+) -> i64 {
+    use std::collections::btree_map::Entry;
+    if let Entry::Occupied(until) = &cooling
+        && now < *until.get()
+    {
+        return 0;
+    }
+    if f64::from(dice.unit()) >= bonus.chance {
+        return 0;
+    }
+    if bonus.cooldown > 0.0 {
+        let wait = Duration::from_secs_f64(bonus.cooldown.min(86_400.0));
+        match cooling {
+            Entry::Occupied(mut until) => {
+                until.insert(now + wait);
+            }
+            Entry::Vacant(until) => {
+                until.insert(now + wait);
+            }
+        }
+    }
+    let [least, most] = bonus.uses;
+    let span = u64::try_from(most - least + 1).unwrap_or(1).max(1);
+    least + i64::try_from(dice.roll() % span).unwrap_or(0)
 }
 
 impl Instance {
@@ -262,5 +333,57 @@ impl Instance {
             return Vec::new();
         };
         self.put_on_until(holder, &bait.effect, bait.ends, now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// A crafted bait's own bonus (FACT its s2: uses [1, 1], 60 s, 15 %) gives one use back at
+    /// about its chance, never twice inside its cooldown; the Lure's ([1, 3], 30 s, sure) one to
+    /// three.
+    #[test]
+    fn a_baits_own_bonus_gives_uses_back_at_its_chance_its_cooldown_apart() {
+        let crafted = BaitBonus {
+            uses: [1, 1],
+            tag: "bonus_bait_proc_tag".into(),
+            cooldown: 60.0,
+            chance: 0.15,
+        };
+        let (mut dice, start) = (crate::combat::Dice::default(), Instant::now());
+        let mut given = 0;
+        for catch in 0..4_000_u64 {
+            let mut cooling = BTreeMap::new();
+            let now = start + Duration::from_secs(catch);
+            given += bonus_uses(&crafted, cooling.entry("bait".to_owned()), now, &mut dice);
+        }
+        assert!((450..=750).contains(&given), "{given} of 4,000 at 15 %");
+        let mut cooling = BTreeMap::new();
+        let sure = BaitBonus {
+            uses: [1, 3],
+            cooldown: 30.0,
+            chance: 1.0,
+            ..crafted
+        };
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut seen = std::collections::BTreeSet::new();
+        for (secs, gives) in [(0, true), (29, false), (30, true), (45, false), (60, true)] {
+            let back = bonus_uses(&sure, cooling.entry("bait".to_owned()), at(secs), &mut dice);
+            assert_eq!(back > 0, gives, "at {secs} s");
+            seen.extend((back > 0).then_some(back));
+        }
+        for secs in 0..300 {
+            let mut fresh = BTreeMap::new();
+            seen.insert(bonus_uses(
+                &sure,
+                fresh.entry("bait".to_owned()),
+                at(secs),
+                &mut dice,
+            ));
+        }
+        assert_eq!(seen, std::collections::BTreeSet::from([1, 2, 3]));
     }
 }

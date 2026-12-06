@@ -54,6 +54,20 @@ pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
     entity_update(player, &[framed(&quick_slots)])
 }
 
+/// The answer to `SetFixtureQuickSlotAndMode (slot)`: the quick-slot component 0x5E with the
+/// fixture quick slot (f6) and the selected slot (f4) at `slot`, and the mode `mode` in f1 when it
+/// changed (FACT `FUN_140789360`: both fields, then build mode).
+#[must_use]
+pub fn fixture_slot_update(player: u64, mode: Option<i64>, slot: i64) -> RawMessage {
+    let mut quick_slots = Body::new(wires::QUICK_SLOT).expect(IN_SCHEMA);
+    if let Some(mode) = mode {
+        quick_slots.set(1, Val::Int(mode)).expect(IN_SCHEMA);
+    }
+    quick_slots.set(4, Val::Int(slot)).expect(IN_SCHEMA);
+    quick_slots.set(6, Val::Int(slot)).expect(IN_SCHEMA);
+    entity_update(player, &[framed(&quick_slots)])
+}
+
 /// Component type of an entity's transform in entity blobs and `WORLD_ENTITY_UPDATE`: field 0 the
 /// position (`0c 34`, three f32), field 1 the velocity (`1c 34`), field 6 the rotation (`6c 44`,
 /// a quaternion), the body ending `1e` (OBSERVED, s1-gameplay-messages sections 3.2 and 12.3).
@@ -222,6 +236,19 @@ pub fn object_spawn(
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
     }
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x178 {2: scale}>}`: a player's head drawn at `scale`, its
+/// attachments' head scale (FACT that a 0x156 with s1 f6 scales a float of 0x178,
+/// `FUN_140736f10`; INFERRED that it is f2, the field the skins set and the face code copies,
+/// `FUN_1401cd270`).
+#[must_use]
+pub fn head_scale_update(entity: u64, scale: f32) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    let mut parts = Delta::new(super::abilities::PARTS_COMPONENT).expect(IN_SCHEMA);
+    parts.set(2, Val::F32(scale)).expect(IN_SCHEMA);
+    run.push_delta(&parts);
+    entity_update(entity, &[run.bytes()])
 }
 
 /// The bounds component: f0 the box's size (FACT `FUN_140569a10`).
@@ -785,15 +812,21 @@ const CONVEYANCE_KINDS: u64 = 4;
 /// The reason a held no-ride (0x300) sets in each of field 6's elements: 2 (FACT `FUN_14066f9b0`).
 pub const NO_RIDE_REASON: i64 = 2;
 
-/// `WORLD_ENTITY_UPDATE {0: player, 1: <0xA2>}` setting each of field 6's four elements to `reason`,
-/// [`NO_RIDE_REASON`] while a no-ride holds, 0 once none does, to the player's own client, which
-/// dismounts while one is set (FACT `FUN_140771e20`): an element delta, the form the equipment's
-/// field 2 takes (OBSERVED, s7-net-events section 8), its four elements alone; the official form
-/// is unseen (OBSERVED 0 of 667 0xA2 bodies).
+/// `WORLD_ENTITY_UPDATE {0: player, 1: <0xA2>}` setting each of field 6's four elements, one per
+/// conveyance kind, to [`NO_RIDE_REASON`] for the kinds of `barred` (a bit each: all four while a
+/// no-ride holds, those a PvP match's map bars, ours) and 0 for the others, to the player's own
+/// client, which dismounts while its kind's is set (FACT `FUN_140771e20`): an element delta, the
+/// form the equipment's field 2 takes (OBSERVED, s7-net-events section 8), its four elements
+/// alone; the official form is unseen (OBSERVED 0 of 667 0xA2 bodies).
 #[must_use]
-pub fn no_ride_update(player: u64, reason: i64) -> RawMessage {
+pub fn no_ride_update(player: u64, barred: u8) -> RawMessage {
     let mut mount = Delta::new(wires::CONVEYANCE).expect(IN_SCHEMA);
     for kind in 0..CONVEYANCE_KINDS {
+        let reason = if barred & (1 << kind) != 0 {
+            NO_RIDE_REASON
+        } else {
+            0
+        };
         let set = mount.set_index(6, CONVEYANCE_KINDS, kind, Val::Int(reason));
         set.expect(IN_SCHEMA);
     }
@@ -873,17 +906,15 @@ pub fn slot_hide_update(player: u64, slot: u64, mask: i64) -> RawMessage {
 /// client's default (FACT, `FUN_1408c77a0`).
 pub const COLLISION_MASK: i64 = 0xD1;
 
-/// The collision mask of a dead player (the PS4 server stub's death update, INFERRED for PC;
-/// docs/research/ps4-stub.md section 4).
+/// The collision mask of a dead player (OBSERVED PC 1/1, the club world; the PS4 stub's too).
 pub const DEAD_COLLISION_MASK: i64 = 0x30;
 
-/// The hide-mask bit of a dead player, element 0 of 0x84 f2 (the stub's death update, INFERRED
-/// for PC).
-pub const DEAD_HIDE_MASK: i64 = 16;
+/// The collision mask a respawn puts back (OBSERVED PC 3 of 3, the club world and the minigame; not
+/// the client's default, [`COLLISION_MASK`]).
+pub const RESPAWN_COLLISION_MASK: i64 = 0xF0;
 
-/// The kind of block the PS4 stub's respawn puts the player in for a moment, 0x26 f1, before 0:
-/// 59, a kind without collision (INFERRED for PC; why UNKNOWN).
-pub const RESPAWN_GROUND_KIND: i64 = 59;
+/// The hide-mask bit of a dead player, element 0 of 0x84 f2 (OBSERVED PC 1/1).
+pub const DEAD_HIDE_MASK: i64 = 16;
 
 /// The respawn gate 0x36 with `values` set (f0 a double whose use is UNKNOWN, f1 whether a respawn
 /// is allowed, f2 the world time it is allowed after; FACT, `FUN_1407413d0`, `FUN_140741390`).
@@ -902,12 +933,13 @@ fn collision_mask(mask: i64) -> Vec<u8> {
     framed(&body)
 }
 
-/// `WORLD_ENTITY_UPDATE` of a player's death, after its `OnPlayerDeath`, in the order of the PS4
-/// server stub's death capture (INFERRED for PC; docs/research/ps4-stub.md section 4): to its own
-/// client 0x36 {f0: -1.0}, the hide mask [`DEAD_HIDE_MASK`], 0x02 {f11: -10.0} and the collision
-/// mask [`DEAD_COLLISION_MASK`]; to the others the hide mask and the collision mask, the shared
-/// fields of these (0x02 f11 is the owner's alone, 0x36 f0's use is UNKNOWN). The stub's delta
-/// also removes stat modifier 49, which a built player does not have; trvd leaves it out.
+/// `WORLD_ENTITY_UPDATE` of a player's death, after its `OnPlayerDeath` and its tombstone: to its
+/// own client 0x36 {f0: -1.0}, the hide mask [`DEAD_HIDE_MASK`], 0x02 {f11: -10.0} and the
+/// collision mask [`DEAD_COLLISION_MASK`]; to the others the hide mask and the collision mask, the
+/// shared fields of these (0x02 f11 is the owner's alone, 0x36 f0's use is UNKNOWN). OBSERVED PC
+/// 1/1 (the club world), the same bytes as the PS4 stub's; the PC server sent the collision mask 38
+/// ms later in an update of its own (here in the same, as the minigame's 2 of 2), and its 0x50,
+/// 0x102 and 0x0E parts, the aura and the abilities its death ended, are left out (ours).
 #[must_use]
 pub fn death_update(player: u64, own: bool) -> RawMessage {
     let mut components = Vec::new();
@@ -933,37 +965,48 @@ pub fn death_save_update(own: u64, at: f64) -> RawMessage {
     entity_update(own, &[framed(&health)])
 }
 
-/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f1: true, f2: 0.0}}`: the respawn gate open, to the
-/// dead player's own client. Its death screen's key asks to respawn once f1 is true and the world
-/// clock is past f2 (FACT, `FUN_140741390`, `FUN_140241930`), so 0.0 opens it at once. The PS4 stub
-/// never set them (its client's gate is UNKNOWN); trvd sends this a while after the death
-/// (tuning.yaml's `combat.respawn_delay_ms`).
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f1: true}}`: the respawn gate open, to the player's own
+/// client: right after its `WorldLocalPlayerLoaded` at every entry (OBSERVED PC, every entry of the
+/// four captures), and again when a held respawn is allowed (ours). Its death screen's key asks to
+/// respawn while f1 is true and the world clock is past f2 (FACT, `FUN_140741390`,
+/// `FUN_140241930`), which stays 0.
 #[must_use]
 pub fn respawn_gate_open(own: u64) -> RawMessage {
-    entity_update(
-        own,
-        &[respawn_gate(&[(1, Val::Bool(true)), (2, Val::F64(0.0))])],
-    )
+    entity_update(own, &[respawn_gate(&[(1, Val::Bool(true))])])
 }
 
-/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f0: 0.0, f1: false}}`: the respawn gate as a living
-/// player's, first in a respawn (the stub's f0 0.0, INFERRED; f1 back to its default, ours).
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f1: false}}`: the respawn gate closed while the server
+/// holds a dead player's respawn (a wave's, or a respawn delay), to its own client (ours: the PC
+/// server never held one seen; the minigame's timed form sets f1 false with its death).
 #[must_use]
-pub fn respawn_gate_closed(own: u64) -> RawMessage {
-    entity_update(
-        own,
-        &[respawn_gate(&[(0, Val::F64(0.0)), (1, Val::Bool(false))])],
-    )
+pub fn respawn_gate_held(own: u64) -> RawMessage {
+    entity_update(own, &[respawn_gate(&[(1, Val::Bool(false))])])
 }
 
-/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x26 {f1: kind}}`: the kind of block the player is in, which
-/// the stub's respawn sets to [`RESPAWN_GROUND_KIND`] and then 0 (INFERRED for PC).
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f0: 0.0}}`: the death's 0x36 f0 back, first in a
+/// respawn, in a frame of its own (OBSERVED PC 1/1, 0.17 s after its `RequestImmediateRespawn`).
 #[must_use]
-pub fn ground_update(own: u64, kind: i64) -> RawMessage {
-    let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
-    ground.set(1, Val::Int(kind)).expect(IN_SCHEMA);
-    entity_update(own, &[framed(&ground)])
+pub fn respawn_gate_reset(own: u64) -> RawMessage {
+    entity_update(own, &[respawn_gate(&[(0, Val::F64(0.0))])])
 }
+
+/// `WORLD_SPAWN_ENTITY {0: tombstone, 1: <0x2E {f0 position, f6 facing}> <0x0C {f0 owner}>, 2:
+/// player_tombstone, 3/4/5: cell}`: the tombstone a dead player leaves where it fell, its owner the
+/// player's entity, after its `OnPlayerDeath` and before its death update; it goes with the
+/// respawn as [`object_despawn`], in the teleport's frame (OBSERVED PC 1/1, the club world: these
+/// 47 bytes of overrides).
+#[must_use]
+pub fn tombstone_spawn(tombstone: u64, owner: u64, position: [f32; 3], yaw: f32) -> RawMessage {
+    let mut team = Body::new(wires::TEAM).expect(IN_SCHEMA);
+    team.set(0, Val::I64(owner.cast_signed())).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&transform(position, None, Some(yaw))).push(&team);
+    object_spawn(tombstone, TOMBSTONE_PREFAB, run.bytes(), position)
+}
+
+/// The tombstone's prefab, `prefabs/player_tombstone` (OBSERVED PC; FACT in the install: its 0x4A
+/// `interactive_player_tombstone.blueprint`).
+pub const TOMBSTONE_PREFAB: &str = "player_tombstone";
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: 0x26 {0: effect, 1: kind, 2: data}}` with the fields that
 /// went from `was` to `now`: the player's liquid state, to it and the others (OBSERVED, the ship
@@ -985,13 +1028,16 @@ pub fn liquid_update(player: u64, was: Liquid, now: Liquid) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: <0x84 hide mask 0> <0x0A collision mask>}`: what the death
-/// update changed, put back at a respawn (ours: the client's resurrection does not reset them, FACT
-/// `FUN_1404912e0`).
+/// update changed, put back at a respawn after its `SetHealthLocal`, the mask
+/// [`RESPAWN_COLLISION_MASK`] (OBSERVED PC 3 of 3; its 0x50 and 0x102 parts left out, ours).
 #[must_use]
 pub fn alive_update(player: u64) -> RawMessage {
     entity_update(
         player,
-        &[hide_mask_component(0), collision_mask(COLLISION_MASK)],
+        &[
+            hide_mask_component(0),
+            collision_mask(RESPAWN_COLLISION_MASK),
+        ],
     )
 }
 

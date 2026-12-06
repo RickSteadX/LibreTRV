@@ -367,8 +367,9 @@ impl WorldHost {
                 error!(%error, "a club world's entry bodies could not be built");
                 Vec::new()
             });
-        // Its Rally's heroes (`club_heroes`).
+        // Its Rally's heroes (`club_heroes`) and its garden (`garden`).
         bodies.extend(self.hero_entry_body(session));
+        bodies.extend(self.garden_entry_body(world));
         bodies
     }
 

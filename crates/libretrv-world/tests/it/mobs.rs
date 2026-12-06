@@ -12,7 +12,7 @@ use libretrv_world::{
 };
 
 use crate::common::{
-    FixedTierWorld, Harness, firefly_attack, flat_hit, mob, recipients, to, tuning,
+    FixedTierWorld, Harness, MOB_WAKE, firefly_attack, flat_hit, mob, recipients, to, tuning,
 };
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
@@ -172,6 +172,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 from: None,
                 ai_flags: 0,
                 scale: 1.0,
+                added: Vec::new(),
             }
         })
         .collect();
@@ -244,9 +245,9 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         left.iter()
             .all(|health| *health <= HEALTH - combat.player_damage * combat.ability_factor)
     );
-    t.registry.tick(now + ai.wake);
+    t.registry.tick(now + MOB_WAKE);
     t.join(4, dave);
-    let later = now + ai.wake + Duration::from_millis(100);
+    let later = now + MOB_WAKE + Duration::from_millis(100);
     let shown = to(&t.registry.show_mobs(SessionId(4), later).unwrap(), 4);
     assert_eq!(
         kinds(&shown),
@@ -5519,4 +5520,97 @@ fn a_roster_bomb_throwers_bomb_flies_lands_and_hurts_the_player_where_it_lands_a
     );
     assert!(at("Alice hurt") >= Some(landed), "{told:?}");
     assert!(at("Bob hurt").is_none(), "{told:?}");
+}
+
+/// An Uber boss rolled with a named mod (mob_tiers.yaml's `mods`) wears its ability in the slot
+/// past its own and uses it on Alice, told and on the engine; a large caterpillar's death splits
+/// it in two small ones, born at its level with its tier's numbers (U13; needs `TRV_INSTALL`).
+#[test]
+fn an_uber_boss_wears_its_mods_ability_and_a_split_mobs_children_carry_its_stats() {
+    use libretrv_world::mobs::MobRole;
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    players(&mut t, None, ["Alice"], Some(1e12));
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+    let now = Instant::now();
+    let data = &content.data;
+    // A level 13 (Uber 10) lair boss, affixed, rolled with Nova.
+    let wight = data.by_prefab("npc/biped_wight_king_boss").unwrap();
+    let mut seed = content.mob_seed(wight, 13, MobRole::Boss);
+    seed.tags.insert(0, "affixes".to_owned());
+    seed.affix = Some("nova".to_owned());
+    let own = seed.prefab.as_ref().unwrap().brain_abilities().len();
+    let boss = spawn_one(&mut t, seed, now);
+    let nova = "abilities/npc/affixes/nova";
+    let slot = u8::try_from(own).unwrap();
+    assert_eq!(boss.added, [(slot, nova.to_owned())]);
+    assert!(boss.slots.iter().any(|&(held, _)| held == slot));
+    assert_eq!(boss.tags[0], "affixes");
+    // Alice beside it: it uses Nova on her, its eight bullets fanned from it.
+    let mut used = None;
+    let mut bullets = 0;
+    for step in 1..=60 {
+        let at = now + TICK * step;
+        for event in to(&t.registry.tick(at), 1) {
+            match event {
+                WorldEvent::MobAttack { mob, slot: was, .. }
+                    if mob == boss.entity && was == slot =>
+                {
+                    used.get_or_insert(step);
+                }
+                WorldEvent::BulletFired { owner, prefab, .. }
+                    if owner == boss.entity && prefab.ends_with("nova_bullet") =>
+                {
+                    bullets += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(used.is_some(), "Nova never used");
+    assert!(bullets >= 8, "{bullets} bullets");
+
+    // A level 7 large caterpillar struck dead: two small ones, at its level and their tier's.
+    let large = data.by_prefab("npc/caterpillar_large").unwrap();
+    let small = data.by_prefab("npc/caterpillar_small").unwrap();
+    let parent = spawn_one(&mut t, content.mob_seed(large, 7, MobRole::Normal), now);
+    let [x, y, z] = parent.position;
+    put(&mut t, 1, [x - 1.5, y, z], [0.0; 3]);
+    let shape = libretrv_content::tables::MeleeShape::Sphere { radius: 4.0 };
+    let reach = libretrv_world::combat::MeleeReach {
+        shape,
+        on_bone: false,
+        sweep: None,
+    };
+    let swing = Strike::Melee {
+        yaw: Some(std::f32::consts::FRAC_PI_2),
+        reach,
+        ability: false,
+    };
+    let blow = libretrv_content::tables::DamageInfo {
+        flat: 1_000_000_000,
+        damage_type: 0,
+        ..libretrv_content::tables::DamageInfo::DEFAULT
+    };
+    let later = now + TICK * 61;
+    let struck = t
+        .registry
+        .strike(SessionId(1), swing, Some(&blow), later, &|_| true);
+    let mut told = to(&struck.unwrap().events, 1);
+    told.extend(to(&t.registry.tick(later + TICK), 1));
+    let children: Vec<MobView> = (told.into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if view.kind == data.mob(small).name => Some(view),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(children.len(), 2, "{children:?}");
+    let own = content.mob_seed(small, 7, MobRole::Normal);
+    for child in &children {
+        assert_eq!(child.level, parent.level);
+        assert_eq!(child.level, Some(7));
+        assert_eq!(child.max_health, own.max_health);
+        assert!(child.added.is_empty() && !child.tags.iter().any(|tag| tag == "affixes"));
+    }
 }

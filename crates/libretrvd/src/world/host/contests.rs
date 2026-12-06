@@ -78,7 +78,10 @@ impl Contests {
         for (reset, contest) in rows {
             let mut contest = contest.clone();
             contest.boards.retain(|&board| {
-                let kept = tracked.reset(board) == Some(reset);
+                // An all-time board in a weekly contest: its standing at the week's end (OBSERVED,
+                // the goldens' weekly mastery boards 1, 20 and 100).
+                let of = tracked.reset(board);
+                let kept = of == Some(reset) || (of == Some(0) && reset == 2);
                 if !kept {
                     warn!(
                         board,
@@ -261,6 +264,7 @@ impl WorldHost {
                         text: Some(&text),
                         adjust: None,
                         extra: &[],
+                        adhoc: &[],
                     };
                     match self.give_claim_with(store, account, reward, &[(PAID_KEY, &mark)]) {
                         Ok(gave) => {

@@ -9,11 +9,22 @@ keep_weeks: 4             # how long the scores of an ended period are kept, and
 # their reward tiers [claim key, least score, worst rank (below 1 any), an int the client keeps (UNKNOWN)]. A board
 # list with `pick` names that many of its boards a period, in turn (ours). OBSERVED, the weekly contests of the five
 # goldens' 0x2E6 on boards trvd tracks, the tiers' ints zigzag-decoded; a tier pays when its score and rank are met
-# (FACT, the REWARDS panel's rule). Left out: the mastery titles (trvd has none), PvP, delves, Geode, clubs, world
-# bosses and Harts (untracked boards).
+# (FACT, the REWARDS panel's rule). An all-time board in a weekly contest pays its standing as the week ends. Left
+# out: PvP, delves, clubs and Harts (untracked boards); Geode and world bosses, whose boards trvd tracks since U20,
+# wait for their tiers.
 contests:
   daily: []
   weekly:
+    # The mastery boards' name colours, to the 2,000 best (claims prefabs/claim/titles: Gold, and the two others).
+    - boards: [1]
+      tiers:
+        - [mastery_leaderboard_title, 1, 2000, 5000]
+    - boards: [100]
+      tiers:
+        - [total_mastery_leaderboard_title, 1, 2000, 5000]
+    - boards: [20]
+      tiers:
+        - [geode_mastery_leaderboard_title, 1, 2000, 5000]
     # Effort, three classes a week (WIKI; OBSERVED one week of three).
     - boards: [4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008, 4009, 4010, 4011, 4012, 4013, 4014, 4015, 4016, 4017]
       pick: 3

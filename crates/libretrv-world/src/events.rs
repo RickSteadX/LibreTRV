@@ -140,6 +140,18 @@ pub struct Dressed {
     pub off: Vec<String>,
 }
 
+/// The tombstone a dead player leaves where it fell, `prefabs/player_tombstone`, until its
+/// respawn (OBSERVED 1/1, cl conn 12): its entity, where it stands and the player's facing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tombstone {
+    /// Its entity.
+    pub entity: EntityId,
+    /// Where it stands: where its player fell.
+    pub position: [f32; 3],
+    /// Its yaw, its player's.
+    pub yaw: f32,
+}
+
 /// What other players see of a player.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerView {
@@ -370,11 +382,27 @@ pub enum WorldEvent {
         /// How.
         change: crate::dark_hearts::HeartChange,
     },
+    /// An effect that landed on the recipient's player asks something of its objectives (0x392's
+    /// trigger, 0x854's removal, 0x856's track; [`libretrv_content::tables::Prefab::objective`]),
+    /// which the world host keeps.
+    ObjectiveChanged {
+        /// The recipient's player entity.
+        player: EntityId,
+        /// What it asks.
+        change: libretrv_content::tables::ObjectiveChange,
+    },
     /// A quest the recipient took part in ended for it: a dungeon's clear for each player standing
     /// in it, a Dark Heart's end for each player it credits ([`crate::dungeon_runs`]), before the
     /// experience it pays. The client is told it in its chat (OBSERVED: `$Quest_Complete` in the
     /// frame of each of 10 lair clears; a Dark Heart's INFERRED alike).
     QuestCompleted {
+        /// The recipient's player entity.
+        player: EntityId,
+    },
+    /// A dungeon the recipient stood in was cleared, a lair too (OBSERVED aw 1) but not a run's
+    /// room, after its [`WorldEvent::QuestCompleted`] and experience: nothing goes on the wire
+    /// for it; the host pays the recipient's Chaos Factor (`libretrvd`'s `chaos_factor`).
+    DungeonCompleted {
         /// The recipient's player entity.
         player: EntityId,
     },
@@ -422,6 +450,9 @@ pub enum WorldEvent {
         /// The run's time in seconds, from its first totem's first start ([`crate::skulls`]);
         /// `None` when none started.
         seconds: Option<f32>,
+        /// Whether the recipient did not die since the run's clock started (INFERRED: the
+        /// `Flawless…UltraKills` counters' "flawless"); with no clock, whether it never died here.
+        flawless: bool,
     },
     /// A dungeon's prop or a totem's quest went away.
     PropRemoved {
@@ -517,6 +548,15 @@ pub enum WorldEvent {
         /// The mob.
         mob: EntityId,
         /// Its velocity now, in blocks per second.
+        velocity: [f32; 3],
+    },
+    /// A player's hit that a mob lived through knocked it back, after the hit's
+    /// [`WorldEvent::MobHit`]: it flies off at `velocity` under its gravity until it lands
+    /// ([`crate::combat`]).
+    MobKnocked {
+        /// The mob.
+        mob: EntityId,
+        /// The push, its own velocity in it, in blocks per second.
         velocity: [f32; 3],
     },
     /// A mob's bullet stops within the next tick, where it hits a player or meets a block: it
@@ -786,6 +826,24 @@ pub enum WorldEvent {
         away: [f32; 3],
         /// Whether it died in a Pinnacle, whose dead the server raises itself ([`crate::skulls`]).
         raised: bool,
+        /// The tombstone it left where it fell ([`crate::combat`]); `None` for a raised one's or
+        /// in a minigame.
+        tombstone: Option<Tombstone>,
+    },
+    /// A dead player's respawn waits on the server (a wave holds it, or tuning.yaml's
+    /// `combat.respawn_delay_ms` is not past): its gate closes until a
+    /// [`WorldEvent::RespawnAllowed`]; to that player alone, in the tick of its death.
+    RespawnHeld {
+        /// The player entity.
+        entity: EntityId,
+    },
+    /// A tombstone went with its player's respawn or leave, to those told of it but that player
+    /// ([`crate::combat`]).
+    TombstoneGone {
+        /// The tombstone.
+        tombstone: EntityId,
+        /// Where it stood.
+        position: [f32; 3],
     },
     /// With deaths off ([`crate::Registry::set_player_death`]), a hit that would have killed a
     /// player knocks it out instead: it is whole again and goes to the world's spawn, in a run's
@@ -814,8 +872,8 @@ pub enum WorldEvent {
         /// How many kills it is for.
         kills: u32,
     },
-    /// A dead player's respawn is allowed, tuning.yaml's `combat.respawn_delay_ms` after its death;
-    /// to that player alone.
+    /// A dead player's respawn that was held ([`WorldEvent::RespawnHeld`]) is allowed: its wave is
+    /// over and tuning.yaml's `combat.respawn_delay_ms` past its death; to that player alone.
     RespawnAllowed {
         /// The player entity.
         entity: EntityId,
@@ -831,6 +889,10 @@ pub enum WorldEvent {
         spawn: Position,
         /// Whether the server raised it, with no request.
         raised: bool,
+        /// The tombstone its death left, which goes with its respawn ([`crate::combat`]); its own
+        /// client is told of that in this event's frames, the others by
+        /// [`WorldEvent::TombstoneGone`].
+        tombstone: Option<Tombstone>,
     },
     /// The server moved a player: a Pinnacle's dead to its room's arrival, to be raised there
     /// ([`crate::skulls`]), or one fallen out of the world back where it last stood
@@ -1036,6 +1098,16 @@ pub enum WorldEvent {
         /// The recipient's player entity.
         player: EntityId,
     },
+    /// An item's use added `amount` to the player's counter `metric` (0x810,
+    /// [`crate::boosts`]): the host's to keep, told to no client.
+    MetricAdded {
+        /// The player's entity.
+        player: EntityId,
+        /// The counter, its place in `PLAYER_METRICS`.
+        metric: usize,
+        /// What it adds.
+        amount: i64,
+    },
     /// The player broke a dungeon chest, whose loot fell for it (trvd's rewards of play,
     /// [`crate::Registry::chest_credited`]).
     ChestBroken {
@@ -1135,8 +1207,9 @@ pub enum WorldEvent {
         /// The slots it changed.
         update: InventoryUpdate,
     },
-    /// A player's use of its 0x31C gearcraft item gave nothing and kept it ([`crate::gearcraft`]):
-    /// the registry index of the container holding it, and the item.
+    /// A player's use of its 0x31C item was refused and kept it: a gearcraft item's that gave
+    /// nothing ([`crate::gearcraft`]), a running boost's again, or one whose effects' requirements
+    /// fail ([`crate::boosts`]).
     ConsumableBlocked {
         /// The player entity.
         player: EntityId,
@@ -1144,6 +1217,12 @@ pub enum WorldEvent {
         container: u32,
         /// The item.
         item: EntityId,
+        /// The answer's bool: true when a copy already runs, which the client shows as
+        /// `$Effect_Consumable_Already_Applied` (FACT `FUN_140138e00`).
+        applied: bool,
+        /// The answer's reason, shown as it is when not empty: the failing requirements' texts
+        /// (FACT `FUN_140735250`).
+        reason: String,
     },
     /// What a player's forge window would show of an upgrade ([`crate::forge`]): the item as the
     /// upgrade would make it, under an id of its own, and the id of the item it is made from;
@@ -1240,6 +1319,16 @@ pub enum WorldEvent {
         /// The player entity.
         player: EntityId,
     },
+    /// A world's nibble chance rose ([`crate::fishing`]): `WORLD_ENTITY_UPDATE {0: the service
+    /// holding FishingService 0x7F4, 1: its body, f0 the chance}` to every player present
+    /// (OBSERVED aw, na).
+    NibbleRose {
+        /// The chance, 0 to 1.
+        chance: f32,
+    },
+    /// A cast ended, after its state 0 ([`crate::fishing`]): `WORLD_AREA_TAG {0:
+    /// "FishingPoolGroup"}` to the others (OBSERVED S1, 9 in the hub).
+    FishingAreaTag,
     /// A player's reel landed a catch, whose drop went out ahead: `SpawnedLoot (int rarity)` on
     /// 0x202 (257), to its owner alone, whose client plays `Play_fishing_catch_<rarity>` (FACT
     /// `FUN_1406d43e0`; [`crate::fishing`]).
@@ -1586,6 +1675,14 @@ pub enum WorldEvent {
         /// The player's entity.
         player: EntityId,
         /// What its held scales make.
+        factor: f32,
+    },
+    /// A player's head scale 0x156 began or ended ([`crate::effects`]'s `scale`): those who see
+    /// it are told its head's scale times `factor`.
+    PlayerHeadResized {
+        /// The player's entity.
+        player: EntityId,
+        /// What its held head scales make.
         factor: f32,
     },
     /// A bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`

@@ -1279,6 +1279,8 @@ pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
             f22,
             f26,
             two_levels: biome.row().two_levels,
+            invaders: Vec::new(),
+            player_effects: Vec::new(),
         }
     };
     [

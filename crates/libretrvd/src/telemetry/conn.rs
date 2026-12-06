@@ -689,8 +689,10 @@ impl ConnTally {
             Some(net_event::END_OR_QUEUE_INTERACTION) => self.ended_use(&params),
             _ => {}
         }
-        if named == Some(LOG_BANDWIDTH) {
-            self.bandwidth(blob);
+        match named {
+            Some(LOG_BANDWIDTH) => self.bandwidth(blob),
+            Some(LOG_MEMORY) => self.memory(blob),
+            _ => {}
         }
         let rpc = named
             .and_then(|wrapper| rpc_of(wrapper, &params))
@@ -766,6 +768,25 @@ impl ConnTally {
         if let Ok([Param::Int(figure), Param::Int(_)]) = net_event::parse_params(blob).as_deref() {
             self.delta
                 .record("bandwidth", u64::try_from(*figure).unwrap_or(0));
+        }
+    }
+
+    /// `LogMemory`'s figure (FACT: one string parameter), into the `memory` histogram when it is
+    /// a whole number, its unit the client's (INFERRED: MB); any other text is not kept.
+    fn memory(&mut self, blob: &[u8]) {
+        let params = net_event::parse_params(blob).unwrap_or_default();
+        let figure = match params.as_slice() {
+            [param] => param
+                .as_i64()
+                .and_then(|n| u64::try_from(n).ok())
+                .or_else(|| {
+                    let text = std::str::from_utf8(param.as_text()?).ok()?;
+                    text.trim().parse::<u64>().ok()
+                }),
+            _ => None,
+        };
+        if let Some(figure) = figure {
+            self.delta.record("memory", figure);
         }
     }
 
@@ -1194,6 +1215,9 @@ fn millis(time: Duration) -> u64 {
 
 /// The client's figure the telemetry keeps in a histogram ([`ConnTally::bandwidth`]).
 const LOG_BANDWIDTH: &str = "LogBandwidth";
+
+/// The client's memory report ([`ConnTally::memory`]).
+const LOG_MEMORY: &str = "LogMemory";
 /// The RPC wrappers the client sends.
 const RPC_ITEM: &str = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
 const RPC_EFFECT: &str = "ReceiveEffectRPCFromClient";

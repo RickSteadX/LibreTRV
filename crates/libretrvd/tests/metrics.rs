@@ -134,7 +134,7 @@ async fn the_store_thread_times_its_work_and_reading_it_queues_nothing() {
         .max_by_key(|(_, count)| *count)
         .unwrap();
     assert!(
-        list_label.contains("admin::Backend::handle_request"),
+        list_label.contains("admin::Backend::dispatch"),
         "{list_label}"
     );
     let labels: Vec<_> = hub_thread(&listed).jobs.keys().collect();

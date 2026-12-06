@@ -754,7 +754,7 @@ impl Instance {
             .iter()
             .filter_map(|session| self.sim.players.get(session));
         let here: Vec<_> = players
-            .map(|player| player.death.map(|death| death.at))
+            .map(|player| player.death.as_ref().map(|death| death.at))
             .collect();
         let wiped = !here.iter().any(Option::is_none);
         // A Pinnacle's wipe comes `wipe_after` after the room's last death.
@@ -955,7 +955,7 @@ impl Instance {
         let players = self.sim.players.iter();
         let held = players.filter(|(_, player)| {
             let room = pads.room_at(player.position.x);
-            player.death.is_some_and(|death| {
+            player.death.as_ref().is_some_and(|death| {
                 let during =
                     |&(at, since): &(usize, Instant)| Some(at) == room && death.at >= since;
                 waves.iter().any(during)
@@ -991,7 +991,7 @@ impl Instance {
         let mut taken = Vec::new();
         for (&session, player) in &mut self.sim.players {
             let room = pads.run_at(player.position.x);
-            let (Some(death), Some(room)) = (player.death, room) else {
+            let (Some(death), Some(room)) = (player.death.as_ref(), room) else {
                 continue;
             };
             let waits = self

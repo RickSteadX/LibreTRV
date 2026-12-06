@@ -1,8 +1,10 @@
 //! The shield (0x106 s2) in the instance's hit application: each
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
 //! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
-//! of the types it lists; one with a capacity is not run (the readiness
-//! rule). A player's also scale a mob's push on it, its strength by their f3s, its floor by their
+//! of the types it lists; one with a capacity (f5) counts the hits it took, their amounts before
+//! its cut (INFERRED from the field's reading, `FUN_1406f89d0`), and goes with its removal once
+//! they reach that share of the holder's most health (the Empyrean Barrier's 0.25, whose mode-2
+//! intercept then explodes). A player's also scale a mob's push on it, its strength by their f3s, its floor by their
 //! f4s, its threshold 0 and its knock-up as it is (FACT `FUN_1406f89d0`);
 //! a mob takes no push here for them to scale. After them its damage shares (0x32C) move a part
 //! of what is left to their casters (`Sim::land`).
@@ -159,6 +161,7 @@ impl EffectStore {
             return shielded;
         }
         for (id, modifier) in modifiers {
+            let taken = shielded.amount;
             // Truncated, as the clamp's (ours).
             let amount = (shielded.amount as f64 * f64::from(modifier.damage)) as i64;
             shielded.amount = amount.max(0);
@@ -166,6 +169,18 @@ impl EffectStore {
             shielded.push = Some([strength * modifier.push, floor * modifier.push_floor]);
             if modifier.shows {
                 shielded.modified.push(id);
+            }
+            // One with a capacity counts the hits it took, before its cut, and is used up at its
+            // share of its holder's most (module docs).
+            let held = self.effects.get_mut(&id);
+            if let Some(effect) = held.filter(|_| modifier.capacity > 0.0)
+                && let Some(absorbed) = effect.state.absorbed
+            {
+                let absorbed = absorbed + taken as f64;
+                effect.state.absorbed = Some(absorbed);
+                if absorbed >= f64::from(modifier.capacity) * hit.max_health {
+                    shielded.spent.push(id);
+                }
             }
         }
         if hit.flags & NO_DAMAGE_FACTORS != 0 {

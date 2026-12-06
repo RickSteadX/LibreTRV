@@ -732,6 +732,15 @@ fn the_item_catalog_reads_every_item_prefab() {
             );
         }
     }
+    // The Heart-a-Phone's 0x1F0, as the broadcast lines' colour and key (FACT, 103-475).
+    let phone = catalog
+        .get("item/broadcast_friend")
+        .and_then(|item| item.broadcast.clone());
+    let phone = phone.expect("the Heart-a-Phone's 0x1F0");
+    assert_eq!(phone.kind, tables::BroadcastItem::FRIEND);
+    assert_eq!((phone.colour, phone.mastery), ([224, 72, 85], 20));
+    assert_eq!(phone.key, "$Broadcast_Friend");
+    assert_eq!(phone.packed_colour(), -532_130_560);
 }
 
 /// Every ally names an NPC prefab the install has and equips as a pet; a collection bonus with a key
@@ -884,6 +893,17 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
         assert_eq!(gear.subclass_levels_at(30), 6, "{name}");
         let item = gear.subclass_item.as_deref().unwrap_or_default();
         assert!(item.starts_with("abilities/subclass/"), "{name}");
+        // Its Paragon levels: a Trovian Loop's claim at each, its Primal Loop's at the 168 primes
+        // below 1,000, and four past-service claims from level 30's experience.
+        let paragon = &gear.paragon;
+        let prime = format!("prestige_levelup_reward_prime_{name}");
+        assert_eq!(paragon.every, ["prestige_levelup_reward_basic"], "{name}");
+        assert_eq!(paragon.levels.len(), 168, "{name}");
+        assert_eq!(paragon.claims_at(97), [paragon.every[0].as_str(), &prime]);
+        assert_eq!(paragon.claims_at(98), paragon.every, "{name}");
+        assert_eq!(paragon.past_service.len(), 4, "{name}");
+        let base = format!("prestige_xp_cap_{name}_base");
+        assert_eq!(paragon.past_service_at(12_119_650), Some(base.as_str()));
         classes.insert(name, gear);
     }
     assert_eq!(classes.len(), 18);

@@ -1,7 +1,8 @@
 //! The leaderboards trvd answers. A board is tracked when trvd has its source, a contest-only
 //! one while a contest names it ([`super::Contests`]): an all-time `PlayerMetric` board ranks the
 //! counters as the store keeps them; any other a score per player, kept as a slot of its tally
-//! ([`Slot`]) and written with the counters. A slot holds its source's value (mastery, a class's
+//! ([`Slot`]) and written with the counters. A slot holds its source's value (TRV or Geode mastery,
+//! whose sum is board 100's, a class's
 //! power rank, the week's best time on a Shadow Tower floor set, lower first), or the gains in its
 //! period (counters, weighted for a class's effort while it is active, experience, a class's
 //! Paragon levels): see [`Source`]. A composite board sums its parts at the read. When a period
@@ -74,6 +75,8 @@ enum Kept {
 pub(super) enum Source {
     /// TRV mastery's experience in all.
     Mastery,
+    /// Geode mastery's experience in all.
+    GeodeMastery,
     /// Experience gained, in any class.
     Xp,
     /// A class's power rank, by its client number; only the active class's is live.
@@ -168,6 +171,7 @@ impl Boards {
                 }
                 (BoardSource::XpAllClasses, NEW) => Some(Source::Xp),
                 (BoardSource::MetaExperience, ALL_TIME) => Some(Source::Mastery),
+                (BoardSource::GeodeMetaExperience, ALL_TIME) => Some(Source::GeodeMastery),
                 (&BoardSource::PowerRankClass { class }, ALL_TIME) => {
                     Some(Source::PowerRank(class))
                 }
@@ -239,8 +243,18 @@ impl Boards {
 
     /// The `KLeaderboardResetType` of tracked board `board`, kept as slots.
     pub(super) fn reset(&self, board: i64) -> Option<i64> {
-        match self.kept.get(&board)? {
+        self.kept_reset(self.kept.get(&board)?)
+    }
+
+    /// The reset of `kept`: a slot's, or the one all a sum's parts share.
+    fn kept_reset(&self, kept: &Kept) -> Option<i64> {
+        match kept {
             Kept::Slot(slot) => Some(self.slots[*slot].reset),
+            Kept::Sum(parts) => {
+                let mut resets = parts.iter().map(|part| self.kept_reset(part));
+                let first = resets.next()??;
+                resets.all(|reset| reset == Some(first)).then_some(first)
+            }
             _ => None,
         }
     }
@@ -756,7 +770,7 @@ impl WorldHost {
         let rank = self.registry.power_rank(session);
         let member = self.members.get_mut(&session);
         if let Some(tally) = member.and_then(|member| member.tally.as_mut()) {
-            tally.class = class;
+            tally.set_class(class);
             if let (Some(class), Some(rank)) = (class, rank) {
                 tally.score(Source::PowerRank(class), rank as f64);
             }

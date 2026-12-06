@@ -183,6 +183,13 @@ fn ride_change(was: Ride, ride: Ride, (slot, kind): (i64, i64)) -> Option<bool> 
 impl Sim {
     /// Queues the fires of `holder`'s triggers that `event` sets off (module docs).
     pub(crate) fn hear(&mut self, holder: EntityId, event: Heard<'_>) {
+        // A modded mob's strikers take its mod's `struck` (crate::mobs::affixes).
+        if let Heard::Taken { attacker, .. } = event
+            && let Some(mind) = self.ents.brain.get(&holder)
+            && mind.affix.as_ref().is_some_and(|affixed| affixed.struck)
+        {
+            self.affix_struck.push((holder, attacker));
+        }
         if self.effects.is_empty() {
             return;
         }

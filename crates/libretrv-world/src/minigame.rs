@@ -168,6 +168,59 @@ pub fn spawn_at(tag: [i32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|axis| tag[axis] as f32 + SPAWN_LIFT[axis])
 }
 
+/// The gameplay tags of the team spawns of a PvP map, team 0 to 3 (FACT, the
+/// `pvptag_pvp_teamspawn_team0..3` prefabs; OBSERVED 16 and 17 in all but one of the archive's 127
+/// `e_g_pvp_*` maps). A free-for-all spawn is [`SPAWN_TAG`] (FACT, `pvptag_pvp_ffaspawn`).
+pub const TEAM_SPAWN_TAGS: [u8; 4] = [16, 17, 18, 19];
+
+/// The rule tags of a minigame map, each allowing a conveyance kind (`Mount` 0, `Cart` 1,
+/// `Wings` 2, `Boat` 3): "Placing this in a minigame map allows mounts / mag riders / wings /
+/// boats to be used" (FACT, the `gametag_rule_mount|cart|wings|boat` prefabs and their texts).
+pub const RIDE_RULE_TAGS: [u8; 4] = [40, 41, 42, 43];
+
+/// The rule tag that "forces the selected class" (FACT, `gametag_rule_class`): its selection is
+/// not in the tag (no archive map holds one, OBSERVED), so a match takes its class elsewhere.
+pub const CLASS_RULE_TAG: u8 = 48;
+
+/// Every conveyance kind, a bit each (bit `kind`).
+pub const ALL_RIDES: u8 = 0b1111;
+
+/// The conveyance kinds a map with the gameplay tags `tags` bars, a bit by kind: those whose rule
+/// tag it lacks (INFERRED from the rule texts: a kind is allowed by its tag, so barred without it).
+#[must_use]
+pub fn barred_rides(tags: impl IntoIterator<Item = u8>) -> u8 {
+    let allowed = tags.into_iter().fold(0, |allowed, tag| {
+        let kind = RIDE_RULE_TAGS.iter().position(|&rule| rule == tag);
+        kind.map_or(allowed, |kind| allowed | 1 << kind)
+    });
+    ALL_RIDES & !allowed
+}
+
+/// A PvP match's side of a player: its team and where it comes back after a death
+/// ([`crate::Registry::set_side`]). Players of one team do not hurt each other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Side {
+    /// The team.
+    pub team: i64,
+    /// Its spawns, where a respawn takes it: the one farthest from where it died ([`farthest`]).
+    pub spawns: Vec<[f32; 3]>,
+}
+
+/// Of `spawns`, the one farthest from `from` (ours: a respawn away from the fight); `None` for
+/// none.
+#[must_use]
+pub fn farthest(spawns: &[[f32; 3]], from: [f32; 3]) -> Option<[f32; 3]> {
+    let away = |at: &[f32; 3]| {
+        (0..3)
+            .map(|axis| (at[axis] - from[axis]).powi(2))
+            .sum::<f32>()
+    };
+    spawns
+        .iter()
+        .copied()
+        .max_by(|a, b| away(a).total_cmp(&away(b)))
+}
+
 /// How near a player's feet must come to a coin's cell to take it, in blocks.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,6 +381,20 @@ mod tests {
         assert!(pads.cell(64, 54, 64).is_solid());
         // FountainIsland's 119 cells fit where they were seen.
         assert_eq!(fitted_offset(&map(119), offset), offset);
+    }
+
+    /// A map bars the rides its rule tags do not allow, and a respawn goes to the spawn farthest
+    /// from the death.
+    #[test]
+    fn rule_tags_allow_rides_and_respawns_go_far() {
+        assert_eq!(barred_rides([SPAWN_TAG, 16, 17]), ALL_RIDES);
+        // greenElevation's mount and wings tags: carts and boats barred.
+        assert_eq!(barred_rides([40, 42, SPAWN_TAG]), 0b1010);
+        assert_eq!(barred_rides(RIDE_RULE_TAGS), 0);
+        let spawns = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [3.0, 0.0, 0.0]];
+        assert_eq!(farthest(&spawns, [1.0, 0.0, 0.0]), Some([10.0, 0.0, 0.0]));
+        assert_eq!(farthest(&spawns, [9.0, 0.0, 0.0]), Some([0.0, 0.0, 0.0]));
+        assert_eq!(farthest(&[], [9.0, 0.0, 0.0]), None);
     }
 
     #[test]

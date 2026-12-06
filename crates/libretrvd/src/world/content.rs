@@ -14,6 +14,7 @@
 
 mod atlas;
 mod built;
+mod calendar;
 mod captured;
 mod catalog;
 mod challenges;
@@ -43,17 +44,21 @@ pub use self::atlas::{
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
     CollectionKind, DEFAULT_MAGRIDER, DEFAULT_MOUNT, EMBLEM_KIND, EMBLEM_SLOT_TYPES, Equippable,
-    FLASK_USER, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS,
-    PLAYER_GRAVITY, Pick, PlayerBuilder, PlayerBuilderError, RECALL_OBJECTIVE,
-    RECALL_OBJECTIVE_DONE_MS, START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT,
-    SYNTHETIC_MARK, collection_field, default_pole, favorites_map, tower_update,
+    FLASK_USER, GEODE_MASTERY, MASTERY, MOST_LAUNCHERS, MOTION_MODE, NONE_BY_DEFAULT,
+    OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, PVP_MASTERY, Pick, PlayerBuilder,
+    PlayerBuilderError, RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, START_LEVEL,
+    STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, TUTORIAL_COMPONENT,
+    collection_field, default_pole, favorites_map, tower_update,
 };
+#[cfg(test)]
+pub(crate) use self::calendar::tests as calendar_testing;
+pub use self::calendar::{Bonus, Calendar, CalendarData, Occurrence, Shown, Today, Welcome};
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
 pub(crate) use self::catalog::{
-    Claiming, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_RECIPE, Product,
-    granted_collectable, item_refusal,
+    Claiming, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_ITEM_LIMIT_EXPANSION,
+    GRANT_RECIPE, Product, granted_collectable, item_refusal,
 };
 pub(crate) use self::challenges::splitmix64;
 pub use self::challenges::{ChallengesData, Override, Run, Schedule};
@@ -68,21 +73,23 @@ pub use self::entry::{
     CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, PlazaPlacement,
     ServiceEntity,
 };
-pub(crate) use self::entry::{captured_plot, spawn_components, spawn_prefab};
+pub(crate) use self::entry::{FISHING_SERVICE, captured_plot, spawn_components, spawn_prefab};
 pub use self::lines::FileError;
 #[cfg(test)]
 pub(crate) use self::lines::write_lines;
 pub(crate) use self::lines::{JsonLines, open};
 #[cfg(test)]
 pub(crate) use self::live_events::testing as live_events_testing;
-pub use self::live_events::{CHAOS_CRAFTER, EventSchedule, Events, SCHEDULE_COMPONENT};
+pub use self::live_events::{
+    CHAOS_CRAFTER, CHAOS_FORGE_X, EventSchedule, Events, SCHEDULE_COMPONENT,
+};
 pub use self::look::{
     CustomHead, CustomHeads, GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON,
     POLE_POINT, Part, Restyle, STYLE_SLOTS, Style, Worn, applied_head, default_appearance_type,
 };
 /// The head component, 0xDC (`CustomHeadComponent`).
 pub(crate) const HEAD_COMPONENT: u64 = look::HEAD;
-pub use self::minigames::{Game, Minigames, MinigamesData, levels_reached};
+pub use self::minigames::{Game, Minigames, MinigamesData, PvpData, PvpMode, levels_reached};
 #[cfg(test)]
 pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{
@@ -90,8 +97,13 @@ pub use self::mobs::{
     MinionBirth, MobCatalog, MobPrefab, MobRefusal, dressed_pieces, familiar_birth, minion_birth,
     minion_states_wire, placed_npc_behaviour,
 };
-pub use self::player::{Collected, Favorites, MasteryShown, OwnIds, PlayerProfile};
-pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
+pub use self::player::{
+    AllyLook, ChaosFactorShown, ClientFlags, Collected, Favorites, MasteryShown, NameColours,
+    OwnIds, PlayerProfile, Recent, RecentLists,
+};
+pub use self::rewards::{
+    CapRow, ChestRow, ClaimsRow, ParagonRow, PrimeTimeRow, RewardsData, StarBarRow,
+};
 pub use self::sales::Sales;
 pub use self::store::{
     CLASS_PAGE, ClassOffer, ClassOrder, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES,
@@ -132,7 +144,8 @@ pub struct EntryContext {
     /// chosen collectables), [`HubEntry::embedded_entities`] of them, from trvd's entity
     /// counter; filled in with [`EntryContext::profile`].
     pub embedded_ids: Vec<u64>,
-    /// Today's weekday, Monday 0, which the entry's Daily Bonus service shows, with the
+    /// Today's weekday, Monday 0, plus 7 in a Bonus Week (its f3), which the entry's Daily Bonus
+    /// service shows, with the
     /// `OnLoginBonus` that opens the Welcome screen on it after the own line; `None`, neither, for
     /// an entry rendered outside a world host.
     pub weekday: Option<i64>,
@@ -157,6 +170,9 @@ pub struct EntryContext {
     /// f9 and the `WORLD_004DBA16` after the own privilege event; `None`, the descriptor as built
     /// and no clock message, for an entry rendered outside a world host.
     pub world_time: Option<protocol::WorldTime>,
+    /// A club's world's like count, `WORLD_DATA`'s definition f11 (`crate::protocol::with_world_likes`);
+    /// `None`, the descriptor as built.
+    pub world_likes: Option<u32>,
 }
 
 impl EntryContext {
@@ -189,6 +205,7 @@ impl EntryContext {
             live_events: None,
             service_bodies: Vec::new(),
             world_time: None,
+            world_likes: None,
         }
     }
 
@@ -232,6 +249,7 @@ impl fmt::Debug for EntryContext {
             .field("challenge", &self.challenge.as_ref().map(Vec::len))
             .field("live_events", &self.live_events.as_ref().map(Vec::len))
             .field("world_time", &self.world_time)
+            .field("world_likes", &self.world_likes)
             .finish()
     }
 }

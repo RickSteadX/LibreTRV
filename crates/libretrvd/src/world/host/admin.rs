@@ -52,6 +52,8 @@ pub(crate) struct Whereabouts {
     pub(crate) players: usize,
     /// Spawned mobs the world keeps.
     pub(crate) objects: usize,
+    /// Its moves past its speed in this world (`motion`).
+    pub(crate) strikes: u32,
 }
 
 /// Why spawned objects were not placed or removed.
@@ -281,6 +283,8 @@ impl WorldHost {
             position,
             players: instance.player_count(),
             objects: instance.mob_count(),
+            strikes: (self.session_of_account(account))
+                .map_or(0, |session| self.move_strikes(session)),
         })
     }
 
@@ -732,6 +736,42 @@ impl WorldHost {
         self.serve_made(store, id)
     }
 
+    /// A world made beside `beside`, the full live world of its kind, for the next player
+    /// (`limits.world_players`, `crate::travel`): another hub, world of the tier or Sky Realm, from
+    /// `seed`, ending once empty ([`libretrv_world::Registry::overflow_world`]).
+    pub(crate) fn serve_overflow(
+        &mut self,
+        store: &mut Store,
+        beside: WorldId,
+        of: libretrv_world::Overflow,
+        seed: u32,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.overflow_world(store, beside, of, seed)?;
+        match of {
+            libretrv_world::Overflow::Hub => self.hosted(store, id),
+            _ => self.serve_made(store, id),
+        }
+    }
+
+    /// Ends `world`, an overflow world, when it has no player
+    /// ([`libretrv_world::Registry::end_overflow`]). Whether it ended.
+    pub(crate) fn end_overflow(&mut self, store: &mut Store, world: WorldId) -> bool {
+        let ended = self.registry.end_overflow(store, world);
+        if ended {
+            self.clocks.remove(&world);
+            self.forget_challenge(world);
+        }
+        ended
+    }
+
+    /// At startup, before the worlds load: the overflow worlds of an earlier run deleted
+    /// ([`libretrv_world::Registry::drop_overflow_worlds`]).
+    pub(crate) fn drop_overflow_worlds(&mut self, store: &mut Store) {
+        if let Err(error) = self.registry.drop_overflow_worlds(store) {
+            warn!(%error, "the overflow worlds of an earlier run stay");
+        }
+    }
+
     /// A login's or a join's visit to a tutorial world when trvd serves none with room: the
     /// newest the store holds unless it has expired at `now` or `fresh` asks for another (the
     /// served one is full), else one made from the tutorial recipe and `seed`
@@ -795,7 +835,6 @@ impl WorldHost {
     ) -> Result<HostedWorld, WorldError> {
         let tower = self.tower.as_ref().map(|(tower, _)| tower.data());
         let pinnacle = tower.and_then(|tower| pads.pinnacle_zone(tower));
-        let pinnacle = pinnacle.map(|(pad, zone)| (pad, zone.to_owned()));
         let id = self.registry.open_run(store, pads, label)?;
         let hosted = self.hosted(store, id)?;
         Ok(HostedWorld {
@@ -1432,6 +1471,34 @@ impl WorldHost {
         let note = format!("{count} from slot {at} of container {}", kind.index());
         audit_items(store, actor, "inventory.remove", account, &note);
         Ok(change)
+    }
+
+    /// A GM's `clear<tab>inventorynoconfirm` (`crate::slash`): every stack of `kinds` taken
+    /// from `account`'s player for good, told and stored as [`WorldHost::take_items`] does, and
+    /// audited once as `inventory.clear` by the server naming the account. Returns how many stacks
+    /// went.
+    pub(crate) fn clear_containers(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        kinds: &[ContainerKind],
+    ) -> Result<u32, GrantError> {
+        let starter = self.entry.starter_items();
+        let held = self.registry.held_items(store, account, &starter)?;
+        let slots: Vec<(ContainerKind, usize, u32)> = (held.items())
+            .filter(|(kind, _, _)| kinds.contains(kind))
+            .map(|(kind, at, slot)| (kind, at, slot.count))
+            .collect();
+        let mut cleared = 0_u32;
+        for (kind, at, count) in slots {
+            let change = (self.registry).take_items(store, account, kind, at, count, &starter)?;
+            self.route(change.events, None);
+            cleared += 1;
+        }
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.index().to_string()).collect();
+        let note = format!("{cleared} stacks of containers {}", kinds.join(", "));
+        audit_items(store, Actor::server(), "inventory.clear", account, &note);
+        Ok(cleared)
     }
 
     /// What `account`'s player holds (`inventory.list`; [`Registry::held_items`]) and whether it

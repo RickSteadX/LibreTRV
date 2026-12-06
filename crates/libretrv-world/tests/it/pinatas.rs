@@ -208,3 +208,96 @@ fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
     );
     assert_eq!(gained, BTreeSet::from([alice]));
 }
+
+/// A piñata given (`Registry::give_pinata`, a club adventure's pick) is born at its player's feet
+/// as theirs: broken, it drops their thrower's roll as one they threw does.
+#[test]
+fn a_given_pinata_is_born_at_its_player_and_breaks_for_them() {
+    let content = pinata_content();
+    let factory = Box::new(flat_worlds(&content.blocks));
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let account = t.account("Alice");
+    let alice = joined_entity(&t.join(1, account), 1);
+    let now = Instant::now();
+    let standing = t.hub().player(SessionId(1)).unwrap().position;
+    let born = t.registry.give_pinata(SessionId(1), CREATURE, now);
+    let at = born.iter().find_map(|out| match &out.event {
+        WorldEvent::MobSpawned(view) => Some(view.position),
+        _ => None,
+    });
+    assert_eq!(at, Some([standing.x, standing.y, standing.z]));
+    let blow = flat_hit(1_000_000);
+    let mut cubes = BTreeSet::new();
+    for hit in 1..=20 {
+        let at = now + Duration::from_millis(500 * hit);
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&blow), at, &|_| true);
+        for out in struck.unwrap().events {
+            if let WorldEvent::LootCollected(cube) = out.event {
+                cubes.insert((cube.owner, cube.prefab, cube.count));
+            }
+        }
+    }
+    assert!(
+        cubes.contains(&(alice, "item/zq_thrower".to_owned(), 100)),
+        "{cubes:?}"
+    );
+}
+
+/// The install holds what trvd rolls the Clubit piñatas and the flask fixture from: the creature
+/// `npc/pinata_clubit` tagged `clubitpinata`, the Mint's and the Grand Mint's auto-use items among
+/// their recipes' results beside the Clubit, and each tier's flask fixture listener a ready consume
+/// trigger of 1, 2 and 3 % (data/adventures.yaml, data/club_fixtures.yaml).
+#[test]
+fn the_installs_clubit_pinatas_and_flask_fixture_read_as_trvd_rolls_them() {
+    use libretrv_content::tables::{EffectDetail, Readiness};
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = libretrv_content::Install::open(root).unwrap();
+    let content = libretrv_world::WorldContent::from_install(&install, "en").unwrap();
+    let pinata = content
+        .prefabs
+        .get("npc/pinata_clubit")
+        .expect("the Clubit piñata");
+    assert_eq!(pinata.kind, CREATURE_KIND);
+    assert!(pinata.tags.iter().any(|tag| tag == "clubitpinata"));
+    for (mint, auto) in [
+        (
+            "recipe_currency_adventurine_to_clubits_01",
+            "auto_clubit_create_01",
+        ),
+        (
+            "recipe_currency_adventurine_to_clubits_02",
+            "auto_clubit_create_02",
+        ),
+    ] {
+        let recipe = content.recipes.get(mint).expect(mint);
+        let results: Vec<&str> = recipe
+            .results
+            .iter()
+            .map(|row| row.prefab.as_str())
+            .collect();
+        let auto = format!("item/consumable/donation/{auto}");
+        assert!(results.contains(&"item/currency/clubit") && results.contains(&auto.as_str()));
+    }
+    for (tier, chance) in [(1, 0.01), (2, 0.02), (3, 0.03)] {
+        let path = format!("abilities/fixture/flask_effect_{tier}");
+        let effect = content
+            .prefabs
+            .get(&path)
+            .and_then(|own| own.effect.as_ref());
+        let Some(EffectDetail::UseTrigger(heard)) = effect.map(|effect| &effect.detail) else {
+            panic!("{path}: no consume trigger");
+        };
+        assert!(
+            heard.on_consume && (heard.chance - chance).abs() < 1e-6,
+            "{path}"
+        );
+        assert!(
+            Readiness::of_chain(&path, &content.prefabs).chain_ready(),
+            "{path}"
+        );
+    }
+}

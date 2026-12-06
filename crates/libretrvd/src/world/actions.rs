@@ -14,17 +14,20 @@
 //! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`]; when the keys changed, an update of the input 0x24 with them and the locomotion state 0x58 they select ([`protocol::input_update`]), reliably |
 //! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
 //! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
+//! | `MovementUpdate` with velocity y 0 while a jump is not ended ([`Actions::landed`]) | `LandedJumpWithId (n)` | the same |
 //! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask; nothing while gliding, as after the wings' `SetClientMounted (2, 13)` | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 from foot, without a slot from a conveyance, and the mask; the event alone while gliding |
-//! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
-//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
+//! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement` and the gliding 0x1EA's `Deactivate`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
+//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot, after the gliding 0x1EA's `Deactivate` when it ends a glide |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost or a mysticism potion (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
+//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`), or while the player rides a kind its world bars (a PvP match's map rules) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` of a barred kind answered with 0xA2 on foot and the mask | the end alone, once |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost, a mysticism potion or an item used by its effects alone (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`libretrv_world::fishing`); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57), the charged throw (380) or a fishing net (1020): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`libretrv_world::fishing`); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
+//! | `SetFixtureQuickSlotAndMode (slot)` | with no fixture slot held, 0x5E with the slot as the fixture quick slot and the selected one and build mode ([`protocol::fixture_slot_update`]), the mode to the inbox; -1 with one held, both emptied | the mode as `SetMode`'s, when it is set |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
+//! | `StartSpecial (string anim, bool)`, a plain name of at most [`MAX_SPECIAL`] bytes | nothing | `StartClientSpecial (anim, bool)` ([`protocol::start_client_special`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
 //! | `UserRequestRemoveEffect (i64 effect)` | the world host ends the effect if its player may remove it ([`super::host::WorldHost::click_off`]): the end, which the others see too | the same |
 //! | `ResyncRNG (i64 seed)` | nothing: the inbox, which reseeds the player's shot generator | nothing |
@@ -51,6 +54,7 @@ use libretrv_store::WorldKind;
 use libretrv_world::abilities::{AbilityInput, Ride as EngineRide, engine_begins};
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::fishing::FishInput;
+use libretrv_world::loot_tags::LootTags;
 use libretrv_world::lootbox::{LootboxBook, thrown_creatures};
 use libretrv_world::{BlockCatalog, ObjectCatalog, SessionId, WorldContent};
 use libretrv_world::{baits, boosts, gearcraft};
@@ -184,6 +188,10 @@ const THROWER_RPC_COMPONENT: i64 = 57;
 /// the wire / 2 rule; one on 57 is taken too). The index is the 0x2F8's alone (FACT, the schema).
 const CHARGED_THROW_RPC_COMPONENT: i64 = 380;
 
+/// A fishing net's 0x7F8 index, which its `SetAimDirectionAndFire` carries (FACT the schema's
+/// index and the component's one net event; `libretrv_world::nets`).
+const NET_RPC_COMPONENT: i64 = 1020;
+
 /// The recall to the hub, the one interaction trvd carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
 const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
@@ -209,6 +217,9 @@ pub(crate) const MAX_HELD: usize = 8;
 
 /// The largest quick-slot mode (`KQuickSlotMode` Discovery, 3).
 const MAX_QUICK_SLOT_MODE: i64 = 3;
+
+/// The build quick-slot mode (`KQuickSlotMode` Build, 1).
+const BUILD_MODE: i64 = 1;
 
 // the abilities libretrv-world's engine runs
 
@@ -333,6 +344,23 @@ impl EngineAbilities {
             pickers,
             swings,
         }
+    }
+
+    /// These abilities with the launchers of `forms` (`libretrv_world::conveyance_forms`), each
+    /// run as a conveyance's when engine-ready in `abilities`.
+    #[must_use]
+    pub(crate) fn with_forms(
+        mut self,
+        forms: &libretrv_world::conveyance_forms::ConveyanceForms,
+        abilities: &AbilityUses,
+    ) -> Self {
+        for path in forms.launchers() {
+            if abilities.engine_ready(path) {
+                self.runs.entry(path.to_owned()).or_insert(ShotHit::Full);
+            }
+            self.launchers.insert(path.to_owned());
+        }
+        self
     }
 
     /// These abilities with their modes, for tests.
@@ -660,6 +688,9 @@ pub(super) struct Answer {
     /// Shots and throws for the inbox that only draw, put before `inputs` with no drain of their
     /// own: the next drain or the tick takes them.
     pub(super) draws: Vec<AbilityInput>,
+    /// The slot of a conveyance the player mounted while a no-ride left it on foot, for the world
+    /// host to end the conveyance form it holds ([`super::host::WorldHost::mount_refused`]).
+    pub(super) mount_refused: Option<i64>,
 }
 
 impl Answer {
@@ -694,6 +725,7 @@ impl Answer {
         self.picker_begin = other.picker_begin.or(self.picker_begin.take());
         self.inputs.extend(other.inputs);
         self.draws.extend(other.draws);
+        self.mount_refused = other.mount_refused.or(self.mount_refused);
     }
 
     fn for_inbox(input: AbilityInput) -> Self {
@@ -728,6 +760,8 @@ pub(super) struct Context<'a> {
     pub(super) lootboxes: &'a LootboxBook,
     /// The recipes, which name the crafted gearcraft items (`libretrv_world::gearcraft::item_roots`).
     pub(super) recipes: &'a RecipeBook,
+    /// The loot tables, which name the boosts whose loot modifiers trvd serves.
+    pub(super) loot_tags: &'a LootTags,
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
     /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
@@ -763,6 +797,7 @@ impl<'a> Context<'a> {
             prefabs: &content.prefabs,
             lootboxes: &content.lootboxes,
             recipes: &content.recipes,
+            loot_tags: &content.loot_tags,
             engine,
             component: None,
             catalog: None,
@@ -1039,6 +1074,33 @@ const MAX_HITS_AT_ONCE: usize = 64;
 /// The shortest time between two animated swings, in seconds at speed 1 (ours: a guard).
 const MIN_SWING: f32 = 0.05;
 
+/// The longest animation name a `StartSpecial` relays, in bytes (ours: a guard).
+const MAX_SPECIAL: usize = 64;
+
+/// How long the client event `name` excuses the moves after it from the movement checks: a
+/// teleport's end or a respawn, or an interaction, which may move the player itself (`host`'s
+/// `motion`).
+fn excuse_of(name: &str) -> Option<std::time::Duration> {
+    match name {
+        net_event::FINISH_TELEPORT | net_event::REQUEST_IMMEDIATE_RESPAWN => {
+            Some(super::host::EXCUSE_TELEPORT)
+        }
+        net_event::BEGIN_OR_QUEUE_INTERACTION | net_event::END_OR_QUEUE_INTERACTION => {
+            Some(super::host::EXCUSE_INTERACTION)
+        }
+        _ => None,
+    }
+}
+
+/// A glide's end as the others see it: `DisableWingsMovement` and the gliding 0x1EA's `Deactivate`
+/// in one frame (OBSERVED in about 25 of 58 glide ends, those a jump ended).
+fn glide_end(entity: u64) -> Vec<RawMessage> {
+    vec![
+        protocol::wings_movement(entity, false),
+        protocol::glide_off(entity),
+    ]
+}
+
 /// The game actions of one world connection (module docs).
 #[derive(Debug, Default)]
 pub(super) struct Actions {
@@ -1073,6 +1135,12 @@ pub(super) struct Actions {
     ride: Ride,
     /// What it rode before it started gliding, while it glides.
     before_glide: Option<Ride>,
+    /// Its jump begun and not ended (`BeginJumpWithId` with no `EndJumpWithId` yet), which a
+    /// landing ends ([`Actions::landed`]).
+    open_jump: Option<i64>,
+    /// Until when its moves are excused from the movement checks: a while after its client's
+    /// `FinishTeleport`, a respawn or an interaction ([`Actions::excuses`]).
+    excused_until: Option<Instant>,
     /// Whether its client says it is mounted (0xA2 f0): from its `SetClientMounted` of a
     /// conveyance until it is on foot.
     mounted: bool,
@@ -1101,10 +1169,13 @@ pub(super) struct Actions {
     held: VecDeque<(i64, Held)>,
     /// The quick-slot mode from the last `SetMode` (0 adventure, 1 build).
     mode: i64,
+    /// The inventory slot `SetFixtureQuickSlotAndMode` made the fixture quick slot; `None` for
+    /// none (the exe's -1).
+    fixture_slot: Option<i64>,
     /// The items of the last [`MAX_HELD`] begins of a thrower its client predicts, oldest first.
     throws: VecDeque<i64>,
-    /// The inbox the world host marks while a held no-ride blocks the player's rides
-    /// ([`Inbox::rides_blocked`]).
+    /// The inbox the world host marks while a held no-ride blocks the player's rides, and with
+    /// the kinds its world bars ([`Inbox::barred_rides`]).
     rides: Option<Inbox>,
 }
 
@@ -1115,6 +1186,9 @@ enum Held {
     Block(Bytes),
     /// An item that places an object, by its prefab path.
     Object(Bytes),
+    /// A framework item, by its prefab path, and the name of the blueprint it builds
+    /// (`crate::world::build`'s frameworks).
+    Framework { item: Bytes, name: String },
     /// `ability_delete_block`, or a class ability (mining).
     BlockTool,
     /// An ability the engine runs, begun with the item `item`: its block RPCs are the block
@@ -1158,11 +1232,13 @@ impl Actions {
         params: &[Param],
     ) -> Option<Answer> {
         let (hidden, ridden) = (self.hide_mask, self.riding());
-        // While a no-ride holds, the ride it found ends at the player's next event, told once,
-        // even when that event is ignored.
-        let blocked = self.rides.as_ref().is_some_and(Inbox::rides_blocked);
-        let unseated = blocked.then(|| self.unseat(context.entity)).flatten();
-        let answer = match (unseated, self.answer_event(context, name, params, blocked)) {
+        // While a no-ride holds, or a barred kind is ridden, the ride ends at the player's next
+        // event, told once, even when that event is ignored.
+        let barred = self.rides.as_ref().map_or(0, Inbox::barred_rides);
+        let unseated = (self.ride_barred(barred))
+            .then(|| self.unseat(context.entity))
+            .flatten();
+        let answer = match (unseated, self.answer_event(context, name, params, barred)) {
             (Some(mut unseated), Some(answer)) => {
                 unseated.extend(answer);
                 Some(unseated)
@@ -1186,15 +1262,21 @@ impl Actions {
         })
     }
 
-    /// The event's own answer for [`Actions::on_event`], `blocked` while a no-ride holds.
+    /// The event's own answer for [`Actions::on_event`], the conveyance kinds `barred` a bit
+    /// each, all four while a no-ride holds.
     fn answer_event(
         &mut self,
         context: &Context<'_>,
         name: &str,
         params: &[Param],
-        blocked: bool,
+        barred: u8,
     ) -> Option<Answer> {
         let entity = context.entity;
+        let blocked = barred == libretrv_world::minigame::ALL_RIDES;
+        if let Some(hold) = excuse_of(name) {
+            let until = context.now + hold;
+            self.excused_until = Some(self.excused_until.map_or(until, |at| at.max(until)));
+        }
         match name {
             net_event::PING => {
                 let [Param::F64(time), ..] = params else {
@@ -1210,6 +1292,7 @@ impl Actions {
             net_event::BEGIN_JUMP_WITH_ID => {
                 // Relayed, and heard by the world's jump triggers.
                 let jump = params.first()?.as_i64()?;
+                self.open_jump = Some(jump);
                 Some(Answer {
                     inputs: vec![AbilityInput::Jumped],
                     ..Answer::for_others(protocol::jump_begin_relay(entity, jump), Delivery::Lossy)
@@ -1217,12 +1300,25 @@ impl Actions {
             }
             net_event::END_JUMP_WITH_ID => {
                 let jump = params.first()?.as_i64()?;
+                if self.open_jump == Some(jump) {
+                    self.open_jump = None;
+                }
                 Some(Answer::for_others(
                     vec![protocol::jump_end_relay(entity, jump)],
                     Delivery::Lossy,
                 ))
             }
-            net_event::ENABLE_WINGS_MOVEMENT | net_event::SET_CLIENT_MOUNTED if blocked => {
+            net_event::ENABLE_WINGS_MOVEMENT if blocked => Some(self.stay_on_foot(entity)),
+            // A mount the no-ride leaves on foot may end a conveyance form (`host::forms`).
+            net_event::SET_CLIENT_MOUNTED if blocked => {
+                let mut answer = self.stay_on_foot(entity);
+                answer.mount_refused = mounted_slot(params);
+                Some(answer)
+            }
+            net_event::ENABLE_WINGS_MOVEMENT if bars(barred, protocol::WINGS_KIND) => {
+                Some(self.stay_on_foot(entity))
+            }
+            net_event::SET_CLIENT_MOUNTED if mounts_barred(params, barred) => {
                 Some(self.stay_on_foot(entity))
             }
             net_event::ENABLE_WINGS_MOVEMENT => Some(self.enable_wings(entity)),
@@ -1233,6 +1329,20 @@ impl Actions {
             net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
             net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
             net_event::SET_MODE => self.set_mode(entity, params),
+            net_event::SET_FIXTURE_QUICK_SLOT_AND_MODE => self.set_fixture_slot(entity, params),
+            net_event::START_SPECIAL => {
+                // The others play the animation the client names (an epic pose's, one): a short
+                // path of plain characters, or nothing (ours).
+                let [Param::Text(anim), on, ..] = params else {
+                    return None;
+                };
+                let (anim, on) = (anim.expose(), on.as_i64()? != 0);
+                let plain = |b: &u8| b.is_ascii_alphanumeric() || b"_-/.".contains(b);
+                ((1..=MAX_SPECIAL).contains(&anim.len()) && anim.iter().all(plain)).then(|| {
+                    let special = protocol::start_client_special(entity, anim, on);
+                    Answer::for_others(vec![special], Delivery::Lossy)
+                })
+            }
             net_event::START_EMOTE => {
                 // The emotes the client names (FACT, protocol::EMOTES; 11 is the sleep again).
                 let emote = params.first()?.as_i64()?;
@@ -1344,15 +1454,33 @@ impl Actions {
         let Some(before) = self.before_glide.take() else {
             return Answer::default();
         };
-        let mut answer = Answer::for_others(
-            vec![protocol::wings_movement(entity, false)],
-            Delivery::Lossy,
-        );
+        let mut answer = Answer::for_others(glide_end(entity), Delivery::Lossy);
         if before == Ride::ON_FOOT {
             self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
         }
         answer.extend(self.ride_on(entity, before));
         answer
+    }
+
+    /// Whether its move at `now` is excused from the movement checks (`host`'s `motion`).
+    pub(super) fn excuses(&self, now: Instant) -> bool {
+        self.excused_until.is_some_and(|until| now <= until)
+    }
+
+    /// A `MovementUpdate` of the player's: when it stands still on the vertical (velocity y 0)
+    /// while a jump of its is not ended, the jump landed, `LandedJumpWithId` to it and the others
+    /// (INFERRED from the captures: 24 of 31 jumps never ended got one, against 10 of 1,026 ended
+    /// jumps; a grounded update after the begin picks 21 of 22 such landings).
+    pub(super) fn landed(&mut self, entity: u64, velocity: [f32; 3]) -> Option<Answer> {
+        if velocity[1] != 0.0 {
+            return None;
+        }
+        let jump = self.open_jump.take()?;
+        let landed = protocol::jump_landed(entity, jump);
+        Some(Answer {
+            own: vec![vec![landed.clone()]],
+            ..Answer::for_others(vec![landed], Delivery::Lossy)
+        })
     }
 
     /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
@@ -1381,10 +1509,17 @@ impl Actions {
             }
         };
         let wings = ride.slot == Some(protocol::WINGS_SLOT);
+        // A glide this ends goes as it goes at a jump: the gliding 0x1EA off to the others.
+        let mut answer = if self.before_glide.is_some() && !wings {
+            Answer::for_others(vec![protocol::glide_off(entity)], Delivery::Lossy)
+        } else {
+            Answer::default()
+        };
         self.before_glide = wings.then_some(Ride::ON_FOOT);
         self.mounted = state != 0;
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, state != 0);
-        Some(self.ride_on(entity, ride))
+        answer.extend(self.ride_on(entity, ride));
+        Some(answer)
     }
 
     /// While a no-ride holds, the ride or glide the player is on ends, as `DisableWingsMovement`
@@ -1397,16 +1532,21 @@ impl Actions {
         }
         let mut answer = Answer::default();
         if self.before_glide.take().is_some() {
-            let landed = vec![protocol::wings_movement(entity, false)];
-            answer = Answer::for_others(landed, Delivery::Lossy);
+            answer = Answer::for_others(glide_end(entity), Delivery::Lossy);
         }
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
         answer.extend(self.ride_on(entity, Ride::ON_FOOT));
         Some(answer)
     }
 
-    /// While a no-ride holds, `SetClientMounted` and `EnableWingsMovement`: the player stays on
-    /// foot, told to its own client alone.
+    /// Whether the player rides or glides on a kind of `barred` (a bit each).
+    fn ride_barred(&self, barred: u8) -> bool {
+        let before = self.before_glide.map(|ride| ride.kind);
+        bars(barred, self.ride.kind) || before.is_some_and(|kind| bars(barred, kind))
+    }
+
+    /// While a no-ride holds, or the kind is barred, `SetClientMounted` and `EnableWingsMovement`:
+    /// the player stays on foot, told to its own client alone.
     fn stay_on_foot(&mut self, entity: u64) -> Answer {
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
         let mut answer = self.ride_on(entity, Ride::ON_FOOT);
@@ -1499,6 +1639,39 @@ impl Actions {
             inputs: vec![AbilityInput::Mode(mode)],
             ..Answer::default()
         })
+    }
+
+    /// `SetFixtureQuickSlotAndMode (int slot)` as the authority takes it (FACT `FUN_140789360`):
+    /// with no fixture slot held, the inventory slot `slot` becomes it and the selected slot and
+    /// the mode becomes build, the player getting 0x5E with all three
+    /// ([`protocol::fixture_slot_update`]), the others and the inbox the mode as `SetMode`'s; -1
+    /// with one held empties both, told to the player. Anything else changes nothing. The exe's
+    /// look at the slot's item (no type 3, a build-mode item, no Geode one) and its clearing of
+    /// the quick slots that name the slot are left out (ours): the client asked for what it shows.
+    fn set_fixture_slot(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+        let slot = params.first()?.as_i64()?;
+        match self.fixture_slot {
+            None if slot >= 0 && i32::try_from(slot).is_ok() => {
+                (self.fixture_slot, self.mode) = (Some(slot), BUILD_MODE);
+                let own = protocol::fixture_slot_update(entity, Some(BUILD_MODE), slot);
+                let others = protocol::build_mode_update(entity, BUILD_MODE);
+                Some(Answer {
+                    own: vec![vec![own]],
+                    others: vec![(vec![others], Delivery::Reliable)],
+                    inputs: vec![AbilityInput::Mode(BUILD_MODE)],
+                    ..Answer::default()
+                })
+            }
+            Some(_) if slot == -1 => {
+                self.fixture_slot = None;
+                let own = protocol::fixture_slot_update(entity, None, -1);
+                Some(Answer {
+                    own: vec![vec![own]],
+                    ..Answer::default()
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Keeps what the interaction `counter` holds, for its item RPCs; the oldest of more than
@@ -1630,17 +1803,23 @@ impl Actions {
             let def = context.items.get(item);
             let used = def.is_some_and(|def| {
                 context.lootboxes.ring_box(context.prefabs, def)
-                    || boosts::boost(context.prefabs, def).is_some()
+                    || libretrv_world::lootbox::donated(context.prefabs, def)
+                    || boosts::boost(context.prefabs, context.loot_tags, def).is_some()
+                    || boosts::effect_use(context.prefabs, context.loot_tags, def)
                     || baits::bait(context.prefabs, def).is_some()
                     || def.experience_coin.is_some()
+                    || def.title_item.is_some()
                     || def.adventure.is_some()
                     || boosts::potion(def)
             });
             used || gearcraft::item_roots(context.recipes, context.items, item).is_some()
         }) {
-            // A ring box, a boost, a mysticism potion, a bait, an experience coin, an adventure
-            // crystal or a gearcraft item: its use alone uses it up (lootbox, shop, fishing and
-            // progression designs; the crystal FACT `FUN_1405f6130`).
+            // A ring box, a donation or weekly net box, a boost, a mysticism potion, an item used
+            // by its effects, a bait, an experience coin, a title item, an adventure crystal or a
+            // gearcraft item: its use alone uses it up (lootbox, shop, fishing and progression
+            // designs; the crystal FACT `FUN_1405f6130`; the effects' FACT `FUN_140675090`; the
+            // title item's use, as the coin's, the class's own `FUN_1405e81a0`, INFERRED its
+            // begin).
             answer.used = Some((subject, counter));
             true
         } else if let Some(store) =
@@ -1662,6 +1841,16 @@ impl Actions {
                     }
                 }
             }
+        } else if let Some(name) = (text.filter(|_| path.len() <= MAX_PATH))
+            .and_then(|item| context.items.get(item)?.framework.as_deref())
+        {
+            // A framework: SetPlacement names its cell (crate::world::build).
+            let (item, name) = (
+                Bytes::copy_from_slice(path),
+                build::framework_name(name).to_owned(),
+            );
+            self.hold(counter, Held::Framework { item, name });
+            true
         } else if path.len() <= MAX_PATH
             && text.is_some_and(|item| context.objects.item(item).is_some())
         {
@@ -1938,7 +2127,11 @@ impl Actions {
         {
             return Answer::for_inbox(AbilityInput::Fish(input));
         }
-        let throwers = [THROWER_RPC_COMPONENT, CHARGED_THROW_RPC_COMPONENT];
+        let throwers = [
+            THROWER_RPC_COMPONENT,
+            CHARGED_THROW_RPC_COMPONENT,
+            NET_RPC_COMPONENT,
+        ];
         if rpc[..] == *net_event::SET_AIM_DIRECTION_AND_FIRE.as_bytes()
             && component.as_i64().is_some_and(|on| throwers.contains(&on))
         {
@@ -2173,9 +2366,13 @@ impl Actions {
         let request = match name {
             net_event::SET_PLACEMENT => match held {
                 Some(Held::Block(item)) => {
-                    build::placement_block(payload).map(|pos| BuildRequest::Place {
-                        pos,
-                        item: item.clone(),
+                    build::placement_line(payload).map(|(pos, to, rotation, value)| {
+                        BuildRequest::Place {
+                            pos,
+                            item: item.clone(),
+                            to: (to != pos).then_some(to),
+                            tool: build::tool_bits(rotation, value),
+                        }
                     })
                 }
                 Some(Held::Object(item)) => {
@@ -2183,6 +2380,17 @@ impl Actions {
                         pos,
                         item: item.clone(),
                         orientation,
+                    })
+                }
+                Some(Held::Framework { item, name }) => {
+                    build::framework_placement(payload).map(|(pos, rotation)| {
+                        BuildRequest::Framework {
+                            pos,
+                            item: item.clone(),
+                            rotation,
+                            name: name.clone(),
+                            blueprint: None,
+                        }
                     })
                 }
                 _ => None,
@@ -2488,7 +2696,7 @@ impl Actions {
             mut own,
             mut others,
             strikes,
-            builds,
+            mut builds,
             facing,
             respawn,
             click_off,
@@ -2501,6 +2709,7 @@ impl Actions {
             picker_begin,
             inputs,
             draws,
+            mount_refused,
         } = answer;
         if let Some((counter, path)) = swing_begin {
             // The world host knows the ability's swings and the player's attack speed
@@ -2537,6 +2746,11 @@ impl Actions {
                 ride_frames(&mut own, &mut others, riding, bar);
             }
         }
+        if let Some(slot) = mount_refused {
+            let _ = host
+                .call_world(move |store, world| world.mount_refused(store, session, slot))
+                .await;
+        }
         if let Some(inbox) = inbox {
             // A draw takes no slot of the bound, which the strikes need.
             for draw in draws {
@@ -2548,6 +2762,16 @@ impl Actions {
         }
         self.post(shared, host, session, others, facing);
         self.post_strikes(shared, host, session, strikes);
+        // A framework's blueprint is read off the runtime before the world host builds it.
+        for request in &mut builds {
+            if let BuildRequest::Framework {
+                name, blueprint, ..
+            } = request
+            {
+                let read = super::stamp::load_framework(shared.blueprints.clone(), name.clone());
+                *blueprint = read.await;
+            }
+        }
         self.post_builds(shared, host, session, builds);
         if respawn {
             self.post_respawn(shared, host, session);
@@ -2844,6 +3068,30 @@ fn ride_frames(
         others.len().saturating_sub(ahead),
         (vec![theirs], Delivery::Reliable),
     );
+}
+
+/// Whether the conveyance kinds `barred`, a bit each, hold `kind` (on foot none does).
+fn bars(barred: u8, kind: i64) -> bool {
+    u32::try_from(kind).is_ok_and(|kind| kind < 8 && barred & (1 << kind) != 0)
+}
+
+/// Whether `SetClientMounted (state, slot)` mounts a kind of `barred`.
+fn mounts_barred(params: &[Param], barred: u8) -> bool {
+    let [state, slot, ..] = params else {
+        return false;
+    };
+    let (Some(state), Some(slot)) = (state.as_i64(), slot.as_i64()) else {
+        return false;
+    };
+    state != 0 && protocol::conveyance_kind(slot).is_some_and(|kind| bars(barred, kind))
+}
+
+/// The slot a `SetClientMounted (state, slot)` mounts, `None` for a dismount (state 0).
+fn mounted_slot(params: &[Param]) -> Option<i64> {
+    let [state, slot, ..] = params else {
+        return None;
+    };
+    (state.as_i64()? != 0).then_some(slot.as_i64()?)
 }
 
 /// The one vector an item RPC's payload is, `(vec3f)`: a blink's direction; `None` for another
@@ -3214,6 +3462,7 @@ mod tests {
                 prefabs: &Prefabs::default(),
                 lootboxes: &LootboxBook::default(),
                 recipes: &RecipeBook::default(),
+                loot_tags: LootTags::builtin(),
                 engine: &self.engine,
                 component: None,
                 catalog: None,
@@ -3239,6 +3488,7 @@ mod tests {
                 prefabs: &Prefabs::default(),
                 lootboxes: &LootboxBook::default(),
                 recipes: &RecipeBook::default(),
+                loot_tags: LootTags::builtin(),
                 engine: &self.engine,
                 component: None,
                 catalog: None,
@@ -3455,6 +3705,40 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_not_ended_lands_on_the_ground_and_a_special_is_relayed() {
+        let mut f = Fixture::new();
+        let landed = protocol::jump_landed(ENTITY, 4);
+        // Ended before it came down: no landing.
+        f.on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(3)]);
+        f.on(net_event::END_JUMP_WITH_ID, &[Param::Int64(3)]);
+        assert!(f.actions.landed(ENTITY, [0.0; 3]).is_none());
+        // Held: still rising, then on the ground, once.
+        f.on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(4)]);
+        assert!(f.actions.landed(ENTITY, [1.0, 5.0, 0.0]).is_none());
+        let answer = f.actions.landed(ENTITY, [1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(answer.own, [vec![landed.clone()]]);
+        assert_eq!(answer.others, [(vec![landed], Delivery::Lossy)]);
+        assert!(f.actions.landed(ENTITY, [0.0; 3]).is_none());
+
+        // A special animation goes to the others as the client named it; another name, none.
+        let special = |anim: &'static str| [text(anim), Param::Uint(1)];
+        let pose = f
+            .on(net_event::START_SPECIAL, &special("epicpose/default"))
+            .unwrap();
+        let relayed = protocol::start_client_special(ENTITY, b"epicpose/default", true);
+        assert_eq!(pose.others, [(vec![relayed], Delivery::Lossy)]);
+        assert!(f.on(net_event::START_SPECIAL, &special("a b")).is_none());
+        assert!(f.on(net_event::START_SPECIAL, &special("")).is_none());
+
+        // A teleport's end excuses the moves after it for a while (`host`'s `motion`).
+        assert!(!f.actions.excuses(f.now));
+        f.on(net_event::FINISH_TELEPORT, &[]);
+        assert!(f.actions.excuses(f.now));
+        f.later(3_500);
+        assert!(!f.actions.excuses(f.now));
+    }
+
+    #[test]
     fn mounting_gliding_and_dismounting_follow_the_conveyance_component() {
         let mut f = Fixture::new();
         let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
@@ -3487,10 +3771,7 @@ mod tests {
         assert_eq!(
             landed.others,
             [
-                (
-                    vec![protocol::wings_movement(ENTITY, false)],
-                    Delivery::Lossy
-                ),
+                (glide_end(ENTITY), Delivery::Lossy),
                 (vec![update(0, Some(12), 1)], Delivery::Reliable),
             ]
         );
@@ -3506,6 +3787,12 @@ mod tests {
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
         let foot = (vec![update(-1, None, 0)], Delivery::Reliable);
         assert_eq!((landed.own, &landed.others[1]), (mask(0), &foot));
+        // A mount from a glide ends it: the gliding 0x1EA off first.
+        f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        let mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
+        let glide_off = (vec![protocol::glide_off(ENTITY)], Delivery::Lossy);
+        assert_eq!(mounted.others[0], glide_off);
+        f.on(net_event::SET_CLIENT_MOUNTED, &mount(0, 12)).unwrap();
         // The magrider (slot 22) is kind 1, the boat (14) kind 3, the slot ridden kept by the
         // world host; a slot S1 did not show changes nothing.
         let cart = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 22)).unwrap();
@@ -3822,6 +4109,7 @@ rings:
             prefabs: &prefabs,
             lootboxes: &lootboxes,
             recipes: &RecipeBook::default(),
+            loot_tags: LootTags::builtin(),
             engine: &f.engine,
             component: None,
             catalog: None,
@@ -4057,6 +4345,8 @@ rings:
             [BuildRequest::Place {
                 pos: [70, 91, -12],
                 item: Bytes::from_static(block.as_bytes()),
+                to: None,
+                tool: 0,
             }]
         );
         // The block tool's RPCs: damage, destruction, and the target, which needs nothing.
@@ -4124,6 +4414,31 @@ rings:
         assert_eq!(answer.inputs, [AbilityInput::Mode(1)]);
         for params in [vec![Param::Int(4)], vec![Param::Int(-1)], Vec::new()] {
             assert!(f.on(net_event::SET_MODE, &params).is_none(), "{params:?}");
+        }
+    }
+
+    #[test]
+    fn a_fixture_quick_slot_is_set_once_in_build_mode_and_emptied_at_minus_one() {
+        let mut f = Fixture::new();
+        let event = net_event::SET_FIXTURE_QUICK_SLOT_AND_MODE;
+        let answer = f.on(event, &[Param::Int(12)]).unwrap();
+        assert_eq!(
+            answer.own,
+            own(protocol::fixture_slot_update(ENTITY, Some(1), 12))
+        );
+        let others = protocol::build_mode_update(ENTITY, 1);
+        assert_eq!(answer.others, [(vec![others], Delivery::Reliable)]);
+        assert_eq!(answer.inputs, [AbilityInput::Mode(1)]);
+        // Held: another slot changes nothing; -1 empties it, then -1 again changes nothing.
+        assert!(f.on(event, &[Param::Int(13)]).is_none());
+        let answer = f.on(event, &[Param::Int(-1)]).unwrap();
+        assert_eq!(
+            answer.own,
+            own(protocol::fixture_slot_update(ENTITY, None, -1))
+        );
+        assert!(answer.others.is_empty() && answer.inputs.is_empty());
+        for params in [vec![Param::Int(-1)], vec![Param::Int(-5)], Vec::new()] {
+            assert!(f.on(event, &params).is_none(), "{params:?}");
         }
     }
 

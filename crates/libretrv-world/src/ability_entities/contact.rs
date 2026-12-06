@@ -353,8 +353,9 @@ impl Sim {
     /// One hit of `attack` at `now` on the block at `pos` by `entity`, a bullet, a blast, a beam,
     /// a swinger or a shaped hit's caster (module docs): none by a summon
     /// ([`crate::entities::Chain::Summon`]); by its f31 alone, as its mob's, by a mob, a mob's
-    /// minion or what a mob's chain casts but its bullets, while that mob is in the world; else as
-    /// [`Sim::wear_cell`] by its root.
+    /// minion, what a mob's chain casts or a mob's own bullet (its swing's, `Sim::mob_shot`;
+    /// OBSERVED `MAPDATA_BLOCK_DAMAGE` with shooters and lobbers as actor, aw 3,499 by `npc/*`),
+    /// while that mob is in the world; else as [`Sim::wear_cell`] by its root.
     pub(super) fn wear_from(
         &mut self,
         blocks: &Blocks<'_>,
@@ -370,7 +371,8 @@ impl Sim {
         let root = root_of(ents, entity);
         let mob = ents.brain.contains_key(&entity)
             || ents.minion.contains_key(&entity)
-            || ents.spawned.get(&entity).is_some_and(Spawned::mob);
+            || ents.spawned.get(&entity).is_some_and(Spawned::mob)
+            || (ents.projectile.get(&entity)).is_some_and(|flight| flight.swing.is_some());
         if mob && ents.brain.contains_key(&root) {
             self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
         } else {

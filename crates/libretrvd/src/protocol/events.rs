@@ -39,6 +39,7 @@ use super::entities::{
 use libretrv_entity::{Delta, Obj, UpdateBuilder, Val};
 use libretrv_world::loot_tags::Found;
 use libretrv_world::lootbox::Reward;
+use libretrv_world::progress::Track;
 
 use crate::world::net_event::{self, Param};
 
@@ -454,19 +455,78 @@ pub fn experience_coin_consumed(own: u64, container: u32, item: u64) -> RawMessa
     )
 }
 
-/// `ReceiveItemRPC (item, "OnBlocked", 398, (uint 0, ""))` on the container that holds a 0x31C
-/// item ([`super::store::item_rpc_reply`]): its use refused, kept, which the client shows as "You
-/// cannot use this item at this time." for the false and the empty reason (FACT, `FUN_140674630`,
-/// `FUN_140138e00`).
+/// The registry index of a title item's component 0x812 (FACT, the registry).
+const TITLE_ITEM_COMPONENT_ID: u32 = 1033;
+
+/// `ReceiveItemRPC (item, "OnSuccess", 1033, (i64 own, list[string] titles,
+/// "$Title_Consumable_Complete"))` on the container that held the title item `item`: the titles
+/// its use gave the own entity `own` (FACT the server's use `FUN_1405e81a0` sends it on the item's
+/// component after the take, the client's `FUN_1401646d0` reads the three; the item RPC's form a
+/// coin's, INFERRED).
 #[must_use]
-pub fn consumable_blocked(own: u64, container: u32, item: u64) -> RawMessage {
+pub fn title_item_used(own: u64, (container, item): (u32, i64), titles: &[String]) -> RawMessage {
+    let titles = titles.iter().map(|title| Param::text(title.as_str()));
+    super::store::item_rpc_reply(
+        own,
+        container,
+        item,
+        net_event::ON_SUCCESS,
+        TITLE_ITEM_COMPONENT_ID.into(),
+        &[
+            Param::Int64(own.cast_signed()),
+            Param::List(titles.collect()),
+            Param::text(TITLE_ITEM_DONE),
+        ],
+    )
+}
+
+/// `ReceiveItemRPC (item, "OnFailure", 1033, (i64 own, "$Title_Consumable_Has_All"))`: a title
+/// item's use refused, the item kept, its player owning what it gives (FACT `FUN_1405e81a0`; the
+/// form as [`title_item_used`]'s).
+#[must_use]
+pub fn title_item_refused(own: u64, (container, item): (u32, i64)) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        item,
+        net_event::ON_FAILURE,
+        TITLE_ITEM_COMPONENT_ID.into(),
+        &[
+            Param::Int64(own.cast_signed()),
+            Param::text(TITLE_ITEM_HAS_ALL),
+        ],
+    )
+}
+
+/// The text of a title item's [`title_item_used`] (FACT, the exe).
+const TITLE_ITEM_DONE: &str = "$Title_Consumable_Complete";
+/// The text of a title item's [`title_item_refused`] (FACT, the exe).
+const TITLE_ITEM_HAS_ALL: &str = "$Title_Consumable_Has_All";
+
+/// `ReceiveItemRPC (item, "OnBlocked", 398, (bool applied, reason))` on the container that holds
+/// a 0x31C item ([`super::store::item_rpc_reply`]): its use refused, kept. The client shows a
+/// reason that is not empty as it is, else `$Effect_Consumable_Already_Applied` for a true and
+/// `$Effect_Consumable_Blocked` ("You cannot use this item at this time.") for a false (FACT,
+/// `FUN_140674630`, `FUN_140138e00`); a true travels as `uint` 2 (OBSERVED tf, 2 of 2 Lucky Clover
+/// uses again).
+#[must_use]
+pub fn consumable_blocked(
+    own: u64,
+    container: u32,
+    item: u64,
+    applied: bool,
+    reason: &str,
+) -> RawMessage {
     super::store::item_rpc_reply(
         own,
         container,
         i64::try_from(item).unwrap_or(i64::MAX),
         net_event::ON_BLOCKED,
         net_event::CONSUMABLE_COMPONENT_ID.into(),
-        &[Param::Uint(0), Param::text("")],
+        &[
+            Param::Uint(if applied { 2 } else { 0 }),
+            Param::text(reason),
+        ],
     )
 }
 
@@ -531,6 +591,63 @@ pub fn wings_movement(player: u64, enabled: bool) -> RawMessage {
         net_event::DISABLE_WINGS_MOVEMENT
     };
     action_event(player, name, &[], net_event::WINGS_COMPONENT)
+}
+
+/// `LandedJumpWithId (i64 jump)`, no field 4, to the jumper and the others: the jump `jump`, not
+/// ended, came down (OBSERVED 87: aw, na, cl; INFERRED when, [`net_event::LANDED_JUMP_WITH_ID`]).
+#[must_use]
+pub fn jump_landed(jumper: u64, jump: i64) -> RawMessage {
+    action_event(
+        jumper,
+        net_event::LANDED_JUMP_WITH_ID,
+        &[Param::Int64(jump)],
+        0,
+    )
+}
+
+/// `Deactivate {}` on the player's gliding 0x1EA, field 4 = 245, to the others: its glide ended
+/// (OBSERVED 58, each at a glide's end: about 25 beside the jump's relay, the others beside a
+/// landing, an interaction, or alone).
+#[must_use]
+pub fn glide_off(player: u64) -> RawMessage {
+    action_event(
+        player,
+        net_event::DEACTIVATE,
+        &[],
+        net_event::GLIDING_COMPONENT_ID,
+    )
+}
+
+/// `StartClientSpecial (string anim, bool) {4: 44}`: how the others see a player's special
+/// animation, its `StartSpecial` as it was (FACT, the authority's sender; no capture).
+#[must_use]
+pub fn start_client_special(player: u64, anim: &[u8], on: bool) -> RawMessage {
+    action_event(
+        player,
+        net_event::START_CLIENT_SPECIAL,
+        &[
+            Param::Text(libretrv_codec::Secret::new(anim.to_vec())),
+            Param::Uint(u64::from(on)),
+        ],
+        net_event::EMOTE_COMPONENT_ID,
+    )
+}
+
+/// `Correct (f64 client time, vec3f position, vec3f velocity) {4: 28}` on the own entity: the
+/// authority puts its player back at `position` as of its `MovementUpdate` of `time` (OBSERVED aw
+/// 2, a 35-byte blob; FACT the sender's first two).
+#[must_use]
+pub fn correct(own: u64, time: f64, position: [f32; 3], velocity: [f32; 3]) -> RawMessage {
+    net_event_message(
+        own,
+        net_event::CORRECT,
+        &[
+            Param::F64(time),
+            Param::Vec3f(position),
+            Param::Vec3f(velocity),
+        ],
+        net_event::MOVEMENT_CONSTANT,
+    )
 }
 
 /// `SetRotationLocal {0: player, 1: (quaternion), 4: 23}`: how the others see a player's facing
@@ -783,14 +900,13 @@ pub fn parts_lost(
     frame
 }
 
-/// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 2.0), 4: 32}` of a dying
-/// player: `away` the unit vector from its killer to it on the ground plane, and 2.0 where a
-/// mob's death has 4.0 (the PS4 server stub's death capture, INFERRED for PC,
-/// docs/research/ps4-stub.md section 4); 4.0 for one the server raises, a Pinnacle's (OBSERVED
-/// 103-463 capture, 2 of 2).
+/// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 4.0), 4: 32}` of a dying
+/// player: `away` the unit vector from its killer to it on the ground plane (the PS4 stub's;
+/// OBSERVED PC 0 for a death in lava), and 4.0 (OBSERVED PC: the club world's death 1 of 1, the
+/// minigame's 2 of 2 and the Pinnacle's 2 of 2; the PS4 stub's 2.0 not seen on PC).
 #[must_use]
-pub fn player_dying_effects(player: u64, away: [f32; 3], raised: bool) -> RawMessage {
-    let last = if raised { 4.0 } else { 2.0 };
+pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
+    let last = 4.0;
     action_event(
         player,
         net_event::PLAY_DYING_EFFECTS,
@@ -895,17 +1011,51 @@ pub fn mastery_experience(
     source: i64,
     (detail, name): (i64, &str),
 ) -> RawMessage {
-    action_event(
-        own,
-        net_event::GRANT_EXPERIENCE,
-        &[
-            Param::Int(i64::from(points)),
-            Param::Int(source),
-            Param::Int(detail),
-            Param::Text(libretrv_codec::Secret::new(name.as_bytes().to_vec())),
-        ],
-        net_event::MASTERY_COMPONENT,
-    )
+    let index = net_event::MASTERY_COMPONENT;
+    track_grant(own, index, points, source, (detail, name))
+}
+
+/// [`mastery_experience`] of `track`: on the Geode mastery's 432 for its track (OBSERVED form,
+/// na: 11 grants, each of 0 points beside a class level's TRV grant). `None` for Battle Level,
+/// whose component (0x2C2, index 353) the client builds from no class of its own to take a net
+/// event (FACT: its only factory is the shared one, `FUN_1408e5fb0`).
+#[must_use]
+pub fn track_experience(
+    own: u64,
+    track: Track,
+    points: u32,
+    source: i64,
+    (detail, name): (i64, &str),
+) -> Option<RawMessage> {
+    let index = track_index(track)?;
+    Some(track_grant(own, index, points, source, (detail, name)))
+}
+
+/// `GrantExperience` on the component of registry index `index`.
+fn track_grant(
+    own: u64,
+    index: u32,
+    points: u32,
+    source: i64,
+    (detail, name): (i64, &str),
+) -> RawMessage {
+    let params = [
+        Param::Int(i64::from(points)),
+        Param::Int(source),
+        Param::Int(detail),
+        Param::Text(libretrv_codec::Secret::new(name.as_bytes().to_vec())),
+    ];
+    action_event(own, net_event::GRANT_EXPERIENCE, &params, index)
+}
+
+/// The registry index of `track`'s component, field 4 of its grants and level ups; `None` for
+/// Battle Level's, which takes none ([`track_experience`]).
+fn track_index(track: Track) -> Option<u32> {
+    match track {
+        Track::Trv => Some(net_event::MASTERY_COMPONENT),
+        Track::Geode => Some(net_event::GEODE_MASTERY_COMPONENT),
+        Track::Pvp => None,
+    }
 }
 
 /// `OnCompletedBadge {0: own, 1: (string group, int rank), 4: 297}`: the player earned `group`'s
@@ -920,15 +1070,17 @@ pub fn completed_badge(own: u64, group: &str, rank: i64) -> RawMessage {
 
 /// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 226}`: the player's TRV mastery
 /// reached `level`; every client that sees the player plays the mastery's level-up (OBSERVED form
-/// on other players in the goldens; FACT the client's handler, `FUN_14025f9a0`).
+/// on other players in the goldens; FACT the client's handler, `FUN_14025f9a0`). The Geode track's
+/// goes on 432 (INFERRED from the shared class; the exe holds `$GeodeMasteryRankUp`); Battle
+/// Level's on none ([`track_experience`]).
 #[must_use]
-pub fn mastery_level_up(player: u64, level: u32) -> RawMessage {
-    action_event(
+pub fn track_level_up(player: u64, track: Track, level: u32) -> Option<RawMessage> {
+    Some(action_event(
         player,
         net_event::APPLY_LEVEL_UP_EFFECTS,
         &[Param::Int(i64::from(level)), Param::Uint(0)],
-        net_event::MASTERY_COMPONENT,
-    )
+        track_index(track)?,
+    ))
 }
 
 /// `OnDeathSave {0: own, 1: (), 4: 1}`: a lethal hit left the player at 1, to its own client
@@ -936,18 +1088,6 @@ pub fn mastery_level_up(player: u64, level: u32) -> RawMessage {
 #[must_use]
 pub fn on_death_save(own: u64) -> RawMessage {
     action_event(own, net_event::ON_DEATH_SAVE, &[], HEALTH_COMPONENT_ID)
-}
-
-/// `ShowDeathUI {0: own, 1: (bool show), 4: 346}`: the death screen, shown while the player's
-/// health is 0 or below, or put away (FACT, the handler `FUN_140241990`).
-#[must_use]
-pub fn show_death_ui(own: u64, show: bool) -> RawMessage {
-    action_event(
-        own,
-        net_event::SHOW_DEATH_UI,
-        &[Param::Uint(u64::from(show))],
-        net_event::DEATH_SCREEN_COMPONENT,
-    )
 }
 
 /// `OnPlayerDeath {0: player, 1: ()}`, no field 4: the player died; its own client turns the
@@ -1064,4 +1204,27 @@ pub fn spawned_loot(player: u64, rarity: i64) -> RawMessage {
 #[must_use]
 pub fn cancel_fishing(player: u64) -> RawMessage {
     action_event(player, net_event::CANCEL_FISHING, &[], FISHING_COMPONENT_ID)
+}
+
+/// The fishing service `service`'s nibble chance `chance`: `WORLD_ENTITY_UPDATE {0: service, 1:
+/// its whole 0x7F4, f0 the chance}` (OBSERVED aw, na: `f40f 06 04 <f32> 1e`).
+#[must_use]
+pub fn fishing_nibble(service: u64, chance: f32) -> RawMessage {
+    let mut body =
+        libretrv_entity::Body::new(crate::world::content::FISHING_SERVICE).expect("in the schema");
+    body.set(0, Val::F32(chance)).expect("its field 0");
+    let mut update = UpdateBuilder::new();
+    update.push(&body);
+    super::entities::entity_update(service, &[update.bytes()])
+}
+
+/// `WORLD_AREA_TAG {0: "FishingPoolGroup"}`, to the others at a cast's end (OBSERVED S1, 9 in the
+/// hub).
+#[must_use]
+pub fn fishing_area_tag() -> RawMessage {
+    wire::WorldAreaTag {
+        tag: "FishingPoolGroup".to_owned(),
+        ..wire::WorldAreaTag::default()
+    }
+    .to_raw()
 }

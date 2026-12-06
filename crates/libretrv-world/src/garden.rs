@@ -6,7 +6,7 @@
 //! empty body [`PLANT_BODY`] (FACT, the chunk reader `FUN_14094f170`; OBSERVED, every model cell of
 //! the official columns). A garden plant (kind 64) keeps its [`Tending`], its state in its cell's
 //! data word ([`Tending::word`]); a watering reaches the plants its [`Reach`] meets, and the client
-//! works every timer out itself.
+//! works every timer out itself. A club's world keeps a garden of its own (crate::club_garden).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -64,7 +64,7 @@ const WITHERED: u32 = 3;
 const STAMP_LEAD: i64 = 1000;
 
 /// The sunlight of a cell under open sky, the most a light bound names.
-const OPEN_SKY: u32 = 15;
+pub(crate) const OPEN_SKY: u32 = 15;
 
 /// The facing whose upkeep entity stands unturned (OBSERVED, 702 spawns; [`upkeep_view`]): a
 /// saved plant's when its save names none.
@@ -149,7 +149,7 @@ impl Tending {
     /// A plant of `row` sprouted at `grow` (Unix ms) facing `facing`: its stamp a second before its
     /// period's start, nothing given or rolled. `None` for a row without a period (Once and Wild:
     /// event and wild plants, which trvd does not grow).
-    fn sprouted(row: &GardenPlant, grow: i64, facing: u32) -> Option<Self> {
+    pub(crate) fn sprouted(row: &GardenPlant, grow: i64, facing: u32) -> Option<Self> {
         let period = row.period.filter(|period| period.length() > 0)?;
         let mut tending = Self {
             grow,
@@ -162,6 +162,25 @@ impl Tending {
         };
         tending.settle(row);
         Some(tending)
+    }
+
+    /// A player's record of this plant when it is not shared ([`shared`]): its stamp the grow
+    /// start (FACT `FUN_140681310`), nothing given or rolled.
+    pub(crate) fn record(&self) -> Self {
+        Self {
+            grow: self.grow,
+            stamp: self.grow,
+            count: 0,
+            tag: String::new(),
+            again: false,
+            state: GROWING,
+            facing: self.facing,
+        }
+    }
+
+    /// Whether it withered.
+    pub fn withered(&self) -> bool {
+        self.state == WITHERED
     }
 
     /// Its cell's data word, each field kept to its bits, so that an edited save spills into no
@@ -196,7 +215,7 @@ impl Tending {
     /// since its stamp, each of `row`'s entries kept by its chance and one kept drawn with `dice`,
     /// its stamp now; past its lifetime it withers (the extra seconds 0). Returns when it is next
     /// due (`i64::MAX` for never).
-    fn tend(&mut self, row: &GardenPlant, now: i64, dice: &mut Dice) -> i64 {
+    pub(crate) fn tend(&mut self, row: &GardenPlant, now: i64, dice: &mut Dice) -> i64 {
         let period = row.period.filter(|period| period.length() > 0);
         let Some(period) = period.filter(|_| self.state != WITHERED) else {
             return i64::MAX;
@@ -332,6 +351,15 @@ pub(crate) fn gives(
 pub(crate) fn interactive(template: &[u8]) -> Option<String> {
     let doc = binfab::parse_sections(template);
     Some(doc.sections.first()?.str(0)?.to_owned())
+}
+
+/// Whether a garden plant whose body is `template` is shared (s1 f1, default true): false keeps
+/// each player's upkeep in its own 0x3A0 record, in a world with an owner (FACT `FUN_14055bb00`;
+/// the `allyhouse_*` and three `gardentest_*` plants, crate::club_garden).
+pub(crate) fn shared(template: &[u8]) -> bool {
+    let doc = binfab::parse_sections(template);
+    let flag = doc.sections.get(1).and_then(|s1| s1.get(1));
+    !matches!(flag, Some(binfab::Value::Varint(0)))
 }
 
 /// Where a watering reaches: axis-aligned boxes of one whole size, each about one of its centres,
@@ -509,17 +537,22 @@ fn open_sky(
     see_through: &[u16],
 ) -> bool {
     let [x, y, z] = cell;
-    let lets_light = |kind: u16| {
-        kind == 0
-            || block_kinds::liquid(kind)
-            || block_kinds::PLANTS.contains(&kind)
-            || i64::from(kind) == GARDEN_PLANT_KIND
-            || see_through.contains(&kind)
-    };
     (y + 1..LOT_DIMS[1]).all(|y| match voxels.get(&linear_index([x, y, z], LOT_DIMS)) {
-        Some(&block) => block_cell(blocks, block).is_none_or(|cell| lets_light(cell.kind)),
+        Some(&block) => {
+            block_cell(blocks, block).is_none_or(|cell| lets_light(cell.kind, see_through))
+        }
         None => y >= BAND_BELOW as u32,
     })
+}
+
+/// Whether a cell of block kind `kind` lets the sky through: air, a liquid, a plant or a kind of
+/// `see_through` (tuning.yaml's `gardening.see_through`).
+pub(crate) fn lets_light(kind: u16, see_through: &[u16]) -> bool {
+    kind == 0
+        || block_kinds::liquid(kind)
+        || block_kinds::PLANTS.contains(&kind)
+        || i64::from(kind) == GARDEN_PLANT_KIND
+        || see_through.contains(&kind)
 }
 
 /// The sunlight of the lot-frame `cell` of a build holding `voxels`: 15 under open sky, 0 under a
@@ -546,6 +579,11 @@ fn fitting<'a>(sprout: &'a Sprout, sun: u32, blocks: &BlockCatalog) -> Vec<(&'a 
         .collect()
 }
 
+/// Whether `sprout` grows into something on a cell of sunlight `sun` ([`fitting`]).
+pub(crate) fn fits_sun(sprout: &Sprout, sun: u32, blocks: &BlockCatalog) -> bool {
+    !fitting(sprout, sun, blocks).is_empty()
+}
+
 /// Whether `sprout` planted at the lot-frame `cell` of a build holding `voxels` grows into
 /// something once due: an outcome fits the cell's sunlight ([`grow`]).
 pub(crate) fn fits(
@@ -559,7 +597,7 @@ pub(crate) fn fits(
 
 /// The block `sprout` grows into on a cell of sunlight `sun`, and what it is kept as grown
 /// ([`GardenEntry::grown`]): an outcome drawn by weight among the [`fitting`] ones.
-fn draw(
+pub(crate) fn draw(
     sprout: &Sprout,
     sun: u32,
     blocks: &BlockCatalog,

@@ -110,7 +110,8 @@ const KINDS: [Row; 44] = [
     (&[35, 16], 200, 600),
     // Unnamed (`FUN_14057c4c0`) and unnamed (38, `FUN_140585900`'s class).
     (&[37, 38], 200, 1),
-    // Unnamed, `FUN_140585730`'s class (66, 72, 74, 82, 85, 97); unnamed (158); the particles' 92.
+    // Unnamed, `FUN_140585730`'s class (66, 72, 74, 82, 85, 97); unnamed (158); the Numbers
+    // block (92).
     (&[66, 72, 74, 82, 85, 97, 158, 92], 200, 100),
     // The anti-gravity block, the plug and the socket, the railroad track of kind 120: the base
     // constructor's maximum.
@@ -354,8 +355,29 @@ pub fn touch_box(kind: u16, data: u32) -> ([f32; 3], [f32; 3]) {
     ([x0, 0.0, z0], [x1, 1.0, z1])
 }
 
-/// Kind 151, whose maximum health its value decides (`FUN_140556740`).
-const KIND_151: u16 = 151;
+/// Kind 151, the air vent (`placeable/block/gameplay/airvent*`, the launch pad), whose maximum
+/// health its value decides (`FUN_140556740`) and whose touch launches what stands on it
+/// ([`air_vent_launch`]).
+pub const AIR_VENT_KIND: u16 = 151;
+
+/// The velocity an air vent whose cell's wire data word is `data` launches an entity standing on
+/// it at, before the entity's own velocity across is added (FACT 457, the touch `FUN_140556560`
+/// with the vectors it copies at startup from 0x1410E7F00 and 0x1410E7F10): (0, 20, 0) for a
+/// vertical one (value bit 0, `airvent_vertical`), else (0, 20, 10) turned a quarter at a time
+/// by bits 27 and 28: +z, +x, −z, −x (FACT `FUN_140918d10` for 0, 2 and 3; INFERRED for 1, the
+/// turn left).
+#[must_use]
+pub fn air_vent_launch(data: u32) -> [f32; 3] {
+    if data & 1 != 0 {
+        return [0.0, 20.0, 0.0];
+    }
+    match data >> 27 & 3 {
+        0 => [0.0, 20.0, 10.0],
+        1 => [10.0, 20.0, 0.0],
+        2 => [0.0, 20.0, -10.0],
+        _ => [-10.0, 20.0, 0.0],
+    }
+}
 
 /// The maximum health of a block of `kind` whose material value (a cell's wire data bits 0 to 23)
 /// is `variant`: the damage at which the client breaks it (FACT, module docs). The terrain types,
@@ -366,7 +388,7 @@ pub fn max_health(kind: u16, variant: u32) -> u32 {
         return resource_max_health(variant);
     }
     // FACT, `FUN_140556740`: values 2 and 3 take 200, every other value 100.
-    if kind == KIND_151 {
+    if kind == AIR_VENT_KIND {
         return if (2..=3).contains(&variant) { 200 } else { 100 };
     }
     terrain(kind, variant).map_or(row(kind).2, |(max, _)| max)

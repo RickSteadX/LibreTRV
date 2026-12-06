@@ -183,6 +183,7 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
         .call_as(&Request::MasterySet(MasterySetParams {
             account: account(),
             level: 2,
+            track: Default::default(),
         }))
         .await
         .unwrap();
@@ -219,6 +220,7 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
         .call_as(&Request::MasteryGrant(MasteryGrantParams {
             account: account(),
             amount: 100,
+            track: Default::default(),
         }))
         .await
         .unwrap();
@@ -282,6 +284,66 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
     assert_eq!(mastery.get(0, 1), Some(Val::Int(4)));
     assert_eq!(mastery.get(0, 3), None, "owner only");
     drop(player);
+}
+
+const GEODE_GLYPH: u64 = 900_000_000_000_968;
+
+/// The Geode track runs beside the TRV one: an admin's Geode grant is told on the Geode
+/// mastery's 432 (its grant and level up), then 0x360, while 0x1C4 stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_geode_mastery_grant_is_told_on_432_and_0x360() {
+    use libretrv_admin::results::MasteryReport;
+    use libretrv_admin::{MasteryGrantParams, MasteryTrackName};
+
+    let content = mastery_content();
+    let track = content.mastery.clone();
+    let content = std::sync::Arc::unwrap_or_clone(content)
+        .with_geode_mastery(track, libretrv_content::tables::Multipliers::default());
+    let harness = Harness::start_with(Options {
+        world_content: Some(std::sync::Arc::new(content)),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(GEODE_GLYPH, "Zq Geode").await;
+    let mut player = enter(&harness, GEODE_GLYPH, "zq.geode@example.invalid", 1).await;
+    let mut admin = harness.admin().await;
+    let report: MasteryReport = admin
+        .call_as(&Request::MasteryGrant(MasteryGrantParams {
+            account: AccountRef::Id(AccountId(id)),
+            amount: 30,
+            track: MasteryTrackName::Geode,
+        }))
+        .await
+        .unwrap();
+    // Entered at 1, the official floor; level 2 takes 25 of the 30.
+    assert_eq!((report.before.level, report.after.level), (1, 2));
+    let mut told = Vec::new();
+    let shown = loop {
+        let message = player.world.next().await;
+        if message.type_id == wire::WorldNetEvent::TYPE_ID {
+            let constant = message.field(4).and_then(|field| field.value.as_int());
+            told.push((server_event(&message).1, constant));
+            continue;
+        }
+        if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+            continue;
+        }
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        assert!(view.component(0x1c4).is_none(), "the TRV track untouched");
+        if let Some(geode) = view.component(0x360) {
+            break [1, 3].map(|field| geode.get(0, field));
+        }
+    };
+    assert_eq!(shown, [Some(Val::Int(2)), Some(Val::Int(5))]);
+    let told: Vec<(&str, Option<i128>)> = told.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    assert!(
+        told.ends_with(&[
+            ("GrantExperience", Some(432)),
+            ("ApplyLevelUpEffects", Some(432))
+        ]),
+        "{told:?}"
+    );
 }
 
 const FLOOR_GLYPH: u64 = 900_000_000_000_964;

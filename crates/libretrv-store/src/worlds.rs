@@ -88,6 +88,9 @@ pub struct World {
     /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade; for a
     /// club's world, the version of the club world template it was made with, which it keeps.
     pub recipe: Option<u32>,
+    /// Whether trvd made it beside a full world of its kind ([`Worlds::mark_overflow`]): it ends
+    /// once empty, and the newest world of its kind or tier is never one.
+    pub overflow: bool,
 }
 
 /// A dungeon an admin placed in a world ([`Worlds::place_dungeon`]).
@@ -110,6 +113,15 @@ pub struct TerraformRow {
     pub r: i32,
     /// The objective it was turned into, a terraformer's (`scenario/objective/home/<key>`).
     pub objective: String,
+}
+
+/// A planted cell of a club's world ([`Worlds::garden`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GardenRow {
+    /// The cell.
+    pub pos: [i32; 3],
+    /// The planted cell, as JSON (libretrv_world::club_garden).
+    pub entry: String,
 }
 
 /// Where a Shadow Tower kit's rooms take their players in (libretrv-world's `Pads::mark`): a cell of
@@ -258,7 +270,7 @@ pub struct ProtectedArea {
 }
 
 const WORLD_COLUMNS: &str =
-    "id, name, kind, seed, profile_id, created_at, pvp, protection, tier, recipe";
+    "id, name, kind, seed, profile_id, created_at, pvp, protection, tier, recipe, overflow";
 const AREA_COLUMNS: &str =
     "id, world_id, min_x, min_y, min_z, max_x, max_y, max_z, label, created_at";
 
@@ -274,6 +286,7 @@ fn world_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<World> {
         protection: row.get(7)?,
         tier: row.get(8)?,
         recipe: row.get(9)?,
+        overflow: row.get(10)?,
     })
 }
 
@@ -340,6 +353,8 @@ fn check_world_name(name: &str) -> Result<()> {
 /// of each went.
 fn discard_edits(conn: &Connection, world: WorldId) -> Result<WorldReset> {
     let chunks = conn.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+    // A club's world's garden stands on its edits (libretrv_world::club_garden).
+    conn.execute("DELETE FROM world_garden WHERE world_id = ?1", [world])?;
     conn.execute(
         "DELETE FROM chest_items WHERE object_id IN
              (SELECT id FROM placed_objects WHERE world_id = ?1)",
@@ -452,15 +467,17 @@ impl Worlds<'_> {
         get_world(&self.store.conn, id)
     }
 
-    /// The newest adventure world of `tier`, if one was made ([`World::tier`]). A tier holds
-    /// more than one while an expired world keeps its players (trvd's `world.lifetime`).
+    /// The newest adventure world of `tier`, if one was made ([`World::tier`]), an overflow world
+    /// aside ([`World::overflow`]). A tier holds more than one while an expired world keeps its
+    /// players (trvd's `world.lifetime`).
     pub fn by_tier(&self, tier: u8) -> Result<Option<World>> {
         Ok(self
             .store
             .conn
             .query_row(
                 &format!(
-                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1 ORDER BY id DESC LIMIT 1"
+                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1 AND overflow = 0 \
+                     ORDER BY id DESC LIMIT 1"
                 ),
                 [tier],
                 world_from_row,
@@ -468,20 +485,50 @@ impl Worlds<'_> {
             .optional()?)
     }
 
-    /// The newest world of `kind`, if one was made: the Sky Realm's takes over from an expired one
-    /// while that one keeps its players (trvd's `world.lifetime`).
+    /// The newest world of `kind`, if one was made, an overflow world aside ([`World::overflow`]):
+    /// the Sky Realm's takes over from an expired one while that one keeps its players (trvd's
+    /// `world.lifetime`).
     pub fn newest_of_kind(&self, kind: WorldKind) -> Result<Option<World>> {
         Ok(self
             .store
             .conn
             .query_row(
                 &format!(
-                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE kind = ?1 ORDER BY id DESC LIMIT 1"
+                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE kind = ?1 AND overflow = 0 \
+                     ORDER BY id DESC LIMIT 1"
                 ),
                 [kind],
                 world_from_row,
             )
             .optional()?)
+    }
+
+    /// Marks `world` as made beside a full world of its kind ([`World::overflow`]). Audited as
+    /// `world.overflow`.
+    pub fn mark_overflow(&mut self, actor: Actor, world: WorldId) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        load_world(&tx, world)?;
+        tx.execute("UPDATE worlds SET overflow = 1 WHERE id = ?1", [world])?;
+        audit::note(
+            &tx,
+            actor,
+            "world.overflow",
+            &world.audit_target(),
+            "made beside a full world",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The overflow worlds ([`World::overflow`]), by id.
+    pub fn overflow(&self) -> Result<Vec<WorldId>> {
+        let mut stmt = self
+            .store
+            .conn
+            .prepare("SELECT id FROM worlds WHERE overflow = 1 ORDER BY id")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// The world with this name, if any.
@@ -617,6 +664,7 @@ impl Worlds<'_> {
             "protected_areas",
             "world_dungeons",
             "world_terraforms",
+            "world_garden",
             "dead_residents",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
@@ -718,6 +766,39 @@ impl Worlds<'_> {
         Ok(())
     }
 
+    /// The planted cells of `world`, a club's (migration 0040), in cell order.
+    pub fn garden(&self, world: WorldId) -> Result<Vec<GardenRow>> {
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT x, y, z, entry FROM world_garden WHERE world_id = ?1 ORDER BY x, y, z",
+        )?;
+        let rows = statement
+            .query_map([world], |row| {
+                Ok(GardenRow {
+                    pos: [row.get(0)?, row.get(1)?, row.get(2)?],
+                    entry: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Writes `rows` as the whole garden of `world`, in one transaction.
+    pub fn save_garden(&mut self, world: WorldId, rows: &[GardenRow]) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        tx.execute("DELETE FROM world_garden WHERE world_id = ?1", [world])?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO world_garden (world_id, x, y, z, entry) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for row in rows {
+                let [x, y, z] = row.pos;
+                insert.execute(rusqlite::params![world, x, y, z, row.entry])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The zones terraformed in `world` ([`Worlds::terraform`]), each hex's first terraform first.
     pub fn terraforms(&self, world: WorldId) -> Result<Vec<TerraformRow>> {
         let mut statement = self.store.conn.prepare_cached(
@@ -770,7 +851,7 @@ impl Worlds<'_> {
             params![world, q, r, objective, Ts(ts::now())],
         )?;
         tx.execute("UPDATE worlds SET profile_id = NULL WHERE id = ?1", [world])?;
-        crate::items::write(&tx, account, filled, emptied)?;
+        crate::items::write(&tx, account, filled, emptied, crate::ItemSource::World)?;
         let note = format!("hex ({q}, {r}) to {objective}, by account:{account}");
         let target = world.audit_target();
         audit::note(&tx, Actor::server(), "world.terraform", &target, &note)?;

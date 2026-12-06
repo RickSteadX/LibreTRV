@@ -35,7 +35,7 @@ use crate::adventure::{LiquidKind, chosen};
 use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, DataError, MobDraw, MobId};
 use crate::events::EntityId;
-use crate::mobs::MobRole;
+use crate::mobs::{MobRole, MobSeed};
 use crate::worlds::{Biome, Realm, Recipe, ZoneRecipe};
 
 /// The tag that makes a prefab's mob a world boss wherever it is born (FACT: the dragoni, the giant
@@ -368,6 +368,12 @@ impl SpawnLayers {
         self.row(layer).is_some()
     }
 
+    /// Where `layer`'s points stand, and their band of heights, if it is a row of the table.
+    #[must_use]
+    pub fn stand(&self, layer: &str) -> Option<(Place, [i32; 2])> {
+        self.row(layer).map(|row| (row.place, row.band))
+    }
+
     /// The row of `layer`, a zone's generation layer (a name of the table under biome/gen/).
     fn row(&self, layer: &str) -> Option<&Layer> {
         self.layers.get(layer.strip_prefix(GEN).unwrap_or(layer))
@@ -397,6 +403,26 @@ impl SpawnLayers {
         tags.extend(strs(&row.tags));
         let (role, scale) = (row.role, row.scale * scale);
         Birth { role, scale, tags }
+    }
+
+    /// `seed`, a lair's boss or a dungeon's lesser boss at zone level `level`, affixed from the
+    /// affixes' level as a world boss is: drawn their `scale` times larger and tagged their tags
+    /// first (OBSERVED: lair and mini bosses at 4 to 13 drawn 1.5 times their prefab, aw; INFERRED
+    /// their `affixes` tag, which the capture masks; WIKI a boss has one modification).
+    #[must_use]
+    pub fn boss_affixed(&self, seed: MobSeed, level: u8) -> MobSeed {
+        if level < self.affixes.from {
+            return seed;
+        }
+        let mut seed = seed.drawn(self.affixes.scale);
+        let fresh = self
+            .affixes
+            .tags
+            .iter()
+            .filter(|tag| !seed.tags.contains(tag));
+        let tags: Vec<String> = fresh.cloned().collect();
+        seed.tags.splice(0..0, tags);
+        seed
     }
 
     /// The rank a layer's ordinary birth at zone level `level` takes for a draw of `unit` (0 to
@@ -1048,6 +1074,14 @@ mod tests {
         let table = Data::builtin().spawn_layers();
         let gap = table.points.gap as f32;
         let fae = &table.layers["fae_spawns"];
+        // The pirate-hat pebble's layer stands on the sea floor (crate::npcs::good_karma).
+        let mut karma = Data::builtin().good_karma().iter();
+        let pebble = karma.find(|row| row.prefab.ends_with("pebble_piratehat"));
+        let layer = &pebble.unwrap().layers[0];
+        assert_eq!(
+            table.stand(layer).map(|(place, _)| place),
+            Some(Place::SeaFloor)
+        );
         let (mut land, mut sea) = (Vec::new(), Vec::new());
         let mut ranks: BTreeMap<(u8, &str), usize> = BTreeMap::new();
         let columns = 24 * 200;

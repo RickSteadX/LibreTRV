@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use libretrv_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
 pub use container::{Container, ContainerKind, ESCROW_SLOTS, Trashed};
-pub use decay::{DecayStatus, Sweep, decay_runs};
+pub use decay::{DecayStatus, Expired, Sweep, decay_runs};
 pub use item::{FishData, GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub(crate) use rows::{row_data, row_item};
@@ -93,6 +93,10 @@ pub enum InventoryRefusal {
     /// authority leaves the index as it was and answers nothing (FACT, `FUN_1407896f0`).
     #[error("the quick slot does not take the item")]
     NotForQuickSlot,
+    /// More than the item's carry limit lets the player hold ([`crate::item_limits`]; ours, with
+    /// no result code).
+    #[error("past the item's carry limit")]
+    OverLimit,
 }
 
 impl InventoryRefusal {

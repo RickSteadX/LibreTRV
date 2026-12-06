@@ -43,6 +43,14 @@ plants:
   plant/harvesting_ashen_device: {kind: 63}
   plant/wild_trovian_mana: {kind: 64, value: 20, interactive: plant/wild_trovian_mana_interactive, tag: harvestingwildtrovianmana}
   plant/harvesting_good_karma_weeds: {kind: 64, value: 0, interactive: plant/meta/harvesting_good_karma_weeds_interactive, tag: harvesting_good_karma_weeds}
+  # The event plants (FACT the paths, interactives and tags, the install's gardening rows; the value INFERRED from the
+  # row: the ember trails' as the mana's, the others' as the weeds').
+  plant/harvesting_lunarstar_spin_01: {kind: 64, value: 0, interactive: plant/meta/harvesting_lunar_spin_interactive, tag: harvesting_lunarstar_spin}
+  plant/harvesting_lunarstar_tainted_01: {kind: 64, value: 0, interactive: plant/meta/harvesting_lunar_tainted_interactive, tag: harvesting_lunarstar_tainted}
+  plant/harvesting_vial_2022: {kind: 64, value: 0, interactive: plant/meta/harvesting_vial_2022_interactive, tag: harvesting_vial_2022}
+  plant/harvesting_wolfsbane_2022: {kind: 64, value: 0, interactive: plant/meta/harvesting_wolfsbane_2022_interactive, tag: harvesting_wolfsbane_2022}
+  plant/harvesting_ash_trail_01: {kind: 64, value: 20, interactive: plant/harvesting_ash_trail_01_interactive, tag: harvesting_ash_trail_01}
+  plant/harvesting_ash_trail_02: {kind: 64, value: 20, interactive: plant/harvesting_ash_trail_02_interactive, tag: harvesting_ash_trail_02}
   harvesting/buoy_flux: {entity: true}
   harvesting/buoy_shell: {entity: true}
   harvesting/buoy_glim: {entity: true}
@@ -149,6 +157,21 @@ layers:
     rates: {dragon01: 7.76, dragon02: 12.5, dragon03: 9.14, dinosaur_swamp_01: 12.2, dinosaur_forest_01: 14.3, spires01: 16.8,
       spires02: 10.3}
     plants: [[plant/wild_trovian_mana, 1]]
+  # The event plants' layers, which a live event swaps in for `empty_event_overland_harvests` (data/adventure_worlds.yaml
+  # `events`): ours the names, the rates (the weeds' 3) and the shares; the official layers are UNKNOWN (no capture of
+  # an event's zone).
+  event_lunar_harvests:
+    place: top
+    rate: 3
+    plants: [[plant/harvesting_lunarstar_spin_01, 3], [plant/harvesting_lunarstar_tainted_01, 1]]
+  event_shadowseve_harvests:
+    place: top
+    rate: 3
+    plants: [[plant/harvesting_wolfsbane_2022, 1], [plant/harvesting_vial_2022, 1]]
+  event_ember_harvests:
+    place: top
+    rate: 3
+    plants: [[plant/harvesting_ash_trail_01, 1], [plant/harvesting_ash_trail_02, 1]]
   # The Lost Isles' buoys: OBSERVED flux 34, shell 32, glim 26 kind-78 records at the sea's top, 0.46 per 10,000 water
   # columns, at every zone level 0 to 13; which layer lays them INFERRED (the isles' only harvesting layer).
   harvesting_uber12_isletreasure_levelbanded:

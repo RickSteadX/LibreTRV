@@ -61,6 +61,7 @@ use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
 use libretrv_codec::{ParseLimits, RawMessage};
 use libretrv_content::kiwi::{self, Cell, KiwiColumn};
+use libretrv_world::adventure::decorations::Decorations;
 use libretrv_world::hub_plaza::PlazaStamp;
 use libretrv_world::{
     BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain, EncodedColumn,
@@ -1127,6 +1128,19 @@ impl HubModel {
             summary,
             protection,
         })
+    }
+
+    /// The model with its generated ground growing its row's decorations of `decorations`, the
+    /// install's blueprints (`ColumnSet::with_hub_decorations`); as before without them.
+    #[must_use]
+    pub(crate) fn with_hub_decorations(mut self, decorations: Option<&Decorations>) -> Self {
+        if let Some(decorations) = decorations {
+            self.set = self.set.with_hub_decorations(decorations);
+            if let (Some(plaza), Some(now)) = (&mut self.summary.plaza, self.set.plaza()) {
+                plaza.decorations = now.decorations;
+            }
+        }
+        self
     }
 
     /// Adds the captured columns past the entry's (module docs): streamed instead of the flat

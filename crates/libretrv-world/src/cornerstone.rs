@@ -154,6 +154,8 @@ pub(crate) fn fixture_id(entity: EntityId) -> ObjectId {
 pub(crate) struct Content {
     /// The cells by index in [`LOT_DIMS`].
     pub(crate) voxels: BTreeMap<u32, Block>,
+    /// The data words of its turned or pressed cells by index ([`voxels::VoxelSet::words`]).
+    pub(crate) words: BTreeMap<u32, u32>,
     /// The objects standing in the lot.
     pub(crate) fixtures: Vec<Fixture>,
     /// Its planted cells by index in [`LOT_DIMS`] (crate::garden).
@@ -478,12 +480,18 @@ pub(crate) enum Shown {
     Base(Block),
     /// A garden plant's block, its cell carrying this data word ([`garden::Tending::word`]).
     Plant(Block, u32),
+    /// A block whose cell carries this data word of its own: turned when placed, or pressed
+    /// (`crate::instance`'s cell words).
+    Worded(Block, u32),
 }
 
 impl Shown {
     pub(crate) fn block(self) -> Block {
         match self {
-            Shown::Block(block) | Shown::Base(block) | Shown::Plant(block, _) => block,
+            Shown::Block(block)
+            | Shown::Base(block)
+            | Shown::Plant(block, _)
+            | Shown::Worded(block, _) => block,
         }
     }
 
@@ -492,7 +500,7 @@ impl Shown {
         match self {
             Shown::Block(block) => block_cell(blocks, block),
             Shown::Base(_) => Some(LOT_BASE),
-            Shown::Plant(block, data) => Some(Cell {
+            Shown::Plant(block, data) | Shown::Worded(block, data) => Some(Cell {
                 data,
                 ..block_cell(blocks, block)?
             }),
@@ -565,6 +573,8 @@ pub(crate) struct PlacedCornerstone {
     lot: PlotSpec,
     /// Edited cells by index in the lot's frame ([`LOT_DIMS`]).
     voxels: BTreeMap<u32, Block>,
+    /// The data words of its turned or pressed cells by index ([`Shown::Worded`]).
+    words: BTreeMap<u32, u32>,
     /// The block the base is solid as ([`Shown::Base`]).
     ground: Block,
     /// The cells of its column, by column index ([`index_in_column`]), this lot does not show:
@@ -621,6 +631,7 @@ impl PlacedCornerstone {
             entity: permit.entity(),
             lot: permit.lot(),
             voxels: content.voxels,
+            words: content.words,
             ground,
             hidden: BTreeSet::new(),
             writes: BTreeSet::new(),
@@ -697,6 +708,7 @@ impl PlacedCornerstone {
         };
         Content {
             voxels: self.voxels,
+            words: self.words,
             fixtures: self.fixtures.into_values().collect(),
             garden: self.garden,
             settings,
@@ -1075,7 +1087,10 @@ impl PlacedCornerstone {
         match stored {
             Some(&block) => match tending() {
                 Some(tending) => Shown::Plant(block, tending.word()),
-                None => Shown::Block(block),
+                None => match index.and_then(|index| self.words.get(&index)) {
+                    Some(&word) => Shown::Worded(block, word),
+                    None => Shown::Block(block),
+                },
             },
             None if pos.y < self.lot.floor => Shown::Base(self.ground),
             None => Shown::Block(Block::Air),
@@ -1099,12 +1114,31 @@ impl PlacedCornerstone {
             return false;
         };
         self.voxels.insert(index, block);
+        self.words.remove(&index);
         // An edit ends a planted cell and may let a waiting sprout grow (crate::garden).
         self.garden.remove(&index);
         self.upkeep.remove(&index);
         self.garden_due = i64::MIN;
         if let Some(index) = self.column_index_of(permit.pos()) {
             self.hidden.remove(&index);
+        }
+        self.unsaved = true;
+        true
+    }
+
+    /// Sets the data word of the solid cell the owner stored at `pos` to `word`, or back to its
+    /// material's with `None` (`crate::instance`'s cell words). Returns false (and changes nothing)
+    /// where it stores no solid block.
+    pub(crate) fn set_word(&mut self, pos: BlockPos, word: Option<u32>) -> bool {
+        let Some(index) = self.index_of(pos) else {
+            return false;
+        };
+        if self.voxels.get(&index).is_none_or(|block| block.is_air()) {
+            return false;
+        }
+        match word {
+            Some(word) => _ = self.words.insert(index, word),
+            None => _ = self.words.remove(&index),
         }
         self.unsaved = true;
         true
@@ -1200,7 +1234,7 @@ impl PlacedCornerstone {
         Ok(Saving {
             slot: self.slot,
             over: self.revision.filter(|_| self.own_revision),
-            blob: voxels::encode(LOT_DIMS, &self.voxels, blocks)?,
+            blob: voxels::encode_with_words(LOT_DIMS, &self.voxels, &self.words, blocks)?,
             fixtures: (!elements.is_empty()).then_some(Value::Array(elements)),
         })
     }
@@ -1224,23 +1258,33 @@ impl PlacedCornerstone {
 }
 
 /// Fits decoded content into a box of `size`: content saved with another size keeps the
-/// positions that still fit (relative to the minimum corner). Returns the voxels and how many were
-/// left out.
-pub(crate) fn fit(content: VoxelSet, size: [u32; 3]) -> (BTreeMap<u32, Block>, usize) {
+/// positions that still fit (relative to the minimum corner). Returns the voxels, their data
+/// words and how many voxels were left out.
+pub(crate) fn fit(
+    content: VoxelSet,
+    size: [u32; 3],
+) -> (BTreeMap<u32, Block>, BTreeMap<u32, u32>, usize) {
     if content.dims == size {
-        return (content.voxels, 0);
+        return (content.voxels, content.words, 0);
     }
-    let mut fitted = BTreeMap::new();
+    let fitted = |index| {
+        let local = local_of_index(index, content.dims)?;
+        (0..3)
+            .all(|axis| local[axis] < size[axis])
+            .then(|| linear_index(local, size))
+    };
+    let mut voxels = BTreeMap::new();
     let mut dropped = 0;
-    for (index, block) in content.voxels {
-        match local_of_index(index, content.dims) {
-            Some(local) if (0..3).all(|axis| local[axis] < size[axis]) => {
-                fitted.insert(linear_index(local, size), block);
-            }
-            _ => dropped += 1,
+    for (&index, &block) in &content.voxels {
+        match fitted(index) {
+            Some(at) => _ = voxels.insert(at, block),
+            None => dropped += 1,
         }
     }
-    (fitted, dropped)
+    let words = (content.words.iter())
+        .filter_map(|(&index, &word)| Some((fitted(index)?, word)))
+        .collect();
+    (voxels, words, dropped)
 }
 
 #[cfg(test)]
@@ -1263,12 +1307,20 @@ mod tests {
                     Block::Palette(BlockId(2)),
                 ),
             ]),
+            words: BTreeMap::from([
+                (linear_index([1, 2, 1], [4, 4, 4]), 7),
+                (linear_index([3, 0, 0], [4, 4, 4]), 9),
+            ]),
             unresolved: 0,
         };
-        let (same, dropped) = fit(content.clone(), [4, 4, 4]);
+        let (same, _, dropped) = fit(content.clone(), [4, 4, 4]);
         assert_eq!((same.len(), dropped), (3, 0));
-        let (smaller, dropped) = fit(content, [2, 3, 2]);
+        let (smaller, words, dropped) = fit(content, [2, 3, 2]);
         assert_eq!(dropped, 1);
+        assert_eq!(
+            words,
+            BTreeMap::from([(linear_index([1, 2, 1], [2, 3, 2]), 7)])
+        );
         assert_eq!(
             smaller,
             BTreeMap::from([

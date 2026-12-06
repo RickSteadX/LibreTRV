@@ -41,8 +41,12 @@
 //!   client. A leave takes the entities with the player. Each cast ends once.
 //! - At 1 and 0 every player present is told the state: the pole hangs at the rig's `AP_pole` and
 //!   the weapon is hidden until the reset (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED), which
-//!   trvd draws from [`Registry::fishing_pole`]. The cast's 0x24 `{0: 16}` and the end's
-//!   `WORLD_AREA_TAG {0: "FishingPoolGroup"}` are not sent.
+//!   trvd draws from [`Registry::fishing_pole`]. After the reset's state 0 the others are told
+//!   `WORLD_AREA_TAG {0: "FishingPoolGroup"}` (OBSERVED S1; the owner's UNKNOWN, ours none). The
+//!   cast's 0x24 `{0: 16}` is not sent.
+//! - Each world's FishingService f0, the chance a lure nibbles before its bite (FACT
+//!   `FUN_1406d6f70`), starts at 0 and rises every `nibble.every_s` by a step drawn in `step`, up
+//!   to 1 (OBSERVED aw, na; [`Instance::nibble`]); every player present is told each rise.
 //!
 //! - The client predicts the cast, the bite and every animation, and holds no catch table: the
 //!   catch, its loot and the bait's uses are the server's (FACT, 0x202's catch slots are empty).
@@ -54,8 +58,9 @@
 //! - A catch is drawn by liquid, pool, bait and place ([`Instance::draw_catch`]): without a bait a
 //!   boot (FACT, the tutorial's text), with one the boot at data/fishing.yaml's odds (WIKI); then a
 //!   rarity by the pool's or the bait's `fishingraritydata` row, a fish among the liquid's
-//!   candidates of that rarity (the open list's rares only the place's, a pool's only its
-//!   family's), a size class by the bait's `fishtrophydata` row and a weight in that class's slice
+//!   candidates of that rarity (the open list's rares by data/fishing.yaml's `rares` rows: the
+//!   rod, the place and the fished cell's height; a pool's only its family's, a pools rod's own
+//!   instead; a rod's tagged fish never with another pole), a size class by the bait's `fishtrophydata` row and a weight in that class's slice
 //!   of the fish's band (INFERRED, `fishweightdata` field 0 the classes' shares; WIKI trophies the
 //!   heaviest).
 //! - A fishing pool (kind 179) is a placed pool item's cell, which carries the item's 0x64 body to
@@ -107,9 +112,14 @@ pub struct FishingData {
     liquids: BTreeMap<u16, String>,
     honey: Honey,
     junk: Junk,
+    birds: BTreeMap<String, Vec<String>>,
     waits: Waits,
-    rares: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    rods: BTreeMap<String, Rod>,
+    rares: BTreeMap<String, Vec<RareRow>>,
     pools: BTreeMap<String, Vec<String>>,
+    daily: Daily,
+    nets: Nets,
+    nibble: Nibble,
     /// The pole every player owns (ours, until Saltwater Sam's store is served).
     pub starter_pole: String,
     /// How long a cast may go without a lure before it is reset, in seconds (ours).
@@ -159,19 +169,87 @@ struct Waits {
     _src: String,
 }
 
+/// A pole's own catches, data/fishing.yaml's `rods` (module docs).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rod {
+    tag: String,
+    #[serde(default)]
+    pools: bool,
+}
+
+/// A row of data/fishing.yaml's `rares` (module docs).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RareRow {
+    #[serde(default)]
+    rod: Option<String>,
+    #[serde(default)]
+    at: Vec<String>,
+    #[serde(default)]
+    from: Option<i32>,
+    #[serde(default)]
+    to: Option<i32>,
+    fish: Vec<String>,
+}
+
+impl RareRow {
+    /// Whether it holds for a cast opening `rod` at `place` and `height`.
+    fn holds(&self, rod: Option<&str>, place: &str, height: i32) -> bool {
+        self.rod.as_deref().is_none_or(|own| Some(own) == rod)
+            && (self.at.is_empty() || self.at.iter().any(|at| at == place))
+            && self.from.is_none_or(|from| height >= from)
+            && self.to.is_none_or(|to| height <= to)
+    }
+}
+
+/// data/fishing.yaml's `daily` ([`FishingData::daily_splitter`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Daily {
+    splitter: String,
+    days: Vec<i64>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+/// data/fishing.yaml's `nets` ([`crate::nets`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nets {
+    fish: u32,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+/// data/fishing.yaml's `nibble` ([`FishingData::nibble_step`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nibble {
+    every_s: f32,
+    step: [f32; 2],
+    #[serde(rename = "src")]
+    _src: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FishingFile {
     liquids: BTreeMap<u16, String>,
     honey: Honey,
     junk: Junk,
+    birds: BTreeMap<String, serde_norway::Value>,
     waits: Waits,
+    rods: BTreeMap<String, serde_norway::Value>,
     rares: BTreeMap<String, serde_norway::Value>,
     pools: BTreeMap<String, serde_norway::Value>,
     starter_pole: String,
     cast_most_s: f32,
     reel_end_s: f32,
     move_cancel: f32,
+    daily: Daily,
+    nets: Nets,
+    nibble: Nibble,
     bite: Bite,
 }
 
@@ -181,8 +259,9 @@ impl FishingData {
     /// # Errors
     ///
     /// A [`DataError`] naming fishing.yaml: a text that does not parse, odds out of 0 to 1, a time
-    /// or a bite factor not above 0, a bite day out of 0 to 6, a rares row of no liquid of
-    /// `liquids` or without a `default`, a honey kind not in `liquids`, or no `src`.
+    /// or a bite factor not above 0, a bite or daily day out of 0 to 6, a rares list of no liquid
+    /// of `liquids`, empty, or whose last row is not open to every cast, a row of no fish, a honey
+    /// kind not in `liquids`, a nibble step out of 0 to 1, no net fish, or no `src`.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("fishing.yaml: {what}"));
         let file: FishingFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
@@ -194,16 +273,38 @@ impl FishingData {
             Ok(map.into_iter().filter(|(name, _)| name != "src"))
         };
         let mut rares = BTreeMap::new();
-        for (liquid, row) in without_src(file.rares, "rares")? {
-            let row: BTreeMap<String, Vec<String>> =
-                serde_norway::from_value(row).map_err(|e| fault(format!("rares.{liquid}: {e}")))?;
+        for (liquid, rows) in without_src(file.rares, "rares")? {
+            let rows: Vec<RareRow> = serde_norway::from_value(rows)
+                .map_err(|e| fault(format!("rares.{liquid}: {e}")))?;
             let named = file.liquids.values().any(|name| *name == liquid);
-            if !named || !row.contains_key("default") || row.values().any(Vec::is_empty) {
+            let open = |row: &RareRow| {
+                row.rod.is_none() && row.at.is_empty() && row.from.is_none() && row.to.is_none()
+            };
+            if !named
+                || !rows.last().is_some_and(open)
+                || rows.iter().any(|row| row.fish.is_empty())
+            {
                 return Err(fault(format!(
-                    "rares.{liquid}: no liquid of `liquids`, no default or an empty place"
+                    "rares.{liquid}: no liquid of `liquids`, a last row not open to every cast or \
+                     a row of no fish"
                 )));
             }
-            rares.insert(liquid, row);
+            rares.insert(liquid, rows);
+        }
+        let mut birds = BTreeMap::new();
+        for (pole, junk) in without_src(file.birds, "birds")? {
+            let junk: Vec<String> =
+                serde_norway::from_value(junk).map_err(|e| fault(format!("birds.{pole}: {e}")))?;
+            if junk.is_empty() {
+                return Err(fault(format!("birds.{pole}: no junk")));
+            }
+            birds.insert(pole, junk);
+        }
+        let mut rods = BTreeMap::new();
+        for (pole, rod) in without_src(file.rods, "rods")? {
+            let rod: Rod =
+                serde_norway::from_value(rod).map_err(|e| fault(format!("rods.{pole}: {e}")))?;
+            rods.insert(pole, rod);
         }
         let mut pools = BTreeMap::new();
         for (family, tags) in without_src(file.pools, "pools")? {
@@ -212,8 +313,23 @@ impl FishingData {
             pools.insert(family, tags);
         }
         let odds = [file.junk.unbaited, file.junk.baited];
-        let times = [file.cast_most_s, file.reel_end_s, file.move_cancel];
-        let srcs = [&file.honey._src, &file.junk._src, &file.waits._src];
+        let odds = odds.into_iter().chain(file.nibble.step);
+        let odds: Vec<f32> = odds.collect();
+        let times = [
+            file.cast_most_s,
+            file.reel_end_s,
+            file.move_cancel,
+            file.nibble.every_s,
+        ];
+        let srcs = [
+            &file.honey._src,
+            &file.junk._src,
+            &file.waits._src,
+            &file.daily._src,
+            &file.nets._src,
+            &file.nibble._src,
+        ];
+        let days_fit = (file.daily.days.iter()).all(|day| (0..7).contains(day));
         let bite = &file.bite;
         let bite_fits = (bite.days.iter())
             .all(|(day, factor)| (0..7).contains(day) && *factor > 0.0)
@@ -221,6 +337,10 @@ impl FishingData {
             && !bite._src.is_empty();
         let fits = odds.iter().all(|odds| (0.0..=1.0).contains(odds))
             && bite_fits
+            && days_fit
+            && file.nets.fish > 0
+            && !file.daily.splitter.is_empty()
+            && file.nibble.step[0] <= file.nibble.step[1]
             && times.iter().all(|time| *time > 0.0)
             && srcs.iter().all(|src| !src.is_empty())
             && (file.honey.kinds.iter()).all(|kind| file.liquids.contains_key(kind))
@@ -228,8 +348,9 @@ impl FishingData {
             && !file.starter_pole.is_empty();
         if !fits {
             return Err(fault(
-                "odds out of 0 to 1, a time or bite factor not above 0, a bite day out of 0 to \
-                 6, a honey kind not in `liquids`, an empty item or pole, or no src"
+                "odds out of 0 to 1, a time or bite factor not above 0, a bite or daily day out \
+                 of 0 to 6, a honey kind not in `liquids`, an empty item, pole or splitter, no \
+                 net fish, a nibble step out of order, or no src"
                     .to_owned(),
             ));
         }
@@ -237,9 +358,14 @@ impl FishingData {
             liquids: file.liquids,
             honey: file.honey,
             junk: file.junk,
+            birds,
             waits: file.waits,
+            rods,
             rares,
             pools,
+            daily: file.daily,
+            nets: file.nets,
+            nibble: file.nibble,
             starter_pole: file.starter_pole,
             cast_most_s: file.cast_most_s,
             reel_end_s: file.reel_end_s,
@@ -279,23 +405,64 @@ impl FishingData {
         &self.junk.item
     }
 
-    /// The names of the data that `book` lacks: the starter pole, a place's rare
-    /// (`item/fish/<liquid>/<name>`).
-    #[must_use]
-    pub fn unknown_in(&self, book: &FishingBook) -> Vec<String> {
-        let pole = std::iter::once(&self.starter_pole).filter(|pole| book.pole(pole).is_none());
-        let rares = self.rares.iter().flat_map(|(liquid, row)| {
-            let names = row.values().flatten();
-            names.map(move |name| format!("item/fish/{liquid}/{name}"))
-        });
-        let rares = rares.filter(|fish| book.fish(fish).is_none());
-        pole.cloned().chain(rares).collect()
+    /// The junk a catch of nothing with `pole` gives, drawn from `dice`: one of its `birds` row,
+    /// else the boot.
+    fn junk_of(&self, pole: Option<&str>, dice: &mut Dice) -> &str {
+        let row = pole.and_then(|pole| self.birds.get(&prefab_key(pole)));
+        let Some(row) = row.filter(|row| !row.is_empty()) else {
+            return self.junk();
+        };
+        let at = usize::try_from(dice.roll() % row.len() as u64).unwrap_or(0);
+        &row[at]
     }
 
-    /// Whether the fish `path` may be drawn: not waiting for its rod or event.
-    fn drawable(&self, path: &str, fish: &Fish) -> bool {
+    /// The splitter whose procs a catch on `weekday` (Monday 0) hears too, every day for
+    /// `every_day` (a Bonus Week's); `None` on another day ([`crate::angler`]).
+    #[must_use]
+    pub fn daily_splitter(&self, weekday: i64, every_day: bool) -> Option<&str> {
+        (every_day || self.daily.days.contains(&weekday)).then_some(self.daily.splitter.as_str())
+    }
+
+    /// The fish a net lands at a throw ([`crate::nets`]).
+    #[must_use]
+    pub fn net_fish(&self) -> u32 {
+        self.nets.fish
+    }
+
+    /// How often a world's nibble chance rises, and the least and most of a rise
+    /// ([`crate::Instance::nibble`]).
+    #[must_use]
+    pub fn nibble_step(&self) -> (Duration, [f32; 2]) {
+        let every = Duration::try_from_secs_f32(self.nibble.every_s).unwrap_or(Duration::MAX);
+        (every, self.nibble.step)
+    }
+
+    /// The names of the data that `book` lacks: the starter pole, a rod's pole, a rare row's fish
+    /// (`item/fish/<name>`) and the daily splitter.
+    #[must_use]
+    pub fn unknown_in(&self, book: &FishingBook) -> Vec<String> {
+        let poles = std::iter::once(&self.starter_pole).chain(self.rods.keys());
+        let poles = poles.filter(|pole| book.pole(pole).is_none()).cloned();
+        let rares = self.rares.values().flatten().flat_map(|row| &row.fish);
+        let rares = rares.map(|name| format!("item/fish/{name}"));
+        let rares = rares.filter(|fish| book.fish(fish).is_none());
+        let splitter = std::iter::once(&self.daily.splitter);
+        let splitter = splitter.filter(|path| book.proc(path).is_none()).cloned();
+        poles.chain(rares).chain(splitter).collect()
+    }
+
+    /// The rod of the pole `pole` casts with ([`Rod`]).
+    fn rod(&self, pole: Option<&str>) -> Option<&Rod> {
+        self.rods.get(&prefab_key(pole?))
+    }
+
+    /// Whether the fish `path` may be drawn: not waiting for its rod or event. A fish of the tag
+    /// of `rod`, the cast's, waits no more, in a pool only for a rod of pools.
+    fn drawable(&self, path: &str, fish: &Fish, rod: Option<&Rod>, pooled: bool) -> bool {
         let name = path.rsplit('/').next().unwrap_or(path);
-        let waits = (fish.tags.iter()).any(|tag| self.waits.tags.contains(tag))
+        let opened =
+            |tag: &String| rod.is_some_and(|rod| rod.tag == *tag && (rod.pools || !pooled));
+        let waits = (fish.tags.iter()).any(|tag| self.waits.tags.contains(tag) && !opened(tag))
             || self
                 .waits
                 .names
@@ -304,15 +471,26 @@ impl FishingData {
         !waits
     }
 
-    /// Whether the open-liquid rare `path` of `liquid` is one of `place`'s (else the liquid's
-    /// default); every rare is when the data has no row for the liquid.
-    fn rare_here(&self, liquid: &str, place: &str, path: &str) -> bool {
-        let Some(row) = self.rares.get(liquid) else {
-            return true;
+    /// The open-liquid rares of `liquid` for a cast opening `rod` at `place` and `height`: the fish
+    /// of the first row that holds and names one `drawn` holds (module docs); `None`, every rare,
+    /// when the data has no row for the liquid.
+    fn rares_here(
+        &self,
+        liquid: &str,
+        (rod, place, height): (Option<&str>, &str, i32),
+        drawn: impl Fn(&str) -> bool,
+    ) -> Option<Vec<String>> {
+        let rows = self.rares.get(liquid)?;
+        let paths = |row: &RareRow| -> Vec<String> {
+            let paths = row.fish.iter().map(|name| format!("item/fish/{name}"));
+            paths.filter(|path| drawn(path)).collect()
         };
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let names = row.get(place).or_else(|| row.get("default"));
-        names.is_some_and(|names| names.iter().any(|rare| rare == name))
+        let held = rows.iter().filter(|row| row.holds(rod, place, height));
+        Some(
+            held.map(paths)
+                .find(|paths| !paths.is_empty())
+                .unwrap_or_default(),
+        )
     }
 
     /// The species tags a pool's catches carry, by the first word of its file name that names a
@@ -336,6 +514,11 @@ pub struct Catch<'a> {
     /// Where the bobber lies: the biome of its zone (biomes.yaml's names) or the world's kind
     /// (`hub`, `tower_lobby`).
     pub place: &'a str,
+    /// The fished cell's height, its y.
+    pub height: i32,
+    /// The pole cast with, its prefab key; `None` for a net's catch, which draws no junk ahead
+    /// of its fish ([`crate::nets`]).
+    pub pole: Option<&'a str>,
 }
 
 /// The catch of `catch` (module docs): the junk item, or a fish with its weight, size class and
@@ -346,29 +529,21 @@ pub(crate) fn draw(
     catch: &Catch<'_>,
     dice: &mut Dice,
 ) -> ItemStack {
-    let junk = || ItemStack::new(data.junk(), 1);
-    let pool = catch.pool.and_then(|path| Some((path, book.pool(path)?)));
-    let kind = pool.map_or(Some(catch.liquid), |(_, pool)| {
-        u16::try_from(pool.liquid).ok()
-    });
-    let cell = Cell {
-        kind: kind.unwrap_or(0),
-        ..Cell::default()
-    };
-    let Some(liquid) = data.liquid(cell) else {
-        return junk();
+    let junk_first = catch.pole.is_some();
+    let junk = |dice: &mut Dice| ItemStack::new(data.junk_of(catch.pole, dice), 1);
+    let Some((liquid, pool)) = caught_in(book, data, catch) else {
+        return junk(dice);
     };
     let odds = if catch.bait.is_some() {
         data.junk.baited
     } else {
         data.junk.unbaited
     };
-    if dice.unit() < odds {
-        return junk();
+    if junk_first && dice.unit() < odds {
+        return junk(dice);
     }
     let rarity_key = pool.map_or(catch.bait.map_or(0, |bait| bait.rarity), |(_, p)| p.rarity);
     let rarity = share(row(&book.rarities, rarity_key), dice.unit());
-    let candidates = candidates(book, data, catch, liquid, pool);
     // The drawn rarity, else the ones below it, else those above (ours).
     let rarities = [
         item_rarity::COMMON,
@@ -378,15 +553,58 @@ pub(crate) fn draw(
     let drawn = i64::try_from(rarity).unwrap_or(0);
     let lower = rarities.iter().rev().filter(|&&r| r <= drawn);
     let order = lower.chain(rarities.iter().filter(|&&r| r > drawn));
+    let found = fish_of(book, data, catch, (liquid, pool), order.copied(), dice);
+    found.unwrap_or_else(|| junk(dice))
+}
+
+/// One more fish of `catch`'s liquid and pool of `rarity` alone, no boot (a Depths bonus,
+/// [`crate::angler`]); none when it has none of that rarity.
+pub(crate) fn draw_bonus(
+    book: &FishingBook,
+    data: &FishingData,
+    catch: &Catch<'_>,
+    rarity: i64,
+    dice: &mut Dice,
+) -> Option<ItemStack> {
+    let caught = caught_in(book, data, catch)?;
+    fish_of(book, data, catch, caught, [rarity].into_iter(), dice)
+}
+
+/// The liquid name and pool a catch of `catch` is drawn in; none for a cell of no liquid.
+fn caught_in<'b, 'd, 'c>(
+    book: &'b FishingBook,
+    data: &'d FishingData,
+    catch: &Catch<'c>,
+) -> Option<(&'d str, Option<(&'c str, &'b Pool)>)> {
+    let pool = catch.pool.and_then(|path| Some((path, book.pool(path)?)));
+    let kind = pool.map_or(Some(catch.liquid), |(_, pool)| {
+        u16::try_from(pool.liquid).ok()
+    });
+    let cell = Cell {
+        kind: kind.unwrap_or(0),
+        ..Cell::default()
+    };
+    Some((data.liquid(cell)?, pool))
+}
+
+/// A fish of the first rarity of `order` that `catch`'s candidates hold, with its weight, size
+/// class and version 1; none when they hold none of them.
+fn fish_of(
+    book: &FishingBook,
+    data: &FishingData,
+    catch: &Catch<'_>,
+    (liquid, pool): (&str, Option<(&str, &Pool)>),
+    mut order: impl Iterator<Item = i64>,
+    dice: &mut Dice,
+) -> Option<ItemStack> {
+    let candidates = candidates(book, data, catch, liquid, pool);
     let of = |r: i64| -> Vec<&(&String, &Fish)> {
         candidates
             .iter()
             .filter(|(_, fish)| fish.rarity == r)
             .collect()
     };
-    let Some(found) = order.map(|&r| of(r)).find(|found| !found.is_empty()) else {
-        return junk();
-    };
+    let found = order.find_map(|r| Some(of(r)).filter(|found| !found.is_empty()))?;
     let pick = usize::try_from(dice.roll() % found.len() as u64).unwrap_or(0);
     let (path, fish) = *found[pick];
     let trophy_key = catch.bait.map_or(0, |bait| bait.trophy);
@@ -397,12 +615,13 @@ pub(crate) fn draw(
         size: i32::try_from(size).unwrap_or(0),
         version: VERSION,
     };
-    ItemStack::new(path.clone(), 1).with_data(ItemData::Fish(fish))
+    Some(ItemStack::new(path.clone(), 1).with_data(ItemData::Fish(fish)))
 }
 
 /// The fish a catch of `liquid` may be among: the liquid's open list, or for a pool every fish of
-/// either list carrying `pool_<liquid>` and its family's species tags; drawable ones only, and on
-/// the open list the rares of `catch`'s place alone.
+/// either list carrying `pool_<liquid>` and its family's species tags; drawable ones only, on the
+/// open list the rares of `catch`'s row alone ([`FishingData::rares_here`]), and in a pool cast
+/// with a rod of pools its fish as the rares where it has some.
 fn candidates<'b>(
     book: &'b FishingBook,
     data: &FishingData,
@@ -412,26 +631,47 @@ fn candidates<'b>(
 ) -> Vec<(&'b String, &'b Fish)> {
     let list = |lists: &'b BTreeMap<String, Vec<String>>| lists.get(liquid).into_iter().flatten();
     let known = |path: &'b String| Some((path, book.fish.get(path)?));
-    let drawable = |(path, fish): &(&String, &Fish)| data.drawable(path, fish);
+    let rod = data.rod(catch.pole);
+    let drawable = |(path, fish): &(&String, &Fish)| data.drawable(path, fish, rod, pool.is_some());
+    let rare = |fish: &Fish| fish.rarity == item_rarity::RARE;
     let Some((pool, _)) = pool else {
-        let rare = |(path, fish): &(&String, &Fish)| {
-            fish.rarity != item_rarity::RARE || data.rare_here(liquid, catch.place, path)
+        let open: Vec<_> = list(&book.open)
+            .filter_map(known)
+            .filter(drawable)
+            .collect();
+        let tag = rod.map(|rod| rod.tag.as_str());
+        let drawn = |path: &str| open.iter().any(|(own, fish)| *own == path && rare(fish));
+        let here = data.rares_here(liquid, (tag, catch.place, catch.height), drawn);
+        let kept = |(path, fish): &(&String, &Fish)| {
+            !rare(fish) || here.as_ref().is_none_or(|here| here.contains(path))
         };
-        let open = list(&book.open).filter_map(known).filter(drawable);
-        return open.filter(rare).collect();
+        return open.into_iter().filter(kept).collect();
     };
     let (pooled, family) = (format!("pool_{liquid}"), data.family(pool));
-    let holds = |(_, fish): &(&String, &Fish)| {
-        fish.tags.contains(&pooled)
-            && (family.is_empty() || fish.tags.iter().any(|tag| family.contains(tag)))
-    };
     let mut seen = BTreeSet::new();
     let all = list(&book.pooled).chain(list(&book.open));
     let all = all.filter(|path| seen.insert(path.as_str()));
-    all.filter_map(known)
+    let all: Vec<_> = all
+        .filter_map(known)
         .filter(drawable)
-        .filter(holds)
-        .collect()
+        .filter(|(_, fish)| fish.tags.contains(&pooled))
+        .collect();
+    let rods = rod.filter(|rod| rod.pools).map_or_else(Vec::new, |rod| {
+        let own = all.iter().filter(|(_, fish)| fish.tags.contains(&rod.tag));
+        own.copied().collect()
+    });
+    let holds = |(_, fish): &(&String, &Fish)| {
+        let in_family = family.is_empty() || fish.tags.iter().any(|tag| family.contains(tag));
+        let rod_own = rods.iter().any(|(_, own)| std::ptr::eq(*own, *fish));
+        if rods.is_empty() {
+            in_family
+        } else if rare(fish) {
+            rod_own
+        } else {
+            in_family && !rod_own
+        }
+    };
+    all.iter().copied().filter(holds).collect()
 }
 
 /// The row `key` of `rows`, else row 0, else none.
@@ -607,6 +847,8 @@ pub enum FishingSpawn {
 pub(crate) struct Landed {
     pub(crate) fisher: SessionId,
     pub(crate) fished: (BlockPos, Cell),
+    /// The pole cast with, its prefab key; `None` for a net's catch ([`crate::nets`]).
+    pub(crate) pole: Option<String>,
 }
 
 /// A fished pool cell's catches left before it empties (module docs): drawn in its body's field 0
@@ -815,7 +1057,7 @@ impl Instance {
     /// The fishing's part of the tick at `now` (module docs): the pole explosions' asks, then each
     /// cast's timeouts and backstops.
     pub(crate) fn tick_fishing(&mut self, now: Instant) -> Vec<Outgoing> {
-        let mut events = Vec::new();
+        let mut events = self.raise_nibble(now);
         for lure in std::mem::take(&mut self.sim.lures) {
             events.extend(self.land_lure(&lure, now));
         }
@@ -861,6 +1103,26 @@ impl Instance {
             events.extend(self.end_cast(session, ended));
         }
         events
+    }
+
+    /// The nibble chance raised as far as `now` ([`FishingData::nibble_step`]): a step drawn
+    /// evenly for each period passed, up to 1; every player present told once of the new chance.
+    fn raise_nibble(&mut self, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let step = content.data.fishing().nibble_step();
+        let start = self.nibble.0;
+        let risen = nibble_at(self.nibble, now, step, &mut self.sim.dice);
+        self.nibble = risen;
+        if risen.0 == start {
+            return Vec::new();
+        }
+        self.to_all(&WorldEvent::NibbleRose { chance: risen.0 })
+    }
+
+    /// This world's nibble chance (module docs).
+    #[must_use]
+    pub fn nibble(&self) -> f32 {
+        self.nibble.0
     }
 
     /// `session`'s player's cast taken down by the server at once (module docs): its bar's pole
@@ -1105,6 +1367,7 @@ impl Instance {
             let landed = cast.fished.map(|fished| Landed {
                 fisher: session,
                 fished,
+                pole: Some(cast.pole.clone()),
             });
             self.sim.catches.extend(landed);
         }
@@ -1120,6 +1383,8 @@ impl Instance {
             ));
         }
         events.extend(self.tell_state(session, 0));
+        let others = self.sessions().filter(|&to| to != session);
+        events.extend(Outgoing::each(others, &WorldEvent::FishingAreaTag));
         for id in [cast.projectile, cast.explosion, cast.bobber]
             .into_iter()
             .flatten()
@@ -1150,7 +1415,12 @@ impl Instance {
     /// The catch of `landed` drawn at `now` (module docs): the item and where it drops, the centre
     /// of the fished cell; `None` for a fisher no longer here. A pool's cell draws by its body
     /// ([`Instance::pool_at`]).
-    fn draw_landed(&mut self, landed: &Landed, now: Instant) -> Option<(ItemStack, Position)> {
+    fn draw_landed(
+        &mut self,
+        landed: &Landed,
+        angler: Option<&crate::angler::Angler>,
+        now: Instant,
+    ) -> Option<(Vec<ItemStack>, Position)> {
         let (pos, cell) = landed.fished;
         let player = self.player_state(landed.fisher)?;
         let bait = player.held_bait(now).map(|bait| bait.keys);
@@ -1161,8 +1431,79 @@ impl Instance {
             pool: pool.as_deref(),
             bait,
             place: &place,
+            height: pos.y,
+            pole: landed.pole.as_deref(),
         };
-        Some((self.draw_catch(&catch), Position::centre_of(pos)))
+        let stack = self.draw_catch(&catch);
+        let mut items = Vec::new();
+        // A boot fires nothing (ours: the procs' Caught is a fish's, so no bait no Marks).
+        let fish = self.content().fishing.fish(&stack.prefab).is_some();
+        if let Some(angler) = angler.filter(|_| fish) {
+            let heard = (crate::angler::CAUGHT, stack.prefab.as_str());
+            let extras = self.angler_fires(landed.fisher, angler, &catch, heard, now);
+            items.extend(self.angler_gives(&catch, extras));
+        }
+        items.insert(0, stack);
+        Some((items, Position::centre_of(pos)))
+    }
+
+    /// What `angler`'s procs hearing `(event, fish)` of `session`'s player's `catch` give
+    /// ([`crate::angler`]), drawn from this world's dice.
+    fn angler_fires(
+        &mut self,
+        session: SessionId,
+        angler: &crate::angler::Angler,
+        catch: &Catch<'_>,
+        (event, fish): (i64, &str),
+        now: Instant,
+    ) -> Vec<crate::angler::Extra> {
+        let content = Arc::clone(self.content());
+        let data = content.data.fishing();
+        let liquid = caught_in(&content.fishing, data, catch).map_or("", |(liquid, _)| liquid);
+        let heard = crate::angler::Heard {
+            event,
+            fish,
+            pooled: catch.pool.is_some(),
+            liquid,
+        };
+        let Some(player) = self.sim.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let cooling = (&mut player.angler_cooling, now);
+        angler.fire(&content.fishing, heard, &mut self.sim.dice, cooling)
+    }
+
+    /// The stacks `extras` give beside `catch` ([`crate::angler`]).
+    fn angler_gives(
+        &mut self,
+        catch: &Catch<'_>,
+        extras: Vec<crate::angler::Extra>,
+    ) -> Vec<ItemStack> {
+        use crate::angler::Extra;
+        let content = Arc::clone(self.content());
+        let data = content.data.fishing();
+        let mut items = Vec::new();
+        for extra in extras {
+            match extra {
+                Extra::Item(prefab, count) => items.push(ItemStack::new(prefab, count)),
+                Extra::Fish(rarity) => items.extend(draw_bonus(
+                    &content.fishing,
+                    data,
+                    catch,
+                    rarity,
+                    &mut self.sim.dice,
+                )),
+                Extra::Tag(tag) => {
+                    let zone = u8::try_from(self.sim.level).unwrap_or(u8::MAX);
+                    let at = crate::loot_tags::RollAt::new(0, zone);
+                    let seed = self.sim.dice.roll();
+                    let tags = crate::loot_tags::LootTags::builtin();
+                    items.extend(tags.roll(&[tag], at, seed, &content).items);
+                }
+                Extra::Refill => {}
+            }
+        }
+        items
     }
 
     /// The pool item whose cell stands at `pos` (its prefab key), when the install's book holds
@@ -1177,7 +1518,13 @@ impl Instance {
     /// in its body's field 0 at its first catch, and at 0 the cell becomes its body's liquid (field
     /// 7) as a world edit under the fisher's permit. Where the fisher may not edit, the pool stays
     /// and draws its count anew. Nothing for a cell that is no pool.
-    pub(crate) fn fish_pool(&mut self, session: SessionId, pos: BlockPos) -> Vec<Outgoing> {
+    pub(crate) fn fish_pool(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        angler: Option<&crate::angler::Angler>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some((path, pool)) = (self.pool_at(pos))
             .and_then(|path| Some((path.clone(), content.fishing.pool(&path)?.clone())))
@@ -1185,14 +1532,32 @@ impl Instance {
             return Vec::new();
         };
         let held = self.sim.pools.remove(&pos).filter(|held| held.pool == path);
-        let left = match held {
+        let draw = |dice: &mut Dice| {
+            let [least, most] = pool.catches;
+            let span = u64::try_from(most - least + 1).unwrap_or(1).max(1);
+            least + i64::try_from(dice.roll() % span).unwrap_or(0)
+        };
+        let mut left = match held {
             Some(held) => held.left,
-            None => {
-                let [least, most] = pool.catches;
-                let span = u64::try_from(most - least + 1).unwrap_or(1).max(1);
-                least + i64::try_from(self.sim.dice.roll() % span).unwrap_or(0)
-            }
+            None => draw(&mut self.sim.dice),
         } - 1;
+        // A Pool Reset that fires keeps it ([`crate::angler`]).
+        if let Some(angler) = angler.filter(|_| left <= 0) {
+            let catch = Catch {
+                liquid: FISHING_POOL,
+                pool: Some(&path),
+                bait: None,
+                place: "",
+                height: pos.y,
+                pole: None,
+            };
+            let heard = (crate::angler::POOL_EMPTIED, "");
+            let fired = self.angler_fires(session, angler, &catch, heard, now);
+            if fired.contains(&crate::angler::Extra::Refill) {
+                debug!(%session, "a pool reset kept a pool");
+                left = draw(&mut self.sim.dice);
+            }
+        }
         if left > 0 {
             let left = PoolLeft { pool: path, left };
             self.sim.pools.insert(pos, left);
@@ -1233,9 +1598,15 @@ impl Instance {
         biome.unwrap_or(self.kind().as_str()).to_owned()
     }
 
-    /// One use of the bait `session`'s player holds at `now` spent on a catch: at its last its
-    /// effect ends; nothing without one.
-    fn spend_bait(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+    /// One use of the bait `session`'s player holds at `now` spent on a catch, `restored` given
+    /// back, never past the bait's uses ([`Registry::bait_restore`]): at its last its effect ends;
+    /// nothing without one.
+    pub(crate) fn spend_bait(
+        &mut self,
+        session: SessionId,
+        restored: i64,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -1244,7 +1615,8 @@ impl Instance {
         let Some(bait) = player.bait.as_mut().filter(|bait| bait.holds(now)) else {
             return Vec::new();
         };
-        bait.uses_left -= 1;
+        let most = bait.keys.uses.max(bait.uses_left);
+        bait.uses_left = (bait.uses_left - 1 + restored.max(0)).min(most);
         if bait.uses_left > 0 {
             return Vec::new();
         }
@@ -1254,6 +1626,23 @@ impl Instance {
         let ended = baits.map(|held| held.id).collect();
         self.sim.end_effects(ended, true)
     }
+}
+
+/// A nibble chance and its next rise, `(chance, next)`, raised as far as `now` by `(every, [least,
+/// most])` ([`FishingData::nibble_step`]): a step drawn evenly from `dice` for each period passed,
+/// up to 1; the first rise one period after the first look.
+fn nibble_at(
+    (mut chance, next): (f32, Option<Instant>),
+    now: Instant,
+    (every, [least, most]): (Duration, [f32; 2]),
+    dice: &mut Dice,
+) -> (f32, Option<Instant>) {
+    let mut next = next.unwrap_or(now + every);
+    while now >= next && chance < 1.0 {
+        chance = (chance + least + (most - least) * dice.unit()).min(1.0);
+        next += every;
+    }
+    (chance, Some(next))
 }
 
 /// The height of `cell`'s liquid above its bottom (FACT `FUN_14055cb20`, `FUN_140585630`): whole
@@ -1300,29 +1689,30 @@ impl Registry {
     /// The catches the reels of `world` landed, at `now` (module docs). A drop that fails is logged
     /// and pays nothing.
     pub(crate) fn land_catches(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let mut events = self.land_nets(world, now);
         let Some(instance) = self.instance_mut(world) else {
-            return Vec::new();
+            return events;
         };
-        let mut events = Vec::new();
         for landed in std::mem::take(&mut instance.sim.catches) {
             let fisher = landed.fisher;
+            let angler = self.angler(fisher, now);
             let Some(instance) = self.instance_mut(world) else {
                 break;
             };
-            let Some((stack, at)) = instance.draw_landed(&landed, now) else {
+            let Some((items, at)) = instance.draw_landed(&landed, angler.as_ref(), now) else {
                 continue;
             };
             let Some(player) = instance.player_state(fisher).map(|player| player.entity) else {
                 continue;
             };
-            let def = self.content().items.get(&stack.prefab);
+            let caught_prefab = items[0].prefab.clone();
+            let def = self.content().items.get(&caught_prefab);
             let rarity = def.map_or(0, |def| def.rarity);
-            debug!(%fisher, prefab = %stack.prefab, "a catch landed");
-            let caught_prefab = stack.prefab.clone();
+            debug!(%fisher, prefab = %caught_prefab, extras = items.len() - 1, "a catch landed");
             let drop = LootDrop {
                 owner: fisher,
                 at,
-                items: vec![stack],
+                items,
             };
             match self.drop_loot(world, drop, now) {
                 Ok(outcome) => events.extend(outcome.events),
@@ -1331,13 +1721,20 @@ impl Registry {
                     continue;
                 }
             }
+            let fish = self.content().fishing.fish(&caught_prefab).is_some();
+            let restored = if fish {
+                self.bait_restore(fisher, now)
+            } else {
+                0
+            };
             if let Some(instance) = self.instance_mut(world) {
-                events.extend(instance.spend_bait(fisher, now));
+                events.extend(instance.spend_bait(fisher, restored, now));
             }
             let caught = WorldEvent::FishCaught { player, rarity };
             events.push(Outgoing::new(fisher, caught));
             if let Some(instance) = self.instance_mut(world) {
-                events.extend(instance.fish_pool(fisher, landed.fished.0));
+                let pos = landed.fished.0;
+                events.extend(instance.fish_pool(fisher, pos, angler.as_ref(), now));
             }
             self.note_act(fisher, Act::Fished(caught_prefab));
         }
@@ -1350,6 +1747,12 @@ impl Registry {
         self.located_mut(session)
             .map(|instance| instance.stop_fishing(session))
             .unwrap_or_default()
+    }
+
+    /// The nibble chance of `session`'s player's world ([`Instance::nibble`]).
+    #[must_use]
+    pub fn fishing_nibble(&self, session: SessionId) -> Option<f32> {
+        Some(self.instance(self.world_of(session)?)?.nibble())
     }
 
     /// `session`'s player's cast, if it casts.
@@ -1471,6 +1874,8 @@ mod tests {
             pool: None,
             bait,
             place,
+            height: 100,
+            pole: Some("collections/fishing/basic_pole"),
         };
         // Without a bait every catch is the boot, flowing water's too.
         for _ in 0..100 {
@@ -1599,5 +2004,151 @@ mod tests {
         assert!(!fishes(&both, cell(80, 0x20), cell(0, 0)), "honey");
         assert!(fishes(&basic, cell(FISHING_POOL, 0), cell(19, 0)));
         assert!(!fishes(&basic, cell(FISHING_POOL, 0), cell(67, 0)));
+    }
+
+    /// A rod opens its own catches: the enchanted rods' rares by height and place where a row
+    /// names them, the crab rod's in a pool alone, never with a plain pole; the open rares follow
+    /// the rows by place and height; the bird rod's junk is its own; the daily splitter answers on
+    /// its days; a world's nibble chance rises a step each period, up to 1.
+    #[test]
+    fn a_rod_opens_its_own_catches_and_the_rares_follow_place_and_height() {
+        let (mut book, data) = (book(), data());
+        let fish = |tags: &[&str]| Fish {
+            rarity: item_rarity::RARE,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            ..Fish::default()
+        };
+        let water = [
+            (
+                "item/fish/enchanted/rare_gryphon",
+                fish(&["enchantedrarefish"]),
+            ),
+            (
+                "item/fish/enchanted/rare_merqubesly",
+                fish(&["enchantedrarefish"]),
+            ),
+            ("item/fish/water/rare_zebrafish", fish(&["rarefish"])),
+        ];
+        for (path, fish) in water {
+            book.open.get_mut("water").unwrap().push(path.to_owned());
+            book.fish.insert(path.to_owned(), fish);
+        }
+        // A bait whose rarity row draws rares alone.
+        book.rarities.insert(9, vec![0.0, 0.0, 1.0]);
+        let rare_bait = Bait {
+            seconds: 60.0,
+            uses: 100,
+            rarity: 9,
+            trophy: 0,
+            speed: 0,
+        };
+        let mut dice = Dice::default();
+        let caught = |book: &FishingBook, pole, place, height, dice: &mut Dice| {
+            let catch = Catch {
+                liquid: 19,
+                pool: None,
+                bait: Some(rare_bait),
+                place,
+                height,
+                pole: Some(pole),
+            };
+            let mut seen = BTreeSet::new();
+            for _ in 0..200 {
+                let stack = draw(book, data, &catch, dice);
+                if stack.prefab != "item/fishing/boot" {
+                    seen.insert(stack.prefab.rsplit('/').next().unwrap().to_owned());
+                }
+            }
+            seen
+        };
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let (basic, sword) = (
+            "collections/fishing/basic_pole",
+            "collections/fishing/sword_pole",
+        );
+        let sets: BTreeSet<String> = names(&["rare_zebrafish"]);
+        assert_eq!(caught(&book, basic, "sea", 10, &mut dice), sets);
+        assert_eq!(
+            caught(&book, basic, "sea", 100, &mut dice),
+            names(&["rare_ancient"])
+        );
+        assert_eq!(
+            caught(&book, basic, "fae", 250, &mut dice),
+            names(&["rare_ancient"])
+        );
+        assert_eq!(
+            caught(&book, sword, "fae", 250, &mut dice),
+            names(&["rare_gryphon"])
+        );
+        assert_eq!(
+            caught(&book, sword, "sea", 10, &mut dice),
+            names(&["rare_merqubesly"])
+        );
+        assert_eq!(
+            caught(&book, sword, "fae", 100, &mut dice),
+            names(&["rare_ancient"])
+        );
+
+        // The crab rod takes the pool's rares for its own; a plain pole never draws them.
+        let pool = "placeable/fishingpools/water/normal_shark_rare";
+        let pooled = |pole| {
+            let catch = Catch {
+                liquid: FISHING_POOL,
+                pool: Some(pool),
+                bait: Some(rare_bait),
+                place: "hub",
+                height: 10,
+                pole: Some(pole),
+            };
+            let mut dice = Dice::default();
+            let mut seen = BTreeSet::new();
+            for _ in 0..200 {
+                let stack = draw(&book, data, &catch, &mut dice);
+                seen.insert(stack.prefab.rsplit('/').next().unwrap().to_owned());
+            }
+            seen.remove("boot");
+            seen
+        };
+        assert_eq!(pooled(basic), names(&["rare_shark"]));
+        assert_eq!(
+            pooled("collections/fishing/crab_pole"),
+            names(&["rare_goblinfish"])
+        );
+
+        // The Tweeting Trawler's junk is its own.
+        let junk = Catch {
+            liquid: 19,
+            pool: None,
+            bait: None,
+            place: "hub",
+            height: 10,
+            pole: Some("collections/fishing/bird_pole"),
+        };
+        let stack = draw(&book, data, &junk, &mut dice);
+        assert!(
+            stack.prefab.starts_with("item/fishing/birdrod/"),
+            "{}",
+            stack.prefab
+        );
+
+        // Gathering Day is Tuesday, and every day of a Bonus Week.
+        let splitter = Some("abilities/daily/daily_fish_spawners_splitter");
+        assert_eq!(data.daily_splitter(1, false), splitter);
+        assert_eq!(data.daily_splitter(0, false), None);
+        assert_eq!(data.daily_splitter(0, true), splitter);
+
+        // The nibble: nothing at the first look, a step of 0.01 to 0.03 a period, 1 at the most.
+        let (every, step) = data.nibble_step();
+        let start = Instant::now();
+        let first = nibble_at((0.0, None), start, (every, step), &mut dice);
+        assert_eq!(first, (0.0, Some(start + every)));
+        let (chance, next) = nibble_at(first, start + every, (every, step), &mut dice);
+        assert!((0.01..=0.03).contains(&chance), "{chance}");
+        assert_eq!(next, Some(start + every * 2));
+        let later = start + every * 1_000;
+        assert_eq!(
+            nibble_at((chance, next), later, (every, step), &mut dice).0,
+            1.0
+        );
     }
 }

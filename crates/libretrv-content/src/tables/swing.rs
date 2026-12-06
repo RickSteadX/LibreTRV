@@ -507,7 +507,7 @@ impl CreatureSwings {
             .map(|creature| (creature.path.as_str(), creature))
             .collect();
         for creature in walkers.into_values() {
-            let Some((skeleton, set)) = &creature.rig else {
+            let Some(super::PrefabRig { skeleton, set, .. }) = creature.rig.as_deref() else {
                 continue;
             };
             // Each use's state, its shape's bone and second bone: a swing's, else a channel's.

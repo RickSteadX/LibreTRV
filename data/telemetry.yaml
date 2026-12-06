@@ -59,8 +59,8 @@ named_areas:
   WORLD_READY: world_entry, WORLD_POST_LOGIN_ACK: map, WORLD_COLUMN_REQUEST: map, MAPDATA_PING: map,
   WORLD_XC_RESPONSE: world_entry, WORLD_NET_EVENT: events, WORLD_AREA_TAG: worlds,
   WORLD_LOC_NOTIFICATION: worlds, WORLD_RENAME: worlds, NM_USERNAME: social, SOCIAL_ENTRY: social,
-  SOCIAL_ACTION_BY_NAME: social, SOCIAL_CHANGE: social, SOCIAL_LIST_CHANGES: social, FRIEND_REQUEST: social,
-  FRIEND_ACKNOWLEDGE: social, FRIEND_REMOVE: social, DO_NOT_DISTURB: social, CLUB_COMMAND: clubs,
+  IGNORE_BY_NAME: social, SOCIAL_CHANGE: social, SOCIAL_LIST_CHANGES: social, REPORT_SPAM: social,
+  FRIEND_ADD: social, FRIEND_SET_STATE: social, WORLD_INVITE: social, DO_NOT_DISTURB: social, CLUB_COMMAND: clubs,
   CLUB_INVITE_ACCEPT: clubs, CLUB_INVITE_DECLINE: clubs, PVP_INVITE: pvp, PVP_INVITE_RESULT: pvp,
   PLATFORM_SESSION_JOIN: session, LATENCY_REPLY: diagnostics, KEY_EXCHANGE: login, KEY_EXCHANGE_DATA: login}
 
@@ -136,14 +136,13 @@ client_messages:
   DO_NOT_DISTURB: {id: '0x07E0E2BF', conn: unknown}
   EXE_008C7CE0: {id: '0x008C7CE0', conn: unknown}
   EXE_04FD5CE6: {id: '0x04FD5CE6', conn: unknown}
-  EXE_06722E4A: {id: '0x06722E4A', conn: unknown}
   EXE_06DA29F6: {id: '0x06DA29F6', conn: unknown}
   EXE_0B4901F2: {id: '0x0B4901F2', conn: unknown}
   EXE_0E32612E: {id: '0x0E32612E', conn: unknown}
   EXE_0F4E5584: {id: '0x0F4E5584', conn: unknown}
-  FRIEND_ACKNOWLEDGE: {id: '0x07BADD32', conn: unknown}
-  FRIEND_REMOVE: {id: '0x0808B746', conn: unknown}
-  FRIEND_REQUEST: {id: '0x0083A32F', conn: unknown}
+  FRIEND_ADD: {id: '0x07BADD32', conn: as}
+  FRIEND_SET_STATE: {id: '0x0808B746', conn: as}
+  IGNORE_BY_NAME: {id: '0x051B3535', conn: as}
   KEY_EXCHANGE: {id: '0x01AE72B3', conn: every}
   KEY_EXCHANGE_DATA: {id: '0x02C2CFE1', conn: every}
   LATENCY_REPLY: {id: '0x0C1A10A7', conn: unknown}
@@ -153,6 +152,7 @@ client_messages:
   PLATFORM_SESSION_JOIN: {id: '0x061696A5', conn: unknown}
   PVP_INVITE: {id: '0x025BBA7E', conn: unknown}
   PVP_INVITE_RESULT: {id: '0x005133EB', conn: unknown}
+  REPORT_SPAM: {id: '0x0083A32F', conn: as}
   SD_ATLAS_JOIN: {id: '0x0354E120', conn: as}
   SD_JOIN_WORLD: {id: '0x0630E40D', conn: as}
   SD_LOGIN_FOLLOWUP: {id: '0x0B2BFF4C', conn: as}
@@ -161,7 +161,6 @@ client_messages:
   SD_SET_PRESENCE: {id: '0x05B7E25A', conn: as}
   SLASH_COMMAND: {id: '0x0396F19F', conn: world}
   SLASH_COMMAND_LIST_REQUEST: {id: '0x0E0491AF', conn: world}
-  SOCIAL_ACTION_BY_NAME: {id: '0x051B3535', conn: unknown}
   SOCIAL_CHANGE: {id: '0x02FE1685', conn: unknown}
   SOCIAL_ENTRY: {id: '0x0C4FBF93', conn: as}
   SOCIAL_LIST_CHANGES: {id: '0x0C8E899C', conn: unknown}
@@ -171,6 +170,7 @@ client_messages:
   WORLD_COLUMN_REQUEST: {id: '0x0E1B4265', conn: world}
   WORLD_HANDSHAKE: {id: '0x0644CC1E', conn: world}
   WORLD_HANDSHAKE_DONE: {id: '0x0825831A', conn: world}
+  WORLD_INVITE: {id: '0x06722E4A', conn: unknown}
   WORLD_LOC_NOTIFICATION: {id: '0x04FD14B3', conn: world}
   WORLD_LOGIN: {id: '0x010C177B', conn: world}
   WORLD_NET_EVENT: {id: '0x06A9613B', conn: world}
@@ -220,6 +220,7 @@ replies:
   - {ask: ClientSeenAll, answers: [ClaimsSeenCompleted], late_ms: 400, src: "OBSERVED 93-116 ms"}
   - {ask: ClientClaimed, answers: [ClaimSucceeded, ClaimFailed], late_ms: 400, src: "OBSERVED 96-134 ms, n 6 (aw 5, na 1)"}
   - {ask: ClientClaimedAll, answers: [ClaimAllCompleted], late_ms: 2000, src: ours}
+  - {ask: ReceiveItemRPCFromClient/ResetName, answers: [ReceiveItemRPC/OnNameChangeReponse, ReceiveItemRPC/OnConsumedItem], late_ms: 2000, shared: true, src: "ours; FACT the answers, FUN_1406fc650 and FUN_140231100"}
   - {ask: Loot, answers: [OnQueuedText], late_ms: 400, src: "OBSERVED 103-153 ms"}
   - {ask: SetClass, answers: [OnClassChangeComplete], late_ms: 400, src: "OBSERVED 153-196 ms, n 2 (aw, na)"}
   - {ask: SetSubclass, answers: [OnSubclassChangeComplete], late_ms: 400, src: "OBSERVED 99 ms, n 1 (aw)"}
@@ -246,13 +247,24 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   NotifyFinished, SetHasSeenChallengeAlert, LogBandwidth, LogFps, LogMemory, FinishPing, FinishTeleport,
   SetInput, BeginJumpWithId, EndJumpWithId, DisableWingsMovement, EndOrQueueInteraction, ResyncRNG,
   WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT, InitiateTrade, LockInventory, AcceptOffer, CancelTrade,
-  SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount,
+  SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount, ClientDetectionTouch,
+  ClientVirtualKeypress,
   # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone (OBSERVED), no
   # event; the tracker's Show/Hide by nothing (ours).
-  RequestAdventure, TrackObjective, RemoveObjective, SetHidden]
+  RequestAdventure, TrackObjective, RemoveObjective, SetHidden,
+  # The favourites are answered on the own 0x114, a specific world by the world change (`likes`, `travel`).
+  AddToFavorites, RemoveFromFavorites, RequestSpecificWorld,
+  # The tutorial popups shown (FACT: empty handlers; OBSERVED na: no answer), a special animation (relayed to
+  # the others alone, FACT), the client's flags (answered by their own update, not an event).
+  SendTutorialStoryPopupShown, SendTutorialBomberRoyaleShown, StartSpecial, SetTriggeredByIndex,
+  SetFlaggedAchievement, SetWeaponsVisible,
+  # The real-money store events trvd refuses with no answer (crates/libretrvd/src/world/shop.rs).
+  RequestSteamPurchaseCancel, RequestSteamPurchaseFinalize, RequestStoreURL, RequestExternalPurchaseURL,
+  RequestEntitlementRefresh]
 
-# Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first.
-officially_answered: [ResetUpgradeSlot, SD_SET_LANGUAGE]
+# Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first. ResetUpgradeSlot and
+# SD_SET_LANGUAGE are answered now (the own 0x372, the word list).
+officially_answered: []
 
 # Refusal class by type: admission, cost, ownership, cooldown, misuse or data_miss. Keys are the
 # last two segments of the type's path, so same-named types stay apart; a variant's row overrides
@@ -282,6 +294,8 @@ refusals:
   store::PurchaseRefusal: cost
   store::PurchaseRefusal::ProductNotFound: data_miss
   store::PurchaseRefusal::AlreadyOwn: ownership
+  # A real-money store event (Steam purchase, store URL, entitlement refresh): trvd sells nothing for money.
+  shop::RealMoneyRefusal: admission
   wallet::GiveError: cost
   forge::ForgeRefusal: cost
   crafting::CraftRefusal: cost
@@ -292,6 +306,12 @@ refusals:
   gear::EquipRefusal: ownership
   host::StyleRefusal: ownership
   host::CostumeRefusal: ownership
+  # A title not owned, worn where its location does not go, or a name colour not held; a location other
+  # than 1 or 2 the window never sends (FACT FUN_1401c29a0); a title the TitleService lacks.
+  titles::TitleRefusal: ownership
+  titles::TitleRefusal::BadLocation: misuse
+  titles::TitleRefusal::Unknown: data_miss
+  titles::TitleRefusal::NotInWorld: admission
   host::ClassRefusal: ownership
   starter::StarterRefusal: ownership
   starter::StarterRefusal::UnknownClass: data_miss
@@ -306,6 +326,8 @@ refusals:
   rows::RowRefusal: ownership
   error::RejectReason: misuse
   error::RejectReason::Club: ownership
+  # A club's world's garden at clubs.yaml world.garden_cap (libretrv_world::club_garden).
+  error::RejectReason::GardenFull: admission
   mobs::MobRefusal: data_miss
   admin::ObjectRefusal: misuse
   admin::SwitchRefusal: misuse
@@ -330,6 +352,22 @@ refusals:
   # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
   lootbox::OpenRefusal: ownership
   lootbox::OpenRefusal::NotOpened: cost
+  # A fishing net's throw (libretrv_world::nets): no bait held, fewer open bag slots than its fish.
+  nets::NetRefusal: cost
+  nets::NetRefusal::NoRoom: ownership
+  # A phone's use (Proclaim-a-Phone, Heart-a-Phone, Fishy-Phone, Hart-a-Phone), the phone kept: within the
+  # cooldown (data/broadcasts.yaml), muted, below the phone's Mastery Rank, a friend not on the list; the Club
+  # Phone's and the PvP-a-Phone's portals trvd does not serve.
+  broadcasts::PhoneRefusal: ownership
+  broadcasts::PhoneRefusal::NotInWorld: admission
+  broadcasts::PhoneRefusal::NotAPhone: misuse
+  broadcasts::PhoneRefusal::Mastery: admission
+  broadcasts::PhoneRefusal::TooSoon: cooldown
+  broadcasts::PhoneRefusal::Muted: admission
+  broadcasts::PhoneRefusal::BadText: misuse
+  broadcasts::PhoneRefusal::NotAFriend: misuse
+  broadcasts::PhoneRefusal::NotServed: data_miss
+  broadcasts::PhoneRefusal::Store: admission
   # A subclass pick, a progression request, a merchant buy.
   subclass::SubclassRefusal: ownership
   subclass::SubclassRefusal::UnknownClass: data_miss
@@ -353,6 +391,10 @@ refusals:
   merchants::Refusal::NoStore: admission
   merchants::Refusal::NoOffer: data_miss
   merchants::Refusal::NotPlain: data_miss
+  merchants::Refusal::NotOn: admission
+  merchants::Refusal::Lacks: admission
+  merchants::Refusal::NotDone: admission
+  merchants::Refusal::OverLimit: ownership
   # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done today, an active
   # limit, already held, the day's cap; one of no definition or that its giver does not offer; a give-up of one not
   # held, or a record that did not read or store (the host's `adventures`).
@@ -376,6 +418,8 @@ refusals:
   golden_thread::GoldenThreadRefusal::Store: admission
   # An admin's challenge start: a key not in the rotation or minutes out of range.
   challenges::ChallengeRefusal: misuse
+  # An admin's PvP match: no archive, or a mode, map or world trvd lacks.
+  pvp::PvpRefusal: misuse
   # A trade at a post: a request out of turn, a gate, an item that may not go.
   trade::TradeRefusal: misuse
   trade::TradeRefusal::LowMastery: admission
@@ -387,6 +431,8 @@ refusals:
   trade::TradeRefusal::PostInUse: admission
   trade::TradeRefusal::Store: admission
   trade::TradeRefusal::Refused: ownership
+  # A trade-blocked account's post use, trade, listing or buy (`account.trade_block`).
+  trade::TradeBlockRefusal: admission
   # The Marketplace: a slot, item, count or price out of turn or range, a
   # listing gone, taken first or not sold (all misuse), a gate, an item that may not list, a fee or
   # price not held, no room, a store failure.
@@ -432,6 +478,11 @@ refusals:
   club_fixtures::FixtureRefusal::BadFixtureType: misuse
   club_fixtures::FixtureRefusal::SlotLocked: admission
   club_fixtures::FixtureRefusal::NoOpenSlot: misuse
+  # A world like or unlike: a like twice or an unlike of a world not liked, a like outside a club's world, an unlike
+  # too soon after the last, a store failure.
+  likes::LikeRefusal: misuse
+  likes::LikeRefusal::Throttled: cooldown
+  likes::LikeRefusal::Store: data_miss
   club_heroes::HeroRefusal: ownership
   club_heroes::HeroRefusal::NoRally: misuse
   club_heroes::HeroRefusal::NoPoint: misuse
@@ -451,6 +502,20 @@ refusals:
   terraform::TerraformRefusal::NoPermission: ownership
   terraform::TerraformRefusal::BlockedByFixture: ownership
   terraform::TerraformRefusal::UnknownObjective: data_miss
+  # A friend request or an ignore (crate::friends): the target's do not disturb or an ignore is its
+  # admission, the rest a request that cannot be.
+  friends::FriendRefusal: misuse
+  friends::FriendRefusal::DoNotDisturb: admission
+  friends::FriendRefusal::Ignore: admission
+  friends::FriendRefusal::ListFull: admission
+  friends::FriendRefusal::NoSuchPlayer: data_miss
+  # A world invite or a join (crate::friends): a world's or a player's gate, the invite's pace.
+  friends::JoinRefusal: admission
+  friends::JoinRefusal::TooSoon: cooldown
+  friends::JoinRefusal::NotFound: data_miss
+  friends::JoinRefusal::Full: admission
+  accounts::NameRefusal: misuse
+  accounts::NameRefusal::Taken: ownership
 
 # The class of a note_event reason (trvd's own words) by a phrase it contains, first row first:
 # layout, refused or by_design; any other reason is plain ignored. A layout miss is also a desync.

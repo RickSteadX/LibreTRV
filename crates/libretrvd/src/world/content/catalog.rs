@@ -38,7 +38,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use libretrv_content::tables::{Claims, Collectable, Modifier, StoreItem, collection_type};
 use libretrv_entity::{BuildError, Val};
 use libretrv_store::{AccountId, Actor, Currency};
-use libretrv_world::boosts::boost;
+use libretrv_world::boosts::{boost, effect_use};
 use libretrv_world::lootbox::thrown_pinatas;
 use libretrv_world::{EntityId, SessionId, WorldContent, stats};
 use serde::Deserialize;
@@ -72,6 +72,10 @@ pub const GRANT_SKIN: i64 = 8;
 /// `KGrantType` AuctionSlot (FACT, as [`GRANT_RECIPE`]): one more Marketplace listing slot, the
 /// store's `MARKETPLACE_SLOT` (`libretrv_world::market::BOUGHT_SLOTS_KEY`).
 pub const GRANT_AUCTION_SLOT: i64 = 24;
+/// `KGrantType` ItemLimitExpansion (FACT: the name's string, and the number the carry limits'
+/// service handles, `FUN_140769ed0`): its amount added to its item's carry limit, a Mana
+/// Maximizer's product (`libretrv_world::item_limits`).
+pub const GRANT_ITEM_LIMIT_EXPANSION: i64 = 29;
 /// A product id's ending that names the product before it (FACT, the exe strips it).
 const DEAL_CONVEYANCE: &str = "_DEAL_CONVEYANCE";
 /// A product id's ending that buys the product before it for trade (FACT string; OBSERVED, both
@@ -119,14 +123,10 @@ const COLLECTABLES: [(&str, i64, i64); 16] = [
 /// `KGrantType` Collectable, which names a collectable of any kind (FACT, as [`GRANT_RECIPE`]).
 const GRANT_COLLECTABLE: i64 = 9;
 
-/// The `KCollectionType`s a claim's collectables may name that trvd gives none of: recipes,
-/// which a claim's own grants give, geode companions and mementos
-/// ([`PlayerBuilder::collectable_key`]).
-const UNCLAIMED: [i64; 3] = [
-    collection_type::RECIPE,
-    collection_type::GEODE_COMPANION,
-    collection_type::MEMENTO,
-];
+/// The `KCollectionType` of a claim's collectables that [`Catalog::claimed`] gives as a recipe
+/// grant ([`GRANT_RECIPE`]), not as a collectable: `recipe_prismatic_*_knowledge` lists its
+/// recipe so (FACT, `ClaimCollectable`).
+const CLAIMED_RECIPE: i64 = collection_type::RECIPE;
 
 /// The collectable the grant of `KGrantType` `kind` naming `target` gives, its `KCollectionType`
 /// and its key as `players` spell it; `None` for a grant of no collectable, a recipe's among
@@ -165,6 +165,9 @@ pub struct StoreData {
     /// The claims play pays.
     #[serde(default)]
     pub(crate) earn: EarnRow,
+    /// The Chaos Factor every account has, and its daily Chaos Chest's upgrade.
+    #[serde(default)]
+    pub(crate) chaos_factor: ChaosFactorData,
     /// Patron.
     #[serde(default)]
     pub(crate) patron: PatronRow,
@@ -201,9 +204,49 @@ pub struct PatronRow {
     /// What it adds and multiplies, by the stats' exe names ([`libretrv_world::stats::NAMES`]).
     #[serde(default)]
     pub stats: BTreeMap<String, BTreeMap<String, f32>>,
+    /// What it adds to the Chaos Factor, and how many times each Chaos Factor reward is given
+    /// (`crate::world::host`'s `chaos_factor`).
+    #[serde(default)]
+    pub chaos_factor: ChaosFactorRow,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
+}
+
+/// The patron row's `chaos_factor`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChaosFactorRow {
+    /// Added to the Chaos Factor.
+    #[serde(default)]
+    pub add: i64,
+    /// Each reward's chests multiplied by it; once when 0.
+    #[serde(default)]
+    pub times: u32,
+}
+
+/// The chaos_factor row of data/store.yaml (`crate::world::host`'s `chaos_factor`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChaosFactorData {
+    /// The factor every account has before its Chaos Coins and a Patron's add.
+    #[serde(default)]
+    pub(crate) base: i64,
+    /// What each daily Chaos Chest also gives, by chance; nothing when `None`.
+    #[serde(default)]
+    pub(crate) pouch: Option<PouchRow>,
+    /// Its source.
+    #[serde(default)]
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    src: String,
+}
+
+/// An item a daily Chaos Chest also gives, `chance` times in 100.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PouchRow {
+    pub(crate) item: String,
+    pub(crate) chance: u32,
 }
 
 /// The earn row of data/store.yaml.
@@ -212,6 +255,10 @@ pub struct PatronRow {
 pub struct EarnRow {
     /// What a mastery reward's id follows in its claim's key; none paid when empty.
     pub mastery: String,
+    /// What a Geode mastery reward's id follows in its claim's key; none paid when empty or
+    /// left out.
+    #[serde(default)]
+    pub geode: String,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
@@ -261,6 +308,10 @@ pub struct ProductRow {
     /// What else it gives: each `KGrantType` and its target or targets.
     #[serde(default)]
     pub grants: BTreeMap<i64, Targets>,
+    /// The carry limits it expands: each item path and the amount
+    /// ([`GRANT_ITEM_LIMIT_EXPANSION`]).
+    #[serde(default)]
+    pub limits: BTreeMap<String, u32>,
     /// Its name key, when not by the rule.
     pub name: Option<String>,
     /// Its description key, when not by the rule; empty for none.
@@ -443,7 +494,9 @@ impl StoreData {
             }
         }
         for row in &self.products {
-            let grants = row_grants(&row.items, &row.grants);
+            let mut grants = row_grants(&row.items, &row.grants);
+            let limits = row.limits.iter();
+            grants.extend(limits.map(|(item, n)| (GRANT_ITEM_LIMIT_EXPANSION, item.clone(), *n)));
             let home = row.home.clone().or_else(|| row.tab.clone());
             let id = row.id.clone().or_else(|| stack_id(&grants));
             let (Some(id), Some(home)) = (id, home) else {
@@ -723,7 +776,12 @@ impl Product {
     /// Whether it gives anything a player may lack: an item, a recipe, a class, a collectable,
     /// credits, cubits or Patron days; not a bag's expansion.
     fn gives(&self) -> bool {
-        let kinds = [GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_COLLECTABLE];
+        let kinds = [
+            GRANT_ITEM,
+            GRANT_PLAYER_CLASS,
+            GRANT_COLLECTABLE,
+            GRANT_ITEM_LIMIT_EXPANSION,
+        ];
         let collectable = |kind: &i64| COLLECTABLES.iter().any(|(_, grant, _)| grant == kind);
         let granted =
             (self.grants.iter()).any(|(kind, ..)| kinds.contains(kind) || collectable(kind));
@@ -879,7 +937,9 @@ impl<'a> Uses<'a> {
     fn served(&self, kind: i64, target: &str) -> Result<String, &'static str> {
         let recipes = &self.content.recipes;
         let owned = match kind {
-            GRANT_ITEM => return self.lacked(target).map_or(Ok(target.to_owned()), Err),
+            GRANT_ITEM | GRANT_ITEM_LIMIT_EXPANSION => {
+                return self.lacked(target).map_or(Ok(target.to_owned()), Err);
+            }
             GRANT_RECIPE => recipes.get(target).map(|recipe| recipe.id.as_str()),
             GRANT_PLAYER_CLASS => enum_name(target),
             GRANT_EXPANSION | GRANT_AUCTION_SLOT => Some(""),
@@ -970,12 +1030,13 @@ impl<'a> Uses<'a> {
             }
             None => false,
         };
-        let boost = boost(&content.prefabs, def).is_some()
+        let boost = boost(&content.prefabs, &content.loot_tags, def).is_some()
+            || effect_use(&content.prefabs, &content.loot_tags, def)
             || libretrv_world::baits::bait(&content.prefabs, def).is_some();
         let roots = libretrv_world::gearcraft::item_roots(&content.recipes, &content.items, path);
         let gearcraft = roots.is_some();
         // An unlocker of a recipe or collectable trvd gives, or a stash, used from the bag
-        // (`crate::world::host`'s unlocks); a geode companion or memento alone does nothing.
+        // (`crate::world::host`'s unlocks).
         let gives = |found: &Collectable| match found.kind {
             collection_type::RECIPE => content.recipes.get(&found.key).is_some(),
             kind => self.players.collectable_key(kind, &found.key).is_some(),
@@ -995,7 +1056,7 @@ impl<'a> Uses<'a> {
             .iter()
             .filter(|(kind, ..)| *kind == GRANT_ITEM);
         let mut defs = items.filter_map(|(_, target, _)| self.content.items.get(target));
-        defs.any(|def| boost(&self.content.prefabs, def).is_some())
+        defs.any(|def| boost(&self.content.prefabs, &self.content.loot_tags, def).is_some())
     }
 }
 
@@ -1080,6 +1141,7 @@ pub struct Catalog {
     /// When a sale or a listed product's window begins or ends, Unix milliseconds, in order.
     edges: Vec<i64>,
     earn: EarnRow,
+    chaos_factor: ChaosFactorData,
     patron: PatronRow,
 }
 
@@ -1110,6 +1172,7 @@ impl Catalog {
                 sales: Sales::default(),
                 edges: Vec::new(),
                 earn: data.earn.clone(),
+                chaos_factor: data.chaos_factor.clone(),
                 patron: data.patron.clone(),
             });
         }
@@ -1166,7 +1229,8 @@ impl Catalog {
         let deals = deals
             .into_iter()
             .map(|(id, offer, granted)| (&products[&id], offer, granted));
-        let sales = Sales::of(&data.sales);
+        let packs = products.values().filter(|p| p.pack && p.tab.is_some());
+        let sales = Sales::of(&data.sales, &packs.map(|p| p.id.clone()).collect());
         let deals = DealBook::new(&data.deals, deals.collect(), sales.clone());
         for id in data.new.iter().filter(|id| !products.contains_key(*id)) {
             warn!(product = %id, "a New tab product the store does not sell, left out");
@@ -1211,6 +1275,7 @@ impl Catalog {
             sales,
             edges,
             earn: data.earn.clone(),
+            chaos_factor: data.chaos_factor.clone(),
             patron: data.patron.clone(),
         })
     }
@@ -1416,17 +1481,27 @@ impl Catalog {
             let conveyed = claim.products.iter().filter_map(|id| self.unlock(id, None));
             let conveyed: Vec<Product> = conveyed.collect();
             let stacks = claim.items.iter().filter(|_| claiming == Claiming::Items);
-            let given = (claim.collectables.iter()).filter(|c| !UNCLAIMED.contains(&c.kind));
-            let given: Vec<(i64, String)> = given.map(|c| (c.kind, c.key.clone())).collect();
+            let (recipes, given): (Vec<_>, Vec<_>) =
+                (claim.collectables.iter()).partition(|c| c.kind == CLAIMED_RECIPE);
+            let given: Vec<(i64, String)> = given.iter().map(|c| (c.kind, c.key.clone())).collect();
             if claim.points == 0
                 && conveyed.is_empty()
                 && stacks.clone().next().is_none()
                 && given.is_empty()
+                && recipes.is_empty()
             {
                 continue;
             }
             named.push(key.as_str());
             collectables.extend(given);
+            for recipe in recipes {
+                let granted = |(kind, target, _): &(i64, String, u32)| {
+                    *kind == GRANT_RECIPE && target.eq_ignore_ascii_case(&recipe.key)
+                };
+                if !grants.iter().any(granted) {
+                    grants.push((GRANT_RECIPE, recipe.key.clone(), 1));
+                }
+            }
             cubits = cubits.saturating_add(claim.points);
             grants.extend(stacks.map(|(item, count)| (GRANT_ITEM, item.clone(), *count)));
             for product in conveyed {
@@ -1453,12 +1528,41 @@ impl Catalog {
         (!prefix.is_empty()).then_some(prefix.as_str())
     }
 
+    /// What a Geode mastery reward's id follows in its claim's key; `None` when the data names
+    /// none.
+    #[must_use]
+    pub(crate) fn geode_mastery_prefix(&self) -> Option<&str> {
+        let prefix = &self.earn.geode;
+        (!prefix.is_empty()).then_some(prefix.as_str())
+    }
+
     /// The account's entitlement that Patron days lengthen and the level it shows while it lasts;
     /// `None` when the data names none.
     #[must_use]
     pub(crate) fn patron(&self) -> Option<(&str, i64)> {
         let PatronRow { entitlement, .. } = &self.patron;
         (!entitlement.is_empty()).then_some((entitlement.as_str(), self.patron.level))
+    }
+
+    /// The Chaos Factor every account has before its Chaos Coins and a Patron's add.
+    #[must_use]
+    pub(crate) fn chaos_factor_base(&self) -> i64 {
+        self.chaos_factor.base
+    }
+
+    /// The item each daily Chaos Chest also gives and the chance of it in 100; `None` for none.
+    #[must_use]
+    pub(crate) fn chaos_pouch(&self) -> Option<(&str, u32)> {
+        let pouch = self.chaos_factor.pouch.as_ref();
+        pouch.map(|pouch| (pouch.item.as_str(), pouch.chance))
+    }
+
+    /// What the account's Patron adds to the Chaos Factor and how many times it gives each of its
+    /// rewards, at least once.
+    #[must_use]
+    pub(crate) fn patron_chaos_factor(&self) -> (i64, u32) {
+        let row = self.patron.chaos_factor;
+        (row.add, row.times.max(1))
     }
 
     /// What the account's Patron gives its stats while it lasts: a modifier
@@ -1837,7 +1941,9 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(hidden, 28);
+        // The 461-475 real-money packs, the welcome-back Patron pass and the five currency
+        // expanders among them, all sold.
+        assert_eq!(hidden, 40);
         // Every deal is sold, the Geodian deal's Silver Egg and the Boosted deal's Prestige Boxes
         // too, though trvd runs no use of them yet.
         assert!(unsold.is_empty(), "{unsold:?}");

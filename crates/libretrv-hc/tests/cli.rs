@@ -541,7 +541,10 @@ async fn keys_from_the_install_like_trvd() {
     };
     let material =
         libretrv_codec::load_framing_keys(profile, &install).expect("keys from the install");
-    let server = FakeServer::bind_with(FramingKeys::new(material.key, material.iv)).await;
+    // trv-hc sends the install's profile's version (STABLE-103-475 for the 103-475 install).
+    let server = FakeServer::bind_with(FramingKeys::new(material.key, material.iv))
+        .await
+        .expecting(&profile.version_check.value);
     drop(material);
     let as_addr = server.as_addr().to_string();
     let script = tokio::spawn(async move {

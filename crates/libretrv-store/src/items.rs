@@ -20,6 +20,7 @@ use crate::accounts;
 use crate::encoding::{json_column, json_param};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
+use crate::ledger::ItemSource;
 use crate::profile::map_account_fk;
 
 /// Longest prefab path an item may name, in bytes (the column's check).
@@ -85,16 +86,18 @@ pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Vec<ItemRow>
 }
 
 /// Writes `account`'s slots as [`Items::write`] says, in the caller's transaction, which an error
-/// must roll back.
+/// must roll back, with what they net in the item ledger, from `source` ([`crate::ledger`]).
 pub(crate) fn write(
     conn: &Connection,
     account: AccountId,
     filled: &[ItemRow],
     emptied: &[(u32, u32)],
+    source: ItemSource,
 ) -> Result<()> {
     for row in filled {
         check(row)?;
     }
+    crate::ledger::note(conn, account, (filled, emptied), source)?;
     let mut upsert = conn.prepare_cached(
         "INSERT INTO items (account_id, container, slot, prefab, count, data_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -155,7 +158,7 @@ impl Items<'_> {
     ) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
-        write(&tx, account, filled, emptied)?;
+        write(&tx, account, filled, emptied, ItemSource::World)?;
         tx.commit()?;
         Ok(())
     }
@@ -267,7 +270,7 @@ impl Items<'_> {
     /// written then.
     pub fn write_held(&mut self, held: &crate::Held<'_>) -> Result<()> {
         let tx = self.store.conn.transaction()?;
-        crate::trades::write_held(&tx, held)?;
+        crate::trades::write_held(&tx, held, ItemSource::World)?;
         tx.commit()?;
         Ok(())
     }

@@ -77,7 +77,7 @@
 //!   never the layer's size, which is the flows of changes' (ours: Neon City's spills alone once
 //!   filled a tier-6 world's layer, and no flow laid a cell after, a player's water neither).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -118,11 +118,12 @@ const LOG_EVERY: Duration = Duration::from_secs(60);
 pub(crate) const LOAD_LOOKS: usize = 2_048;
 
 /// data/liquids.yaml, read and checked ([`crate::data::Data::liquids`]): a row a liquid, in the
-/// file's order, and the budget.
+/// file's order, the budget, and what a body meeting each liquid is given ([`crate::liquids`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Liquids {
     rows: Vec<Row>,
     budget: Budget,
+    contact: Vec<crate::liquids::Contact>,
 }
 
 /// A liquid's row of data/liquids.yaml (its comments say what each key is).
@@ -162,6 +163,8 @@ struct Budget {
 #[serde(deny_unknown_fields)]
 struct LiquidsFile {
     liquids: serde_norway::Mapping,
+    #[serde(default)]
+    contact: BTreeMap<String, crate::liquids::Contact>,
     budget: Budget,
 }
 
@@ -169,7 +172,8 @@ impl Liquids {
     /// The table of `text`, refused unless each row's still and flowing kinds are liquids
     /// ([`block_kinds::liquid`]) and its sources are not, no kind is in two rows, the reach is 1
     /// to 8 and `seeks` at most 8, each step's least is above 0 and at most its most, every count
-    /// is above 0 and every row and the budget name their source.
+    /// is above 0 and every row and the budget name their source; and unless each contact row fits
+    /// ([`crate::liquids::Contact::fits`]) and no kind is in two of them.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("liquids.yaml: {what}"));
         let file: LiquidsFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
@@ -223,7 +227,26 @@ impl Liquids {
         if counts.contains(&0) || budget.src.is_empty() {
             return Err(fault("budget: a count of 0 or no src".to_owned()));
         }
-        Ok(Self { rows, budget })
+        let mut touched = Vec::new();
+        for (name, row) in &file.contact {
+            if !row.fits() {
+                return Err(fault(format!(
+                    "contact {name}: a kind, an effect or the src"
+                )));
+            }
+            if let Some(kind) = row.kinds().iter().find(|kind| touched.contains(*kind)) {
+                return Err(fault(format!(
+                    "contact {name}: kind {kind} is in another row"
+                )));
+            }
+            touched.extend_from_slice(row.kinds());
+        }
+        let contact = file.contact.into_values().collect();
+        Ok(Self {
+            rows,
+            budget,
+            contact,
+        })
     }
 
     fn ids(&self) -> impl Iterator<Item = LiquidId> + use<> {
@@ -238,6 +261,20 @@ impl Liquids {
     /// The liquid whose still, flowing or source kind `kind` is.
     fn of(&self, kind: u16) -> Option<LiquidId> {
         self.ids().find(|&liquid| self.row(liquid).holds(kind))
+    }
+
+    /// The contact row of the liquid cell `kind` ([`crate::liquids`]).
+    pub(crate) fn contact(&self, kind: u16) -> Option<&crate::liquids::Contact> {
+        self.contact.iter().find(|row| row.kinds().contains(&kind))
+    }
+
+    /// Every effect the contact rows give, a player's and a mob's ([`crate::liquids`]).
+    #[must_use]
+    pub fn contact_effects(&self) -> BTreeSet<&str> {
+        self.contact
+            .iter()
+            .flat_map(crate::liquids::Contact::effects)
+            .collect()
     }
 
     /// Whether `kind` is a form of a row's liquid: its still, flowing or source kind.
@@ -888,7 +925,8 @@ impl Instance {
     /// authority alone, FACT `FUN_1405857b0`): turned off where it shows on and on where it shows
     /// off, its cell told to every player present at once and the cells beside it woken, so its
     /// flow recedes or runs again. Where the player may not build there (a placement's rules,
-    /// ours) its cell as shown goes to that player again, nothing changed. `None` where no source
+    /// ours) its cell as shown goes to that player again, nothing changed. A transmute block there
+    /// turns instead ([`Instance::press_transmute`]). `None` where no source or transmute block
     /// shows there, or the player is not here.
     pub(crate) fn press_source(
         &mut self,
@@ -896,6 +934,9 @@ impl Instance {
         pos: BlockPos,
         now: Instant,
     ) -> Option<Vec<Outgoing>> {
+        if let Some(turned) = self.press_transmute(session, pos) {
+            return Some(turned);
+        }
         let account = self.sim.players.get(&session)?.account;
         let base = self.blocks().base_cell(pos, self.is_open())?;
         let data = Arc::clone(&self.content().data);
@@ -1069,7 +1110,8 @@ impl Instance {
     }
 
     /// The liquid state and touches of each player present whose feet cell or the cell below it is
-    /// among `changed` ([`Instance::follow_liquid`], [`Instance::follow_touches`]).
+    /// among `changed` ([`Instance::follow_liquid`], [`Instance::follow_touches`]), and the
+    /// liquids each whose box meets one of them wades in ([`Instance::follow_wading`]).
     fn follow_flooded(&mut self, changed: &[BlockPos], now: Instant) -> Vec<Outgoing> {
         let changed: HashSet<BlockPos> = changed.iter().copied().collect();
         let flooded = |feet: Position| {
@@ -1085,6 +1127,9 @@ impl Instance {
         for session in sessions {
             events.extend(self.follow_liquid(session, now));
             events.extend(self.follow_touches(session, now));
+        }
+        for session in self.wading_into(&changed) {
+            events.extend(self.follow_wading(session, now));
         }
         events
     }

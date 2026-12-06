@@ -6,10 +6,12 @@
 //! (`libretrv_world::baits`), kept across a world change within one login ([`BAIT_KEY`]), nor a
 //! gearcraft item's.
 
+use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime};
 
 use libretrv_store::Store;
 use libretrv_world::baits::KeptBait;
+use libretrv_world::boosts::runs_offline;
 use libretrv_world::lootbox::Karma;
 use libretrv_world::{InventoryError, WorldEvent};
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,11 @@ pub(crate) const KARMA_KEY: &str = "lootbox_karma";
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's boosts: an object from
 /// each effect's path to its milliseconds left ([`libretrv_world::Registry::boosts`]).
 pub(crate) const BOOSTS_KEY: &str = "boosts";
+
+/// The key of `profile_meta`'s `extra` under which trvd keeps the boosts whose time runs online or
+/// offline (`libretrv_world::boosts::runs_offline`): an object from each effect's path to the
+/// Unix milliseconds of its end.
+pub(crate) const OFFLINE_BOOSTS_KEY: &str = "offline_boosts";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's bait from its leave to
 /// its next join ([`KeptBaitRow`]): put back only at a join of the same login, so that a bait
@@ -97,6 +104,7 @@ impl WorldHost {
         let refused = events
             .iter()
             .any(|outgoing| matches!(outgoing.event, WorldEvent::LockboxRefused { .. }));
+        self.announce_loot(session, prefab.as_deref(), &events);
         self.route(events, None);
         if refused {
             return Err(OpenRefusal::NotOpened);
@@ -108,12 +116,13 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player's use of its gearcraft item, boost, bait or ring box `item` with its
-    /// interaction `counter` ([`libretrv_world::Registry::use_gearcraft_item`],
+    /// `session`'s player's use of its gearcraft item, boost, bait, item used by its effects, title
+    /// item (`super::titles`) or ring box `item` with its interaction `counter` ([`libretrv_world::Registry::use_gearcraft_item`],
     /// [`libretrv_world::Registry::use_boost`], [`libretrv_world::Registry::use_bait`],
-    /// [`libretrv_world::Registry::use_ring_box`]); a refused use cancels the interaction, but a
-    /// 0x31C gearcraft item's, which libretrv-world answers `OnBlocked`. An adventure crystal's
-    /// use gets no answer (`request_adventure`).
+    /// [`libretrv_world::Registry::use_effect_item`], [`libretrv_world::Registry::use_ring_box`]);
+    /// a refused use cancels the interaction, but a 0x31C item's whose effects CanApply refuses
+    /// and a gearcraft item's that gives nothing, which libretrv-world answers `OnBlocked`. An
+    /// adventure crystal's use gets no answer (`request_adventure`).
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,
@@ -127,6 +136,9 @@ impl WorldHost {
         if self.registry.experience_coin_of(session, item).is_some() {
             return self.use_experience_coin(store, session, item, counter);
         }
+        if let Some(given) = self.title_item_of(session, item) {
+            return self.use_title_item(store, session, (item, counter), &given);
+        }
         if self.registry.adventure_item(session, item).is_some() {
             // The client asks the player and sends its YES as a request (`request_adventure`).
             return;
@@ -137,7 +149,13 @@ impl WorldHost {
             self.registry.use_gearcraft_item(session, item, seed, now)
         } else if let Some(effect) = self.registry.boost_of(session, item) {
             let used = self.registry.use_boost(session, item, now);
-            used.inspect(|_| {
+            let blocked = |events: &Vec<libretrv_world::Outgoing>| {
+                (events.iter()).any(|out| matches!(out.event, WorldEvent::ConsumableBlocked { .. }))
+            };
+            used.inspect(|events| {
+                if blocked(events) {
+                    return;
+                }
                 self.keep_boosts(store, session, now);
                 if let Some(member) = self.members.get(&session) {
                     self.doubler_put_on(store, member.account, &effect);
@@ -147,6 +165,8 @@ impl WorldHost {
             self.registry.use_potion(session, item, now)
         } else if self.registry.bait_of(session, item).is_some() {
             self.registry.use_bait(session, item, now)
+        } else if self.registry.effect_use_of(session, item) {
+            self.registry.use_effect_item(session, item, now)
         } else {
             self.registry.use_ring_box(session, item, seed, now)
         };
@@ -167,12 +187,28 @@ impl WorldHost {
 
     /// Keeps the time left at `now` of each boost `session`'s player runs ([`BOOSTS_KEY`]), when
     /// it kept any since its join.
+    /// Those whose time runs offline are kept by their ends on the wall clock
+    /// ([`OFFLINE_BOOSTS_KEY`]).
     pub(crate) fn keep_boosts(&self, store: &mut Store, session: SessionId, now: Instant) {
         let account = self.members.get(&session).map(|member| member.account);
         let Some((account, left)) = account.zip(self.registry.boosts(session, now)) else {
             return;
         };
-        if let Err(error) = self.store_extra(store, account, BOOSTS_KEY, &left) {
+        let (offline, left): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            left.into_iter().partition(|(path, _)| runs_offline(path));
+        let wall = self.registry.wall_ms(now);
+        let ends: BTreeMap<String, i64> = (offline.into_iter())
+            .map(|(path, ms)| {
+                (
+                    path,
+                    wall.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)),
+                )
+            })
+            .collect();
+        let kept = self
+            .store_extra(store, account, BOOSTS_KEY, &left)
+            .and_then(|()| self.store_extra(store, account, OFFLINE_BOOSTS_KEY, &ends));
+        if let Err(error) = kept {
             warn!(%error, "a player's boosts were not stored");
         }
     }

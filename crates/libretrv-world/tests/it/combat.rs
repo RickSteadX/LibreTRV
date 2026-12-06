@@ -315,6 +315,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // More hits, each past the last one's hit window, until a death: Bob's health shows 0, and
     // every player is told he died, from Alice's side (she stands west of him).
     let mut died_at = None;
+    let mut tombstone_of = None;
     for k in 1..=10 {
         let now = now + combat.hit_window * k;
         let hit = t
@@ -329,6 +330,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
                 killer,
                 away,
                 raised,
+                tombstone,
             },
         ] = told[..]
         {
@@ -337,6 +339,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
                 (victim, killer, away, raised),
                 (EntityId(2), EntityId(1), [1.0, 0.0, 0.0], false)
             );
+            // He leaves a tombstone where he fell, facing his way.
+            let stone = tombstone.expect("a tombstone");
+            assert_eq!(stone.position, [spawn.x + 2.0, spawn.y, spawn.z]);
+            assert_eq!(stone.yaw, 0.0);
+            tombstone_of = Some(stone);
             assert_eq!(to(&hit.events, 1), told);
             assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
             assert!(t.registry.is_dead(SessionId(2)));
@@ -345,8 +352,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         }
     }
     let died_at = died_at.expect("no death within ten hits");
-    // Dead, Bob is out of the fight: Alice's hits pass him, his own strike does nothing, nothing
-    // heals him, and his respawn is not allowed yet.
+    // Dead, Bob is out of the fight: Alice's hits pass him and his own strike does nothing.
     let passed = t
         .registry
         .strike(SessionId(1), Strike::Ability, None, now, &unseen)
@@ -358,10 +364,6 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         .unwrap();
     assert_eq!((his.hits, his.events.len()), (0, 0));
     assert_eq!(
-        t.registry.respawn(SessionId(2), now),
-        Err(RespawnRefusal::TooSoon)
-    );
-    assert_eq!(
         t.registry.respawn(SessionId(1), now),
         Err(RespawnRefusal::Alive)
     );
@@ -369,54 +371,49 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         t.registry.respawn(SessionId(9), now),
         Err(RespawnRefusal::NotInWorld)
     );
-    // The respawn delay after his death the tick tells him alone that he may respawn, once.
-    let delay = combat.respawn_delay;
-    let early = t.registry.tick(died_at + delay - TICK);
-    assert!(
-        !early
-            .iter()
-            .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
-    );
+    // His gate stays open, as the PC server's (respawn_delay_ms 0), and he asks at once: before a
+    // tick past his death ended what he held, so his respawn waits for that tick's end. The tick
+    // tells nothing of the gate.
+    assert_eq!(combat.respawn_delay, Duration::ZERO);
+    assert_eq!(t.registry.respawn(SessionId(2), now), Ok(Vec::new()));
     assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
-    let allowed = t.registry.tick(died_at + delay);
-    let allowed: Vec<_> = allowed
-        .iter()
-        .filter(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
+    let ticked = t.registry.tick(died_at + TICK);
+    assert!(!ticked.iter().any(|o| matches!(
+        o.event,
+        WorldEvent::RespawnAllowed { .. } | WorldEvent::RespawnHeld { .. }
+    )));
+    // He respawns at the spawn, whole, and every player is told; his tombstone goes with it, the
+    // others told so.
+    let stone = tombstone_of.unwrap();
+    let back: Vec<_> = (ticked.into_iter())
+        .filter(|o| {
+            matches!(
+                o.event,
+                WorldEvent::PlayerRespawned { .. } | WorldEvent::TombstoneGone { .. }
+            )
+        })
         .collect();
-    assert_eq!(allowed.len(), 1);
-    assert_eq!(allowed[0].to, SessionId(2));
-    assert_eq!(
-        allowed[0].event,
-        WorldEvent::RespawnAllowed {
-            entity: EntityId(2)
-        }
-    );
-    assert!(
-        !t.registry
-            .tick(died_at + delay + TICK)
-            .iter()
-            .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
-    );
-    // He respawns at the spawn, whole, and every player is told.
-    let back = t
-        .registry
-        .respawn(SessionId(2), died_at + delay + TICK)
-        .unwrap();
     assert_eq!(recipients(&back).into_iter().collect::<Vec<_>>(), [1, 2, 3]);
-    assert_eq!(
-        to(&back, 1),
-        [WorldEvent::PlayerRespawned {
-            entity: EntityId(2),
-            health: 1000.0,
-            spawn,
-            raised: false,
-        }]
-    );
+    let respawned = WorldEvent::PlayerRespawned {
+        entity: EntityId(2),
+        health: 1000.0,
+        spawn,
+        raised: false,
+        tombstone: Some(stone),
+    };
+    assert_eq!(to(&back, 2), std::slice::from_ref(&respawned));
+    let gone = WorldEvent::TombstoneGone {
+        tombstone: stone.entity,
+        position: stone.position,
+    };
+    for session in [1, 3] {
+        assert_eq!(to(&back, session), [respawned.clone(), gone.clone()]);
+    }
     assert!(!t.registry.is_dead(SessionId(2)));
     let health = t.registry.player_health(SessionId(2)).unwrap();
     assert_eq!((health.now, health.regen_at), (1000.0, None));
     assert_eq!(
-        t.registry.respawn(SessionId(2), died_at + delay + TICK),
+        t.registry.respawn(SessionId(2), died_at + TICK),
         Err(RespawnRefusal::Alive)
     );
 
@@ -551,7 +548,7 @@ fn damaged_blocks_regrow_unless_they_go() {
 }
 
 #[test]
-fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
+fn mobs_can_kill_a_player_who_leaves_a_tombstone_and_leave_the_dead_alone() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -570,7 +567,13 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
         now += TICK;
         let told = to(&t.registry.tick(now), 1);
         for (at, event) in told.iter().enumerate() {
-            if let WorldEvent::PlayerDied { victim, killer, .. } = event {
+            if let WorldEvent::PlayerDied {
+                victim,
+                killer,
+                tombstone,
+                ..
+            } = event
+            {
                 assert_eq!(*victim, EntityId(1));
                 assert!(mobs.contains(killer), "{killer:?}");
                 assert!(matches!(
@@ -580,43 +583,114 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
                         ..
                     }
                 ));
-                death = Some(now);
+                death = Some((now, tombstone.expect("a tombstone")));
             }
         }
     }
-    let died = death.expect("no death within a minute");
+    let (died, stone) = death.expect("no death within a minute");
     assert!(t.registry.is_dead(SessionId(1)));
+    let feet = t.hub().player(SessionId(1)).unwrap().position.to_array();
+    assert_eq!(stone.position, feet, "where she fell");
     // Dead, she is out of their sight: every chase ends, no swing lands, nothing heals her, and
-    // the respawn delay after her death she may respawn.
+    // her gate is never told shut.
     let mut gave_up = std::collections::BTreeSet::new();
-    let mut allowed = false;
-    while now < died + tuning().combat.respawn_delay + TICK {
+    while now < died + Duration::from_secs(3) {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
             match event {
                 WorldEvent::PlayerHurt { .. } => panic!("a hit on the dead"),
                 WorldEvent::HealthRegenerated { .. } => panic!("the dead healed"),
+                WorldEvent::RespawnHeld { .. } => panic!("a held respawn"),
                 WorldEvent::MobState {
                     mob,
                     state: libretrv_world::MobState::GiveUp,
                 } => {
                     gave_up.insert(mob);
                 }
-                WorldEvent::RespawnAllowed { entity } => {
-                    assert_eq!(entity, EntityId(1));
-                    allowed = true;
-                }
                 _ => {}
             }
         }
     }
-    assert!(allowed);
     assert_eq!(gave_up.len(), mobs.len(), "{gave_up:?}");
+    // She respawns whole, her tombstone with it.
     let back = t.registry.respawn(SessionId(1), now).unwrap();
     assert!(matches!(
         to(&back, 1)[..],
-        [WorldEvent::PlayerRespawned { health: 1000.0, .. }]
+        [WorldEvent::PlayerRespawned { health: 1000.0, tombstone: Some(gone), .. }] if gone == stone
     ));
+}
+
+/// A player's hit that a mob lives through knocks it back by the hit's f10 (FACT `FUN_1408bfb90`):
+/// it flies off away from her and up, told after the hit, and lands further off.
+#[test]
+fn a_players_hit_knocks_a_mob_back() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let now = Instant::now();
+    let (mob, at) = fae_beside(&mut t, now);
+    step(&mut t, 1, [at[0] - 1.5, at[1], at[2]]);
+    let blow = DamageInfo {
+        knockback_factor: 1.0,
+        ..flat_hit(100)
+    };
+    let hit = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
+        .unwrap();
+    let told = to(&hit.events, 1);
+    let knocked = told
+        .iter()
+        .position(|event| matches!(event, WorldEvent::MobKnocked { .. }));
+    let hit_at = told
+        .iter()
+        .position(|event| matches!(event, WorldEvent::MobHit { .. }));
+    let (Some(knocked), Some(hit_at)) = (knocked, hit_at) else {
+        panic!("{told:?}");
+    };
+    assert!(hit_at < knocked, "{told:?}");
+    let WorldEvent::MobKnocked {
+        mob: pushed,
+        velocity,
+    } = told[knocked]
+    else {
+        unreachable!();
+    };
+    // 100 of 1,100 is a share of 1.36 (15 × 100 / 1,100), within 0.75 and 1.25 at 1.25: 5 × 1.25
+    // less its stability's share along +x, away from her, and up 5 × 0.33 × that.
+    assert_eq!(pushed, mob);
+    assert!(velocity[0] > 5.0 && velocity[0] <= 6.25, "{velocity:?}");
+    assert!(
+        (velocity[1] - 0.33 * velocity[0]).abs() < 1e-3,
+        "{velocity:?}"
+    );
+    assert_eq!(velocity[2], 0.0);
+    // It flies off, further from her than it stood, before it comes back at her.
+    let mut told = Vec::new();
+    for k in 1..=40 {
+        for event in to(&t.registry.tick(now + TICK * k), 1) {
+            if let WorldEvent::MobMoved {
+                mob: moved,
+                position,
+                ..
+            }
+            | WorldEvent::MobPosition {
+                mob: moved,
+                position,
+                ..
+            }
+            | WorldEvent::MobPlaced {
+                mob: moved,
+                position,
+            } = event
+                && moved == mob
+            {
+                told.push((k, position));
+            }
+        }
+    }
+    let furthest = told.iter().map(|(_, at)| at[0]).fold(f32::MIN, f32::max);
+    assert!(furthest > at[0] + 0.5, "{told:?} from {at:?}");
 }
 
 #[test]
@@ -739,8 +813,9 @@ fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
     assert_eq!(blow(&mut t, lethal, 1_000), killed);
     assert!(t.registry.is_dead(SessionId(2)));
     // That forgot the save: back and under half, he is saved inside the first's 10 s, once the
-    // hit window of the blow that took him under half has passed.
-    t.registry.tick(at(1_000) + tuning().combat.respawn_delay);
+    // hit window of the blow that took him under half has passed. A tick past his death ends what
+    // he held first: a respawn asked before it waits for it.
+    t.registry.tick(at(1_050));
     t.registry.respawn(SessionId(2), at(5_000)).unwrap();
     blow(&mut t, 600, 5_000);
     assert_eq!(blow(&mut t, lethal, 5_300), saved(5_300));
@@ -799,7 +874,6 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
 #[test]
 fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
     let combat = tuning().combat.clone();
-    assert!(combat.regen_period * 2 < combat.respawn_delay);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -815,14 +889,22 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
     let saved = Instant::now();
     let died = saved + combat.hit_window;
     let lethal = flat_hit(1_000_000);
+    let mut stone = None;
     for at in [saved, died] {
-        t.registry
+        let hit = t
+            .registry
             .strike(SessionId(1), Strike::Ability, Some(&lethal), at, &everyone)
             .unwrap();
+        for event in to(&hit.events, 1) {
+            if let WorldEvent::PlayerDied { tombstone, .. } = event {
+                stone = tombstone;
+            }
+        }
     }
     assert!(t.registry.is_dead(SessionId(2)));
+    let stone = stone.expect("a tombstone");
 
-    // He arrives in an adventure world dead, at 0 health.
+    // He arrives in an adventure world dead, at 0 health; Alice sees his tombstone go with him.
     let adventure = t
         .registry
         .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, None)
@@ -833,32 +915,36 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
         .request_world_change(&mut t.store, SessionId(2), &WorldTarget::Id(adventure))
         .unwrap();
     let moved = t.registry.transfer(&mut t.store, &decision).unwrap();
+    let gone = WorldEvent::TombstoneGone {
+        tombstone: stone.entity,
+        position: stone.position,
+    };
+    let departure = &moved.departure.events;
+    assert!(to(departure, 1).contains(&gone), "{departure:?}");
     let entity = joined_entity(&moved.events, 2);
     assert!(t.registry.is_dead(SessionId(2)));
     assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
 
-    // Nothing heals him there, and his respawn waits for the delay counted from his death.
+    // Nothing heals him there, and he may respawn, whole, with no tombstone to take.
     let early = t.registry.tick(died + combat.regen_period * 2);
     assert!(!early.iter().any(|o| match o.event {
         WorldEvent::HealthRegenerated { entity: healed, .. } => healed == entity,
-        WorldEvent::RespawnAllowed { .. } => true,
         _ => false,
     }));
-    let allowed: Vec<_> = t
+    let back = t
         .registry
-        .tick(died + combat.respawn_delay)
-        .into_iter()
-        .filter(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
-        .map(|o| (o.to, o.event))
-        .collect();
-    assert_eq!(
-        allowed,
-        [(SessionId(2), WorldEvent::RespawnAllowed { entity })]
-    );
-    // He respawns there whole.
-    t.registry
-        .respawn(SessionId(2), died + combat.respawn_delay)
+        .respawn(SessionId(2), died + combat.regen_period * 2)
         .unwrap();
+    assert!(matches!(
+        to(&back, 2)[..],
+        [
+            WorldEvent::PlayerRespawned {
+                tombstone: None,
+                ..
+            },
+            ..
+        ]
+    ));
     assert_eq!(
         t.registry.player_health(SessionId(2)),
         Some(Health::full(max))

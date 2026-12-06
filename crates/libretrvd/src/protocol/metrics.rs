@@ -1,9 +1,9 @@
-//! A player's counters: the own entity's 0x1F2, f0
-//! an array of its values indexed by `KPlayerMetric`, 147 long (FACT, the client resizes it to
-//! that at construction and after a read), from which the client works out its badges' progress
-//! and its statistics. f1, per class, is left empty (its index meaning UNKNOWN). The own 0x258
-//! holds the dragon souls consumed, f0 a map of each dragon to `{0: souls}` (OBSERVED form; FACT the
-//! `dragonsouls` goal reads it).
+//! A player's counters: the own entity's 0x1F2, f0 an array of its values indexed by
+//! `KPlayerMetric`, as long as the enum (FACT, the client resizes it to that at construction and
+//! after a read: 147 in 103-457, 149 in 103-475), from which the client works out its badges'
+//! progress and its statistics. f1, per class, is left empty (its index meaning UNKNOWN). The own
+//! 0x258 holds the dragon souls consumed, f0 a map of each dragon to `{0: souls}` (OBSERVED form;
+//! FACT the `dragonsouls` goal reads it).
 
 use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
 

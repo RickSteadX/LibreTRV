@@ -210,6 +210,11 @@ pub const MOTION_MODE: i64 = 2;
 pub const START_LEVEL: i64 = 1;
 /// The ability bar's slots (FACT, its constructor `FUN_140705b40`).
 pub const BAR_SLOTS: usize = 60;
+
+/// The most launchers a ridden conveyance puts on its bar: a two-headed dragon's two cannons
+/// (FACT, the install: `dragon_twoheads_*` attach `two_head_red_cannon` at slot type 35 and
+/// `two_head_blue_cannon` at 29, both of kind 2; no conveyance attaches more).
+pub const MOST_LAUNCHERS: usize = 2;
 /// The equipment's slot types (FACT, the table at `0x141351520`).
 pub const SLOT_TYPES: usize = 53;
 /// The global inventory slot of ability bar slot 0 (FACT, `FUN_1408d5060`).
@@ -722,13 +727,17 @@ pub const EMBLEM_SLOT_TYPES: [usize; 2] = [30, 31];
 pub const FLASK_USER: u64 = 0x22e;
 
 /// The collection kinds trvd fills with nothing on the bar: their `KCollectionType`, 0x1BC
-/// field and directory (FACT, gear-items.md section 6.1): fish, keyed by their item paths
+/// field and source (FACT, gear-items.md section 6.1): fish, keyed by their item paths
 /// (`collections/collection_fish`; a fish joins at the Loot Collector), badges and auras, every
-/// prefab of their directory.
-pub const OWNED_KINDS: [(i64, u64, &str); 3] = [
+/// prefab of their directory; the geode companions and the mementos, every key of their
+/// collection table (a `.binfab` source, [`tables::collection_groups`]): the companions' item
+/// paths, the mementos' unlockers' (FACT, `collection_geodecompanion`, `collection_memento`).
+pub const OWNED_KINDS: [(i64, u64, &str); 5] = [
     (12, 13, "item/fish"),
     (14, 15, "collections/badge"),
     (15, 16, "collections/aura"),
+    (16, 21, "collections/collection_geodecompanion.binfab"),
+    (18, 23, "collections/collection_memento.binfab"),
 ];
 
 /// 0x1BC's field of the kind object of `KCollectionType` `kind`: the kind below 6, one more up to
@@ -751,6 +760,18 @@ pub fn favorites_map(keys: &BTreeMap<u64, String>) -> Val {
     let entries = keys.iter().map(|(at, key)| {
         let element = Obj::new().with(0, Val::Str(key.clone()));
         (*at, Val::Obj(element))
+    });
+    Val::Map(entries.collect())
+}
+
+/// 0x1BC's f19 or f20 of `recent`: each entry's number to `{0: kind, 1: key}` (OBSERVED, the
+/// `Collectable` entries of aw and na held those two fields alone).
+fn recent_map(recent: &super::Recent) -> Val {
+    let entries = recent.entries().map(|(at, kind, key)| {
+        let element = Obj::new()
+            .with(0, Val::Int(kind))
+            .with(1, Val::Str(key.to_owned()));
+        (at, Val::Obj(element))
     });
     Val::Map(entries.collect())
 }
@@ -853,7 +874,7 @@ impl PlayerBuilder {
             .collect();
         let owned_only = OWNED_KINDS
             .iter()
-            .map(|(_, _, dir)| prefabs_in(install, dir))
+            .map(|(_, _, source)| owned_keys(install, source))
             .collect();
         let looks = GearLooks::load(install, &CLASS_NUMBERS).map_err(unreadable("prefabs"))?;
         let costumes =
@@ -1389,11 +1410,11 @@ impl PlayerBuilder {
         reached.map(|(_, skin)| skin.as_str())
     }
 
-    /// `profile` as its player is shown: without the styles, costumes and secondary skins it no
-    /// longer owns ([`PlayerBuilder::owns`]), which its store keeps, so that the switch or a grant
-    /// brings them back; and with `ridden`, the collectables it rides (each kind and key: the
-    /// conveyance, the wings through a glide), held on its bar and owned while it rides them,
-    /// whatever its ownership says, since a ride ends only on the client
+    /// `profile` as its player is shown: without the styles, costumes, secondary skins and ally
+    /// looks it no longer owns ([`PlayerBuilder::owns`]), which its store keeps, so that the
+    /// switch or a grant brings them back; and with `ridden`, the collectables it rides (each kind
+    /// and key: the conveyance, the wings through a glide), held on its bar and owned while it
+    /// rides them, whatever its ownership says, since a ride ends only on the client
     /// (docs/research/client-crashes.md).
     #[must_use]
     pub fn owned_view(
@@ -1419,9 +1440,24 @@ impl PlayerBuilder {
             skins.retain(|name| owns(SECONDARY_SKIN, name));
         }
         secondary.retain(|_, skins| !skins.is_empty());
+        let mut ally_looks = std::mem::take(&mut profile.ally_looks);
+        for look in ally_looks.values_mut() {
+            let owns = |kind, key: &mut String| {
+                if !key.is_empty() && !self.owns(&profile, kind, key) {
+                    key.clear();
+                }
+            };
+            owns(tables::collection_type::PET, &mut look.pet);
+            owns(
+                tables::collection_type::GEODE_COMPANION,
+                &mut look.companion,
+            );
+        }
+        ally_looks.retain(|_, look| *look != super::AllyLook::default());
         profile
             .with_styles(styles)
             .with_costumes(costumes, secondary)
+            .with_ally_looks(ally_looks)
     }
 
     /// Every collectable of [`COLLECTION_KINDS`] and [`OWNED_KINDS`] `profile`'s player owns
@@ -1470,8 +1506,7 @@ impl PlayerBuilder {
     /// The key under which a built player owns the collectable of the `KCollectionType` `kind`
     /// keyed `key` (ASCII case ignored): a style (also by its short name,
     /// [`GearLooks::style_named`]), a costume, a secondary skin, or one of [`COLLECTION_KINDS`] and
-    /// [`OWNED_KINDS`]; `None` for any other, and for every collectable of the kinds trvd gives
-    /// none of (geode companions, mementos).
+    /// [`OWNED_KINDS`]; `None` for any other.
     #[must_use]
     pub fn collectable_key(&self, kind: i64, key: &str) -> Option<&str> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1519,8 +1554,8 @@ impl PlayerBuilder {
     }
 
     /// Whether the collections window lists `key` under kind `kind`, as 0x1BC's kind object
-    /// lists what may be owned: a style, a costume or secondary skin, a bar collectable, or a
-    /// fish, badge or aura.
+    /// lists what may be owned: a style, a costume or secondary skin, a bar collectable, or one
+    /// of [`OWNED_KINDS`].
     #[must_use]
     pub fn lists(&self, kind: i64, key: &str) -> bool {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1578,15 +1613,19 @@ impl PlayerBuilder {
 
     /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`]
     /// the builder holds any of, in order: `profile`'s choices, the kinds' fallbacks without one
-    /// ([`PlayerBuilder::selected`]), none where it has none; then its
-    /// [`PlayerProfile::launcher`], then its subclass's passive ([`PlayerBuilder::subclass_item`]).
-    /// Each keeps the same bar slot and binding whatever stands there.
+    /// ([`PlayerBuilder::selected`]), none where it has none; then its first launcher
+    /// ([`PlayerProfile::launchers`]), then its subclass's passive ([`PlayerBuilder::subclass_item`]),
+    /// then its other launchers, a two-headed dragon's second head (after the passive, so that every
+    /// slot laid before keeps its place). Each keeps the same bar slot and binding whatever stands
+    /// there.
     fn chosen<'a>(&'a self, profile: Option<&'a PlayerProfile>) -> Vec<Option<&'a Equippable>> {
+        let launcher = |k: usize| profile.and_then(|profile| profile.launchers.get(k));
         (0..COLLECTION_KINDS.len())
             .filter(|index| !self.collections[*index].is_empty())
             .map(|index| self.selected(profile, index))
-            .chain([profile.and_then(|profile| profile.launcher.as_ref())])
+            .chain([launcher(0)])
             .chain([profile.and_then(|profile| self.subclass_item(profile))])
+            .chain((1..MOST_LAUNCHERS).map(launcher))
             .collect()
     }
 
@@ -1772,6 +1811,15 @@ impl PlayerBuilder {
             };
             object.put(0, 2, favorites_map(keys));
             body.set(field, Val::Obj(object))?;
+        }
+        // Recently Equipped and Recently Acquired, when they list any.
+        for (field, recent) in [
+            (19, &profile.recent.equipped),
+            (20, &profile.recent.acquired),
+        ] {
+            if recent.entries().next().is_some() {
+                body.set(field, recent_map(recent))?;
+            }
         }
         Ok(body)
     }
@@ -2016,11 +2064,11 @@ impl PlayerBuilder {
 
     /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
     /// many abilities as the largest class has, the generic abilities, one collectable per kind,
-    /// a ridden conveyance's launcher, the subclass's passive and the most tier items a bar holds.
+    /// a ridden conveyance's launchers, the subclass's passive and the most tier items a bar holds.
     /// The items it holds have libretrv-world's ids.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
-        let (launcher, subclass) = (1, 1);
+        let (launcher, subclass) = (MOST_LAUNCHERS, 1);
         self.ability_roles()
             + self.generic.len()
             + self.collection_roles()
@@ -2311,8 +2359,16 @@ impl PlayerBuilder {
                             profile.loot_all_rarity,
                             profile.privilege,
                             profile.patron,
+                            profile.flags.flagged,
+                            &profile.name_colours,
                         ),
                     );
+                }
+                // Its tutorial steps; the client's default 0 for none (`host`'s `prefs`).
+                TUTORIAL_COMPONENT if profile.flags.tutorial != 0 => {
+                    let mut body = Body::new(wire)?;
+                    body.set(0, Val::I64(profile.flags.tutorial))?;
+                    entity.push(&body);
                 }
                 0x1bc => {
                     entity.push(&self.collections(profile, self.knows_recipes(profile))?);
@@ -2331,14 +2387,26 @@ impl PlayerBuilder {
                 FLASK_USER => {
                     entity.push(&self.flask_user(profile)?);
                 }
-                protocol::CONVEYANCE_COMPONENT => match &profile.mount {
-                    Some(mount) => {
-                        entity.push(&mount.body());
+                protocol::CONVEYANCE_COMPONENT => {
+                    // Its weapons shown while it rides, f3 (`host`'s `prefs`).
+                    let shown = profile.flags.weapons_visible;
+                    let body = match (&profile.mount, shown) {
+                        (Some(mount), _) => Some(mount.body()),
+                        (None, true) => Some(Body::new(wire)?),
+                        (None, false) => None,
+                    };
+                    match body {
+                        Some(mut body) => {
+                            if shown {
+                                body.set(3, Val::Bool(true))?;
+                            }
+                            entity.push(&body);
+                        }
+                        None => {
+                            entity.push_raw(wire, ends(sections));
+                        }
                     }
-                    None => {
-                        entity.push_raw(wire, ends(sections));
-                    }
-                },
+                }
                 protocol::CRAFTING_COMPONENT => {
                     entity.push_raw(wire, protocol::crafting_body(&profile.crafting)?);
                 }
@@ -2349,14 +2417,21 @@ impl PlayerBuilder {
                         &profile.cornerstones,
                     )?);
                 }
-                MASTERY => match &profile.mastery {
-                    Some(mastery) => {
-                        entity.push(&mastery_component(mastery)?);
+                MASTERY | GEODE_MASTERY | PVP_MASTERY => {
+                    let shown = match wire {
+                        MASTERY => profile.mastery.as_ref(),
+                        GEODE_MASTERY => profile.geode_mastery.as_ref(),
+                        _ => profile.pvp_mastery.as_ref(),
+                    };
+                    match shown {
+                        Some(mastery) => {
+                            entity.push(&mastery_component(wire, mastery)?);
+                        }
+                        None => {
+                            entity.push_raw(wire, ends(sections));
+                        }
                     }
-                    None => {
-                        entity.push_raw(wire, ends(sections));
-                    }
-                },
+                }
                 OBJECTIVES_COMPONENT => match &profile.objectives {
                     Some(body) => {
                         entity.push_raw(wire, body.clone());
@@ -2365,6 +2440,14 @@ impl PlayerBuilder {
                         entity.push(&objectives_body()?);
                     }
                 },
+                protocol::CHAOS_FACTOR_COMPONENT
+                    if profile.chaos_factor != super::ChaosFactorShown::default() =>
+                {
+                    entity.push(&protocol::chaos_factor_body(profile.chaos_factor)?);
+                }
+                protocol::TITLES_COMPONENT if !profile.titles.is_empty() => {
+                    entity.push_raw(wire, profile.titles.clone());
+                }
                 TOWER_COMPONENT if !profile.tower.is_empty() => {
                     entity.push(&tower_body(&profile.tower)?);
                 }
@@ -2373,6 +2456,9 @@ impl PlayerBuilder {
                 }
                 protocol::KARMA if !profile.karma.is_empty() => {
                     entity.push(&protocol::karma_body(&profile.karma)?);
+                }
+                protocol::ITEM_EXPANSIONS if !profile.item_expansions.is_empty() => {
+                    entity.push(&protocol::item_expansions_body(&profile.item_expansions)?);
                 }
                 protocol::STORE_COMPONENT
                     if profile.wallet != Wallet::default()
@@ -2565,13 +2651,14 @@ impl PlayerBuilder {
         Ok(class_progress(profile)?.encode())
     }
 
-    /// The TRV mastery's body (0x1C4) of `mastery` for the own entity ([`MASTERY`]).
+    /// The body of a mastery component `wire`, [`MASTERY`], [`GEODE_MASTERY`] or [`PVP_MASTERY`],
+    /// of `mastery` for the own entity.
     ///
     /// # Errors
     ///
     /// [`BuildError`] when the body does not fit the client's class, a bug here.
-    pub fn mastery_body(&self, mastery: &MasteryShown) -> Result<Vec<u8>, BuildError> {
-        Ok(mastery_component(mastery)?.encode())
+    pub fn mastery_body(&self, wire: u64, mastery: &MasteryShown) -> Result<Vec<u8>, BuildError> {
+        Ok(mastery_component(wire, mastery)?.encode())
     }
 
     /// What changes of the player's entity when the player of `before`, whose own entity got
@@ -2678,7 +2765,9 @@ impl PlayerBuilder {
                     placed.extend(item.slot_type);
                     let pick = pick_of(item, &after.picks);
                     let locked = new.locked.contains(&index);
-                    let whole = slot(item, *id, locked, pick, self.charges_of(item, after))?;
+                    let (charges, launcher) =
+                        (self.charges_of(item, after), after.form_launcher.as_ref());
+                    let whole = slot(item, *id, (locked, pick), charges, launcher)?;
                     (whole.clone(), whole)
                 }
                 (_, None) => (protocol::empty_slot(), protocol::empty_slot()),
@@ -2784,10 +2873,35 @@ impl PlayerBuilder {
             let held = protocol::entitlements_body(&after.entitlements)?;
             changes.own.push((protocol::STORE_COMPONENT, held.encode()));
         }
+        if before.chaos_factor != after.chaos_factor {
+            let shown = protocol::chaos_factor_body(after.chaos_factor)?;
+            changes
+                .own
+                .push((protocol::CHAOS_FACTOR_COMPONENT, shown.encode()));
+        }
         if before.patron != after.patron {
             let mut patron = Body::new(0x00)?;
             patron.set_in(1, 26, Val::Int(after.patron))?;
             changes.own.push((0x00, patron.encode()));
+        }
+        // The titles whole to the owner, the worn ones to the others when they changed; the
+        // name colours to all. No titles is the empty list, which clears the client's.
+        if before.titles != after.titles {
+            let whole = |titles: &Vec<u8>| match titles.is_empty() {
+                true => protocol::titles_body(&[], "", ""),
+                false => titles.clone(),
+            };
+            let (was, now) = (whole(&before.titles), whole(&after.titles));
+            let seen = |body: &[u8]| libretrv_entity::others_body(protocol::TITLES_COMPONENT, body);
+            let (seen_was, seen_now) = (seen(&was)?, seen(&now)?);
+            changes.own.push((protocol::TITLES_COMPONENT, now));
+            if seen_was != seen_now {
+                changes.others.push((protocol::TITLES_COMPONENT, seen_now));
+            }
+        }
+        if before.name_colours != after.name_colours {
+            let (colours, preferred) = &after.name_colours;
+            changes.both(0x00, protocol::name_colours_update(colours, *preferred));
         }
         Ok(changes)
     }
@@ -2879,7 +2993,8 @@ impl PlayerBuilder {
             bodies.push(steps);
         }
         let charges = |item: &Equippable| self.charges_of(item, profile);
-        bodies.push(ability_bar(layout, &profile.picks, charges)?);
+        let launcher = profile.form_launcher.as_ref();
+        bodies.push(ability_bar(layout, &profile.picks, charges, launcher)?);
         bodies.push(equipment(
             layout,
             profile,
@@ -2913,14 +3028,21 @@ impl PlayerBuilder {
     /// mappings (`super::costume`); in a polymorph the parts, head scale and mappings of the skin's
     /// body for the form's costume key (f15, else its skeleton f2: the Lunar Lancer's transform
     /// body, the Dracolyte's dragon, the Dino Tamer's dino), as the form's start dresses it again
-    /// (FACT `FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`; a form with
-    /// parts of its own, f18, is not run); the class's when the skin has no such body (ours: the
-    /// exe takes the player prefab's, `FUN_14073eb80`); `None` without a skin.
+    /// (FACT `FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`); a form with
+    /// parts of its own (a copied look's, [`Polymorph::copying`]) its parts alone, at a head scale
+    /// of 1 with no mappings, as its start builds that body on every copy (FACT `FUN_14072afc0`,
+    /// f18); the class's when the skin has no such body (ours: the exe takes the player prefab's,
+    /// `FUN_14073eb80`); `None` without a skin.
     fn attachments(&self, profile: &PlayerProfile) -> Result<Option<Body>, BuildError> {
         let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
             return Ok(None);
         };
         let form = profile.form.as_ref();
+        let none = EffectMappings::default();
+        if let Some(form) = form.filter(|form| !form.parts.is_empty()) {
+            let parts: Vec<Part> = form.parts.iter().map(skin_part).collect();
+            return costume::attachments_body(&parts, Some(1.0), &none).map(Some);
+        }
         let (parts, head_scale, effects) = match form.and_then(|form| skin.creature(&form.costume))
         {
             // A body without a head scale draws its head at 0x178's own 1.0, which a form's
@@ -2970,9 +3092,11 @@ impl PlayerBuilder {
             .look(profile, &body.look.skeleton, &parts, head_scale);
         if let Some(form) = &profile.form {
             let worn = skin.and_then(|skin| skin.creature(&form.costume));
+            let worn = worn.filter(|_| form.parts.is_empty());
             let parts = worn
                 .into_iter()
-                .flat_map(|body| dressed(&body.parts, body.head_scale));
+                .flat_map(|body| dressed(&body.parts, body.head_scale))
+                .chain(form.parts.iter().map(skin_part));
             look = Look {
                 skeleton: form.skeleton.clone(),
                 parts: (0..).zip(parts).collect(),
@@ -2989,6 +3113,24 @@ impl PlayerBuilder {
             look.parts.insert(key, pole);
         }
         Some(look)
+    }
+
+    /// The head's scale of `profile`'s player, its attachments' 0x178 f2 (`Self::attachments`):
+    /// a polymorph's body's, else its worn skin's; 1, 0x178's own, without either.
+    #[must_use]
+    pub fn head_scale(&self, profile: &PlayerProfile) -> f32 {
+        let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
+            return 1.0;
+        };
+        let form = profile.form.as_ref();
+        if form.is_some_and(|form| !form.parts.is_empty()) {
+            return 1.0;
+        }
+        let scale = match form.and_then(|form| skin.creature(&form.costume)) {
+            Some(body) => body.head_scale,
+            None => skin.head_scale,
+        };
+        scale.unwrap_or(1.0)
     }
 
     /// The parts the skin `profile`'s player wears in its class hangs on a creature of
@@ -3075,6 +3217,10 @@ fn skin_part(part: &SkinPart) -> Part {
 /// name, each an `ObjectiveCompletion {0: when, a Unix time in milliseconds}`, OBSERVED: 171 and
 /// 172 of them in the goldens' own players, each with its time).
 pub const OBJECTIVES_COMPONENT: u64 = 0x23a;
+
+/// The own player's tutorial steps (0x1FE, "tutorial progress"; f0 a bit per step, FACT
+/// `FUN_1407b5f40`).
+pub const TUTORIAL_COMPONENT: u64 = 0x1fe;
 
 /// The footsteps component, its f0 the steps' kind (FACT, the polymorph's start writes it).
 const FOOTSTEPS: u64 = 0xb8;
@@ -3189,6 +3335,15 @@ fn transform(position: [f32; 3], yaw: f32, scale: f32) -> Result<Body, BuildErro
 /// The TRV mastery component.
 pub const MASTERY: u64 = 0x1c4;
 
+/// The Geode mastery component, of the TRV mastery's layout (FACT, the shared visitor
+/// `0x1406f7000`; the schema's fields).
+pub const GEODE_MASTERY: u64 = 0x360;
+
+/// Battle Level, the PvP track, of the TRV mastery's layout (FACT, the shared visitor `0x1406f7000`
+/// and `pvpmetamods` in its vtable; OBSERVED, other players' field 1 in 90 official views, 11
+/// values).
+pub const PVP_MASTERY: u64 = 0x2c2;
+
 /// The TRV mastery (0x1C4) of `mastery`: field 0 the reward ids of every level reached, 1 and 2
 /// the level, 3 the experience into it, 5 the experience in all. OBSERVED: every official own
 /// entity of the five goldens of 2026-10 carried these five fields, field 1 equal to field 2,
@@ -3196,14 +3351,16 @@ pub const MASTERY: u64 = 0x1c4;
 /// level takes (14 of 14); the others' view holds field 1 alone (245 of 245), as its flags say
 /// (FACT, protocol-map components.md). That field 3 is the experience into the level is
 /// INFERRED (`FUN_14035d3a0`), field 5's meaning UNKNOWN (trvd's total; the official one was it
-/// in 8 of 14 and above it in the rest).
-fn mastery_component(mastery: &MasteryShown) -> Result<Body, BuildError> {
+/// in 8 of 14 and above it in the rest). The Geode mastery (`wire` [`GEODE_MASTERY`]) and Battle
+/// Level ([`PVP_MASTERY`]) are built the same over their own tracks (INFERRED from the shared
+/// layout).
+fn mastery_component(wire: u64, mastery: &MasteryShown) -> Result<Body, BuildError> {
     let rewards = mastery
         .rewards
         .iter()
         .map(|id| Val::I64(i64::from_ne_bytes(id.to_ne_bytes())))
         .collect();
-    let mut body = Body::new(MASTERY)?;
+    let mut body = Body::new(wire)?;
     body.set(0, Val::List(rewards))?
         .set(1, Val::Int(i64::from(mastery.level)))?
         .set(2, Val::Int(i64::from(mastery.level)))?
@@ -3215,14 +3372,18 @@ fn mastery_component(mastery: &MasteryShown) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The class progression: the active class, every owned class at its level (the start level
-/// without progress) with its experience into the level, marked owned, the starter class chosen
+/// The class progression: the active class, every owned class and the active one at its level
+/// (the start level without progress) with its experience into the level, the owned ones marked
+/// owned in f4 (a trial's active class not: the HUD then adds `$ClassNameTrialSuffix`, FACT
+/// `FUN_1406462e0`), the starter class chosen
 /// (while it waits to be picked, f3 true and no class owned or levelled, the active one shown at
 /// 0: OBSERVED, the tutorial's entry; FACT, the client opens its class picker then);
 /// at the cap its Paragon levels (field 9, which the HUD shows there in place of the level) and
 /// the experience into the next (field 10; FACT, `FUN_140645500`, `FUN_14035e840`;
 /// `libretrv_world::progress`); each class's subclass, field 8 whole, -1 for none (FACT
-/// `FUN_1406469c0`; OBSERVED, 18 entries in every own login of the goldens).
+/// `FUN_1406469c0`; OBSERVED, 18 entries in every own login of the goldens); the class list's
+/// sort, f13, when not the default 0 (FACT `FUN_1406468e0`; OBSERVED `SetClassSortOption` 0 and 1
+/// with no answer, na and aw).
 fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut levels = vec![Val::Int(0); CLASS_COUNT];
     let mut experience = vec![Val::Int(0); CLASS_COUNT];
@@ -3240,7 +3401,9 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
             } else {
                 experience[index] = Val::Int(i64::from(progress.xp));
             }
-            owned[index] = Val::Int(1);
+            if profile.owned_classes.contains(class) {
+                owned[index] = Val::Int(1);
+            }
         }
     }
     let mut body = Body::new(0x14)?;
@@ -3263,6 +3426,9 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
         8,
         Val::List((0..CLASS_COUNT as i64).map(subclass).collect()),
     )?;
+    if profile.class_sort != 0 {
+        body.set(13, Val::Int(profile.class_sort))?;
+    }
     Ok(body)
 }
 
@@ -3271,7 +3437,8 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
 /// members and owner ids), the loot-all rarity (field 28, an enum, when not the default 0; FACT,
 /// `SetMinLootAllRarity` writes it, `FUN_1408d0b30`), the privilege level (field 4, when not 0:
 /// an admin's `account.privilege`; FACT, player-build.md section 1, 400 or more is staff), the
-/// Patron level (field 26, owner only, when not 0; FACT `FUN_1403112b0`);
+/// Patron level (field 26, owner only, when not 0; FACT `FUN_1403112b0`), the name colours held
+/// and preferred (fields 25 and 29, when not at their defaults; `protocol::write_held_colours`);
 /// every other field at the default.
 fn entity_section(
     name: &str,
@@ -3279,6 +3446,8 @@ fn entity_section(
     loot_all_rarity: i64,
     privilege: i64,
     patron: i64,
+    flagged: i64,
+    (colours, preferred): &(Vec<(i64, i64)>, i64),
 ) -> Vec<u8> {
     use libretrv_content::varint::{write_uleb, zigzag};
     let mut out = vec![0x1e];
@@ -3294,6 +3463,12 @@ fn entity_section(
         write_uleb(4 << 4, &mut out);
         write_uleb(zigzag(privilege), &mut out);
     }
+    if flagged != 0 {
+        // Field 22, the flagged achievements, eight bytes: token (22 << 4) | 6.
+        write_uleb((22 << 4) | 6, &mut out);
+        out.extend_from_slice(&flagged.to_le_bytes());
+    }
+    protocol::write_held_colours(colours, false, &mut out);
     if patron != 0 {
         // Field 26, a varint: token 26 << 4.
         write_uleb(26 << 4, &mut out);
@@ -3304,6 +3479,7 @@ fn entity_section(
         write_uleb(28 << 4, &mut out);
         write_uleb(zigzag(loot_all_rarity), &mut out);
     }
+    protocol::write_preferred_colour(*preferred, false, &mut out);
     out.push(0x1e);
     out
 }
@@ -3322,6 +3498,24 @@ fn starter_blocks(install: &Install) -> Vec<String> {
 /// The path below `prefabs/`, without the extension, of the install's prefab file `file`.
 fn prefab_path(file: &str) -> Option<&str> {
     file.strip_prefix("prefabs/")?.strip_suffix(".binfab")
+}
+
+/// The keys of an [`OWNED_KINDS`] source: every key of the collection table it names, each once,
+/// sorted; else every prefab of its directory ([`prefabs_in`]).
+fn owned_keys(install: &Install, source: &str) -> Vec<String> {
+    if !source.ends_with(".binfab") {
+        return prefabs_in(install, source);
+    }
+    let Ok(data) = install.read(&format!("prefabs/{source}")) else {
+        tracing::warn!(
+            source,
+            "a collection table did not read; its kind lists nothing"
+        );
+        return Vec::new();
+    };
+    let groups = tables::collection_groups(&data).into_iter();
+    let keys: BTreeSet<String> = groups.flat_map(|(_, keys)| keys).collect();
+    keys.into_iter().filter(|key| !key.is_empty()).collect()
 }
 
 /// Every prefab in `dir` below `prefabs/` and its folders (the fish's are by liquid), by its path
@@ -3420,9 +3614,9 @@ fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
 fn slot(
     item: &Equippable,
     id: i64,
-    locked: bool,
-    pick: Option<&Pick>,
+    (locked, pick): (bool, Option<&Pick>),
     charges: Option<i64>,
+    launcher: Option<&FormLauncher>,
 ) -> Result<Val, BuildError> {
     let mut overrides = vec![(0x62, item_field_22()?)];
     if locked {
@@ -3438,6 +3632,17 @@ fn slot(
     }
     if let Some(shown) = charges {
         overrides.push((tables::ITEM_CHARGES_COMPONENT, item_charges(shown)?));
+    }
+    // A conveyance form's launcher: the row's shot, at the slot type it stands in for.
+    if let Some((_, launcher)) =
+        launcher.filter(|(path, _)| *path == tables::prefab_key(&item.path))
+    {
+        overrides.push((tables::LAUNCHER_USE, form_shot(launcher)?));
+        if let Some(slot_type) = item.slot_type.and_then(|t| i64::try_from(t).ok()) {
+            let mut equip = Body::new(0x82)?;
+            equip.set(0, Val::Int(slot_type))?;
+            overrides.push((0x82, equip.encode()));
+        }
     }
     Ok(Val::Obj(
         Obj::new()
@@ -3458,6 +3663,28 @@ fn emblem_slot(kind: &CollectionKind) -> Option<usize> {
 fn item_field_22() -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(0x62)?;
     body.set(22, Val::Int(BAR_ITEM_F22))?;
+    Ok(body.encode())
+}
+
+/// A conveyance form's launcher by key, with the fields its row gave it
+/// ([`PlayerProfile::form_launcher`]).
+type FormLauncher = (String, tables::Launcher);
+
+/// A launcher's 0x222 with the s1 fields a conveyance form's row gives it: f1 the bullet, f3 the
+/// speed, f4 the gravity, f6 the cooldown, f8 the bone, f11 the aim's lift and f16 the bullet's
+/// life (FACT, the visitor `FUN_14065afd0`; the client reads a bar item's overrides as its own,
+/// `FUN_140762660`).
+fn form_shot(launcher: &tables::Launcher) -> Result<Vec<u8>, BuildError> {
+    let mut body = Body::new(tables::LAUNCHER_USE)?;
+    body.set_in(1, 1, Val::Str(launcher.bullet.clone()))?
+        .set_in(1, 3, Val::F32(launcher.speed))?
+        .set_in(1, 4, Val::F32(launcher.gravity))?
+        .set_in(1, 6, Val::F32(launcher.cooldown))?
+        .set_in(1, 8, Val::Str(launcher.bone.clone()))?
+        .set_in(1, 11, Val::F32(launcher.lift))?;
+    if let Some(life) = launcher.life {
+        body.set_in(1, 16, Val::F32(life))?;
+    }
     Ok(body.encode())
 }
 
@@ -3498,11 +3725,13 @@ fn ability_bar(
     layout: &Layout<'_>,
     picks: &BTreeMap<String, Pick>,
     charges: impl Fn(&Equippable) -> Option<i64>,
+    launcher: Option<&FormLauncher>,
 ) -> Result<Body, BuildError> {
     let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| protocol::empty_slot()).collect();
     for (index, item, id) in &layout.bar {
         let locked = layout.locked.contains(index);
-        slots[*index] = slot(item, *id, locked, pick_of(item, picks), charges(item))?;
+        let pick = pick_of(item, picks);
+        slots[*index] = slot(item, *id, (locked, pick), charges(item), launcher)?;
     }
     let mut body = Body::new(0x194)?;
     body.set(0, Val::List(slots))?;
@@ -3832,7 +4061,7 @@ mod tests {
     #[test]
     fn the_own_section_carries_a_privilege_only_when_one_is_set() {
         let field_4 = |privilege| {
-            let body = entity_section("Zq", 7, 0, privilege, 0);
+            let body = entity_section("Zq", 7, 0, privilege, 0, 0, &(Vec::new(), -1));
             let doc = binfab::parse_sections(&body);
             doc.sections
                 .get(1)
@@ -4081,11 +4310,11 @@ mod tests {
         let players = PlayerBuilder::synthetic();
         assert_eq!(players.classes.len(), CLASS_NUMBERS.len());
         // Per player's bar: the class's two abilities, the six generic abilities, the chosen
-        // mount, magrider and wings, a launcher and the subclass's passive. The items it holds
+        // mount, magrider and wings, two launchers and the subclass's passive. The items it holds
         // have libretrv-world's ids.
         assert_eq!(
             players.max_embedded(),
-            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + 1 + 1
+            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + MOST_LAUNCHERS + 1
         );
         let contains = |haystack: &[u8], needle: &str| {
             haystack
@@ -5010,7 +5239,7 @@ mod tests {
             ..libretrv_content::tables::ClassGear::default()
         };
         let mut sheet = StatSheet::new(BaseStats::of(Data::builtin()).0);
-        sheet.set(Source::Class, class_modifiers(Some(&levels), 1));
+        sheet.set(Source::Class, class_modifiers(Some(&levels), 1, false));
         sheet.set_context(context(true));
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_stats(Some(sheet.clone()));
         let ids = OwnIds {

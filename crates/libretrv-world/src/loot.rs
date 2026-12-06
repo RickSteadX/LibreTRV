@@ -452,6 +452,45 @@ impl Registry {
         self.give_loot(world, owner, items, given, now)
     }
 
+    /// `items` cut to what `session`'s player may carry ([`crate::item_limits`], the stacks of its
+    /// inventory counted, its expansions added): of a stack past its item's limit what fits goes
+    /// on and the rest is lost, reported in `outcome`'s [`LootOutcome::left`] (ours), a stack cut
+    /// to nothing kept at 0 in its place.
+    fn within_limits(
+        &self,
+        session: SessionId,
+        mut items: Vec<ItemStack>,
+        outcome: &mut LootOutcome,
+    ) -> Vec<ItemStack> {
+        let Some(player) = self.player(session).filter(|p| !self.unlimited(p.account)) else {
+            return items;
+        };
+        let limits = self.item_limits();
+        let mut taken: BTreeMap<String, u64> = BTreeMap::new();
+        for stack in &mut items {
+            let prefab = stack.prefab.to_ascii_lowercase();
+            let held = crate::item_limits::kept(&player.inventory, &prefab);
+            let held = held + taken.get(&prefab).copied().unwrap_or(0);
+            let expansion = self.expansion(player.account, &prefab);
+            let Some(room) = limits.room(&prefab, held, expansion) else {
+                continue;
+            };
+            let fits = u32::try_from(room).unwrap_or(u32::MAX).min(stack.count);
+            if fits < stack.count {
+                let over = stack.count - fits;
+                info!(session = %session, prefab = %prefab, over, "loot past a carry limit is lost");
+                let lost = ItemStack {
+                    count: over,
+                    ..stack.clone()
+                };
+                outcome.left.push((lost, InventoryRefusal::OverLimit));
+                stack.count = fits;
+            }
+            *taken.entry(prefab).or_default() += u64::from(fits);
+        }
+        items
+    }
+
     /// [`Registry::drop_loot`] of `items` for the player of `session` as `given` says
     /// ([`Given`]).
     fn give_loot(
@@ -468,6 +507,7 @@ impl Registry {
             raised,
         } = given;
         let mut outcome = LootOutcome::default();
+        let items = self.within_limits(session, items, &mut outcome);
         let wall = self.wall_ms(now);
         let (account, update) = {
             let instance = self
@@ -482,6 +522,10 @@ impl Registry {
             let mut update = InventoryUpdate::default();
             let mut waiting = Vec::new();
             for (place, stack) in items.into_iter().enumerate() {
+                // Cut to nothing by a carry limit (`Registry::within_limits`).
+                if stack.count == 0 {
+                    continue;
+                }
                 let found = raised.contains(&place);
                 let Some(def) = content.items.get(&stack.prefab) else {
                     warn!(

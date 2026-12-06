@@ -121,6 +121,7 @@ impl WorldHost {
         let mut frame = vec![protocol::subclass_reply(entity, wires.1)];
         frame.extend((!own.is_empty()).then(|| class_switch_update(entity, own)));
         self.subclass_badges_due(session);
+        self.adventure_event(session, &libretrv_world::adventures::Event::Subclass);
         Ok(frame)
     }
 

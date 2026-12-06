@@ -351,11 +351,12 @@ impl WorldManager {
     }
 
     /// The hub that world assignments name: the newest served hub, which took over from the
-    /// expired ones (`world.lifetime`, [`crate::travel::live_hub`]).
+    /// expired ones (`world.lifetime`, [`crate::travel::live_hub`]), never an overflow hub made
+    /// beside a full one (`limits.world_players`).
     pub(crate) fn hub(&self) -> Option<Arc<Instance>> {
         lock(&self.instances)
             .iter()
-            .filter(|instance| instance.world.kind == WorldKind::Hub)
+            .filter(|instance| instance.world.kind == WorldKind::Hub && !instance.world.overflow)
             .max_by_key(|instance| instance.world.id)
             .cloned()
     }
@@ -557,6 +558,13 @@ impl WorldManager {
     }
 }
 
+/// The zone level by which an invasion comes to `tier`'s world, if any may: an adventure world's
+/// (`content::Calendar::invader`: an event's from Elite, OBSERVED aw, the service in Elite to U10
+/// worlds, none in Novice, Adept or the hub's own; the standard Shadow Giant from Uber 1, WIKI).
+pub(crate) fn invaded_level(tier: &libretrv_world::worlds::TierWorld) -> Option<u8> {
+    (tier.realm == libretrv_world::worlds::Realm::Adventure).then(|| tier.tier.get())
+}
+
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier or the
 /// Sky Realm, the entry made from `shared`'s hub entry ([`content::HubEntry::adventure`]) with its
 /// world's definition, the live events in force, and the columns around the spawn, the Sky
@@ -569,13 +577,28 @@ pub(crate) fn adventure_entry(
     world: &World,
     spawn: [i32; 3],
     dungeon_map: Option<&[u8]>,
-    (level, pinnacle): (Option<ZoneLevel>, Option<&(usize, String)>),
+    (level, pinnacle): (
+        Option<ZoneLevel>,
+        Option<&libretrv_world::tower::PinnacleZone>,
+    ),
     club: Option<&crate::clubs::WorldShown>,
 ) -> Arc<content::HubEntry> {
     let hub = &shared.hub_entry;
     let id = crate::protocol::wire_world_id(world.id.0);
     let column = [spawn[0], spawn[2]];
     let tier = libretrv_world::worlds::TierWorld::of_row(world);
+    // What the calendar has on at the world's making: its zones' events and its invasion, the
+    // host's too (`WorldHost::terrain`, `WorldHost::invade`).
+    let today = shared.calendar.today(crate::tower::now_ms());
+    let invasion = tier
+        .filter(|_| club.is_none())
+        .and_then(|tier| invaded_level(&tier))
+        .and_then(|level| shared.calendar.invader(&today, level))
+        .and_then(|(name, every)| {
+            let content = shared.world_content.get();
+            let mob = content.data.named(name)?;
+            Some(crate::protocol::invasion_body(&mob.prefab, every))
+        });
     let definition = match (club, tier) {
         (Some(club), _) => crate::protocol::WorldDefinition::club(
             id,
@@ -587,7 +610,7 @@ pub(crate) fn adventure_entry(
         ),
         (None, Some(tier_world)) => match tier_world.recipe() {
             Ok(recipe) => {
-                let recipe = recipe.with_events(&shared.live_events);
+                let recipe = recipe.with_events(&today.live);
                 crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column)
             }
             Err(error) => {
@@ -597,7 +620,6 @@ pub(crate) fn adventure_entry(
             }
         },
         (None, None) => {
-            let pinnacle = pinnacle.map(|(pad, zone)| (*pad, zone.as_str()));
             match crate::protocol::WorldDefinition::tower(id, world.kind, column, level, pinnacle) {
                 Some(definition) => definition,
                 None => return Arc::clone(hub),
@@ -609,8 +631,26 @@ pub(crate) fn adventure_entry(
         world: definition.encode().into(),
         ..Default::default()
     };
-    let entry =
-        hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), dungeon_map);
+    let mut entry = hub.adventure_with_dungeons(
+        descriptor,
+        &columns::adventure_entry(column),
+        dungeon_map,
+        invasion.as_deref(),
+    );
+    // The prime worlds' Crystal gear service (crate::protocol::crystal_gear_entity).
+    let content = shared.world_content.get();
+    let crystal = &content.data.loot().gear.crystal;
+    let prime = tier.filter(|tier| {
+        club.is_none()
+            && tier.realm == libretrv_world::worlds::Realm::Adventure
+            && tier.tier.get() >= crystal.service_from
+            && !crystal.rows.is_empty()
+    });
+    if prime.is_some() {
+        entry = entry.with_own_service(crate::protocol::CRYSTAL_GEAR_SERVICE, |id| {
+            crate::protocol::crystal_gear_entity(id, crystal, &content.items)
+        });
+    }
     if matches!(world.kind, WorldKind::SkyRealm | WorldKind::Tutorial) {
         let (_, kind) = crate::protocol::SKY_RESPAWN;
         return Arc::new(entry.with_respawn(kind, SKY_RESPAWN_RULE));
@@ -618,32 +658,37 @@ pub(crate) fn adventure_entry(
     Arc::new(entry)
 }
 
-/// The entry of the coin game's world `world` on the map `map` (the table's path), whose players
+/// The entry of the coin game's or PvP match's world `world` on the map `map`, whose players
 /// appear on `spawn`: the hub entry with the game's definition
-/// ([`crate::protocol::WorldDefinition::minigame`]), the columns around the spawn, its one team
-/// and its respawn rule (`crate::protocol::minigames`); the game's own services come with its
-/// hosted world.
+/// ([`crate::protocol::WorldDefinition::minigame`], [`crate::protocol::WorldDefinition::pvp`]),
+/// the columns around the spawn, its teams and its respawn rule (`crate::protocol::minigames`);
+/// the game's own services come with its hosted world.
 pub(crate) fn minigame_entry(
     hub: &Arc<content::HubEntry>,
     world: &World,
     spawn: [i32; 3],
-    map: &str,
+    map: &host::GameMap,
 ) -> Arc<content::HubEntry> {
     use crate::protocol::minigames::{RESPAWN_COMPONENT, RESPAWN_KIND, TEAMS_COMPONENT};
     let id = crate::protocol::wire_world_id(world.id.0);
     let column = [spawn[0], spawn[2]];
     let seed = u32::try_from(world.id.0).unwrap_or_default();
-    let definition = crate::protocol::WorldDefinition::minigame(id, seed, map, column);
+    let definition = match &map.pvp {
+        Some([scenario, display]) => {
+            crate::protocol::WorldDefinition::pvp(id, seed, &map.path, column, [scenario, display])
+        }
+        None => crate::protocol::WorldDefinition::minigame(id, seed, &map.path, column),
+    };
     let descriptor = wire::WorldData {
         world_id: Some(id),
         world: definition.encode().into(),
         ..Default::default()
     };
     let mut entry =
-        hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), None);
+        hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), None, None);
     // An entry without the service gets the game's own (`WorldHost::serve_minigame`).
     if hub.service_holding(TEAMS_COMPONENT).is_some() {
-        match crate::protocol::minigames::teams_body() {
+        match crate::protocol::minigames::teams_body(&map.teams) {
             Ok(teams) => entry = entry.with_service_body(TEAMS_COMPONENT, &teams),
             Err(error) => tracing::error!(%error, "a coin game's team could not be built"),
         }

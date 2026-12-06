@@ -498,6 +498,37 @@ fn an_emblem_fires_on_a_drink_by_its_chance_and_its_cooldown() {
     );
 }
 
+/// A club's flask fixture's consume listener (the install's `abilities/fixture/flask_effect_N`,
+/// chance 1 here), worn under [`crate::abilities::FIXTURE_WORN`] beside the vial
+/// (`crate::club_fixtures::effects_of`), gives a charge back on a drink; taken off, none.
+#[test]
+fn a_club_flask_fixtures_listener_gives_a_charge_back_on_a_drink() {
+    const FIXTURE: &str = "abilities/test/fixture_flask_effect";
+    let refund = EffectDetail::Fuel {
+        kind: FLASK_FUEL,
+        amount: 1.0,
+    };
+    let prefabs = vec![
+        drink(0.3, false),
+        listener(FIXTURE, REFUND_EFFECT, 0.1),
+        prefab(REFUND_EFFECT, 0x20C, base(0.0), refund),
+    ];
+    let mut rig = Rig::new(vec![vial(&[])], prefabs, &[]);
+    let worn = |fixture: bool| {
+        let vial = (VIAL_ITEM, prefab_key(VIAL));
+        let effect = (crate::abilities::FIXTURE_WORN, prefab_key(FIXTURE));
+        let mut worn = vec![vial];
+        worn.extend(fixture.then_some(effect));
+        worn
+    };
+    let bar = || vec![prefab_key(VIAL)];
+    rig.registry.wear(OWNER, worn(true), bar(), rig.at(0));
+    assert_eq!(spends(&rig.q(100, 1)), [(3.0, 2.0), (2.0, 3.0)]);
+    rig.registry.wear(OWNER, worn(false), bar(), rig.at(150));
+    rig.tick(560);
+    assert_eq!(spends(&rig.q(600, 2)), [(3.0, 2.0)]);
+}
+
 const REFLECT_EMBLEM: &str = "collections/flask/test_effect_damagereflect";
 const BERSERK_EMBLEM: &str = "collections/flask/test_effect_berserk";
 const REFLECT: &str = "abilities/test/use_flask_reflect";

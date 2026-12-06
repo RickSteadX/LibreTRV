@@ -63,6 +63,7 @@ pub mod ability_entities;
 pub mod adventure;
 pub mod adventures;
 pub mod allies;
+pub mod angler;
 pub mod attack;
 pub mod baits;
 mod block;
@@ -71,6 +72,7 @@ pub mod boosts;
 pub mod chests;
 mod class;
 pub mod club_fixtures;
+pub mod club_garden;
 pub mod club_heroes;
 pub mod club_world;
 pub mod clubs;
@@ -78,10 +80,12 @@ mod columns;
 pub mod combat;
 mod content;
 mod converters;
+pub mod conveyance_forms;
 pub mod cooldowns;
 mod cornerstone;
 pub mod cornerstone_file;
 pub mod crafting;
+mod critters;
 pub mod custom_items;
 pub mod dark_hearts;
 pub mod data;
@@ -102,6 +106,7 @@ pub mod fishing;
 pub mod flask;
 pub mod flow;
 pub mod forge;
+pub mod frameworks;
 pub mod fuel;
 pub mod garden;
 pub mod gear;
@@ -113,8 +118,10 @@ mod grants;
 pub mod ground_pool;
 mod grow;
 mod guard;
+pub mod hub_ground;
 pub mod hub_plaza;
 mod instance;
+pub mod invasions;
 pub mod inventory;
 pub mod item_limits;
 mod kept;
@@ -129,10 +136,12 @@ pub mod minigame;
 pub mod mobs;
 pub mod motion;
 mod moves;
+pub mod nets;
 pub mod new_start;
 pub mod npcs;
 mod objects;
 pub mod pads;
+pub mod placement_rules;
 pub mod progress;
 pub mod progression;
 pub mod provisional;
@@ -157,8 +166,10 @@ pub mod void_rescue;
 pub mod voxels;
 pub mod walks;
 pub mod wear;
+pub mod words;
 pub mod worldgen;
 pub mod worlds;
+pub mod zone_effects;
 pub mod zones;
 
 pub use adventure::AdventureGround;
@@ -166,7 +177,7 @@ pub use block::{
     BLOCK_ITEM_PREFIX, Block, BlockCatalog, BlockEntry, BlockId, BlockKey, COLOUR_TYPE, GLASS_TYPE,
     GLOW_TYPE, METAL_FLAGS, NearestBlock, colour_distance, stand_in, voxel_material,
 };
-pub use class::{ClassCatalog, ClassEntry, ClassId};
+pub use class::{ClassCatalog, ClassEntry, ClassId, TRIAL_LEVEL};
 pub use columns::{
     AIR_CELL, BaseColumn, Beyond, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ColumnOverride,
     ColumnSet, ColumnTerrain, EncodedColumn, FlatSummary, HARD_PLAZA_KIND, KiwiShell, MARKED_KINDS,
@@ -185,7 +196,7 @@ pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{
     BlockChange, Dressed, EntityId, EntityIds, GrownHit, Outgoing, PlayerView, SessionId,
-    WorldEvent,
+    Tombstone, WorldEvent,
 };
 pub use forge::{ForgeRefusal, UpgradeRequest};
 pub use gear::EquipRefusal;
@@ -210,13 +221,14 @@ pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
 pub use registry::{
-    Act, BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan,
-    FlatWorlds, FlushReport, KilledMob, MAX_STAMP_CELLS, MobsKilled, MobsRemoved, MobsSpawned,
-    ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch,
-    Registry, RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
-    TransferDecision, TransferOutcome, UnsavedItems, UnstampOutcome, WorldFactory, WorldSpec,
-    WorldTarget, stops_idle, world_expired,
+    Act, BlocksBroken, Bonuses, CornerstonePlacement, CornerstoneRemoval, DelveKind, Departure,
+    FlatWorldPlan, FlatWorlds, FlushReport, KilledMob, MAX_STAMP_CELLS, MobsKilled, MobsRemoved,
+    MobsSpawned, ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, Overflow,
+    PlayerSeed, ProtectionSwitch, Registry, RegistryOptions, ResetOutcome, SaveSummary,
+    ServedWorlds, StampOutcome, ToolHits, TransferDecision, TransferOutcome, UnsavedItems,
+    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, stops_idle, world_expired,
 };
+pub use requirements::HeldTitles;
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};
 pub use worldgen::{GenSettings, Generator, PlazaCut, PlazaSummary, TintField, plaza};

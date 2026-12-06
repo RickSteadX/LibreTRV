@@ -539,6 +539,7 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
         Request::MasterySet(MasterySetParams {
             account: AccountRef::Id(libretrv_admin::AccountId(account)),
             level,
+            track: Default::default(),
         })
     };
     admin.call(&mastery(0)).await.unwrap();

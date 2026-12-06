@@ -67,6 +67,10 @@
 //! - A class switch ends those of the old bar's items and those whose 0x210 names another class
 //!   (FACT the fields; INFERRED that a held effect's owner is its holder).
 //!
+//! An effect that asks something of its holder's objectives ([`Prefab::objective`]: 0x392's
+//! trigger, 0x854's removal, 0x856's track) tells the world host so once it lands on a player
+//! ([`WorldEvent::ObjectiveChanged`]); a 0x854 or 0x856 has no effect base and is nothing more.
+//!
 //! Research, "the note" below: docs/research/abilities-icemage.md, section 3.6. No effect's values,
 //! nor any player's health, energy or stats, go to a log.
 
@@ -275,11 +279,17 @@ pub struct KindState {
     /// A shield's (0x106 s2) hits counted so far, while it is registered with its holder: from
     /// its add to its end; `None` for any other kind.
     pub shield_hits: Option<u32>,
+    /// A damage modifier's (0x20A) with a capacity: the damage of the hits it took so far, from
+    /// its add or its last refresh (`shield`); `None` for any other kind.
+    pub absorbed: Option<f64>,
     /// A periodic self-apply's (0x13C) or spawner's (0x108) next fire, on the instance's clock
     /// (`periodic`); `None` for any other kind.
     pub next_fire: Option<Instant>,
-    /// A scale by health's (0x2BC) factor (`scale`); `None` for any other kind.
+    /// A scale by health's (0x2BC) factor, or a body scale's (0x156 with s1 f6 false)
+    /// (`scale`); `None` for any other kind.
     pub scale: Option<f32>,
+    /// A head scale's (0x156 with s1 f6 true) factor (`scale`); `None` for any other kind.
+    pub head_scale: Option<f32>,
     /// Whether a damage over time runs its s1.f8 mods and its s1.f11 growth (module docs).
     pub own_rules: bool,
     /// A damage over time's start, end and tick hits (s1.f1 to f3) as its refreshes grew them
@@ -766,21 +776,34 @@ impl Sim {
                 mind.and_then(|mind| mind.ai.phase()) == Some(*phase)
             }
             Condition::Tags(tags) => {
-                let bar = self.player_of(actor).map(|(_, player)| &player.bar);
+                let player = self.player_of(actor).map(|(_, player)| player);
+                let bar = player.map(|player| &player.bar);
                 let abilities = &self.content.abilities;
                 let on_bar = |tag: &str| {
                     let items = bar.into_iter().flatten();
                     let mut items = items.filter_map(|path| abilities.get(path));
                     items.any(|item| has_tag(&item.tags, tag))
                 };
+                // A player's worn progression upgrades' tags count too (INFERRED: the tier-3
+                // baits' variants test the Depths' `trophy_bait_recipe_04_tag` and `_05_tag`,
+                // which only those upgrades give; `crate::baits`).
+                let worn = |tag: &str| {
+                    player.is_some_and(|player| {
+                        let worn = player.worn.iter();
+                        let worn = worn.filter(|on| on.item == crate::abilities::PROGRESSION_WORN);
+                        let paths = worn.map(|on| on.path.as_str());
+                        crate::progression::wears_tag(&self.content.progression, paths, tag)
+                    })
+                };
                 tags.iter()
-                    .all(|tag| self.holds_tag(actor, tag) || on_bar(tag))
+                    .all(|tag| self.holds_tag(actor, tag) || on_bar(tag) || worn(tag))
             }
             // Fails closed over a class not read, which would hold under it.
             Condition::SetNone(inner) => {
                 (inner.iter()).all(|inner| inner.is_read() && !self.meets(actor, inner, now))
             }
             Condition::SetAll(inner) => inner.iter().all(|inner| self.meets(actor, inner, now)),
+            Condition::SetAny(inner) => inner.iter().any(|inner| self.meets(actor, inner, now)),
             Condition::ZoneTag(tags) => {
                 let zone = self.at(actor, now).and_then(|at| self.zone_at(at));
                 tags.is_empty()
@@ -788,6 +811,11 @@ impl Sim {
                         let mut own = zone.tags.iter();
                         own.any(|own| tags.iter().any(|tag| own.eq_ignore_ascii_case(tag)))
                     })
+            }
+            Condition::ZoneLevel { low, high, mode } => {
+                let zone = self.at(actor, now).and_then(|at| self.zone_at(at));
+                let level = zone.map(|zone| i64::from(zone.level.get()));
+                level.is_some_and(|level| in_band(*mode, *low, *high, level))
             }
             Condition::WorldType { only, never } => {
                 crate::requirements::world_type_allows(only, never, self.world_type)
@@ -935,6 +963,45 @@ pub(crate) fn can_apply(
     sim.live(holder) && sim.check(holder, &key, found, now).is_ok()
 }
 
+/// Why the effect `prefab` would not pass CanApply on `holder`, a live holder of the instance at
+/// `now` ([`can_apply`]), with the failure texts of its requirements' conditions that fail, in
+/// their order, empty ones left out: what a 0x31C use's `OnBlocked` names (FACT `FUN_140735250`
+/// for the item's own requirements; INFERRED for its effects', whose reason `FUN_1406bc350` takes
+/// from the effect's kind); `None` when it would pass.
+pub(crate) fn use_refusal(
+    instance: &Instance,
+    holder: EntityId,
+    prefab: &str,
+    now: Instant,
+) -> Option<(Refusal, Vec<String>)> {
+    let sim = &instance.sim;
+    let key = prefab_key(prefab);
+    let Some(found) = sim.content.prefabs.get(&key) else {
+        return Some((Refusal::Unknown, Vec::new()));
+    };
+    if !sim.live(holder) {
+        return Some((Refusal::NoHolder, Vec::new()));
+    }
+    let refusal = sim.check(holder, &key, found, now).err()?;
+    let mut texts = Vec::new();
+    if refusal == Refusal::Requirements
+        && let Some(requirements) = &found.requirements
+    {
+        let owner = sim.ents.owner.get(&holder).copied();
+        let actor = match owner {
+            Some(owner) if requirements.of_controller => owner,
+            _ => holder,
+        };
+        let conditions = requirements.conditions.iter();
+        for (condition, text) in conditions.zip(&found.requirement_texts) {
+            if !text.is_empty() && !sim.meets(actor, condition, now) {
+                texts.push(text.clone());
+            }
+        }
+    }
+    Some((refusal, texts))
+}
+
 /// Who an apply is for: its holder, its caster and its source, which every step it reaches keeps,
 /// and which held copy of the prefab it refreshes.
 #[derive(Clone, Copy, Debug)]
@@ -1018,16 +1085,25 @@ impl Sim {
             return;
         }
         let content = Arc::clone(&self.content);
-        let Some(found) = content
-            .prefabs
-            .get(&key)
-            .filter(|found| found.effect.is_some() || found.sets_removal.is_some())
-        else {
+        let Some(found) = content.prefabs.get(&key).filter(|found| {
+            found.effect.is_some() || found.sets_removal.is_some() || found.objective.is_some()
+        }) else {
             out.steps.push(step(Outcome::Refused(Refusal::Unknown)));
             return;
         };
         if !self.live(ask.holder) && !self.takes_dead(ask, found) {
             out.steps.push(step(Outcome::Refused(Refusal::NoHolder)));
+            return;
+        }
+        // What it asks of a player holder's objectives goes to the world host; a 0x854 or 0x856
+        // is no more than that (module docs).
+        let asks = found.objective.as_ref();
+        if found.effect.is_none()
+            && let Some(change) = asks
+        {
+            out.events
+                .extend(self.objective_changed(ask.holder, change));
+            out.steps.push(step(Outcome::Ran));
             return;
         }
         let Some(effect) = &found.effect else {
@@ -1045,6 +1121,10 @@ impl Sim {
             trace!(holder = %ask.holder, prefab = %key, ?refusal, "an effect refused");
             out.steps.push(step(Outcome::Refused(refusal)));
             return;
+        }
+        if let Some(change) = asks {
+            out.events
+                .extend(self.objective_changed(ask.holder, change));
         }
         match &effect.detail {
             EffectDetail::Apply(list) if !list.held => {
@@ -1612,6 +1692,21 @@ impl Sim {
         }
     }
 
+    /// [`WorldEvent::ObjectiveChanged`] of `change` to `holder`'s player; nothing for another
+    /// holder.
+    fn objective_changed(
+        &self,
+        holder: EntityId,
+        change: &libretrv_content::tables::ObjectiveChange,
+    ) -> Option<Outgoing> {
+        let session = *self.ents.session.get(&holder)?;
+        let event = WorldEvent::ObjectiveChanged {
+            player: holder,
+            change: change.clone(),
+        };
+        Some(Outgoing::new(session, event))
+    }
+
     /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at an apply of
     /// `found` that landed, whose base f9 is above 0 (module docs): for f9 seconds with one charge,
     /// silent under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add).
@@ -1796,6 +1891,9 @@ impl Sim {
         effect.state.leeched = false;
         if effect.state.shield_hits.is_some() {
             effect.state.shield_hits = Some(0);
+        }
+        if effect.state.absorbed.is_some() {
+            effect.state.absorbed = Some(0.0);
         }
         let on_player = self.ents.session.contains_key(&effect.holder);
         let (was_end, was_source) = (effect.end, effect.source);
@@ -2145,8 +2243,10 @@ impl Sim {
     }
 
     /// The mode-2 intercepts `gone`'s holder holds that catch it at its removal (module docs; FACT
-    /// `FUN_1406e6d30`, `FUN_1406e6670`): the first entry listing its path queues its
-    /// replacement, as modes 0, 1 and 5 take theirs, and with f3 the intercept goes.
+    /// `FUN_1406e6d30`, `FUN_1406e6670`): every entry listing its path queues its replacement,
+    /// as modes 0, 1 and 5 take theirs, and with f3 the intercept goes. Each replacement's world
+    /// check then keeps the one for the world (FACT, 103-475: `solar_wings_intercept` lists
+    /// `solar_wings_end_effect`, PvE 4 s, then its PvP twin, 1.5 s, for the same path).
     fn catch_removal(&mut self, gone: &Effect, events: &mut Vec<Outgoing>) {
         let content = Arc::clone(&self.content);
         let (mut caught, mut spent) = (Vec::new(), Vec::new());
@@ -2166,9 +2266,10 @@ impl Sim {
             let lists = |entry: &&InterceptEntry| {
                 (entry.intercepts.iter()).any(|path| prefab_key(path) == gone.prefab)
             };
-            let Some(entry) = intercept.entries.iter().find(lists) else {
+            let entries: Vec<&InterceptEntry> = intercept.entries.iter().filter(lists).collect();
+            if entries.is_empty() {
                 continue;
-            };
+            }
             let (caster, source) = if intercept.cast {
                 (held.caster, held.source.filter(|_| intercept.sourced))
             } else {
@@ -2182,7 +2283,7 @@ impl Sim {
                 refresh,
                 parent,
             };
-            if !entry.into.is_empty() {
+            for entry in entries.into_iter().filter(|entry| !entry.into.is_empty()) {
                 caught.push((ask, entry.into.clone()));
             }
             if intercept.removes {
@@ -2682,7 +2783,8 @@ impl Sim {
 
     /// The mob `id`'s sheet with `mods` under `key` (`MobSheet::set_effect`): its speed, its most
     /// ([`crate::mobs::sheet::MobSheet::most`]) and its health follow, a minion's rise raising its health
-    /// (INFERRED); `None` for neither.
+    /// (INFERRED), a mob's keeping its share where a MaxHealth mod that came or went rescales
+    /// ([`crate::mobs::sheet::RESCALES_HEALTH`]); `None` for neither.
     pub(crate) fn set_mob_mods(
         &mut self,
         id: EntityId,
@@ -2701,11 +2803,19 @@ impl Sim {
             return Some(change);
         }
         let mind = self.ents.brain.get_mut(&id)?;
+        let rescales = mind.sheet.rescales(key)
+            || (mods.iter()).any(|entry| crate::mobs::sheet::rescales(&entry.modifier));
         let change = mind.sheet.set_effect(key, mods);
         mind.ai.set_speed_factor(mind.sheet.movement_factor());
         let most = mind.sheet.most(mind.view.max_health);
         if let Some(vitals) = self.ents.vitals.get_mut(&id) {
-            vitals.follow(most);
+            // One that rescales keeps its share of its most (crate::mobs::sheet::RESCALES_HEALTH).
+            let share = vitals.now() / vitals.max;
+            let rescaled = rescales.then(|| Vitals::born(most * share, most)).flatten();
+            match rescaled {
+                Some(rescaled) if most.is_finite() && most > 0.0 => *vitals = rescaled,
+                _ => vitals.follow(most),
+            }
         }
         Some(change)
     }

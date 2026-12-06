@@ -116,8 +116,9 @@ NM_SOCIAL_LIST:
       kind: list
       items: {kind: struct, message: SOCIAL_ENTRY}
       notes: a wire-31 list of wire-23 SOCIAL_ENTRY structs; the whole body is consumed exactly (OBSERVED)
-  notes: 'INFERRED: a friends list, block list or club roster (low-medium). It holds other players'' names, which SOCIAL_ENTRY
-    marks personal.'
+  notes: 'The friends and ignore list at login (FACT the handler FUN_14024e9e0, which adds each entry and counts the friends;
+    OBSERVED after NM_WORLD_INFO''s frame, in a frame of its own). It holds other players'' names, which SOCIAL_ENTRY marks
+    personal.'
   cite: 'S1: docs/research/s1-gameplay-messages.md section 8.2, docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_USERNAME:
   fields:
@@ -175,9 +176,11 @@ NM_USERNAME:
     section 2.5'
 NM_WORD_LIST:
   fields:
-    - {num: 0, name: word_list, kind: bytes, notes: a 1180-byte serialised struct of five string vectors (OBSERVED)}
+    - {num: 0, name: word_list, kind: bytes, notes: 'a 1180-byte serialised struct of five string vectors, 140 words (OBSERVED;
+        libretrv-world words.rs encodes it)'}
     - {num: 1, name: language, kind: string, notes: a two-letter language code}
-  notes: 'Byte-identical in both logins (OBSERVED). INFERRED: a chat word list or name filter (low-medium).'
+  notes: 'Byte-identical in every login (OBSERVED, 5 of 5). The profanity filter''s words: the client parses them per language
+    and stars them in chat with Settings > Social > Profanity Filter on (FACT FUN_14020c250, FUN_14020b9b0).'
   cite: 'S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_WORLD_INFO:
   fields:
@@ -186,7 +189,8 @@ NM_WORLD_INFO:
       kind: int
       int: i32
       optional: true
-      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: 'a refusal in place of the assignment (FACT FUN_1400fbf70 at login, FUN_1404406a0 at a world change): 1 $WorldFullError,
+        2 $WorldAccessDenied, 3 $ServersLocked, 5 $WorldNotFound, 6 $UnknownUser, 7 $WorldPVPRestricted, else $UnknownFailure'
     - num: 1
       name: address
       kind: string
@@ -229,20 +233,23 @@ NM_WORLD_INFO:
   cite: 'P1/src/auth/auth_handler.cpp:118-126; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.1 and 3.2'
 SOCIAL_ENTRY:
   fields:
-    - {num: 0, name: name, kind: string, sensitive: personal, notes: another player's name}
+    - {num: 0, name: name, kind: string, sensitive: personal, notes: 'the other player''s name; an entry without one is found by f1
+        (FACT FUN_14024f7b0)'}
     - num: 1
       name: id
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: an id of that player; meaning UNKNOWN
+      notes: 'the other player''s social id, the list''s key, sent back in FRIEND_SET_STATE f0 (FACT FUN_14024f7b0, FUN_1403397c0);
+        trvd sends the local account id, the social id of its 0x00 s1 f3 (ours)'
     - num: 2
       name: unknown_2
       kind: string
       optional: true
       sensitive: personal
-      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); kept by the
+        client (FACT FUN_14024f7b0); meaning UNKNOWN
     - num: 3
       name: unknown_3
       kind: int
@@ -252,25 +259,18 @@ SOCIAL_ENTRY:
       notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
         Int64: could be an account or character id, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
         Part B; export_schema.py --social-entry-id)'
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: i32
-      optional: true
-      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
-    - num: 5
-      name: unknown_5
-      kind: string
-      optional: true
-      sensitive: personal
-      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
-    - num: 6
-      name: unknown_6
-      kind: int
-      int: i32
-      optional: true
-      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
-    - {num: 7, name: unknown_7, kind: int, int: i32, optional: true, notes: 1 in every entry (OBSERVED)}
-    - {num: 8, name: unknown_8, kind: int, int: u32, optional: true, notes: 6 in every entry (OBSERVED)}
-  notes: An entry of NM_SOCIAL_LIST, embedded as a wire-23 struct of type 0x0C4FBF93.
+    - {num: 4, name: unknown_4, kind: int, int: i32, optional: true, notes: 'shown as $MasteryRankFormat while online and at
+        least 1 (FACT FUN_14033af50)'}
+    - {num: 5, name: unknown_5, kind: string, optional: true, sensitive: personal, notes: 'the world the player is in, shown in the
+        Friends window (FACT FUN_140338bc0)'}
+    - {num: 6, name: unknown_6, kind: int, int: i32, optional: true, notes: '0 lets the window show JOIN for an online friend
+        (FACT FUN_14033af50)'}
+    - {num: 7, name: unknown_7, kind: int, int: i32, optional: true, notes: '0 online, 1 offline (OBSERVED 1 in every logged-out entry);
+        a friend''s turn to 0 prints $FriendLoggedOnFormat, to 1 $FriendLoggedOffFormat (FACT FUN_14024f7b0)'}
+    - {num: 8, name: unknown_8, kind: int, int: u32, optional: true, notes: '1 incoming request (prompted when it comes alone,
+        FACT FUN_14024e580), 2 outgoing, 3 friend, 4 declined (dropped, $FriendsList_RequestDeclined), 5 removed (dropped), 6
+        ignored (FACT FUN_14024f7b0; OBSERVED 3 and 6)'}
+  notes: An entry of NM_SOCIAL_LIST, embedded as a wire-23 struct of type 0x0C4FBF93, and an update of one entry alone in NET_NM
+    (FACT, the handler FUN_14024e580 on the AS dispatcher). Fields 4 to 8 keep their unknown_ names, as every field the exe adds
+    to a type p1-103-455 names; the notes say what each is.
   cite: 'S1: docs/research/s1-gameplay-messages.md section 8.2'

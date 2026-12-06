@@ -753,6 +753,7 @@ pub fn load_dungeons(
             out_of_the_draw = %out,
             "the adventure worlds hold the kits of world.dungeon_archive"
         );
+        kits = kits.join(outposts_of_archive(root, &pieces));
     }
     let Some(folder) = &config.world.lairs else {
         return Ok(Some(kits));
@@ -1073,6 +1074,27 @@ fn kits_of_archive(
     let refused = refused_names(&failed);
     let kits = Kits::archive(kits, Arc::clone(pieces) as _, live);
     Ok((kits, failed.len() - refused, refused))
+}
+
+/// The outposts biomes.yaml's `dungeons.outposts` names, lone blueprints read in place from the
+/// archive at `root` (`libretrv_world::adventure::dungeons`); one that does not read is warned of
+/// and its biome stands none.
+fn outposts_of_archive(root: &Path, pieces: &Arc<FilePieces>) -> Kits {
+    let mut kits = Vec::new();
+    for (biome, outpost) in Data::builtin().outposts() {
+        let path = root.join(format!("{}.blueprint", outpost.kit));
+        match load_lone(&path, &KitLimits::DEFAULT) {
+            Ok(kit) => kits.push((outpost.kit.clone(), kit, biome)),
+            Err(error) => {
+                warn!(kit = outpost.kit, %error, "an outpost of world.dungeon_archive does not read: its biome stands none");
+            }
+        }
+    }
+    info!(
+        outposts = kits.len(),
+        "the adventure worlds stand world.dungeon_archive's outposts"
+    );
+    Kits::outposts(kits, Arc::clone(pieces) as _)
 }
 
 /// How many of a source's kits that did not read were refused for their names.
@@ -1668,6 +1690,9 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     // The hub's plaza blueprint and the terrain it stands in, for the entry's spawns below.
     let hub_plaza = load_hub_plaza(&config, &install);
     let stamp = hub_plaza.as_ref().and_then(HubPlaza::stamp);
+    // The install's environment blueprints: the hub's generated ground and the adventure worlds
+    // grow them (below).
+    let decorations = load_decorations(&config, &install);
     match (&hub_plaza, &stamp) {
         (Some(_), Some(stamp)) => {
             let [x, y, z] = libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN;
@@ -1749,7 +1774,11 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                         loaded_columns.as_ref().filter(|_| config.world.map_stream),
                         settings,
                         stamp.as_ref(),
-                    ),
+                    )
+                    .map(|model| {
+                        let grown = decorations.as_ref().ok().and_then(Option::as_deref);
+                        model.with_hub_decorations(grown)
+                    }),
                 };
                 match model {
                     Ok(columns) => {
@@ -1878,7 +1907,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     // The adventure worlds' decorations and dungeon kits, read as startup reads them: a folder
     // startup would stop at (world.props, world.dungeons, world.dungeon_archive, world.lairs) is
     // a problem here too. Nothing to read on the placeholder content.
-    match load_decorations(&config, &install) {
+    match decorations {
         Ok(Some(_)) => {
             let _ = writeln!(report, "the adventure worlds' decorations: read");
         }
@@ -1937,6 +1966,35 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
             ),
             Err(error) => problem(&mut report, format!("admin.group: /etc/group: {error}")),
         },
+    }
+    match &config.admin.mod_group {
+        None => {
+            let _ = writeln!(report, "moderator socket: none (admin.mod_group is null)");
+        }
+        Some(group) => match libretrv_admin::access::group_id_by_name(group) {
+            Ok(Some(gid)) => {
+                let _ = writeln!(
+                    report,
+                    "moderator socket {}: group {group} (gid {gid})",
+                    config.admin.mod_socket.display()
+                );
+            }
+            Ok(None) => problem(
+                &mut report,
+                format!("admin.mod_group: no group named {group:?}"),
+            ),
+            Err(error) => problem(&mut report, format!("admin.mod_group: /etc/group: {error}")),
+        },
+    }
+    if !config.admin.moderators.is_empty() {
+        let ids: Vec<String> = (config.admin.moderators.iter())
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            report,
+            "moderation chat commands: on for local accounts {}",
+            ids.join(", ")
+        );
     }
     if config.admin.chat_accounts.is_empty() {
         let _ = writeln!(report, "chat commands: off (admin.chat_accounts is empty)");

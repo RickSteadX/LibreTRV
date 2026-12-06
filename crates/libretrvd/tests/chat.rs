@@ -174,7 +174,11 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
-         !drop <prefab> [count]. {}",
+         !drop <prefab> [count]; moderation: !kick <name> [hub], \
+         !mute <name> <minutes, 0 for good> <reason>, !unmute <name>, \
+         !ban <name> <minutes, 0 for good> <reason>, !unban <name>, \
+         !tradeblock <name> <minutes, 0 for good> <reason>, !tradeunblock <name>, \
+         !note <name> <text>, !record <name>, !reports, !say <text>. {}",
             spawn_names()
         )
     );
@@ -628,6 +632,71 @@ async fn players_hear_each_others_lines_by_channel() {
     }
 }
 
+/// Joins the trade chat channel asked as `asked` and reads the AS's confirmation: "Trade",
+/// "$Channel_Trade".
+async fn join_trade(conn: &mut Client, asked: &str) {
+    conn.send(&global_join(asked)).await;
+    let confirmed = conn.expect(wire::NetNm::TYPE_ID).await;
+    let Ok(wire::NetNmInner::ChannelJoin(join)) =
+        wire::NetNm::from_raw(&confirmed).unwrap().inner()
+    else {
+        panic!("a channel join's confirmation");
+    };
+    let class = join.channel_class.as_deref();
+    assert_eq!(
+        (join.channel_name.as_str(), class),
+        ("Trade", Some("$Channel_Trade"))
+    );
+}
+
+/// A player joins Trade chat (`/join trade`, in any case) and a line there reaches only Trade's
+/// members; `/leave trade` takes a member out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trade_line_reaches_only_the_trade_channels_members() {
+    let harness = Harness::start().await;
+    harness.allow_and_skip(ADMIN, "Alpha").await;
+    harness.allow_and_skip(WATCHER, "Beta").await;
+    harness.allow_and_skip(LATER, "Gamma").await;
+    let mut alpha = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut beta = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    let mut gamma = enter(&harness, LATER, EMAIL_C, 3).await;
+    for player in [&mut alpha, &mut beta, &mut gamma] {
+        expect_arrival(&mut player.world).await;
+        expect_arrival(&mut player.world).await;
+    }
+    join_trade(&mut alpha.as_conn, "trade").await;
+    join_trade(&mut beta.as_conn, "Trade").await;
+    join_global(&mut gamma.as_conn, "Global_Gamma#en").await;
+    alpha.as_conn.send(&chat_line_on("wts", "Trade")).await;
+    for member in [&mut beta, &mut alpha] {
+        let heard = expect_player_line(&mut member.as_conn).await;
+        assert_eq!(heard, said("Alpha", "wts", "Trade"));
+    }
+    // Not a member: Gamma neither hears Trade nor speaks on it.
+    gamma.as_conn.send(&chat_line_on("wtb", "Trade")).await;
+    gamma.as_conn.stays_open(Duration::from_millis(300)).await;
+    let leave = wire::NmChannelLeft {
+        channel_name: "trade".to_owned(),
+        ..Default::default()
+    };
+    beta.as_conn.send(&session_data(leave)).await;
+    let left = beta.as_conn.expect(wire::NetNm::TYPE_ID).await;
+    let Ok(wire::NetNmInner::NmChannelLeft(left)) = wire::NetNm::from_raw(&left).unwrap().inner()
+    else {
+        panic!("a channel leave's confirmation");
+    };
+    assert_eq!(left.channel_name, "Trade");
+    alpha.as_conn.send(&chat_line_on("still", "Trade")).await;
+    let heard = expect_player_line(&mut alpha.as_conn).await;
+    assert_eq!(heard, said("Alpha", "still", "Trade"));
+    for listener in [&mut beta, &mut gamma] {
+        listener
+            .as_conn
+            .stays_open(Duration::from_millis(300))
+            .await;
+    }
+}
+
 /// The admin's commands with the content and mob catalog of the install `TRV_INSTALL` names;
 /// `None`, said, without one.
 async fn install_harness() -> Option<(Harness, Arc<MobCatalog>)> {
@@ -653,7 +722,7 @@ async fn install_harness_in(
     for (mob, refusal) in mobs.refused() {
         eprintln!("{}: {refusal}", mob.name);
     }
-    let harness = Harness::start_with(Options {
+    let mut harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
         mobs: Some(Arc::clone(&mobs)),
         world_content: Some(content),
@@ -661,6 +730,9 @@ async fn install_harness_in(
         ..Options::default()
     })
     .await;
+    // The install's subclass badge and the expertise threads' gates are paid and completed at
+    // the first think; these tests watch the mobs.
+    harness.badges_aside = true;
     Some((harness, mobs))
 }
 

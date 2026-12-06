@@ -78,6 +78,36 @@ pub struct OfficialZone {
     pub f26: f32,
     /// Whether the map draws its dungeons with a marker per level (f29).
     pub two_levels: bool,
+    /// Its invaders (f27), or none.
+    pub invaders: Vec<Invader>,
+    /// What every player in it wears (f28), or nothing ([`crate::zone_effects`]).
+    pub player_effects: Vec<PlayerEffects>,
+}
+
+/// One of a zone's invaders, f27's `InvaderData`: the mob and its tags (OBSERVED, the Uplands'
+/// `npc/giantlands/giant_radiant_admiral` tagged `nokillcredit`; what the client does with it is
+/// UNKNOWN).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invader {
+    /// f0, its prefab.
+    pub npc: String,
+    /// f1.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// One of a zone's f28 objects of the class `playereffects` (FACT, a scheduled event class of the
+/// exe): the effects every player in the zone wears ([`crate::zone_effects`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerEffects {
+    /// f0, effect paths.
+    pub effects: Vec<String>,
+    /// f1, UNKNOWN (OBSERVED false in the Uplands and the tutorial, true for the hubs' welcome-back
+    /// effect).
+    #[serde(default)]
+    pub f1: bool,
 }
 
 impl OfficialZone {
@@ -164,6 +194,10 @@ struct Template {
     two_levels: bool,
     #[serde(default)]
     layers: Vec<String>,
+    #[serde(default)]
+    invaders: Vec<Invader>,
+    #[serde(default)]
+    player_effects: Vec<PlayerEffects>,
 }
 
 fn shown() -> bool {
@@ -227,6 +261,18 @@ impl AdventureWorlds {
         &BUILTIN
     }
 
+    /// Every effect a template's player effects name ([`crate::zone_effects`]), once each.
+    #[must_use]
+    pub fn player_effects(&self) -> Vec<String> {
+        let mut paths: Vec<String> = (self.templates.iter())
+            .flat_map(|template| &template.player_effects)
+            .flat_map(|worn| worn.effects.iter().cloned())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     /// The data of the file's text.
     ///
     /// # Errors
@@ -261,6 +307,8 @@ impl AdventureWorlds {
                 f22: template.f22,
                 f26: template.f26,
                 two_levels: template.two_levels,
+                invaders: template.invaders,
+                player_effects: template.player_effects,
             });
         }
         let listed = |at: &str, rows: &[(String, Mode, i32, i32)]| {

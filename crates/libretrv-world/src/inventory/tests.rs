@@ -940,3 +940,64 @@ mod properties {
         }
     }
 }
+
+/// The event item cleanup takes every stack of a listed prefab and of an Event rule whose event
+/// ended, in every container but the Deleted list, and leaves the rest.
+#[test]
+fn the_event_cleanup_takes_listed_and_ended_event_items() {
+    use libretrv_content::tables::DecayRule;
+    let event = |id: &str| DecayRule {
+        kind: 6,
+        duration: 3.0,
+        quantity: 1,
+        event: Some(id.to_owned()),
+    };
+    let (cake, candy) = ("item/zq_cake", "item/zq_candy");
+    let mut items = vec![def(ORE, "Crafting", true), def(POTION, "Items", true)];
+    for (path, id) in [
+        (cake, "october2026_event_reward"),
+        (candy, "december2026_event_reward"),
+    ] {
+        items.push(ItemDef {
+            decay: vec![event(id)],
+            ..def(path, "Items", true)
+        });
+    }
+    let catalog = ItemCatalog::from_items(items);
+    let ids = ids();
+    let mut inventory = small();
+    put(&mut inventory, ContainerKind::Adventure, 0, POTION, 3, &ids);
+    put(&mut inventory, ContainerKind::Adventure, 1, cake, 2, &ids);
+    put(&mut inventory, ContainerKind::Adventure, 2, candy, 1, &ids);
+    put(
+        &mut inventory,
+        ContainerKind::PersonalChest1,
+        0,
+        cake,
+        5,
+        &ids,
+    );
+    put(&mut inventory, ContainerKind::Adventure, 3, ORE, 7, &ids);
+    put(&mut inventory, ContainerKind::Deleted, 0, POTION, 1, &ids);
+    let expired = Expired {
+        prefabs: [POTION.to_owned()].into(),
+        events: ["october2026_event_reward".to_owned()].into(),
+    };
+
+    let update = inventory.expire(&catalog, &expired);
+    assert_eq!(named(&update, ContainerKind::Adventure), [0, 1]);
+    assert_eq!(named(&update, ContainerKind::PersonalChest1), [0]);
+    let held = |kind, slot| at(&inventory, kind, slot).map(|(_, count)| count);
+    assert_eq!(
+        held(ContainerKind::Adventure, 2),
+        Some(1),
+        "an event still on"
+    );
+    assert_eq!(held(ContainerKind::Adventure, 3), Some(7));
+    assert_eq!(
+        held(ContainerKind::Deleted, 0),
+        Some(1),
+        "the Deleted list kept"
+    );
+    assert!(inventory.expire(&catalog, &Expired::default()).is_empty());
+}

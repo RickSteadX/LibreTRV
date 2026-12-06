@@ -244,7 +244,11 @@ pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
 ///
 /// [`WorldError`] when one of its tables cannot be read.
 pub fn of_install(install: &Install) -> Result<Arc<WorldContent>, WorldError> {
-    Ok(Arc::new(WorldContent::from_install(install, LOCALE)?))
+    // The effects the calendar puts on players, which nothing else of the world reaches.
+    let calendar = crate::world::content::CalendarData::builtin().effects();
+    Ok(Arc::new(WorldContent::from_install_with(
+        install, LOCALE, calendar,
+    )?))
 }
 
 #[cfg(test)]

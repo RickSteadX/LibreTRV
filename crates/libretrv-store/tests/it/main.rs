@@ -7,6 +7,7 @@ mod import_state;
 mod items;
 mod merge_policy;
 mod objects;
+mod operations;
 mod persistence;
 mod reset;
 mod trading;

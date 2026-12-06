@@ -7,9 +7,10 @@ use libretrv_content::dungeon::{Kit, KitKind, PieceShape};
 
 use super::{MAP_RINGS, Refusal, far_apart, site_count, unit, weighted};
 use crate::adventure::AdventureGround;
+use crate::adventure::tests::made_up_kits_named;
 use crate::adventure::tests::{ground, made_up_kits};
 use crate::data::{Data, DungeonRow, SkullShares};
-use crate::dungeons::{Kits, PlacedDungeon};
+use crate::dungeons::{KitClass, Kits, PlacedDungeon};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, ZoneLevel};
 use crate::zones::Hex;
@@ -25,6 +26,7 @@ fn row(lairs: Vec<f64>, large: f64, density: f64) -> DungeonRow {
         mobs: true,
         density,
         skulls: SkullShares::NONE,
+        outposts: Vec::new(),
     }
 }
 
@@ -123,4 +125,59 @@ fn a_hex_draws_its_rows_sites_density_times() {
     let mean = sites.iter().sum::<u64>() as f64 / sites.len() as f64;
     assert!((mean - 1.875).abs() < 0.08, "{mean}");
     assert!(sites.iter().all(|&n| n <= 6));
+}
+
+#[test]
+fn an_uplands_hex_stands_its_shroom_outposts_on_their_levels() {
+    // The made-up room as the giantlands' lair and as its two outposts, the outposts' plug two
+    // cells over their blueprints' origin.
+    let rooms = made_up_kits_named(&["giantlands"]);
+    let outpost = |name: &str| {
+        let mut kit = Kit::clone(&rooms.list()[0]);
+        let shape = PieceShape::clone(&kit.pieces[0].shape);
+        let plug = libretrv_content::dungeon::Joint {
+            pos: [0, 2, 0],
+            ..shape.plug
+        };
+        kit.pieces[0].shape = Arc::new(PieceShape { plug, ..shape });
+        (format!("shrine/giantlands/{name}"), kit, Biome::Giantlands)
+    };
+    let names = [
+        "e_giantlands_outpost_shroom_topside",
+        "e_giantlands_outpost_shroom_underside",
+    ];
+    let outposts = Kits::outposts(names.map(outpost).into(), Arc::clone(rooms.source()));
+    let g = ground(15, 0xdead_beef).with_dungeons(rooms.join(outposts));
+    let (mut hexes, mut tops, mut unders) = (0, 0, 0);
+    for hex in (1..=8).flat_map(|ring| g.spawn_hex().ring(ring)) {
+        let zone = g.zone_of(hex).map(|zone| &g.recipe().zones[zone]);
+        let uplands = zone.is_some_and(|zone| zone.two_levels());
+        hexes += usize::from(uplands);
+        for dungeon in g.dungeons_of(hex).iter() {
+            if dungeon.class != KitClass::Outpost {
+                continue;
+            }
+            assert!(uplands, "{hex:?}: an outpost outside the Uplands");
+            let top = dungeon.kit.name.ends_with("topside");
+            // Each on its own level: the plates over 100, the floor under them.
+            assert_eq!(dungeon.upper(), top, "{}", dungeon.kit.name);
+            assert_eq!(dungeon.floor() > 100, top, "{:?}", dungeon.origin);
+            // Its map record at its blueprint's origin (OBSERVED, 42 of 42).
+            let [x, y, z] = dungeon.origin;
+            let turned = dungeon.layout.placed[0].offset;
+            assert_eq!(dungeon.record_spot(), [x + turned[0], y - 2, z + turned[2]]);
+            (tops, unders) = (tops + usize::from(top), unders + usize::from(!top));
+        }
+    }
+    // About a quarter of the hexes stand one on the plates and half one on the floor; a point
+    // the ground refuses leaves a few out.
+    assert!(hexes >= 12, "{hexes} Uplands hexes");
+    assert!(
+        tops >= 1 && tops * 4 <= hexes + 4,
+        "{tops} topside of {hexes}"
+    );
+    assert!(
+        unders * 4 >= hexes && unders * 2 <= hexes + 4,
+        "{unders} underside of {hexes}"
+    );
 }

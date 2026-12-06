@@ -17,7 +17,10 @@
 //!   attached one ([`FamiliarForm::Attached`]) never moves and stays through its player's death
 //!   (OBSERVED, 9 lives; the death INFERRED).
 //! - An ally lives on its instance's component stores (`entities.rs`), in its players' session
-//!   order, never flown, capped, hit or given effects.
+//!   order, never flown, capped or hit. It holds the tag `playerally` and holds effects a finder of
+//!   allies puts on it (`ability_entities::finder`): Ally Up's resize, told as a mob's
+//!   ([`WorldEvent::Scaled`], also to a player who comes later), which ends with it, a remade one
+//!   coming at its own size (ours).
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -435,6 +438,13 @@ impl Sim {
         gone.into_iter().chain([born]).collect()
     }
 
+    /// The player whose follower `id` is, its owner.
+    pub(crate) fn ally_owner(&self, id: EntityId) -> Option<EntityId> {
+        let mut players = self.players.values();
+        let owner = players.find(|player| player.followers().any(|follower| follower == id));
+        owner.map(|player| player.entity)
+    }
+
     /// The ally of `session`'s player as it is at `now`, if it has one.
     pub(crate) fn ally_of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
         let player = self.players.get(&session)?;
@@ -456,7 +466,8 @@ impl Sim {
     }
 
     /// Every follower as `to` is shown it at `now`, in its player's session order: its spawn where
-    /// it is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`].
+    /// it is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`], then
+    /// for one its effects resized its size ([`WorldEvent::Scaled`]).
     pub(crate) fn show_allies(&self, to: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut shown = Vec::new();
         let views = self.players.values().flat_map(|player| {
@@ -473,8 +484,13 @@ impl Sim {
                 pace: follow.pace,
                 was: SPAWN_PACE,
             });
+            let factor = self.size_factor(view.ally);
+            let grown = (factor != 1.0)
+                .then(|| self.scaled(view.ally, factor))
+                .flatten();
             shown.push(Outgoing::new(to, WorldEvent::AllySpawned(view)));
             shown.extend(leg.map(|leg| Outgoing::new(to, leg)));
+            shown.extend(grown.map(|grown| Outgoing::new(to, grown)));
         }
         shown
     }

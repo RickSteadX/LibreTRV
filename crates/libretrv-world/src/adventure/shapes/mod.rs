@@ -272,6 +272,16 @@ impl LiquidKind {
         }
     }
 
+    /// Its name, data/liquids.yaml's row's.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Water => "water",
+            Self::Lava => "lava",
+            Self::Plasma => "plasma",
+            Self::Chocolate => "chocolate",
+        }
+    }
+
     pub(crate) fn bits(self) -> u8 {
         match self {
             Self::Water => 0,

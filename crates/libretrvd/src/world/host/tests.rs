@@ -1636,6 +1636,7 @@ fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
         floor: 2,
         difficulty: Difficulty::Normal,
         seconds: Some(80.0),
+        flawless: false,
     };
     let cleared = Outgoing {
         to: SessionId(1),
@@ -2235,6 +2236,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
             position: Position::new(at[0], at[1], at[2]),
             players: 2,
             objects: 0,
+            strikes: 0,
         })
     );
 
@@ -3701,9 +3703,9 @@ fn crafting_fields(update: &RawMessage) -> Vec<(u64, libretrv_entity::Val)> {
         .collect()
 }
 
-/// The live events at an entry are the captured ones brought up to it: on 2026-12-05 the week's
-/// Chaos Chest is the Chaos Crafter's next item, after the weeks the captures show, and its recipe
-/// crafts then, not the week before.
+/// The live events at an entry are the captured ones brought up to it: on 2026-12-10 the week's
+/// Chaos Chest is the Chaos Crafter's next item, after the weeks the captures show (tf's of 12-01
+/// the last), and its recipe crafts then, not the weeks before.
 #[test]
 fn the_weeks_chaos_chest_is_live_and_its_recipe_crafts() {
     use crate::world::content::live_events_testing::{body, event, lists, null};
@@ -3779,9 +3781,20 @@ fn the_weeks_chaos_chest_is_live_and_its_recipe_crafts() {
     assert_eq!(lists[1], [carpet]);
     assert_eq!(held(&f), (1, 0), "refused: its event never ran");
 
-    // Saturday 2026-12-05: the Chaos Crafter's first item, after the Megacore's week.
+    // Saturday 2026-12-05: the week tf shows, the Royal Goldfish's.
     let lists = craft(&mut f, DEC_1 + 4 * 86_400_000 + 3_600_000).unwrap();
-    let live = (goldfish.to_owned(), DEC_1, DEC_1 + WEEK);
+    let royal = (
+        "chaos_chest_pet_goldfish_royal".to_owned(),
+        DEC_1,
+        DEC_1 + WEEK,
+    );
+    assert_eq!(lists[1], [royal], "the events on");
+    assert_eq!(held(&f), (1, 0), "refused: its event is not on");
+
+    // Thursday 2026-12-10: the Chaos Crafter's first item, after the weeks seen.
+    let thursday = DEC_1 + WEEK + 2 * 86_400_000 + 3_600_000;
+    let lists = craft(&mut f, thursday).unwrap();
+    let live = (goldfish.to_owned(), DEC_1 + WEEK, DEC_1 + 2 * WEEK);
     assert_eq!(lists[1], std::slice::from_ref(&live), "the events on");
     assert_eq!(lists[0], [(String::new(), 0, 0), live], "the Welcome slots");
     let past: Vec<(&str, i64)> = lists[2]
@@ -3794,6 +3807,7 @@ fn the_weeks_chaos_chest_is_live_and_its_recipe_crafts() {
         "chaos_chest_pet_caterpillar_duck",
         "chaos_chest_mount_carpet_ace",
         megacore,
+        "chaos_chest_pet_goldfish_royal",
     ]);
     let weeks = (0..).map(|week| CAPTURED + week * WEEK);
     assert_eq!(
@@ -3802,6 +3816,31 @@ fn the_weeks_chaos_chest_is_live_and_its_recipe_crafts() {
         "the weeks that ran"
     );
     assert_eq!(held(&f), (0, 1), "made: its event is on");
+
+    // The Chaos Forge's weekly event switched on: this week's from Monday 11:00 UTC, after the
+    // events on, its own section {0: 3}; a forging goes by it.
+    assert_eq!(f.host.chaos_event(), None);
+    f.host.set_chaos_forge_event(true);
+    let body = f.host.live_events_body(start).unwrap();
+    let on = crate::world::content::live_events_testing::lists(&body);
+    let monday = DEC_1 + WEEK - 86_400_000;
+    let forge = (
+        "itemupgradepicknewstats_weekly".to_owned(),
+        monday,
+        monday + WEEK,
+    );
+    let chest = (goldfish.to_owned(), DEC_1 + WEEK, DEC_1 + 2 * WEEK);
+    assert_eq!(on[1], [chest, forge]);
+    assert_eq!(f.host.chaos_event(), Some(3));
+    use libretrv_content::binfab::{self, Value};
+    let doc = binfab::parse_sections(&body);
+    let Some(Value::Map { entries, .. }) = doc.sections[0].get(1) else {
+        panic!("no f1");
+    };
+    let Some((_, Value::Sections(sections))) = entries.last() else {
+        panic!("not the event's sections");
+    };
+    assert_eq!(sections[1].get(0), Some(&Value::Varint(6)), "x 3, zigzag");
 }
 
 /// A craft starts at the next tick and ends with its notice, as S1's portal craft did.
@@ -6068,12 +6107,20 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         "the hidden puppet was not hit"
     );
 
-    // More hits until a death (docs/research/ps4-stub.md section 4): Bob's own client gets the
-    // hit, then the dying effects, its death screen, OnPlayerDeath and the death update; Alice the
-    // hit with her numbers, then the dying effects, OnPlayerDeath and the shared part of the
+    // More hits until a death (OBSERVED PC, the club world): Bob's own client gets the hit, then
+    // the dying effects, OnPlayerDeath, his tombstone's spawn and the death update, no death
+    // screen event; Alice the hit with her numbers, then the same with the shared part of the
     // update. The save before it is the next test's. Each hit comes past the last one's hit
     // window.
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    let spawned = format!("0x{:08X}", wire::WorldSpawnEntity::TYPE_ID);
+    let gone = format!("0x{:08X}", wire::WorldEntityPosition::TYPE_ID);
+    let died_frame = [
+        "PlayDyingEffects",
+        "OnPlayerDeath",
+        spawned.as_str(),
+        update.as_str(),
+    ];
     let (mut died, mut at) = (false, now);
     for _ in 0..10 {
         at += tuning().combat.hit_window;
@@ -6086,64 +6133,55 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
                 ["SetHealthLocal", "DamageReceived", "CancelFishing"]
             );
             assert_eq!(set_health(&frames[0][0]), Some((42, 0)));
-            assert_eq!(
-                names(&frames[1]),
-                [
-                    "PlayDyingEffects",
-                    "ShowDeathUI",
-                    "OnPlayerDeath",
-                    update.as_str()
-                ]
-            );
+            assert_eq!(names(&frames[1]), died_frame);
             let seen = drain_frames(&mut to_alice);
             assert_eq!(seen.len(), 2);
-            assert_eq!(
-                names(&seen[1]),
-                ["PlayDyingEffects", "OnPlayerDeath", update.as_str()]
-            );
+            assert_eq!(names(&seen[1]), died_frame);
             died = true;
             break;
         }
         drain(&mut to_alice);
     }
     assert!(died, "no death within ten hits");
-    // His respawn waits for its gate.
-    f.host.respawn(SessionId(2));
-    assert!(drain(&mut to_bob).is_empty());
-    f.host
-        .think(&mut f.store, at + tuning().combat.respawn_delay);
-    // His death's counters aside.
-    let mut opened = drain_frames(&mut to_bob);
-    opened.retain(|frame| !frame.iter().all(counters_told));
-    assert_eq!(opened.len(), 1);
-    assert_eq!(names(&opened[0]), [update.as_str()]);
-    assert!(
-        drain(&mut to_alice).iter().all(|message| message.type_id
-            != wire::WorldEntityUpdate::TYPE_ID
-            || message.field(0).and_then(|f| f.value.as_int()) != Some(42)),
-        "only Bob hears of his gate"
-    );
-    // His respawn: Bob's client goes to the spawn and lives again; Alice sees him live again.
+    // His gate stays open: the next tick tells him nothing of it.
+    f.host.think(&mut f.store, at + mobs::TICK);
+    let mut ticked = drain_frames(&mut to_bob);
+    ticked.retain(|frame| !frame.iter().all(counters_told));
+    assert!(ticked.is_empty(), "{ticked:?}");
+    drain(&mut to_alice);
+    // His respawn, in three frames: the gate's f0 back; the tombstone gone and the teleport; he
+    // lives again, his mask put back and his health bar full. Alice sees him live again and the
+    // tombstone go.
     f.host.respawn(SessionId(2));
     let back = drain_frames(&mut to_bob);
-    assert_eq!(back.len(), 1);
+    let back: Vec<Vec<String>> = back.iter().map(|frame| names(frame)).collect();
     assert_eq!(
-        names(&back[0]),
+        back,
         [
-            update.as_str(),
-            "TeleportTo",
-            update.as_str(),
-            "OnPlayerResurrect",
-            "SetHealthLocal",
-            update.as_str(),
-            "ShowDeathUI",
-            update.as_str()
+            vec![update.clone()],
+            vec![gone.clone(), "TeleportTo".to_owned()],
+            vec![
+                "OnPlayerResurrect".to_owned(),
+                "SetHealthLocal".to_owned(),
+                update.clone(),
+                update.clone()
+            ],
         ]
     );
-    assert_eq!(set_health(&back[0][4]), Some((42, 1000)));
+    let seen: Vec<Vec<String>> = drain_frames(&mut to_alice)
+        .iter()
+        .map(|frame| names(frame))
+        .collect();
     assert_eq!(
-        names(&drain_frames(&mut to_alice).remove(0)),
-        ["OnPlayerResurrect", update.as_str(), update.as_str()]
+        seen,
+        [
+            vec![
+                "OnPlayerResurrect".to_owned(),
+                update.clone(),
+                update.clone()
+            ],
+            vec![gone.clone()],
+        ]
     );
 
     // The switch is stored: a restarted host has it.
@@ -6418,6 +6456,8 @@ fn place(pos: [i32; 3]) -> BuildRequest {
     BuildRequest::Place {
         pos,
         item: bytes::Bytes::from_static(PLAZA_ITEM.as_bytes()),
+        to: None,
+        tool: 0,
     }
 }
 
@@ -6532,6 +6572,8 @@ fn placed_and_broken_blocks_reach_every_player_and_refusals_only_the_editor() {
         BuildRequest::Place {
             pos: [64, 85, 66],
             item: bytes::Bytes::from_static(b"placeable/crafting/forge_basic"),
+            to: None,
+            tool: 0,
         },
         now,
     );
@@ -7085,6 +7127,8 @@ fn placing_takes_from_the_build_bag_and_an_owners_object_comes_back() {
     let block = |pos| BuildRequest::Place {
         pos,
         item: bytes::Bytes::from_static(blue.as_bytes()),
+        to: None,
+        tool: 0,
     };
 
     // Placing the primal takes it from the build bag in one delta; with none left the next is
@@ -9042,6 +9086,305 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
     interact(&mut f, alice_s, celestial, 10);
     buy(&mut f, alice_s);
     assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+}
+
+/// Murkwater Mark's and Freshwater Fran's offers (data/merchants.yaml): a daily one (f10 1) whose
+/// captured f11 names a past day counts under today's daily key, up to its limit, and sells again
+/// after the next 11:00 UTC reset; one sold under a live event (f5) is refused while the event is
+/// not on, as it is with the live events off.
+#[test]
+fn a_daily_offer_sells_again_after_the_reset_and_an_event_offer_waits_for_its_event() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+    use libretrv_entity::{Body, EntityBuilder, Obj, Val};
+    use libretrv_world::inventory::ContainerKind;
+
+    const MARKS: &str = "item/currency/progression/fishing_coin";
+    const LURE: &str = "item/consumable/lure";
+    const OWN: &str = "lures_limit";
+    let mark = 900_011_u64;
+    let offer = |own: &str, reset: i64, event: &str| {
+        let requirement = Obj::new()
+            .with(0, Val::Str("none".into()))
+            .with(1, Val::Obj(Obj::new()));
+        Obj::new()
+            .with(0, Val::Str(LURE.into()))
+            .with(1, Val::Int(1))
+            .with(2, Val::Str(MARKS.into()))
+            .with(3, Val::Int(10))
+            .with(5, Val::Str(event.into()))
+            .with(6, Val::Str(own.into()))
+            .with(10, Val::Int(reset))
+            .with(11, Val::Str(format!("{own}-2026-10-22-DailyReset")))
+            .with(17, Val::Obj(requirement))
+    };
+    let limit = Val::Obj(Obj::new().with(0, Val::Int(1)));
+    let catalog = Obj::new()
+        .with(
+            0,
+            Val::List(vec![
+                Val::Obj(offer(OWN, 1, "")),
+                Val::Obj(offer("orders", 1, "lava_fishing_dailies")),
+            ]),
+        )
+        .with(
+            1,
+            Val::StrMap(vec![(format!("{OWN}-2026-10-22-DailyReset"), limit)]),
+        )
+        .with(4, Val::Int(-1));
+    let mut store = Body::new(0x218).unwrap();
+    store
+        .set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))
+        .unwrap();
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str("npc/spirittank_fishing_hub".into()))
+        .unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(mark).unwrap());
+    entity.push(&own).push(&store);
+    let spawn = wire::WorldSpawnEntity {
+        entity_id: Some(mark),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+    let item = |path: &str| ItemDef {
+        category: "Currency".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(LURE), item(MARKS)]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    // 2026-12-06 10:00 UTC, an hour before the daily reset.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_796_551_200_000);
+    let alice = f.account("Alice");
+    let held = libretrv_store::ItemRow {
+        container: ContainerKind::Currency.index(),
+        slot: 0,
+        prefab: MARKS.into(),
+        count: 100,
+        data: None,
+    };
+    f.store.items().write(alice, &[held], &[]).unwrap();
+    let alice_s = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let subject = i64::try_from(mark).unwrap();
+    f.host.world_interaction(&mut f.store, alice_s, subject, 1);
+    drain(&mut to_alice);
+    let marks = |f: &Fixture| {
+        let inventory = f.host.registry().inventory(alice_s).unwrap();
+        inventory.crafting_count(MARKS)
+    };
+    let mut buy = |f: &mut Fixture, at| {
+        f.host.purchase(&mut f.store, alice_s, 0, at);
+        let frames = drain_frames(&mut to_alice);
+        frames.last().and_then(|frame| frame.last().cloned())
+    };
+    let answer = |at, ok| Some(protocol::purchase_completed(41, at, ok));
+
+    assert_eq!(buy(&mut f, 0), answer(0, true));
+    assert_eq!(buy(&mut f, 0), answer(0, false));
+    assert_eq!(buy(&mut f, 1), answer(1, false));
+    assert_eq!(marks(&f), 90);
+    let counts = &f.host.members[&alice_s].npc_purchases;
+    assert_eq!(counts.get(&format!("{OWN}-2026-12-6-DailyReset")), Some(&1));
+    // 11:01 UTC: the next day's key, sold again.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_796_554_860_000);
+    assert_eq!(buy(&mut f, 0), answer(0, true));
+    assert_eq!(marks(&f), 80);
+}
+
+/// A limited offer of the Radiant merchant's kind (monthly, f10 3) sells up to its limit under
+/// its month's key, the date unpadded, refuses the next buy and sells again after the monthly
+/// reset; a cubit offer of its NPC store book (f9, f15 2) sells through the store only while its
+/// merchant is open, takes its cubits from the wallet, counts under its week's key in 0xA6 f15 and
+/// refuses past its weekly limit; once the client has loaded, the store gets its catalogs with
+/// this period's keys, then `OnDailyReset`.
+#[test]
+fn a_limited_offer_sells_to_its_limit_until_the_reset_and_a_cubit_offer_takes_cubits() {
+    use crate::world::content::{Catalog, PlayerBuilder, PurchaseRefusal, StoreData};
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+    use libretrv_entity::{Body, ComponentView, EntityBuilder, Obj, Val};
+    use libretrv_store::Currency;
+    use libretrv_world::inventory::ContainerKind;
+
+    const COIN: &str = "item/currency/coin_radiant";
+    const CACHE: &str = "item/lootbox/dragon/generic_greater_notrade";
+    const KEY: &str = "item/key/gearcrafting";
+    const PRODUCT: &str = "NPC_ITEM_CRAFTING_GEARCRAFTING_KEY_POINTS";
+    let merchant = 900_021_u64;
+    let none = || {
+        let none = Obj::new().with(0, Val::Str("none".into()));
+        Val::Obj(none.with(1, Val::Obj(Obj::new())))
+    };
+    // As the October hub entry holds them: the Radiant's dragon cache and the gearcrafting key.
+    let cache = Obj::new()
+        .with(0, Val::Str(CACHE.into()))
+        .with(1, Val::Int(1))
+        .with(2, Val::Str(COIN.into()))
+        .with(3, Val::Int(1))
+        .with(6, Val::Str("dragoncache_limit".into()))
+        .with(10, Val::Int(3))
+        .with(
+            11,
+            Val::Str("dragoncache_limit-2026-11-1-MonthlyReset".into()),
+        )
+        .with(17, none());
+    let key = Obj::new()
+        .with(0, Val::Str(KEY.into()))
+        .with(1, Val::Int(1))
+        .with(3, Val::Int(4_000))
+        .with(6, Val::Str("gearcrafting_key_weekly".into()))
+        .with(9, Val::Str(PRODUCT.into()))
+        .with(10, Val::Int(2))
+        .with(
+            11,
+            Val::Str("gearcrafting_key_weekly-2026-10-26-WeeklyReset".into()),
+        )
+        .with(15, Val::Int(2))
+        .with(17, none());
+    let limit = |n| Val::Obj(Obj::new().with(0, Val::Int(n)));
+    let limits = vec![
+        ("dragoncache_limit".to_owned(), limit(2)),
+        (
+            "dragoncache_limit-2026-11-1-MonthlyReset".to_owned(),
+            limit(2),
+        ),
+        ("gearcrafting_key_weekly".to_owned(), limit(1)),
+    ];
+    let catalog = Obj::new()
+        .with(0, Val::List(vec![Val::Obj(cache), Val::Obj(key)]))
+        .with(1, Val::StrMap(limits))
+        .with(4, Val::Int(-1));
+    let mut store = Body::new(0x218).unwrap();
+    store
+        .set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))
+        .unwrap();
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str("npc/hub/merchant_gearcrafting".into()))
+        .unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(merchant).unwrap());
+    entity.push(&own).push(&store);
+    let spawn = wire::WorldSpawnEntity {
+        entity_id: Some(merchant),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+    let item = |path: &str| ItemDef {
+        category: "Currency".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(COIN), item(CACHE), item(KEY)]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let (data, world) = (StoreData::builtin(), f.host.registry().content());
+    let catalog = Catalog::load(class_page(), data, world, &PlayerBuilder::synthetic()).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    // Sunday 2026-12-06 12:00 UTC: the next monthly reset is 2027-01-01's, the weekly 12-07's.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_796_558_400_000);
+    let alice = f.account("Alice");
+    let coins = libretrv_store::ItemRow {
+        container: ContainerKind::Currency.index(),
+        slot: 0,
+        prefab: COIN.into(),
+        count: 3,
+        data: None,
+    };
+    f.store.items().write(alice, &[coins], &[]).unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    (f.store
+        .wallets()
+        .grant(admin, alice, Currency::Cubits, 8_000))
+    .unwrap();
+    let alice_s = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let cubits = |f: &mut Fixture| f.store.wallets().get(alice).unwrap().cubits;
+    let held = |f: &Fixture, prefab| {
+        let inventory = f.host.registry().inventory(alice_s).unwrap();
+        inventory.crafting_count(prefab)
+    };
+    let buy_key = |f: &mut Fixture| {
+        let at = (PRODUCT.as_bytes(), b"TWP".as_slice());
+        f.host.buy(&mut f.store, alice_s, at, Instant::now()).err()
+    };
+    let count = |f: &Fixture, key: &str| f.host.members[&alice_s].npc_purchases.get(key).copied();
+    const MONTH: &str = "dragoncache_limit-2027-1-1-MonthlyReset";
+    const WEEK: &str = "gearcrafting_key_weekly-2026-12-7-WeeklyReset";
+
+    // The book's product does not sell with no merchant open.
+    assert_eq!(buy_key(&mut f), Some(PurchaseRefusal::ProductNotFound));
+    assert_eq!(cubits(&mut f), 8_000);
+    let subject = i64::try_from(merchant).unwrap();
+    f.host.world_interaction(&mut f.store, alice_s, subject, 1);
+    drain(&mut to_alice);
+    let buy = |f: &mut Fixture, to_alice: &mut OutboxReader| {
+        f.host.purchase(&mut f.store, alice_s, 0, 0);
+        let frames = drain_frames(to_alice);
+        frames.last().and_then(|frame| frame.last().cloned())
+    };
+    let answer = |ok| Some(protocol::purchase_completed(41, 0, ok));
+
+    // Two caches this month, the third refused.
+    assert_eq!(buy(&mut f, &mut to_alice), answer(true));
+    assert_eq!(buy(&mut f, &mut to_alice), answer(true));
+    assert_eq!(buy(&mut f, &mut to_alice), answer(false));
+    assert_eq!((held(&f, COIN), held(&f, CACHE)), (1, 2));
+    assert_eq!(count(&f, MONTH), Some(2));
+
+    // The key for 4,000 cubits, counted this week; the second is past the weekly limit.
+    assert_eq!(buy_key(&mut f), None);
+    assert_eq!((cubits(&mut f), held(&f, KEY)), (4_000, 1));
+    assert_eq!(count(&f, WEEK), Some(1));
+    assert_eq!(buy_key(&mut f), Some(PurchaseRefusal::NotAllowed));
+    assert_eq!((cubits(&mut f), held(&f, KEY)), (4_000, 1));
+
+    // Loaded, the store's offers carry this period's keys, then its reset.
+    drain(&mut to_alice);
+    f.host.client_loaded(alice_s);
+    let told = drain(&mut to_alice);
+    let reset = protocol::npc_store_event(merchant, "OnDailyReset", "");
+    let at = told.iter().position(|message| *message == reset).unwrap();
+    let bodies = deltas(&told[..at], merchant, 0x218);
+    let view = ComponentView::parse_delta(0x218, &bodies[0]).unwrap();
+    let Some(Val::List(catalogs)) = view.get(1, 0) else {
+        panic!("no catalogs");
+    };
+    let Val::Obj(catalog) = &catalogs[0] else {
+        panic!("not a catalog");
+    };
+    let Some(Val::List(offers)) = catalog.get(0, 0) else {
+        panic!("no offers");
+    };
+    let keys: Vec<_> = (offers.iter())
+        .map(|offer| match offer {
+            Val::Obj(offer) => offer.get(0, 11).cloned(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [Some(Val::Str(MONTH.into())), Some(Val::Str(WEEK.into()))]
+    );
+
+    // After the monthly reset (2027-01-01 11:01 UTC) the cache sells again, the past keys gone.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_798_801_260_000);
+    assert_eq!(buy(&mut f, &mut to_alice), answer(true));
+    let counts = &f.host.members[&alice_s].npc_purchases;
+    let held: Vec<_> = counts.iter().map(|(key, n)| (key.as_str(), *n)).collect();
+    assert_eq!(held, [("dragoncache_limit-2027-2-1-MonthlyReset", 1)]);
 }
 
 #[test]
@@ -12075,6 +12418,81 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     }
 }
 
+/// A two-headed dragon puts both its heads on its rider's bar in flight, each bound at its own slot
+/// type (FACT, the install's `dragon_twoheads_*`: the red head at 35, the blue at 29, both of
+/// kind 2), and takes both off at its landing.
+#[test]
+fn a_two_headed_dragon_puts_both_heads_on_its_riders_bar() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use libretrv_content::tables::{AbilityUses, IDENTITY_COMPONENT, ItemCatalog, ItemDef};
+    use libretrv_content::tables::{MOUNT_DATA_COMPONENT, MountAccessory, Prefabs, prefab_key};
+    use libretrv_entity::{Change, ComponentView, Val};
+    const RED: &str = "abilities/zq/red_head";
+    const BLUE: &str = "abilities/zq/blue_head";
+    let (mut f, _, _, _, _) = engine_fixture_with(|path, content| {
+        let prefabs = content.prefabs.iter().cloned().chain([wearing_bullet()]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        let uses = [engine_cast(path), zq_launcher(RED), zq_launcher(BLUE)];
+        content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+        let head = |slot_type, prefab: &str, stands_for| MountAccessory {
+            slot_type,
+            attach_point: "AP_head".into(),
+            prefab: prefab.into(),
+            stands_for,
+            kind: protocol::WINGS_KIND,
+        };
+        let dragon = ItemDef {
+            components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+            accessories: vec![head(35, RED, 1), head(29, BLUE, 17)],
+            ..ItemDef::new(&format!("collections/mount/{SYNTHETIC_MARK}_1"))
+        };
+        content.items = ItemCatalog::from_items(vec![dragon]).into();
+    });
+    f.step(1, [40.0, 0.0, 0.0]);
+    wear_and_changes(&mut f, 1);
+    let riding = |kind| crate::world::actions::Riding {
+        slot: Some(12),
+        kind,
+        shown: Some(12),
+        joins: true,
+    };
+    assert!(f.host.ride(&mut f.store, SessionId(1), riding(0)).is_none());
+    let [mine, _] = f
+        .host
+        .ride(&mut f.store, SessionId(1), riding(protocol::WINGS_KIND))
+        .unwrap();
+    let components = update_components(&mine);
+    let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
+    let entries = bar.patch(0, 0).unwrap().entries;
+    let held: Vec<(u64, String)> = (entries.iter())
+        .filter_map(|(slot, change)| match change {
+            Change::Update(Val::Obj(held)) => match held.get(0, 0) {
+                Some(Val::Prefab { path, .. }) => Some((*slot, path.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let paths: Vec<&str> = held.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths, [prefab_key(RED), prefab_key(BLUE)]);
+    let bound = ComponentView::parse_delta(0x84, &components[1].1).unwrap();
+    let mut bound = bound.patch(0, 0).unwrap().entries;
+    bound.sort_by_key(|(slot_type, _)| *slot_type);
+    let global = |k: usize| Change::Update(Val::Int(400 + i64::try_from(held[k].0).unwrap()));
+    assert_eq!(bound, [(29, global(1)), (35, global(0))]);
+    // Its landing takes both off and unbinds both.
+    let [mine, _] = f.host.ride(&mut f.store, SessionId(1), riding(0)).unwrap();
+    let components = update_components(&mine);
+    let bound = ComponentView::parse_delta(0x84, &components[1].1).unwrap();
+    let unbound = bound.patch(0, 0).unwrap().entries;
+    assert!(
+        unbound
+            .iter()
+            .all(|(_, change)| *change == Change::Update(Val::Int(-1)))
+    );
+    assert_eq!(unbound.len(), 2);
+}
+
 /// A conveyance's launcher fires as its rider plays it, on a mount or a boat, and never on foot.
 #[test]
 fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
@@ -13126,7 +13544,8 @@ impl Game {
         let content = f.host.registry.content();
         let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
         Self {
-            engine: EngineAbilities::of(abilities, prefabs, items),
+            engine: EngineAbilities::of(abilities, prefabs, items)
+                .with_forms(&content.forms, abilities),
             clock: WorldClock::new(base),
             objects: Default::default(),
             blocks: Default::default(),
@@ -13155,6 +13574,7 @@ impl Game {
             prefabs: &self.prefabs,
             lootboxes: &self.lootboxes,
             recipes: &self.recipes,
+            loot_tags: libretrv_world::loot_tags::LootTags::builtin(),
             engine: &self.engine,
             component,
             catalog: None,
@@ -13218,6 +13638,9 @@ impl PickerClient {
         }
         if let Some(riding) = answer.riding {
             f.host.ride(&mut f.store, SessionId(1), riding);
+        }
+        if let Some(slot) = answer.mount_refused {
+            f.host.mount_refused(&mut f.store, SessionId(1), slot);
         }
         f.host.drain_inbox(&mut f.store, SessionId(1));
         answer
@@ -15479,6 +15902,9 @@ fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_sha
     let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(more, Vec::new(), |c| {
         c.channels = ClassChannels::from_iter([((FLAME.to_owned(), "zq.gsf".to_owned()), path)])
             .with_set("bard", "zq.gsf");
+        // The mobs stand their first quarter second, which the landings' timing below holds.
+        let data = (*c.data).clone().with_mob_wake(Duration::from_millis(250));
+        c.data = Arc::new(data);
         let dragonpower = FuelDef {
             max: 6.0,
             mode: FuelMode::Keep,
@@ -15666,7 +16092,11 @@ fn a_familiar_comes_in_the_switchs_frame_and_a_minion_drops_its_dressed_pieces()
         kind: 0x4E,
         components: vec![0x2E, 0x50, 0x52, ATTACHED_COMPONENT, 0x178, 0x0C, 0xD4],
         attached: Some("AP_pet".to_owned()),
-        rig: Some((PET_SKELETON.to_owned(), "zq_pet.gsf".to_owned())),
+        rig: Some(Box::new(libretrv_content::tables::PrefabRig {
+            skeleton: PET_SKELETON.to_owned(),
+            set: "zq_pet.gsf".to_owned(),
+            ..Default::default()
+        })),
         ..Prefab::default()
     };
     let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(vec![familiar], vec![npc]);
@@ -16439,6 +16869,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
         hides: true,
         footsteps: 3,
         unread: false,
+        ..Polymorph::default()
     };
     let swap = SlotSwap {
         plays: 19,
@@ -18104,6 +18535,8 @@ fn a_seed_is_planted_in_the_own_lot_given_back_and_kept_with_the_cornerstone() {
     let plant = |pos, seed: &str| BuildRequest::Place {
         pos,
         item: seed.as_bytes().to_vec().into(),
+        to: None,
+        tool: 0,
     };
     let (cabbage, spore, open) = ([100, 41, 66], [102, 41, 66], [100, 41, 62]);
     // Outside a lot of its own a seed is refused, and the planter gets the cell back.
@@ -18231,7 +18664,12 @@ fn a_sprout_grows_under_a_roof_on_the_wall_clock_and_catches_up_at_a_claim() {
     f.host.think(&mut f.store, raised());
     let put = |f: &mut Fixture, pos, item: &str| {
         let item = item.as_bytes().to_vec().into();
-        let place = BuildRequest::Place { pos, item };
+        let place = BuildRequest::Place {
+            pos,
+            item,
+            to: None,
+            tool: 0,
+        };
         f.host
             .build(&mut f.store, SessionId(1), place, Instant::now());
     };
@@ -18471,7 +18909,12 @@ fn a_garden_plant_rolls_and_withers_on_the_wall_clock_and_shows_its_state_everyw
     let (a, b, c) = ([100, 41, 66], [102, 41, 66], [104, 41, 66]);
     for (pos, item) in [(a, seed), (b, seed), (c, tome)] {
         let item = item.as_bytes().to_vec().into();
-        let place = BuildRequest::Place { pos, item };
+        let place = BuildRequest::Place {
+            pos,
+            item,
+            to: None,
+            tool: 0,
+        };
         f.host
             .build(&mut f.store, SessionId(1), place, Instant::now());
     }
@@ -18734,7 +19177,12 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
     };
     let plant = |f: &mut Fixture, pos: [i32; 3]| {
         let item = seed.as_bytes().to_vec().into();
-        let place = BuildRequest::Place { pos, item };
+        let place = BuildRequest::Place {
+            pos,
+            item,
+            to: None,
+            tool: 0,
+        };
         f.host
             .build(&mut f.store, SessionId(1), place, Instant::now());
     };
@@ -19066,7 +19514,12 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
     f.moved(1, [104.0, 41.0, 72.0]);
     let put = |f: &mut Fixture, pos, item: &str| {
         let item = item.as_bytes().to_vec().into();
-        let place = BuildRequest::Place { pos, item };
+        let place = BuildRequest::Place {
+            pos,
+            item,
+            to: None,
+            tool: 0,
+        };
         f.host
             .build(&mut f.store, SessionId(1), place, Instant::now());
     };
@@ -20230,6 +20683,129 @@ fn a_full_star_bar_pays_its_tier_in_one_frame() {
     }
 }
 
+/// The day's last Star Bar fill pays data/rewards.yaml's credits in place of its tier's claim, in
+/// one frame and with no receipt: 50 to a player, 100 to a Patron, twice that in a Double Star Bar
+/// week; the bar shows five fills and still names the last tier's claim.
+#[test]
+fn the_last_star_bar_fill_pays_its_credits() {
+    use crate::world::content::{Bonus, Calendar, CalendarData, Catalog, Cost, PlayerBuilder};
+    use crate::world::content::{RewardsData, StoreData};
+    use libretrv_content::tables::{ItemCatalog, ItemDef, StarBarTiers};
+    use libretrv_entity::{UpdateView, Val};
+    use libretrv_world::dungeon_runs::{ChestRole, stand};
+
+    // An item, so that the store sells the Patron pass.
+    let items = ItemCatalog::from_items(vec![ItemDef::new("item/crafting/dragondiamond")]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let tiers = (1..=5).map(|n| (format!("zq_bar_{n}"), format!("zq_bar_patron_{n}")));
+    content.star_bar = StarBarTiers {
+        tiers: tiers.collect(),
+    };
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog.clone()));
+    // Wednesday 2026-11-04 12:00 UTC.
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_793_793_600_000);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let mut readers = Vec::new();
+    let mut accounts = Vec::new();
+    for (n, name) in (1..).zip(["Alice", "Bob"]) {
+        let account = f.account(name);
+        readers.push(f.join(n, account, 40 + n).0);
+        f.moved(n, inside);
+        accounts.push(account);
+    }
+    let [alice, bob] = accounts[..] else {
+        unreachable!()
+    };
+    let credits = |f: &mut Fixture, account| f.store.wallets().get(account).unwrap().credits;
+    let pass = catalog.product("TROVE_PATRON_30").unwrap();
+    let patron = f
+        .host
+        .grant_product(&mut f.store, bob, pass, Cost::Admin(admin));
+    patron.unwrap();
+    // Each bar four fills done and 46 stars: a large chest's 10 fill the fifth.
+    let last = |f: &mut Fixture, readers: &mut [OutboxReader]| {
+        let set = DailySet {
+            stars: Some(46),
+            fills: Some(4),
+            new_day: true,
+            ..DailySet::default()
+        };
+        let before = [alice, bob].map(|account| {
+            f.host.set_daily(&mut f.store, admin, account, set).unwrap();
+            credits(f, account)
+        });
+        readers.iter_mut().for_each(|reader| drop(drain(reader)));
+        let broken = WorldEvent::ChestBroken {
+            role: ChestRole::Large,
+            at: inside,
+            biome: None,
+        };
+        let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
+        f.host.route_with_progress(&mut f.store, vec![broken]);
+        [credits(f, alice) - before[0], credits(f, bob) - before[1]]
+    };
+    assert_eq!(RewardsData::builtin().star_bar.last_fill_credits, 50);
+    assert_eq!(last(&mut f, &mut readers), [50, 100]);
+    // Alice's one frame: the fill's event, her wallet, then the bar's last state.
+    let frames = drain_frames(&mut readers[0]);
+    let own = Some(41_i128);
+    let is_own = |message: &RawMessage| message.field(0).and_then(|f| f.value.as_int()) == own;
+    let mut mine = frames.iter().filter(|frame| frame.iter().any(is_own));
+    let [event, goods, bar] = &mine.next().unwrap()[..] else {
+        panic!("not three messages");
+    };
+    assert!(mine.next().is_none(), "one own frame");
+    fn parse(message: &RawMessage) -> Option<UpdateView<'_>> {
+        UpdateView::parse(message.field(1)?.value.as_bytes()?).ok()
+    }
+    let event = wire::WorldNetEvent::from_raw(event).unwrap().event_name;
+    assert_eq!(event, "GrantStarBarRewards");
+    let goods = parse(goods).unwrap();
+    let wallet = goods.component(protocol::STORE_COMPONENT).unwrap();
+    let held = credits(&mut f, alice);
+    assert_eq!(wallet.get(0, 2), Some(Val::Int(held)));
+    let bar = parse(bar).unwrap();
+    assert!(
+        bar.component(protocol::CLAIMS_COMPONENT).is_none(),
+        "no receipt"
+    );
+    let bar = bar.component(protocol::STAR_BAR_COMPONENT).unwrap();
+    // Its f5 unchanged: the HUD named the install's last tier before the fill and still does.
+    let shown = [0, 5, 6].map(|num| bar.get(0, num));
+    assert_eq!(shown, [Some(Val::Int(0)), None, Some(Val::Int(5))]);
+    let next = f.host.star_bar_shown(SessionId(1)).unwrap().next;
+    assert_eq!(next.as_deref(), Some("zq_bar_5"));
+    assert!(f.store.claims().list(alice).unwrap().is_empty());
+
+    // A Double Star Bar week doubles the credits.
+    let bonuses = [Bonus::DoubleStarBar].into();
+    let calendar = Calendar::new(CalendarData::builtin(), false, Vec::new(), bonuses);
+    f.host.set_calendar(Arc::new(calendar));
+    f.host.think(&mut f.store, Instant::now());
+    assert_eq!(last(&mut f, &mut readers), [100, 200]);
+}
+
 /// A quest chest charges the tome on the bar beside the Star Bar.
 #[test]
 fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
@@ -20728,7 +21304,8 @@ fn a_world_entry_shows_the_days_bonus_and_a_patron_gets_it_twice() {
     let own = loaded
         .iter()
         .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
-    let bonus = wire::WorldNetEvent::from_raw(&loaded[own.unwrap() + 1]).unwrap();
+    // After the respawn gate open (OBSERVED: loaded, the gate, the bonus).
+    let bonus = wire::WorldNetEvent::from_raw(&loaded[own.unwrap() + 2]).unwrap();
     let bonus = (
         bonus.event_name.as_str(),
         bonus.event_constant,
@@ -21314,6 +21891,86 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
     assert!(matches!(shown[..], [(_, true)]), "{shown:?}");
 }
 
+/// The Friends Added badge pays once a friend is made and the friends' badges are due.
+#[test]
+fn a_friend_made_pays_the_friends_badge() {
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
+    use crate::world::net_event::{Param, parse_params};
+    use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
+    use libretrv_content::tables::{Goal, ItemDef};
+
+    const FRIENDS: &str = "collections/badge/friends_bronze";
+    let mut object = libretrv_entity::ObjectBuilder::new("claimcollectable").unwrap();
+    object
+        .set_in(0, 11, libretrv_entity::Val::Bool(true))
+        .unwrap();
+    let claim = Claim {
+        kind: "claimcollectable".into(),
+        object: object.encode(),
+        auto: true,
+        collectables: vec![Collectable {
+            kind: 14,
+            key: FRIENDS.into(),
+        }],
+        ..Claim::default()
+    };
+    let tier = BadgeTier {
+        rank: 0,
+        rewards: vec!["friends_bronze".into()],
+        class: "friends".into(),
+        goal: Goal::Friends { count: 1 },
+    };
+    let group = BadgeGroup {
+        id: "friends_badge".into(),
+        tiers: vec![tier],
+    };
+    let ids = [(
+        "friends_bronze".to_owned(),
+        "badge_friends_bronze".to_owned(),
+    )];
+    let prefabs = [(("friends_badge".to_owned(), 0), FRIENDS.to_owned())];
+    let badges = BadgeTable::from_parts(vec![group], ids, prefabs);
+    let item = ItemDef {
+        badge: Some(("friends_badge".into(), 0)),
+        ..ItemDef::new(FRIENDS)
+    };
+    let players = PlayerBuilder::synthetic().with_owned_only(14, vec![FRIENDS.into()]);
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = heap_fixture_with(entry, vec![item], |content| {
+        content.claims = Claims::from_claims([("badge_friends_bronze".to_owned(), claim)]);
+        content.badges = badges;
+    });
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let start = Instant::now();
+    let completed = |frames: Vec<Vec<RawMessage>>| {
+        let events = frames.into_iter().flatten();
+        let events = events.filter_map(|m| wire::WorldNetEvent::from_raw(&m).ok());
+        let badge = events.filter(|e| e.event_name == "OnCompletedBadge");
+        badge
+            .map(|e| parse_params(&e.params.bytes).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    // No friend at the join: nothing pays.
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.host.think(&mut f.store, start + Duration::from_secs(1));
+    assert!(completed(drain_frames(&mut to_alice)).is_empty());
+    // A friend made and the badges due: the bronze tier, once.
+    f.store.friends().request(bob, alice, 1).unwrap();
+    assert!(f.store.friends().accept(alice, bob, 2).unwrap());
+    f.host.friends_badges_due(alice);
+    f.host.think(&mut f.store, start + Duration::from_secs(2));
+    let text = |s: &str| Param::text(s.as_bytes().to_vec());
+    let paid = completed(drain_frames(&mut to_alice));
+    assert_eq!(paid, [vec![text("friends_badge"), Param::Int(0)]]);
+    f.host.friends_badges_due(alice);
+    f.host.think(&mut f.store, start + Duration::from_secs(3));
+    assert!(completed(drain_frames(&mut to_alice)).is_empty());
+}
+
 /// Souls, boss clears and known recipes pay their badges.
 #[test]
 fn souls_boss_clears_and_known_recipes_pay_their_badges() {
@@ -21517,6 +22174,7 @@ fn souls_boss_clears_and_known_recipes_pay_their_badges() {
             floor: 4,
             difficulty: Difficulty::Hard,
             seconds: None,
+            flawless: false,
         },
     });
     f.host
@@ -21782,6 +22440,7 @@ fn stored_values_rank_the_tower_times_go_lowest_first_and_a_composite_sums() {
             floor: 1,
             difficulty: Difficulty::Normal,
             seconds: Some(seconds),
+            flawless: false,
         },
     });
     f.host
@@ -21793,6 +22452,149 @@ fn stored_values_rank_the_tower_times_go_lowest_first_and_a_composite_sums() {
     let (size, own, at, _) = ask(&mut f, 999, 402);
     // Bob is listed at his live rank alone.
     assert_eq!((size, own, at), (Some(2), Some(800.0 + live), Some(1)));
+}
+
+/// The world boss, flawless Ultra, delve and five-star acts move their counters, a delve badge
+/// pays from them, and Geode mastery ranks on its board and in the total mastery's.
+#[test]
+fn the_new_feeds_count_their_acts_and_geode_mastery_ranks_in_the_total() {
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
+    use libretrv_content::tables::{
+        BadgeGroup, BadgeTable, BadgeTier, Board, BoardSource, Claim, Claims, Goal,
+        LeaderboardTable,
+    };
+    use libretrv_world::tower::Difficulty;
+    use libretrv_world::{Act, DelveKind};
+    let board = |id, source| Board {
+        id,
+        name: String::new(),
+        reset: 0,
+        contest_only: false,
+        tracking: 0,
+        source,
+    };
+    let total = BoardSource::Composite {
+        boards: vec![1, 20],
+        how: 0,
+    };
+    let boards = [
+        board(1, BoardSource::MetaExperience),
+        board(20, BoardSource::GeodeMetaExperience),
+        board(100, total),
+    ];
+    // delve_badge's first tier as two public delves (the install's asks 9).
+    let tier = BadgeTier {
+        rank: 0,
+        rewards: vec!["delve_bronze".into()],
+        class: "metric".into(),
+        goal: Goal::Metric {
+            metric: 111,
+            target: 2,
+        },
+    };
+    let group = BadgeGroup {
+        id: "delve_badge".into(),
+        tiers: vec![tier],
+    };
+    let mut object = libretrv_entity::ObjectBuilder::new("claimpoints").unwrap();
+    object
+        .set_in(0, 11, libretrv_entity::Val::Bool(true))
+        .unwrap();
+    let claim = Claim {
+        kind: "claimpoints".into(),
+        object: object.encode(),
+        auto: true,
+        points: 1,
+        ..Claim::default()
+    };
+    let mut f = heap_fixture_with(synthetic(), Vec::new(), |content| {
+        content.leaderboards = LeaderboardTable {
+            boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+        };
+        let rewards = [("delve_bronze".to_owned(), "badge_delve_bronze".to_owned())];
+        let none: [((String, i64), String); 0] = [];
+        content.badges = BadgeTable::from_parts(vec![group], rewards, none);
+        content.claims = Claims::from_claims([("badge_delve_bronze".to_owned(), claim)]);
+    });
+    // The catalog gives the claims.
+    let (classes, players) = (class_page(), PlayerBuilder::synthetic());
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    for (key, total) in [
+        (progress::MASTERY_KEY, 1234),
+        (progress::GEODE_MASTERY_KEY, 500),
+    ] {
+        let track = serde_json::json!({"level": 1, "xp": 0, "total": total});
+        f.host
+            .store_extra(&mut f.store, alice, key, &track)
+            .unwrap();
+    }
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let killed = |tags: &[&str]| Act::Killed {
+        prefab: "zq_mob".into(),
+        tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+    };
+    let delve = |kind, depth| Act::DelveCleared { kind, depth };
+    let acts = [
+        killed(&[libretrv_world::spawner::WORLD_BOSS_TAG]),
+        killed(&[]),
+        delve(DelveKind::Public, 7),
+        delve(DelveKind::Public, 5),
+        delve(DelveKind::Challenge, 3),
+        Act::FiveStarCleared { in_time: true },
+        Act::FiveStarCleared { in_time: false },
+        Act::FiveStarWave { wave: 3 },
+        Act::FiveStarWave { wave: 5 },
+        Act::FiveStarWave { wave: 4 },
+    ];
+    for act in acts {
+        f.host.registry.note_act(SessionId(1), act);
+    }
+    // Two Ultra Hydrakken clears (the built-in tower's floor 4), the first flawless.
+    let cleared = [true, false].map(|flawless| Outgoing {
+        to: SessionId(1),
+        event: WorldEvent::FloorCleared {
+            floor: 4,
+            difficulty: Difficulty::Ultra,
+            seconds: None,
+            flawless,
+        },
+    });
+    let now = Instant::now();
+    f.host.route_engine(&mut f.store, cleared.to_vec(), now);
+    f.host.think(&mut f.store, now + Duration::from_secs(1));
+    f.host.write_tallies(&mut f.store, None);
+    let rows: BTreeMap<i64, i64> = f.store.metrics().load(alice).unwrap().into_iter().collect();
+    let metrics = [49, 52, 62, 86, 104, 109, 111, 113, 114, 116, 127, 128];
+    let counted = metrics.map(|m| rows.get(&m).copied().unwrap_or_default());
+    assert_eq!(counted, [1, 1, 2, 2, 1, 7, 2, 3, 1, 3, 3, 5]);
+    let held = f.host.badges_of(&mut f.store, alice).unwrap();
+    let delve = held.iter().find(|badge| badge.group == "delve_badge");
+    assert_eq!(delve.and_then(|badge| badge.paid), Some(0));
+
+    // Board 20 ranks the Geode mastery, board 100 the sum of both.
+    let mut ask = |f: &mut Fixture, board| {
+        drain(&mut to_alice);
+        let ask = net_event::BoardAsk::Page(1, 10);
+        let request = 1;
+        let asked = net_event::BoardRequest {
+            board,
+            ask,
+            request,
+        };
+        f.host.board(&mut f.store, SessionId(1), asked, now);
+        let answers = drain(&mut to_alice).into_iter();
+        let answers = answers.filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID);
+        let [answer] = &answers.collect::<Vec<_>>()[..] else {
+            panic!("not one answer");
+        };
+        let answer = wire::WorldLeaderboardEntries::from_raw(answer).unwrap();
+        answer.unknown_6.map(libretrv_codec::F64Bits::to_f64)
+    };
+    assert_eq!(ask(&mut f, 20), Some(500.0));
+    assert_eq!(ask(&mut f, 100), Some(1734.0));
 }
 
 /// Friends rank among themselves, and a favourite stays after a relog.
@@ -21833,6 +22635,7 @@ fn friends_rank_among_themselves_and_a_favourite_stays_after_a_relog() {
             floor: 1,
             difficulty: Difficulty::Normal,
             seconds: Some(seconds),
+            flawless: false,
         },
     });
     f.host
@@ -23855,8 +24658,13 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
     drain(&mut to_alice);
 
     // Alice picks Bob: both leave the list, and the trade's insertion names both at state 0.
-    f.host
-        .initiate_trade(SessionId(1), Some(EntityId(post)), EntityId(42), now);
+    f.host.initiate_trade(
+        &mut f.store,
+        SessionId(1),
+        Some(EntityId(post)),
+        EntityId(42),
+        now,
+    );
     let seen = drain(&mut to_bob);
     assert_eq!(on_post(&seen, net_event::PENDING_PLAYER_REMOVED).len(), 2);
     let started = entries(&seen, 1);
@@ -23936,7 +24744,8 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
         .world_interaction(&mut f.store, SessionId(1), subject, 9);
     f.host
         .world_interaction(&mut f.store, SessionId(2), subject, 10);
-    f.host.initiate_trade(SessionId(1), None, EntityId(42), now);
+    f.host
+        .initiate_trade(&mut f.store, SessionId(1), None, EntityId(42), now);
     let (from, at) = slot_of(&f, 2, STONE);
     let offer = EscrowMove::In { from, at, count: 1 };
     f.host.escrow_move(SessionId(2), offer, now).unwrap();
@@ -23996,6 +24805,90 @@ fn a_whole_entity_post_of_the_entry_lists_its_user() {
     let listed: Vec<(u64, u32)> = report.iter().map(|p| (p.post, p.pending)).collect();
     assert_eq!(listed, [(POST, 1)]);
     assert!(!names(&drain(&mut to_alice)).contains(&"CancelInteractionRPC".to_owned()));
+}
+
+/// A trade-blocked account (`account.trade_block`) is refused its trade request with
+/// `$PleaseContactCSForSupport` and leaves the post's list; its use of a post is refused and
+/// cancelled the same way, and its partner stays listed.
+#[test]
+fn a_trade_blocked_account_is_refused_with_the_cs_text() {
+    use libretrv_entity::{Body, EntityBuilder, Val};
+    use libretrv_store::{NewSanction, SanctionKind};
+    use libretrv_world::trade::TRADING_POST;
+
+    const POST: u64 = 900_078;
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str(format!("!{TRADING_POST}")))
+        .unwrap();
+    let mut entity = EntityBuilder::new(0x36, i64::try_from(POST).unwrap());
+    entity.push(&own);
+    let post = wire::WorldSpawnEntity {
+        entity_id: Some(POST),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(post);
+    let mut f = Fixture::with_hub_entry(Arc::new(entry), None, FIRST_ID);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let subject = i64::try_from(POST).unwrap();
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), subject, 7);
+    f.host
+        .world_interaction(&mut f.store, SessionId(2), subject, 8);
+    let pending = |f: &Fixture| f.host.trades_report(Instant::now())[0].pending;
+    assert_eq!(pending(&f), 2);
+    let block = NewSanction {
+        kind: SanctionKind::Trade,
+        channel: None,
+        reason: "scam",
+        ends_at: None,
+    };
+    (f.store.moderation())
+        .sanction(Actor::server(), alice, &block)
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+
+    // `TradeLimitChanged (1, 0, code)` on Alice's own 0x7FE: the client's CS text.
+    let keys = |messages: &[RawMessage]| -> Vec<Vec<Param>> {
+        let events = messages
+            .iter()
+            .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+        let blocked = events.filter(|e| {
+            e.entity_id == 41
+                && e.event_name == net_event::TRADE_LIMIT_CHANGED
+                && e.event_constant == Some(1023)
+        });
+        blocked
+            .map(|e| net_event::parse_params(&e.params.bytes).unwrap())
+            .collect()
+    };
+    let cs = vec![
+        Param::Int(trade::TRADE_BLOCKED_KIND),
+        Param::Int(0),
+        Param::Int(trade::TRADE_BLOCKED_CODE),
+    ];
+    let now = Instant::now();
+    (f.host).initiate_trade(
+        &mut f.store,
+        SessionId(1),
+        Some(EntityId(POST)),
+        EntityId(42),
+        now,
+    );
+    assert_eq!(keys(&drain(&mut to_alice)), std::slice::from_ref(&cs));
+    let report = f.host.trades_report(now);
+    assert!(report[0].trades.is_empty());
+    assert_eq!(pending(&f), 1, "Bob alone stays listed");
+
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), subject, 9);
+    let told = drain(&mut to_alice);
+    assert_eq!(keys(&told), [cs]);
+    assert!(names(&told).contains(&"CancelInteractionRPC".to_owned()));
+    assert_eq!(pending(&f), 1);
 }
 
 /// The entry's own 0x290 says f2 true beside the listing slots for a player of the Marketplace's
@@ -24587,6 +25480,43 @@ fn presses_50_ms_apart_refuse_the_second() {
     assert_eq!(states, expected);
 }
 
+/// A claim whose stone would pass the stone's carry limit of 1 waits: `ClaimFailed (id, 3)` and
+/// the line `$Claims_ItemCapReached` in one frame, its row still waiting, while the first is paid.
+#[test]
+fn a_claim_over_the_carry_limit_waits_with_the_cap_line() {
+    use libretrv_store::claims::{CLAIMED, UNCLAIMED};
+    use libretrv_world::item_limits::ItemLimits;
+
+    let (mut f, alice, mut to_alice, gift) = gifting();
+    let limits = ItemLimits::new([("item/zq_stone".to_owned(), 1, 0)]);
+    f.host.registry.set_item_limits(limits);
+    gift(&mut f, alice);
+    gift(&mut f, alice);
+    drain(&mut to_alice);
+    let rows = f.store.claims().list(alice).unwrap();
+    let ids: Vec<String> = rows.into_iter().map(|row| row.id).collect();
+    let t0 = Instant::now();
+    f.host.claim(&mut f.store, SessionId(1), &ids[0], t0);
+    drain(&mut to_alice);
+    let later = t0 + Duration::from_millis(150);
+    f.host.claim(&mut f.store, SessionId(1), &ids[1], later);
+    let told = drain(&mut to_alice);
+    let text = Param::text(ids[1].as_bytes().to_vec());
+    let failed = (
+        net_event::CLAIM_FAILED.to_owned(),
+        vec![text, Param::Int(3)],
+    );
+    assert_eq!(claim_answers(&told), [failed]);
+    let line = told
+        .iter()
+        .find_map(|m| wire::ChatMessage::from_raw(m).ok());
+    let line = line.map(|line| line.text.expose().clone());
+    assert_eq!(line.as_deref(), Some("$Claims_ItemCapReached"));
+    let rows = f.store.claims().list(alice).unwrap();
+    let states: Vec<_> = rows.iter().map(|row| row.state).collect();
+    assert_eq!(states, [CLAIMED, UNCLAIMED]);
+}
+
 /// The window lists at most 350 claims (FACT): the 351st gift's update adds it, removes the
 /// oldest and gives the map's count as 350.
 #[test]
@@ -24629,11 +25559,21 @@ fn the_351st_claim_removes_the_oldest() {
 
 mod adventures;
 mod barbershop;
+mod building;
+mod calendar;
+mod chaos_factor;
+mod club_garden;
 mod clubs;
+mod collections;
 mod fishing;
+mod forms;
 mod golden_thread;
 mod new_start;
+mod paragon;
+mod prefs;
 mod progression;
 mod riding;
 mod store;
+mod titles;
+mod trial;
 mod unsaved;

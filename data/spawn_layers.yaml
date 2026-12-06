@@ -146,7 +146,8 @@ ranks:
     shares: [[4, 15, 0.032]]       # OBSERVED: 72 of 2,280 at 4 to 13; none at 0 to 3
 # A promoted or prefab world boss and a quest elite are affixed from level `from`: drawn `scale` times larger again and
 # tagged `affixes` first (OBSERVED: 116 of 116 world bosses at 4 to 13 and the level 2 dragoni at 2.25 times their
-# prefab, the level 0 dragoni at 1.5; every quest elite at 1.5). The affixes' own effects (0x102) are not made.
+# prefab, the level 0 dragoni at 1.5; every quest elite at 1.5). A lair's boss and a dungeon's lesser bosses take the same
+# from this level (OBSERVED drawn 1.5 times their prefab). Each affixed birth draws a boss modification, mob_tiers.yaml's `mods`.
 affixes: {from: 2, scale: 1.5, tags: [affixes]}
 
 # The shadow invasion (WORLD_DATA service invasion_standard, OBSERVED from Elite), in every zone that has open-ground

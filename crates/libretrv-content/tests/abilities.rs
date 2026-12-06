@@ -668,6 +668,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .filter(|held| {
             [
                 tables::THROWER_USE,
+                tables::NET_USE,
                 tables::LAUNCHER_USE,
                 tables::ITEM_EFFECTS_USE,
             ]
@@ -768,9 +769,9 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .collect();
     assert_eq!(sp2_items, [subclass("pirate_lord/pirate_lord")]);
     // The ready items whose chain holds a trigger of f17, or of f22 beside a hit event, are the
-    // Tomb Raiser's passive and the 24 all-class Explosive Epilogue and Pyrodisc large gems, which
-    // trvd does not socket (`Registry::class_gems`). The puppy pets' bone procs stay out on their
-    // ally effect.
+    // Tomb Raiser's passive and the 24 all-class Explosive Epilogue and Pyrodisc large gems, worn
+    // when socketed (`Registry::class_gems`). The puppy pets' bone procs stay out on their ally
+    // effect.
     let reads_sp3 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Trigger(t)) => {
             let hits = t.on_taken
@@ -1054,6 +1055,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         hides: true,
         footsteps: 3,
         unread: false,
+        ..tables::Polymorph::default()
     };
     let own = "abilities/dracolyte/dragonman_effect_polymorph";
     let form: Vec<_> = form.collect();

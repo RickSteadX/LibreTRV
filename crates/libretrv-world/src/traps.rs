@@ -1,8 +1,14 @@
 //! The dungeons' trap blocks the server runs (FACT, exe 103-457: each trap's code returns at once
 //! off the authority), by their rows of data/traps.yaml ([`Trap`]).
 //!
-//! Only a living player in an adventure world or a Shadow Tower run's touches a trap (ours). The
-//! sources of the rules:
+//! Only a living player in an adventure world or a Shadow Tower run's touches a trap (ours), and
+//! a living mob a hit row's cell or an air vent a player placed (a world edit or a cornerstone's),
+//! in any world: "spikes and horizontal jump pads keep enemies away and can kill shadow giants"
+//! (WIKI, the Cornerstone page). A spike hurts it by the row's share at most once a `repeat`; an
+//! air vent it stands on launches it ([`block_kinds::air_vent_launch`] plus its velocity across,
+//! FACT 457 `FUN_140556560`, which the authority runs for any entity but a remote one and spares
+//! a holder of the `noairvent` tag), at most once a [`MOB_LAUNCH_GAP`]; its box is looked at every
+//! [`MOB_LOOK`] (ours, both). The sources of the rules:
 //! - A player touches a cell when its box, grown by [`TOUCH_SKIN`], meets the cell's box
 //!   ([`block_kinds::touch_box`]), at each move and tick (FACT, component 0x26: `FUN_1408f7070` at
 //!   each update, the cells met again every second by `FUN_1408f6da0`); a hit row hurts by its
@@ -14,8 +20,10 @@
 //!   (OBSERVED; FACT that the client runs nothing for it).
 //! - A woken dungeon's line and aimed rows shoot (FACT, exe 103-457 `FUN_14055cf30`,
 //!   `FUN_14055ce00`; `FUN_140555740`, `FUN_1405555f0`) on the clock's slots, at players within
-//!   `reach`; an aimed row's lob passes within `near` of its target or there is no shot (FACT
-//!   `FUN_140554fd0`, `lob`). A shot hurts players alone, as a trap (OBSERVED the form (0, 0, 0,
+//!   `reach`; an aimed row's entry for its cell's value (FACT `FUN_1401ebd30`'s table) lobs,
+//!   passing within `near` of its target or not shooting, or with no gravity shoots straight at
+//!   where its target will be (FACT `FUN_140554fd0`, `lob`, `FUN_1408860d0`): the mortars, the
+//!   flat turrets, the geode wall turrets and the spider web turrets. A shot hurts players alone, as a trap (OBSERVED the form (0, 0, 0,
 //!   0), and a `SetVelocity` before its removal on a block alone), as do a flame (OBSERVED the form
 //!   (0, 0, the player, 1)) and a bomb's blast (OBSERVED (0, the blast, the blast, 0) and its 0x0C
 //!   f1 2).
@@ -43,7 +51,7 @@ use libretrv_store::WorldKind;
 use crate::ability_entities::{EntitySpawn, NO_AGGRO, distance};
 use crate::block_kinds;
 use crate::columns::{AIR_CELL, column_origin, index_in_column};
-use crate::data::{Aimed, Falling, Touch, Trap};
+use crate::data::{Aimed, AimedShot, Falling, Touch, Trap};
 use crate::dungeon_runs::Gated;
 use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
 use crate::effects::{NO_CASTER, Outcome, Via};
@@ -95,6 +103,26 @@ impl Transient {
 
 /// How far beyond a player's box a touch reaches, in blocks (FACT, `FUN_1408f7070`).
 pub const TOUCH_SKIN: f32 = 0.01;
+
+/// How often the mobs' boxes are looked at for the spikes players placed (module docs; ours).
+pub const MOB_LOOK: Duration = Duration::from_millis(250);
+
+/// The least time between two launches of a mob by air vents (module docs; ours).
+pub const MOB_LAUNCH_GAP: Duration = Duration::from_millis(1000);
+
+/// The tag that spares its holder the air vents' launch (FACT 457 `FUN_140556560`).
+pub const NO_AIR_VENT: &str = "noairvent";
+
+/// The mobs' meetings with the spikes players placed (module docs).
+#[derive(Debug, Default)]
+pub(crate) struct MobSpikes {
+    /// When the mobs' boxes are next looked at.
+    look_after: Option<Instant>,
+    /// When such a cell may next hurt each mob it hurt.
+    hurt_after: HashMap<EntityId, Instant>,
+    /// When an air vent may next launch each mob one launched.
+    launch_after: HashMap<EntityId, Instant>,
+}
 
 /// What a player touches (module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +208,8 @@ struct Met {
     vanish: Vec<(BlockPos, Duration)>,
     /// The effect rows' cells, each with the effect its value picks and its row's repeat.
     effects: Vec<(BlockPos, String, Duration)>,
+    /// The launch of an air vent the box stands on ([`block_kinds::air_vent_launch`]).
+    launch: Option<[f32; 3]>,
 }
 
 impl Instance {
@@ -201,6 +231,7 @@ impl Instance {
             hurt,
             vanish,
             effects,
+            ..
         } = if touches {
             self.touches(entity, feet)
         } else {
@@ -283,6 +314,49 @@ impl Instance {
         due.into_iter()
             .flat_map(|session| self.follow_touches(session, now))
             .collect()
+    }
+
+    /// The living mobs whose box meets a hit row's cell a player placed, each hurt by its share
+    /// once a `repeat`, and those standing on an air vent a player placed, each launched (module
+    /// docs): what the players are told.
+    pub(crate) fn tick_mob_spikes(&mut self, now: Instant) -> Vec<Outgoing> {
+        let spikes = &mut self.mob_spikes;
+        if spikes.look_after.is_some_and(|at| at > now) {
+            return Vec::new();
+        }
+        spikes.look_after = Some(now + MOB_LOOK);
+        spikes.hurt_after.retain(|_, at| *at > now);
+        spikes.launch_after.retain(|_, at| *at > now);
+        let ents = &self.sim.ents;
+        let living = ents.brain.iter().filter(|&(&id, _)| !ents.dead(id));
+        let boxes = living.map(|(&id, mind)| {
+            let feet = mind.ai.position(now);
+            (id, body_box(feet, mind.ai.bounds()), mind.ai.velocity())
+        });
+        let boxes: Vec<_> = boxes.collect();
+        let mut events = Vec::new();
+        for (id, (low, high), velocity) in boxes {
+            let met = self.met(low, high, true);
+            let spikes = &mut self.mob_spikes;
+            let hurt = met.hurt.filter(|_| !spikes.hurt_after.contains_key(&id));
+            let launch = met
+                .launch
+                .filter(|_| !spikes.launch_after.contains_key(&id));
+            if let Some((share, repeat)) = hurt {
+                spikes.hurt_after.insert(id, now + repeat);
+                events.extend(self.sim.spiked(id, share, now));
+            }
+            if let Some(launch) = launch.filter(|_| !self.sim.holds_tag(id, NO_AIR_VENT)) {
+                self.mob_spikes
+                    .launch_after
+                    .insert(id, now + MOB_LAUNCH_GAP);
+                let velocity = [launch[0] + velocity[0], launch[1], launch[2] + velocity[2]];
+                let mind = self.sim.ents.brain.get_mut(&id);
+                let moved = mind.and_then(|mind| mind.ai.launch(now, velocity).motion(id));
+                events.extend(moved.map(|event| self.to_all(&event)).unwrap_or_default());
+            }
+        }
+        events
     }
 
     /// The touched vanish rows' cells due by `now` go to air keeping their value, where the
@@ -413,16 +487,21 @@ impl Instance {
             None
         } else {
             match trap {
-                Trap::Line(line) => Some((front.map(|axis| axis * line.speed), line.life)),
-                Trap::Aimed(aimed) => self.lob(aimed, from, centre).map(|v| (v, Some(aimed.life))),
+                Trap::Line(line) => Some((front.map(|axis| axis * line.speed), line.life, None)),
+                Trap::Aimed(aimed) => {
+                    let shot = aimed.shot(block_kinds::variant(cell.data))?;
+                    let velocity = self.aim(aimed, shot, from, centre);
+                    velocity.map(|v| (v, Some(aimed.life), Some(shot.gravity)))
+                }
                 Trap::Touch(_) | Trap::Falling(_) | Trap::Gate => None,
             }
         };
-        if let Some((velocity, life)) = flight {
+        if let Some((velocity, life, gravity)) = flight {
             let spawn = EntitySpawn {
                 yaw: Some(f32::from(turns) * FRAC_PI_2),
                 team: content.prefabs.get(prefab).and_then(|prefab| prefab.team),
                 velocity,
+                gravity,
                 life,
                 mask: Some(shared.mask),
                 trap: true,
@@ -504,18 +583,24 @@ impl Instance {
         })
     }
 
-    /// The velocity of `aimed`'s lob from `from` at the nearest player within reach of `centre`
-    /// holding no [`NO_AGGRO`] whose lob passes near; `None` with none, or for a
-    /// prefab that does not fall (the exe's flat shot, not built).
-    fn lob(&self, aimed: &Aimed, from: [f32; 3], centre: [f32; 3]) -> Option<[f32; 3]> {
-        let content = self.content();
-        let prefab = content.prefabs.get(&aimed.prefab)?;
-        let gravity = prefab.gravity.filter(|g| *g != 0.0 && g.is_finite())?;
-        let reach = content.data.trap_shared().reach;
+    /// The velocity of `aimed`'s `shot` from `from` at the nearest living player within reach of
+    /// `centre` holding no [`NO_AGGRO`] (FACT `FUN_140554fd0`), at its box's middle: a lob under
+    /// the entry's gravity that passes near, the next nearest tried when none does, or with no
+    /// gravity the straight shot at where it will be (FACT `FUN_1408860d0`, [`lob::lead`]); `None`
+    /// with none.
+    fn aim(
+        &self,
+        aimed: &Aimed,
+        shot: &AimedShot,
+        from: [f32; 3],
+        centre: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        let reach = self.content().data.trap_shared().reach;
         let mut players: Vec<(f32, [f32; 3], [f32; 3])> = self
             .sim
             .players
             .values()
+            .filter(|p| p.death.is_none())
             .filter(|p| distance(p.position.to_array(), centre) <= reach)
             .filter(|p| !self.sim.holds_tag(p.entity, NO_AGGRO))
             .map(|p| {
@@ -527,6 +612,11 @@ impl Instance {
             })
             .collect();
         players.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let gravity = shot.gravity;
+        if gravity == 0.0 || !gravity.is_finite() {
+            let (_, middle, moving) = players.first()?;
+            return lob::lead(from, *middle, *moving, aimed.speed);
+        }
         let blocks = self.blocks();
         players.into_iter().find_map(|(_, middle, moving)| {
             let lobs = lob::lobs(from, middle, moving, aimed.speed, gravity).into_iter();
@@ -616,6 +706,12 @@ impl Instance {
     fn touches(&self, entity: EntityId, feet: [f32; 3]) -> Met {
         let factor = self.sim.size_factor(entity);
         let (low, high) = body_box(feet, PLAYER_BOUNDS.map(|side| side * factor));
+        self.met(low, high, false)
+    }
+
+    /// What the box from `low` to `high`, grown by [`TOUCH_SKIN`], meets of the touch rows: of the
+    /// cells a player placed alone when `placed` (module docs).
+    fn met(&self, low: [f32; 3], high: [f32; 3], placed: bool) -> Met {
         let [low, high] = [
             low.map(|at| at - TOUCH_SKIN),
             high.map(|at| at + TOUCH_SKIN),
@@ -625,11 +721,28 @@ impl Instance {
             .flat_map(|x| span(1).flat_map(move |y| span(2).map(move |z| BlockPos::new(x, y, z))));
         let (blocks, open, data) = (self.blocks(), self.is_open(), &self.content().data);
         let (mut hurt, mut vanish): (Option<(f32, Duration)>, _) = (None, Vec::new());
-        let mut effects = Vec::new();
+        let (mut effects, mut launch) = (Vec::new(), None);
+        // Where the box stands: its feet.
+        let feet = low[1] + TOUCH_SKIN;
         for pos in near {
+            if placed && blocks.is_generated(pos) {
+                continue;
+            }
             let Some(cell) = blocks.cell_at(pos, open) else {
                 continue;
             };
+            // An air vent launches a box that meets it standing at or above its top (FACT
+            // `FUN_140556560`, 0.001 below).
+            if cell.kind == block_kinds::AIR_VENT_KIND {
+                let top = pos.y as f32 + 1.0;
+                let across = |i: usize| {
+                    low[i] < (pos.to_array()[i] + 1) as f32 && (pos.to_array()[i] as f32) < high[i]
+                };
+                if across(0) && across(2) && low[1] <= top && feet >= top - 0.001 {
+                    launch = Some(block_kinds::air_vent_launch(cell.data));
+                }
+                continue;
+            }
             let Some(Trap::Touch(touch)) = data.trap(cell.kind) else {
                 continue;
             };
@@ -662,6 +775,7 @@ impl Instance {
             hurt,
             vanish,
             effects,
+            launch,
         }
     }
 }
@@ -672,8 +786,9 @@ fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
     let value = block_kinds::variant(data);
     match trap {
         Trap::Line(line) => Some((&line.prefab, line.period, line.step * value)),
-        Trap::Aimed(aimed) if value < aimed.values_below => {
-            Some((&aimed.prefab, aimed.period, aimed.step * (value & 3)))
+        Trap::Aimed(aimed) => {
+            let shot = aimed.shot(value)?;
+            Some((&shot.prefab, shot.period, aimed.step * (value & 3)))
         }
         _ => None,
     }
@@ -685,4 +800,52 @@ fn next_slot((_, period, slot): (&str, Duration, Duration), clock: u128) -> Dura
     let period = period.as_millis().max(1);
     let ms = period - clock % period + slot.as_millis();
     Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The aimed turret's entries by cell value (FACT `FUN_1401ebd30`'s table): the mortars lob,
+    /// the flat, geode and spider turrets shoot straight, each in its value's slot; values 2 and 3
+    /// shoot nothing. A straight shot meets a target that walks across where it will be.
+    #[test]
+    fn an_aimed_turret_shoots_by_its_value_and_a_flat_shot_leads_its_target() {
+        let data = crate::data::Data::builtin();
+        let Some(trap @ Trap::Aimed(aimed)) = data.trap(155) else {
+            panic!("no aimed row");
+        };
+        let entry = |value: u32| {
+            let (prefab, period, slot) = shot_of(trap, value)?;
+            let gravity = aimed.shot(value)?.gravity;
+            let name = prefab.rsplit('/').next()?.to_owned();
+            Some((name, gravity, period.as_millis(), slot.as_millis()))
+        };
+        let row = |name: &str, gravity: f32, period: u128, slot: u128| {
+            Some((name.to_owned(), gravity, period, slot))
+        };
+        assert_eq!(
+            entry(1),
+            row("trap_aimed_bomb_projectile", -10.0, 4_000, 2_000)
+        );
+        assert_eq!(entry(4), row("trap_aimed_bomb_projectile", 0.0, 4_000, 0));
+        let geode = "geode_trap_aimed_bomb_projectile";
+        assert_eq!(entry(6), row(&format!("{geode}_green"), 0.0, 12_000, 4_000));
+        assert_eq!(entry(7), row(geode, 0.0, 12_000, 6_000));
+        assert_eq!(entry(8), row(&format!("{geode}_blue"), 0.0, 12_000, 0));
+        let spider = "web_turret_spider_black_projectile";
+        assert_eq!(entry(16), row(spider, 0.0, 2_000, 0));
+        assert_eq!((entry(2), entry(3), entry(17)), (None, None, None));
+        // A target 8 blocks off along +z walking along +x at 4: the shot at 10 meets it.
+        let (from, aim, walk) = ([0.0, 1.0, 0.0], [0.0, 1.0, 8.0], [4.0, 0.0, 0.0]);
+        let shot = lob::lead(from, aim, walk, 10.0).unwrap();
+        let speed = distance([0.0; 3], shot);
+        assert!((speed - 10.0).abs() < 1e-4, "{shot:?}");
+        let t = 8.0 / shot[2];
+        let (at, there) = (shot.map(|k| k * t), [walk[0] * t, 1.0, 8.0]);
+        assert!(
+            distance([at[0], at[1] + 1.0, at[2]], there) < 1e-3,
+            "{at:?} {there:?}"
+        );
+    }
 }

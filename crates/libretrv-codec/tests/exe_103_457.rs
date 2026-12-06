@@ -378,7 +378,7 @@ fn every_mockup_decodes_cleanly() {
     }
     assert_eq!(
         decoded_as,
-        BTreeMap::from([("embedded", 3), ("in an envelope", 15), ("message", 411)])
+        BTreeMap::from([("embedded", 2), ("in an envelope", 16), ("message", 411)])
     );
 }
 
@@ -416,7 +416,7 @@ fn every_mockup_round_trips_typed() {
             MessageRole::Struct => panic!("{} has no id", msg.name),
         }
     }
-    assert_eq!((top, inner), (411, 17));
+    assert_eq!((top, inner), (411, 18));
 }
 
 /// The schema examples kept from p1-103-455 parse under the set's hints, re-encode byte for byte, decode
@@ -514,7 +514,7 @@ fn redaction_keeps_floats_and_results() {
             messages.push(fitted(set, envelope, Some(&inner.name)));
         }
     }
-    assert_eq!(messages.len(), 426);
+    assert_eq!(messages.len(), 427);
     let mut payload = Vec::new();
     for raw in &messages {
         raw.encode_into(&mut payload).expect("encodes");

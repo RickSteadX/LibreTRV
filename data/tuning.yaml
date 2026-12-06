@@ -5,7 +5,7 @@
 # A mob's mind (libretrv_world::mobs), copied into each mob at its birth. Its chase speed is
 # mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
 ai:
-  wake_ms: 250                # does nothing this long after its birth; ours: its activation goes at 40
+  wake_ms: 40                 # does nothing this long after its birth; OBSERVED: its activation update 31 to 46 ms after its birth (s7-spawn-and-chat 4.1, s8-mob-motion 8)
   titan_wake_ms: 0            # a Pinnacle's Titan's; OBSERVED 103-463 capture 2026-11-14: it took its target in its birth frame and its first use came 0.0 to 0.054 s after, 7 of 8 births
   summon_wake_ms: 80          # a Titan's summon's: it takes its target here and draws at the next tick; OBSERVED 103-463 capture 2026-11-14: activated at 40 ms, target at 73 to 80 ms, first use 0.11 to 0.12 s, eyes 14 of 14, the Pinata God's 47 of the 84 that attacked
   wander_think_ms: 1335       # a wanderer decides anew this often; OBSERVED, s8-mob-motion 4.2
@@ -14,22 +14,22 @@ ai:
   p_continue: 0.2             # that a walking mob goes on; OBSERVED 0.18
   walk_speed: 2.04            # wandering, going home; OBSERVED; the chase speed x walk_slow, in step
   walk_slow: 0.3              # the npcmovement slow of its activation and a give-up; OBSERVED
-  wander_tether: 8.0          # a wanderer this far from home heads back; ours
+  wander_tether: .inf         # a wanderer this far from home heads back; OBSERVED none: legs never lean home, critters 76 and 91 blocks out (s8-mob-motion 4.3)
   give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
   return_held_ms: 5000        # one walking back from its leash that a block holds this long makes its home there; ours, as give_up_ms for a walk home
   leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
-  close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
+  close_in: 1.3               # a lone chaser stops this near; OBSERVED: the official melee swings came at 0.6 and 1.3 (s8-mob-motion 5.3), the farthest here; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
   attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
   hit_reach: 3.0              # a swing hits a target still this near on the ground plane, its body overlapping the mob's height, when it lands; ours, for a mob that draws nothing or a move the engine does not run
   transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
-  steer_period_ms: 120        # a chase is steered at most this often; ours: the official one every tick
+  steer_period_ms: 40         # a chase is steered at most this often; OBSERVED every tick: SetVelocity a median 0.041 to 0.043 s apart while chasing (s8-mob-motion 5.2)
   titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's); OBSERVED 103-463 capture 2026-11-14: every walking Titan re-headed 0.526 to 0.529 s apart while it chased
   steer_angle: 0.15           # and only when off by more, in radians; ours
   surround_radius: 1.3        # how far from a player its chasers stand round it; ours
   place_reached: 0.3          # a chaser this near its place there stops; ours
   muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet; OBSERVED, s8-mob-attacks 3
   aim_height: 0.55            # and is aimed this far above the target's where Sim::shot_aim finds no middle; ours: about a player's middle
-  engage_ms: 250              # a shooter holds its course this long into a chase; ours: the official 81
+  engage_ms: 81               # a shooter holds its course this long into a chase; OBSERVED 0.081 s, two ticks, which puts its first state after the client's AI tick took the look flag (s8-mob-attacks: a first state in the aggro's own frame kept its aim at 0)
   birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
   birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
   boss_recovery_ms: 900       # a boss rests this long after a move's hit; ours
@@ -72,8 +72,8 @@ dungeons:
   standing_reach: 64          # a dungeon's teleporters stand once a player comes this near, and one whose spots stand no mob (the Sky Realm's lairs) wakes; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
   check_ms: 500               # the dungeons are looked at this often; ours
-  enemies: 8                  # the most mobs at its enemy spots; ours
-  elites: 2                   # the most elites at its other quest spots; ours
+  enemies: 6                  # the most mobs at its enemy spots; OBSERVED fit: the captured lairs held a mean 7, median 5 spawner records (notes lairs/map-captures 4, dgarchive/map-goldens 5); ours the cap between
+  elites: 2                   # the most elites at its other quest spots; ours, kept: no capture tells a quest spot's birth from an enemy spot's
   break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
   portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
   interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart or a Shadow Tower station uses it; ours: about a loot cube's 7 (the Loot key)
@@ -94,7 +94,7 @@ combat:
   ability_factor: 2.0         # a class ability's such attack hits this many times as hard; ours
   remove_after_death_ms: 80   # a dead mob goes this long after its killing blow; OBSERVED median 77
   regen_period_ms: 1054       # a player's regeneration is told this often; OBSERVED (its amount is the client's formula, FACT)
-  respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
+  respawn_delay_ms: 0         # a dead player may respawn this long after its death; OBSERVED 0 (PC: its gate stays open, the respawn asked 1.9 s after the death came at once)
   hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
   respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1
 
@@ -253,6 +253,23 @@ sky_water:
   cells_most: 4096            # cells one rock's or lair's pour lays at most; ours, past the 3,264 seen
   pool_share: 0.001           # of the still cells, those that are a fishing pool instead; OBSERVED 6 pools in rocks' water among 6,335 still cells
   pool: placeable/fishingpools/water/normal_mix   # the pool's item; ours (the capture masks the pools' bodies); a name the install lacks lays none
+
+# The land worlds' fishing pools (libretrv_world::adventure::pools): each `fishingpools_*` layer a zone lists turns a
+# share of its liquid's surface cells into a pool item's cell with its body. OBSERVED (aw and na, 103-473, 28 worlds,
+# 1,483 pools): every pool at a liquid's surface; water and chocolate pools in bodies of 100 surface cells or more
+# (98 %), plasma ones in any; pools per 10,000 surface cells of such bodies below. `reach`: every column within it
+# holds the same surface (ours, standing in for the body's size); `spacing`: no two pools nearer (ours, under the
+# nearest pools' tenth percentiles of 9 to 21 blocks); `pools`: the families under placeable/fishingpools/<liquid>/
+# and their weights (ours: the capture masks the pools' bodies). Long Shade's maxuber water families wait for a capture.
+land_pools:
+  spacing: 10
+  reach: 3
+  layers:
+    fishingpools_water_levelbanded: {liquid: water, rate: 3.4, rates: {pirate01: 6.0}}   # OBSERVED 104 pools over 309,071 cells in 10 biome paths; pirate01's sea 1,145 over 1,891,857
+    fishingpools_chocolate: {liquid: chocolate, rate: 5.7}                                # OBSERVED candy01-03: 37 over 64,631
+    fishingpools_plasma: {liquid: plasma, rate: 11.8, reach: 1}                           # OBSERVED neoncity01: 130 over 110,263, in bodies of any size
+    fishingpools_lava: {liquid: lava, rate: 0.45}                                         # OBSERVED dragon03: 6 over 134,948, all in covered lava
+  pools: [[normal_mix, 2], [normal_coral, 2], [normal_frog, 2], [normal_slug, 2], [normal_shark_rare, 1]]
 
 # A player below the world (libretrv_world::void_rescue; trvd's world.void_rescue turns it off). The official rule is
 # UNKNOWN: the Radiant Ruins capture holds no fall out of the world (its lowest solid cell is at y 20).

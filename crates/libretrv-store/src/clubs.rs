@@ -536,6 +536,23 @@ fn held_slots(conn: &Connection, club: &ClubRow) -> Result<(u64, u64)> {
     Ok((count(chests), count(placed)))
 }
 
+/// [`Clubs::write`]'s changes in the caller's transaction, which an error must roll back.
+fn write_in(
+    tx: &Transaction<'_>,
+    actor: Actor,
+    by: Option<AccountId>,
+    changes: &[ClubChange],
+) -> Result<()> {
+    for change in changes {
+        let (club, action, note) = apply(tx, change)?;
+        // A log entry and an experience change are play's own record, not audited.
+        if !action.is_empty() {
+            audit::note(tx, actor, action, &club.audit_target(), &by_note(by, &note))?;
+        }
+    }
+    Ok(())
+}
+
 /// The audit note: who asked, by account, when a player did, and what changed.
 fn by_note(by: Option<AccountId>, note: &str) -> String {
     match by {
@@ -622,7 +639,7 @@ impl Clubs<'_> {
         );
         audit::note(&tx, actor, "club.create", &id.audit_target(), &note)?;
         let record = record(&tx, live_club(&tx, id)?)?;
-        items::write(&tx, new.creator, filled, emptied)?;
+        items::write(&tx, new.creator, filled, emptied, crate::ItemSource::World)?;
         tx.commit()?;
         info!(club = %id, %world, %actor, "club created");
         Ok(record)
@@ -638,19 +655,33 @@ impl Clubs<'_> {
         changes: &[ClubChange],
     ) -> Result<()> {
         let tx = self.store.conn.transaction()?;
-        for change in changes {
-            let (club, action, note) = apply(&tx, change)?;
-            // A log entry and an experience change are play's own record, not audited.
-            if !action.is_empty() {
-                audit::note(
-                    &tx,
-                    actor,
-                    action,
-                    &club.audit_target(),
-                    &by_note(by, &note),
-                )?;
-            }
-        }
+        write_in(&tx, actor, by, changes)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Clubs::write`] with a gameplay write of `by`'s slots ([`crate::Items::write`]: `filled`
+    /// and `emptied`) in the same transaction, all or none: the Club Rename Tag a rename uses,
+    /// taken.
+    ///
+    /// # Errors
+    ///
+    /// As [`Clubs::write`]; [`StoreError::InvalidInput`] without `by`.
+    pub fn write_with_items(
+        &mut self,
+        actor: Actor,
+        by: Option<AccountId>,
+        changes: &[ClubChange],
+        (filled, emptied): (&[ItemRow], &[(u32, u32)]),
+    ) -> Result<()> {
+        let Some(holder) = by else {
+            return Err(StoreError::InvalidInput(
+                "a club write with items names the account that holds them".into(),
+            ));
+        };
+        let tx = self.store.conn.transaction()?;
+        write_in(&tx, actor, by, changes)?;
+        items::write(&tx, holder, filled, emptied, crate::ItemSource::World)?;
         tx.commit()?;
         Ok(())
     }
@@ -773,6 +804,7 @@ impl Clubs<'_> {
             "protected_areas",
             "world_dungeons",
             "world_terraforms",
+            "world_garden",
             "dead_residents",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;

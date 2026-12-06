@@ -138,8 +138,8 @@ async fn login_reaches_in_game() {
     );
     let mut received = conversation(trace, Conn::As, false);
     let nm = ("NET_NM", Plain);
-    assert!(received.len() <= 14, "{received:?}");
-    while received.len() > 12 {
+    assert!(received.len() <= 16, "{received:?}");
+    while received.len() > 14 {
         let answer = received.pop();
         assert_eq!(answer, steps(&[nm]).pop(), "the online line or the channel");
     }
@@ -156,6 +156,9 @@ async fn login_reaches_in_game() {
             nm,
             nm,
             nm,
+            nm,
+            nm,
+            // The friends list (crate::friends), then the word list (crate::moderation).
             nm,
             nm,
         ])
@@ -277,8 +280,8 @@ async fn the_wire_framing_matches_docs_flows() {
     // trvd's NET_NM groups share a frame as the official AS's did; the last two frames, the online
     // line and the global channel's confirmation, may still be on their way.
     let mut to_client = tap.framing(Leg::As, Dir::ToClient);
-    assert!(to_client.len() <= 9, "{to_client:?}");
-    while to_client.len() > 7 {
+    assert!(to_client.len() <= 11, "{to_client:?}");
+    while to_client.len() > 9 {
         assert_eq!(to_client.pop(), frames(&[(Plain, &["NET_NM"])]).pop());
     }
     assert_eq!(
@@ -291,6 +294,10 @@ async fn the_wire_framing_matches_docs_flows() {
             (Plain, &["NET_NM", "NET_NM"]),
             (Plain, &["NET_NM"]),
             (Plain, &["NET_NM", "NET_NM", "NET_NM"]),
+            // The friends list and the word list, each in a frame of its own (crate::friends,
+            // crate::moderation).
+            (Plain, &["NET_NM"]),
+            (Plain, &["NET_NM"]),
         ])
     );
     // The world login goes out as a login pair, with no empty frame before it.
@@ -319,6 +326,8 @@ async fn the_wire_framing_matches_docs_flows() {
                 &[
                     "WORLD_004DBA16",
                     "WORLD_LOCAL_PLAYER_LOADED",
+                    // The respawn gate open, then `OnLoginBonus`.
+                    "WORLD_ENTITY_UPDATE",
                     "WORLD_NET_EVENT"
                 ],
             ),

@@ -828,8 +828,9 @@ fn an_idle_mob_wanders_about_its_home_at_the_walking_speed() {
     let acts = run(&mut brain, start, 300.0, &[]);
     let moves = moves(&acts);
     assert!(moves.len() >= 20, "{} moves in five minutes", moves.len());
+    // No tether (OBSERVED): its legs keep no bound about its home.
+    assert!(ai().wander_tether.is_infinite());
     for (position, velocity) in &moves {
-        assert!(distance(*position, home) <= ai().wander_tether + 3.0 * ai().walk_speed * 1.4);
         assert_eq!(position[1], home[1]);
         if *velocity != [0.0; 3] {
             assert!((velocity[0].hypot(velocity[2]) - ai().walk_speed).abs() < 1e-3);

@@ -18,18 +18,22 @@ const BOOSTS_MAX: i64 = 2;
 /// A Tome needs the piece's 0x100 field 1 above this (FACT, `FUN_14078a5e0` case 2).
 const LEVEL_OFFSET_MIN: i64 = -10;
 
+/// A request's upgrade type, whether the player owns an aura, and the Chaos Forge's event
+/// (`crate::forge::UpgradeRequest`).
+pub(super) type Asked<'a> = (i64, &'a dyn Fn(&str) -> bool, Option<i64>);
+
 /// Whether `piece` of `def` allows `upgrade`: AddStat while a stat of its next place is free
 /// ([`addable`]; FACT fewer than 3 secondaries, case 0), AddQuality below 5 stars (case 1),
 /// ReduceMinimumLevel while its 0x100 field 1 is above −10 and the level it asks for above 1 (case
 /// 2), IncreaseRarity at 5 stars of the one rarity the upgrade table steps from (case 3),
-/// PickNewStats with a roll after the Chaos Forge's kept ones ([`rerolled_from`]; FACT more than 2
-/// rolls, case 4) on a kind of gear the rules know, AddStatBonus while a roll has fewer than 2
+/// PickNewStats with a roll after the Chaos Forge's kept ones ([`rerolled_from`], with the Chaos
+/// Forge's event `chaos` when live; FACT more than 2 rolls, case 4) on a kind of gear the rules know, AddStatBonus while a roll has fewer than 2
 /// boosts (case 5), PickNewParticles on a weapon above Shadow5 or a hat above Radiant1 (case 6)
 /// with an aura to go to ([`super::AuraBook::next`]); false for the types trvd does not forge.
 pub(super) fn allows(
     piece: &GearData,
     def: &ItemDef,
-    (upgrade, owns_aura): (i64, &dyn Fn(&str) -> bool),
+    (upgrade, owns_aura, chaos): Asked<'_>,
     content: &WorldContent,
 ) -> bool {
     match upgrade {
@@ -43,7 +47,7 @@ pub(super) fn allows(
             piece.rarity == content.upgrades.rarity_from && piece.level == LEVEL_MAX
         }
         upgrade_type::PICK_NEW_STATS => {
-            GearKind::of(def.item_type).is_some() && piece.rolls.len() > rerolled_from(piece)
+            GearKind::of(def.item_type).is_some() && piece.rolls.len() > rerolled_from(piece, chaos)
         }
         upgrade_type::ADD_STAT_BONUS => piece.rolls.iter().any(|roll| roll.boosts < BOOSTS_MAX),
         upgrade_type::PICK_NEW_PARTICLES => {
@@ -70,7 +74,7 @@ pub(super) fn allows(
 pub(super) fn apply(
     piece: &mut GearData,
     def: &ItemDef,
-    (upgrade, owns_aura): (i64, &dyn Fn(&str) -> bool),
+    (upgrade, owns_aura, chaos): Asked<'_>,
     dice: &mut Dice,
     content: &WorldContent,
 ) {
@@ -109,7 +113,7 @@ pub(super) fn apply(
             }
         }
         upgrade_type::PICK_NEW_STATS => {
-            pick_new_stats(piece, def.item_type, dice, tuning);
+            pick_new_stats(piece, (def.item_type, chaos), dice, tuning);
         }
         upgrade_type::ADD_STAT_BONUS => {
             let open: Vec<usize> = (0..piece.rolls.len())
@@ -156,9 +160,19 @@ fn addable(piece: &GearData, def: &ItemDef) -> Vec<StatKind> {
 
 /// The first roll the Chaos Forge changes: the one after its window's kept rows, which are as many
 /// as the leading rolls and one more (FACT, `setNumChaosSlots (n + 1)`, `FUN_14078a830`, and
-/// Forge.swf's `setChaosForgeRightStatRows`), so a piece without light keeps its first two stats.
-fn rerolled_from(piece: &GearData) -> usize {
-    piece.leading() + 1
+/// Forge.swf's `setChaosForgeRightStatRows`), so a piece without light keeps its first two stats;
+/// while its event's field 0 `x` is live, n − x + 3 (FACT, `FUN_140337d40` with the latest live
+/// `itemupgradepicknewstats` event, `FUN_140333320`), never fewer than the leading rolls (ours:
+/// their stats are no secondary group's).
+fn rerolled_from(piece: &GearData, chaos: Option<i64>) -> usize {
+    let leading = piece.leading();
+    match chaos {
+        None => leading + 1,
+        Some(x) => {
+            let kept = i64::try_from(leading).map_or(i64::MAX, |n| n.saturating_add(3) - x);
+            usize::try_from(kept).unwrap_or(0).max(leading)
+        }
+    }
 }
 
 /// PickNewStats on `piece` of `item_type`: each roll from [`rerolled_from`] takes a stat of its
@@ -166,13 +180,18 @@ fn rerolled_from(piece: &GearData) -> usize {
 /// earlier roll holds, maybe its own again (ours, the largest pool), and a value drawn as a new
 /// roll's. Its boosts carry over (WIKI Chaos Forge) and the piece's stars stay, so the stat's
 /// amount is at them at once. Nothing for a kind of gear the rules do not know.
-fn pick_new_stats(piece: &mut GearData, item_type: i64, dice: &mut Dice, tuning: &Gear) {
+fn pick_new_stats(
+    piece: &mut GearData,
+    (item_type, chaos): (i64, Option<i64>),
+    dice: &mut Dice,
+    tuning: &Gear,
+) {
     let Some(kind) = GearKind::of(item_type) else {
         return;
     };
     let (rarity, leading) = (piece.rarity, piece.leading());
     let groups = secondary_groups(kind, rarity);
-    for at in rerolled_from(piece)..piece.rolls.len() {
+    for at in rerolled_from(piece, chaos)..piece.rolls.len() {
         let held: Vec<StatKind> = piece.rolls[..at].iter().map(kind_of).collect();
         let free: Vec<StatKind> = groups[(at - leading) % 2]
             .iter()
@@ -186,5 +205,34 @@ fn pick_new_stats(piece: &mut GearData, item_type: i64, dice: &mut Dice, tuning:
         (roll.stat, roll.op) = (stat.stat, stat.op);
         roll.value = draw(stat, item_type, rarity, dice, tuning);
         roll.top = top_of(roll.value, stat, item_type, rarity, tuning);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Chaos Forge's event moves its kept rows down by one: a piece without light keeps its
+    /// primary and its first secondary, during the event its primary alone, never fewer.
+    #[test]
+    fn the_chaos_forge_event_changes_the_second_stat_too() {
+        let roll = StatRoll {
+            stat: 0,
+            op: 1,
+            boosts: 0,
+            value: 0.0,
+            top: 0.0,
+        };
+        let piece = GearData {
+            rolls: vec![roll; 4],
+            ..GearData::default()
+        };
+        assert_eq!(rerolled_from(&piece, None), 2);
+        assert_eq!(rerolled_from(&piece, Some(3)), 1);
+        assert_eq!(
+            rerolled_from(&piece, Some(9)),
+            1,
+            "never into the leading rolls"
+        );
     }
 }

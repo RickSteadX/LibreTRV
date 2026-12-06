@@ -685,14 +685,18 @@ impl Pads {
     }
 
     /// The pad of its last room when that room is one of `tower`'s Pinnacles, with the zone name
-    /// its floor gives it ([`crate::tower::Floor::zone`]).
+    /// and lighting its floor gives it ([`crate::tower::Floor::zone`]).
     #[must_use]
-    pub fn pinnacle_zone<'t>(&self, tower: &'t TowerData) -> Option<(usize, &'t str)> {
+    pub fn pinnacle_zone(&self, tower: &TowerData) -> Option<crate::tower::PinnacleZone> {
         let last = self.rooms.len().checked_sub(1)?;
         let kit = &self.rooms[last].kit.name;
         let mut floors = tower.floors.iter();
         let floor = floors.find(|floor| floor.pinnacle.kit.eq_ignore_ascii_case(kit))?;
-        Some((last, floor.zone.as_str()))
+        Some(crate::tower::PinnacleZone {
+            pad: last,
+            name: floor.zone.clone(),
+            lighting: floor.lighting.clone(),
+        })
     }
 
     /// The run's room whose pad holds `x`.

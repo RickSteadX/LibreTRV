@@ -42,7 +42,8 @@ pub(crate) const SEAT_WAIT: Duration = Duration::from_secs(10);
 pub(crate) struct WorldThreads {
     /// The database file each world thread opens; `None` for a store in memory.
     path: Option<PathBuf>,
-    recipe: HostRecipe,
+    /// What each new world thread's host is built from; a reload changes it (`crate::reload`).
+    recipe: std::sync::Mutex<HostRecipe>,
     next: AtomicU64,
 }
 
@@ -117,7 +118,7 @@ impl WorldThreads {
     pub(crate) fn new(path: Option<PathBuf>, recipe: HostRecipe) -> Self {
         Self {
             path,
-            recipe,
+            recipe: std::sync::Mutex::new(recipe),
             next: AtomicU64::new(0),
         }
     }
@@ -129,8 +130,20 @@ impl WorldThreads {
 
     /// The columns of ground waiting for the ground threads.
     pub(crate) fn ground_queued(&self) -> u64 {
-        let pool = self.recipe.adventure.pool.as_ref();
+        let recipe = self.recipe();
+        let pool = recipe.adventure.pool.as_ref();
         pool.map_or(0, |pool| pool.queued() as u64)
+    }
+
+    fn recipe(&self) -> std::sync::MutexGuard<'_, HostRecipe> {
+        self.recipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes what the world threads made from now on are built from (`crate::reload`).
+    pub(crate) fn edit_recipe(&self, edit: impl FnOnce(&mut HostRecipe)) {
+        edit(&mut self.recipe());
     }
 
     /// Runs `make` on the host of a new world thread, which then runs the world it made or
@@ -162,7 +175,7 @@ impl WorldThreads {
         let actor = StoreActor::spawn_world(opened, n)
             .map_err(|error| MakeError::Thread(error.to_string()))?;
         let handle = actor.handle();
-        let recipe = self.recipe.clone();
+        let recipe = self.recipe().clone();
         let made = handle
             .start_worlds(move |store| {
                 let mut host = recipe.build(store)?;

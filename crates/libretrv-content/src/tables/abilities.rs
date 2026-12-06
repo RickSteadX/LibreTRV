@@ -117,6 +117,10 @@ pub const THROWER_USE: u64 = 0x72;
 /// The charged throw, a 0x72 with tiers (index 380; FACT `FUN_14063be40`, `FUN_14063c930`;
 /// [`ThrowCharge`]).
 pub const CHARGED_THROW_USE: u64 = 0x2F8;
+/// A fishing net's throw (index 1020): a 0x72 with its explosion in s2, read as one (FACT its s1
+/// fields and defaults are the 0x72's, its shared class 0x50 bytes longer, and it takes the same
+/// `SetAimDirectionAndFire`; INFERRED that it throws as a 0x72; `crate::tables::fishing`'s nets).
+pub const NET_USE: u64 = super::NET_COMPONENT;
 /// The familiar on a bar's slot (FACT `FUN_140753be0`, s0 f0 its NPC prefab).
 pub const FAMILIAR_USE: u64 = 0x9A;
 /// The fuel picker (index 232; FACT `FUN_1406dce90`, `FUN_1406dcce0`; [`FuelPick`]).
@@ -143,6 +147,15 @@ pub const ITEM_CHARGES_COMPONENT: u64 = 0x174;
 /// emblems, each of the 49 holding one or both (FACT, the install; no other prefab holds a 0x10E
 /// beside a 0x12A).
 pub const FLASK_PREFABS: &str = "prefabs/collections/flask/";
+/// The prefabs of the allies, whose chosen one wears its 0x12A list while it is on its player's
+/// bar at [`ALLY_SLOT_TYPE`] (FACT, the install: 351 of the 475 install's ally collectables list
+/// effects there, 295 of them only effects the engine runs, `passive_cooldown_reduction_low` and
+/// `proc_dragon_spawner` on every dragonling; OBSERVED, the goldens' 0x102 told
+/// `proc_dragon_spawner`, `enemydeath_heal` and three more of them on their players). Their NPCs,
+/// `<name>_npc` beside them, hold no 0x12A.
+pub const ALLY_PREFABS: &str = "prefabs/collections/pet/";
+/// The bar slot type of an ally, its 0x82 f0 `Pet` (FACT, the install).
+pub const ALLY_SLOT_TYPE: i64 = 11;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -171,7 +184,8 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// 0x78, charged 0xBE, channel 0x184, breath 0x198, multishot 0x7E0, blink 0xE6, grapple 0x27C and
 /// animated 0x14E are uses alone, not in [`RUN`]: further down a chain those kinds are a minion's
 /// or another movement's, which `walker_uses` reads apart.
-pub const RUN_USES: [u64; 21] = [
+pub const RUN_USES: [u64; 22] = [
+    NET_USE,
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -197,7 +211,10 @@ pub const RUN_USES: [u64; 21] = [
 
 /// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
 /// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
-pub const RUN: [u64; 93] = [
+pub const RUN: [u64; 95] = [
+    NET_USE,
+    // A net's explosion asks the fishing for its catch (`libretrv_world::nets`).
+    super::NET_CATCH_COMPONENT,
     SHOOTER_USE,
     // A mob's spawn pattern ([`SpawnPattern`]).
     PATTERN_USE,
@@ -657,6 +674,40 @@ fn on_holder<'a>(roots: Vec<&'a str>, effects: &'a Prefabs) -> BTreeSet<&'a str>
     seen
 }
 
+/// What a 0x108 of `reached` whose finder finds allies ([`Finder::finds_allies`]) puts on them: its
+/// effect and on, through a 0x5C's list but to its owner and a random pick's entries; the engine
+/// tells an ally's resize as a mob's (ours: Ally Up's).
+fn on_allies<'a>(reached: &[&'a Prefab], effects: &'a Prefabs) -> BTreeSet<&'a str> {
+    let finds = |prefab: &&&Prefab| prefab.finder.as_ref().is_some_and(|f| f.finds_allies());
+    let mut queue: Vec<&str> = (reached.iter().filter(finds))
+        .filter_map(
+            |prefab| match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::Pulse(pulse)) => Some(pulse.applies.effect.as_str()),
+                _ => None,
+            },
+        )
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(path) = queue.pop() {
+        let Some(prefab) = effects.get(path) else {
+            continue;
+        };
+        if !seen.insert(prefab.path.as_str()) {
+            continue;
+        }
+        match prefab.effect.as_ref().map(|effect| &effect.detail) {
+            Some(EffectDetail::Apply(list)) if !list.to_owner => {
+                queue.extend(list.effects.iter().map(String::as_str));
+            }
+            Some(EffectDetail::Random(random)) => {
+                queue.extend(random.entries.iter().map(|(path, _)| path.as_str()));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
 /// Whether `finder` names the `Hostile`, `Hurtable` or `hostilevalidtarget` class.
 fn finds_foes(finder: &Finder) -> bool {
     let foe = |class| matches!(class, Some("Hostile" | "Hurtable" | "hostilevalidtarget"));
@@ -832,6 +883,9 @@ pub struct AbilityUses {
     /// Per class file stem: the passive it gives as another class's subclass
     /// ([`AbilityUses::subclass_passives`]).
     subclass_passives: BTreeMap<String, String>,
+    /// Per ally ([`AbilityUses::ally`]): the effects of its list the engine runs, each judged as
+    /// the list's one entry ([`AbilityUses::ally_runs`]).
+    ally_runs: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl AbilityUses {
@@ -899,9 +953,60 @@ impl AbilityUses {
             })
             .map(|ability| ability.path.clone())
             .collect();
+        self.ally_runs = (self.by_path.values())
+            .filter(|ability| self.ally(&ability.path))
+            .map(|ally| {
+                let effects_of = ally
+                    .worn_effects()
+                    .map_or(&[][..], |list| &list.effects[..]);
+                let runs = effects_of.iter().filter(|effect| {
+                    let one = AbilityUse {
+                        kind: UseKind::ItemEffects(ItemEffects {
+                            effects: vec![(*effect).clone()],
+                            ..ally.worn_effects().cloned().unwrap_or_default()
+                        }),
+                        worn_list: None,
+                        ..ally.clone()
+                    };
+                    !effect.is_empty() && Readiness::of(&one, effects).chain_ready()
+                });
+                (ally.path.clone(), runs.cloned().collect())
+            })
+            .collect();
         self.check_fuel_picks();
         self.check_slot_swaps(effects);
         self
+    }
+
+    /// Changes the launcher at `path` by `change` and judges its readiness again against
+    /// `effects`, for a data file's change at load (`libretrv_world::conveyance_forms`): whether
+    /// the table holds a launcher there.
+    pub fn change_launcher(
+        &mut self,
+        path: &str,
+        effects: &Prefabs,
+        change: impl FnOnce(&mut Launcher),
+    ) -> bool {
+        let path = prefab_key(path);
+        let Some(ability) = self.by_path.get_mut(&path) else {
+            return false;
+        };
+        let UseKind::Launcher(launcher) = &mut ability.kind else {
+            return false;
+        };
+        change(launcher);
+        let ready = Readiness::of(ability, effects);
+        self.ready.insert(path, ready);
+        true
+    }
+
+    /// Whether the engine runs `effect` of the list of the ally at `path` ([`AbilityUses::ally`]):
+    /// its chain judged as the list's one entry, so that what lands on the ally's player (a
+    /// size while equipped) counts as landing.
+    #[must_use]
+    pub fn ally_runs(&self, path: &str, effect: &str) -> bool {
+        let runs = self.ally_runs.get(&prefab_key(path));
+        runs.is_some_and(|runs| runs.contains(effect))
     }
 
     /// A fuel picker plays its tiers, so it is ready only when each of them is (ours); one that is
@@ -958,8 +1063,8 @@ impl AbilityUses {
         }
     }
 
-    /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items and gems,
-    /// whether the engine can run each ([`AbilityUses::with_readiness`]), and the one table of
+    /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items, gems and
+    /// foods with item effects (worn while equipped, as a gem's), whether the engine can run each ([`AbilityUses::with_readiness`]), and the one table of
     /// prefabs ([`Prefabs`]): every prefab under [`super::ABILITY_PREFABS`], the prefabs of `more`
     /// (the world's mobs and props), and what any of them reaches, each parsed once. An ability
     /// item that does not parse is kept with no use; the prefabs missing ([`AbilityUses::missing`],
@@ -1074,10 +1179,18 @@ impl AbilityUses {
             }
             table.classes.insert(stem, abilities);
         }
+        // An equipped food's 0x12A (FACT, every `item/food` prefab equips as Edible), worn while it
+        // sits in the class inventory: Alchemystic's Insight's reveal tag among them.
+        let food = |item: &super::ItemDef| {
+            item.equip
+                .as_ref()
+                .is_some_and(|e| e.slot_type == super::slot_type::EDIBLE)
+        };
         let used = catalog.items.iter().filter(|item| {
             item.has(THROWER_USE)
+                || item.has(NET_USE)
                 || item.has(LAUNCHER_USE)
-                || (item.gem.is_some() && item.has(ITEM_EFFECTS_USE))
+                || ((item.gem.is_some() || food(item)) && item.has(ITEM_EFFECTS_USE))
         });
         for item in used {
             let path = prefab_key(&item.path);
@@ -1102,6 +1215,32 @@ impl AbilityUses {
                 && let Some(ability) = ability
             {
                 table.by_path.insert(path, ability);
+            }
+        }
+        // The allies with an effect list ([`ALLY_PREFABS`]), worn while chosen. Their 0x9A is the
+        // ally the host stands beside its player, not a familiar of the bar.
+        let allies = format!("{ALLY_PREFABS}*.binfab");
+        for (entry, data) in install.scan(install.entries(&allies)?) {
+            let (path, data) = (prefab_key(entry.path()), data?);
+            let ally = AbilityUse::read(&path, &data).filter(|ally| {
+                ally.slot_type == Some(ALLY_SLOT_TYPE)
+                    && ally.components.contains(&ITEM_EFFECTS_USE)
+            });
+            if let Some(ally) = ally
+                && !table.by_path.contains_key(&path)
+            {
+                // Its list is its use, wherever its 0x9A stands in the file (19 of the 475
+                // install's put it first).
+                let list = binfab::parse_entity(&data).ok().and_then(|entity| {
+                    let doc = binfab::parse_sections(entity.component(ITEM_EFFECTS_USE)?);
+                    Some(ItemEffects::read(doc.sections.first()?))
+                });
+                let ally = AbilityUse {
+                    kind: list.map_or(ally.kind, UseKind::ItemEffects),
+                    familiar: None,
+                    ..ally
+                };
+                table.by_path.insert(path, ally);
             }
         }
         let start: Vec<String> = parsed
@@ -1236,6 +1375,18 @@ impl AbilityUses {
     #[must_use]
     pub fn drinkable(&self, path: &str) -> bool {
         self.drinkable.contains(&prefab_key(path))
+    }
+
+    /// Whether the item at `path` is an ally with an effect list ([`ALLY_PREFABS`]), whose list
+    /// goes on effect by effect where the whole does not run yet, as an emblem's does.
+    #[must_use]
+    pub fn ally(&self, path: &str) -> bool {
+        let path = prefab_key(path);
+        let held = self.by_path.get(&path);
+        let prefabs = ALLY_PREFABS
+            .strip_prefix("prefabs/")
+            .unwrap_or(ALLY_PREFABS);
+        path.starts_with(prefabs) && held.is_some_and(|ally| ally.slot_type == Some(ALLY_SLOT_TYPE))
     }
 
     /// Sets the cooldown f3 of the self-cast at `path` to `seconds`, a data row's trial value
@@ -1405,7 +1556,7 @@ impl Readiness {
         // A player's chain puts its pulls on mobs, which the authority moves toward their caster
         // alone, and its zone impacts bear mobs a player would own,
         // which trvd does not model.
-        // Its damage modifiers run wherever they land but one with a capacity.
+        // Its damage modifiers run wherever they land, one with a capacity too.
         // Its pulses at a bone stand where trvd poses no player, and its targets are each
         // their own check. Its tag finders run, its
         // scatters on the server's dice, its arcs fanned from
@@ -1579,6 +1730,7 @@ impl Readiness {
                     .chain(upgraded)
             })
             .chain(landing)
+            .chain(on_allies(&reach.prefabs, effects))
             .collect();
         let swung: BTreeSet<String> = reach
             .prefabs
@@ -1739,7 +1891,8 @@ impl Readiness {
                     ![super::Taunt::OWNER, super::Taunt::PARENT].contains(&taunt.taunter)
                 }
                 Some(EffectDetail::Drain(drain)) => {
-                    drain.takes_health() && !drained.contains(prefab.path.as_str())
+                    let heals = drain.heals();
+                    drain.takes_health() && !heals && !drained.contains(prefab.path.as_str())
                 }
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
@@ -1754,7 +1907,6 @@ impl Readiness {
                 Some(EffectDetail::Random(random) | EffectDetail::RandomListener(random)) => {
                     !random.runs_all()
                 }
-                Some(EffectDetail::DamageModifier(modifier)) => modifier.capacity > 0.0,
                 Some(EffectDetail::ShapedHit(hit)) => {
                     hit.hit.hit.block_damage > 0 && hit.blocks.is_none()
                 }
@@ -1765,13 +1917,15 @@ impl Readiness {
                 _ => false,
             };
             // A sponge's own 0x4E (its item, one, f14 set) is not run: what it drops when is
-            // UNKNOWN. A lootless minion's is read: it drops nothing, as a
-            // walker's whose table names no item.
+            // UNKNOWN. A net explosion's (its net, one) is the fishing's, its net back where it
+            // caught nothing (`libretrv_world::nets`). A lootless minion's is read: it drops
+            // nothing, as a walker's whose table names no item.
             let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let empty = prefab.empty_table && walks && !mob;
             let lootless = prefab.is_minion() && (lootless.contains(prefab.path.as_str()) || empty);
             let table = prefab.has(super::DROP_TABLE_COMPONENT)
                 && !prefab.has(super::SPONGE_COMPONENT)
+                && !prefab.has(super::NET_CATCH_COMPONENT)
                 && !lootless;
             let unrun_drop = (prefab.has(super::DROP_COMPONENT) || table)
                 && !matches!(
@@ -1834,7 +1988,7 @@ impl Readiness {
                     Condition::SetNone(_) if !condition.is_read() => {
                         named.push(("setnone", &[]));
                     }
-                    Condition::SetAll(inner) => conditions.extend(inner),
+                    Condition::SetAll(inner) | Condition::SetAny(inner) => conditions.extend(inner),
                     _ => {}
                 }
             }
@@ -2016,7 +2170,9 @@ impl AbilityUse {
             Some(ITEM_EFFECTS_USE) => {
                 UseKind::ItemEffects(ItemEffects::read(&section(ITEM_EFFECTS_USE, 0)))
             }
-            Some(THROWER_USE) => UseKind::Thrower(Thrower::read(&section(THROWER_USE, 1))),
+            Some(kind @ (THROWER_USE | NET_USE)) => {
+                UseKind::Thrower(Thrower::read(&section(kind, 1)))
+            }
             Some(CHARGED_THROW_USE) => {
                 let throw = Thrower::read(&section(CHARGED_THROW_USE, 1));
                 let charge = ThrowCharge::read(&section(CHARGED_THROW_USE, 2), &throw.bullet);
@@ -3733,6 +3889,9 @@ pub enum PatternShape {
         /// Field 1.
         offset: [f32; 3],
     },
+    /// `arc` (FACT `FUN_14086bbc0`, the generator a 0x11A's `Arc` place shares): fanned before its
+    /// user as [`super::ArcPlace`] says.
+    Arc(super::ArcPlace),
     /// Another class (`npcattacktarget`, `randominradius`, `randomvelocity`, `target`,
     /// `throwtarget` among them), unread.
     Other(String),
@@ -3757,6 +3916,8 @@ impl SpawnPattern {
                 velocity: vector(0),
                 offset: vector(1),
             }
+        } else if class.eq_ignore_ascii_case(super::effects::ARC) {
+            PatternShape::Arc(super::ArcPlace::read(&fields))
         } else {
             PatternShape::Other(class)
         };
@@ -3803,6 +3964,13 @@ impl SpawnPattern {
             PatternShape::Basic { velocity, offset } => {
                 let at = std::array::from_fn(|k| feet[k] + offset[k]);
                 Some((at, turned(*velocity, yaw), yaw))
+            }
+            PatternShape::Arc(arc) => {
+                let step = arc.span / (count - 1.0).max(1.0);
+                let angle = yaw + (arc.start + step * index as f32).to_radians();
+                let out = [angle.sin() * arc.radius, 0.0, angle.cos() * arc.radius];
+                let at = std::array::from_fn(|k| feet[k] + out[k] + arc.offset[k]);
+                Some((at, turned(arc.launch, angle), angle))
             }
             PatternShape::Other(_) => None,
         }

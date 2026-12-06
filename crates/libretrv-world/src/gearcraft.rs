@@ -31,10 +31,24 @@
 //! splitter, a crafted gearcraft consumable its recipe's field 19 (FACT: its own use is
 //! `effects/emptyeffect`, so the tree is trvd's, ours); a crafted item whose own use runs an
 //! effect is none of them (a mysticism potion's field 19 is its crafting payout). A Pureforged
-//! item's `effects/gearcrafting/progression/vault_bonus`, which its use applies too (FACT), is not
-//! run: nothing it gives is known (ours). The item goes and its pieces come together, or nothing
+//! item's use runs `effects/gearcrafting/progression/vault_bonus` too (FACT). The item goes and its
+//! pieces come together, or nothing
 //! changes: a 0x31C item is then answered `OnBlocked` (ours: officially it was probably used up for
 //! nothing, INFERRED), a 0x10E item refused.
+//!
+//! The Gearcrafting progression's vault chances (FACT, the install's trees and their texts):
+//! - a craft's `progression/gearcraft_anyrecipe` lists `lootbox_prog_01` to `_03`, each a leaf
+//!   that needs its upgrade's tag `gearcrafting_lootbox_oncraft_<n>` (held upgrades' tags are the
+//!   subject's, [`crate::progression::Held`]), whose own tag loot_tags.yaml rolls: +2 %, +1 % and
+//!   +0.5 % a Vault (FACT text);
+//! - a Lucky! open of a Vault (the Rare tier's piece, `vault_piece`) and a Pureforged item's use
+//!   run `progression/vault_bonus` ([`VAULT_BONUS`]): its leaves need `gearcrafting_lootbox_lootbox_<n>`
+//!   and give 1, 1 more and 2 more Vaults (FACT text);
+//! - the upgrade `lootbox_dungeon_1` grants `progression/dungeon_listener`, whose 0x814 lists, for
+//!   a chest tagged `lairchest` or `dungeonchest`, `lootbox_dungeon_01` to `_03` (FACT, its
+//!   strings); the engine does not run a 0x814, so a broken chest's looter that holds it runs them
+//!   (`dungeon_bonus`), the last two needing `gearcrafting_lootbox_dungeon_<n>`: +2 %, +1 % and
+//!   +0.5 % for "1 or more" Vaults (FACT text; ours 1 or 2).
 //!
 //! The Gearcrafting level the trees test is the vault route's ([`VaultRoute`], loot.yaml's
 //! `vault.route`), so a route's cap holds for the vault, its items and every enhancer twin alike.
@@ -77,8 +91,24 @@ const VAULT_TABLE: &str = "gearcrafting_vault_";
 /// `item/consumable/gearcrafting/vault/<slot>`, whose use applies that slot's splitter).
 const PUREFORGED: &str = "item/consumable/gearcrafting/vault/";
 
+/// The tree a Lucky! Vault and a Pureforged item's use run for the Vaunted Vaulter upgrades
+/// (FACT, the Pureforged items' use lists).
+pub const VAULT_BONUS: &str = "effects/gearcrafting/progression/vault_bonus";
+
+/// The effect the upgrade `lootbox_dungeon_1` grants (FACT, the gearcrafting progression).
+pub const DUNGEON_LISTENER: &str = "effects/gearcrafting/progression/dungeon_listener";
+
+/// The chest tags the dungeon listener hears and what it runs at one (FACT, its 0x814's
+/// strings: three entries, each `lairchest` or `dungeonchest` and one effect).
+const LISTENED: [&str; 2] = ["lairchest", "dungeonchest"];
+const DUNGEON_ROOTS: [&str; 3] = [
+    "effects/gearcrafting/progression/lootbox_dungeon_01",
+    "effects/gearcrafting/progression/lootbox_dungeon_02",
+    "effects/gearcrafting/progression/lootbox_dungeon_03",
+];
+
 /// The effect that does nothing: a crafted gearcraft consumable's own use (FACT, the install).
-const EMPTY_EFFECT: &str = "effects/emptyeffect";
+pub(crate) const EMPTY_EFFECT: &str = "effects/emptyeffect";
 
 /// A leaf's field 27 before its `KItemType` name (FACT, the install's leaves).
 const TYPE_TABLE: &str = "LootTable_";
@@ -153,7 +183,8 @@ pub struct Subject {
     pub power_rank: i64,
     /// Its level in each profession, by [`profession`] value from 0.
     pub professions: [usize; PROFESSIONS],
-    /// The tags it holds, its effects' and its bar items', in small letters.
+    /// The tags it holds, its effects', its bar items' and its held upgrades'
+    /// ([`crate::progression::Held`]), in small letters.
     pub tags: BTreeSet<String>,
 }
 
@@ -172,6 +203,7 @@ impl Subject {
         let tags = effects
             .flat_map(|effect| &effect.tags)
             .chain(bar.flat_map(|item| &item.tags))
+            .chain(&player.held.tags)
             .map(|tag| tag.to_ascii_lowercase());
         let of = |at: usize| i64::try_from(at).map_or(0, |of| level(content, player, of, route));
         Some(Self {
@@ -369,6 +401,30 @@ pub(crate) fn made(
     (pieces, rolled.items)
 }
 
+/// What the Vaunted Vaulter upgrades give `subject` at a Lucky! Vault or a Pureforged item's use
+/// ([`VAULT_BONUS`]), drawn from `seed`: the Vaults its leaves' tags roll.
+pub(crate) fn vault_bonus(content: &WorldContent, subject: &Subject, seed: u64) -> Vec<ItemStack> {
+    made(content, &[VAULT_BONUS.to_owned()], (subject, None), seed).1
+}
+
+/// What a chest tagged `tags` gives `subject` by the dungeon listener ([`DUNGEON_LISTENER`]) of
+/// `held` effects, drawn from `seed`: nothing without it or for another chest.
+pub(crate) fn dungeon_bonus(
+    content: &WorldContent,
+    (subject, held): (&Subject, &BTreeSet<String>),
+    tags: &[String],
+    seed: u64,
+) -> Vec<ItemStack> {
+    let heard = tags
+        .iter()
+        .any(|tag| LISTENED.iter().any(|own| tag.eq_ignore_ascii_case(own)));
+    if !heard || !held.contains(DUNGEON_LISTENER) {
+        return Vec::new();
+    }
+    let roots = DUNGEON_ROOTS.map(str::to_owned);
+    made(content, &roots, (subject, None), seed).1
+}
+
 /// The vault splitter of the slot of item type `slot`:
 /// `effects/gearcrafting/vault/<its KItemType name>_chooser_splitter`.
 fn splitter(slot: i64) -> Option<String> {
@@ -488,7 +544,7 @@ impl Registry {
         let wearer = self
             .wearer(session)
             .map_err(|_| InventoryError::NotInWorld)?;
-        let (pieces, _) = made(&content, &roots, (&subject, wearer.gear.as_ref()), seed);
+        let (mut pieces, _) = made(&content, &roots, (&subject, wearer.gear.as_ref()), seed);
         let wall = self.wall_ms(now);
         let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
         let used = EntityId(u64::try_from(item).unwrap_or_default());
@@ -501,7 +557,12 @@ impl Registry {
             .items
             .get(&path)
             .is_some_and(|def| def.has(CONSUMABLE_COMPONENT));
-        // The tags a craft's tree rolls are the craft's, rolled when it was made (ours).
+        // The tags a craft's tree rolls are the craft's, rolled when it was made (ours); a
+        // Pureforged item's Vault bonus comes with its pieces.
+        let pureforged = path.to_ascii_lowercase().starts_with(PUREFORGED);
+        if pureforged && !pieces.is_empty() {
+            pieces.extend(vault_bonus(&content, &subject, seed.rotate_left(23)));
+        }
         let mut tried = player.inventory.clone();
         let given = (!pieces.is_empty())
             .then(|| swapped(&mut tried, (bag, at), &pieces, (&content.items, &ids, wall)).ok())
@@ -518,6 +579,8 @@ impl Registry {
                 player: entity,
                 container,
                 item: used,
+                applied: false,
+                reason: String::new(),
             };
             return Ok(vec![Outgoing::new(session, blocked)]);
         };
