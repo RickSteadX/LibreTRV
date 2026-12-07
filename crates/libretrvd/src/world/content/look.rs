@@ -10,6 +10,7 @@
 //! | the helmet | a hat whose appearance is a `Helmet` hides the face: 0x84 field 2's element of the face gets 8, and the face has no part and no head field | FACT `FUN_1407c3fb0`, `FUN_1407c1db0`; OBSERVED 0x8 at the face of all 170 player entities whose face item had no part |
 //! | the fishing pole | while its player fishes, a part of the pole's model at `AP_pole` after every other part, its weapon hidden ([`POLE_HIDES_WEAPON`]) | FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer: the pole's part in, the weapon's out, and back at the reset |
 //! | hidden slots | a slot whose 0x84 field 2 element has any of the low 17 bits shows nothing: the weapon while its player rides, glides, builds or is dead, the reasons its client sets (`crate::world::actions`) | FACT `FUN_1407c0850`; OBSERVED: the weapon's parts went with every mount and came back with the dismount |
+//! | the head in a polymorph | f4 true while a polymorph with s1 f5 holds, so that the client draws no head, hair and eyes: it draws them at `AP_head`, or at the model's root on a skeleton without one, unless f4 is set (FACT `FUN_14026fc10`, `FUN_1404edf10`); the official start sets it on the authority alone, so every client learns it from the server (FACT `FUN_14072afc0`, `FUN_140668160`) | FACT; the update's form ours |
 //! | the barbershop's head | 0xDC f5, a `HeadState` per class at its wire number, and f6 the active class's: f0 the head, f1 the hair and f2 the eyes' models, f3 the eyes' and f4 the hair's colour, f7 the race, as its preview chose them ([`CustomHead`]); a class with none leaves its element empty, the client's default head | OBSERVED (na 08:52: `ApplyPreview` answered with f5[5] and f6 holding the hair model, the hair's colour and the race); the head and eye fields INFERRED (the capture masked those names) |
 //! | a style | the name in 0x1B6 at the class and the item's type; the item then shows the style's blueprint, name and description, and the part follows; the stats stay | FACT `FUN_1406cda20`, `FUN_1406cca10`; OBSERVED (items section 3.4) |
 //! | the styles there are | every appearance of the install's loot pools (`prefabs/loot/<item type>`), by its blueprint, a banner's by its prefab, each of its pool's item type; an appearance without a type takes its item type's | FACT `FUN_1407d4c00`, `FUN_1407d4990`, `FUN_1407d5510` |
@@ -504,6 +505,7 @@ impl GearLooks {
                 true => Default::default(),
                 false => (profile.heads.clone(), profile.active_class),
             },
+            hidden: false,
         };
         (keyed, head, face_hidden)
     }
@@ -705,6 +707,9 @@ pub struct Head {
     /// Fields 5 and 6: the barbershop's head of each class, by wire number, and the active
     /// class's number; empty for a player whose classes have none.
     pub custom: (CustomHeads, i64),
+    /// Field 4: no head drawn, while a polymorph that hides the hat and the face holds (module
+    /// docs).
+    pub hidden: bool,
 }
 
 /// The barbershop's heads of a player's classes, by class wire number, as the store keeps them.
@@ -831,6 +836,9 @@ impl Look {
             head.set(9, Val::Str(self.head.face.clone()))?;
         }
         head.set(7, Val::Int(self.head.class))?;
+        if self.head.hidden {
+            head.set(4, Val::Bool(true))?;
+        }
         let (heads, class) = &self.head.custom;
         if !heads.is_empty() {
             let state = |at: i64| heads.get(&at).map_or_else(Obj::new, CustomHead::state);
@@ -897,6 +905,9 @@ impl Look {
             }
             if self.head.class != before.head.class {
                 head.set(7, Val::Int(self.head.class))?;
+            }
+            if self.head.hidden != before.head.hidden {
+                head.set(4, Val::Bool(self.head.hidden))?;
             }
             // A barbershop head changed, or another class's shows (a switch): its element and,
             // where the class has one, f6 (ours: a class without one keeps the head shown).

@@ -625,6 +625,30 @@ pub struct PrefabRig {
     pub footsteps: Option<i64>,
 }
 
+/// The sounds 0xB8 f7 (`FootstepSounds`) names for a body's steps, jumps and landings: the client
+/// plays `Play_<name>_walk` or `_run` at a step, `Play_<name>_jump` and `_jumpland`, each read when
+/// it happens, and its footsteps' kind's generic sounds where a name is empty (FACT
+/// `FUN_140276670`, `FUN_1402752a0`, `FUN_140275c30`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepSounds {
+    /// f3: the jump's.
+    pub jump: String,
+    /// f4: the landing's.
+    pub land: String,
+    /// f5: the steps'.
+    pub steps: String,
+}
+
+impl StepSounds {
+    fn read(object: &Object<'_>) -> Box<Self> {
+        Box::new(Self {
+            jump: text(object, 3),
+            land: text(object, 4),
+            steps: text(object, 5),
+        })
+    }
+}
+
 /// One prefab: an effect, an ability entity, a mob, a prop, or several of them (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prefab {
@@ -760,6 +784,8 @@ pub struct Prefab {
     /// 0x50 and 0x52: its rig and animation set, with its footsteps; boxed, as most prefabs hold
     /// none.
     pub rig: Option<Box<PrefabRig>>,
+    /// 0xB8 f7: the sounds its steps, jumps and landings make, where it names any.
+    pub step_sounds: Option<Box<StepSounds>>,
     /// 0x19A f0: the owner's bone the client puts it on every frame (FACT `FUN_1406d3080`).
     pub attached: Option<String>,
     /// 0x1B2 f0: its parts that come off as its health falls, with their rig pieces.
@@ -1535,6 +1561,9 @@ impl Prefab {
                             .and_then(|object| whole(&object, 0)),
                     })
                 }),
+            step_sounds: first_of(FOOTSTEPS_COMPONENT)
+                .and_then(|object| object.get(7)?.as_object().map(StepSounds::read))
+                .filter(|sounds| **sounds != StepSounds::default()),
             attached: first_of(ATTACHED_COMPONENT).map(|object| text(&object, 0)),
             parts: entries,
             pieces,
@@ -3379,6 +3408,9 @@ pub struct Polymorph {
     pub hides: bool,
     /// Field 8: the footsteps' kind, 0xB8 f0.
     pub footsteps: i64,
+    /// The sounds of its steps, jumps and landings its player's 0xB8 f7 names while it holds; a
+    /// copy's are its look's ([`Polymorph::copying`]), else none, its kind's generic ones.
+    pub sounds: StepSounds,
     /// Field 16: the prefab whose look it copies, empty for none (a [`prefab_key`]); trvd sends
     /// it as the effect's s1 f16, so that an empty 0x1AA [`Polymorph::copying`] made copies too.
     pub look_of: String,
@@ -3404,6 +3436,7 @@ impl Polymorph {
             unread: unread || boolean(s1, 17, false),
             hides: boolean(s1, 5, false),
             footsteps: whole(s1, 8).unwrap_or(0),
+            sounds: StepSounds::default(),
             animations,
             skeleton,
             costume,
@@ -3418,7 +3451,7 @@ impl Polymorph {
 
     /// The form an empty 0x1AA takes with `look_of` (a prefab key) as its f16, `template` the
     /// prefab there: its 0x52 f0 set, its rig's skeleton (no costume key) and parts, its 0xB8 f0
-    /// (the schema's 1 without one), with hat, face and weapon hidden (FACT `FUN_14072add0`, the
+    /// (the schema's 1 without one) and f7's sounds (ours), with hat, face and weapon hidden (FACT `FUN_14072add0`, the
     /// copy the start makes on every copy of its holder); `None` for a template without a rig and
     /// a set.
     #[must_use]
@@ -3433,6 +3466,7 @@ impl Polymorph {
             costume: rig.skeleton.clone(),
             hides: true,
             footsteps: rig.footsteps.unwrap_or(1),
+            sounds: template.step_sounds.as_deref().cloned().unwrap_or_default(),
             look_of: prefab_key(look_of),
             weapon_hidden: true,
             parts: rig.parts.clone(),

@@ -1057,6 +1057,9 @@ struct Member {
     form: Option<Polymorph>,
     /// The key of the conveyance form its player holds ([`WorldHost::start_form`]).
     shape: Option<String>,
+    /// Its client mounted in the form, which then ends when the client is off again
+    /// ([`WorldHost::ride_while_blocked`]).
+    leaving: bool,
     /// What its fuel pickers were last told to play, by key, none when absent
     /// ([`WorldHost::follow_fuel_picks`]).
     fuel_picks: BTreeMap<String, String>,
@@ -2375,6 +2378,7 @@ impl WorldHost {
                 slot_swaps: Vec::new(),
                 form: None,
                 shape: None,
+                leaving: false,
                 fuel_picks: BTreeMap::new(),
                 picked: None,
                 shown_name: join.shown_name,
@@ -2688,14 +2692,10 @@ impl WorldHost {
                 .with_tiers(self.engine_class(session))
                 .with_picks(self.shown_picks(session))
                 .with_cornerstones(self.held_cornerstones(store, view.account))
-                .with_launchers(
-                    member
-                        .map(|member| member.launchers.clone())
-                        .unwrap_or_default(),
-                )
+                .with_launchers(self.bar_launchers(session))
                 .with_boat(member.map(|member| member.boat.clone()).unwrap_or_default())
                 .with_form(self.registry.polymorph(session))
-                .with_form_launcher(self.form_launcher(session))
+                .with_form_throw(self.form_throw(session))
                 .with_club_badge(self.club_badge(view.account))
                 .with_fuel(self.fuel_shown(session)),
         )
@@ -4546,8 +4546,7 @@ impl WorldHost {
                 };
                 Some((swap.from, to))
             });
-        // A conveyance form's launcher stands in last (`forms`).
-        swaps.chain(self.form_swap(session)).collect()
+        swaps.collect()
     }
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
@@ -4812,6 +4811,34 @@ impl WorldHost {
             .class(wire)
             .ok_or(ClassRefusal::UnknownNumber(wire))?;
         self.switch_to(store, session, class, wire, &InventoryUpdate::default())
+    }
+
+    /// A `SetClass` (`crate::world::game`): the switch ([`WorldHost::switch_class`]), then its
+    /// reply ([`protocol::class_switch_reply`]) with the switcher's own update
+    /// ([`ClassSwitch::own_update`]) in its world outbox, behind what the switch sent before them:
+    /// a conveyance form's end, the fuel resets. Sent on the connection at once, they overtook
+    /// those, and the client met the form's end, the old class's look and item, after the switch,
+    /// and crashed (the owner's Dreadnought Mk IV, 2026-12-06; INFERRED the use of a freed item,
+    /// docs/research/client-crashes.md sections 2 and 6).
+    pub(crate) fn set_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        wire: i64,
+    ) -> Result<ClassSwitch, ClassRefusal> {
+        let switch = self.switch_class(store, session, wire)?;
+        let mut reply = protocol::class_switch_reply(switch.ids.entity, wire, switch.subclass);
+        reply.extend(switch.own_update());
+        self.send_own(session, vec![reply]);
+        Ok(switch)
+    }
+
+    /// Hands `frames`, an answer to `session`'s player, to its world outbox behind what is queued
+    /// there ([`WorldHost::set_class`]).
+    pub(crate) fn send_own(&mut self, session: SessionId, frames: Vec<Vec<RawMessage>>) {
+        for frame in frames {
+            self.deliver_frame(session, frame, Delivery::Reliable);
+        }
     }
 
     /// A class given free, as a puppet's switch to a class it lacks gives it (the store's
@@ -5345,8 +5372,9 @@ impl WorldHost {
                 && !self.on_bar(session, *item, path)
                 && !self.holds(session, *item, path)
                 && !self.rides(store, session, path)
+                && !self.form_throws(session, path)
             {
-                trace!(session = %session, "a begin of an item neither unlocked on the bar, a held thrower nor the ridden conveyance's; cancelled");
+                trace!(session = %session, "a begin of an item neither unlocked on the bar, a held thrower, the ridden conveyance's nor the form's; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
                 // An engine-run melee's swings and strike stop with it.
@@ -5379,7 +5407,8 @@ impl WorldHost {
                 && (self.not_the_picked_item(session, *item, *counter)
                     || !self.registry.awaits_throw(session, *counter)
                     || self.net_refused(session, *item, at)
-                    || !self.take_thrown(store, session, *item, *container))
+                    || !(self.registry.throws_unpredicted(session, *item)
+                        || self.take_thrown(store, session, *item, *container)))
             {
                 *counter = 0;
             }
@@ -6258,7 +6287,7 @@ impl WorldHost {
         let conveyance = self.ridden(store, session);
         // A form's mount puts its rider in the form rather than the saddle (`forms`).
         if mounted && let Some(mount) = &conveyance {
-            self.start_form(store, session, &mount.path);
+            self.start_form(store, session, mount);
         }
         let speed = (conveyance.as_ref())
             .map(|def| libretrv_world::stats::conveyance_modifiers(def, riding.kind));

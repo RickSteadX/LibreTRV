@@ -659,7 +659,8 @@ impl WorldContent {
                 "a roster mob's move the engine does not run: trvd lands it, or fires its projectile"
             );
         }
-        let throw_points = ThrowPoints::load(install)?;
+        let mut throw_points = ThrowPoints::load(install)?;
+        forms.throw_points(install, &prefabs, &mut throw_points);
         let tables = install.entries("prefabs/collections/collection_*.binfab")?;
         let collections = install.scan(tables).map(|(entry, data)| {
             let kind = entry.name().trim_start_matches("collection_");

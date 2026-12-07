@@ -945,6 +945,16 @@ impl PlayerBuilder {
         }
     }
 
+    /// This builder with `item` among every class's abilities, unlocked at `level`, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_class_ability(mut self, level: u64, item: Equippable) -> Self {
+        for body in self.classes.values_mut() {
+            body.abilities.push((level, item.clone()));
+        }
+        self
+    }
+
     /// This builder with `stats` as its players' base stats.
     #[cfg(test)]
     #[must_use]
@@ -2727,8 +2737,12 @@ impl PlayerBuilder {
             changes.both(0x52, animation.encode());
         }
         if footsteps(before) != footsteps(after) {
+            let (kind, sounds) = footsteps(after);
             let mut steps = Delta::new(FOOTSTEPS)?;
-            steps.set(0, Val::Int(footsteps(after)))?;
+            steps.set(0, Val::Int(kind))?;
+            if sounds != footsteps(before).1 {
+                steps.set(7, step_sounds(&sounds))?;
+            }
             changes.both(FOOTSTEPS, steps.encode());
         }
         let (mut bar, mut seen_bar) = (Delta::new(0x194)?, Delta::new(0x194)?);
@@ -2765,9 +2779,9 @@ impl PlayerBuilder {
                     placed.extend(item.slot_type);
                     let pick = pick_of(item, &after.picks);
                     let locked = new.locked.contains(&index);
-                    let (charges, launcher) =
-                        (self.charges_of(item, after), after.form_launcher.as_ref());
-                    let whole = slot(item, *id, (locked, pick), charges, launcher)?;
+                    let (charges, throw) =
+                        (self.charges_of(item, after), after.form_throw.as_ref());
+                    let whole = slot(item, *id, (locked, pick), charges, throw)?;
                     (whole.clone(), whole)
                 }
                 (_, None) => (protocol::empty_slot(), protocol::empty_slot()),
@@ -2988,13 +3002,17 @@ impl PlayerBuilder {
             }
         }
         if profile.form.is_some() {
+            let (kind, sounds) = footsteps(profile);
             let mut steps = Body::new(FOOTSTEPS)?;
-            steps.set(0, Val::Int(footsteps(profile)))?;
+            steps.set(0, Val::Int(kind))?;
+            if sounds != tables::StepSounds::default() {
+                steps.set(7, step_sounds(&sounds))?;
+            }
             bodies.push(steps);
         }
         let charges = |item: &Equippable| self.charges_of(item, profile);
-        let launcher = profile.form_launcher.as_ref();
-        bodies.push(ability_bar(layout, &profile.picks, charges, launcher)?);
+        let throw = profile.form_throw.as_ref();
+        bodies.push(ability_bar(layout, &profile.picks, charges, throw)?);
         bodies.push(equipment(
             layout,
             profile,
@@ -3074,7 +3092,8 @@ impl PlayerBuilder {
     /// gear and of the skin it wears (its costume, else the skin of its level), the head's hat and
     /// face and the face a helmet hides; `None` for a class the builder lacks. In a polymorph
     /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts of the skin's body
-    /// for its costume alone, the head and the face's hide as they were (the Dracolyte's). Each
+    /// for its costume alone, the head and the face's hide as they were (the Dracolyte's), but the
+    /// head not drawn when the form hides the hat and the face (`super::look`, 0xDC f4). Each
     /// body is `dressed`. While it fishes its pole's part comes after them all
     /// ([`PlayerProfile::pole`]).
     #[must_use]
@@ -3100,6 +3119,10 @@ impl PlayerBuilder {
             look = Look {
                 skeleton: form.skeleton.clone(),
                 parts: (0..).zip(parts).collect(),
+                head: look::Head {
+                    hidden: form.hides,
+                    ..look.head
+                },
                 ..look
             };
         }
@@ -3228,12 +3251,25 @@ const FOOTSTEPS: u64 = 0xb8;
 /// (FACT, the schema; the polymorph's end gives back what its start found).
 const PLAYER_FOOTSTEPS: i64 = 1;
 
-/// The steps' kind of `profile`'s player: its polymorph's f8, else [`PLAYER_FOOTSTEPS`].
-fn footsteps(profile: &PlayerProfile) -> i64 {
-    profile
-        .form
-        .as_ref()
-        .map_or(PLAYER_FOOTSTEPS, |form| form.footsteps)
+/// The steps of `profile`'s player: its polymorph's f8 and sounds, else [`PLAYER_FOOTSTEPS`] and
+/// none, the schema's empty names.
+fn footsteps(profile: &PlayerProfile) -> (i64, tables::StepSounds) {
+    profile.form.as_ref().map_or_else(
+        || (PLAYER_FOOTSTEPS, tables::StepSounds::default()),
+        |form| (form.footsteps, form.sounds.clone()),
+    )
+}
+
+/// 0xB8 f7 (`FootstepSounds`) with the names of `sounds` in f3, f4 and f5 alone: the client reads
+/// them at each step, jump and landing (`tables::StepSounds`). Its loops (f0 to f2) stay empty, as
+/// the client starts f2 only when the component starts and stops it only when it stops (FACT
+/// `FUN_140274ea0`, `FUN_140275590`), which a form's start and end are not.
+fn step_sounds(sounds: &tables::StepSounds) -> Val {
+    let name = |name: &String| Val::Str(name.clone());
+    let set = Obj::new()
+        .with(3, name(&sounds.jump))
+        .with(4, name(&sounds.land));
+    Val::Obj(set.with(5, name(&sounds.steps)))
 }
 
 /// The objective that, done, lets a player use the recall (`ability_homeworld`): the item's
@@ -3616,7 +3652,7 @@ fn slot(
     id: i64,
     (locked, pick): (bool, Option<&Pick>),
     charges: Option<i64>,
-    launcher: Option<&FormLauncher>,
+    throw: Option<&FormThrow>,
 ) -> Result<Val, BuildError> {
     let mut overrides = vec![(0x62, item_field_22()?)];
     if locked {
@@ -3633,11 +3669,9 @@ fn slot(
     if let Some(shown) = charges {
         overrides.push((tables::ITEM_CHARGES_COMPONENT, item_charges(shown)?));
     }
-    // A conveyance form's launcher: the row's shot, at the slot type it stands in for.
-    if let Some((_, launcher)) =
-        launcher.filter(|(path, _)| *path == tables::prefab_key(&item.path))
-    {
-        overrides.push((tables::LAUNCHER_USE, form_shot(launcher)?));
+    // A conveyance form's throw: the row's, at the slot type it stands in for.
+    if let Some((_, throw)) = throw.filter(|(path, _)| *path == tables::prefab_key(&item.path)) {
+        overrides.push((tables::THROWER_USE, form_throw(throw)?));
         if let Some(slot_type) = item.slot_type.and_then(|t| i64::try_from(t).ok()) {
             let mut equip = Body::new(0x82)?;
             equip.set(0, Val::Int(slot_type))?;
@@ -3666,25 +3700,24 @@ fn item_field_22() -> Result<Vec<u8>, BuildError> {
     Ok(body.encode())
 }
 
-/// A conveyance form's launcher by key, with the fields its row gave it
-/// ([`PlayerProfile::form_launcher`]).
-type FormLauncher = (String, tables::Launcher);
+/// A conveyance form's throw by key, with the fields its row gave it
+/// ([`PlayerProfile::form_throw`]).
+type FormThrow = (String, tables::Thrower);
 
-/// A launcher's 0x222 with the s1 fields a conveyance form's row gives it: f1 the bullet, f3 the
-/// speed, f4 the gravity, f6 the cooldown, f8 the bone, f11 the aim's lift and f16 the bullet's
-/// life (FACT, the visitor `FUN_14065afd0`; the client reads a bar item's overrides as its own,
-/// `FUN_140762660`).
-fn form_shot(launcher: &tables::Launcher) -> Result<Vec<u8>, BuildError> {
-    let mut body = Body::new(tables::LAUNCHER_USE)?;
-    body.set_in(1, 1, Val::Str(launcher.bullet.clone()))?
-        .set_in(1, 3, Val::F32(launcher.speed))?
-        .set_in(1, 4, Val::F32(launcher.gravity))?
-        .set_in(1, 6, Val::F32(launcher.cooldown))?
-        .set_in(1, 8, Val::Str(launcher.bone.clone()))?
-        .set_in(1, 11, Val::F32(launcher.lift))?;
-    if let Some(life) = launcher.life {
-        body.set_in(1, 16, Val::F32(life))?;
-    }
+/// A throw's 0x72 with the s1 fields a conveyance form's row gives it: f0 the bullet, f1 the
+/// speed, f2 the gravity, f9 whether it consumes, f10 the slow, f11 the cost, f12 whether its
+/// client predicts it and f16 the cooldown (FACT, the shared ctor `FUN_1407a8ba0`; the client reads
+/// a bar item's overrides as its own, `FUN_140762660`).
+fn form_throw(throw: &tables::Thrower) -> Result<Vec<u8>, BuildError> {
+    let mut body = Body::new(tables::THROWER_USE)?;
+    body.set_in(1, 0, Val::Str(throw.bullet.clone()))?
+        .set_in(1, 1, Val::F32(throw.speed))?
+        .set_in(1, 2, Val::F32(throw.gravity))?
+        .set_in(1, 9, Val::Bool(throw.consumes))?
+        .set_in(1, 10, Val::F32(throw.slow))?
+        .set_in(1, 11, Val::F32(throw.cost))?
+        .set_in(1, 12, Val::Bool(throw.predicted))?
+        .set_in(1, 16, Val::F64(throw.cooldown))?;
     Ok(body.encode())
 }
 
@@ -3725,13 +3758,13 @@ fn ability_bar(
     layout: &Layout<'_>,
     picks: &BTreeMap<String, Pick>,
     charges: impl Fn(&Equippable) -> Option<i64>,
-    launcher: Option<&FormLauncher>,
+    throw: Option<&FormThrow>,
 ) -> Result<Body, BuildError> {
     let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| protocol::empty_slot()).collect();
     for (index, item, id) in &layout.bar {
         let locked = layout.locked.contains(index);
         let pick = pick_of(item, picks);
-        slots[*index] = slot(item, *id, (locked, pick), charges(item), launcher)?;
+        slots[*index] = slot(item, *id, (locked, pick), charges(item), throw)?;
     }
     let mut body = Body::new(0x194)?;
     body.set(0, Val::List(slots))?;
@@ -3776,16 +3809,20 @@ fn equipment(
 }
 
 /// The bindings of [`equipment`] without a chosen block: every slot type bound to the global slot
-/// of the first item of the bar that names it, in slot order, then each of the class inventory's
+/// of the first item of the bar that names it, a conveyance form's throw first
+/// ([`PlayerProfile::form_throw`], at BasicAbility: the left mouse button begins it in the
+/// class's basic attack's stead), then the rest in slot order, then each of the class inventory's
 /// slot types ([`CLASS_GEAR`]) to the active class's slot of it when that holds an item the
 /// player did not unbind ([`PlayerProfile::unbound`]), as the official players' 0x84 bound them
 /// to `700 + class × 6 + offset` (OBSERVED, docs/research/gear-inventory.md section 2.4); the
 /// rest -1.
 fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
     let mut bindings = [-1i64; SLOT_TYPES];
-    let bar = layout
-        .bar
-        .iter()
+    let form = profile.form_throw.as_ref().map(|(path, _)| path.as_str());
+    let mut bar: Vec<_> = layout.bar.iter().collect();
+    bar.sort_by_key(|(_, item, _)| Some(tables::prefab_key(&item.path).as_str()) != form);
+    let bar = bar
+        .into_iter()
         .filter_map(|(i, item, _)| Some((item.slot_type?, BAR_BASE + *i as i64)));
     let class = usize::try_from(profile.active_class).ok();
     let held = profile.inventory.container(ContainerKind::Class);

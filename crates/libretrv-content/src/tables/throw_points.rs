@@ -45,10 +45,12 @@ impl Default for ThrowPoint {
     }
 }
 
-/// Every class's [`ThrowPoint`], by class file stem.
+/// Every class's [`ThrowPoint`], by class file stem, and a conveyance form's look's, by the look's
+/// prefab ([`ThrowPoints::insert_look`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThrowPoints {
     by_class: BTreeMap<String, ThrowPoint>,
+    by_look: BTreeMap<String, ThrowPoint>,
 }
 
 impl ThrowPoints {
@@ -58,10 +60,21 @@ impl ThrowPoints {
         self.by_class.get(stem).copied().unwrap_or_default()
     }
 
+    /// The throw bone of the look at `look`, a conveyance form's ([`ThrowPoints::insert_look`]).
+    #[must_use]
+    pub fn look(&self, look: &str) -> Option<ThrowPoint> {
+        self.by_look.get(look).copied()
+    }
+
+    /// This table with `point` for the look at the prefab `look`.
+    pub fn insert_look(&mut self, look: &str, point: ThrowPoint) {
+        self.by_look.insert(look.to_owned(), point);
+    }
+
     /// Reads, for every class prefab, its skeleton's [`THROW_BONE`] at the start of its animation
-    /// set's [`REST_STATE`] and [`THROW_STATE`], each its first variant. A class whose skeleton
-    /// cannot be read, lacks the bone or has no rest state keeps the default; one with no throw
-    /// state throws from its rest pose.
+    /// set's [`REST_STATE`] and [`THROW_STATE`], each its first variant ([`ThrowPoints::of_rig`]).
+    /// A class whose skeleton cannot be read, lacks the bone or has no rest state keeps the
+    /// default.
     ///
     /// # Errors
     ///
@@ -72,21 +85,33 @@ impl ThrowPoints {
             let Some(look) = class_look(&data?) else {
                 continue;
             };
-            let Ok(rig) = class_rig(install, &look.skeleton, &look.animation_set) else {
+            let Some(Some(point)) = Self::of_rig(install, &look.skeleton, &look.animation_set)
+            else {
                 continue;
             };
-            let Some(bone) = rig.skeleton.bone(THROW_BONE) else {
-                continue;
-            };
-            let at = |state: &str| Some(rig.first_pose(install, state)?[bone].translation());
-            let Some(rest) = at(REST_STATE) else {
-                continue;
-            };
-            let release = at(THROW_STATE).unwrap_or(rest);
             let stem = entry.name().strip_suffix(".binfab").unwrap_or(entry.name());
-            by_class.insert(stem.to_owned(), ThrowPoint { rest, release });
+            by_class.insert(stem.to_owned(), point);
         }
-        Ok(Self { by_class })
+        Ok(Self {
+            by_class,
+            by_look: BTreeMap::new(),
+        })
+    }
+
+    /// The [`THROW_BONE`] of the skeleton and animation set (under `models/`) at the start of the
+    /// set's [`REST_STATE`] and [`THROW_STATE`], each its first variant, one with no throw state
+    /// throwing from its rest pose: `Some(None)` when the skeleton lacks the bone, `None` when the
+    /// rig cannot be read or has no rest state.
+    #[must_use]
+    pub fn of_rig(install: &Install, skeleton: &str, set: &str) -> Option<Option<ThrowPoint>> {
+        let rig = class_rig(install, skeleton, set).ok()?;
+        let Some(bone) = rig.skeleton.bone(THROW_BONE) else {
+            return Some(None);
+        };
+        let at = |state: &str| Some(rig.first_pose(install, state)?[bone].translation());
+        let rest = at(REST_STATE)?;
+        let release = at(THROW_STATE).unwrap_or(rest);
+        Some(Some(ThrowPoint { rest, release }))
     }
 }
 
@@ -95,6 +120,7 @@ impl FromIterator<(String, ThrowPoint)> for ThrowPoints {
     fn from_iter<I: IntoIterator<Item = (String, ThrowPoint)>>(points: I) -> Self {
         Self {
             by_class: points.into_iter().collect(),
+            by_look: BTreeMap::new(),
         }
     }
 }

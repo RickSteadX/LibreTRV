@@ -75,6 +75,7 @@ use tracing::{debug, trace};
 use crate::abilities::Fire;
 use crate::columns::COLUMN_HEIGHT;
 use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS, rotate};
+use crate::conveyance_forms::MARKER_RISE;
 use crate::effects::{EffectMap, NO_CASTER, Outcome, SpawnRequest, Via, shows};
 use crate::entities::{Birth, Chain, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -589,6 +590,9 @@ pub(crate) struct EntitySpawn {
     pub(crate) position: [f32; 3],
     /// Its facing.
     pub(crate) yaw: Option<f32>,
+    /// Its nose's pitch over its facing, which its client keeps along its flight: a conveyance
+    /// form's throw's ([`WorldEvent::BulletFired`]'s `pitch`).
+    pub(crate) pitch: Option<f32>,
     /// Its spawner's turn, 0x146 f8 ([`AbilityEntityView::turn`]).
     pub(crate) turn: [f32; 3],
     /// A rotation set whole after its birth, which the told facing and turn give way to: an
@@ -622,6 +626,9 @@ pub(crate) struct EntitySpawn {
     pub(crate) draw: Option<u64>,
     /// A launcher's shot's item and direction, which its birth tells the others.
     pub(crate) aim: Option<(u64, [f32; 3])>,
+    /// Whether its owner's client predicted nothing of it ([`WorldEvent::BulletFired`]'s
+    /// `unpredicted`).
+    pub(crate) unpredicted: bool,
     /// What it passes through, over the prefab's 0xAE f7: a shot's shooter's.
     pub(crate) pierce: Option<i64>,
     /// What it turns on, over the prefab's 0x22A f11: a shot's.
@@ -659,6 +666,7 @@ impl EntitySpawn {
             prefab: prefab_key(prefab),
             position,
             yaw: None,
+            pitch: None,
             turn: [0.0; 3],
             rotation: None,
             caster,
@@ -674,6 +682,7 @@ impl EntitySpawn {
             mods: Vec::new(),
             draw: None,
             aim: None,
+            unpredicted: false,
             pierce: None,
             turns_on: None,
             hit: ShotHit::Full,
@@ -1023,8 +1032,8 @@ impl Sim {
         }
     }
 
-    /// Spawns `shot`, the aimed bullet of `fire`, at `now` over `blocks`, then its shooter's fuel
-    /// spend ([`Sim::fire`]).
+    /// Spawns `shot`, the aimed bullet of `fire`, at `now` over `blocks`, then a form launcher's
+    /// marker where it will land and its shooter's fuel spend ([`Sim::fire`]).
     fn fire_aimed(
         &mut self,
         blocks: &Blocks,
@@ -1032,20 +1041,58 @@ impl Sim {
         shot: EntitySpawn,
         now: Instant,
     ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
         let mut events = self.spawn_at(
             blocks,
             EntitySpawn {
                 draw: Some(fire.draw),
+                unpredicted: content.forms.has_throw(&fire.path),
                 ..shot
             },
             now,
             0,
         );
-        let content = Arc::clone(&self.content);
+        if let Some(marker) = content.forms.marker_of(&fire.path) {
+            events.extend(self.mark_landing(blocks, &events, (marker, fire.owner), now));
+        }
         if let Some(UseKind::Shooter(shooter)) = content.abilities.get(&fire.path).map(|u| &u.kind)
             && let Some(spend) = shooter.fuel_spend().filter(|_| fire.hit == ShotHit::Full)
         {
             events.extend(self.spend_fuel(fire.owner, spend, now));
+        }
+        events
+    }
+
+    /// Spawns `marker`, cast by `owner`, where the bullet whose birth `born` tells will land on
+    /// `blocks`, [`MARKER_RISE`] over it, to go with the bullet ([`crate::conveyance_forms`]).
+    fn mark_landing(
+        &mut self,
+        blocks: &Blocks,
+        born: &[Outgoing],
+        (marker, owner): (&str, EntityId),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let bullet = born.iter().find_map(|out| match out.event {
+            WorldEvent::BulletFired { bullet, .. } => Some(bullet),
+            _ => None,
+        });
+        let Some((bullet, [x, y, z])) =
+            bullet.and_then(|bullet| Some((bullet, self.landing_of(blocks, bullet)?)))
+        else {
+            return Vec::new();
+        };
+        let spawn = EntitySpawn {
+            yaw: Some(0.0),
+            ..EntitySpawn::new(marker, [x, y + MARKER_RISE, z], owner)
+        };
+        let prefab = spawn.prefab.clone();
+        let events = self.spawn_at(blocks, spawn, now, 1);
+        let id = events.iter().find_map(|out| match &out.event {
+            WorldEvent::AbilityEntitySpawned(view) if view.prefab == prefab => Some(view.entity),
+            _ => None,
+        });
+        if let Some(id) = id {
+            self.ents.landing.insert(bullet, id);
         }
         events
     }
@@ -1262,10 +1309,17 @@ impl Sim {
             debug!(owner = %owner, "a shot of no direction; no bullet");
             return None;
         };
-        let yaw = shot_yaw(projectile.faces_flight, player.rotation.yaw, velocity);
+        // A form's throw faces its flight, its nose too, which its client keeps (module docs).
+        let form = self.content.forms.has_throw(path);
+        let yaw = shot_yaw(
+            projectile.faces_flight || form,
+            player.rotation.yaw,
+            velocity,
+        );
         let launcher = matches!(kind, Some(UseKind::Launcher(_)));
         Some(EntitySpawn {
             yaw: Some(yaw),
+            pitch: form.then(|| pitch_of(velocity)),
             velocity,
             aim: launcher.then_some((*item, direction)),
             gravity: launch.gravity,
@@ -1284,8 +1338,9 @@ impl Sim {
 
     /// Where `player`'s throw along `aim`, arrived at `arrived`, leaves over `blocks`, as its client
     /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig,
-    /// docs/research/strikes.md section 6): its class's throw bone ([`THROW_STILL_SPEED`],
-    /// [`THROW_CARRY`]).
+    /// docs/research/strikes.md section 6): its class's throw bone, or its conveyance form's look's
+    /// ([`ConveyanceForms::throw_points`](crate::conveyance_forms::ConveyanceForms::throw_points))
+    /// ([`THROW_STILL_SPEED`], [`THROW_CARRY`]).
     pub(crate) fn throw_origin(
         &self,
         blocks: &Blocks,
@@ -1296,7 +1351,11 @@ impl Sim {
         let [vx, _, vz] = player.velocity;
         let classes = &self.content.classes;
         let class = classes.get(player.class).map_or("", |class| &class.key);
-        let point = self.content.throw_points.get(class);
+        // A form's rider throws from its look's bone (`crate::conveyance_forms`).
+        let points = &self.content.throw_points;
+        let look = self.content.forms.look_worn(player.form.0.iter());
+        let point = look.and_then(|look| points.look(look));
+        let point = point.unwrap_or_else(|| points.get(class));
         let bone = if vx.hypot(vz) < THROW_STILL_SPEED {
             point.release
         } else {
@@ -1546,6 +1605,12 @@ impl Sim {
         if let Some(last) = last {
             let told = self.ents.told.get(&id).map_or(&[][..], Vec::as_slice);
             events.extend(self.to_told(told, &last));
+        }
+        // A form launcher's marker goes as its bullet ends its flight, before its blast.
+        if end != Flown::On
+            && let Some(marker) = self.ents.landing.remove(&id)
+        {
+            events.extend(self.despawn(marker));
         }
         // A damage-only shot spawns no impact (module docs).
         if let Some(at) = impact_at.filter(|_| hit == ShotHit::Full) {
@@ -2583,12 +2648,14 @@ impl Sim {
                 velocity: spawn.velocity,
                 gravity: spawn.gravity,
                 yaw: spawn.yaw.unwrap_or(0.0),
+                pitch: spawn.pitch,
                 life: Duration::try_from_secs_f32(life.unwrap_or(0.0)).unwrap_or_default(),
                 mask: spawn.mask.filter(|&mask| mask != SHOT_MASK),
                 start: now,
                 aim: spawn.aim,
                 returner: self.ents.projectile.get(&id).and_then(ReturnerSpawn::of),
                 flies,
+                unpredicted: spawn.unpredicted,
             },
             None => WorldEvent::AbilityEntitySpawned(AbilityEntityView {
                 entity: id,
@@ -2739,6 +2806,9 @@ impl Sim {
         let mut events = Vec::new();
         if gone.held {
             events = self.drop_effects_of(id);
+        }
+        if let Some(marker) = gone.landing {
+            events.extend(self.despawn(marker));
         }
         trace!(entity = %id, "ability entity gone");
         let event = WorldEvent::AbilityEntityGone {
@@ -2932,6 +3002,17 @@ fn product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 /// The yaw of `velocity` (0 faces +z, growing towards +x), as [`crate::mobs::yaw_to`]'s.
 fn yaw_of(velocity: [f32; 3]) -> f32 {
     velocity[0].atan2(velocity[2])
+}
+
+/// The pitch of `velocity` about the facing's left, as a 0xAE of f14 turns its projectile at each
+/// step: `-asin(vy / |v|)`, so that a rising flight's nose is up (FACT `FUN_140786630`); 0 for no
+/// velocity.
+pub(crate) fn pitch_of(velocity: [f32; 3]) -> f32 {
+    let speed = velocity.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    if speed <= 0.0 {
+        return 0.0;
+    }
+    -(velocity[1] / speed).clamp(-1.0, 1.0).asin()
 }
 
 /// The yaw a shot's bullet leaving at `velocity` faces: its shooter's `facing`, or its flight's

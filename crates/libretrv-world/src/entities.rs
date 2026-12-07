@@ -65,6 +65,9 @@ pub(crate) struct Entities {
     /// A standing cast of a mob's chain, its birth as told, which a player shown the mob after
     /// it is shown too (`crate::instance::sight`).
     pub(crate) birth: BTreeMap<EntityId, WorldEvent>,
+    /// A form launcher's bullet's marker where it will land, which goes with it
+    /// ([`crate::conveyance_forms`]).
+    pub(crate) landing: BTreeMap<EntityId, EntityId>,
 }
 
 /// What a stationary target goes with: the woken dungeon at this origin, or this mob.
@@ -135,6 +138,8 @@ pub(crate) struct Gone {
     pub(crate) held: bool,
     /// Its 0x216's hide, with whose flags it set.
     pub(crate) hide: Option<(EntityId, SlotHide)>,
+    /// The marker of where it would land, which goes with it.
+    pub(crate) landing: Option<EntityId>,
 }
 
 impl Entities {
@@ -170,6 +175,7 @@ impl Entities {
             sided,
             hide,
             birth,
+            landing,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -198,6 +204,7 @@ impl Entities {
         sided.remove(&id);
         birth.remove(&id);
         let hide = hide.remove(&id);
+        let landing = landing.remove(&id);
         let at = stop.or(last);
         // Every cast is placed at its birth, so no despawn tells the origin for want of a place.
         debug_assert!(!cast || at.is_some(), "{id} had no place");
@@ -206,6 +213,7 @@ impl Entities {
             told,
             held,
             hide,
+            landing,
         })
     }
 

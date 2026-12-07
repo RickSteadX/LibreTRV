@@ -991,24 +991,31 @@ impl AbilityUses {
         self
     }
 
-    /// Changes the launcher at `path` by `change` and judges its readiness again against
-    /// `effects`, for a data file's change at load (`libretrv_world::conveyance_forms`): whether
-    /// the table holds a launcher there.
-    pub fn change_launcher(
+    /// Changes the thrower at `path` by `change` into one its client predicts nothing of (f12
+    /// false), for a data file's change at load (`libretrv_world::conveyance_forms`), and judges
+    /// its readiness again against `effects` as a predicted one's: the engine runs it all the
+    /// same, drawing nothing at its throw and telling its owner of its bullet as anyone's, as the
+    /// client builds a spawn it did not predict (FACT `FUN_1407a9b70`, `FUN_1404ebb50`). Whether
+    /// the table holds a thrower there.
+    pub fn change_unpredicted_thrower(
         &mut self,
         path: &str,
         effects: &Prefabs,
-        change: impl FnOnce(&mut Launcher),
+        change: impl FnOnce(&mut Thrower),
     ) -> bool {
         let path = prefab_key(path);
         let Some(ability) = self.by_path.get_mut(&path) else {
             return false;
         };
-        let UseKind::Launcher(launcher) = &mut ability.kind else {
+        let UseKind::Thrower(throw) = &mut ability.kind else {
             return false;
         };
-        change(launcher);
+        change(throw);
+        throw.predicted = true;
         let ready = Readiness::of(ability, effects);
+        if let UseKind::Thrower(throw) = &mut ability.kind {
+            throw.predicted = false;
+        }
         self.ready.insert(path, ready);
         true
     }

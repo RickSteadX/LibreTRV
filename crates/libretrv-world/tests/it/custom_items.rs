@@ -61,7 +61,8 @@ fn the_libre_crate_opens_with_the_chaos_chests_tables() {
 
 /// The Dreadnought Mk IV over the install: the retired alien mecha, a mount whose keys are its own,
 /// rides as the Dreadnought (its polymorph the titan's rig and parts, the Dino Tamer's no-ride),
-/// with the Worldender launcher at the row's numbers, its blast the titan's own.
+/// throwing the Worldender at the row's numbers from its feet, its blast and danger circle the
+/// titan's own.
 #[test]
 fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
     let Some(root) = crate::common::install_root() else {
@@ -86,27 +87,63 @@ fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
     assert_eq!(form.look_of, "npc/shadowtitan/dreadnought");
     assert_eq!(form.skeleton, "boss_dreadnought.skeleton.gr2");
     assert!(
-        form.parts.len() > 30 && form.weapon_hidden,
+        form.parts.len() > 30 && form.weapon_hidden && form.hides,
         "{} parts",
         form.parts.len()
     );
+    // Its steps make no sound; its jumps and landings are the titan's own.
+    let titan = "fts_hg_mob_boss_dreadnought".to_owned();
+    let sounds = (&form.sounds.steps, &form.sounds.jump, &form.sounds.land);
+    assert_eq!(
+        (form.footsteps, sounds),
+        (0, (&String::new(), &titan, &titan))
+    );
+    // The form walks at the row's 65 over the mount's Set MovementSpeed 90.
+    let speed = row.ground_modifiers(libretrv_world::stats::conveyance_modifiers(def, 0));
+    let speed: Vec<_> = speed
+        .iter()
+        .map(|m| (m.stat, m.op, m.amount, m.label.as_str()))
+        .collect();
+    assert_eq!(speed, [(8, 2, 65.0, "ground_movespeed")]);
     let no_ride = content.prefabs.get(&row.form.no_ride).unwrap();
     assert!(no_ride.components.contains(&NO_RIDE_COMPONENT));
-    assert!(content.abilities.engine_ready(&row.launcher.prefab));
-    let Some(UseKind::Launcher(shot)) =
-        content.abilities.get(&row.launcher.prefab).map(|u| &u.kind)
+    // The throw: the adventurer's bomb, which no class holds, unpredicted, unslowed, free.
+    assert!(content.abilities.engine_ready(&row.throw.prefab));
+    let Some(UseKind::Thrower(shot)) = content.abilities.get(&row.throw.prefab).map(|u| &u.kind)
     else {
-        panic!("no launcher at {}", row.launcher.prefab);
+        panic!("no throw at {}", row.throw.prefab);
     };
     let numbers = (
         shot.speed,
         shot.gravity,
-        shot.lift,
         shot.cooldown,
-        &shot.bone,
+        shot.slow,
+        shot.cost,
     );
-    assert_eq!(numbers, (29.0, -20.0, 1.73, 60.0, &"VFX_silo".to_owned()));
-    assert!(shot.life.is_some_and(|life| life >= 4.0));
+    assert_eq!(numbers, (29.0, -20.0, 60.0, 1.0, 0.0));
+    assert!(!shot.predicted && !shot.consumes && shot.charges == 1);
+    // The Dreadnought's rig has no VFX_spawn: the throw leaves from its feet.
+    let feet = content.throw_points.look(&row.form.look_of);
+    assert_eq!(feet.map(|point| point.rest), Some([0.0; 3]));
+    // Its marker, the Shadow Tower Dreadnought's reticle, loads with its particles (0x2C).
+    let marker = content.forms.marker_of(&row.throw.prefab).unwrap();
+    assert!(
+        content
+            .prefabs
+            .get(marker)
+            .unwrap()
+            .components
+            .contains(&0x2C)
+    );
+    // Its cooldown's effect: the Emergency Snack's timer, a 0x110 with no modifiers, made to last
+    // the 60 s.
+    let timer = content.forms.cooldown_effect_of(&row.throw.prefab).unwrap();
+    let timer = content.prefabs.get(timer).unwrap().effect.as_ref().unwrap();
+    let EffectDetail::Stats(stats) = &timer.detail else {
+        panic!("the timer is no 0x110: {:?}", timer.detail);
+    };
+    assert!(stats.modifiers.is_empty());
+    assert_eq!(timer.base.duration, 60.0);
     let bullet = content.prefabs.get(&shot.bullet).unwrap();
     let blast = (bullet.spawner.as_deref())
         .and_then(|impact| content.prefabs.get(&impact.prefab)?.explosion.as_deref())

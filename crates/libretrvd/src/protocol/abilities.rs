@@ -376,6 +376,22 @@ pub struct EffectAdd<'a> {
     pub look_of: Option<&'a str>,
     /// A 0x156's s1.f3, its size factor; `None` leaves the prefab's.
     pub factor: Option<f32>,
+    /// A conveyance form's cooldown effect's s0 over its prefab's; `None` leaves the prefab's.
+    pub shown: Option<EffectShown<'a>>,
+}
+
+/// What a conveyance form's cooldown effect shows over its prefab's
+/// (`crate::world::host::forms`): s0 f4, its duration, f16, its HUD icon, and f23, its name key
+/// (FACT, the effect base's fields: an install effect with an icon holds its name key in f23 and
+/// its description key in f2, `abilities/spirittank/passive_effect_show_cooldown_effect`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectShown<'a> {
+    /// f4, seconds.
+    pub duration: f32,
+    /// f16; `None` leaves the prefab's.
+    pub icon: Option<&'a str>,
+    /// f23; `None` leaves the prefab's.
+    pub name: Option<&'a str>,
 }
 
 /// A copy of an effect refreshed in place: op 2, patching the effect component (OBSERVED: f1 and
@@ -428,6 +444,15 @@ fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
         effect.set_in(0, 1, Val::I64(signed(source)))?;
     }
     effect.set_in(0, 5, Val::F64(add.start))?;
+    if let Some(shown) = add.shown {
+        effect.set_in(0, 4, Val::F32(shown.duration))?;
+        if let Some(icon) = shown.icon {
+            effect.set_in(0, 16, Val::Str(icon.to_owned()))?;
+        }
+        if let Some(name) = shown.name {
+            effect.set_in(0, 23, Val::Str(name.to_owned()))?;
+        }
+    }
     if let Some(next) = add.next_tick {
         effect.set_in(1, 7, Val::F64(next))?;
     }

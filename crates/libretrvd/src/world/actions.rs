@@ -19,7 +19,7 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement` and the gliding 0x1EA's `Deactivate`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot, after the gliding 0x1EA's `Deactivate` when it ends a glide |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`), or while the player rides a kind its world bars (a PvP match's map rules) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` of a barred kind answered with 0xA2 on foot and the mask | the end alone, once |
+//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`), or while the player rides a kind its world bars (a PvP match's map rules) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` of a barred kind answered with 0xA2 on foot and the mask; a `SetClientMounted` while a no-ride holds also told to the world host, for a conveyance form's bar and way out (`host::forms`) | the end alone, once |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost, a mysticism potion or an item used by its effects alone (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
@@ -346,19 +346,16 @@ impl EngineAbilities {
         }
     }
 
-    /// These abilities with the launchers of `forms` (`libretrv_world::conveyance_forms`), each
-    /// run as a conveyance's when engine-ready in `abilities`.
+    /// These abilities with the throws of `forms` (`libretrv_world::conveyance_forms`), each run
+    /// on the engine when engine-ready in `abilities`.
     #[must_use]
     pub(crate) fn with_forms(
         mut self,
         forms: &libretrv_world::conveyance_forms::ConveyanceForms,
         abilities: &AbilityUses,
     ) -> Self {
-        for path in forms.launchers() {
-            if abilities.engine_ready(path) {
-                self.runs.entry(path.to_owned()).or_insert(ShotHit::Full);
-            }
-            self.launchers.insert(path.to_owned());
+        for path in forms.throws().filter(|path| abilities.engine_ready(path)) {
+            self.runs.entry(path.to_owned()).or_insert(ShotHit::Full);
         }
         self
     }
@@ -688,9 +685,10 @@ pub(super) struct Answer {
     /// Shots and throws for the inbox that only draw, put before `inputs` with no drain of their
     /// own: the next drain or the tick takes them.
     pub(super) draws: Vec<AbilityInput>,
-    /// The slot of a conveyance the player mounted while a no-ride left it on foot, for the world
-    /// host to end the conveyance form it holds ([`super::host::WorldHost::mount_refused`]).
-    pub(super) mount_refused: Option<i64>,
+    /// Whether the player's client mounted (true) or got off (false) while a no-ride held it on
+    /// foot, for the world host's conveyance form, whose way out a mount is
+    /// ([`super::host::WorldHost::ride_while_blocked`]).
+    pub(super) ride_blocked: Option<bool>,
 }
 
 impl Answer {
@@ -725,7 +723,7 @@ impl Answer {
         self.picker_begin = other.picker_begin.or(self.picker_begin.take());
         self.inputs.extend(other.inputs);
         self.draws.extend(other.draws);
-        self.mount_refused = other.mount_refused.or(self.mount_refused);
+        self.ride_blocked = other.ride_blocked.or(self.ride_blocked);
     }
 
     fn for_inbox(input: AbilityInput) -> Self {
@@ -1309,10 +1307,10 @@ impl Actions {
                 ))
             }
             net_event::ENABLE_WINGS_MOVEMENT if blocked => Some(self.stay_on_foot(entity)),
-            // A mount the no-ride leaves on foot may end a conveyance form (`host::forms`).
+            // A conveyance form takes its client off and lets it out by these (`host::forms`).
             net_event::SET_CLIENT_MOUNTED if blocked => {
                 let mut answer = self.stay_on_foot(entity);
-                answer.mount_refused = mounted_slot(params);
+                answer.ride_blocked = mounted(params);
                 Some(answer)
             }
             net_event::ENABLE_WINGS_MOVEMENT if bars(barred, protocol::WINGS_KIND) => {
@@ -2709,7 +2707,7 @@ impl Actions {
             picker_begin,
             inputs,
             draws,
-            mount_refused,
+            ride_blocked,
         } = answer;
         if let Some((counter, path)) = swing_begin {
             // The world host knows the ability's swings and the player's attack speed
@@ -2746,9 +2744,9 @@ impl Actions {
                 ride_frames(&mut own, &mut others, riding, bar);
             }
         }
-        if let Some(slot) = mount_refused {
+        if let Some(mounted) = ride_blocked {
             let _ = host
-                .call_world(move |store, world| world.mount_refused(store, session, slot))
+                .call_world(move |store, world| world.ride_while_blocked(store, session, mounted))
                 .await;
         }
         if let Some(inbox) = inbox {
@@ -3086,12 +3084,9 @@ fn mounts_barred(params: &[Param], barred: u8) -> bool {
     state != 0 && protocol::conveyance_kind(slot).is_some_and(|kind| bars(barred, kind))
 }
 
-/// The slot a `SetClientMounted (state, slot)` mounts, `None` for a dismount (state 0).
-fn mounted_slot(params: &[Param]) -> Option<i64> {
-    let [state, slot, ..] = params else {
-        return None;
-    };
-    (state.as_i64()? != 0).then_some(slot.as_i64()?)
+/// Whether a `SetClientMounted (state, slot)` mounts (any state but 0).
+fn mounted(params: &[Param]) -> Option<bool> {
+    Some(params.first()?.as_i64()? != 0)
 }
 
 /// The one vector an item RPC's payload is, `(vec3f)`: a blink's direction; `None` for another

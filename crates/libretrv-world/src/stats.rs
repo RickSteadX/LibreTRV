@@ -29,6 +29,7 @@
 //! | [`Source::Patron`] | the host's (trvd: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
 //! | [`Source::ClubFixtures`] | each fixture effect's own (`armor1fixturemods`) | the 0x110 mods of the primary club's active fixtures' tiers, outside world types 10, 12 and 17 ([`Granted::ClubFixtures`], [`crate::club_fixtures`]) | the effects' 0x110 (FACT inst); INFERRED that the server adds them, as gear's |
+//! | [`Source::Form`] | the mount's own (`ground_movespeed`) | the ground movement modifiers of the mount whose conveyance form its player holds ([`Granted::Form`], [`conveyance_modifiers`] of kind 0), as a ride would give them | ours: no conveyance holds the form's client on a mount, so nothing gives them there (the official dinomount's form gives its speed by an effect's 0x110 mods, `dinomount_effect_stats`, FACT inst) |
 //! | [`Source::Progression`] | the upgrade's own (`fishing_tree_acceleration`) | the `stats` of the player's held progression upgrades ([`crate::progression::worn_stats`]), put on with their wear | ours: the official server's sheet unseen (the Depths of the Angler's stats 19 and 20, FACT the install) |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
@@ -233,6 +234,9 @@ pub enum Source {
     /// The `stats` of its held progression upgrades, put on with their wear
     /// ([`crate::progression::worn_stats`]).
     Progression,
+    /// The ground movement modifiers of the mount of the conveyance form its player holds; the
+    /// host gives them ([`Granted::Form`], `libretrv_world::conveyance_forms`).
+    Form,
     // The interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
@@ -268,7 +272,8 @@ impl Source {
             | Self::Patron
             | Self::DailyBonus
             | Self::ClubFixtures
-            | Self::Progression => true,
+            | Self::Progression
+            | Self::Form => true,
             Self::Cast(_) | Self::Effect(_) => false,
         }
     }
@@ -1039,6 +1044,8 @@ pub enum Granted {
     DailyBonus,
     /// The primary club's fixture buffs ([`Source::ClubFixtures`]).
     ClubFixtures,
+    /// The speed of a conveyance form's mount while the form holds ([`Source::Form`]).
+    Form,
 }
 
 impl Granted {
@@ -1049,6 +1056,7 @@ impl Granted {
             Self::Patron => Source::Patron,
             Self::DailyBonus => Source::DailyBonus,
             Self::ClubFixtures => Source::ClubFixtures,
+            Self::Form => Source::Form,
         }
     }
 }

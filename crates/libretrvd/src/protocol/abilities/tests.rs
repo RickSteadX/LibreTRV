@@ -159,6 +159,7 @@ fn snare() -> EffectAdd<'static> {
         rode: false,
         look_of: None,
         factor: None,
+        shown: None,
     }
 }
 

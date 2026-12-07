@@ -139,6 +139,30 @@ impl Sim {
         (events, flown)
     }
 
+    /// Where the bullet `id` would stop on `blocks` if no body met it: the first contact of its
+    /// steps with a block that stops it ([`Sim::touch_block`]), `None` for one that meets none in
+    /// its life or falls out first.
+    pub(super) fn landing_of(&self, blocks: &Blocks<'_>, id: EntityId) -> Option<[f32; 3]> {
+        let mut flight = self.ents.projectile.get(&id)?.clone();
+        let life = flight.life;
+        while let Some(step) = flight.next_step(life) {
+            let stops = |contact: &Contact| match contact.met {
+                Met::Block { hardness, .. } => {
+                    flight.pierce & TERRAIN_MASK == 0 && hardness != PLANT_HARDNESS
+                }
+                Met::Body { .. } => false,
+            };
+            let contacts = sweep::contacts(&step, &flight, &[], blocks);
+            if let Some(contact) = contacts.iter().find(|contact| stops(contact)) {
+                return Some(contact.point);
+            }
+            if step.to[1] < FALL_OUT_Y {
+                return None;
+            }
+        }
+        None
+    }
+
     /// The steps of `flight` that begin before the next tick ([`Sim::sweep_steps`]).
     fn walk_steps(
         &mut self,

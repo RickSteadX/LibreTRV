@@ -13714,8 +13714,9 @@ impl PickerClient {
         if let Some(riding) = answer.riding {
             f.host.ride(&mut f.store, SessionId(1), riding);
         }
-        if let Some(slot) = answer.mount_refused {
-            f.host.mount_refused(&mut f.store, SessionId(1), slot);
+        if let Some(mounted) = answer.ride_blocked {
+            f.host
+                .ride_while_blocked(&mut f.store, SessionId(1), mounted);
         }
         f.host.drain_inbox(&mut f.store, SessionId(1));
         answer

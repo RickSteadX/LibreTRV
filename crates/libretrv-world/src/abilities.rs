@@ -100,6 +100,8 @@ use libretrv_content::tables::{
 use tracing::{debug, trace};
 
 use crate::ability_entities::{EntitySpawn, ShotHit, cells};
+use crate::content::WorldContent;
+use crate::conveyance_forms::ConveyanceForms;
 use crate::cooldowns::SwitchItem;
 use crate::effects::{Heard, Outcome, SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
@@ -755,6 +757,9 @@ pub struct Interaction {
     charged: Option<i64>,
     /// The counter of the last [`AbilityInput::Breath`] taken.
     breathed: Option<i64>,
+    /// The item of the last begin of a conveyance form's throw, whose client predicts nothing, so
+    /// that its `SetAimDirectionAndFire` draws nothing ([`crate::conveyance_forms`]).
+    unpredicted: Option<u64>,
     /// The keys its animated uses will fire, each with when it is due, in time order (module
     /// docs).
     keys: Vec<(Instant, String)>,
@@ -1136,6 +1141,8 @@ struct Scene<'a> {
     owner: SessionId,
     sessions: &'a [SessionId],
     abilities: &'a AbilityUses,
+    /// The conveyance forms, whose throws draw nothing and whose uses end at each throw.
+    forms: &'a ConveyanceForms,
     /// What the instance asked before the owner was borrowed.
     asked: &'a Asked,
     now: Instant,
@@ -1150,14 +1157,15 @@ impl<'a> Scene<'a> {
     fn new(
         owner: SessionId,
         sessions: &'a [SessionId],
-        abilities: &'a AbilityUses,
+        content: &'a WorldContent,
         asked: &'a Asked,
         now: Instant,
     ) -> Self {
         Self {
             owner,
             sessions,
-            abilities,
+            abilities: &content.abilities,
+            forms: &content.forms,
             asked,
             now,
             events: Vec::new(),
@@ -1312,16 +1320,21 @@ impl Player {
                 counter,
                 path,
                 hit,
-            } => self.begin_input(
-                scene,
-                Begin {
-                    item,
-                    counter,
-                    path,
-                    hit,
-                    picker: None,
-                },
-            ),
+            } => {
+                if scene.forms.has_throw(&path) {
+                    self.interaction_mut().unpredicted = Some(item);
+                }
+                self.begin_input(
+                    scene,
+                    Begin {
+                        item,
+                        counter,
+                        path,
+                        hit,
+                        picker: None,
+                    },
+                )
+            }
             AbilityInput::Picked {
                 item,
                 counter,
@@ -1409,9 +1422,24 @@ impl Player {
                 self.rpc_arrived(scene, counter, shot);
             }
             AbilityInput::Throw {
-                counter, direction, ..
+                item,
+                counter,
+                direction,
+                ..
             } => {
                 let origin = [0.0; 3];
+                // A form's throw draws nothing, as its client predicts nothing (module docs).
+                if self.interaction().unpredicted == Some(item) {
+                    let arrived = scene.now;
+                    let shot = ItemRpc::Shot {
+                        origin,
+                        direction,
+                        draw: 0,
+                        arrived,
+                    };
+                    self.rpc_arrived(scene, counter, shot);
+                    return;
+                }
                 let shot = AbilityInput::Shot {
                     counter,
                     origin,
@@ -2711,6 +2739,7 @@ impl Player {
                     self.start_cooldown(scene, &path, duration, ("", ""), max);
                 }
                 let owner = self.entity;
+                let form = scene.forms.has_throw(&path).then(|| path.clone());
                 let fire = Fire {
                     owner,
                     item,
@@ -2723,6 +2752,15 @@ impl Player {
                     hit,
                 };
                 scene.handed.push(Handed::Fire(fire));
+                // A conveyance form's throw: its client's use waits for a key of its look that no
+                // form's look plays, so a cancel to its owner ends it, the next begun once its
+                // cooldown is over, which is shown (crate::conveyance_forms; FACT `FUN_1407aa970`
+                // sets the end at key 3, `FUN_1407647e0` at a stop).
+                if let Some(path) = form {
+                    scene.handed.push(Handed::Shot { owner, path, shot });
+                    scene.cancel(owner, counter, CancelTo::Owner);
+                    self.end_now(scene, counter, None);
+                }
             }
             // Its one shot, at the tier its hold reached, then its end (module docs).
             (
@@ -3287,6 +3325,15 @@ impl Instance {
                     if let Some(key) = content.shot_keys.key(&path, shot) {
                         events.extend(self.text_key(owner, key, now));
                     }
+                    // A form's throw's cooldown, started at the throw, is shown (`conveyance_forms`).
+                    let cooldown = match content.abilities.get(&path).map(|use_| &use_.kind) {
+                        Some(UseKind::Thrower(throw)) => throw.cooldown,
+                        _ => 0.0,
+                    };
+                    let session = self.sim.player_of(owner).map(|(session, _)| session);
+                    if let Some(session) = session.filter(|_| content.forms.has_throw(&path)) {
+                        events.extend(self.show_form_cooldown(session, &path, Some(cooldown), now));
+                    }
                 }
                 Handed::Release(release) => events.extend(self.summon(release, now)),
                 Handed::Dash {
@@ -3465,7 +3512,7 @@ impl Instance {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
-        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        let mut scene = Scene::new(session, &sessions, &content, &asked, now);
         player.ability_input(&mut scene, input);
         let Scene {
             events: made,
@@ -3497,7 +3544,7 @@ impl Instance {
                 let Some(player) = self.player_mut(session) else {
                     break;
                 };
-                let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+                let mut scene = Scene::new(session, &sessions, &content, &asked, now);
                 let stopped = player.tick_interaction(&mut scene);
                 let Scene {
                     events: made,
@@ -3742,7 +3789,7 @@ impl Instance {
             return Vec::new();
         };
         let asked = Asked::default();
-        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        let mut scene = Scene::new(session, &sessions, &content, &asked, now);
         player.jump_cuts(&mut scene);
         let Scene {
             mut events, handed, ..
@@ -3765,7 +3812,7 @@ impl Instance {
             return Vec::new();
         };
         let asked = Asked::default();
-        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        let mut scene = Scene::new(session, &sessions, &content, &asked, now);
         player.cancel_gone(&mut scene, kept);
         let Scene {
             mut events, handed, ..
@@ -3989,6 +4036,50 @@ impl Instance {
         self.hold_effects(session, |player| &mut player.form, effects, now)
     }
 
+    /// Shows `session`'s player's cooldown of its form's throw `path` as the row's display-only
+    /// effect, ending `seconds` from `now` (`crate::conveyance_forms`), the one shown before ended;
+    /// `None` ends that alone. Its prefab lasts the longer cooldown, so a shorter one starts it as
+    /// much before now: its end, the client's from the start it is told, is the cooldown's.
+    pub(crate) fn show_form_cooldown(
+        &mut self,
+        session: SessionId,
+        path: &str,
+        seconds: Option<f64>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let (holder, shown) = (player.entity, player.form_timer.take());
+        let mut events = self.sim.end_effects(shown.into_iter().collect(), true);
+        let effect = content.forms.cooldown_effect_of(path);
+        let (Some(effect), Some(seconds)) = (effect, seconds.filter(|seconds| *seconds > 0.0))
+        else {
+            return events;
+        };
+        let base = content
+            .prefabs
+            .get(effect)
+            .and_then(|p| Some(&p.effect.as_ref()?.base));
+        let lasts = base.map_or(seconds, |base| {
+            f64::from(base.duration) * f64::from(base.factor) * f64::from(base.player_factor)
+        });
+        let early = Duration::try_from_secs_f64(lasts - seconds).unwrap_or_default();
+        let applied =
+            (self.sim).apply_class_worn(holder, effect, now.checked_sub(early).unwrap_or(now));
+        let id = applied.steps.iter().find_map(|step| match step.outcome {
+            Outcome::Added(id) if step.depth == 0 => Some(id),
+            _ => None,
+        });
+        events.extend(applied.events);
+        events.extend(self.run_spawns(applied.spawns, now));
+        if let Some(player) = self.player_mut(session) {
+            player.form_timer = id;
+        }
+        events
+    }
+
     /// `session`'s player holds `abilities` in its `list` from now on: what the ones before put
     /// on ends, and these go on, cast by it, as a class's own worn ability; the same list changes
     /// nothing.
@@ -4077,6 +4168,14 @@ impl Registry {
     pub fn awaits_throw(&self, session: SessionId, counter: i64) -> bool {
         let player = self.player(session);
         player.is_some_and(|player| player.interaction().awaits_throw(counter))
+    }
+
+    /// Whether `item` is the conveyance form's throw `session`'s player last began, which takes
+    /// nothing from a stack and draws nothing ([`crate::conveyance_forms`]).
+    #[must_use]
+    pub fn throws_unpredicted(&self, session: SessionId, item: u64) -> bool {
+        let player = self.player(session);
+        player.is_some_and(|player| player.interaction().unpredicted == Some(item))
     }
 
     /// Whether `session`'s player's interaction `counter` runs as a 0x6C's swings, ended or not
@@ -4214,37 +4313,47 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// `session`'s player's cooldown of `path` starts now at `seconds`, whatever it held, with no
-    /// charge left and no cooldown speed ([`crate::cooldowns::Cooldowns::force`]): a conveyance
-    /// form's launcher at the mount, before any shot ([`crate::conveyance_forms`]). Told to the
-    /// owner alone as an op 1.
+    /// `session`'s player's cooldown of `path` starts at `now` at `seconds`, whatever it held, with
+    /// no charge left and no cooldown speed ([`crate::cooldowns::Cooldowns::force`]): a conveyance
+    /// form's throw at the mount, before any throw ([`crate::conveyance_forms`]). Told to the
+    /// owner alone as an op 1, then shown as its row's effect (`Instance::show_form_cooldown`).
     pub fn force_cooldown(
         &mut self,
         session: SessionId,
         path: &str,
         seconds: f64,
+        now: Instant,
     ) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
         let entity = player.entity;
         let started = player.cooldowns_mut().force(path, seconds);
-        started
+        let mut events: Vec<Outgoing> = started
             .map(|started| Outgoing::new(session, started.told(entity)))
             .into_iter()
-            .collect()
+            .collect();
+        if let Ok(instance) = self.located_mut(session) {
+            events.extend(instance.show_form_cooldown(session, path, Some(seconds), now));
+        }
+        events
     }
 
-    /// `session`'s player's cooldown of `path` completes now, if it runs
-    /// ([`crate::cooldowns::Cooldowns::finish`]): a conveyance form's launcher at the form's end.
-    /// Told to the owner alone.
-    pub fn finish_cooldown(&mut self, session: SessionId, path: &str) -> Vec<Outgoing> {
+    /// `session`'s player's cooldown of `path` completes at `now`, if it runs
+    /// ([`crate::cooldowns::Cooldowns::finish`]), and its row's effect goes: a conveyance form's
+    /// throw at the form's end. Told to the owner alone, the effect's end to all.
+    pub fn finish_cooldown(
+        &mut self,
+        session: SessionId,
+        path: &str,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
         let entity = player.entity;
         let completion = player.cooldowns_mut().finish(path);
-        completion
+        let mut events: Vec<Outgoing> = completion
             .map(|completion| {
                 let event = WorldEvent::CooldownCompleted {
                     player: entity,
@@ -4253,7 +4362,11 @@ impl Registry {
                 Outgoing::new(session, event)
             })
             .into_iter()
-            .collect()
+            .collect();
+        if let Ok(instance) = self.located_mut(session) {
+            events.extend(instance.show_form_cooldown(session, path, None, now));
+        }
+        events
     }
 
     /// [`Registry::wear`] at a join, its slot cooldowns started by none (`Instance::put_on_worn`;

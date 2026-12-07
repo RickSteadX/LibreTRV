@@ -2410,10 +2410,12 @@ impl WorldHost {
                 velocity,
                 gravity,
                 yaw,
+                pitch,
                 life,
                 mask,
                 start,
                 returner,
+                unpredicted,
                 ..
             } => one(protocol::bullet_spawn_of(&protocol::BulletSpawn {
                 bullet: bullet.0,
@@ -2425,10 +2427,12 @@ impl WorldHost {
                 velocity: *velocity,
                 gravity: *gravity,
                 yaw: *yaw,
+                pitch: *pitch,
                 world_time: at(*start),
                 lifetime: *life,
                 mask: *mask,
                 returner: *returner,
+                unclaimed: *unpredicted && own(*owner),
             })),
             WorldEvent::BulletTurned {
                 bullet,
@@ -2700,6 +2704,7 @@ impl WorldHost {
                 rode: false,
                 look_of: None,
                 factor: None,
+                shown: None,
             };
         }
         protocol::EffectAdd {
@@ -2740,6 +2745,20 @@ impl WorldHost {
             factor: (effect.component == RESIZE_COMPONENT)
                 .then(|| forms.scale_of(&effect.prefab))
                 .flatten(),
+            // A conveyance form's cooldown shows the row's duration, icon and the mount's name
+            // (`forms`).
+            shown: forms.showing_cooldown(&effect.prefab).and_then(|row| {
+                let content = self.registry.content();
+                let base = &prefabs.get(&effect.prefab)?.effect.as_ref()?.base;
+                let shown = row.throw.cooldown_shown.as_ref()?;
+                Some(protocol::EffectShown {
+                    duration: base.duration,
+                    icon: shown.icon.as_deref(),
+                    name: (content.items.get(&row.mount))
+                        .map(|mount| mount.name_key.as_str())
+                        .filter(|key| !key.is_empty()),
+                })
+            }),
         }
     }
 }

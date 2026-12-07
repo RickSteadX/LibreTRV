@@ -1565,6 +1565,10 @@ pub enum WorldEvent {
         gravity: Option<f32>,
         /// The way it faces, 0x2E f6's turn about y (0 faces +z, growing towards +x).
         yaw: f32,
+        /// Its nose's pitch after the yaw, about the facing's left (`ability_entities::pitch_of`):
+        /// a conveyance form's throw's, which its spawn sets with 0xAE f14 so that its client
+        /// keeps the nose along the flight (FACT `FUN_140786630`); `None` for any other.
+        pitch: Option<f32>,
         /// Its life, 0xAE f2: the shooter's f1.
         life: std::time::Duration,
         /// Its collision mask, 0xAE f6, when its spawn sets one but the schema's default: a throw's
@@ -1581,6 +1585,9 @@ pub enum WorldEvent {
         /// Whether it flies; one that does not, a blast leap's explosion, spawns with 0x2E f0 and
         /// 0x0C alone beside 0x28 (OBSERVED once).
         flies: bool,
+        /// Whether its owner's client predicted nothing of it: a conveyance form's throw's
+        /// (crate::conveyance_forms), which its owner is told of as anyone's.
+        unpredicted: bool,
     },
     /// A 0x22A turned ([`crate::ability_entities`]): one update of it, no velocity, as the client
     /// flies the same turn itself (FACT `FUN_1406319e0`; OBSERVED 75 of 75, capture N).

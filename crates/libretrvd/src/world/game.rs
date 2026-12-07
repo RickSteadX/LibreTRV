@@ -956,7 +956,10 @@ async fn net_event(
             to_hub(player, "the game menu's hub entry").await;
             Ok(())
         }
-        net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
+        net_event::SET_CLASS => {
+            set_class(player, entry, &event, &name).await;
+            Ok(())
+        }
         net_event::SET_SUBCLASS if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) => {
             set_subclass(player, conn, entry, &event, &name).await
         }
@@ -2949,6 +2952,7 @@ async fn grant_event(
     let own = player.entity.0;
     let mut frame = Vec::new();
     let switch = given.as_ref().and_then(|given| given.switch.as_ref());
+    let switched = switch.is_some();
     if let Some(switch) = switch {
         entry.class = Some(switch.wire);
         frame.extend(protocol::class_grant_reply(
@@ -2971,7 +2975,25 @@ async fn grant_event(
             note_event(entry, net_event::GRANT, "an item's grant refused");
         }
     }
+    if switched {
+        send_after_switch(player, vec![frame]).await;
+        return Ok(());
+    }
     conn.send_frame(&frame).await
+}
+
+/// Sends `frames`, the answer to an event whose class switch queued frames of its own (a
+/// conveyance form's end, the fuel resets), behind them in the player's world outbox, as a
+/// `SetClass`'s goes ([`host::WorldHost::set_class`]).
+async fn send_after_switch(player: &Player<'_>, frames: Vec<Vec<RawMessage>>) {
+    let session = player.session;
+    let sent = player
+        .instance
+        .host
+        .call_world(move |_, world| world.send_own(session, frames));
+    if let Err(gone) = sent.await {
+        debug!(%gone, "a class switch's answer not sent");
+    }
 }
 
 /// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
@@ -3355,17 +3377,17 @@ async fn put_costume(player: &Player<'_>, entry: &Entry, skin: String, on: bool)
 
 /// A `SetClass`: the class is switched through the world host, and the switcher gets the
 /// class-switch reply ([`protocol::class_switch_reply`]) with the update of its own entity the
-/// switch makes, its class rebuilt ([`built_class_update`]).
+/// switch makes, its class rebuilt ([`built_class_update`]), in its world outbox
+/// ([`host::WorldHost::set_class`]).
 async fn set_class(
     player: &Player<'_>,
-    conn: &mut Conn,
     entry: &mut Entry,
     event: &wire::WorldNetEvent,
     name: &str,
-) -> Result<(), ConnError> {
+) {
     if !entry.joined {
         debug!("SetClass before the player entered its world; ignored");
-        return Ok(());
+        return;
     }
     if event.entity_id != player.entity.0 {
         debug!(
@@ -3382,29 +3404,26 @@ async fn set_class(
     };
     let Some(number) = number else {
         note_event(entry, name, "SetClass without an integer class; ignored");
-        return Ok(());
+        return;
     };
     let session = player.session;
+    // The reply goes in the world outbox, behind the switch's own frames (`WorldHost::set_class`).
     let switched = player
         .instance
         .host
-        .call_world(move |store, world| world.switch_class(store, session, number))
+        .call_world(move |store, world| world.set_class(store, session, number))
         .await;
     match switched {
         Ok(Ok(switch)) => {
-            let update = own_class_update(&switch);
             info!(
                 account = %player.account,
                 class = number,
                 key = %switch.key,
                 changed = switch.changed,
-                abilities = update.is_some(),
+                abilities = own_class_update(&switch).is_some(),
                 "class switched"
             );
-            let mut reply = protocol::class_switch_reply(player.entity.0, number, switch.subclass);
-            reply.extend(update);
             entry.class = Some(number);
-            conn.send_packed(&reply).await?;
         }
         Ok(Err(refusal @ ClassRefusal::UnknownNumber(number))) => {
             refused(player, &refusal);
@@ -3420,7 +3439,6 @@ async fn set_class(
         }
         Err(gone) => debug!(%gone, "class switch not done"),
     }
-    Ok(())
 }
 
 /// A `SetSubclass` (`crate::world::host`'s `subclass` module): checked by the world host when it
@@ -3661,7 +3679,12 @@ async fn purchase(
             shop::Bought::Owned
         }
     };
-    for frame in shop::purchase_frames(own, product, currency, &bought) {
+    let frames = shop::purchase_frames(own, product, currency, &bought);
+    if matches!(bought, shop::Bought::Granted { .. }) {
+        send_after_switch(player, frames).await;
+        return Ok(());
+    }
+    for frame in frames {
         conn.send_frame(&frame).await?;
     }
     Ok(())

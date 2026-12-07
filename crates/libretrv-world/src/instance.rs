@@ -354,6 +354,9 @@ pub(crate) struct Player {
     /// The effects of the conveyance form it holds and those they put on
     /// ([`crate::Registry::form_effects`]): none at its join.
     pub(crate) form: (Vec<String>, Vec<EntityId>),
+    /// The effect that shows its form launcher's cooldown ([`crate::conveyance_forms`]): none at
+    /// its join.
+    pub(crate) form_timer: Option<EntityId>,
     /// Its 0x5A unfires heard in the air that wait for its landing, each with when it came
     /// (`crate::effects` trigger docs).
     pub(crate) landing: Vec<(EntityId, Instant)>,
@@ -1670,6 +1673,7 @@ impl Instance {
             ride: crate::abilities::Ride::FOOT,
             riding: (Vec::new(), Vec::new()),
             form: (Vec::new(), Vec::new()),
+            form_timer: None,
             landing: Vec::new(),
             footing: crate::void_rescue::Footing::default(),
             zone_worn: crate::zone_effects::Worn::default(),

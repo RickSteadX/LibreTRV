@@ -137,7 +137,8 @@ pub struct PlayerProfile {
     pub cornerstones: HeldCornerstones,
     /// The launchers its conveyance puts on its bar while it rides it, each at the slot type the
     /// conveyance gives it (`crate::world::host::WorldHost::ride`), at most
-    /// [`super::MOST_LAUNCHERS`]: a two-headed dragon's two heads.
+    /// [`super::MOST_LAUNCHERS`]: a two-headed dragon's two heads; on foot, its conveyance form's
+    /// throw at BasicAbility ([`PlayerProfile::form_throw`]).
     pub launchers: Vec<super::Equippable>,
     /// The particle mappings the boat it sails adds after its own in 0x1CA
     /// ([`super::costume::boat_mappings`]); empty off a boat.
@@ -198,9 +199,9 @@ pub struct PlayerProfile {
     /// The polymorph it wears (`libretrv_world::Registry::polymorph`): its rig, animation set,
     /// footsteps and hidden slots while held.
     pub form: Option<Polymorph>,
-    /// The launcher of the conveyance form it holds (`libretrv_world::conveyance_forms`), by key,
-    /// with the fields its row gave it: its bar item carries them as a 0x222 override.
-    pub form_launcher: Option<(String, libretrv_content::tables::Launcher)>,
+    /// The throw of the conveyance form it holds (`libretrv_world::conveyance_forms`), by key,
+    /// with the fields its row gave it: its bar item carries them as a 0x72 override.
+    pub form_throw: Option<(String, libretrv_content::tables::Thrower)>,
     /// What it rides as the others' copies are spawned with it, in 0xA2
     /// ([`crate::protocol::MountState`]); `None` leaves 0xA2 at the client's defaults, as its own
     /// entity has it.
@@ -475,7 +476,7 @@ impl PlayerProfile {
             progression: Vec::new(),
             fuel: Vec::new(),
             form: None,
-            form_launcher: None,
+            form_throw: None,
             mount: None,
             flags: ClientFlags::default(),
         }
@@ -516,13 +517,13 @@ impl PlayerProfile {
         self
     }
 
-    /// This profile with `launcher` as its form's (see [`PlayerProfile::form_launcher`]).
+    /// This profile with `throw` as its form's (see [`PlayerProfile::form_throw`]).
     #[must_use]
-    pub fn with_form_launcher(
+    pub fn with_form_throw(
         mut self,
-        launcher: Option<(String, libretrv_content::tables::Launcher)>,
+        throw: Option<(String, libretrv_content::tables::Thrower)>,
     ) -> Self {
-        self.form_launcher = launcher;
+        self.form_throw = throw;
         self
     }
 

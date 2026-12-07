@@ -463,6 +463,10 @@ pub struct BulletSpawn<'a> {
     /// Its facing, 0x2E f6 as [`yaw_quaternion`]'s rotation (OBSERVED: every bullet's rotation
     /// turned about y alone, 111 of 111 for the ice mage's on its main connection).
     pub yaw: f32,
+    /// Its nose's pitch after the yaw, for one that keeps its nose along its flight: 0x2E f6 is
+    /// then [`flight_quaternion`]'s and 0xAE f14 true, so that its client turns it so at each step
+    /// (FACT `FUN_140786630`); a conveyance form's throw's (crate::world::host::forms).
+    pub pitch: Option<f32>,
     /// The world clock's seconds at the spawn, 0xAE f1.
     pub world_time: f64,
     /// Its lifetime, 0xAE f2.
@@ -472,6 +476,10 @@ pub struct BulletSpawn<'a> {
     pub mask: Option<i64>,
     /// A 0x22A's own, which its spawn holds in place of 0xAE; `None` for a 0xAE.
     pub returner: Option<libretrv_world::ability_entities::ReturnerSpawn>,
+    /// Whether fields 6 and 7 are left out: a spawn its owner's client builds as anyone's rather
+    /// than matching a prediction (FACT `FUN_1404ebb50`), for a conveyance form's throw, which it
+    /// did not predict (crate::world::host::forms).
+    pub unclaimed: bool,
 }
 
 /// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}`: the
@@ -489,8 +497,12 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
     if let Some(gravity) = spawn.gravity {
         transform.set(3, Val::F32(gravity)).expect(IN_SCHEMA);
     }
+    let rotation = match spawn.pitch {
+        Some(pitch) => flight_quaternion(spawn.yaw, pitch),
+        None => yaw_quaternion(spawn.yaw),
+    };
     transform
-        .set(6, Val::Floats(yaw_quaternion(spawn.yaw).to_vec()))
+        .set(6, Val::Floats(rotation.to_vec()))
         .expect(IN_SCHEMA);
     let wire = spawn
         .returner
@@ -504,6 +516,9 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
         .expect(IN_SCHEMA);
     if let Some(mask) = spawn.mask {
         projectile.set_in(0, 6, Val::Int(mask)).expect(IN_SCHEMA);
+    }
+    if spawn.pitch.is_some() {
+        projectile.set_in(0, 14, Val::Bool(true)).expect(IN_SCHEMA);
     }
     if let Some(returner) = spawn.returner {
         // OBSERVED: f7 on a piercing one alone (12 of 12), none on the others (63 of 63).
@@ -535,8 +550,10 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
         RawField::text(2, spawn.path),
     ];
     fields.extend(cell_fields(3, spawn.origin));
-    fields.push(RawField::new(6, RawValue::Varint(spawn.owner)));
-    fields.push(RawField::int(7, spawn.draw as i64));
+    if !spawn.unclaimed {
+        fields.push(RawField::new(6, RawValue::Varint(spawn.owner)));
+        fields.push(RawField::int(7, spawn.draw as i64));
+    }
     RawMessage {
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
@@ -1086,6 +1103,22 @@ pub fn hide_mask_update(player: u64, hide_mask: i64) -> RawMessage {
 pub fn yaw_quaternion(yaw: f32) -> [f32; 4] {
     let half = yaw / 2.0;
     [0.0, half.sin(), 0.0, half.cos()]
+}
+
+/// The rotation by `yaw` about the vertical axis after `pitch` about the facing's left, `q_yaw ⊗
+/// q_pitch`, as a 0xAE of f14 turns its projectile at each step: `(cos(yaw/2)·sin(pitch/2),
+/// sin(yaw/2)·cos(pitch/2), −sin(yaw/2)·sin(pitch/2), cos(yaw/2)·cos(pitch/2))` (FACT
+/// `FUN_140786630`).
+#[must_use]
+pub fn flight_quaternion(yaw: f32, pitch: f32) -> [f32; 4] {
+    let (yaw_sin, yaw_cos) = (yaw / 2.0).sin_cos();
+    let (pitch_sin, pitch_cos) = (pitch / 2.0).sin_cos();
+    [
+        yaw_cos * pitch_sin,
+        yaw_sin * pitch_cos,
+        -yaw_sin * pitch_sin,
+        yaw_cos * pitch_cos,
+    ]
 }
 
 /// The health component: f22 is the health as an `f64`.

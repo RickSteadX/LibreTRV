@@ -2959,10 +2959,12 @@ fn a_mobs_bullet_keeps_its_bytes() {
         velocity: [27.0, -0.9, 36.0],
         gravity: None,
         yaw: 0.6,
+        pitch: None,
         world_time: 302.25,
         lifetime: life,
         mask: None,
         returner: None,
+        unclaimed: false,
     });
     let expected: String = MOB_BULLET.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(hex(&spawn.encode().unwrap()), expected);
@@ -2981,10 +2983,12 @@ fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
         velocity: [0.0, 0.0, 170.0],
         gravity: None,
         yaw: 0.25,
+        pitch: None,
         world_time: 4100.5,
         lifetime: Duration::from_millis(170),
         mask: None,
         returner: None,
+        unclaimed: false,
     };
     let spawn = round_trip(&bullet_spawn_of(&shot));
     assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
@@ -3036,6 +3040,7 @@ fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and
         velocity: [0.0, 0.0, 7.0],
         gravity: None,
         yaw: 0.25,
+        pitch: None,
         world_time: 4100.5,
         lifetime: Duration::from_millis(4200),
         mask: None,
@@ -3044,6 +3049,7 @@ fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and
             turns_on: 0x40F,
             start: [66.5, 86.25, -3.5],
         }),
+        unclaimed: false,
     }));
     let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
     let overrides = UpdateView::parse(&run).unwrap();
