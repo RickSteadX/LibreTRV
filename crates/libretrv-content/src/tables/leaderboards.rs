@@ -1,8 +1,9 @@
 //! The leaderboards, `prefabs/leaderboard/leaderboards.binfab`: every board with its source.
 //!
-//! FACT, the 103-457 file: field 2 the 183 boards `{0: id, 1: name key, 2: icon, 3: source}`. A
-//! source names its class in field 0 and holds the tracker's base in field 1 (`LeaderboardStatus`,
-//! `FUN_14068f4c0`: 5 the `KLeaderboardResetType`, 6 contest only, 7 the
+//! FACT, the 103-457 file: field 2 the 183 boards `{0: id, 1: name key, 2: icon, 3: source}` (192
+//! in 103-475: the Luxion Lands' nine, on an `ObjectiveDuration` source and on metrics 147 and
+//! 148). A source names its class in field 0 and holds the tracker's base in field 1
+//! (`LeaderboardStatus`, `FUN_14068f4c0`: 5 the `KLeaderboardResetType`, 6 contest only, 7 the
 //! `KLeaderboardScoreTrackingType`), then its own fields from 0 again. Fields 0 and 1, the window's
 //! defaults and categories, are the client's own and not read.
 

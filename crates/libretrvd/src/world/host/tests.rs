@@ -3699,8 +3699,44 @@ fn crafting_fields(update: &RawMessage) -> Vec<(u64, libretrv_entity::Val)> {
     let fields = delta.fields(0);
     fields
         .into_iter()
-        .map(|num| (num, delta.get(0, num).unwrap()))
+        .map(|num| {
+            (
+                num,
+                delta.get(0, num).unwrap_or_else(|| vectors(&body, num)),
+            )
+        })
         .collect()
+}
+
+/// Field `num` of the delta `body` when it is an object of vector deltas, which the view does
+/// not read: each vector's count and changed elements, a text or an integer.
+fn vectors(body: &[u8], num: u64) -> libretrv_entity::Val {
+    use libretrv_content::binfab::{self, Value};
+    use libretrv_entity::{Obj, Val};
+    let doc = binfab::parse_sections_delta(body);
+    let Some(Value::Object(object)) = doc.root().and_then(|root| root.get(num)) else {
+        panic!("field {num}: no object");
+    };
+    let element = |value: &Value<'_>| match value.as_str() {
+        Some(text) => Val::Str(text.into()),
+        None => Val::Int(value.as_zigzag().unwrap()),
+    };
+    let mut vectors = Obj::new();
+    for field in &object.fields {
+        let Value::VectorDelta { count, entries, .. } = &field.value else {
+            panic!("field {num}.{}: no vector delta", field.number);
+        };
+        let items = entries.iter().map(|(at, value)| (*at, element(value)));
+        let items = items.collect();
+        vectors = vectors.with(
+            field.number,
+            Val::Elements {
+                count: *count,
+                items,
+            },
+        );
+    }
+    Val::Obj(vectors)
 }
 
 /// The live events at an entry are the captured ones brought up to it: on 2026-12-10 the week's
@@ -3904,9 +3940,15 @@ fn a_craft_starts_at_the_next_tick_and_ends_with_its_notice() {
         [0x120, 0x192],
         "the ore's and the portal's containers"
     );
+    let portal = "recipe_zq_Portal";
     assert_eq!(
         crafting_fields(&own[0][1]),
-        [(6, Val::Bool(false)), (7, Val::Int(-1)), (8, Val::Int(1))]
+        [
+            (6, Val::Bool(false)),
+            (7, Val::Int(-1)),
+            (8, Val::Int(1)),
+            (11, all_time(0, 1, 1, Some(portal))),
+        ]
     );
     assert_eq!(held(&f), (0, 1));
     assert!(drain(&mut to_bob).is_empty(), "the others see nothing");
@@ -3936,7 +3978,11 @@ fn a_craft_starts_at_the_next_tick_and_ends_with_its_notice() {
     );
     assert_eq!(
         crafting_fields(&own[1][0]),
-        [(7, Val::Int(0)), (8, Val::Int(1))]
+        [
+            (7, Val::Int(0)),
+            (8, Val::Int(1)),
+            (11, all_time(0, 1, 2, None))
+        ]
     );
     f.host
         .interrupt_craft(&mut f.store, SessionId(1), start + ms(9_000));
@@ -4000,6 +4046,7 @@ fn a_station_is_left_to_its_window_and_a_profession_skill_is_kept() {
             (6, Val::Bool(false)),
             (7, Val::Int(-1)),
             (8, Val::Int(3)),
+            (11, all_time(0, 1, 3, Some("recipe_zq_ring"))),
             (13, skills.clone()),
         ]
     );
@@ -4065,6 +4112,24 @@ fn bench(recipes: &[&str]) -> libretrv_content::tables::Station {
         }],
         ..libretrv_content::tables::Station::default()
     }
+}
+
+/// 0x7A field 11 in a delta: the all-time history's entry `at` of `len` counted `count`, its
+/// recipe set when the craft `added` it.
+fn all_time(at: u64, len: u64, count: i64, added: Option<&str>) -> libretrv_entity::Val {
+    use libretrv_entity::{Obj, Val};
+    let one = |value| Val::Elements {
+        count: len,
+        items: vec![(at, value)],
+    };
+    let mut entry = Obj::new();
+    if let Some(recipe) = added {
+        entry = entry.with(0, one(Val::Str(recipe.into())));
+    }
+    let entry = entry
+        .with(1, one(Val::Int(count)))
+        .with(3, one(Val::Int(count)));
+    Val::Obj(entry)
 }
 
 /// 0x7A field 18 with the history of reset kind `kind`: `crafts` counted, its reset at `next`.
@@ -4134,12 +4199,14 @@ fn a_weekly_recipe_takes_more_with_each_craft_and_its_history_is_kept() {
         let own = drain_frames(&mut to_alice);
         assert_eq!(own.len(), 1, "the start and the end, in one frame");
         let week = history(2, MONDAY, &[("recipe_zq_Weekly", n)]);
+        let added = (n == 1).then_some("recipe_zq_Weekly");
         assert_eq!(
             crafting_fields(own[0].last().unwrap()),
             [
                 (6, Val::Bool(false)),
                 (7, Val::Int(-1)),
                 (8, Val::Int(1)),
+                (11, all_time(0, 1, n, added)),
                 (18, week),
             ]
         );
@@ -4158,7 +4225,15 @@ fn a_weekly_recipe_takes_more_with_each_craft_and_its_history_is_kept() {
     };
     let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
     let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
-    let Some(Val::Obj(kept)) = entity.component(0x7a).unwrap().get(0, 18) else {
+    let crafting = entity.component(0x7a).unwrap();
+    let Some(Val::Obj(crafted)) = crafting.get(0, 11) else {
+        panic!("0x7A field 11 at the entry");
+    };
+    let all_time = [crafted.get(0, 0), crafted.get(0, 1)];
+    let (key, two) = (Val::Str("recipe_zq_Weekly".into()), Val::Int(2));
+    let (keys, counts) = (Val::List(vec![key]), Val::List(vec![two]));
+    assert_eq!(all_time, [Some(&keys), Some(&counts)]);
+    let Some(Val::Obj(kept)) = crafting.get(0, 18) else {
         panic!("0x7A field 18 at the entry");
     };
     let (Val::Obj(week), Val::Obj(day)) = (
@@ -25568,6 +25643,7 @@ mod collections;
 mod fishing;
 mod forms;
 mod golden_thread;
+mod hub_dressing;
 mod new_start;
 mod paragon;
 mod prefs;
@@ -25577,3 +25653,4 @@ mod store;
 mod titles;
 mod trial;
 mod unsaved;
+mod visibility;

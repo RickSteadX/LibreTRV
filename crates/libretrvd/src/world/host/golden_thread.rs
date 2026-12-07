@@ -105,6 +105,39 @@ pub(super) fn completed(member: &super::Member, id: &str) -> bool {
     (member.adventurer.as_ref()).is_some_and(|record| record.reached(id))
 }
 
+/// Whether the player of `member` meets a `personalobjective` `node` whose mode (field 2) or field
+/// 3 is set, at `wall`, Unix ms (`libretrv_world::requirements`): mode 0 completed today, 1 held
+/// and not done, 2 not completed today, a completion counting today from the game day's start
+/// (11:00 UTC); `None` for any other node or mode, which fails.
+pub(super) fn objective_node(
+    member: &super::Member,
+    node: &libretrv_content::tables::Requirement,
+    wall: i64,
+) -> Option<bool> {
+    let int = |at| match node.param(at) {
+        Some(Param::Int(value)) => *value,
+        _ => 0,
+    };
+    let Some(Param::Text(id)) = node.param(0).filter(|_| node.kind == "personalobjective") else {
+        return None;
+    };
+    let record = member.adventurer.as_ref();
+    let day = libretrv_world::crafting::game_day;
+    let completed = record.and_then(|record| {
+        let mut all = record.completed.iter();
+        all.find(|(done, _)| done.eq_ignore_ascii_case(id))
+            .map(|(_, &at)| at)
+    });
+    let today = completed.is_some_and(|at| day(at) == day(wall));
+    let held = record.and_then(|record| record.get(id));
+    match int(2) {
+        0 => Some(today),
+        1 => Some(held.is_some_and(|held| !held.done)),
+        2 => Some(!today),
+        _ => None,
+    }
+}
+
 /// What a player stands at toward an objective it is about to hold
 /// (`libretrv_world::golden_thread::Standing`): its counters and its crafting skills now.
 pub(super) struct Standing {

@@ -29,6 +29,9 @@ pub const DUNGEON_RECIPE: i64 = 3;
 pub const DUNGEON_CROWD: i64 = 5;
 /// `KWorldMapDungeonType` of an outpost (FACT, `Dungeon_OutpostLair`).
 pub const DUNGEON_OUTPOST: i64 = 6;
+/// `KWorldMapDungeonType` of a five-star dungeon (FACT, `Dungeon_Master`; compass.swf `MEGA = 7`,
+/// its icons `MegaDungeon`, `MegaDungeon_Up` and `MegaDungeon_Down`).
+pub const DUNGEON_MASTER: i64 = 7;
 
 /// The map type of a dungeon of `class` (FACT, the enum); a shrine of no known use shows as a
 /// lair (ours).
@@ -40,6 +43,7 @@ pub fn map_type(class: KitClass) -> i64 {
         KitClass::Recipe => DUNGEON_RECIPE,
         KitClass::Crowd => DUNGEON_CROWD,
         KitClass::Outpost => DUNGEON_OUTPOST,
+        KitClass::FiveStar => DUNGEON_MASTER,
     }
 }
 
@@ -48,7 +52,8 @@ pub fn map_type(class: KitClass) -> i64 {
 pub struct MapRecord {
     /// The hex it stands in.
     pub hex: Hex,
-    /// Its class, which gives the record's type.
+    /// Its class, which gives the record's type: [`KitClass::FiveStar`] for a five-star kit's,
+    /// whatever its draw's.
     pub class: KitClass,
     /// Where the record stands.
     pub at: [i32; 3],
@@ -65,9 +70,14 @@ impl MapRecord {
     /// The record of `dungeon`, standing in `hex`, at its record spot.
     #[must_use]
     pub fn of(hex: Hex, dungeon: &PlacedDungeon) -> Self {
+        let five_star = dungeon.five_star();
         Self {
             hex,
-            class: dungeon.class,
+            class: if five_star {
+                KitClass::FiveStar
+            } else {
+                dungeon.class
+            },
             at: dungeon.record_spot(),
             origin: dungeon.origin,
             upper: dungeon.upper(),
@@ -288,6 +298,7 @@ mod tests {
             record(Hex::new(1, 0), KitClass::Lair, [10, 70, -5]),
             record(Hex::new(-2, 3), KitClass::Large, [-300, 90, 400]),
             record(Hex::new(1, 0), KitClass::Recipe, [30, 71, 5]),
+            record(Hex::new(-2, 3), KitClass::FiveStar, [-260, 95, 380]),
         ]);
         let view = ComponentView::parse(DUNGEON_MAP, &body).unwrap();
         assert!(view.notes().is_empty(), "{:?}", view.notes());
@@ -304,7 +315,13 @@ mod tests {
             ]
         );
         assert_eq!(map[1].0, cell_key(Hex::new(-2, 3)));
-        assert_eq!(records(&map[1].1), [(DUNGEON_LARGE, vec![-300, 90, 400])]);
+        assert_eq!(
+            records(&map[1].1),
+            [
+                (DUNGEON_LARGE, vec![-300, 90, 400]),
+                (DUNGEON_MASTER, vec![-260, 95, 380])
+            ]
+        );
         // A cleared dungeon's record holds f2 true, by its origin; the others leave it out.
         let marked = dungeon_map_body_with(
             &[

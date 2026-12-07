@@ -488,6 +488,41 @@ fn a_kit_no_layout_can_be_assembled_from_stands_in_no_draw() {
     }
 }
 
+/// A kit holding the master quest's tag (77) is a five-star one: never drawn, its draw's class
+/// its kind's, and its placed dungeon says so for the world map's record; a kit without the tag
+/// is not.
+#[test]
+fn a_five_star_kit_stands_in_no_draw_and_its_dungeon_says_it_is_one() {
+    let mut source = MemoryPieces::new();
+    let mut root = |name: &str, tags: Vec<Joint>| {
+        let shape = piece(name, joint(0, 0, [0, 0, 0]), 2, vec![], tags, &mut source);
+        Kit {
+            name: name.into(),
+            ..kit(KitKind::Dungeon, vec![(shape, 1, 1.0)])
+        }
+    };
+    let boss = joint(4, 0, [1, 1, 0]);
+    let master = joint(MASTER_QUEST, 0, [2, 1, 0]);
+    let kits = vec![
+        root("cactus", vec![boss]),
+        root("fivestar_cactus", vec![boss, master]),
+    ];
+    let kits = Kits::new(kits, Arc::new(source), &[]);
+    for (kit, draw) in kits.draws() {
+        let five_star = kit.name.starts_with("fivestar");
+        let out = draw.out == Some(OutOfDraw::FiveStar);
+        assert_eq!(
+            (out, draw.class),
+            (five_star, KitClass::Large),
+            "{}",
+            kit.name
+        );
+        let layout = assemble(kit, 7).expect("a layout");
+        let placed = PlacedDungeon::new(Arc::clone(kit), layout, [0, 70, 0]);
+        assert_eq!(placed.five_star(), five_star);
+    }
+}
+
 #[test]
 fn a_kit_takes_the_pieces_kits_yaml_adds_to_its_manifest_and_assembles_with_them() {
     use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};

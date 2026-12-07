@@ -11,7 +11,8 @@
 //! effects the server runs at each item made (19 f0, `RecipeCompletionEffects`: a gearcraft's
 //! choosers, `libretrv_world::gearcraft`). Its other fields change only what the client shows.
 //!
-//! OBSERVED, the 103-457 install (459 is the same): 6,596 recipe files, all parsing to the end. A
+//! OBSERVED, the 103-457 install (459 is the same): 6,596 recipe files (6,622 in 103-475), all
+//! parsing to the end. A
 //! requirement written as an object of several sections splits a recipe into 1, 3 or 5 top-level
 //! sections, and no field number repeats across them, so they are read as one object. The
 //! collection's root field 0 lists its groups, each its entries in field 3 with the recipe id in
@@ -271,6 +272,11 @@ pub struct Recipe {
     /// Field 19 f0: the effects each item made runs, by path ([`super::prefab_key`]); a
     /// gearcraft's three (FACT, the install's 72 gear recipes).
     pub completion: Vec<String>,
+    /// Field 19 f1: the effects each item made runs on its station, by path (INFERRED from what
+    /// they are: the June 2026 sad book's put `sadbookread` on it, which the same recipe's
+    /// `recipe` requirement asks its station not to hold, then make it cry and despawn; the Depths
+    /// benches' summon invaders around it; 65 of the 103-475 install's recipes).
+    pub station_completion: Vec<String>,
 }
 
 impl Recipe {
@@ -294,16 +300,8 @@ impl Recipe {
             reset: int(&root, 13).unwrap_or_default(),
             limit: int(&root, 14).unwrap_or_default(),
             batch_max: int(&root, 17).unwrap_or(1),
-            completion: root
-                .get(19)
-                .and_then(Value::as_object)
-                .map(|effects| {
-                    strings(effects, 0)
-                        .iter()
-                        .map(|path| prefab_key(path))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            completion: completion_effects(&root, 0),
+            station_completion: completion_effects(&root, 1),
         }
     }
 
@@ -312,6 +310,15 @@ impl Recipe {
     pub fn scales(&self) -> bool {
         self.inputs.iter().any(RecipeItem::scales)
     }
+}
+
+/// The paths of field 19's list `number` of a recipe's `root` ([`super::prefab_key`]).
+fn completion_effects(root: &Object<'_>, number: u64) -> Vec<String> {
+    let effects = root.get(19).and_then(Value::as_object);
+    let paths = effects.map(|effects| strings(effects, number));
+    paths.map_or_else(Vec::new, |paths| {
+        paths.iter().map(|path| prefab_key(path)).collect()
+    })
 }
 
 /// The sections of a header-less file or a component body read as one object, their fields in

@@ -1637,6 +1637,17 @@ impl AdventureGround {
         found
     }
 
+    /// Whether a decoration's cell that collides stands at `(x, y, z)`
+    /// ([`crate::block_kinds::collides`]): where nothing born may stand.
+    pub(crate) fn decoration_collides(&self, x: i32, y: i32, z: i32) -> bool {
+        let mut collides = false;
+        self.visit_placed([x, z], [x, z], |placed| {
+            let mut cells = placed.column(x, z);
+            collides |= cells.any(|(at, cell)| at == y && crate::block_kinds::collides(cell.kind));
+        });
+        collides
+    }
+
     /// The highest `y` a decoration's cell may hold in the block column `(x, z)`: the highest
     /// top of those whose footprints may reach it. A crown may stand over a column far lower
     /// than its origin's, so no bound over the column's own ground holds.

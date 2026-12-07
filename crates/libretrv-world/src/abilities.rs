@@ -3900,9 +3900,9 @@ impl Instance {
             Class,
         }
         let mut events = Vec::new();
-        // An item wears its whole list, but a flask, an emblem or an ally whose list holds an
-        // effect the engine does not run yet wears each effect whose own chain is ready, as a
-        // class's own; the content's load names those left off.
+        // An item wears its whole list, but a flask, an emblem, an ally or a piece of equipment
+        // whose list holds an effect the engine does not run yet wears each effect whose own
+        // chain is ready, as a class's own; the content's load names those left off.
         let ready = |path: &str| Readiness::of_chain(path, &content.prefabs).chain_ready();
         self.sim.quiet_slots = !cools;
         for on in worn.iter_mut().filter(|on| put(on)) {
@@ -3911,7 +3911,8 @@ impl Instance {
             let flask =
                 abilities.drinkable(&on.path) || crate::flask::in_flask(abilities, &on.path);
             let ally = abilities.ally(&on.path);
-            let each = (flask || ally) && !abilities.engine_ready(&on.path);
+            let each =
+                (flask || ally || abilities.gear(&on.path)) && !abilities.engine_ready(&on.path);
             let runs = |effect: &str| {
                 if ally {
                     abilities.ally_runs(&on.path, effect)

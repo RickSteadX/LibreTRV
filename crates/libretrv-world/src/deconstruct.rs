@@ -8,7 +8,9 @@
 //! `Deconstruct (list<int> global slot, list<int> count, i64 station)` (FACT, `FUN_140326870`).
 //! Each item is checked and collected on its own, all or nothing, as a trash keeping a copy noted
 //! [`DECONSTRUCT_REASON`]; failures are answered with [`WorldEvent::DeconstructFailed`], and a
-//! locked item ([`Registry::set_lock`]) fails as a blacklisted one. Each collect leaves a 0x214
+//! locked item ([`Registry::set_lock`]) fails as a blacklisted one. An item whose yield would pass
+//! a carry limit ([`crate::item_limits`], a Volatile Geode's Inert Geodes) stays whole and fails
+//! as one the bag has no room for (ours). Each collect leaves a 0x214
 //! record that `BuyBack` turns back into the item ([`Registry::buy_back`]), kept in memory within
 //! data/forge.yaml's limits. A fish is looked up by its version and trophy class
 //! ([`subject`]), and a trophy fish yields its wall trophy too (`wall_trophy`); the fish
@@ -273,11 +275,18 @@ impl Registry {
         let mut log = self.take_log(account);
         let (mut update, mut changes) = (InventoryUpdate::default(), Vec::new());
         let (mut collected, mut unknown, mut full) = (0, false, false);
+        let unlimited = self.unlimited(account);
+        let room = |inventory: &Inventory, prefab: &str| {
+            let held = crate::item_limits::kept(inventory, prefab);
+            let expansion = self.expansion(account, prefab);
+            let room = self.item_limits().room(prefab, held, expansion);
+            room.filter(|_| !unlimited)
+        };
         for &item in items {
             let mut tried = inventory.clone();
-            let done = station
-                .ok_or(Failure::Unknown)
-                .and_then(|(_, kind)| collect(&mut tried, item, kind, (&content, &ids), now));
+            let done = station.ok_or(Failure::Unknown).and_then(|(_, kind)| {
+                collect(&mut tried, item, kind, (&content, &ids, &room), now)
+            });
             match done {
                 Ok((change, record)) => {
                     inventory = tried;
@@ -452,7 +461,7 @@ fn collect(
     inventory: &mut Inventory,
     (slot, count): (i64, i64),
     kind: i64,
-    (content, ids): (&WorldContent, &EntityIds),
+    (content, ids, room): (&WorldContent, &EntityIds, &Room<'_>),
     now: u64,
 ) -> Result<(InventoryUpdate, DeconstructRecord), Failure> {
     let (bag, at) = resolve_global(slot)
@@ -485,6 +494,20 @@ fn collect(
     if yields.is_empty() {
         return Err(Failure::Nothing);
     }
+    // A yield past its carry limit (an Inert Geode's from a Volatile Geode) keeps the item
+    // whole: it fails as a full bag's (ours; the Collector's carry check is UNKNOWN).
+    let mut owed: BTreeMap<String, u64> = BTreeMap::new();
+    for material in &yields {
+        let total = u64::try_from(material.count).unwrap_or(0) * u64::from(count);
+        *owed
+            .entry(material.prefab.to_ascii_lowercase())
+            .or_default() += total;
+    }
+    if (owed.iter())
+        .any(|(prefab, &total)| room(inventory, prefab).is_some_and(|room| total > room))
+    {
+        return Err(Failure::Full);
+    }
     let record = DeconstructRecord {
         item: held.item.clone_as(ids.next()),
         count,
@@ -512,6 +535,10 @@ fn collect(
     }
     Ok((update, record))
 }
+
+/// How many more of a prefab the player may carry, its inventory as it stands
+/// ([`crate::item_limits`]); `None` for no limit.
+type Room<'a> = dyn Fn(&Inventory, &str) -> Option<u64> + 'a;
 
 /// Logs, the first time for each prefab, a yield the item catalog lacks (section 2.3).
 fn lacking(prefab: &str) {

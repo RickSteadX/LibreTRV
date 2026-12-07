@@ -366,12 +366,15 @@ pub(crate) struct Blast {
     pub(crate) spent: bool,
 }
 
-/// When an entity of `prefab` born at `born` goes, its 0x142 f0: `None` for one that stands, or
-/// for a life that is not finite and 0 or above.
+/// When an entity of `prefab` born at `born` goes, its 0x142 f0, else for a portal it is (a bottle
+/// world's, `crate::town_portal`) the seconds its 0x134 stands: `None` for one that stands, or for
+/// a life that is not finite and 0 or above.
 pub(crate) fn life_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
+    let portal = prefab.portal.as_ref().and_then(|portal| portal.seconds);
     prefab
         .lifetime
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .or(portal)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .and_then(|lasts| born.checked_add(lasts))
 }
@@ -2237,7 +2240,7 @@ impl Sim {
             self.soaks.push(crate::instance::Soak {
                 thrower,
                 at,
-                sponge,
+                sponge: *sponge,
             });
         }
         self.ents.stopped.insert(id, at);

@@ -887,8 +887,9 @@ impl Ground for OpenGround<'_> {
     /// on one of the column's levels within the band ([`Place::Ground`]: the dry ground's top
     /// where no cave opens it, an upper level's (a slab, a canopy), a lower level's floor (a
     /// cavern's under a crust); a draw of the column's picks one where two or more are, design
-    /// wg2 3.5), or on the ground under the water ([`Place::SeaFloor`]); in the Sky Realm on an
-    /// island's grass or dirt with nothing over it.
+    /// wg2 3.5), or on the ground under the water ([`Place::SeaFloor`]), with no decoration's
+    /// block at its feet or head; in the Sky Realm on an island's grass or dirt with nothing over
+    /// it.
     fn floor(&self, x: i32, z: i32, clear: i32, place: Place, band: [i32; 2]) -> Option<i32> {
         let within = |y: &i32| (band[0]..band[1]).contains(y);
         let stand = match self.ground.sky() {
@@ -907,7 +908,7 @@ impl Ground for OpenGround<'_> {
                 let wet = liquid.is_some();
                 let water = liquid.is_some_and(|(_, kind)| kind == LiquidKind::Water);
                 let open = self.ground.open(x, z);
-                match place {
+                let stand = match place {
                     Place::Ground => {
                         let fits = |top: &crate::adventure::Top| {
                             within(&(top.y + 1)) && (!top.open_ground() || !wet && !open)
@@ -916,7 +917,12 @@ impl Ground for OpenGround<'_> {
                         chosen(levels.tops(), draw, fits).map(|top| top.y + 1)
                     }
                     Place::SeaFloor => (water && !open).then_some(height + 1),
-                }
+                };
+                // Not where a decoration stands over the floor, its feet or head in a block
+                // (notes wg2 x.md: a Good Karma monkey born in a Neon City decoration's block).
+                let decorated = |y| self.ground.decoration_collides(x, y, z);
+                let blocked = |y: i32| decorated(y) || decorated(y + 1);
+                stand.filter(|&y| !blocked(y))
             }
         };
         let y = stand.filter(within)?;

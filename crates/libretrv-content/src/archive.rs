@@ -46,7 +46,8 @@ use crate::varint::VarintError;
 pub const INDEX_FILE_NAME: &str = "index.tfi";
 
 /// Default budget of the inflated-archive cache: 64 MiB. Only archives that are not all stored
-/// blocks go through it, stored ones being read in place: 191 of the 3,311 of build 103-457.
+/// blocks go through it, stored ones being read in place: 191 of the 3,311 of build 103-457 (3,349
+/// archives in 103-475).
 pub const DEFAULT_CACHE_BUDGET: u64 = 64 << 20;
 
 /// Output allowed past the length an archive's index implies before inflating stops with an error.

@@ -1774,3 +1774,104 @@ fn an_ego_potion_scales_the_head_for_its_time_and_a_second_use_while_it_runs_is_
         Some(1.0)
     );
 }
+
+/// The Inert Geode's cap and Monday Delve Day (U38). A Volatile Geode at the Loot Collector
+/// yields its Inert Geodes up to the cap (0x3C2 f0, 600) and no further: one whose yield would
+/// pass it stays whole and the window is told the bag is full, until a wallet's expansion (0x3C4,
+/// +200) makes room. On a Monday the day's `LootTable_Global_Mon` doubles a kill's Inert Geodes,
+/// Crystals and Shadow Shards, a Patron's three times; on a Tuesday they come as rolled.
+#[test]
+fn an_inert_geode_stack_stops_at_its_cap_and_a_monday_sets_the_delve_multipliers() {
+    use libretrv_content::tables::{DeconstructBook, Material, YieldRule, upgrade_station};
+    use libretrv_world::deconstruct::UNLOCKED_TAG;
+    use libretrv_world::inventory::global_slot;
+    use libretrv_world::item_limits::ItemLimits;
+    use libretrv_world::loot_tags::{RollAt, Source};
+
+    const GEODE: &str = "item/currency/delve_basic";
+    const VOLATILE: &str = "item/delve/zq_volatile_geode";
+    const CRYSTAL: &str = "item/crafting/crystal";
+    const SHARD: &str = "item/crafting/shadowshard";
+    let item = |path: &str, category: &str, tags: Vec<String>| ItemDef {
+        category: category.into(),
+        stackable: true,
+        tags,
+        ..ItemDef::new(path)
+    };
+    let volatile_tags = vec!["zq_volatile".to_owned(), UNLOCKED_TAG.to_owned()];
+    let volatile = ItemDef {
+        item_type: 0,
+        ..item(VOLATILE, "Items", volatile_tags)
+    };
+    let defs = vec![item(GEODE, "Currency", Vec::new()), volatile];
+    let mut content = Arc::unwrap_or_clone(content()).with_items(ItemCatalog::from_items(defs));
+    let rule = YieldRule {
+        tags: vec!["zq_volatile".into()],
+        fixed: vec![Material {
+            prefab: GEODE.into(),
+            count: 200,
+        }],
+        ..YieldRule::default()
+    };
+    let kind = upgrade_station::DECONSTRUCTOR;
+    content.deconstruct = DeconstructBook::default().with_table(0, kind, "items", vec![rule]);
+    // The install names Monday's global table (FACT, prefabs/loot/dailybonus f4).
+    content.daily_bonus.tables = [(0, vec!["LootTable_Global_Mon".to_owned()])].into();
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let stacks = [ItemStack::new(GEODE, 200), ItemStack::new(VOLATILE, 3)];
+    t.registry
+        .grant_items(&mut t.store, alice, &stacks, &[])
+        .unwrap();
+    t.registry
+        .set_item_limits(ItemLimits::new([(GEODE.to_owned(), 600, 800)]));
+    let standing = t.hub().player(SessionId(1)).unwrap().position;
+    // Collects one Volatile Geode: whether the window was told the bag is full.
+    let collect = |registry: &mut Registry| {
+        let held = registry.inventory(SessionId(1)).unwrap().items();
+        let held = held.filter(|(.., slot)| slot.item.prefab == VOLATILE);
+        let (bag, at, _) = held.into_iter().next().expect("a Volatile Geode");
+        let slot = global_slot(bag, at).unwrap();
+        let told = registry
+            .deconstruct(SessionId(1), &[(slot, 1)], Some((standing, kind)), 1_000)
+            .unwrap();
+        told.iter()
+            .any(|out| matches!(out.event, WorldEvent::DeconstructFailed { full: true, .. }))
+    };
+    let count =
+        |registry: &Registry, prefab| registry.inventory(SessionId(1)).unwrap().count_of(prefab);
+    assert!(!collect(&mut t.registry));
+    assert!(!collect(&mut t.registry));
+    assert_eq!(
+        (count(&t.registry, GEODE), count(&t.registry, VOLATILE)),
+        (600, 1)
+    );
+    assert!(collect(&mut t.registry), "past the cap: refused, full");
+    assert_eq!(
+        (count(&t.registry, GEODE), count(&t.registry, VOLATILE)),
+        (600, 1)
+    );
+    let wallet = [(GEODE.to_owned(), 200)].into();
+    t.registry.set_expansions(alice, wallet);
+    assert!(!collect(&mut t.registry));
+    assert_eq!(
+        (count(&t.registry, GEODE), count(&t.registry, VOLATILE)),
+        (800, 0)
+    );
+
+    // A kill's loot on a Monday (bit 0) and a Tuesday (bit 1), a Patron's and not.
+    let kill = |days: u8, patron: bool| {
+        let mut at = RollAt::new(0, 8);
+        (at.days, at.source, at.patron) = (days, Some(Source::Kill), patron);
+        let mut loot = [GEODE, CRYSTAL, SHARD].map(|path| ItemStack::new(path, 5));
+        at.boost(&content, &mut loot, 7);
+        loot.map(|stack| stack.count)
+    };
+    assert_eq!(kill(1, false), [10, 10, 10]);
+    assert_eq!(kill(1, true), [15, 15, 15]);
+    assert_eq!(kill(2, true), [5, 5, 5]);
+}

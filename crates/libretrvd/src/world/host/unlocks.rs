@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
-    ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type,
+    ItemDef, RecipeBook, RecipeItem, Requirement, collection_type, recipe_item_type,
 };
 use libretrv_store::{ItemRow, RECIPE_COLLECTION, Store};
 use libretrv_world::lootbox::draw_evenly;
@@ -294,11 +294,13 @@ impl WorldHost {
         let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
         let completed = |id: &str| super::golden_thread::completed(member, id);
         let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
-        if !self.registry.meets(
+        let wall = self.registry.wall_ms(std::time::Instant::now());
+        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
+        if !self.registry.meets_with(
             session,
             requirements,
             (&lacked, &completed, &tagged),
-            member.mastery.level,
+            (member.mastery.level, &host),
         ) {
             debug!(session = %session, prefab = %prefab, "an item's requirement not met");
             return;

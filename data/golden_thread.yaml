@@ -89,12 +89,14 @@ experience:
   golden_thread_23_interact: {xp: 1306, src: "ours: step 12's"}
 
 # Steps completed, and paid, as soon as they are held, each for a world or system trvd does not
-# serve (ours): without the Delve rows the golden thread would stop at 21 and never reach step 23's
+# serve (ours): without the Delve row the golden thread would stop at 22 and never reach step 23's
 # Patron day; without the gems rows the gems thread would stop at 13, and the Marketplace thread,
 # which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). Take a row
-# out once its world or system is served.
+# out once its world or system is served. Step 21, "Queue Up For a Delve", is no row: it is an
+# `interacted` on placeable/matchmaker_delve_public_interactive (FACT), the hub's Public Delve Queue
+# sign, which every served hub entry stands (OBSERVED October, November and December), so its
+# interaction completes it although trvd cancels the begin.
 auto_complete:
-  - {step: golden_thread_21_interact, src: "ours: Queue Up For a Delve"}
   - {step: golden_thread_22_quest, src: "ours: Complete a Delve Floor"}
   - {step: expertise_gems_13, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
   - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
@@ -106,6 +108,11 @@ auto_complete:
 # the begin of any entity it does not serve (OBSERVED: no answer to the begins of 3 Qubesly, the Rally
 # Blade, which the client then ends itself, and the Adventure Board, whose window is the client's). The
 # hub's Marketplace bench too: OBSERVED cl, a begin on it left standing, then the window's own requests.
+#
+# The hub's other kiosks hold the same window link (FACT: 0x3D4, as the six boards above), and the
+# PATHFINDER guides' window is client data (FACT: 0x83C, the guide's name and pages, which the
+# client walks itself): their begins stand too (INFERRED, as for the boards; OBSERVED no answer to
+# any begin on a 0x3D4 board, and no begin on a kiosk or a guide in aw, na, cl or tf).
 unanswered:
   - placeable/friendstone_interactive
   - placeable/hub/claims_interactive
@@ -113,7 +120,16 @@ unanswered:
   - placeable/hub/adventures_interactive
   - placeable/hub/welcome_interactive
   - placeable/hub/leaderboard_interactive
+  - placeable/hub/adventures_questmarker_interactive
+  - placeable/hub/welcome_questmarker_interactive
+  - placeable/hub/collections_interactive
+  - placeable/hub/charactersheet_interactive
   - placeable/hub/auction_interactive
+  - placeable/hub/likedworlds_interactive
+  - placeable/hub/club_interactive
+  - placeable/guideui/guideui_dragon_interactive
+  - placeable/guideui/guideui_tinyquest_interactive
+  - placeable/guideui/events/january_interactive
 
 # The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a spawn of
 # its prefab, and the client shows it while its requirements pass (FACT 0x1DE on each prefab: Qubesly

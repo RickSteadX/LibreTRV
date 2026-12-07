@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use libretrv_world::dungeon_runs::ChestRole;
+use libretrv_world::worlds::Biome;
 use serde::Deserialize;
 
 const REWARDS_YAML: &str = include_str!("../../../../../data/rewards.yaml");
@@ -22,6 +23,21 @@ pub struct RewardsData {
     pub claims: ClaimsRow,
     /// What Paragon levels pay besides their claims.
     pub paragon: ParagonRow,
+    /// What a five-star dungeon's run pays, by the biome it stands in.
+    pub five_star: BTreeMap<Biome, FiveStarRow>,
+}
+
+/// The claims a five-star dungeon's run pays its players in one biome (`crate::world::host`'s
+/// `five_star`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FiveStarRow {
+    /// The claim of each completion.
+    pub cleared: String,
+    /// The claim of each boss wave, by its wave (from 1).
+    pub boss_waves: BTreeMap<u32, String>,
+    /// Its source.
+    pub src: String,
 }
 
 /// What Paragon levels pay besides their class's claims (`crate::world::host::paragon`).
@@ -119,6 +135,18 @@ pub struct ClaimsRow {
     pub claim_every_ms: u64,
     /// Its source.
     pub src: String,
+}
+
+impl FiveStarRow {
+    /// The claim a run pays: its completion's without a `wave`, else the claim of the boss wave
+    /// `wave`, `None` for a wave without a boss.
+    #[must_use]
+    pub fn claim(&self, wave: Option<u32>) -> Option<&str> {
+        match wave {
+            None => Some(&self.cleared),
+            Some(wave) => self.boss_waves.get(&wave).map(String::as_str),
+        }
+    }
 }
 
 impl RewardsData {

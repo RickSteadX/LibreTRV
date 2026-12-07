@@ -27,7 +27,9 @@ use std::sync::Arc;
 use libretrv_codec::RawMessage;
 use libretrv_content::binfab;
 use libretrv_content::tables::upgrade_station;
-use libretrv_content::tables::{ItemCatalog, MasteryGrant, RecipeItem, Station, StationBook};
+use libretrv_content::tables::{
+    ItemCatalog, MasteryGrant, RecipeItem, Requirement, Station, StationBook,
+};
 use libretrv_entity::{ComponentView, UpdateView, Val};
 use libretrv_store::{AccountId, Actor, Store};
 use libretrv_world::inventory::InventoryUpdate;
@@ -102,6 +104,7 @@ impl WorldHost {
         station: i64,
         now: std::time::Instant,
     ) {
+        let entity = u64::try_from(station).ok().map(EntityId);
         let station = self.station_at(session, station);
         let Some(member) = self.members.get(&session) else {
             return;
@@ -119,16 +122,19 @@ impl WorldHost {
         let scheduled = |event: &str, live_only| {
             (events.as_ref()).is_some_and(|events| events.holds(event, live_only))
         };
+        let wall = self.registry.wall_ms(now);
+        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
         let request = CraftRequest {
             recipe,
             count,
-            station: station.as_ref().map(|(at, station)| (*at, station)),
+            station: (entity.zip(station.as_ref())).map(|(id, (at, station))| (id, *at, station)),
             unlocked: &member.recipes,
             mastery: member.mastery.level,
             lacks: &lacks,
             completed: &completed,
             tagged: &tagged,
             scheduled: &scheduled,
+            host: &host,
         };
         match self.registry.begin_craft(session, &request, now) {
             Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),
@@ -395,6 +401,7 @@ pub(super) fn frame(event: &WorldEvent, items: &ItemCatalog) -> Option<Vec<RawMe
                 done: Some(done),
                 skills: progress.skills.map(|skills| skills.to_vec()),
                 histories: progress.histories.clone(),
+                all_time: progress.all_time.clone(),
                 ..CraftingChange::default()
             };
             (

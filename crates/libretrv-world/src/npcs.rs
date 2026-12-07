@@ -17,6 +17,13 @@
 //! What it holds is in memory with its instance; its home is its object's cell, which a walk does
 //! not change.
 //!
+//! A captured entry's creatures of the `wanderer` brain walk the same way
+//! ([`crate::InstanceConfig::entry_walkers`]: the hub's penguins, Luxion pups, crabs and cat, FACT
+//! their prefabs' 0xDE the chickens' `wanderer` {0.25, 0.5, 2}), at [`HUB_WALK_SPEED`], from where
+//! the entry has them stand. Every player present holds the entry's spawns, so each walk is told to
+//! every one of them, and a player that joins later where one stands away from home (OBSERVED, cl:
+//! the December hub's 23 penguins, 1,585 `SetVelocity`s to one player, every one of them told).
+//!
 //! The Good Karma NPCs (data/mobs.yaml `good_karma`) stand in an adventure world as such objects
 //! ([`good_karma`]): a hex near the spawn whose zone lists a row's spawn layer bears one with
 //! chance [`GOOD_KARMA_SHARE`], on the open ground near the hex's site (on the sea floor for a
@@ -44,6 +51,11 @@ pub const WANDERER: &str = "wanderer";
 /// walks, 3 of 3 at 2.72).
 pub const WALK_SPEED: f32 = 2.72;
 
+/// How fast a captured entry's creature walks, in blocks a second (OBSERVED, cl: the December hub's
+/// penguins' walks at 2.04; the official server then slowed each to about 0.2 before it stopped,
+/// which trvd leaves out, ours).
+pub const HUB_WALK_SPEED: f32 = 2.04;
+
 /// A walk shorter than this, in blocks, is not made (ours).
 const SHORTEST_WALK: f32 = 0.5;
 
@@ -63,6 +75,8 @@ struct Walker {
     walk: Option<([f32; 3], Instant)>,
     next_think: Instant,
     draws: Draws,
+    /// Its walk's speed, in blocks a second.
+    speed: f32,
 }
 
 /// A walker's or a placing's draws: splitmix64 from a seed (ours).
@@ -77,12 +91,16 @@ impl Draws {
     }
 }
 
-/// The placed creatures that walk in one instance, by their objects' ids.
+/// The placed creatures that walk in one instance, by their objects' ids, and its entry's.
 #[derive(Debug, Default)]
 pub(crate) struct Walkers {
     by_object: BTreeMap<ObjectId, Walker>,
     /// The objects shown that do not walk.
     standing: BTreeSet<ObjectId>,
+    /// The entry's creatures not yet walking, which the next tick sets walking.
+    entry_due: Vec<(EntityId, [f32; 3])>,
+    /// The entry's creatures, by entity.
+    by_entry: BTreeMap<EntityId, Walker>,
 }
 
 /// The cell of the point `at`.
@@ -100,25 +118,39 @@ fn floor_centre(cell: BlockPos) -> [f32; 3] {
 }
 
 impl Walkers {
+    /// The walkers of an instance whose entry's creatures `entry` walk (module docs).
+    pub(crate) fn with_entry(entry: &[(EntityId, [f32; 3])]) -> Self {
+        Self {
+            entry_due: entry.to_vec(),
+            ..Self::default()
+        }
+    }
+
     /// What the player of `session` is told after the spawn of `object`: where its creature stands
     /// when it is not at home.
     pub(crate) fn shown(&self, session: SessionId, object: &ObjectView) -> Option<Outgoing> {
         let walker = self.by_object.get(&object.id)?;
-        let at = match walker.walk {
-            Some(_) => return None,
-            None => walker.at,
-        };
-        (at != walker.home).then(|| {
-            Outgoing::new(
-                session,
-                WorldEvent::MobMoved {
-                    mob: walker.entity,
-                    position: at,
-                    yaw: walker.yaw,
-                    look: walker.yaw,
-                    velocity: [0.0; 3],
-                },
-            )
+        walker.away().map(|moved| Outgoing::new(session, moved))
+    }
+
+    /// What the player of `session` is told after its join: where each of the entry's creatures
+    /// stands that is not at home.
+    pub(crate) fn shown_entry(&self, session: SessionId) -> impl Iterator<Item = Outgoing> + '_ {
+        let away = self.by_entry.values().filter_map(Walker::away);
+        away.map(move |moved| Outgoing::new(session, moved))
+    }
+}
+
+impl Walker {
+    /// Where it stands when it stands away from home, a newcomer's to be told; `None` at home or
+    /// on a walk, whose end tells it.
+    fn away(&self) -> Option<WorldEvent> {
+        (self.walk.is_none() && self.at != self.home).then_some(WorldEvent::MobMoved {
+            mob: self.entity,
+            position: self.at,
+            yaw: self.yaw,
+            look: self.yaw,
+            velocity: [0.0; 3],
         })
     }
 }
@@ -131,7 +163,7 @@ impl Instance {
 
     /// One tick of the placed creatures that walk at `now` (module docs): the objects shown so
     /// far that walk get their walker, those gone lose it, and each one due thinks or ends its
-    /// walk.
+    /// walk; and the entry's the same, from its first tick.
     pub(crate) fn tick_walkers(&mut self, now: Instant) -> Vec<Outgoing> {
         let think = self.content().data.tuning().ai.wander_think;
         let mut walkers = std::mem::take(&mut self.walkers);
@@ -158,66 +190,90 @@ impl Instance {
                 walk: None,
                 next_think: now + think,
                 draws: Draws(object.id.0.cast_unsigned() ^ entity.0.rotate_left(32)),
+                speed: WALK_SPEED,
             };
             debug!(mob = %entity, path = %object.path, "a placed creature walks about");
             walkers.by_object.insert(object.id, walker);
         }
+        for (entity, home) in std::mem::take(&mut walkers.entry_due) {
+            let walker = Walker {
+                entity,
+                home,
+                at: home,
+                yaw: 0.0,
+                walk: None,
+                next_think: now + think,
+                draws: Draws(entity.0.rotate_left(32) ^ 0x5741_4E44),
+                speed: HUB_WALK_SPEED,
+            };
+            walkers.by_entry.insert(entity, walker);
+        }
         let mut events = Vec::new();
         for walker in walkers.by_object.values_mut() {
-            if let Some((to, ends)) = walker.walk {
-                if now >= ends {
-                    walker.walk = None;
-                    walker.at = to;
-                    walker.next_think = now + think;
-                    let stop = WorldEvent::MobMoved {
-                        mob: walker.entity,
-                        position: to,
-                        yaw: walker.yaw,
-                        look: walker.yaw,
-                        velocity: [0.0; 3],
-                    };
-                    events.extend(self.to_holders(cell_of(walker.home), &stop));
-                }
-                continue;
-            }
-            if now < walker.next_think {
-                continue;
-            }
-            walker.next_think = now + think;
-            if walker.draws.unit() < WANDER_WALKS {
-                let bearing = walker.draws.unit() * std::f32::consts::TAU;
-                let reach = walker.draws.unit() * WANDER_RADIUS;
-                let [x, y, z] = walker.home;
-                let goal = [x + bearing.sin() * reach, y, z + bearing.cos() * reach];
-                let to = self.walkable_to(walker.at, goal);
-                let [dx, dz] = [to[0] - walker.at[0], to[2] - walker.at[2]];
-                let length = dx.hypot(dz);
-                if length < SHORTEST_WALK {
-                    debug!(mob = %walker.entity, ?goal, "a placed creature's walk is blocked");
-                    continue;
-                }
-                debug!(mob = %walker.entity, ?to, "a placed creature walks");
-                walker.yaw = dx.atan2(dz);
-                let velocity = [dx / length * WALK_SPEED, 0.0, dz / length * WALK_SPEED];
-                walker.walk = Some((to, now + Duration::from_secs_f32(length / WALK_SPEED)));
-                let start = WorldEvent::MobSteered {
-                    mob: walker.entity,
-                    yaw: walker.yaw,
-                    look: walker.yaw,
-                    velocity,
-                };
-                events.extend(self.to_holders(cell_of(walker.home), &start));
-            } else if walker.draws.unit() < WANDER_TURNS {
-                walker.yaw = walker.draws.unit() * std::f32::consts::TAU - std::f32::consts::PI;
-                let turned = WorldEvent::MobTurned {
-                    mob: walker.entity,
-                    yaw: walker.yaw,
-                };
-                events.extend(self.to_holders(cell_of(walker.home), &turned));
-            }
+            let (told, home) = (self.step(walker, now, think), cell_of(walker.home));
+            events.extend(told.iter().flat_map(|told| self.to_holders(home, told)));
+        }
+        for walker in walkers.by_entry.values_mut() {
+            let told = self.step(walker, now, think);
+            events.extend(told.iter().flat_map(|told| self.to_all(told)));
         }
         self.walkers = walkers;
         events
+    }
+
+    /// One walker's tick at `now`, thinking every `think`: what its client is told, if anything.
+    fn step(&self, walker: &mut Walker, now: Instant, think: Duration) -> Option<WorldEvent> {
+        if let Some((to, ends)) = walker.walk {
+            if now < ends {
+                return None;
+            }
+            walker.walk = None;
+            walker.at = to;
+            walker.next_think = now + think;
+            return Some(WorldEvent::MobMoved {
+                mob: walker.entity,
+                position: to,
+                yaw: walker.yaw,
+                look: walker.yaw,
+                velocity: [0.0; 3],
+            });
+        }
+        if now < walker.next_think {
+            return None;
+        }
+        walker.next_think = now + think;
+        if walker.draws.unit() < WANDER_WALKS {
+            let bearing = walker.draws.unit() * std::f32::consts::TAU;
+            let reach = walker.draws.unit() * WANDER_RADIUS;
+            let [x, y, z] = walker.home;
+            let goal = [x + bearing.sin() * reach, y, z + bearing.cos() * reach];
+            let to = self.walkable_to(walker.at, goal);
+            let [dx, dz] = [to[0] - walker.at[0], to[2] - walker.at[2]];
+            let length = dx.hypot(dz);
+            if length < SHORTEST_WALK {
+                debug!(mob = %walker.entity, ?goal, "a placed creature's walk is blocked");
+                return None;
+            }
+            debug!(mob = %walker.entity, ?to, "a placed creature walks");
+            walker.yaw = dx.atan2(dz);
+            let speed = walker.speed;
+            let velocity = [dx / length * speed, 0.0, dz / length * speed];
+            walker.walk = Some((to, now + Duration::from_secs_f32(length / speed)));
+            Some(WorldEvent::MobSteered {
+                mob: walker.entity,
+                yaw: walker.yaw,
+                look: walker.yaw,
+                velocity,
+            })
+        } else if walker.draws.unit() < WANDER_TURNS {
+            walker.yaw = walker.draws.unit() * std::f32::consts::TAU - std::f32::consts::PI;
+            Some(WorldEvent::MobTurned {
+                mob: walker.entity,
+                yaw: walker.yaw,
+            })
+        } else {
+            None
+        }
     }
 
     /// How far toward `goal` a creature standing at `from` walks on its level (module docs).

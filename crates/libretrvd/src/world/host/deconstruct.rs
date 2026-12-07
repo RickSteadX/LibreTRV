@@ -153,11 +153,13 @@ impl WorldHost {
         let mastery = member.mastery.level;
         let completed = |id: &str| super::golden_thread::completed(member, id);
         let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
-        self.registry.meets(
+        let wall = self.registry.wall_ms(std::time::Instant::now());
+        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
+        self.registry.meets_with(
             session,
             &requirements,
             (&lacks, &completed, &tagged),
-            mastery,
+            (mastery, &host),
         )
     }
 }

@@ -557,3 +557,62 @@ fn the_tutorial_villages_wanderers_walk_and_idlers_stand() {
     });
     assert!(!rooster_told);
 }
+
+/// The hub entry's creatures that walk (`InstanceConfig::entry_walkers`): each walks from where it
+/// stands at the hub's speed, every walk told to every player present, and a player who joins later
+/// is told where one stands away from home.
+#[test]
+fn the_entrys_wanderers_walk_at_the_hubs_speed_and_a_newcomer_is_told_where() {
+    use libretrv_world::mobs::WANDER_RADIUS;
+    use libretrv_world::npcs::HUB_WALK_SPEED;
+    let penguin = EntityId(9_000_001);
+    let home = [40.5, (SURFACE + 1) as f32, 40.5];
+    let content = content();
+    let flat = flat_worlds(&content.blocks);
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        setup.config.entry_walkers = vec![(penguin, home)];
+        Ok(setup)
+    });
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let (mut walks, mut last) = (0, None);
+    // Ticks until a second walk has ended, the penguin then standing where it ended.
+    for tick in 1..=1500 {
+        let now = start + std::time::Duration::from_millis(40 * tick);
+        let mut stopped = false;
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobSteered { mob, velocity, .. } if mob == penguin => {
+                    let speed = velocity[0].hypot(velocity[2]);
+                    assert!((speed - HUB_WALK_SPEED).abs() < 1e-3, "{speed}");
+                    walks += 1;
+                }
+                WorldEvent::MobMoved { mob, position, .. } if mob == penguin => {
+                    let away = (position[0] - home[0]).hypot(position[2] - home[2]);
+                    assert!(
+                        away <= WANDER_RADIUS + 1e-3,
+                        "{position:?} is {away} from home"
+                    );
+                    (last, stopped) = (Some(position), true);
+                }
+                _ => {}
+            }
+        }
+        if walks >= 2 && stopped && last.is_some_and(|at| at != home) {
+            break;
+        }
+    }
+    assert!(walks >= 2, "the penguin walked {walks} times in 60 s");
+    let last = last.expect("a walk ended");
+    let bob = t.account("Bob");
+    t.join(2, bob);
+    let shown = to(&t.registry.show_objects(SessionId(2)).unwrap(), 2);
+    let told = shown.iter().find_map(|event| match event {
+        WorldEvent::MobMoved { mob, position, .. } if *mob == penguin => Some(*position),
+        _ => None,
+    });
+    assert_eq!(told, Some(last));
+}

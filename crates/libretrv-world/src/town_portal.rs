@@ -19,6 +19,15 @@
 //! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`] (OBSERVED, 3 of 3), on the
 //!   start village's floor, which stands at the official height (data/shapes/peaceful.yaml, the
 //!   start zone's plateau); in any other where players appear ([`Instance::spawn`]; ours).
+//!
+//! The bottle worlds' potions (`item/bottleworld/*`: the Potion of Learning, the Fae Wilds in a
+//! Bottle of ranks 5 to 5++, the Saminator's) are throwers too, but their impact spawn is the
+//! portal itself (FACT: `abilities/bottleworld/*_spawn` hold 0x134, interactive 0x68 and the
+//! portal's look, and no 0xB0): it stands where it was born for its 0x134's seconds (600, or 60 for
+//! the Potion of Learning; a 0x142 life first, the Saminator's 65), and a begin on it from any
+//! player of the world goes where its 0x134 leads ([`crate::Registry::opened_portal`]; the world
+//! host routes it as a placed portal of that data, INFERRED: no capture holds one). One that names
+//! an event's world ([`EVENT_WORLD`], the Saminator's) leads nowhere: trvd serves none (ours).
 
 use std::time::{Duration, Instant};
 
@@ -34,6 +43,9 @@ pub const PORTAL_PREFAB: &str = "portal_01";
 /// Where a tutorial world's portals lead (OBSERVED, na: `TeleportTo (64.5, 90, -71.5)` after each
 /// of 3 portals).
 pub const TUTORIAL_ORIGIN: [f32; 3] = [64.5, 90.0, -71.5];
+
+/// How the worlds an event's portal names begin (FACT: `event_saminator`, the only one).
+pub const EVENT_WORLD: &str = "event_";
 
 /// A `townportal_spawn` born, which opens its portal at the next tick: the entity, its thrower,
 /// where it stands and the portal's seconds.
@@ -130,6 +142,23 @@ impl Instance {
 }
 
 impl crate::Registry {
+    /// The 0x134 of the portal `subject` that `session`'s player began an interaction with, when it
+    /// is an ability's portal standing in its world (a bottle world's, module docs); `None` for
+    /// any other entity.
+    #[must_use]
+    pub fn opened_portal(
+        &self,
+        session: crate::SessionId,
+        subject: i64,
+    ) -> Option<libretrv_content::tables::PlacedPortal> {
+        let (_, instance) = self.located(session).ok()?;
+        let entity = EntityId(u64::try_from(subject).ok()?);
+        // One whose seconds are up goes at the next tick.
+        let open = instance.sim.prefab_of(entity)?.portal.as_deref()?;
+        let event = (open.worlds.iter()).any(|world| world.starts_with(EVENT_WORLD));
+        (!event).then_some(open.portal)
+    }
+
     /// Where the open portal `subject` that `session`'s player began an interaction with leads
     /// (module docs); `None` for no open portal of its world.
     #[must_use]
@@ -221,6 +250,71 @@ mod tests {
         );
         assert!(closes);
         assert_eq!(registry.town_portal_to(SessionId(1), subject), None);
+    }
+
+    /// A Fae Wilds in a Bottle's impact spawn is its portal: it stands where it was born, any
+    /// player's begin on it finds its 0x134 (an adventure portal of zone level 4), and it goes
+    /// when its 600 seconds are up.
+    #[test]
+    fn a_bottle_worlds_portal_stands_its_seconds_and_leads_where_its_data_says() {
+        use libretrv_content::tables::{ADVENTURE_PORTAL, PLACED_OBJECT_COMPONENT, PlacedPortal};
+        const BOTTLE: &str = "abilities/bottleworld/faewilds01_rank5_spawn";
+        let mut store = Store::open_in_memory().unwrap();
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+        let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
+        let fae = PlacedPortal {
+            kind: ADVENTURE_PORTAL,
+            level: 4,
+            hub: -1,
+        };
+        let spawn = Prefab {
+            path: prefab_key(BOTTLE),
+            components: vec![0x2E, 0x68, PLACED_OBJECT_COMPONENT],
+            portal: Some(Box::new(libretrv_content::tables::OpenPortal {
+                portal: fae,
+                seconds: Some(600.0),
+                worlds: vec!["adventureportal_fae".into()],
+            })),
+            ..Prefab::default()
+        };
+        let content = Arc::new(
+            WorldContent::new(blocks, classes).with_prefabs(Prefabs::from_prefabs([spawn])),
+        );
+        let mut registry = registry(Arc::clone(&content), flat_hub(&content.blocks));
+        let world = registry.ensure_hub(&mut store).unwrap();
+        let mut seed = |session| PlayerSeed::new(account(&mut store, session));
+        let (alice, bob) = (seed(1), seed(2));
+        for (session, seed) in [(1, alice), (2, bob)] {
+            (registry.join(&mut store, world, SessionId(session), seed)).unwrap();
+        }
+        let thrower = registry.player(SessionId(1)).unwrap().entity;
+        let t0 = Instant::now();
+        let start = registry.instance(world).unwrap().spawn().to_array();
+        let at = [start[0] + 4.0, start[1], start[2]];
+        let instance = registry.instance_mut(world).unwrap();
+        let (sim, blocks) = instance.sim_and_blocks();
+        let born = sim.spawn_at(&blocks, EntitySpawn::new(BOTTLE, at, thrower), t0, 0);
+        let portal = born
+            .iter()
+            .find_map(|told| match &told.event {
+                WorldEvent::AbilityEntitySpawned(view) => Some(view.entity),
+                _ => None,
+            })
+            .expect("the portal is shown");
+        let subject = i64::try_from(portal.0).unwrap();
+
+        registry.tick(t0 + Duration::from_secs(1));
+        assert_eq!(registry.opened_portal(SessionId(2), subject), Some(fae));
+        assert_eq!(registry.opened_portal(SessionId(2), subject + 1), None);
+        registry.tick(t0 + Duration::from_secs(599));
+        assert_eq!(registry.opened_portal(SessionId(1), subject), Some(fae));
+
+        let closed = registry.tick(t0 + Duration::from_secs(601));
+        let gone = to(&closed, 2).into_iter().any(
+            |event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == portal),
+        );
+        assert!(gone, "{closed:?}");
+        assert_eq!(registry.opened_portal(SessionId(2), subject), None);
     }
 
     /// In the tutorial world the portals lead to the official starting point itself, on the start

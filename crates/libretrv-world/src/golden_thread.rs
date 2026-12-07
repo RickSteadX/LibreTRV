@@ -503,7 +503,8 @@ mod tests {
         assert_eq!(held.map(|held| held.id), Some(DUNGEON.to_owned()));
         assert!(me.reached(HIGHLANDS) && !me.reached(DUNGEON) && !me.reached(TALK));
         assert_eq!(me.tracked, DUNGEON);
-        assert!(data.completes_at_once("golden_thread_21_interact"));
+        assert!(data.completes_at_once("golden_thread_22_quest"));
+        assert!(!data.completes_at_once("golden_thread_21_interact"));
         assert_eq!(data.experience_of(QUBESLY), 204);
         assert!(!data.hub_npcs.is_empty());
     }
@@ -748,10 +749,11 @@ mod tests {
 
     /// Steps 18 to 23 from play: a ring rank already held completes the rank step at its hold,
     /// a ring equipped the equip step (a hat moves nothing), the forge, Guillermo, a Novice
-    /// gearcrafting recipe and the vault box opened the four after it, Qubesly 05 step 20, and
-    /// with no Delve served steps 21 and 22 complete as soon as held, leaving 23 held.
+    /// gearcrafting recipe and the vault box opened the four after it, Qubesly 05 step 20, the
+    /// hub's Public Delve Queue sign step 21 (nothing is due before it), and with no Delve served
+    /// step 22 completes as soon as held, leaving 23 held.
     #[test]
-    fn steps_18_to_23_complete_from_play_and_the_delve_steps_at_once() {
+    fn steps_18_to_23_complete_from_play_and_the_delve_floor_at_once() {
         let (book, data) = (crafters_corner(), ThreadData::builtin());
         let mut me = Adventurer::new(NOON);
         let ranked = |objective: &Objective| i64::from(objective.kind_folded() == "professionrank");
@@ -794,17 +796,18 @@ mod tests {
         act(&mut me, interacted("npc/hub/qubesly_scriptable_05"));
         assert_eq!(me.tracked, "golden_thread_21_interact");
 
-        // No Delve: each held Delve step is due at once.
+        // The queue sign's interaction completes step 21; nothing was due before it.
+        assert!(me.due_at_once(data).is_empty());
+        let sign = interacted("placeable/matchmaker_delve_public_interactive");
+        assert_eq!(act(&mut me, sign), ["golden_thread_21_interact"]);
+        // No Delve floor to complete: step 22 is due at once.
         let mut done = Vec::new();
         while let Some(id) = me.due_at_once(data).first().cloned() {
             let completion = me.complete(&book, &id, NOON).unwrap();
             me.advance(&book, data, &completion.id, NOON, &ranked);
             done.push(completion.id);
         }
-        assert_eq!(
-            done,
-            ["golden_thread_21_interact", "golden_thread_22_quest"]
-        );
+        assert_eq!(done, ["golden_thread_22_quest"]);
         assert_eq!(me.tracked, "golden_thread_23_interact");
     }
 

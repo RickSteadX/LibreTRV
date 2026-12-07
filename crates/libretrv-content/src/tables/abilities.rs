@@ -156,6 +156,9 @@ pub const FLASK_PREFABS: &str = "prefabs/collections/flask/";
 pub const ALLY_PREFABS: &str = "prefabs/collections/pet/";
 /// The bar slot type of an ally, its 0x82 f0 `Pet` (FACT, the install).
 pub const ALLY_SLOT_TYPE: i64 = 11;
+/// The equipment, whose banners and a few others hold a 0x12A worn while equipped (FACT, the 475
+/// install: 236 banners, 4 more pieces; [`AbilityUses::gear`]).
+const GEAR_PREFABS: &str = "equipment/";
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -886,6 +889,8 @@ pub struct AbilityUses {
     /// Per ally ([`AbilityUses::ally`]): the effects of its list the engine runs, each judged as
     /// the list's one entry ([`AbilityUses::ally_runs`]).
     ally_runs: BTreeMap<String, BTreeSet<String>>,
+    /// The equipment whose effect list (0x12A) its wearer wears ([`AbilityUses::gear`]).
+    gear: BTreeSet<String>,
 }
 
 impl AbilityUses {
@@ -913,6 +918,14 @@ impl AbilityUses {
             stem.to_owned(),
             abilities.into_iter().map(prefab_key).collect(),
         );
+        self
+    }
+
+    /// The table with the items `paths` as equipment whose effect list is worn
+    /// ([`AbilityUses::gear`]), for tests.
+    #[must_use]
+    pub fn with_gear<'a>(mut self, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        self.gear.extend(paths.into_iter().map(prefab_key));
         self
     }
 
@@ -1200,6 +1213,22 @@ impl AbilityUses {
                 table.by_path.insert(path, ability);
             }
         }
+        // The equipment with an effect list, worn while equipped (FACT `FUN_1406cf620`: the
+        // Catastrophe banner's `catastrophe_vision_banner`, a delve banner's
+        // `banner_show_nonpvp`).
+        let gear = catalog.items.iter().filter(|item| {
+            let gear = prefab_key(&item.path).starts_with(GEAR_PREFABS);
+            gear && item.gem.is_none() && item.has(ITEM_EFFECTS_USE)
+        });
+        for item in gear {
+            let path = prefab_key(&item.path);
+            let read = |data: &[u8]| AbilityUse::read(&path, data);
+            let worn = (table.by_path.get(&path).cloned()).or(file(&path)?.and_then(|d| read(&d)));
+            if let Some(ability) = worn.filter(|ability| ability.worn_effects().is_some()) {
+                table.gear.insert(path.clone());
+                table.by_path.entry(path).or_insert(ability);
+            }
+        }
         // The flasks and their emblems, each with its use or its worn list.
         let flasks = format!("{FLASK_PREFABS}*.binfab");
         for (entry, data) in install.scan(install.entries(&flasks)?) {
@@ -1375,6 +1404,13 @@ impl AbilityUses {
     #[must_use]
     pub fn drinkable(&self, path: &str) -> bool {
         self.drinkable.contains(&prefab_key(path))
+    }
+
+    /// Whether the item at `path` is equipment whose effect list (0x12A) its wearer wears while it
+    /// is equipped, effect by effect where the whole does not run yet, as an emblem's does.
+    #[must_use]
+    pub fn gear(&self, path: &str) -> bool {
+        self.gear.contains(&prefab_key(path))
     }
 
     /// Whether the item at `path` is an ally with an effect list ([`ALLY_PREFABS`]), whose list

@@ -160,12 +160,14 @@ mod deals;
 mod deconstruct;
 mod doublers;
 mod encode;
+mod five_star;
 mod flask;
 mod forge;
 mod forms;
 mod garden;
 mod golden_thread;
 mod likes;
+mod linked_portals;
 mod lootbox;
 mod mapdata;
 mod market;
@@ -193,6 +195,7 @@ mod trade;
 mod unlocks;
 mod unsaved;
 mod usage;
+mod visibility;
 mod wallet;
 
 use admin::LastStamp;
@@ -553,6 +556,23 @@ fn geode_setup(
         }],
         initial_objects: Vec::new(),
     }
+}
+
+/// The creatures of `entry` that walk about, on the hub's captured ground
+/// ([`libretrv_world::npcs`]): its spawns whose prefab has the `wanderer` brain, with their
+/// entity and where they stand.
+fn entry_walkers(entry: &HubEntry, content: &WorldContent) -> Vec<(EntityId, [f32; 3])> {
+    let walks = |prefab: String| {
+        let prefab = prefab.trim_start_matches('!').to_owned();
+        content.npc_brains.brain(&prefab) == Some(libretrv_world::npcs::WANDERER)
+    };
+    (entry.spawn_burst())
+        .filter(|spawn| crate::world::content::spawn_prefab(spawn).is_some_and(walks))
+        .filter_map(|spawn| {
+            let at = crate::world::content::spawn_position(spawn)?;
+            Some((EntityId(spawn.entity_id?), at))
+        })
+        .collect()
 }
 
 /// The setup of a club's world `spec`, made with the template of `version` and its terraformed
@@ -1181,6 +1201,9 @@ struct Member {
     /// The merchant's hub-entry spawn whose store it has open (`merchants`), until its
     /// `NotifyFinished` or its leave.
     merchant: Option<EntityId>,
+    /// The gated entities its client holds, by entity id, and its own entries there
+    /// (`visibility`).
+    gated: BTreeMap<u64, visibility::Gated>,
     /// Its account's NPC store purchases by offer key, as the store keeps them (`merchants`'
     /// [`merchants::NPC_PURCHASES_KEY`]).
     npc_purchases: BTreeMap<String, i64>,
@@ -1341,6 +1364,8 @@ pub(crate) struct WorldHost {
     flash: bool,
     /// What the NPC stores' clock last saw ([`WorldHost::follow_store_clock`]).
     store_clock: merchants::StoreClock,
+    /// The hub entries' gated spawns and when the gates are next tested (`visibility`).
+    entry_gates: visibility::EntryGates,
     /// The hub entries' store catalogs by prefab, read at their first use
     /// ([`WorldHost::hub_stores`]).
     hub_stores: std::sync::OnceLock<merchants::HubStores>,
@@ -1741,6 +1766,7 @@ impl WorldHost {
                 }
                 let plots: Vec<_> = entry.plots().iter().map(|plot| plot.spec).collect();
                 let objects = map.objects.clone();
+                let walkers = entry_walkers(&entry, &world_content);
                 Box::new(move |spec: &WorldSpec<'_>| {
                     let mut setup = flat.setup(spec)?;
                     // Every hub is the entry's, with its plots and the plaza blueprint's objects:
@@ -1750,6 +1776,7 @@ impl WorldHost {
                         setup.generator = Box::new(terrain.clone());
                         setup.config.stream = settings;
                         setup.config.plots.clone_from(&plots);
+                        setup.config.entry_walkers.clone_from(&walkers);
                         setup.initial_objects.clone_from(&objects);
                     }
                     Ok(setup)
@@ -1911,6 +1938,7 @@ impl WorldHost {
             catalog: None,
             flash: false,
             store_clock: merchants::StoreClock::default(),
+            entry_gates: visibility::EntryGates::default(),
             hub_stores: std::sync::OnceLock::new(),
             store_changes: None,
             think_phases: ThinkPhases::default(),
@@ -2102,17 +2130,19 @@ impl WorldHost {
         session: SessionId,
         id: u64,
     ) -> Option<&protocol::messages::WorldSpawnEntity> {
+        (self.shown_entry(session)?.spawn_burst()).find(|spawn| spawn.entity_id == Some(id))
+    }
+
+    /// The entry whose spawns `session`'s player's world shows ([`WorldHost::entry_spawn`]).
+    fn shown_entry(&self, session: SessionId) -> Option<&HubEntry> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         if instance.adventure_ground().is_some() {
             return None;
         }
-        let entry = match &self.geode {
+        Some(match &self.geode {
             Some(geode) if instance.kind() == WorldKind::GeodeHub => &geode.entry,
             _ => &self.entry,
-        };
-        entry
-            .spawn_burst()
-            .find(|spawn| spawn.entity_id == Some(id))
+        })
     }
 
     /// Gives players `max` health from their entry on, the maximum the hub entry's players have
@@ -2400,6 +2430,7 @@ impl WorldHost {
                 told: encode::Told::default(),
                 progression,
                 merchant: None,
+                gated: BTreeMap::new(),
                 npc_purchases,
                 market: market::MarketView::default(),
                 club_buffs,
@@ -2779,6 +2810,11 @@ impl WorldHost {
             let teleport = protocol::teleport_to(entity.0, to);
             self.deliver_frame(session, vec![teleport], Delivery::Reliable);
             self.send_burst(session, to);
+            return;
+        }
+        // A linked portal: the teleport to the next of its colour (`linked_portals`).
+        if let Some(to) = self.linked_portal(session, subject) {
+            self.through_portal(session, to);
             return;
         }
         let registry = &mut self.registry;
@@ -3217,6 +3253,10 @@ impl WorldHost {
         session: SessionId,
         subject: i64,
     ) -> Option<crate::travel::Destination> {
+        // A bottle world's portal, which an item's impact opened (libretrv_world::town_portal).
+        if let Some(portal) = self.registry.opened_portal(session, subject) {
+            return crate::travel::portal_destination(&portal, self.serves_geode());
+        }
         let subject = EntityId(u64::try_from(subject).ok()?);
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         let book = &self.registry.content().portals;
@@ -3330,12 +3370,13 @@ impl WorldHost {
     }
 
     /// `session`'s player goes through a dungeon's exit portal to `to`, the dungeon's start
-    /// (`libretrv_world::dungeon_runs`): `TeleportTo`, as an admin's teleport within a world.
+    /// (`libretrv_world::dungeon_runs`), or through a linked portal to its partner
+    /// (`linked_portals`): `TeleportTo`, as an admin's teleport within a world.
     fn through_portal(&mut self, session: SessionId, to: [f32; 3]) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
         };
-        debug!(session = %session, ?to, "through a dungeon's portal");
+        debug!(session = %session, ?to, "through a portal within the world");
         self.deliver_frame(
             session,
             vec![protocol::teleport_to(entity, to)],
@@ -3427,7 +3468,8 @@ impl WorldHost {
         let Some(kept) = self.repick(session) else {
             self.route(events, None);
             self.follow_weapon(store, session, weapon);
-            self.follow_food(session);
+            // A piece's effect list or its food goes on or comes off (`WorldHost::worn`).
+            self.rewear(session);
             return Ok(());
         };
         // The bar's patches go in the equip's frame, after its update (the official update held
@@ -3445,7 +3487,7 @@ impl WorldHost {
         }
         self.end_pass();
         self.follow_weapon(store, session, weapon);
-        self.follow_food(session);
+        self.rewear(session);
         Ok(())
     }
 
@@ -4134,6 +4176,7 @@ impl WorldHost {
         }
         self.world_entered(session);
         self.tell_stores(session);
+        self.gate_entry(session);
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]), each new one at once: kept by
@@ -4511,8 +4554,9 @@ impl WorldHost {
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`]),
     /// whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one beside it, or a 0x9A
     /// the engine can run (a vial, an emblem or the chosen ally by each ready effect of its list,
-    /// `libretrv_world::flask::in_flask`, [`libretrv_content::tables::AbilityUses::ally`]), each by
-    /// its id and path, then the class's own f30
+    /// `libretrv_world::flask::in_flask`, [`libretrv_content::tables::AbilityUses::ally`]) and the
+    /// equipment whose list its wearer wears ([`Registry::gear_worn`]), each by its id and path,
+    /// then the class's own f30
     /// ([`CLASS_WORN`]), then its held progression upgrades
     /// (`progression`), then its primary club's fixture effects (`club_fixtures`), for a class in
     /// [`actions::ENGINE_CLASSES`], with its equipped food's 0x12A ([`Registry::class_food`]);
@@ -4528,13 +4572,15 @@ impl WorldHost {
             (abilities.engine_ready(path)
                 || abilities.drinkable(path)
                 || libretrv_world::flask::in_flask(abilities, path)
-                || abilities.ally(path))
+                || abilities.ally(path)
+                || abilities.gear(path))
                 && abilities.get(path).is_some_and(|ability| {
                     ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
         };
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
         let gems = self.registry.class_gems(session).into_iter();
+        let gear = self.registry.gear_worn(session).into_iter();
         let eats = |path: &str| {
             abilities
                 .get(path)
@@ -4543,6 +4589,7 @@ impl WorldHost {
         let food = self.registry.class_food(session);
         bar.map(|(path, id)| (id, path))
             .chain(gems)
+            .chain(gear)
             .filter(|(_, path)| wears(path))
             .chain(food.filter(|(_, path)| eats(path)))
             .chain([(CLASS_WORN, class)])
@@ -5070,7 +5117,7 @@ impl WorldHost {
         let ticked = Instant::now();
         let routed_events = events.len();
         self.route_engine(store, events, now);
-        self.count_acts();
+        self.count_acts(store);
         self.collect_companions(store);
         self.follow_adventures(store);
         self.heroes_leave(store, now);
@@ -5097,6 +5144,7 @@ impl WorldHost {
         self.tell_flash(now);
         self.tell_store(now);
         self.follow_store_clock(now);
+        self.follow_gates(now);
         self.tell_tallies(now);
         self.send_bursts();
         self.send_terraform_areas(now);
@@ -7727,9 +7775,26 @@ impl WorldHost {
                 own.and_then(|own| teleport_of(&event, own))
                     .map(|at| (to, at)),
             );
-            let frames = self.encode(&event, to, &looks, told_size);
+            let mut frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
+            }
+            // A gated object's spawn carries its client's own entry (`visibility`).
+            match &event {
+                WorldEvent::ObjectPlaced(object) if !frames.is_empty() => {
+                    let flag = self.gate_placed(to, object);
+                    let spawn = frames
+                        .iter_mut()
+                        .find(|(_, via)| matches!(via, Via::World(_)));
+                    if let (Some(flag), Some((frame, _))) = (flag, spawn) {
+                        frame.push(flag);
+                    }
+                }
+                WorldEvent::ObjectRemoved {
+                    entity: Some(entity),
+                    ..
+                } => self.gate_gone(to, entity.0),
+                _ => {}
             }
             for (frame, via) in frames {
                 match via {

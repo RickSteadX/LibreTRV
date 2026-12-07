@@ -3,11 +3,11 @@
 //!
 //! FACT for the fields (the exe's component classes; docs/research/gear-items.md section 2.1), FACT
 //! from the 103-457 install for the files. Every entity prefab with the identity component 0x62 is
-//! an item the client can show: 18,784 of them in 103-457 (docs/research/s7-action-content.md
-//! section 4.1), gear, gems, collectables, blocks, placeables, consumables and the class abilities
-//! among them. An item in a slot names its prefab in component 0's field 0 (the path relative to
-//! `prefabs/`, without the extension), and its components are the prefab's with the item's own
-//! values (docs/research/gear-inventory.md section 2.2).
+//! an item the client can show: 18,784 of them in 103-457, 18,917 in 103-475
+//! (docs/research/s7-action-content.md section 4.1), gear, gems, collectables, blocks, placeables,
+//! consumables and the class abilities among them. An item in a slot names its prefab in component
+//! 0's field 0 (the path relative to `prefabs/`, without the extension), and its components are the
+//! prefab's with the item's own values (docs/research/gear-inventory.md section 2.2).
 //!
 //! An [`ItemDef`] keeps what the inventory, equipment, stats and look need:
 //!
@@ -116,7 +116,7 @@ pub const COIN_COMPONENT: u64 = 0x1FC;
 pub const UNLOCKER_COMPONENT: u64 = 0x26C;
 
 /// The item decay component (index 472): when the server takes an item away (FACT, on 841 items
-/// of 103-457).
+/// of 103-457, 844 of 103-475).
 pub const DECAY_COMPONENT: u64 = 0x3B0;
 
 /// The channelled use of a key or a portal key (FACT, the 103-457 install: the Delve Shadowkey's and

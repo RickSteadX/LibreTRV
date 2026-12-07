@@ -520,13 +520,14 @@ fn the_installs_day_and_drive_effects_open_their_merchants_recipes_and_station()
     let request = CraftRequest {
         recipe: DONATION,
         count: 1,
-        station: Some((position, station)),
+        station: Some((libretrv_world::EntityId(u64::MAX - 1), position, station)),
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|id, _| id == "november2026_event_reward",
+        host: &|_| None,
     };
     let now = Instant::now();
     assert_eq!(

@@ -9,7 +9,8 @@
 //! (`FUN_140759cb0`). The seven professions load from `prefabs/professions/{name}`, each with
 //! tiers of a required skill and recipe ids (`FUN_140815940`).
 //!
-//! OBSERVED, the 103-457 install: 214 prefabs carry 0x98, all with 0x7A, 0x98's fields in its
+//! OBSERVED, the 103-457 install: 214 prefabs carry 0x98 (213 in 103-475, which drops
+//! `forever_home_interactive`), all with 0x7A, 0x98's fields in its
 //! second section; two vendors carry a 0x7A with no categories, which is no station. A profession
 //! file's root field 0 lists its tiers `{0 name key, 1 skill, 2 recipe ids}`, the skill a zigzag
 //! int as the format's ints are (INFERRED). The 15 upgrade stations, forges and deconstructors,
@@ -24,6 +25,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::catalog::{int, objects, strings, text};
+use super::effects::TAGS_COMPONENT;
 use super::enums::profession;
 use super::recipes::{Requirement, merged};
 use super::upgrades::{UPGRADE_STATION_COMPONENT, UpgradeStation};
@@ -75,6 +77,9 @@ pub struct Station {
     pub refiller: Option<Refiller>,
     /// Component 0x7EC's f1, the progression system a bench's window opens; `None` without one.
     pub progression: Option<String>,
+    /// 0xD4: its base tags (f0), then its added tags (f1), which a `recipe` requirement with field
+    /// 1 tests of it (FACT `FUN_140758870`; the Luxion benches' `luxions_lair_access_bench`).
+    pub tags: Vec<String>,
 }
 
 /// The refiller 0x176 (s1; FACT `FUN_140733640`): a use of it fills every item at its slot types
@@ -125,6 +130,7 @@ impl Station {
             return None;
         }
         let station = merged(station.unwrap_or_default());
+        let tags = merged(entity.component(TAGS_COMPONENT).unwrap_or_default());
         Some(Self {
             profession: int(&station, 2).unwrap_or(profession::NONE),
             categories,
@@ -136,6 +142,7 @@ impl Station {
             upgrades,
             refiller,
             progression,
+            tags: [strings(&tags, 0), strings(&tags, 1)].concat(),
         })
     }
 

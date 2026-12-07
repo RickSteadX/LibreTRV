@@ -632,6 +632,11 @@ pub fn load_hub_entry(
     } else {
         entry
     };
+    let (entry, cleared) = entry.without_stale_flags();
+    debug!(
+        cleared,
+        "the hub entry's spawns without the capture's visibility flags"
+    );
     Ok(Arc::new(entry))
 }
 
@@ -1231,6 +1236,11 @@ pub fn load_geode_hub(
     let entry = hub
         .sibling(&captured)
         .map_err(|e| failed("entry_content", &e))?;
+    let (entry, cleared) = entry.without_stale_flags();
+    debug!(
+        cleared,
+        "the geode hub entry's spawns without the capture's visibility flags"
+    );
     info!(model = %entry.summary(), "the geode hub's entry as trvd serves it");
     Ok(Some(crate::GeodeHub {
         entry: Arc::new(entry),

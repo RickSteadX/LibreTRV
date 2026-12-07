@@ -629,6 +629,79 @@ pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
     }
 }
 
+/// `spawn` without the per-player flags its 0x316 f0 holds ([`HubEntry::without_stale_flags`]),
+/// every other component and its body's other fields as captured: in form A its
+/// override of 0x316 then leaves the prefab's empty map as it is, in form B its whole body holds
+/// none. `None` when it holds none, it does not frame back to its captured bytes, its flags do not
+/// read, or a substitution sits at an offset of its field 1 (the bytes after the map move).
+fn without_flags(part: &Part<wire::WorldSpawnEntity>) -> Option<Part<wire::WorldSpawnEntity>> {
+    use libretrv_entity::{Body, Delta, EntityBuilder, UpdateBuilder};
+    let wire = libretrv_content::tables::VISIBILITY_FLAG_COMPONENT;
+    let at_offset =
+        |subst: &Subst| matches!(subst, Subst::EntityFixed64(..) | Subst::WorldFixed64(..));
+    if part.subst.iter().any(at_offset) {
+        return None;
+    }
+    let spawn = &part.part;
+    let form_a = spawn.asset_path.is_some();
+    let (header, components) = if form_a {
+        let view = UpdateView::parse_lenient(&spawn.entity).ok()?;
+        (None, view.components().to_vec())
+    } else {
+        let view = EntityView::parse_lenient(&spawn.entity).ok()?;
+        (Some((view.kind(), view.id())), view.components().to_vec())
+    };
+    let flags = components.iter().find(|view| view.wire() == wire)?;
+    let held = |value: Option<Val>| match value {
+        Some(Val::Map(entries) | Val::Entries(entries)) => !entries.is_empty(),
+        _ => false,
+    };
+    if !held(flags.get(0, 0)) || flags.sections().len() > 1 {
+        return None;
+    }
+    let kept: Vec<(u64, Val)> = (flags.fields(0).into_iter())
+        .filter(|&num| num != 0)
+        .map(|num| Some((num, flags.get(0, num)?)))
+        .collect::<Option<_>>()?;
+    let body = if form_a {
+        let mut delta = Delta::new(wire).ok()?;
+        for (num, value) in kept {
+            delta.set(num, value).ok()?;
+        }
+        delta.encode()
+    } else {
+        let mut body = Body::new(wire).ok()?;
+        for (num, value) in kept {
+            body.set(num, value).ok()?;
+        }
+        body.encode()
+    };
+    let rebuilt = |ours: Option<&[u8]>| {
+        let bodies = components.iter().map(|view| match ours {
+            Some(ours) if view.wire() == wire => (wire, ours.to_vec()),
+            _ => (view.wire(), view.body().to_vec()),
+        });
+        match header {
+            Some((kind, id)) => {
+                let mut entity = EntityBuilder::new(kind, id);
+                bodies.for_each(|(wire, body)| _ = entity.push_raw(wire, body));
+                entity.assemble()
+            }
+            None => {
+                let mut run = UpdateBuilder::new();
+                bodies.for_each(|(wire, body)| _ = run.push_raw(wire, body));
+                run.bytes()
+            }
+        }
+    };
+    if rebuilt(None) != spawn.entity.as_ref() {
+        return None;
+    }
+    let mut ours = part.clone();
+    ours.part.entity = Bytes::from(rebuilt(Some(&body)));
+    Some(ours)
+}
+
 /// Where in a spawn's field 1 its transform (0x2E) keeps its position, f0's three floats, and its
 /// facing, f6's four, when it has one: their byte offsets. Field 1 is a component list in form A
 /// and an entity in form B, each component `[kind][length][body]`; a transform body is read as
@@ -699,7 +772,7 @@ fn spawn_yaw(spawn: &wire::WorldSpawnEntity) -> Option<f32> {
 }
 
 /// Where `spawn` stands: its transform's position, else none.
-fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]> {
+pub(crate) fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]> {
     let (at, _) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
     let floats = spawn.entity.get(at..at + 12)?;
     Some(std::array::from_fn(|i| {
@@ -1978,6 +2051,34 @@ impl HubEntry {
     /// The spawn burst, in the order sent, as the capture holds it.
     pub fn spawn_burst(&self) -> impl Iterator<Item = &wire::WorldSpawnEntity> {
         self.spawn_burst.iter().map(|part| &part.part)
+    }
+
+    /// The spawns of the burst the entry sends, in the order sent.
+    pub fn spawns_sent(&self) -> impl Iterator<Item = &wire::WorldSpawnEntity> {
+        let slots = self.script.iter().flatten();
+        let spawns = slots.filter_map(|slot| match slot {
+            Slot::Spawn(at) => self.spawn_burst.get(*at),
+            _ => None,
+        });
+        spawns.map(|part| &part.part)
+    }
+
+    /// The entry without the per-player flags (0x316 f0) its spawns' capture holds: those of the
+    /// capture's players, none of whom is a player of trvd's (trvd's ids start above every id the
+    /// file names), which the world host writes for its own players instead
+    /// (`crate::world::host`'s visibility); and how many spawns it cleared. A spawn that cannot be
+    /// rebuilt keeps them.
+    #[must_use]
+    pub fn without_stale_flags(&self) -> (Self, usize) {
+        let mut entry = self.clone();
+        let mut cleared = 0;
+        for part in &mut entry.spawn_burst {
+            if let Some(ours) = without_flags(part) {
+                *part = ours;
+                cleared += 1;
+            }
+        }
+        (entry, cleared)
     }
 
     /// The plots of the spawn burst, which trvd spawns itself; the entry sends none of their

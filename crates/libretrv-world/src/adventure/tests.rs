@@ -606,6 +606,40 @@ fn decorations_grow_inside_their_zones() {
     }
 }
 
+/// Nothing born stands in a decoration's block (notes wg2 x.md: a Good Karma monkey in a Neon
+/// City decoration): the open ground's floor, which the spawner and the Good Karma NPCs stand on,
+/// takes no column where a trunk stands at the feet, and every floor it gives is clear of the
+/// decorations at the feet and the head.
+#[test]
+fn the_open_grounds_floor_keeps_out_of_the_decorations_blocks() {
+    use crate::spawner::{Ground, OpenGround, Place};
+    let g = decorated(3, 77);
+    let bounds = libretrv_store::Aabb::from_corners([-2_000, 0, -2_000], [2_000, 256, 2_000]);
+    let open = OpenGround {
+        ground: &g,
+        bounds: &bounds,
+    };
+    let floor = |x, z| open.floor(x, z, 0, Place::Ground, [i32::MIN, i32::MAX]);
+    let placed = g.decorations_in([-900, -900], [900, 900]);
+    let trunks = placed.iter().take(40).filter(|decoration| {
+        let [x, y, z] = decoration.origin;
+        g.decoration_collides(x, y, z)
+    });
+    let mut blocked = 0;
+    for decoration in trunks {
+        let [x, _, z] = decoration.origin;
+        blocked += usize::from(floor(x, z).is_none());
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1)] {
+            let (x, z) = (x + dx, z + dz);
+            if let Some(y) = floor(x, z) {
+                let clear = !g.decoration_collides(x, y, z) && !g.decoration_collides(x, y + 1, z);
+                assert!(clear, "({x}, {y}, {z})");
+            }
+        }
+    }
+    assert!(blocked > 0, "no trunk's column was refused");
+}
+
 #[test]
 fn decorations_fill_the_air_of_their_columns() {
     let bare = ground(3, 77);

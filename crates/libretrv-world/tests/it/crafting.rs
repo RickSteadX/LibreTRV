@@ -21,8 +21,8 @@ use libretrv_world::lootbox::{Karma, LootboxBook, LootboxData};
 use libretrv_world::progression::Held;
 use libretrv_world::stats::CRAFTING_SPEED;
 use libretrv_world::{
-    CraftEnd, CraftRefusal, CraftRequest, History, ItemData, ItemStack, Outgoing, PlayerSeed,
-    Position, SessionId, WorldEvent, gear,
+    AllTime, CraftEnd, CraftRefusal, CraftRequest, EntityId, History, ItemData, ItemStack,
+    Outgoing, PlayerSeed, Position, SessionId, WorldEvent, gear,
 };
 
 use crate::common::{Harness, content, flat_worlds, to};
@@ -51,6 +51,11 @@ fn harness() -> Harness {
 
 /// [`harness`] with the recipes `more` too.
 fn harness_with(more: Vec<Recipe>) -> Harness {
+    harness_of(more, Vec::new())
+}
+
+/// [`harness_with`] whose prefabs are `prefabs` when there are any.
+fn harness_of(more: Vec<Recipe>, prefabs: Vec<Prefab>) -> Harness {
     let item = |path: &str, category: &str| ItemDef {
         category: category.into(),
         stackable: true,
@@ -81,11 +86,17 @@ fn harness_with(more: Vec<Recipe>) -> Harness {
         ..Recipe::default()
     };
     let mut content = Arc::unwrap_or_clone(content()).with_items(items);
+    if !prefabs.is_empty() {
+        content = content.with_prefabs(Prefabs::from_prefabs(prefabs));
+    }
     content.recipes = RecipeBook::from_recipes([lamp, dust].into_iter().chain(more));
     let content = Arc::new(content);
     let factory = flat_worlds(&content.blocks);
     Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory))
 }
+
+/// The entity a test's bench is named by: none of the world's, so it holds no effects.
+const BENCH: EntityId = EntityId(u64::MAX - 1);
 
 fn bench() -> Station {
     Station {
@@ -141,13 +152,14 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
     let request = CraftRequest {
         recipe: "recipe_zq_lamp",
         count: 5,
-        station: Some((standing, &station)),
+        station: Some((BENCH, standing, &station)),
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
     let held = |t: &Harness, prefab| t.registry.inventory(SessionId(1)).unwrap().count_of(prefab);
 
@@ -206,13 +218,14 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
     let craft = |recipe, at: Option<Position>| CraftRequest {
         recipe,
         count: 100,
-        station: at.map(|at| (at, &station)),
+        station: at.map(|at| (BENCH, at, &station)),
         unlocked: &unlocked,
         mastery: 0,
         lacks: &|_| None,
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
     let now = Instant::now();
     for (refused, why) in [
@@ -258,6 +271,89 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
     );
 }
 
+/// A recipe's completion effect (field 19 f0) goes on its crafter once for each item made, and
+/// the items count in the all-time history (0x7A f11), a recipe first crafted at its end.
+#[test]
+fn a_completion_effect_goes_on_at_each_item_and_the_craft_counts_in_the_all_time_history() {
+    const CHARM: &str = "effects/zq/charm";
+    let stats = libretrv_content::tables::StatEffect {
+        modifiers: Vec::new(),
+        holder_is_source: false,
+    };
+    let mut charm = effect(CHARM, 0x110, EffectDetail::Stats(stats), Vec::new());
+    if let Some(effect) = charm.effect.as_mut() {
+        effect.base.duration = 3_600.0;
+    }
+    let charmed = Recipe {
+        id: "recipe_zq_charmed_dust".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(DUST, 1)],
+        batch_max: 9999,
+        completion: vec![CHARM.into()],
+        ..Recipe::default()
+    };
+    let mut t = harness_of(vec![charmed], vec![charm]);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(ORE, 5)], &[])
+        .unwrap();
+    let unlocked = BTreeSet::new();
+    let craft = |recipe, count: u32| CraftRequest {
+        recipe,
+        count: count.into(),
+        station: None,
+        unlocked: &unlocked,
+        mastery: 0,
+        lacks: &|_| None,
+        completed: &|_| false,
+        tagged: &|_| false,
+        scheduled: &|_, _| false,
+        host: &|_| None,
+    };
+    let at = SessionId(1);
+    let mut now = Instant::now();
+    let mut run = |t: &mut Harness, recipe, count| {
+        assert_eq!(
+            t.registry.begin_craft(at, &craft(recipe, count), now),
+            Ok(count)
+        );
+        now += ms(40);
+        let events = t.registry.tick(now);
+        let added = (to(&events, 1).into_iter())
+            .filter(
+                |event| matches!(event, WorldEvent::EffectAdded { prefab, .. } if prefab == CHARM),
+            )
+            .count();
+        let all_time = (to(&events, 1).into_iter()).find_map(|event| match event {
+            WorldEvent::Crafted { progress, .. } => progress.all_time,
+            _ => None,
+        });
+        (added, all_time)
+    };
+    let entry = |at, len, count, added: Option<&str>| AllTime {
+        at,
+        len,
+        count,
+        added: added.map(str::to_owned),
+    };
+    let (charm_id, dust_id) = ("recipe_zq_charmed_dust", "recipe_zq_dust");
+    assert_eq!(
+        run(&mut t, dust_id, 1),
+        (0, Some(entry(0, 1, 1, Some(dust_id))))
+    );
+    assert_eq!(
+        run(&mut t, charm_id, 2),
+        (2, Some(entry(1, 2, 2, Some(charm_id))))
+    );
+    assert_eq!(run(&mut t, charm_id, 1), (1, Some(entry(1, 2, 3, None))));
+    let crafted = t.registry.crafting(at).unwrap().crafted().to_vec();
+    let counts: Vec<_> = (crafted.iter())
+        .map(|entry| (entry.recipe.as_str(), entry.count))
+        .collect();
+    assert_eq!(counts, [(dust_id, 1), (charm_id, 3)]);
+}
+
 /// A grand Clubit mint, its auto-use item `auto_clubit_create_02` beside the Clubit (FACT, the
 /// recipe), rolls that item's pick for each item made (data/adventures.yaml: 1 in 20, 9 Clubit
 /// piñatas): 100 made at once give piñatas in nines, some items and not most, the auto-use item
@@ -290,6 +386,7 @@ fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
     let now = Instant::now();
     assert_eq!(t.registry.begin_craft(SessionId(1), &craft, now), Ok(100));
@@ -390,6 +487,7 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
 
     let (veteran, once) = (craft("recipe_zq_veteran"), craft("recipe_zq_daily"));
@@ -419,9 +517,10 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
 
 /// A recipe that asks a `personalobjective`, as the tutorial's feed trough's asks
 /// `golden_thread_adventureworld_harvest_feed`, crafts once the host says the player completed
-/// it, and is refused before.
+/// it, and is refused before; one whose `recipe` node asks its station's tag, as the Luxion
+/// benches' do, only at a station holding it.
 #[test]
-fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
+fn a_recipe_asking_an_objective_or_its_stations_tag_crafts_once_it_holds() {
     const STEP: &str = "golden_thread_adventureworld_harvest_feed";
     let asked = [
         (0, Param::Text(STEP.into())),
@@ -437,10 +536,18 @@ fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
         batch_max: 9999,
         ..Recipe::default()
     };
-    let mut t = harness_with(vec![trough]);
+    // A `recipe` node with field 1 tests the station: its own tags (0xD4).
+    let tags = node("tags", &[(0, Param::Texts(vec!["zq_bench".into()]))], &[]);
+    let of_station = [(0, Param::Int(0)), (1, Param::Int(1))];
+    let delivery = Recipe {
+        id: "recipe_zq_delivery".into(),
+        requirement: Some(node("recipe", &of_station, &[tags])),
+        ..trough.clone()
+    };
+    let mut t = harness_with(vec![trough, delivery]);
     let alice = t.account("Alice");
     t.join(1, alice);
-    let stacks = [ItemStack::new(ORE, 2)];
+    let stacks = [ItemStack::new(ORE, 3)];
     t.registry
         .grant_items(&mut t.store, alice, &stacks, &[])
         .unwrap();
@@ -457,12 +564,38 @@ fn a_recipe_asking_an_objective_crafts_once_the_player_completed_it() {
             completed,
             tagged: &|_| false,
             scheduled: &|_, _| false,
+            host: &|_| None,
         };
         t.registry
             .begin_craft(SessionId(1), &request, Instant::now())
     };
     assert_eq!(craft(&before), Err(CraftRefusal::RequirementsNotMet));
     assert_eq!(craft(&after), Ok(1));
+    t.registry.tick(Instant::now() + ms(40));
+
+    let standing = t.hub().player(SessionId(1)).unwrap().position;
+    let tagged = Station {
+        tags: vec!["zq_bench".into()],
+        ..bench()
+    };
+    let mut craft = |station: &Station| {
+        let request = CraftRequest {
+            recipe: "recipe_zq_delivery",
+            count: 1,
+            station: Some((BENCH, standing, station)),
+            unlocked: &unlocked,
+            mastery: 0,
+            lacks: &|_| None,
+            completed: &|_| false,
+            tagged: &|_| true,
+            scheduled: &|_, _| false,
+            host: &|_| None,
+        };
+        t.registry
+            .begin_craft(SessionId(1), &request, Instant::now())
+    };
+    assert_eq!(craft(&bench()), Err(CraftRefusal::RequirementsNotMet));
+    assert_eq!(craft(&tagged), Ok(1));
 }
 
 const STAFF: &str = "equipment/zq_staff";
@@ -662,6 +795,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
     for (session, rank) in [(1, 2000), (2, 100)] {
         let (account, at) = (t.account(&format!("Mage{session}")), SessionId(session));
@@ -1135,13 +1269,14 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
         let request = CraftRequest {
             recipe: id,
             count: 1,
-            station: Some((standing, &market)),
+            station: Some((BENCH, standing, &market)),
             unlocked: &unlocked,
             mastery: 0,
             lacks: &|_| None,
             completed: &|_| false,
             tagged: &|_| false,
             scheduled: &|_, _| false,
+            host: &|_| None,
         };
         assert_eq!(
             t.registry.begin_craft(SessionId(1), &request, now),
@@ -1244,6 +1379,7 @@ fn the_enhancer_puts_the_gearcraft_tag_on() {
         completed: &|_| false,
         tagged: &|_| false,
         scheduled: &|_, _| false,
+        host: &|_| None,
     };
     assert_eq!(t.registry.begin_craft(at, &craft, start), Ok(1));
     t.registry.tick(start + ms(40));

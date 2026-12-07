@@ -19762,8 +19762,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // (unlisted), the Vanguardian's stance boost and the Solarion's five Prismatic Burst stats,
     // fuel tiers' stats children, the Dino Tamer's two mounts' stats children, the subclass
     // passives' stats children (the Bard's and the Knight's mount tiers), the all-class
-    // Pyrodisc gems' aura stats, which trvd does not socket, and the lucky allies' coin and
-    // pinzoin pulses of a transient tag alone (unlisted), worn with their lists.
+    // Pyrodisc gems' aura stats, which trvd does not socket, the lucky allies' coin and
+    // pinzoin pulses of a transient tag alone (unlisted), worn with their lists, and as those the
+    // delve banners' snare, energy and random-shader pulses, worn while equipped.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -19774,6 +19775,8 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/crimefighter/super_buff_melee_spawn_effects".into(),
         "abilities/dinotamer/dinomount_effect_stats".into(),
         format!("{idol}_lifetime_short"),
+        "abilities/equipment/banner_ondamage_snare".into(),
+        "abilities/equipment/banner_ontakedamage_restoreenergy".into(),
         "abilities/equipment/proc_coin_aoe_splitter".into(),
         "abilities/equipment/proc_pinzoin_aoe_splitter".into(),
         "abilities/gems/increase_attack_speed".into(),
@@ -19799,6 +19802,7 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     let others_moving: Vec<String> = (others_moving.into_iter())
         .chain(bard.into_iter().flatten())
         .chain(knight)
+        .chain(["effects/delve/track_npc_random_aoe".into()])
         .collect();
     assert!(others.iter().eq(others_moving.iter()), "{others:?}");
     let earlier = [

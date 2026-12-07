@@ -31,3 +31,18 @@ paragon:   # what Paragon levels pay besides their class's claims (the class pre
     src: "FACT the welcome text: All Paragon Levels have a chance to grant Primal Loops or Mystic Loops for your
       active class, the Mystic when in Long Shade Difficulty (15) worlds; ours the rolls"
   src: WIKI the rollover; FACT the HUD shows the level modulo 1,000
+five_star:  # the claims a five-star dungeon's run pays its players (world/host/five_star.rs), by the biome it stands in
+  giantlands:
+    cleared: giantlands_5star_default   # each completion (FACT "Awarded an unlimited number of times each day")
+    boss_waves: {2: giantlands_5star_p01, 3: giantlands_5star_p02, 5: giantlands_5star_p03, 7: giantlands_5star_p04,
+      11: giantlands_5star_p05, 13: giantlands_5star_p06, 17: giantlands_5star_p07, 19: giantlands_5star_p08,
+      23: giantlands_5star_p09, 29: giantlands_5star_p10, 31: giantlands_5star_p11, 37: giantlands_5star_p12,
+      41: giantlands_5star_p13, 43: giantlands_5star_p14, 47: giantlands_5star_p15, 53: giantlands_5star_p16,
+      59: giantlands_5star_p17, 61: giantlands_5star_p18, 67: giantlands_5star_p19, 71: giantlands_5star_p20,
+      73: giantlands_5star_p21, 79: giantlands_5star_p22, 83: giantlands_5star_p23, 89: giantlands_5star_p24,
+      97: giantlands_5star_p25, 101: giantlands_5star_p26, 103: giantlands_5star_p27, 107: giantlands_5star_p28,
+      109: giantlands_5star_p29, 113: giantlands_5star_p30}
+    src: "FACT prefabs/claim/dungeon and their tooltips: $gl_5star_default_description 'Sundered Uplands 5-Star Dungeon
+      Completion Reward', $giantlands_5star_sundercharge_crystal_tooltip_pNN 'Sundered Uplands 5-Star Boss (Wave W)',
+      the waves the primes 2 to 113 ('Deep Fallow' from 73). Left: Geode's bronze, silver and gold completion claims,
+      whose rule is UNKNOWN (capture: a Geode 5-star run)"

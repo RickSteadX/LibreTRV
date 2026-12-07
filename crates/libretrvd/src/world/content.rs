@@ -73,7 +73,9 @@ pub use self::entry::{
     CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, PlazaPlacement,
     ServiceEntity,
 };
-pub(crate) use self::entry::{FISHING_SERVICE, captured_plot, spawn_components, spawn_prefab};
+pub(crate) use self::entry::{
+    FISHING_SERVICE, captured_plot, spawn_components, spawn_position, spawn_prefab,
+};
 pub use self::lines::FileError;
 #[cfg(test)]
 pub(crate) use self::lines::write_lines;
@@ -102,7 +104,7 @@ pub use self::player::{
     OwnIds, PlayerProfile, Recent, RecentLists,
 };
 pub use self::rewards::{
-    CapRow, ChestRow, ClaimsRow, ParagonRow, PrimeTimeRow, RewardsData, StarBarRow,
+    CapRow, ChestRow, ClaimsRow, FiveStarRow, ParagonRow, PrimeTimeRow, RewardsData, StarBarRow,
 };
 pub use self::sales::Sales;
 pub use self::store::{

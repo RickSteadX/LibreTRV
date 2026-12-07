@@ -1,7 +1,6 @@
 # The progression systems trvd answers (ours). trvd reads every system of the install
 # (prefabs/progression: standard, fishing, gearcrafting, runecrafting); a request for one this list
-# does not name changes nothing and gets the window's refresh alone. Runecrafting waits for a Delve
-# world (its nodes cost Delve materials).
+# does not name changes nothing and gets the window's refresh alone.
 served:
   - standard       # the Star Chart, opened at the Grand Orrery; refunds with a Constellation Key
   - gearcrafting   # the gearcrafting bench; its tier upgrades give the Crystal recipes' tags,
@@ -9,3 +8,6 @@ served:
   - fishing        # the Depths of the Angler, opened at the Pond of Power; its upgrades' tags open
                    # the bait, food and donation recipes, its stats go on the sheet and its effects
                    # are the catch procs (libretrv_world::angler); it never refunds nor resets
+  - runecrafting   # the Runecrafting station in the hub (U38): its upgrades cost Delve and Depths
+                   # materials (Deep Cores, element runes, Rune Fragments, Souls of the Depths) and
+                   # give the rune recipes' tags and the rune effects; a Soul of the Depths resets it

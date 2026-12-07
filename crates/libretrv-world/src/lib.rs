@@ -190,7 +190,9 @@ pub use cornerstone::{
     BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,
     PlotState, PlotView, SETTINGS_KEY, SLOTS,
 };
-pub use crafting::{CraftEnd, CraftProgress, CraftRefusal, CraftRequest, Crafting, History};
+pub use crafting::{
+    AllTime, CraftEnd, CraftProgress, CraftRefusal, CraftRequest, Crafted, Crafting, History,
+};
 pub use edits::FlushPolicy;
 pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};

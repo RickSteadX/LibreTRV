@@ -1371,6 +1371,24 @@ impl Registry {
             .map(|def| def.item_type)
     }
 
+    /// The equipment `session`'s player's active class has bound in its gear slots whose effect
+    /// list its wearer wears ([`libretrv_content::tables::AbilityUses::gear`]; FACT
+    /// `FUN_1406cf620`), each by its id and prefab: items it wears ([`Registry::wear`]); none for a
+    /// player in no world.
+    #[must_use]
+    pub fn gear_worn(&self, session: SessionId) -> Vec<(u64, String)> {
+        let Some(player) = self.player(session) else {
+            return Vec::new();
+        };
+        let abilities = &self.content().abilities;
+        let (class, inventory, unbound) = (player.class, &player.inventory, &player.unbound);
+        (GEAR_TYPES.into_iter())
+            .filter_map(|slot| self.bound_piece(class, inventory, unbound, slot))
+            .filter(|item| abilities.gear(&item.prefab))
+            .map(|item| (item.id.0, item.prefab.clone()))
+            .collect()
+    }
+
     /// `class`'s piece bound at slot type `slot` in `inventory`.
     fn bound_piece<'a>(
         &self,

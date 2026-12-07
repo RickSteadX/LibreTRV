@@ -65,7 +65,9 @@ use std::time::{Duration, Instant};
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{ParseLimits, RawField};
-use libretrv_content::tables::{ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PlacedPortal, SKY_PORTAL};
+use libretrv_content::tables::{
+    ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PlacedPortal, SKY_PORTAL, TUTORIAL_PORTAL,
+};
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::clubs::ClubId;
 use libretrv_world::pads::Pads;
@@ -205,13 +207,16 @@ impl Served {
 
 /// Where a portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub portal to
 /// the hub, the geode hub's to the geode hub when trvd serves it (`geode_hub`; as the atlas's join
-/// of it, [`join_destination`]); an adventure portal to trvd's world of its zone level, the
-/// Radiant Ruins' to the Sky Realm. `None` for the others (return, featured, club and
-/// specific-world portals), whose worlds trvd keeps no record of.
+/// of it, [`join_destination`]); an adventure portal to trvd's world of its zone level (a bottle
+/// world's too, ours: its 0x134's biome names no world trvd keeps apart), the Radiant Ruins' to
+/// the Sky Realm, the tutorial's (the Potion of Learning's) to a tutorial world, which
+/// [`serve_tutorial`] refuses where trvd serves none. `None` for the others (return, featured,
+/// club and specific-world portals), whose worlds trvd keeps no record of.
 pub(crate) fn portal_destination(portal: &PlacedPortal, geode_hub: bool) -> Option<Destination> {
     match portal.kind {
         HUB_PORTAL if portal.hub == GEODE_HUB => geode_hub.then_some(Destination::GeodeHub),
         HUB_PORTAL => Some(Destination::Hub),
+        TUTORIAL_PORTAL => Some(Destination::Tutorial),
         ADVENTURE_PORTAL => {
             let level = u8::try_from(portal.level).ok()?;
             ZoneLevel::new(level).map(Destination::Tier)
@@ -1399,6 +1404,11 @@ mod tests {
         let novice = ZoneLevel::new(0).unwrap();
         assert_eq!(to(ADVENTURE_PORTAL, 0, -1), Some(Destination::Tier(novice)));
         assert_eq!(to(SKY_PORTAL, 4, -1), Some(Destination::SkyRealm));
+        // The Potion of Learning's portal to a tutorial world; a Fae Wilds in a Bottle's (rank 5,
+        // zone level 4) to the world of its level.
+        assert_eq!(to(TUTORIAL_PORTAL, 0, -1), Some(Destination::Tutorial));
+        let rank5 = ZoneLevel::new(4).unwrap();
+        assert_eq!(to(ADVENTURE_PORTAL, 4, -1), Some(Destination::Tier(rank5)));
         // A return portal (type 3): no world trvd keeps a record of.
         assert_eq!(to(3, 0, -1), None);
     }

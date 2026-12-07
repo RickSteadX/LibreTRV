@@ -22,13 +22,26 @@
 //! - `personalobjective` holds when the player completed the objective its field 0 names, as the
 //!   host's record of its objectives says (`Subject::completed`; FACT the client's test reads 0x23A
 //!   f8, OBSERVED: the tutorial's feed trough, whose recipe asks `harvest_feed`, crafted after
-//!   that step's completion); with field 2 or 3 other than 0 it fails, their meaning UNKNOWN (field
-//!   3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly;
+//!   that step's completion). Field 2 is a mode and field 3 a flag (FACT `FUN_140859100`,
+//!   `FUN_14084c0e0`): mode 0 is completed, with field 3 also not `FUN_140722e60`; 1 held and not
+//!   done; 2 passes unless completed and not `FUN_140722e60`. A node with either set is the
+//!   host's to test ([`crate::Registry::meets_with`]), as is its record: trvd takes
+//!   `FUN_140722e60` for a completion before the game day's start (INFERRED: the 10 January
+//!   Renewus recipes, the only ones with field 3, ask `setnone` of their day's quest, a daily
+//!   one), so mode 0 with field 3 is completed today and mode 2 not completed today;
 //! - `tags` holds when the player holds every tag its field 0 lists, as the host says
 //!   ([`crate::CraftRequest::tagged`]; trvd: the tags of its held progression upgrades, INFERRED
 //!   from the names: gearcrafting's `gearcrafting_tier_2` upgrade tag and the Crystal 2 recipes'
-//!   `tags ["gearcrafting_tier_2"]`); a tag no upgrade gives never holds.
+//!   `tags ["gearcrafting_tier_2"]`), of the effects it holds and of those its equipment's effect
+//!   lists name (FACT: the Catastrophe banner's `catastrophe_vision_banner` carries Fiona
+//!   Catastra's `visibility_catastrophe`); a tag none gives never holds.
 //!
+//! - `recipe` tests its children against the player with field 0 set, against the craft's station
+//!   with field 1 set, both with both, and fails with neither (FACT `FUN_140758870`,
+//!   `FUN_1408561b0`, which name "Player" and "& Workbench"; the install's 22: 4 the player's, the
+//!   tiny quest slots and the Depths pole, and 18 the station's). A station meets the sets, `tags`
+//!   (its own 0xD4 and its held effects', [`crate::crafting`]) and `zonetag` (where it stands); any
+//!   other type fails closed.
 //! - `patron` holds while the player's Patron stat source holds (the daily bonus fish's procs, FACT
 //!   `abilities/daily/daily_fish_*_spawner`'s 0x1DE `patron` and `setnone(patron)`).
 //!
@@ -37,6 +50,7 @@
 //! closed and is logged once. A piñata's throw tests
 //! its item's `worldtype` nodes alone ([`world_allows`]).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -78,6 +92,31 @@ pub(crate) struct Subject<'a> {
     pub(crate) titles: &'a HeldTitles,
     /// A node of a type this file does not test, as the host tests it; `None` when it does not.
     pub(crate) host: &'a dyn Fn(&Requirement) -> Option<bool>,
+    /// The station of the craft it asks for, which a `recipe` node with field 1 tests; `None`
+    /// outside a craft and for a craft without one.
+    pub(crate) station: Option<StationSubject<'a>>,
+}
+
+/// A craft's station as a `recipe` requirement tests it (module docs): whether it holds a tag,
+/// of its own (0xD4) or of an effect it holds, and the zone it stands in.
+pub(crate) struct StationSubject<'a> {
+    pub(crate) tagged: &'a dyn Fn(&str) -> bool,
+    pub(crate) zone: Option<&'a ZoneRecipe>,
+}
+
+impl StationSubject<'_> {
+    /// Whether it meets `node`: the sets, `tags` and `zonetag`; any other type fails closed.
+    fn meets(&self, node: &Requirement) -> bool {
+        let mut children = node.children.iter();
+        match node.kind.as_str() {
+            "setall" | "all" => children.all(|child| self.meets(child)),
+            "setany" => children.any(|child| self.meets(child)),
+            "setnone" => !children.any(|child| self.meets(child)),
+            "tags" => tagged(node, self.tagged),
+            "zonetag" => zone_tagged(node, self.zone),
+            _ => unknown(node),
+        }
+    }
 }
 
 /// The titles a player's account owns and those it wears, by id, as the host keeps them
@@ -96,7 +135,20 @@ pub(crate) static NO_TITLES: HeldTitles = HeldTitles {
     worn: BTreeSet::new(),
 };
 
+thread_local! {
+    /// Whether a test since [`Subject::decides`] began met a node trvd does not test.
+    static UNSURE: Cell<bool> = const { Cell::new(false) };
+}
+
 impl Subject<'_> {
+    /// Whether it meets every one of `requirements`, as far as trvd can tell: `None` when the
+    /// answer rests on a node it does not test (module docs).
+    pub(crate) fn decides(&self, requirements: &[Requirement]) -> Option<bool> {
+        UNSURE.with(|unsure| unsure.set(false));
+        let meets = self.meets_all(requirements);
+        (!UNSURE.with(Cell::get)).then_some(meets)
+    }
+
     /// Whether it meets every one of `requirements`.
     pub(crate) fn meets_all(&self, requirements: &[Requirement]) -> bool {
         requirements.iter().all(|node| self.meets(node))
@@ -109,7 +161,15 @@ impl Subject<'_> {
             "setall" | "all" => children.all(|child| self.meets(child)),
             "setany" => children.any(|child| self.meets(child)),
             "setnone" => !children.any(|child| self.meets(child)),
-            "recipe" if int(node, 0) == Some(1) => children.all(|child| self.meets(child)),
+            "recipe" => {
+                let (player, station) = (flag(node, 0), flag(node, 1));
+                let by_station = |station: &StationSubject<'_>| {
+                    node.children.iter().all(|child| station.meets(child))
+                };
+                (player || station)
+                    && (!player || children.all(|child| self.meets(child)))
+                    && (!station || self.station.as_ref().is_some_and(by_station))
+            }
             "activeclass" => {
                 matches!(node.param(0), Some(Param::Ints(classes)) if classes.contains(&self.class))
             }
@@ -124,12 +184,7 @@ impl Subject<'_> {
             "zonelevel" => self
                 .zone
                 .is_some_and(|zone| bounded(node, 0, f64::from(zone.level.get()))),
-            "zonetag" => match (node.param(0), self.zone) {
-                (Some(Param::Texts(tags)), Some(zone)) => tags
-                    .iter()
-                    .any(|tag| zone.tags.iter().any(|own| own.eq_ignore_ascii_case(tag))),
-                _ => false,
-            },
+            "zonetag" => zone_tagged(node, self.zone),
             "profession" => int(node, 0).is_some_and(|of| {
                 let level = self
                     .content
@@ -158,16 +213,12 @@ impl Subject<'_> {
                 }
                 _ => unknown(node),
             },
-            "personalobjective" => match (node.param(0), int(node, 2), int(node, 3)) {
-                (Some(Param::Text(id)), None | Some(0), None | Some(0)) => (self.completed)(id),
+            "personalobjective" => match (node.param(0), flag(node, 2) || flag(node, 3)) {
+                (Some(Param::Text(id)), false) => (self.completed)(id),
+                (Some(Param::Text(_)), true) => (self.host)(node).unwrap_or_else(|| unknown(node)),
                 _ => unknown(node),
             },
-            "tags" => match node.param(0) {
-                Some(Param::Texts(tags)) => {
-                    !tags.is_empty() && tags.iter().all(|tag| (self.tagged)(tag))
-                }
-                _ => unknown(node),
-            },
+            "tags" => tagged(node, self.tagged),
             "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
             "worldtype" => world_allows(std::slice::from_ref(node), self.world),
             "clubpermission" => int(node, 0)
@@ -185,14 +236,19 @@ impl Subject<'_> {
         }
     }
 
-    /// Whether it holds `collectable`: the host gives it, and it does not lack it (module docs).
+    /// Whether it holds `collectable`: the host gives it, and it does not lack it (module docs);
+    /// one the host says nothing of is not held, and the answer is unsure ([`Subject::decides`]).
     fn holds(&self, collectable: &Collectable) -> bool {
         let item = RecipeItem {
             collectable: collectable.clone(),
             kind: recipe_item_type::COLLECTABLE,
             ..RecipeItem::default()
         };
-        (self.lacks)(&item) == Some(false)
+        let lacks = (self.lacks)(&item);
+        if lacks.is_none() {
+            UNSURE.with(|unsure| unsure.set(true));
+        }
+        lacks == Some(false)
     }
 }
 
@@ -211,6 +267,30 @@ pub(crate) fn world_allows(requirements: &[Requirement], world: i64) -> bool {
 /// ([`libretrv_content::tables::Condition::WorldType`]).
 pub(crate) fn world_type_allows(only: &[i64], never: &[i64], world: i64) -> bool {
     (only.is_empty() || only.contains(&world)) && !never.contains(&world)
+}
+
+/// Whether a `tags` node holds: every tag its field 0 lists, `tagged` saying of each.
+fn tagged(node: &Requirement, tagged: &dyn Fn(&str) -> bool) -> bool {
+    match node.param(0) {
+        Some(Param::Texts(tags)) => !tags.is_empty() && tags.iter().all(|tag| tagged(tag)),
+        _ => unknown(node),
+    }
+}
+
+/// Whether a `zonetag` node holds in `zone`: it carries one of the tags its field 0 lists; never
+/// outside a zone.
+fn zone_tagged(node: &Requirement, zone: Option<&ZoneRecipe>) -> bool {
+    match (node.param(0), zone) {
+        (Some(Param::Texts(tags)), Some(zone)) => tags
+            .iter()
+            .any(|tag| zone.tags.iter().any(|own| own.eq_ignore_ascii_case(tag))),
+        _ => false,
+    }
+}
+
+/// Whether `node`'s field `at` is a whole number other than 0.
+fn flag(node: &Requirement, at: u64) -> bool {
+    int(node, at).is_some_and(|value| value != 0)
 }
 
 /// Field `at` of `node` as a list of whole numbers, empty when it is none.
@@ -255,9 +335,11 @@ fn check(node: &Requirement, mut held: impl Iterator<Item = bool>) -> bool {
     }
 }
 
-/// A node trvd does not test: it fails, and its type is logged the first time.
+/// A node trvd does not test: it fails, the answer is unsure ([`Subject::decides`]), and its type
+/// is logged the first time.
 fn unknown(node: &Requirement) -> bool {
     static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    UNSURE.with(|unsure| unsure.set(true));
     if LOGGED
         .lock()
         .is_ok_and(|mut logged| logged.insert(node.kind.clone()))

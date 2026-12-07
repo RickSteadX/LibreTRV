@@ -115,6 +115,9 @@ pub struct InstanceConfig {
     /// ([`crate::Registry::columns_due`]). `None`, the default, streams nothing, and every player
     /// then counts as holding every column ([`Instance::has_column`]).
     pub stream: Option<StreamSettings>,
+    /// The captured entry's creatures that walk about ([`crate::npcs`]): each one's entity, as
+    /// the entry spawns it, and where it stands there. None by default.
+    pub entry_walkers: Vec<(EntityId, [f32; 3])>,
 }
 
 impl InstanceConfig {
@@ -130,6 +133,7 @@ impl InstanceConfig {
             movement_margin: provisional::MOVEMENT_MARGIN,
             column_views: true,
             stream: None,
+            entry_walkers: Vec::new(),
         }
     }
 
@@ -879,6 +883,7 @@ impl Instance {
         specs.extend(hub_ground_of(&*generator).map_or_else(Vec::new, |hub| hub.plots()));
         let plots = Plots::new(world.id, &specs, &areas, &ids);
         let views = ColumnViews::new(config.stream);
+        let walkers = crate::npcs::Walkers::with_entry(&config.entry_walkers);
         let spawner =
             crate::spawner::Spawner::with_buried(store.worlds().dead_residents(world.id)?);
         let world_type = crate::converters::world_type(world.kind);
@@ -905,7 +910,7 @@ impl Instance {
             plots,
             objects,
             object_cells,
-            walkers: crate::npcs::Walkers::default(),
+            walkers,
             town_portals: crate::town_portal::TownPortals::default(),
             anchors,
             in_range: BTreeSet::new(),
@@ -2737,6 +2742,8 @@ impl Instance {
         };
         events.extend(self.show_harvest_in(session, &columns));
         events.extend(self.show_objects_where(session, |object| held.contains(&object.id)));
+        // The entry's creatures away from home, whose spawns the entry gave (crate::npcs).
+        events.extend(self.walkers.shown_entry(session));
         events
     }
 

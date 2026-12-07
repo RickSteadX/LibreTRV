@@ -15,9 +15,20 @@
 //!   ([`crate::gearcraft`]): a piece they give goes into the bag in place of the recipe's results
 //!   (ours), and what their other tags roll beside them; with no piece the results
 //!   are as any recipe's.
-//! - A mysticism recipe's completion effects (those under `effects/mysticism/`) go on the crafter
-//!   at each item, as an item's use puts its effects on: a buff's ends the last and puts on its
-//!   own, whose tag the potion recipes' requirement tests (FACT, field 19).
+//! - Every other completion effect (field 19 f0, `RecipeCompletionEffects`; 538 of the 103-475
+//!   install's recipes) goes on the crafter at each item, cast by it, as an item's use puts its
+//!   effects on: a mysticism buff's ends the last and puts on its own, whose tag the potion
+//!   recipes' requirement tests, a Luxion boost or access token's, a removal, a rune's, an event's
+//!   objective, spawns. A drop among them (0x1D4 with its 0x4E, most of them: donations,
+//!   payouts, the title chance) gives what its tags roll in data/loot_tags.yaml, as a gearcraft's
+//!   do; the official tables are the server's (UNKNOWN), so a tag the file lacks gives nothing. No random among them mixes drops with other effects (FACT, the install), so the
+//!   walk's draw and the engine's never disagree on what was picked.
+//! - Field 19 f1 goes on the craft's station, cast by the crafter (INFERRED, module docs of
+//!   `libretrv_content::tables::recipes`): when the station is an effect holder of the world (a
+//!   creature station), else nothing; a placed or entry station holds no effects (ours).
+//! - Each item counts in the player's all-time history ([`Crafting::crafted`], 0x7A field 11):
+//!   a recipe first crafted goes at its end (OBSERVED, the goldens' 71 to 78 entries, one more at
+//!   each recipe first crafted; the client never reads it, FACT).
 //! - What trvd delivers: prefab results; auto-donation items (`auto_*`),
 //!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant), each
 //!   item rolling the pick data/adventures.yaml's `bonus` holds for it from its step's seed (the
@@ -43,14 +54,15 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::WorldContent;
-use crate::events::{EntityIds, Outgoing, SessionId, WorldEvent};
+use crate::effects::Via;
+use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::gearcraft::Subject as Crafter;
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate};
 use crate::loot::ItemStack;
 use crate::moves::owner_and_others;
 use crate::registry::Registry;
-use crate::requirements::Subject;
+use crate::requirements::{StationSubject, Subject};
 use crate::stats::CRAFTING_SPEED;
 
 /// The professions a player has a skill in: the crafting component's field 13, one per
@@ -105,9 +117,9 @@ pub struct CraftRequest<'a> {
     pub recipe: &'a str,
     /// How many items.
     pub count: i64,
-    /// The station the request names, where it stands and what it lists; `None` when the entity
-    /// is none.
-    pub station: Option<(Position, &'a Station)>,
+    /// The station the request names: its entity, where it stands and what it lists; `None` when
+    /// the entity is none.
+    pub station: Option<(EntityId, Position, &'a Station)>,
     /// The recipes the player unlocked (trvd: its stored rows).
     pub unlocked: &'a BTreeSet<String>,
     /// The player's TRV mastery level, which a requirement may test.
@@ -125,6 +137,9 @@ pub struct CraftRequest<'a> {
     /// set (the recipe's [`Recipe::live_only`]), on now or past otherwise, as the client lists the
     /// recipe (FACT, `FUN_1407586d0`; trvd: its schedule at the craft's wall time).
     pub scheduled: &'a dyn Fn(&str, bool) -> bool,
+    /// What the host tests of a requirement node `crate::requirements` leaves to it, as
+    /// [`Registry::meets_with`]'s (a `personalobjective` with a mode).
+    pub host: HostTest<'a>,
 }
 
 /// What the host tells of a player for its requirements ([`Registry::meets`]): what of the
@@ -158,8 +173,33 @@ pub struct CraftProgress {
     /// The profession of each tier the items made took the skill past ([`profession`]); the host
     /// pays each a profession tier's mastery.
     pub tiers: Vec<i64>,
+    /// The recipe's entry in the all-time history once items were made ([`AllTime`]).
+    pub all_time: Option<AllTime>,
     /// How it ended, once it has.
     pub end: Option<CraftEnd>,
+}
+
+/// A recipe's entry in a player's all-time history after a step made items
+/// ([`Crafting::crafted`]): what 0x7A field 11's delta sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllTime {
+    /// Its place in the history.
+    pub at: usize,
+    /// The history's length.
+    pub len: usize,
+    /// Its count of items.
+    pub count: u32,
+    /// The recipe, as the collection spells its id, when this step added it.
+    pub added: Option<String>,
+}
+
+/// A recipe's count of items in a player's all-time history ([`Crafting::crafted`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crafted {
+    /// The recipe, as the collection spells its id.
+    pub recipe: String,
+    /// The items made of it.
+    pub count: u32,
 }
 
 /// How a craft ended.
@@ -179,6 +219,8 @@ pub struct Crafting {
     skills: [u32; PROFESSIONS],
     /// Its histories by reset kind (module docs).
     histories: BTreeMap<i64, History>,
+    /// Its all-time history, in the order it first crafted each recipe (module docs).
+    crafted: Vec<Crafted>,
     #[serde(skip)]
     batch: Option<Batch>,
 }
@@ -257,6 +299,35 @@ impl Crafting {
         self.skills
     }
 
+    /// Its all-time history: every recipe it crafted with its count of items, in the order it
+    /// first crafted each (0x7A field 11, module docs).
+    #[must_use]
+    pub fn crafted(&self) -> &[Crafted] {
+        &self.crafted
+    }
+
+    /// Counts `made` items of `recipe` in its all-time history, a recipe new to it at its end.
+    fn count_crafted(&mut self, recipe: &str, made: u32) -> AllTime {
+        let at = self.crafted.iter().position(|entry| entry.recipe == recipe);
+        let added = at.is_none().then(|| recipe.to_owned());
+        let at = at.unwrap_or_else(|| {
+            self.crafted.push(Crafted {
+                recipe: recipe.to_owned(),
+                count: 0,
+            });
+            self.crafted.len() - 1
+        });
+        let len = self.crafted.len();
+        let entry = &mut self.crafted[at];
+        entry.count = entry.count.saturating_add(made);
+        AllTime {
+            at,
+            len,
+            count: entry.count,
+            added,
+        }
+    }
+
     /// Whether a craft of its runs.
     #[must_use]
     pub fn is_crafting(&self) -> bool {
@@ -296,6 +367,8 @@ struct Batch {
     announced: bool,
     /// The results the host grants each item.
     grants: Vec<RecipeItem>,
+    /// The entity of the station it runs at, which its station effects go on.
+    station: Option<EntityId>,
 }
 
 impl Batch {
@@ -449,7 +522,8 @@ impl Registry {
         let checked = self.with_subject(
             session,
             (request.lacks, request.completed, request.tagged),
-            (request.mastery, &|_| None),
+            (request.mastery, request.host),
+            request.station,
             |subject| check(subject, request, now, wall),
         );
         let batch = checked.ok_or(CraftRefusal::NotInWorld)??;
@@ -492,9 +566,9 @@ impl Registry {
         self.meets_with(session, requirements, tests, (mastery, &|_| None))
     }
 
-    /// [`Registry::meets`], with `host` testing the nodes of the types `crate::requirements`
-    /// does not (`None` for one it does not either, which fails): a title's counter, Patron,
-    /// entitlement, privilege or number of titles.
+    /// [`Registry::meets`], with `host` testing the nodes `crate::requirements` leaves to it
+    /// (`None` for one it does not either, which fails): a title's counter, Patron, entitlement,
+    /// privilege or number of titles, a `personalobjective` with a mode.
     #[must_use]
     pub fn meets_with(
         &self,
@@ -503,27 +577,43 @@ impl Registry {
         tests: RequirementTests<'_>,
         (mastery, host): (u32, HostTest<'_>),
     ) -> bool {
-        self.with_subject(session, tests, (mastery, host), |subject| {
+        self.with_subject(session, tests, (mastery, host), None, |subject| {
             subject.meets_all(requirements)
         })
         .unwrap_or(false)
     }
 
-    /// `test` of `session`'s player as its requirements see it, with the zone it stands in;
-    /// `None` when it is in no world.
+    /// `test` of `session`'s player as its requirements see it, with the zone it stands in and
+    /// the station of its craft; `None` when it is in no world.
     fn with_subject<T>(
         &self,
         session: SessionId,
         (lacks, completed, tagged): RequirementTests<'_>,
         (mastery, host): (u32, HostTest<'_>),
+        station: Option<(EntityId, Position, &Station)>,
         test: impl FnOnce(&Subject<'_>) -> T,
     ) -> Option<T> {
         let (_, instance) = self.located(session).ok()?;
         let player = instance.player_state(session)?;
         let wall = self.wall_ms(Instant::now());
         let fixture_active = |prefab: &str| instance.club_fixture_active(prefab, wall);
-        // The host's tags, or one its effects carry (a season's `current_season_<season>`).
-        let tagged = |tag: &str| tagged(tag) || instance.sim.holds_tag(player.entity, tag);
+        // The host's tags, one its effects carry (a season's `current_season_<season>`), or one
+        // an effect its equipment lists carries, worn or not (the Catastrophe banner's
+        // `visibility_catastrophe`, whose kill trigger's grave the engine does not run yet).
+        let gear_tagged = |tag: &str| self.gear_tagged(session, tag);
+        let tagged = |tag: &str| {
+            tagged(tag) || instance.sim.holds_tag(player.entity, tag) || gear_tagged(tag)
+        };
+        // A station's own tags, or one its effects carry.
+        let station_tagged = |tag: &str| {
+            station.is_some_and(|(entity, _, station)| {
+                crate::effects::has_tag(&station.tags, tag) || instance.sim.holds_tag(entity, tag)
+            })
+        };
+        let station = station.map(|(_, at, _)| StationSubject {
+            tagged: &station_tagged,
+            zone: instance.sim.zone_at(at.to_array()),
+        });
         Some(test(&Subject {
             player,
             content: self.content(),
@@ -538,7 +628,40 @@ impl Registry {
             fixture_active: &fixture_active,
             titles: self.titles_of(player.account),
             host,
+            station,
         }))
+    }
+
+    /// Whether an effect the equipment of `session`'s player lists ([`Registry::gear_worn`])
+    /// carries `tag` (ASCII case ignored).
+    fn gear_tagged(&self, session: SessionId, tag: &str) -> bool {
+        let content = self.content();
+        let carries = |effect: &String| {
+            let tags = content.prefabs.get(effect).map(|prefab| &prefab.tags);
+            tags.is_some_and(|tags| tags.iter().any(|held| held.eq_ignore_ascii_case(tag)))
+        };
+        self.gear_worn(session).into_iter().any(|(_, item)| {
+            let list = (content.abilities.get(&item))
+                .and_then(libretrv_content::tables::AbilityUse::worn_effects);
+            list.is_some_and(|list| list.effects.iter().any(carries))
+        })
+    }
+
+    /// What `session`'s player sees of each of `gates`, as [`Registry::meets`] tests them (no
+    /// host tests): `None` for one whose answer rests on a node trvd does not test
+    /// (`crate::requirements`); every one `None` when it is in no world.
+    #[must_use]
+    pub fn decides(
+        &self,
+        session: SessionId,
+        gates: &[&[Requirement]],
+        tests: RequirementTests<'_>,
+        mastery: u32,
+    ) -> Vec<Option<bool>> {
+        let decided = self.with_subject(session, tests, (mastery, &|_| None), None, |subject| {
+            gates.iter().map(|gate| subject.decides(gate)).collect()
+        });
+        decided.unwrap_or_else(|| vec![None; gates.len()])
     }
 
     /// Every player's crafting histories whose timepoint passed at `now`, renewed (the tick,
@@ -652,18 +775,6 @@ impl Registry {
             return Vec::new();
         };
         let (account, entity) = (player.account, player.entity);
-        let mystic = player
-            .crafting
-            .batch
-            .as_ref()
-            .map_or_else(Vec::new, |batch| {
-                let recipe = content.recipes.get(&batch.recipe);
-                let completion = recipe.iter().flat_map(|recipe| &recipe.completion);
-                completion
-                    .filter(|path| path.starts_with(MYSTICISM_EFFECTS))
-                    .cloned()
-                    .collect()
-            });
         let crafting = &mut player.crafting;
         let recipe = crafting
             .batch
@@ -712,6 +823,7 @@ impl Registry {
             return events;
         }
         let (count, done, profession) = (batch.count, batch.done, batch.profession);
+        let station = batch.station;
         let recipe_id = batch.recipe.clone();
         let grants = if made > 0 {
             batch.grants.clone()
@@ -733,6 +845,13 @@ impl Registry {
             *history.crafts.entry(recipe.id.clone()).or_default() += made;
             histories.insert(recipe.reset, history.clone());
         }
+        let all_time = (made > 0).then(|| crafting.count_crafted(&recipe_id, made));
+        // What each item made runs on the crafter and on its station (module docs).
+        let (own, its): (Vec<String>, Vec<String>) =
+            recipe.map_or_else(Default::default, |recipe| {
+                let own = recipe.completion.iter().filter(|path| !gearcrafts(path));
+                (own.cloned().collect(), recipe.station_completion.clone())
+            });
         let progress = CraftProgress {
             recipe: recipe_id,
             made,
@@ -741,6 +860,7 @@ impl Registry {
             skills: profession.map(|_| crafting.skills),
             histories,
             tiers,
+            all_time,
             end,
         };
         if end.is_some() {
@@ -755,19 +875,49 @@ impl Registry {
             grants,
         };
         events.extend(owner_and_others(session, crafted, entity, shown, others));
-        if !mystic.is_empty() {
-            for _ in 0..made {
-                events.extend(self.use_effects(session, &mystic, now));
+        for _ in 0..made {
+            events.extend(self.complete(session, (entity, entity), &own, now));
+            if let Some(station) = station.filter(|_| !its.is_empty()) {
+                events.extend(self.complete(session, (station, entity), &its, now));
             }
         }
         events
     }
+
+    /// A craft's completion effects `paths` (module docs) on `holder`, cast by `crafter`, in
+    /// `session`'s player's world at `now`: what each tells, the spawns it asks for run. Nothing
+    /// for a holder that is not one of the world's effect holders (a placed or entry station).
+    fn complete(
+        &mut self,
+        session: SessionId,
+        (holder, crafter): (EntityId, EntityId),
+        paths: &[String],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        if paths.is_empty() || !instance.sim.live(holder) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for path in paths {
+            let who = (holder, crafter, None);
+            events.extend(instance.apply_effect(who, path, Via::Applier, now));
+        }
+        debug!(%session, %holder, "a craft's completion effects went on");
+        events
+    }
 }
 
-/// Where a mysticism recipe's completion effects live (FACT, field 19 of the 105 mysticism
-/// recipes: the buffs' own and the removal of the last, the random payout's draw). They go on the
-/// crafter at a craft's item, as an item's use puts its effects on; the other recipes' wait (ours).
-const MYSTICISM_EFFECTS: &str = "effects/mysticism/";
+/// The start of a gearcraft's own completion effects (FACT, the 72 gear recipes' choosers,
+/// enhancer and progression trees), which [`crate::gearcraft`] runs alone.
+const GEARCRAFT_EFFECTS: &str = "effects/gearcrafting/";
+
+/// Whether the completion effect at `path` is a gearcraft's ([`GEARCRAFT_EFFECTS`]).
+fn gearcrafts(path: &str) -> bool {
+    path.starts_with(GEARCRAFT_EFFECTS)
+}
 
 /// The craft `request` of `subject`'s player would run from `now`, `wall` on the host's clock,
 /// checked (section 3.2).
@@ -884,6 +1034,7 @@ fn check(
             .filter(|(_, how)| *how == Delivery::Grant)
             .map(|(result, _)| result.clone())
             .collect(),
+        station: request.station.map(|(station, ..)| station),
     })
 }
 
@@ -898,7 +1049,7 @@ fn station_allows(
     request: &CraftRequest<'_>,
 ) -> Result<(), CraftRefusal> {
     let (player, content) = (subject.player, subject.content);
-    let (at, station) = request.station.ok_or(CraftRefusal::NotAllowed)?;
+    let (_, at, station) = request.station.ok_or(CraftRefusal::NotAllowed)?;
     if !reaches(player.position, at, content) {
         return Err(CraftRefusal::NotAllowed);
     }

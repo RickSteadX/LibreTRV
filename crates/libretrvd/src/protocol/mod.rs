@@ -89,6 +89,7 @@ mod store;
 mod titles;
 mod tomes;
 mod travel;
+mod visibility;
 mod world_clock;
 mod world_data;
 mod world_log;
@@ -282,6 +283,7 @@ pub use travel::{
     WORLD_REQUIREMENTS_NOT_MET, channel_left, world_change_notices, world_change_refused,
     world_transfer,
 };
+pub(crate) use visibility::visibility_update;
 pub use world_clock::{WORLD_DAY_SECONDS, WorldTime, with_world_time, world_clock};
 pub use world_data::{
     ADVENTURE_DISPLAY, ADVENTURE_MODE, INVADER_CLASS, NO_ZONE_LEVEL, PINNACLE_BIOME,

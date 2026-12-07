@@ -1344,7 +1344,7 @@ fn dungeon_summary(
         .map_or("highlands", |zone| ground.recipe().zones[zone].biome.name());
     let (low, high) = dungeon.extent();
     let kind = match dungeon.class {
-        KitClass::Large => "dungeon",
+        KitClass::Large | KitClass::FiveStar => "dungeon",
         KitClass::Recipe => "recipe",
         KitClass::Crowd => "crowd",
         KitClass::Outpost => "outpost",

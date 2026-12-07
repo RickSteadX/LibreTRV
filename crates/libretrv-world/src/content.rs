@@ -18,8 +18,8 @@ use libretrv_content::tables::{
 };
 use libretrv_content::tables::{
     Activities, Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses,
-    FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, appearance_type,
-    item_type,
+    FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, VisibilityGates,
+    appearance_type, item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -207,6 +207,9 @@ pub struct WorldContent {
     /// The conveyances that put their rider in a form on foot
     /// ([`crate::conveyance_forms`]); none unless read or given.
     pub forms: crate::conveyance_forms::ConveyanceForms,
+    /// Every NPC and placeable prefab whose interaction requirement decides who sees it
+    /// ([`VisibilityGates`]); empty unless read or given.
+    pub visibility: Arc<VisibilityGates>,
 }
 
 impl WorldContent {
@@ -276,6 +279,7 @@ impl WorldContent {
             npc_brains: Arc::default(),
             npc_stores: Arc::default(),
             forms: crate::conveyance_forms::ConveyanceForms::default(),
+            visibility: Arc::default(),
         }
     }
 
@@ -765,6 +769,7 @@ impl WorldContent {
             npc_brains: Arc::new(NpcBrains::load(install)?),
             npc_stores: Arc::new(NpcStores::load(install)?),
             forms: forms.clone(),
+            visibility: Arc::new(VisibilityGates::load(install)?),
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -909,8 +914,8 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 /// The prefabs the world names beside the abilities': the roster's mobs, the Good Karma NPCs,
 /// the dungeon props, the Shadow Tower vaults' loot items, the community chests, the allies of
 /// the item catalog and the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
-/// effects a jump and a placed block put on a player, the recipes' completion effects (the
-/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the piñatas the
+/// effects a jump and a placed block put on a player, the recipes' completion effects, on the
+/// crafter and on the station ([`crate::crafting`]), the Gearcrafter's Vault's splitters, the piñatas the
 /// auto-use items' picks birth ([`crate::adventures::Bonus::spawns`]), the club fixtures' worn
 /// effects ([`crate::club_fixtures::FixtureDef::effects`]), the effects the
 /// progression systems' upgrades put on ([`crate::progression`]), the donations' and weekly net
@@ -960,6 +965,7 @@ fn world_prefabs(
         .chain(data.player_jump_effects().iter().cloned())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
+        .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))
         .chain(crate::gearcraft::splitters())
         .chain(picks.values().filter_map(|pick| pick.spawns.clone()))
         .chain(

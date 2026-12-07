@@ -587,6 +587,11 @@ pub enum KitClass {
     /// A shrine of no known use, never drawn.
     #[serde(rename = "none")]
     Unused,
+    /// A five-star dungeon (the exe's `Dungeon_Master`): a kit holding [`MASTER_QUEST`], never
+    /// drawn ([`OutOfDraw::FiveStar`]). Only its world map record takes this class
+    /// ([`PlacedDungeon::five_star`]); its draw keeps its kind's, so that [`Kits::digest`] holds.
+    #[serde(rename = "five_star")]
+    FiveStar,
 }
 
 /// Why the adventure placement never picks a kit, which stays placeable by name: the draw rules of
@@ -1276,6 +1281,15 @@ impl PlacedDungeon {
             upper: true,
             ..self
         }
+    }
+
+    /// Whether its kit is a five-star dungeon's: a piece holds the master quest's tag
+    /// [`MASTER_QUEST`] (FACT, the exe's tag names). The draw never picks one
+    /// ([`OutOfDraw::FiveStar`]); an admin places one by name (`trvctl world dungeon place`).
+    #[must_use]
+    pub fn five_star(&self) -> bool {
+        let mut tags = self.kit.pieces.iter().flat_map(|piece| &piece.shape.tags);
+        tags.any(|tag| tag.number == MASTER_QUEST)
     }
 
     /// Whether its floor lies on its ground's upper level, a slab over the ground's lower one (the

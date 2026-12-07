@@ -15,11 +15,14 @@
 # INFERRED: an even draw from about the least, its middle at the median.
 # seeks 4 (OBSERVED aw, notes wg2 f.md): re-flowed from their still cells on the capture's own ground, Dragon's Teeth's
 # lava tops 13.6 % of the block columns with it (35.0 % every way, the capture 12.5 %) and Neon City's plasma 3.5 % (6.2,
-# the capture 2.9 %); 4 fits best, as Minecraft's slope search. Water shows the same sign in the Sundered Uplands (the
-# open sides its flowing cells would wet every way and the capture leaves dry: 740, with 4 only 75), but its row keeps
-# 0 until its families' flows are measured.
+# the capture 2.9 %); 4 fits best, as Minecraft's slope search. Water's the same, per biome (notes missing
+# build-u40.md; block columns topped by flowing water, the capture / every way / 4): Sundered Uplands 0.36 / 2.20 /
+# 1.01 %; Highlands oxbow's four worlds 2.01 / 7.76 / 4.03, 0.89 / 3.16 / 2.53, 5.54 / 11.07 / 6.58, 4.81 / 7.91 /
+# 3.79; Peaceful Hills' 0.01 / 0.20 / 0.13, 4.65 / 19.18 / 5.14, 3.20 / 15.12 / 3.48 (and four of near none); Fae
+# Wilds 0.39 / 2.74 / 0.54; Lost Isles' 11 worlds 0.00-0.27 / 0.03-2.44 / 0.02-2.30; 4 nearer the capture in every one.
+# The Uplands' and the Isles' water still overflows with 4: another rule of theirs, unmeasured.
 liquids:
-  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "OBSERVED aw (header); WIKI reach"}
+  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks); WIKI reach"}
   lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks); WIKI 8 blocks"}
   plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks), as lava"}
   chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED aw (header); WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}

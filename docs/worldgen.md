@@ -649,7 +649,9 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   the points around it and stands at their median top; the plate is levelled to its floor over its footprint and
   eased back over its ramp, and the floor under it stays. A shrine or a large dungeon stands on the plates where
   that holds (OBSERVED 3 of 4 outposts). The map record of a dungeon on the upper level sets f6, the client's
-  upper-level marker (FACT, `FUN_14052cf50`; OBSERVED, all 11 records over y 100 set it, none under).
+  upper-level marker (FACT, `FUN_14052cf50`; OBSERVED, all 11 records over y 100 set it, none under). A five-star
+  kit's record (one holding tag 77, placed by name) has type 7, `Dungeon_Master`, the compass's MegaDungeon icons
+  (FACT, the exe's enum and compass.swf `MEGA = 7`).
 - The Uplands' shroom outposts (biomes.yaml `dungeons.outposts`; FACT, the archive's lone blueprints
   `shrine/giantlands/e_giantlands_outpost_shroom_{topside,underside}`) stand in each Uplands hex first, the topside
   one on the plates 0.25 times a hex and the underside one on the floor 0.54 times (OBSERVED aw, 28 whole hexes: 7

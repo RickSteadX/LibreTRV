@@ -50,6 +50,7 @@ mod titles;
 mod tower;
 mod unlocks;
 mod upgrades;
+mod visibility;
 
 pub use abilities::Picker;
 pub use abilities::{
@@ -243,8 +244,8 @@ pub use plants::{
     Upkeep, WATERING_CAN_COMPONENT, WateringCan,
 };
 pub use portals::{
-    ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PLACED_OBJECT_COMPONENT, PlacedPortal, PortalBook,
-    SKY_PORTAL,
+    ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, LINKED_PORTAL_COMPONENT, OpenPortal,
+    PLACED_OBJECT_COMPONENT, PlacedPortal, PortalBook, SKY_PORTAL, TUTORIAL_PORTAL, linked_colour,
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use progression::{
@@ -274,3 +275,4 @@ pub use unlocks::{UNLOCKS_PATH, Unlocks};
 pub use upgrades::{
     ITEM_UPGRADES_PATH, ItemUpgrades, Material, Offer, UPGRADE_STATION_COMPONENT, UpgradeStation,
 };
+pub use visibility::{VISIBILITY_FLAG_COMPONENT, VisibilityGates};

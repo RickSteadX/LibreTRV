@@ -440,3 +440,85 @@ fn a_minor_experience_coin_takes_a_level_1_class_to_10() {
     assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 8)]);
     assert_eq!(active(&f), Progress::at(10, 315));
 }
+
+/// With the install `TRV_INSTALL` names, runecrafting is served (U38): the Air Rune's first node
+/// stays shut until every Stone Rune node is upgraded (its `setall`, "Unlock all Stone Rune Nodes
+/// first"), then takes its Deep Cores, Air Rune and Rune Fragments and gives `swift_rune_unlock`,
+/// the tag the Swift Rune's recipe asks.
+#[test]
+fn the_installs_runecrafting_takes_its_delve_materials_and_opens_the_swift_rune() {
+    const FRAGMENT: &str = "item/crafting/runecrafting/rune_fragment";
+    const CORE: &str = "item/crafting/deep_core";
+    const AIR: &str = "item/crafting/rune_air";
+    const AIR_1: &str = "runecrafting.air_node_1";
+    let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no TRV install at {}: skipped", root.display());
+        return;
+    }
+    let content = tables::from_install(&root).expect("the content loads");
+    let swift = content
+        .recipes
+        .get("recipe_item_crafting_runecrafting_air_rune_swift")
+        .and_then(|recipe| recipe.requirement.as_ref());
+    assert!(
+        format!("{swift:?}").contains("swift_rune_unlock"),
+        "{swift:?}"
+    );
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, content);
+    let alice = f.account("Alice");
+    let held = [(FRAGMENT, 2000), (CORE, 15), (AIR, 1)];
+    let held = held
+        .iter()
+        .zip(0..)
+        .map(|(&(prefab, count), slot)| libretrv_store::ItemRow {
+            container: ContainerKind::Currency.index(),
+            slot,
+            prefab: prefab.into(),
+            count,
+            data: None,
+        });
+    let held: Vec<_> = held.collect();
+    f.store.items().write(alice, &held, &[]).unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let alice_s = SessionId(1);
+    let ask = |f: &mut Fixture, ask: ProgressionAsk| {
+        f.host
+            .progression(&mut f.store, alice_s, "runecrafting", &ask);
+    };
+    let count = |f: &Fixture, prefab| {
+        let inventory = f.host.registry().inventory(alice_s).unwrap();
+        inventory.crafting_count(prefab)
+    };
+    let tagged = |f: &Fixture| {
+        let content = f.host.registry().content();
+        let member = &f.host.members[&alice_s];
+        crate::world::host::progression::holds_tag(content, member, "swift_rune_unlock")
+    };
+    ask(&mut f, Unlock(AIR_1.into()));
+    ask(&mut f, Upgrade(AIR_1.into()));
+    assert_eq!(
+        (count(&f, FRAGMENT), count(&f, CORE), count(&f, AIR)),
+        (2000, 15, 1)
+    );
+    assert!(!tagged(&f));
+    for node in 1..=8 {
+        let node = format!("runecrafting.stone_node_{node}");
+        ask(&mut f, Unlock(node.clone()));
+        ask(&mut f, Upgrade(node));
+    }
+    // The stone nodes' 1,150 fragments, then the Air Rune's first node.
+    assert_eq!(count(&f, FRAGMENT), 850);
+    ask(&mut f, Unlock(AIR_1.into()));
+    ask(&mut f, Upgrade(AIR_1.into()));
+    assert_eq!(
+        (count(&f, FRAGMENT), count(&f, CORE), count(&f, AIR)),
+        (600, 0, 0)
+    );
+    assert!(tagged(&f));
+}

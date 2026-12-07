@@ -14,7 +14,16 @@
 //! OBSERVED, the 103-457 install: `placeable/portal/hub_interactive` and its tutorial twin hold
 //! type 4 and hub −1, `hub_trove_interactive` type 4 and hub 0, `hub_geode_interactive` type 4
 //! and hub 1; `adventure_rank0_interactive` type 1 at level 0; `sky_interactive` type 14 at level
-//! 4, the Radiant Ruins' (its name says Uber (4)).
+//! 4, the Radiant Ruins' (its name says Uber (4)). FACT, the 103-475 install: type 23 is held by
+//! `placeable/portal/tutorial_interactive` and the Potion of Learning's portal alone (INFERRED:
+//! the tutorial's). Field 2 is how long the portal stands, in seconds: −1 on every placed one, 600
+//! on a bottle world's ([`OpenPortal`]).
+//!
+//! A linked portal holds 0x29A instead ([`LINKED_PORTAL_COMPONENT`]): its second section's f1 is
+//! its colour (FACT, the 475 install: 0 on `linked_red` and `linked_hub`, 1 on the blue ones, 2 on
+//! the green ones, 3 on `linked_yellow`), and a world's portals of one colour lead to each other
+//! (OBSERVED: the geode hub's `LinkedPortalService` 0x29C holds two collections of two portals,
+//! the entry's two blue and two green ones).
 
 use std::collections::BTreeMap;
 
@@ -36,8 +45,56 @@ pub const HUB_PORTAL: i64 = 4;
 /// Type 14: the Radiant Ruins' portal (module docs).
 pub const SKY_PORTAL: i64 = 14;
 
+/// Type 23: the tutorial's portal (module docs).
+pub const TUTORIAL_PORTAL: i64 = 23;
+
 /// Field 28 of a portal to the geode hub (module docs).
 pub const GEODE_HUB: i64 = 1;
+
+/// The linked portal component (index 333; module docs).
+pub const LINKED_PORTAL_COMPONENT: u64 = 0x29A;
+
+/// A portal an ability opens, its entity a portal itself (a bottle world's): 0x134 read whole
+/// (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct OpenPortal {
+    /// Where it leads.
+    pub portal: PlacedPortal,
+    /// Field 2: how long it stands, in seconds; `None` for good (−1, or none given).
+    pub seconds: Option<f64>,
+    /// Field 3: the worlds it names (`adventureportal_fae`, `event_saminator`), lower-cased.
+    pub worlds: Vec<String>,
+}
+
+impl OpenPortal {
+    /// The portal `entity` is, if it carries 0x134.
+    #[must_use]
+    pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
+        let portal = PlacedPortal::of(entity)?;
+        let body = entity.component(PLACED_OBJECT_COMPONENT)?;
+        let doc = binfab::parse_sections(body);
+        let data = doc.sections.get(1);
+        let seconds = data.and_then(|data| data.get(2)?.as_f32());
+        let seconds = seconds.filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+        let worlds = data.and_then(|data| data.items(3)).unwrap_or_default();
+        let worlds = (worlds.iter())
+            .filter_map(|world| Some(world.as_str()?.to_ascii_lowercase()))
+            .collect();
+        Some(Self {
+            portal,
+            seconds: seconds.map(f64::from),
+            worlds,
+        })
+    }
+}
+
+/// The colour of `entity`'s linked portal, 0x29A's s1 f1 (module docs), if it is one.
+#[must_use]
+pub fn linked_colour<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<i64> {
+    let body = entity.component(LINKED_PORTAL_COMPONENT)?;
+    let doc = binfab::parse_sections(body);
+    Some(int(doc.sections.get(1)?, 1).unwrap_or_default())
+}
 
 /// A placed portal's data: 0x134's second section (module docs).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -70,30 +127,36 @@ impl PlacedPortal {
 pub struct PortalBook {
     /// The portals by lower-cased path, relative to `prefabs/` without extension.
     portals: BTreeMap<String, PlacedPortal>,
+    /// The linked portals' colours, by the same paths ([`linked_colour`]).
+    linked: BTreeMap<String, i64>,
 }
 
 impl PortalBook {
-    /// Reads every entity prefab under `prefabs/placeable/` that carries 0x134.
+    /// Reads every entity prefab under `prefabs/placeable/` that carries 0x134, and the linked
+    /// portals there.
     ///
     /// # Errors
     ///
     /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
-        let mut portals = BTreeMap::new();
+        let (mut portals, mut linked) = (BTreeMap::new(), BTreeMap::new());
         for (entry, data) in install.scan(install.entries("prefabs/placeable/**.binfab")?) {
             let data = data?;
             let path = entry.path().strip_prefix("prefabs/");
             let Some(path) = path.and_then(|path| path.strip_suffix(".binfab")) else {
                 continue;
             };
-            let portal = binfab::parse_entity(&data)
-                .ok()
-                .and_then(|entity| PlacedPortal::of(&entity));
-            if let Some(portal) = portal {
+            let Ok(entity) = binfab::parse_entity(&data) else {
+                continue;
+            };
+            if let Some(portal) = PlacedPortal::of(&entity) {
                 portals.insert(path.to_ascii_lowercase(), portal);
             }
+            if let Some(colour) = linked_colour(&entity) {
+                linked.insert(path.to_ascii_lowercase(), colour);
+            }
         }
-        Ok(Self { portals })
+        Ok(Self { portals, linked })
     }
 
     /// A book of these portals by path, relative to `prefabs/` without extension.
@@ -103,7 +166,24 @@ impl PortalBook {
             .into_iter()
             .map(|(path, portal)| (path.to_ascii_lowercase(), portal))
             .collect();
-        Self { portals }
+        Self {
+            portals,
+            linked: BTreeMap::new(),
+        }
+    }
+
+    /// The book with these linked portals' colours, by path as [`PortalBook::from_portals`].
+    #[must_use]
+    pub fn with_linked(mut self, linked: impl IntoIterator<Item = (String, i64)>) -> Self {
+        let linked = linked.into_iter();
+        (self.linked).extend(linked.map(|(path, colour)| (path.to_ascii_lowercase(), colour)));
+        self
+    }
+
+    /// The colour of the linked portal at `path` (module docs; ASCII case ignored).
+    #[must_use]
+    pub fn linked(&self, path: &str) -> Option<i64> {
+        self.linked.get(&path.to_ascii_lowercase()).copied()
     }
 
     /// The portal at `path`, relative to `prefabs/` without extension (ASCII case ignored).
@@ -145,5 +225,11 @@ mod tests {
             .get("placeable/portal/adventure_rank0_interactive")
             .unwrap();
         assert_eq!((novice.kind, novice.level), (ADVENTURE_PORTAL, 0));
+        let tutorial = book.get("placeable/portal/tutorial_interactive").unwrap();
+        assert_eq!(tutorial.kind, TUTORIAL_PORTAL);
+        // The geode hub's transit portals, by colour.
+        let colour = |path: &str| book.linked(&format!("placeable/portal/linked_geode_{path}"));
+        assert_eq!(colour("blue_interactive"), Some(1));
+        assert_eq!(colour("green_interactive"), Some(2));
     }
 }

@@ -72,7 +72,7 @@ impl Titles<'_> {
         let new = (titles.iter())
             .map(|title| insert_title(&tx, account, title, now))
             .collect::<Result<Vec<bool>>>()?;
-        items::write(&tx, account, filled, emptied)?;
+        items::write(&tx, account, filled, emptied, crate::ItemSource::World)?;
         tx.commit()?;
         Ok(new)
     }

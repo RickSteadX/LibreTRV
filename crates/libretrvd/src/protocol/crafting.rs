@@ -9,9 +9,14 @@
 //! the limited crafts, entry k − 1 for reset kind k, each `{0 recipes, 1 counts, 2 {0 next
 //! reset}, 3 steps}` (OBSERVED, every own 0x7A of the five goldens; FACT `FUN_1403228d0`,
 //! `FUN_140758020`, `FUN_1407576e0`, `FUN_140758d60`). An entry goes whole, which replaces the
-//! client's vectors (INFERRED; the official form of a change is UNKNOWN). f5, f11 and f15 are left
-//! out: no reader of f11 is known, and the client runs its progress bar
-//! on its own clock from its request (FACT `FUN_1403228d0`). On the wire the component has a
+//! client's vectors (INFERRED; the official form of a change is UNKNOWN). f11 is the all-time
+//! history, the same `{0 recipes, 1 counts, 2 {0 timepoint}, 3 steps}` (OBSERVED, every own 0x7A of
+//! the goldens; no reader of it in the client, FACT): whole at the entry, its timepoint 0 (ours: one
+//! that never resets), and at each item made as the official deltas were, a recipe first crafted
+//! added at the end and only the changed count and steps set (OBSERVED, map-goldens: `{0: [n] = key,
+//! 1: [n] = 1, 3: [n] = 1}`, then `{1: [i], 3: [i]}`); trvd counts both as items. f5 and f15 are
+//! left out: the client runs its progress bar on its own clock from its request (FACT
+//! `FUN_1403228d0`). On the wire the component has a
 //! second, empty section, which the client never reads (FACT: a body is cut by its length before
 //! the visitor runs, protocol-map entities.md): the entry's body carries it, as the official one
 //! did; a delta does not.
@@ -23,7 +28,7 @@ use std::collections::BTreeMap;
 use libretrv_content::tables::Category;
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 use libretrv_world::inventory::InventoryUpdate;
-use libretrv_world::{Crafting, History};
+use libretrv_world::{AllTime, Crafted, Crafting, History};
 
 use super::inventory::inventory_update_then;
 use super::store::item_rpc_reply;
@@ -53,6 +58,8 @@ pub struct CraftingChange {
     pub featured: Option<String>,
     /// f18: these histories whole, by reset kind.
     pub histories: BTreeMap<i64, History>,
+    /// f11: a recipe's entry of the all-time history (module docs).
+    pub all_time: Option<AllTime>,
 }
 
 /// The delta of `change`.
@@ -69,6 +76,9 @@ fn crafting_delta(change: &CraftingChange) -> Result<Delta, BuildError> {
     }
     if let Some(done) = change.done {
         delta.set(8, Val::Int(done))?;
+    }
+    if let Some(entry) = &change.all_time {
+        delta.set(11, all_time_entry(entry))?;
     }
     if let Some(skills) = &change.skills {
         delta.set(13, skill_list(skills))?;
@@ -106,6 +116,44 @@ fn histories<'a>(kinds: impl Iterator<Item = (i64, &'a History)>) -> Val {
     Val::Obj(entries)
 }
 
+/// f11 whole: the all-time history `crafted`, its timepoint 0 (module docs).
+fn all_time(crafted: &[Crafted]) -> Val {
+    let (keys, counts): (Vec<Val>, Vec<Val>) = crafted
+        .iter()
+        .map(|entry| (Val::Str(entry.recipe.clone()), count(entry.count)))
+        .unzip();
+    let next = Obj::new().with(0, Val::I64(0));
+    let history = Obj::new()
+        .with(0, Val::List(keys))
+        .with(1, Val::List(counts.clone()))
+        .with(2, Val::Obj(next))
+        .with(3, Val::List(counts));
+    Val::Obj(history)
+}
+
+/// f11 in a delta: `entry`'s count and steps, and its recipe when it was added (module docs).
+fn all_time_entry(entry: &AllTime) -> Val {
+    let len = entry.len as u64;
+    let at = entry.at as u64;
+    let one = |value| Val::Elements {
+        count: len,
+        items: vec![(at, value)],
+    };
+    let mut history = Obj::new();
+    if let Some(recipe) = &entry.added {
+        history = history.with(0, one(Val::Str(recipe.clone())));
+    }
+    let history = history
+        .with(1, one(count(entry.count)))
+        .with(3, one(count(entry.count)));
+    Val::Obj(history)
+}
+
+/// A count as the histories' int vectors hold it.
+fn count(count: u32) -> Val {
+    Val::Int(i64::from(count))
+}
+
 fn skill_list(skills: &[u32]) -> Val {
     Val::List(
         skills
@@ -115,17 +163,18 @@ fn skill_list(skills: &[u32]) -> Val {
     )
 }
 
-/// The own entity's 0x7A at the entry of a player of `crafting`: f13, the skill in each
-/// profession, and f18, all eight histories, those it lacks empty with timepoint 0; then the
-/// empty second section (module docs). The official one carried the last craft's f3, f5, f7, f8
-/// and f15 too; the client reads them only while f6 is set (FACT `FUN_1407578b0`), so trvd
-/// leaves them out.
+/// The own entity's 0x7A at the entry of a player of `crafting`: f11, the all-time history, f13,
+/// the skill in each profession, and f18, all eight histories, those it lacks empty with
+/// timepoint 0; then the empty second section (module docs). The official one carried the last
+/// craft's f3, f5, f7, f8 and f15 too; the client reads them only while f6 is set (FACT
+/// `FUN_1407578b0`), so trvd leaves them out.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn crafting_body(crafting: &Crafting) -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(CRAFTING_COMPONENT)?;
+    body.set(11, all_time(crafting.crafted()))?;
     body.set(13, skill_list(&crafting.skills()))?;
     let none = History::default();
     let kinds = (1..=8).map(|kind| (kind, crafting.history(kind).unwrap_or(&none)));

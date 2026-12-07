@@ -650,8 +650,8 @@ pub struct Prefab {
     pub converter: Option<Box<super::BlockConverter>>,
     /// 0x3A4's own section; what it reaches is its [`Prefab::finder`].
     pub gardening: Option<super::Gardening>,
-    /// 0x1A0, a thrown sponge's pick-up.
-    pub sponge: Option<super::Sponge>,
+    /// 0x1A0, a thrown sponge's pick-up (boxed, few prefabs hold one).
+    pub sponge: Option<Box<super::Sponge>>,
     /// 0xAE.
     pub projectile: Option<Box<Projectile>>,
     /// 0x2E f3, when it has the transform (default −10).
@@ -669,6 +669,9 @@ pub struct Prefab {
     /// 0xB0 f0: the seconds the town portal it opens stands ([`TOWN_PORTAL_COMPONENT`]; default
     /// 90).
     pub town_portal: Option<f64>,
+    /// 0x134, on an ability entity that is a portal itself (a bottle world's; boxed, few prefabs
+    /// hold one).
+    pub portal: Option<Box<super::OpenPortal>>,
     /// What it asks of its holder's objectives: 0x392's trigger, 0x854's removal or 0x856's track
     /// ([`ObjectiveChange`]; boxed, few prefabs hold one).
     pub objective: Option<Box<ObjectiveChange>>,
@@ -1413,7 +1416,8 @@ impl Prefab {
                 .map(Box::new),
             gardening: doc(super::GARDENING_COMPONENT)
                 .and_then(|doc| Some(super::Gardening::read(doc.sections.get(1)?))),
-            sponge: first_of(super::SPONGE_COMPONENT).map(|own| super::Sponge::read(&own)),
+            sponge: first_of(super::SPONGE_COMPONENT)
+                .map(|own| Box::new(super::Sponge::read(&own))),
             projectile: first_of(PROJECTILE)
                 .map(|object| Projectile::read(&object))
                 .or_else(|| doc(RETURNER).map(|doc| Projectile::returning(&doc)))
@@ -1434,6 +1438,7 @@ impl Prefab {
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             town_portal: first_of(TOWN_PORTAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(90.0)),
+            portal: super::OpenPortal::of(&entity).map(Box::new),
             metric_increment: first_of(METRIC_INCREMENT_COMPONENT).map(|object| {
                 Box::new((
                     whole(&object, 0).unwrap_or(0),
@@ -6495,5 +6500,40 @@ pub(super) mod tests {
         assert!(failed.is_err());
         assert_eq!(looped.len(), 1);
         assert_eq!(looped.reach(["abilities/zq/a"]).prefabs.len(), 1);
+    }
+
+    /// The 103-475 install's slow falls, each of which gained a field in 0x1F8's own section
+    /// (classes-475-deltas): every one still reads as its effect, and Solarion's wings end in a
+    /// 4 s fall refused in PvP worlds (475 sets its f3 false) beside a new 1.5 s twin that is not
+    /// (FACT, the 475 files).
+    #[test]
+    fn the_475_slow_falls_read_and_the_solar_wings_end_has_a_pvp_twin() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = crate::Install::open(root).unwrap();
+        let read = |path: &str| {
+            let data = install.read(&format!("prefabs/{path}.binfab")).ok()?;
+            let effect = Prefab::read(path, &data)?.effect?;
+            (effect.component == SLOW_FALL_COMPONENT).then_some(effect.base)
+        };
+        let falls = [
+            "abilities/gunslinger/revamp/blast_jump_effect_slowfall",
+            "abilities/lunarlancer/revamp/lunar_leap_effect_slowfall",
+            "abilities/mods_01/neonninja/float_like_slowfall",
+            "abilities/trickster/jump_slowfall",
+            "abilities/dragon/gemopal_slowfall",
+            "abilities/equipment/mount_ball_fatfishy_slowfall",
+            "abilities/solarion/solar_wings_effect",
+        ];
+        for fall in falls {
+            assert!(read(fall).is_some(), "{fall}");
+        }
+        let Some(pvp) = read("abilities/solarion/solar_wings_end_effect_pvp") else {
+            return; // a 103-457 install, which has no twin
+        };
+        let pve = read("abilities/solarion/solar_wings_end_effect").unwrap();
+        assert_eq!((pve.duration, pve.world_check), (4.0, false));
+        assert_eq!((pvp.duration, pvp.world_check), (1.5, true));
     }
 }

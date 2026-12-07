@@ -60,11 +60,11 @@ pub(crate) fn sponge_content() -> Arc<WorldContent> {
     let pop = Prefab {
         path: POP.into(),
         components: vec![0x2E, 0x1A0],
-        sponge: Some(Sponge {
+        sponge: Some(Box::new(Sponge {
             radius: 0.3,
             liquids: vec![19],
             taken_as: vec![(65, 19), (179, 19)],
-        }),
+        })),
         ..Prefab::default()
     };
     let throw = AbilityUse {

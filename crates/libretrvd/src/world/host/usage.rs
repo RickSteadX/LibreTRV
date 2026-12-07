@@ -193,5 +193,6 @@ fn kit_class(class: KitClass) -> &'static str {
         KitClass::Large => "large",
         KitClass::Outpost => "outpost",
         KitClass::Unused => "none",
+        KitClass::FiveStar => "five_star",
     }
 }
