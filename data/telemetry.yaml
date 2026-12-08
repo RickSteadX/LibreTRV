@@ -39,8 +39,8 @@ named_areas:
   RemoveUnequippedDecayableStack: equipment, Unequip: equipment, RequestImmediateRespawn: combat,
   AddListingInternal: market, CancelListingInternal: market, ClaimExpiredListingInternal: market,
   ClaimListingInternal: market, GetSpecificListingDetailsInternal: market, PurchaseListingInternal: market,
-  SetDefaultSellFilters: market, IncrementMarketplaceTimeCount: market, TransferItemInternal: market,
-  CheckChestDepositInternal: market, CancelQuest: quests, ForceCancelQuest: quests, ConsumeQuestOffer: quests,
+  SetDefaultSellFilters: market, IncrementMarketplaceTimeCount: market, TransferItemInternal: clubs,
+  CheckChestDepositInternal: clubs, CancelQuest: quests, ForceCancelQuest: quests, ConsumeQuestOffer: quests,
   ConsumeRequiredItems: quests, ReduceQuestDuration: quests, DemoteMember: clubs, PromoteMember: clubs,
   Disband: clubs, KickMember: clubs, MakePrimaryById: clubs, Rename: clubs, ResetRankPermission: clubs,
   SetRankPermission: clubs, SetMOTD: clubs, SetJoinChat: clubs, SetAllowInClubHQ: clubs,
@@ -240,6 +240,8 @@ replies:
   - {ask: CancelListingInternal, answers: [OnCancelListingSuccess, OnCancelListingFailure], late_ms: 2000, src: ours}
   - {ask: ClaimListingInternal, answers: [OnClaimListingSuccess, OnClaimListingFailure], late_ms: 2000, src: ours}
   - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 400, src: "OBSERVED 102-124 ms, n 2 (aw)"}
+  - {ask: CheckChestDepositInternal, answers: [OnChestDepositResponse], late_ms: 2000, src: "ours; FACT the answer, 103-475 0x14016cd80"}
+  - {ask: TransferItemInternal, answers: [OnTransferItemResponse], late_ms: 2000, src: "ours; FACT the answer, 103-475 0x14016bdd0"}
 
 # Calls that need no answer (OBSERVED or FACT: no reply): never counted unanswered
 # when ignored.
@@ -319,6 +321,13 @@ refusals:
   host::ClassRefusal::UnknownNumber: data_miss
   host::ClassRefusal::UnknownKey: data_miss
   claims::GiftRefusal: ownership
+  # A `/redeem` (crate::slash): a code that is none, spent, ended or revoked; one the account redeemed; a try within
+  # data/rewards.yaml codes.redeem_every_ms; a claim the install lacks; no world or a store failure.
+  claims::RedeemRefusal: misuse
+  claims::RedeemRefusal::Redeemed: ownership
+  claims::RedeemRefusal::TooSoon: cooldown
+  claims::RedeemRefusal::NotServed: data_miss
+  claims::RedeemRefusal::NotNow: admission
   inventory::InventoryRefusal: ownership
   # A quick slot asked for an item its mode does not take, which the client's own hotbar never asks
   # (FACT, its drop handler checks first).
@@ -514,6 +523,13 @@ refusals:
   friends::JoinRefusal::TooSoon: cooldown
   friends::JoinRefusal::NotFound: data_miss
   friends::JoinRefusal::Full: admission
+  # A chat line repeated or a channel past the most a session keeps (crate::chat_spam).
+  chat_spam::SpamRefusal: cooldown
+  chat_spam::SpamRefusal::TooManyChannels: admission
+  # A PvP team invite (crate::pvp_teams): the target's state is its admission, the invite's pace.
+  pvp_teams::PvpInviteRefusal: admission
+  pvp_teams::PvpInviteRefusal::TooSoon: cooldown
+  pvp_teams::PvpInviteRefusal::NotFound: data_miss
   accounts::NameRefusal: misuse
   accounts::NameRefusal::Taken: ownership
 

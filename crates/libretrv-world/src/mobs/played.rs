@@ -16,10 +16,10 @@
 //!   body's shapes, gates and bones stand in the pose of what it plays ([`Sim::pose`]; FACT
 //!   `FUN_14053b880`, `FUN_1408c7cb0`). Standing, a Titan plays its set's [`IDLE_STATE`], its keys
 //!   unfired (ours; its client may show its `idle_aggro`, and which the server posed is UNKNOWN).
-//! - A 0x164's use plays its begin state's chain, then its end state's first animation once (FACT
-//!   `FUN_14063b1b0`), and puts its mods and held effect on the mob from its `hit_begin` to its
-//!   `hit_end` (FACT `FUN_14063b9f0`, `FUN_14063bb00`, `FUN_14063bba0`;
-//!   [`libretrv_content::tables::TimedUse::held`]).
+//! - A 0x164's use plays its begin state's chain, then its end state's first animation once, an
+//!   end its set lacks or that holds no key nothing (FACT `FUN_14063b1b0`), and puts its mods and
+//!   held effect on the mob from its `hit_begin` to its `hit_end` (FACT `FUN_14063b9f0`,
+//!   `FUN_14063bb00`, `FUN_14063bba0`; [`libretrv_content::tables::TimedUse::held`]).
 //! - Walking (OBSERVED 103-463 capture, the Spike Walker): its walk's clock runs at
 //!   shadow_tower.yaml's `walk_rates` × its chase speed (FACT the 0.6, its set's walk on its
 //!   `Movement Rate`; INFERRED that the rate is the chase speed); while it only walks a `Bone`
@@ -309,7 +309,13 @@ impl Sim {
                     continue;
                 };
                 let Some(times) = content.keys.get(creature, &on.state) else {
+                    // A state its set lacks, or keyless, applies nothing
+                    // (`CreatureKeys::runs`): its use is over.
                     *playing = None;
+                    if once {
+                        mind.ai.pace = 1.0;
+                        mind.ai.hold_turn(false);
+                    }
                     continue;
                 };
                 let elapsed = on.elapsed(now);

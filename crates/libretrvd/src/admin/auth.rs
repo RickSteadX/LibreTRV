@@ -1,7 +1,8 @@
 //! The admin methods of trvd's own accounts (`crate::identity`): tickets, the sign-up switch,
-//! invite and setup codes, and approving sign-ups, which `account.pending` lists beside the
+//! invite, setup and redeem codes, and approving sign-ups, which `account.pending` lists beside the
 //! refused Glyph logins under the token `signup-<account id>`.
 
+use libretrv_admin::operations::RedeemCreateParams;
 use libretrv_admin::results::{
     AccountSummary, AuthStatus, CodeInfo, CodeIssued, IssuedTicket, PendingLogin, RevokedTickets,
     TicketInfo,
@@ -22,6 +23,38 @@ use super::{Backend, JobError, admin_account, summary, timestamp};
 use crate::config::{AuthMode, KeyExchangeMode};
 use crate::identity::codes;
 use crate::identity::tickets::{self, Holder};
+use crate::world::host::Gift;
+
+/// The `$AdHocClaim_` text's end of a redeem code's item claim without its own (ours).
+const REDEEM_TEXT: &str = "SpecialCampaignItem";
+
+/// A code to make ([`Backend::make_code`]): what it is for and holds, and an admin's own redeem
+/// code; made when that is absent.
+struct Making {
+    kind: CodeKind,
+    account: Option<AccountId>,
+    uses: u32,
+    days: Option<u32>,
+    note: Option<String>,
+    inviter: Option<AccountId>,
+    claim: Option<String>,
+    chosen: Option<String>,
+}
+
+impl Making {
+    fn new(kind: CodeKind, uses: u32, days: Option<u32>) -> Self {
+        Self {
+            kind,
+            account: None,
+            uses,
+            days,
+            note: None,
+            inviter: None,
+            claim: None,
+            chosen: None,
+        }
+    }
+}
 
 /// The prefix of a waiting sign-up's token in `account.pending`.
 const SIGN_UP_TOKEN: &str = "signup-";
@@ -37,6 +70,7 @@ fn code_info(row: &CodeRow, now: OffsetDateTime) -> CodeInfo {
         id: row.id,
         kind: row.kind.as_str().to_owned(),
         account: row.account.map(admin_account),
+        inviter: row.inviter.map(admin_account),
         uses_left: row.uses_left,
         uses: row.uses,
         expires_at: row.expires_at.map(timestamp),
@@ -228,21 +262,22 @@ impl Backend {
         to_result(&listed.collect::<Vec<_>>())
     }
 
-    /// `invite.create`.
+    /// `invite.create`: an invite, its inviter's referrals counted from each account it signs up.
     pub(super) async fn invite_create(
         &self,
         actor: Actor,
         params: InviteCreateParams,
     ) -> Result<Value, AdminError> {
-        self.make_code(
-            actor,
-            CodeKind::Invite,
-            None,
-            params.uses,
-            params.days,
-            params.note,
-        )
-        .await
+        let inviter = match params.inviter {
+            Some(inviter) => Some(self.account_id(inviter).await?),
+            None => None,
+        };
+        let making = Making {
+            note: params.note,
+            inviter,
+            ..Making::new(CodeKind::Invite, params.uses, params.days)
+        };
+        self.make_code(actor, making).await
     }
 
     /// `account.setup_code`.
@@ -252,33 +287,78 @@ impl Backend {
         params: SetupCodeParams,
     ) -> Result<Value, AdminError> {
         let id = self.account_id(params.account).await?;
-        self.make_code(actor, CodeKind::Setup, Some(id), 1, params.days, None)
-            .await
+        let making = Making {
+            account: Some(id),
+            ..Making::new(CodeKind::Setup, 1, params.days)
+        };
+        self.make_code(actor, making).await
     }
 
-    async fn make_code(
+    /// `redeem.create`: a redeem code for a claim the world host gives and lists, checked first
+    /// as an admin's gift is (`WorldHost::gift_claim`).
+    pub(super) async fn redeem_create(
         &self,
         actor: Actor,
-        kind: CodeKind,
-        account: Option<AccountId>,
-        uses: u32,
-        days: Option<u32>,
-        note: Option<String>,
+        params: RedeemCreateParams,
     ) -> Result<Value, AdminError> {
-        let code = codes::new_code()
-            .map_err(|_| AdminError::internal("the system random source failed"))?;
-        let digest = codes::digest(&code)
-            .ok_or_else(|| AdminError::internal("a made code does not read back"))?;
-        let expires_at = code_end(OffsetDateTime::now_utc(), days);
+        let gift = match params.template {
+            Some(key) => Gift::Template(key),
+            None => {
+                let items = (params.items.iter())
+                    .map(|stack| (stack.item.as_str().to_owned(), stack.count))
+                    .collect();
+                Gift::AdHoc(super::adhoc_gift(
+                    items,
+                    params.text.as_deref(),
+                    REDEEM_TEXT,
+                )?)
+            }
+        };
+        let checked = gift.clone();
+        self.world(move |_, host| {
+            let checked = host.gift_claim(&checked, 0);
+            checked.map(drop).map_err(JobError::from)
+        })
+        .await?;
+        let claim = serde_json::to_string(&gift)
+            .map_err(|_| AdminError::internal("a redeem code's claim does not write"))?;
+        let chosen = params
+            .code
+            .as_deref()
+            .map(libretrv_admin::operations::redeem_code_text);
+        let making = Making {
+            note: params.note,
+            claim: Some(claim),
+            chosen: chosen.flatten(),
+            ..Making::new(CodeKind::Redeem, params.uses, params.days)
+        };
+        self.make_code(actor, making).await
+    }
+
+    async fn make_code(&self, actor: Actor, making: Making) -> Result<Value, AdminError> {
+        let code = match making.chosen {
+            Some(chosen) => chosen,
+            None => codes::new_code()
+                .map_err(|_| AdminError::internal("the system random source failed"))?,
+        };
+        let digest = match making.kind {
+            CodeKind::Redeem => codes::redeem_digest(&code),
+            CodeKind::Invite | CodeKind::Setup => codes::digest(&code),
+        };
+        let digest =
+            digest.ok_or_else(|| AdminError::internal("a made code does not read back"))?;
+        let expires_at = code_end(OffsetDateTime::now_utc(), making.days);
         let row = self
             .store(move |store| {
                 let made = NewCode {
-                    kind,
+                    kind: making.kind,
                     code: digest,
-                    account,
-                    uses,
+                    account: making.account,
+                    uses: making.uses,
                     expires_at,
-                    note: note.as_deref(),
+                    note: making.note.as_deref(),
+                    inviter: making.inviter,
+                    claim: making.claim.as_deref(),
                 };
                 Ok(store.auth().create_code(actor, &made)?)
             })

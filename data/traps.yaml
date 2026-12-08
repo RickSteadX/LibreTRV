@@ -83,4 +83,4 @@ kinds:
     below: 10                 # and this far down; FACT FUN_1405589b0
     drift: 0.1                # its bomb's speed along its front, from its bottom face's middle; FACT FUN_140558cd0
   157:                        # barricade; FACT: the exe runs nothing for it
-    behaviour: gate           # air when its dungeon is cleared (ours), or earlier when its part's quests end in the tower or a shadow dungeon (WEB BIO26)
+    behaviour: gate           # air when its dungeon is cleared (ours), or earlier when its part's quests end, in any dungeon (WEB BIO26)

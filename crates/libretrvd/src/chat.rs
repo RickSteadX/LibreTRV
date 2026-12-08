@@ -21,8 +21,9 @@
 //! | the trade channel, "Trade" (`/join trade`, Settings' "Join Trade Chat"; [`protocol::TRADE_CHANNEL`]) | every player in a world who joined it; no Mastery gate (ours, plan decision 9: a small server), a mute of the global channels mutes it too (ours) |
 //! | a club's channel the speaker's client was joined to (`crate::clubs`), when the speaker's rank holds Speak | every player in any world joined to that channel whose rank holds Listen ([`crate::clubs::chat_listeners`]); a speaker without Speak gets the refusal's line instead |
 //!
-//! A line on any other channel, and a line from a player in no world, is not relayed. A line is
-//! never logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
+//! A line on any other channel, and a line from a player in no world, is not relayed; one that
+//! repeats a line of the speaker's soon after is refused (`crate::chat_spam`). A line is never
+//! logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
 //!
 //! A whisper (`/whisper` and its aliases w, t and tell, FACT `FUN_1401f7e60`) is a line on
 //! [`protocol::WHISPER_CHANNEL`] with its addressee's name in `CHAT_MESSAGE` field 5: it goes to
@@ -1356,7 +1357,9 @@ pub(crate) async fn relay(
 }
 
 /// [`relay`]'s line to those who hear it; returns the speaker's copy, `None` for a line not
-/// relayed.
+/// relayed. A line that repeats one of the speaker's last relayed within data/chat_spam.yaml's
+/// `repeat.window_s` (`crate::chat_spam`) goes nowhere, and the speaker gets the system line of
+/// its `repeat.answer` instead (the accounts of `admin.chat_accounts` spared).
 pub(crate) async fn spread(
     shared: &Shared,
     session: &Session,
@@ -1371,6 +1374,13 @@ pub(crate) async fn spread(
         debug!("a chat line on a channel trvd does not relay");
         return None;
     };
+    if !shared.chat_accounts.contains(session.account.id) && session.repeats_line(text) {
+        debug!(session = session.id, "a chat line repeated; refused");
+        let refusal = crate::chat_spam::SpamRefusal::Repeated;
+        shared.telemetry.refused(&refusal);
+        let answer = &crate::chat_spam::data().repeat.answer;
+        return Some(protocol::keyed_system_line(session.id, answer, &[]));
+    }
     let account = session.account.id;
     let speaker = shared
         .host_of(account)
@@ -1461,6 +1471,7 @@ pub(crate) async fn spread(
         heard,
         "chat line relayed"
     );
+    session.keep_line(text);
     Some(protocol::player_line(
         session.id,
         &speaker.name,

@@ -2,7 +2,10 @@
 # Each value's source is the comment beside it: OBSERVED (the captures), FACT (the exe or the
 # install) or ours. The roster's order is the one !help lists; biomes.yaml names its mobs. A mob's
 # health and its stats 0, 1, 6 and 12 at birth are its tier's (mob_tiers.yaml, by zone level, role and
-# prefab); a roster `health` is a mob's own, which an admin's spawn outside a tiered world takes.
+# prefab); a roster row with `own_health` is born outside a tiered world (an admin's spawn) at its prefab's own
+# MaxHealth (0x0E stat 2, FACT the install).
+# A dungeon quest names its mob by `name_key` (as a large dungeon's boss `large_name_key`), each a key of the
+# install's languages, where `$` and its prefab's file's name is none or not its name (libretrv_world::WorldContent::mob_name).
 defaults:
   ability: abilities/npc/basic_attack_melee   # OBSERVED: slot 0 of S1's melee births
   attack_state: meleeattack                   # OBSERVED: key 2 of their 0x76
@@ -38,7 +41,7 @@ roster:
       cast_slow: 0.6                                           # OBSERVED
   # The dungeons' bosses (biomes.yaml's bosses), FACT prefabs, OBSERVED (aw capture, levels 0 to 13) as bosses but where
   # the comment says ours.
-  - {name: death_knight_boss, prefab: npc/biped_death_knight_boss}     # OBSERVED aw: undead lair and large dungeon boss
+  - {name: death_knight_boss, prefab: npc/biped_death_knight_boss, large_name_key: $biped_death_knight_boss2}  # OBSERVED aw: undead lair and large dungeon boss; WIKI its three-star name Champion of Doom, FACT the key
   - {name: mushroom_boss, prefab: npc/biped_mushroom_boss}             # OBSERVED aw: a highlands large dungeon's boss
   - {name: wight_king_boss, prefab: npc/biped_wight_king_boss}         # OBSERVED aw: tundra lair boss
   - {name: mushroom_cave_boss, prefab: npc/biped_mushroom_cave_boss, attack_state: throwattack}  # OBSERVED aw: highlands and undead lair boss; FACT throwerBasic
@@ -47,7 +50,7 @@ roster:
   - {name: candy_muffin_king_boss, prefab: npc/biped_candy_muffin_king_boss}  # OBSERVED aw: one birth in candy
   - {name: lavaman_boss, prefab: npc/biped_lavaman_boss}               # OBSERVED aw: dragon lair and large dungeon boss
   - {name: punchbot_boss, prefab: npc/punchbot_boss}                   # OBSERVED aw: neon city lair boss
-  - {name: trog_dinoboss, prefab: npc/trog_dinoboss}                   # OBSERVED aw: dino lair mini boss
+  - {name: trog_dinoboss, prefab: npc/trog_dinoboss, name_key: $dino_trog_dinoboss}  # OBSERVED aw: dino lair mini boss; WIKI Reptilian Tribal Shaman, FACT the key
   - {name: baleking_boss, prefab: npc/biped_baleking_boss}             # ours: not seen
   - {name: wraith_boneblade_boss, prefab: npc/wraith_boneblade_boss}   # OBSERVED aw: undead lair boss
   - {name: wraith_rimetalon_boss, prefab: npc/wraith_rimetalon_boss}   # OBSERVED aw: tundra lair boss
@@ -57,14 +60,14 @@ roster:
   - {name: beetle_jade_boss, prefab: npc/beetle_jade_boss}             # OBSERVED aw: spires lair boss
   - {name: pirate_captain_boss, prefab: npc/biped_pirate_captain_boss} # OBSERVED aw: isles large dungeon boss
   - {name: tail_shark_caster_boss, prefab: npc/biped_tail_shark_caster_boss, attack_state: shootattack}  # OBSERVED aw: isles large dungeon boss; FACT shooterBasic
-  - {name: fae_darkfae_queen_boss, prefab: npc/fae_darkfae_queen_boss, attack_state: shootattack}  # OBSERVED aw: fae lair boss; FACT shooterBasic
-  - {name: fae_darkfae_king_boss, prefab: npc/fae_darkfae_king_boss, attack_state: shootattack}    # OBSERVED aw: fae lair boss; FACT shooterBasic
+  - {name: fae_darkfae_queen_boss, prefab: npc/fae_darkfae_queen_boss, attack_state: shootattack, large_name_key: $fae_darkfae_queen_boss2}  # OBSERVED aw: fae lair boss; FACT shooterBasic; WIKI three-star Empress of Darkthicket
+  - {name: fae_darkfae_king_boss, prefab: npc/fae_darkfae_king_boss, attack_state: shootattack, large_name_key: $fae_darkfae_king_boss2}    # OBSERVED aw: fae lair boss; FACT shooterBasic; WIKI three-star Emperor of Darkthicket
   - {name: fae_wildfae_king_boss, prefab: npc/fae_wildfae_king_boss, attack_state: shootattack}    # OBSERVED aw: fae large dungeon boss; FACT shooterBasic
   - {name: pitcher_plant_boss, prefab: npc/pitcher_plant_boss}         # OBSERVED aw: fae lair boss
-  - {name: wraith_emberdrake_boss, prefab: npc/wraith_emberdrake_boss} # OBSERVED aw: dragon lair and large dungeon boss
+  - {name: wraith_emberdrake_boss, prefab: npc/wraith_emberdrake_boss, large_name_key: $wraith_emberdrake_boss2} # OBSERVED aw: dragon lair and large dungeon boss; WIKI three-star Elder Flamedrake
   - {name: robowraith_boss, prefab: npc/robowraith_boss}               # OBSERVED aw: neon city large dungeon boss
   - {name: punchbot_amperium_boss, prefab: npc/punchbot_amperium_boss} # OBSERVED aw: neon city large dungeon boss
-  - {name: quetzalcoatlus_amperium, prefab: npc/quetzalcoatlus_amperium}  # OBSERVED aw: neon city large dungeon boss
+  - {name: quetzalcoatlus_amperium, prefab: npc/quetzalcoatlus_amperium, name_key: $quetzalcoatlus_amperium_boss}  # OBSERVED aw: neon city large dungeon boss; WIKI Amperium Aerial Recon Drone, FACT the key
   - {name: dragonboss_eggkeeper_candy_world, prefab: npc/dragonboss_eggkeeper_candy_world}  # OBSERVED aw: candy, a world boss and a boss (FACT tag worldboss)
   # The dungeons' mini bosses (biomes.yaml's mini_bosses), FACT prefabs, OBSERVED aw as quest mini bosses.
   - {name: skeleton_viking_king, prefab: npc/biped_skeleton_viking_king}  # OBSERVED aw: undead viking open ground and mini boss
@@ -77,9 +80,9 @@ roster:
   - {name: beetle_golden, prefab: npc/beetle_golden}                   # OBSERVED aw: frontier and highlands
   - {name: candy_icecream_priest, prefab: npc/biped_candy_icecream_priest}  # OBSERVED aw: candy
   - {name: candy_muffin_king, prefab: npc/biped_candy_muffin_king}     # OBSERVED aw: candy
-  - {name: trog_apeboss, prefab: npc/trog_apeboss}                     # OBSERVED aw: dino
-  - {name: trog_birdboss, prefab: npc/trog_birdboss}                   # OBSERVED aw: dino
-  - {name: trog_frogboss, prefab: npc/trog_frogboss}                   # OBSERVED aw: dino
+  - {name: trog_apeboss, prefab: npc/trog_apeboss, name_key: $dino_trog_apeboss}       # OBSERVED aw: dino; WIKI Neanderthal Tribal Shaman, FACT the key
+  - {name: trog_birdboss, prefab: npc/trog_birdboss, name_key: $dino_trog_birdboss}     # OBSERVED aw: dino; WIKI Avian Tribal Shaman, FACT the key
+  - {name: trog_frogboss, prefab: npc/trog_frogboss, name_key: $dino_trog_frogboss}     # OBSERVED aw: dino; WIKI Amphibian Tribal Shaman, FACT the key
   # The open ground's and the dungeons' mobs, FACT prefabs: OBSERVED aw where the comment names the biome they were seen in
   # (open ground: its spawn layers' births; dungeon: its lairs' residents).
   - {name: mushroom, prefab: npc/biped_mushroom}               # OBSERVED: S1's and aw's highlands
@@ -136,10 +139,10 @@ roster:
   - {name: triceratops_ramwhite, prefab: npc/triceratops_ramwhite}      # OBSERVED aw: spires
   - {name: foxspirit_smoky, prefab: npc/foxspirit_smoky}                # OBSERVED aw: spires
   - {name: soulthief_jade, prefab: npc/soulthief_jade}                  # OBSERVED aw: spires
-  - {name: tail_dragoni_green, prefab: npc/biped_tail_dragoni_green}    # OBSERVED aw: spires world boss (FACT tag worldboss)
+  - {name: tail_dragoni_green, prefab: npc/biped_tail_dragoni_green, name_key: $biped_dragoni_green}  # OBSERVED aw: spires world boss (FACT tag worldboss); WIKI Jade Dragon Ogre, FACT the key
   - {name: tail_dragoni_purple, prefab: npc/biped_tail_dragoni_purple, attack_state: shootattack}  # OBSERVED aw: spires world boss; FACT shooterBasic
   - {name: tail_dragoni_blue, prefab: npc/biped_tail_dragoni_blue}      # OBSERVED aw: spires world boss
-  - {name: tail_dragoni_red, prefab: npc/biped_tail_dragoni_red}        # OBSERVED aw: spires large dungeon boss
+  - {name: tail_dragoni_red, prefab: npc/biped_tail_dragoni_red, name_key: $biped_dragoni_red}  # OBSERVED aw: spires large dungeon boss; WIKI Cinnabar Dragon Ogre, the spires' boss, FACT the key
   - {name: giant_terracotta, prefab: npc/giant_terracotta}              # OBSERVED aw: spires world boss (FACT tag worldboss)
   - {name: spider_robot, prefab: npc/spider_robot}                      # OBSERVED aw: neon city
   - {name: robot, prefab: npc/biped_robot}                              # OBSERVED aw: neon city
@@ -165,7 +168,7 @@ roster:
   - {name: trog_frog, prefab: npc/trog_frog}                            # OBSERVED aw: dino
   - {name: trog_dino, prefab: npc/trog_dino}                            # OBSERVED aw: dino
   - {name: trog_bird, prefab: npc/trog_bird}                            # OBSERVED aw: dino
-  - {name: trex_basic, prefab: npc/trex_basic}                          # OBSERVED aw: dino world boss (FACT tag worldboss)
+  - {name: trex_basic, prefab: npc/trex_basic, name_key: $dino_trex_boss_dungeon}  # OBSERVED aw: dino world boss (FACT tag worldboss); name ours, the install's one T. rex boss key (Tyrant Wrecks)
   - {name: diatryma_basic, prefab: npc/diatryma_basic}                  # OBSERVED aw: dino
   - {name: scissorhand_basic, prefab: npc/scissorhand_basic}            # OBSERVED aw: dino
   - {name: quetzalcoatlus_basic, prefab: npc/quetzalcoatlus_basic}      # OBSERVED aw: dino
@@ -280,25 +283,34 @@ roster:
   # The Daughter of the Moon's, born of a ranked impact (0x146 f1 1) as mobs: WIKI names, FACT prefabs.
   - {name: moon_pistol, prefab: npc/shadowtitan/luna_pistol}
   - {name: moon_disk, prefab: abilities/npc/shadowtitan/luna_hands_fling_sawblade}
-  # The piñatas a throw bears (lootboxes.yaml's pinatas): the items' names, FACT prefabs and health (0x0E MaxHealth).
-  - {name: spring_pinata, prefab: npc/pinata_spring, health: 20}
-  - {name: summer_pinata, prefab: npc/pinata_summer, health: 20}
-  - {name: autumn_pinata, prefab: npc/pinata_shadowseve, health: 20}
-  - {name: winter_pinata, prefab: npc/pinata_winter, health: 20}
-  - {name: party_animal, prefab: npc/pinata_basic, health: 20}
-  - {name: crystal_pinata, prefab: npc/pinata_crystal, health: 20}
-  - {name: romancing_pinata, prefab: npc/pinata_valentines, health: 20}
-  - {name: shamrockin_pinata, prefab: npc/pinata_stqubeslick, health: 20}
-  # The Bobble Pods a Bobble Pod's throw draws (lootboxes.yaml's pinatas): the item's name, FACT prefabs and health.
-  - {name: bobble_pod, prefab: npc/blastflower_gardening_popper_01, health: 20}
-  - {name: bobble_pod_a, prefab: npc/blastflower_gardening_popper_01_a, health: 20}
-  - {name: bobble_pod_b, prefab: npc/blastflower_gardening_popper_01_b, health: 20}
-  - {name: bobble_pod_c, prefab: npc/blastflower_gardening_popper_01_c, health: 20}
-  - {name: bobble_pod_d, prefab: npc/blastflower_gardening_popper_01_d, health: 20}
-  - {name: bobble_pod_e, prefab: npc/blastflower_gardening_popper_01_e, health: 20}
-  - {name: bobble_pod_f, prefab: npc/blastflower_gardening_popper_01_f, health: 20}
-  - {name: bobble_pod_g, prefab: npc/blastflower_gardening_popper_01_g, health: 20}
-  - {name: bobble_pod_h, prefab: npc/blastflower_gardening_popper_01_h, health: 20}
+  # The piñatas a throw bears (lootboxes.yaml's pinatas): the items' names, FACT prefabs, at their own health.
+  # Every creature a piñata item's throw bears needs its row here, or the throw is cancelled (lootbox::thrown_pinatas).
+  - {name: spring_pinata, prefab: npc/pinata_spring, own_health: true}
+  - {name: summer_pinata, prefab: npc/pinata_summer, own_health: true}
+  - {name: autumn_pinata, prefab: npc/pinata_shadowseve, own_health: true}
+  - {name: winter_pinata, prefab: npc/pinata_winter, own_health: true}
+  - {name: party_animal, prefab: npc/pinata_basic, own_health: true}
+  - {name: crystal_pinata, prefab: npc/pinata_crystal, own_health: true}
+  - {name: romancing_pinata, prefab: npc/pinata_valentines, own_health: true}
+  - {name: shamrockin_pinata, prefab: npc/pinata_stqubeslick, own_health: true}
+  - {name: starglint_pinata, prefab: npc/pinata_starbar, own_health: true}
+  - {name: curious_clubyata, prefab: npc/pinata_clubit, own_health: true}
+  - {name: primal_paragon_pinata, prefab: npc/pinata_prestige, own_health: true}
+  - {name: shadow_pinata, prefab: npc/pinata_shadow, own_health: true}
+  - {name: mastery_pinata, prefab: npc/pinata_mastery, own_health: true}
+  - {name: celebratory_pinata, prefab: npc/pinata_trove, own_health: true}
+  - {name: yaba_nata_pinata, prefab: npc/pinata_birdshadow, own_health: true}
+  - {name: pinzata, prefab: npc/events/2026/pinata_april2026, own_health: true}
+  # The Bobble Pods a Bobble Pod's throw draws (lootboxes.yaml's pinatas): the item's name, FACT prefabs, at their own health.
+  - {name: bobble_pod, prefab: npc/blastflower_gardening_popper_01, own_health: true}
+  - {name: bobble_pod_a, prefab: npc/blastflower_gardening_popper_01_a, own_health: true}
+  - {name: bobble_pod_b, prefab: npc/blastflower_gardening_popper_01_b, own_health: true}
+  - {name: bobble_pod_c, prefab: npc/blastflower_gardening_popper_01_c, own_health: true}
+  - {name: bobble_pod_d, prefab: npc/blastflower_gardening_popper_01_d, own_health: true}
+  - {name: bobble_pod_e, prefab: npc/blastflower_gardening_popper_01_e, own_health: true}
+  - {name: bobble_pod_f, prefab: npc/blastflower_gardening_popper_01_f, own_health: true}
+  - {name: bobble_pod_g, prefab: npc/blastflower_gardening_popper_01_g, own_health: true}
+  - {name: bobble_pod_h, prefab: npc/blastflower_gardening_popper_01_h, own_health: true}
   # The Sky Realm's islands' one hostile mob (OBSERVED, 51 seen; FACT the prefab, a meleeBasic with a 5-block search and
   # three moves); its numbers are mob_tiers.yaml's `fixed` row.
   - {name: radiant_giant, prefab: npc/giant_radiant}

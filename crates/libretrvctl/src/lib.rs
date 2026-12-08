@@ -55,9 +55,9 @@ use cli::{
     CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
     GoldenThreadCommand, ImportCommand, IncludeArg, InviteCommand, ItemCommand, LevelCommand,
     ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, MobCommand, ModCommand,
-    MuteChannelArg, OnOff, PuppetCommand, PvpCommand, ServerCommand, SignupArg, StoreCommand,
-    TelemetryCommand, TitlesCommand, TomeCommand, TradeCommand, WalletCommand, WorldCommand,
-    XpCommand,
+    MuteChannelArg, OnOff, PuppetCommand, PvpCommand, RedeemCommand, ServerCommand, SignupArg,
+    StoreCommand, TelemetryCommand, TitlesCommand, TomeCommand, TradeCommand, WalletCommand,
+    WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -546,17 +546,44 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Auth(AuthCommand::Sessions { account }) => {
             Request::AuthSessions(libretrv_admin::AuthSessionsParams { account })
         }
-        Command::Invite(InviteCommand::Create { uses, days, note }) => {
-            Request::InviteCreate(libretrv_admin::InviteCreateParams {
-                uses,
-                days: (days > 0).then_some(days),
-                note,
-            })
+        Command::Invite(InviteCommand::Create {
+            uses,
+            days,
+            note,
+            inviter,
+        }) => Request::InviteCreate(libretrv_admin::InviteCreateParams {
+            uses,
+            days: (days > 0).then_some(days),
+            note,
+            inviter,
+        }),
+        Command::Invite(InviteCommand::List) | Command::Redeem(RedeemCommand::List) => {
+            Request::InviteList
         }
-        Command::Invite(InviteCommand::List) => Request::InviteList,
-        Command::Invite(InviteCommand::Revoke { id }) => {
+        Command::Invite(InviteCommand::Revoke { id })
+        | Command::Redeem(RedeemCommand::Revoke { id }) => {
             Request::InviteRevoke(libretrv_admin::InviteRevokeParams { id })
         }
+        Command::Redeem(RedeemCommand::Create {
+            items,
+            template,
+            text,
+            uses,
+            days,
+            code,
+            note,
+        }) => Request::RedeemCreate(libretrv_admin::operations::RedeemCreateParams {
+            template,
+            items: items
+                .iter()
+                .map(|stack| stack_arg(stack))
+                .collect::<Result<_, _>>()?,
+            text,
+            uses,
+            days: (days > 0).then_some(days),
+            code,
+            note,
+        }),
         Command::Account(
             AccountCommand::SetupCode { account, days }
             | AccountCommand::PasswordReset { account, days },
@@ -1766,7 +1793,7 @@ fn print_result(
         Request::AuthSessions(_) => show(out, err, value, |out, list: &Vec<TicketInfo>| {
             render::tickets(out, list)
         }),
-        Request::InviteCreate(_) | Request::AccountSetupCode(_) => {
+        Request::InviteCreate(_) | Request::RedeemCreate(_) | Request::AccountSetupCode(_) => {
             show(out, err, value, render::code_issued)
         }
         Request::InviteList => show(out, err, value, |out, list: &Vec<CodeInfo>| {

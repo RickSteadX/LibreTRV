@@ -27,9 +27,7 @@ use std::sync::Arc;
 use libretrv_codec::RawMessage;
 use libretrv_content::binfab;
 use libretrv_content::tables::upgrade_station;
-use libretrv_content::tables::{
-    ItemCatalog, MasteryGrant, RecipeItem, Requirement, Station, StationBook,
-};
+use libretrv_content::tables::{ItemCatalog, MasteryGrant, RecipeItem, Station, StationBook};
 use libretrv_entity::{ComponentView, UpdateView, Val};
 use libretrv_store::{AccountId, Actor, Store};
 use libretrv_world::inventory::InventoryUpdate;
@@ -115,15 +113,12 @@ impl WorldHost {
             .unwrap_or_default();
         let (content, players) = (Arc::clone(self.registry.content()), self.entry.players());
         let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
-        let completed = |id: &str| super::golden_thread::completed(member, id);
-        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
-        let events =
-            (self.live_events.as_deref()).map(|events| events.at(self.registry.wall_ms(now)));
+        let wall = self.registry.wall_ms(now);
+        let (completed, tagged, host) = super::golden_thread::player_tests(member, &content, wall);
+        let events = (self.live_events.as_deref()).map(|events| events.at(wall));
         let scheduled = |event: &str, live_only| {
             (events.as_ref()).is_some_and(|events| events.holds(event, live_only))
         };
-        let wall = self.registry.wall_ms(now);
-        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
         let request = CraftRequest {
             recipe,
             count,

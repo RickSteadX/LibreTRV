@@ -26,10 +26,11 @@
 //!   refused as offline (`crate::chat`), its invites and joins as no such player.
 //! - **Spam reports** (`REPORT_SPAM`): an audit row `chat.report_spam` once per reported account
 //!   and session, no text kept (ours); answered `CHAT_ERROR` 5 `$ChatError_SpamReported` (FACT).
-//! - **Invites** (`InvitePlayer`): at most one per [`INVITE_GAP`] (ours; `WORLD_JOIN_RESULT` 3
-//!   with the seconds left); refused from a run, a coin game, a cornerstone or a tutorial
-//!   (`OnRequestDenied` 9), for a player not online, hidden or ignoring the inviter (3), one in do
-//!   not disturb (`WORLD_JOIN_RESULT` 4), one below the world's Power Rank or Light (1, 8).
+//! - **Invites** (`InvitePlayer`): at most one per data/chat_spam.yaml's `invites.gap_s` (WIKI,
+//!   the 3 ours; `WORLD_JOIN_RESULT` 3 with the seconds left); refused from a run, a coin game, a
+//!   cornerstone or a tutorial (`OnRequestDenied` 9), for a player not online, hidden or ignoring
+//!   the inviter (3), one in do not disturb (`WORLD_JOIN_RESULT` 4), one below the world's Power
+//!   Rank or Light (1, 8).
 //!   Otherwise the target gets `WORLD_INVITE`, which it may answer with a join within
 //!   [`INVITE_LIFETIME`] (ours), and the inviter `NotifyIniviteSent`.
 //! - **Joins** (`JoinPlayer`): of a friend or of a player whose invite the joiner holds, else
@@ -56,9 +57,6 @@ use crate::world::Instance;
 /// Most entries a list holds, friends, requests and ignores together (ours: no official limit
 /// was found).
 pub(crate) const MOST_ENTRIES: usize = 200;
-
-/// The least time between two invites of one session (ours).
-pub(crate) const INVITE_GAP: Duration = Duration::from_secs(3);
 
 /// How long an invite may be answered with a join (ours).
 pub(crate) const INVITE_LIFETIME: Duration = Duration::from_secs(300);
@@ -142,7 +140,7 @@ fn gate_of(instance: &Instance) -> Option<ZoneLevel> {
 }
 
 /// `session`'s player's session in a world when it is there and shows itself.
-fn shown_online(shared: &Shared, account: AccountId) -> Option<Arc<Session>> {
+pub(crate) fn shown_online(shared: &Shared, account: AccountId) -> Option<Arc<Session>> {
     shared
         .registry
         .in_world(account)
@@ -449,7 +447,7 @@ enum Refused {
 }
 
 /// The name `session`'s player goes by.
-async fn own_name(shared: &Shared, session: &Session) -> String {
+pub(crate) async fn own_name(shared: &Shared, session: &Session) -> String {
     let account = session.account.id;
     let label = session.account.label.clone();
     let named = shared
@@ -739,7 +737,7 @@ fn refused(
 }
 
 /// The online player named `name` other than `asker` who does not ignore it, and its name.
-async fn reachable(
+pub(crate) async fn reachable(
     shared: &Shared,
     asker: AccountId,
     name: &str,
@@ -781,7 +779,7 @@ pub(crate) async fn invite(
     if soon {
         return refused(shared, session, entity, JoinRefusal::TooSoon, true);
     }
-    lock(&session.social).next_invite = Some(now + INVITE_GAP);
+    lock(&session.social).next_invite = Some(now + crate::chat_spam::invite_gap());
     if restricted(instance.world.kind) {
         return refused(shared, session, entity, JoinRefusal::Restricted, true);
     }

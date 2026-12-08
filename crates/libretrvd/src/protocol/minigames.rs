@@ -8,7 +8,7 @@ use libretrv_content::binfab::{self, Field, Object, Value};
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 
 use super::claims::delta_update;
-use super::entities::entity_update;
+use super::entities::{CLASS_COMPONENT, entity_update};
 use super::events::net_event_message;
 use crate::world::content::ServiceEntity;
 use crate::world::net_event::{self, Param};
@@ -208,17 +208,28 @@ pub fn teams_service(id: u64, teams: &[Team]) -> Result<ServiceEntity, BuildErro
     Ok(service_at(id, TEAMS_SERVICE, "", &teams_of(teams)?))
 }
 
-/// A coin game's respawn rule: f0 0 at the origin, a respawn after 3 s (OBSERVED: s1 f0 3.0).
+/// A coin game's respawn rule: f0 0 at the origin, a respawn `after_s` seconds after a death
+/// (OBSERVED: s1 f0 3.0, data/minigames.yaml's `respawn_s`).
 ///
 /// # Errors
 ///
 /// [`BuildError`] as [`game_service`].
-pub fn respawn_body() -> Result<Vec<u8>, BuildError> {
+pub fn respawn_body(after_s: f64) -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(RESPAWN_COMPONENT)?;
     body.set_in(0, 0, Val::Int(0))?
         .set(3, Val::Floats(vec![0.0; 3]))?
-        .set_in(1, 0, Val::F64(3.0))?;
+        .set_in(1, 0, Val::F64(after_s))?;
     Ok(body.encode())
+}
+
+/// The key of the scoreboard row of the player of `account` (f4's key, the row's f11): the social
+/// id its entity carries (s1 f3, the local account id, at least 1). FACT: the client finds its own
+/// row by its entity's social id (103-457 `FUN_140738f60`, `[entity+0x530]` as f4's key; 103-475
+/// `0x14076b530`), and the personal score under the timer shows that row's f10 only (103-475
+/// `0x1402a2490`): with any other key the counter stays hidden.
+#[must_use]
+pub fn row_key(account: i64) -> u64 {
+    account.max(1).cast_unsigned()
 }
 
 /// A scoreboard row's change: the fields set, by number.
@@ -362,6 +373,24 @@ impl Board {
         }
         Ok((!delta.is_empty()).then(|| delta_update(service, &delta)))
     }
+}
+
+/// The own entity `own`'s slot types `slots` locked (0x14 f7 `{slot: {0: 1}}`; OBSERVED at a coin
+/// game's join, slots 1, 2 and 3). FACT, 103-457: the client disables the item its bar binds at a
+/// locked slot type (`FUN_1406460a0` reads f7, `FUN_140647da0` applies it) and keeps it so until
+/// the entry is gone; a new world's entity carries none.
+///
+/// # Errors
+///
+/// [`BuildError`] as [`game_service`].
+pub fn slot_locks(own: u64, slots: &[u64]) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(CLASS_COMPONENT)?;
+    for &slot in slots {
+        delta.insert_entry(7, slot, Val::Obj(Obj::new().with(0, Val::Int(1))))?;
+    }
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&delta);
+    Ok(entity_update(own, &[run.bytes()]))
 }
 
 /// `entity`'s team now `team` (OBSERVED: the own 0x0C f1 11 at a coin game's spawn).
@@ -509,8 +538,8 @@ pub fn minigame_stats(own: u64) -> RawMessage {
     stat_ranges(own, MINIGAME_RANGES)
 }
 
-/// `SetStatRescaler (ranges)` on the own entity `own`: [`MINIGAME_RANGES`] (OBSERVED) or
-/// [`PVP_RANGES`].
+/// `SetStatRescaler (ranges)` on the own entity `own`: [`MINIGAME_RANGES`] or [`PVP_RANGES`]; the
+/// server rescales its own sheet alike (`Registry::set_stat_rescaler`).
 #[must_use]
 pub fn stat_ranges(own: u64, ranges: i64) -> RawMessage {
     let id = net_event::STAT_RESCALER_COMPONENT_ID;
@@ -518,10 +547,10 @@ pub fn stat_ranges(own: u64, ranges: i64) -> RawMessage {
     net_event_message(own, net_event::SET_STAT_RESCALER, &ranges, id)
 }
 
-/// The minigame's stat ranges, `SetStatRescaler`'s 2 (OBSERVED, a coin game).
+/// The minigame's stat ranges, `SetStatRescaler`'s 2 (OBSERVED, a coin game; FACT
+/// `FUN_14072f450`: `minigame`).
 pub const MINIGAME_RANGES: i64 = 2;
-/// The PvP stat ranges, 1 (INFERRED: the client loads pvp's ranges before the minigame's,
-/// `FUN_14081cb20`).
+/// The PvP stat ranges, 1 (FACT `FUN_14072f450`: `pvp`).
 pub const PVP_RANGES: i64 = 1;
 
 #[cfg(test)]
@@ -535,9 +564,10 @@ mod tests {
         game_service(43, "poi/a_map", [3.0, 105.0, 20.0, 60.0]).unwrap();
         scoreboard_service(46, "minigame_collect_a", COIN_BOARD).unwrap();
         teams_body(&COIN_TEAMS).unwrap();
-        respawn_body().unwrap();
+        respawn_body(3.0).unwrap();
         game_state(43, State::Playing).unwrap();
         team_change(70, GAME_TEAM).unwrap();
+        slot_locks(70, &[1, 2, 3]).unwrap();
         in_match(70, true).unwrap();
         let row = Row::joined(70, 70, "Tester", 7.5).scored(6, &[(2, 1), (3, 1)]);
         let board = Board::default()

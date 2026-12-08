@@ -686,6 +686,37 @@ impl From<StoreError> for JobError {
     }
 }
 
+impl From<GiftRefusal> for JobError {
+    fn from(refusal: GiftRefusal) -> Self {
+        match refusal {
+            GiftRefusal::Store(error) => Self::Store(error),
+            GiftRefusal::NoItem => Self::Items(InventoryRefusal::UnknownItem),
+            refusal => Self::Refused(refusal.to_string()),
+        }
+    }
+}
+
+/// An admin's ad-hoc claim of `items`, its text the `$AdHocClaim_` one of `text` (`default` when
+/// none is asked), one of [`crate::protocol::GIFT_TEXTS`]: `claims.grant`, `claims.grant_all` and
+/// `redeem.create`.
+fn adhoc_gift(
+    items: Vec<(String, u32)>,
+    text: Option<&str>,
+    default: &str,
+) -> Result<AdHoc, AdminError> {
+    let text = text.unwrap_or(default);
+    if !crate::protocol::GIFT_TEXTS.contains(&text) {
+        let texts = crate::protocol::GIFT_TEXTS.join(", ");
+        return Err(AdminError::invalid_params(format!(
+            "text must be one of {texts}"
+        )));
+    }
+    Ok(AdHoc {
+        items,
+        text: format!("$AdHocClaim_{text}"),
+    })
+}
+
 /// The profession `name` names, case and underscores aside, and the game's name for it
 /// (`KProfession`).
 fn profession_named(name: &str) -> Option<(i64, &'static str)> {
@@ -1634,6 +1665,7 @@ impl Backend {
             Request::InviteCreate(params) => self.invite_create(actor, params).await,
             Request::InviteList => self.invite_list().await,
             Request::InviteRevoke(params) => self.invite_revoke(actor, params).await,
+            Request::RedeemCreate(params) => self.redeem_create(actor, params).await,
             Request::AccountSetupCode(params) => self.setup_code(actor, params).await,
             Request::AccountPending => self.pending().await,
             Request::AccountAllowPending(params)
@@ -2396,36 +2428,16 @@ impl Backend {
             }
             Request::ClaimsGrant(params) => {
                 let id = self.account_id(params.account).await?;
-                let text = params.text.as_deref().unwrap_or("GiftFromTrove");
-                if !crate::protocol::GIFT_TEXTS.contains(&text) {
-                    let texts = crate::protocol::GIFT_TEXTS.join(", ");
-                    return Err(AdminError::invalid_params(format!(
-                        "text must be one of {texts}"
-                    )));
-                }
-                let gift = match (params.key, params.item) {
-                    (Some(key), _) => Gift::Template(key),
-                    (None, item) => Gift::AdHoc(AdHoc {
-                        items: item
-                            .into_iter()
-                            .map(|item| (item.as_str().to_owned(), params.count.unwrap_or(1)))
-                            .collect(),
-                        text: format!("$AdHocClaim_{text}"),
-                    }),
-                };
+                let count = params.count.unwrap_or(1);
+                let items = (params.item.iter())
+                    .map(|item| (item.as_str().to_owned(), count))
+                    .collect();
+                let adhoc = adhoc_gift(items, params.text.as_deref(), "GiftFromTrove")?;
+                let gift = params.key.map_or(Gift::AdHoc(adhoc), Gift::Template);
                 let report = self
                     .for_account(id, move |store, host| {
                         let account = label(&existing(store, id)?);
-                        let online =
-                            host.give_gift(store, actor, id, gift).map_err(
-                                |refusal| match refusal {
-                                    GiftRefusal::Store(error) => JobError::Store(error),
-                                    GiftRefusal::NoItem => {
-                                        JobError::Items(InventoryRefusal::UnknownItem)
-                                    }
-                                    refusal => JobError::Refused(refusal.to_string()),
-                                },
-                            )?;
+                        let online = host.give_gift(store, actor, id, gift)?;
                         Ok(libretrv_admin::results::ClaimGranted { account, online })
                     })
                     .await?;

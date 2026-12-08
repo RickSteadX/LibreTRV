@@ -43,6 +43,7 @@ mod power_rank;
 mod progression;
 mod recipes;
 mod shots;
+mod stat_ranges;
 mod stations;
 mod swing;
 mod throw_points;
@@ -61,9 +62,9 @@ pub use abilities::{
     AbilityUse, AbilityUses, BRAIN_CLASSES, FAN_USE, FINDER_CLASSES, Fan, IGNORED,
     INLINE_EFFECT_CLASSES, ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE,
     Launcher, MINION_KINDS, MULTISHOT_USE, Melee, Multishot, MultishotRow,
-    NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT, RUN,
-    RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter,
-    Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse, UseKind,
+    NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT,
+    REVIVER_USE, RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SPAWN_PLACES, SUMMON_USE,
+    SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse, UseKind,
 };
 pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
 pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
@@ -112,7 +113,9 @@ pub use class_gear::{
     ArmorStat, AttachPoint, ClassGear, ParagonRewards, class_gear, load_class_gear,
 };
 pub use club_levels::{CLUB_LEVELS_PATH, ClubLevelRow, ClubLevels};
-pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer};
+pub use converter::{
+    BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer, Cells, PutBlock,
+};
 pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
 };
@@ -163,6 +166,7 @@ pub use effects::{
     SLOT_HIDE_COMPONENT, SlotHide, SlotSwap,
 };
 pub use effects::{COOLDOWN_WATCH_COMPONENT, NO_RIDE_COMPONENT, SAVE_BLOCK_COMPONENT};
+pub use effects::{CRIT_ON_TAGS_COMPONENT, CritOnTags, TELEPORT_EFFECT_COMPONENT};
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{
     DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, Pull, TAUNT_COMPONENT,
@@ -217,9 +221,9 @@ pub use keys::{
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use leaderboards::{Board, BoardSource, LEADERBOARDS_PATH, LeaderboardTable};
 pub use look::{
-    ClassLook, EffectMappings, HEAD_POINTS, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR,
-    SecondarySkin, Skin, SkinBody, SkinPart, Skins, SoundMapping, class_effects, class_look,
-    load_skins, secondary_skin, skin,
+    ClassHead, ClassLook, EffectMappings, HEAD_POINTS, HEADS_PATH, ParticleMapping,
+    SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin, SkinBody, SkinPart, Skins, SoundMapping,
+    class_effects, class_heads, class_look, load_skins, secondary_skin, skin,
 };
 pub use loot::{
     AppearanceGroup, AppearancePool, AppearancePools, DAILY_BONUS_PATH, DailyBonuses, LOOT_DIR,
@@ -257,6 +261,7 @@ pub use recipes::{
     Requirement, collection_groups,
 };
 pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTimes};
+pub use stat_ranges::{STAT_RANGE_PATHS, StatRange, StatRanges};
 pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
     PROGRESSION_BENCH_COMPONENT, ProfessionTier, Professions, REFILLER_COMPONENT, Refiller,

@@ -1517,7 +1517,7 @@ fn a_node_is_one_of_its_zones_kinds() {
 
 /// The biomes' names the made-up kits are named by, one kit each.
 const MADE_UP_KIT_NAMES: [&str; 9] = [
-    "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "treefort",
+    "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "rainbow",
 ];
 
 /// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on

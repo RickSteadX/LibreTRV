@@ -24,8 +24,11 @@
 //! A coin goes to a player whose feet come within data's `reach` of its cell between two of its
 //! movement updates while the game plays ([`libretrv_world::minigame::touches`]): once per player,
 //! never back (OBSERVED: 117 pickups over 94 cells, 23 taken by both players). Its cell's new
-//! block entity goes to every player of the world (the coin goes for its taker alone), its points
-//! to the taker's row and the team's score.
+//! block entity goes to every player of the world (the coin goes for its taker alone) and stays
+//! in the world, so every column sent after carries it
+//! ([`libretrv_world::Registry::set_body`]): a client drops the columns past its draw distance
+//! and is sent them again as its player comes back. Its points go to the taker's row and the
+//! team's score.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -61,10 +64,14 @@ const PORTAL_RISE: i32 = 8;
 #[derive(Debug, Clone)]
 struct Player {
     entity: u64,
+    /// Its scoreboard row's key ([`wire::row_key`]).
+    key: u64,
     score: i64,
     counts: BTreeMap<u32, i64>,
     /// Where its last movement update had it, `None` until one after its spawn.
     last: Option<[f32; 3]>,
+    /// When the server brings it back from its death ([`WorldHost::minigame_died`]).
+    respawns: Option<Instant>,
 }
 
 /// What comes next in a game's course, after its lobby (module docs).
@@ -124,6 +131,8 @@ pub(super) struct Game {
     /// Who took each coin, by its index, the takers' entity ids.
     takers: Vec<Vec<u64>>,
     spawns: Vec<[f32; 3]>,
+    /// The conveyance kinds its map bars, a bit each ([`minigame::map_barred_rides`]).
+    pub(super) barred: u8,
     game_service: u64,
     board: u64,
     state: State,
@@ -146,6 +155,7 @@ impl Game {
             takers: vec![Vec::new(); coins.len()],
             coins,
             spawns,
+            barred: minigame::ALL_RIDES,
             game_service: 0,
             board: 0,
             state: State::Lobby,
@@ -239,6 +249,7 @@ impl WorldHost {
         if spawns.is_empty() {
             spawns.push(centre_top(&pads, offset));
         }
+        let barred = minigame::map_barred_rides(&pads);
         let pads = pads.arriving_at(spawns[0]);
         let coins = minigame::coins(&pads);
         let id = self
@@ -269,6 +280,7 @@ impl WorldHost {
         let made = Game {
             game_service,
             board,
+            barred,
             ..Game::new(run, game.thresholds.clone(), coins, spawns)
         };
         self.games.insert(id, made);
@@ -312,8 +324,9 @@ impl WorldHost {
     }
 
     /// `session`'s player has loaded a coin game's world: its row on the scoreboard, the
-    /// scoreboard's flags hidden and the minigame's stats (OBSERVED at the join), at a spawn tag,
-    /// and the lobby's line; the first arrival starts the lobby.
+    /// scoreboard's flags hidden, the minigame's stats, its rides barred and data's
+    /// `locked_slots` locked (OBSERVED at the join), at a spawn tag, and the lobby's line; the
+    /// first arrival starts the lobby. Its row's key is its social id ([`wire::row_key`]).
     pub(super) fn minigame_joined(&mut self, session: SessionId) {
         let world = self.registry.world_of(session);
         let Some(world) = world.filter(|world| self.games.contains_key(world)) else {
@@ -328,9 +341,10 @@ impl WorldHost {
         };
         let now = Instant::now();
         let clock = self.clock_at(world, now);
-        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+        let Some(member) = self.members.get(&session) else {
             return;
         };
+        let (account, inbox) = (member.account, member.inbox.clone());
         let Some((entity, name)) = self.shown_owner(account) else {
             return;
         };
@@ -344,26 +358,37 @@ impl WorldHost {
         game.next_waiting
             .get_or_insert(now + Duration::from_secs_f64(data.waiting_every_s));
         let spawn = game.spawns[game.players.len() % game.spawns.len()];
+        let key = wire::row_key(account.0);
         let player = Player {
             entity,
+            key,
             score: 0,
             counts: BTreeMap::new(),
             last: None,
+            respawns: None,
         };
         game.players.insert(session, player);
         let short = data.capacity.saturating_sub(game.players.len());
-        let (board, state) = (game.board, game.state);
+        let (board, state, barred) = (game.board, game.state, game.barred);
         let starts_clock = clock + starts.saturating_duration_since(now).as_secs_f64();
-        let row = Board::default().insert(entity, Row::joined(entity, entity, &name, clock));
+        let row = Board::default().insert(key, Row::joined(entity, key, &name, clock));
         let mut own = vec![
             wire::hide_flag_scores(board),
             wire::minigame_stats(entity),
-            protocol::teleport_to(entity, spawn),
+            protocol::no_ride_update(entity, barred),
         ];
+        match wire::slot_locks(entity, &data.locked_slots) {
+            Ok(locks) => own.push(locks),
+            Err(error) => error!(%error, "a coin game's slot locks could not be built"),
+        }
+        own.push(protocol::teleport_to(entity, spawn));
         if state == State::Lobby {
             own.push(wire::waiting(entity, short, starts_clock));
         }
+        inbox.bar_rides(barred);
         self.deliver_frame(session, own, Delivery::Reliable);
+        self.registry
+            .set_stat_rescaler(session, wire::MINIGAME_RANGES);
         self.send_burst(session, spawn);
         match row.update(board) {
             Ok(Some(update)) => self.tell_game(world, &[update]),
@@ -387,7 +412,7 @@ impl WorldHost {
         };
         let board = game.board;
         let row = Row::default().with(3, libretrv_entity::Val::Bool(false));
-        let update = Board::default().patch(player.entity, row).update(board);
+        let update = Board::default().patch(player.key, row).update(board);
         let others: Vec<SessionId> = game.players.keys().copied().collect();
         if let Ok(Some(update)) = update {
             for other in others {
@@ -405,6 +430,48 @@ impl WorldHost {
         for session in sessions {
             self.deliver_frame(session, frame.to_vec(), Delivery::Reliable);
         }
+    }
+
+    /// Whether `session`'s player is in a coin game whose data locks the slot type its bar binds
+    /// `path` at (data's `locked_slots`; [`wire::slot_locks`] at the join): its begin is refused
+    /// as one off the bar.
+    pub(super) fn slot_locked(&self, session: SessionId, path: &str) -> bool {
+        let Some(minigames) = &self.minigames else {
+            return false;
+        };
+        let world = self.registry.world_of(session);
+        let playing = world.is_some_and(|world| {
+            (self.games.get(&world)).is_some_and(|game| game.players.contains_key(&session))
+        });
+        let slot = playing.then(|| self.bar_slot_type(session, path)).flatten();
+        slot.and_then(|slot| u64::try_from(slot).ok())
+            .is_some_and(|slot| minigames.data.locked_slots.contains(&slot))
+    }
+
+    /// `session`'s player died in its coin game (a fall out of the map, `libretrv_world`'s
+    /// `void_rescue`): its death shows no respawn screen, and the server brings it back at the
+    /// world's spawn, a spawn tag, after the respawn rule's wait (data's `respawn_s`)
+    /// ([`WorldHost::follow_game`]; OBSERVED, the captured game's deaths: `ShowDeathUI (false)`,
+    /// then `PlayerSpawned`, `TeleportTo` a spawn tag and `OnPlayerResurrect`).
+    pub(super) fn minigame_died(&mut self, session: SessionId) {
+        let Some(world) = self.registry.world_of(session) else {
+            return;
+        };
+        let Some(minigames) = self.minigames.clone() else {
+            return;
+        };
+        let Some(player) = (self.games.get_mut(&world)).and_then(|g| g.players.get_mut(&session))
+        else {
+            return;
+        };
+        let after = Duration::from_secs_f64(minigames.data.respawn_s);
+        player.respawns = Some(Instant::now() + after);
+        let entity = player.entity;
+        self.deliver_frame(
+            session,
+            vec![wire::death_ui(entity, false)],
+            Delivery::Reliable,
+        );
     }
 
     /// `session`'s player moved to `at`: in a coin game that plays, the coins it touched on the
@@ -435,7 +502,7 @@ impl WorldHost {
             .fold(0.0, f32::max);
         let from = if span > LONGEST_SWEEP { at } else { from };
         let near = span.min(LONGEST_SWEEP) + data.reach.across + data.reach.below + 1.0;
-        let entity = player.entity;
+        let (entity, key) = (player.entity, player.key);
         let mut taken = Vec::new();
         for (index, coin) in game.coins.iter().enumerate() {
             let far = (0..3).any(|axis| (coin.cell[axis] as f32 - from[axis]).abs() > near);
@@ -464,11 +531,16 @@ impl WorldHost {
         let counts: Vec<(u32, i64)> = player.counts.iter().map(|(&v, &n)| (v, n)).collect();
         let row = Row::default().scored(player.score, &counts);
         let board = Board::default()
-            .patch(entity, row)
+            .patch(key, row)
             .team_score(GAME_TEAM, game.team_score())
             .update(game.board);
         let sessions: Vec<SessionId> = game.players.keys().copied().collect();
         let changes = coin_changes(&bodies);
+        // Kept in the world, so a column sent again shows it taken (module docs).
+        for ([x, y, z], body) in bodies {
+            self.registry
+                .set_body(world, BlockPos::new(x, y, z), body.into());
+        }
         for to in sessions {
             self.send_map(to, changes.clone(), Delivery::Reliable);
             if let Ok(Some(board)) = &board {
@@ -602,8 +674,23 @@ impl WorldHost {
             let sync = wire::sync_timer(game.board, clock);
             lines.extend(game.players.keys().map(|&s| (s, sync.clone())));
         }
+        let due = (game.players.iter_mut())
+            .filter(|(_, player)| player.respawns.is_some_and(|at| at <= now));
+        let due: Vec<(SessionId, u64)> = due
+            .map(|(&session, player)| {
+                player.respawns = None;
+                (session, player.entity)
+            })
+            .collect();
         for (session, line) in lines {
             self.deliver_frame(session, vec![line], Delivery::Reliable);
+        }
+        for (session, entity) in due {
+            // A client that asked first is back already.
+            if let Ok(events) = self.registry.respawn(session, now) {
+                self.tell_game(world, &[wire::player_spawned(entity)]);
+                self.route(events, None);
+            }
         }
         loop {
             let Some(game) = self.games.get_mut(&world) else {
@@ -635,6 +722,7 @@ impl WorldHost {
         let entities: Vec<(SessionId, u64)> = (game.players.iter())
             .map(|(&session, player)| (session, player.entity))
             .collect();
+        let keys: Vec<u64> = game.players.values().map(|player| player.key).collect();
         let (service, board) = (game.game_service, game.board);
         let state = |state: State| wire::game_state(service, state).ok();
         let mut all = Vec::new();
@@ -659,18 +747,20 @@ impl WorldHost {
                 game.state = State::Spawned;
                 all.extend(state(State::Ready));
                 let coins = i64::try_from(game.coins.len()).unwrap_or(0);
-                let ready = (entities.iter()).fold(Board::default(), |board, &(_, e)| {
-                    board.patch(e, Row::default().with(19, libretrv_entity::Val::Int(coins)))
+                let ready = (keys.iter()).fold(Board::default(), |board, &key| {
+                    board.patch(
+                        key,
+                        Row::default().with(19, libretrv_entity::Val::Int(coins)),
+                    )
                 });
                 all.extend(ready.update(board).ok().flatten());
                 all.extend(state(State::Spawned));
-                let teamed =
-                    (entities.iter()).fold(Board::default().team(GAME_TEAM), |board, &(_, e)| {
-                        board.patch(
-                            e,
-                            Row::default().with(1, libretrv_entity::Val::I64(GAME_TEAM)),
-                        )
-                    });
+                let teamed = (keys.iter()).fold(Board::default().team(GAME_TEAM), |board, &key| {
+                    board.patch(
+                        key,
+                        Row::default().with(1, libretrv_entity::Val::I64(GAME_TEAM)),
+                    )
+                });
                 all.extend(teamed.update(board).ok().flatten());
                 for (index, &(session, entity)) in entities.iter().enumerate() {
                     all.extend(wire::team_change(entity, GAME_TEAM).ok());
@@ -696,8 +786,11 @@ impl WorldHost {
                 game.next_sync = Some(now + Duration::from_secs_f64(data.sync_every_s));
                 all.extend(state(State::Playing));
                 all.extend(entities.iter().map(|&(_, e)| wire::begin_game(e)));
-                let begun = (entities.iter()).fold(Board::default(), |board, &(_, e)| {
-                    board.patch(e, Row::default().with(13, libretrv_entity::Val::F64(clock)))
+                let begun = (keys.iter()).fold(Board::default(), |board, &key| {
+                    board.patch(
+                        key,
+                        Row::default().with(13, libretrv_entity::Val::F64(clock)),
+                    )
                 });
                 let ends = clock + data.play_s;
                 all.extend(begun.timer(Some(ends)).update(board).ok().flatten());
@@ -750,7 +843,7 @@ impl WorldHost {
                 .with(17, libretrv_entity::Val::Int(1))
                 .with(18, libretrv_entity::Val::Int(level))
                 .with(21, libretrv_entity::Val::Bool(true));
-            ended = ended.patch(player.entity, row);
+            ended = ended.patch(player.key, row);
             paid.push((session, reached, player.score));
         }
         match ended.update(board) {
@@ -843,9 +936,11 @@ mod tests {
         game.promised.remove(&AccountId(1));
         let player = Player {
             entity: 1,
+            key: 1,
             score: 0,
             counts: BTreeMap::new(),
             last: None,
+            respawns: None,
         };
         game.players.insert(SessionId(1), player);
         assert!(!promise(&mut game, 11, now), "still full");

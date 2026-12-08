@@ -270,7 +270,7 @@ fn two_level_zones_stand_lairs_on_both_levels_and_upper_ones_on_their_plates() {
         );
     }
     // Elsewhere lairs stand on the ground: a two-level shape in zones of one level on the map.
-    let one = two_level_ground(0, 31).with_dungeons(made_up_kits_named(&["castle", "treefort"]));
+    let one = two_level_ground(0, 31).with_dungeons(made_up_kits_named(&["castle", "rainbow"]));
     let mapped = one.mapped_dungeons();
     assert!(mapped.len() >= 5, "{}", mapped.len());
     assert!(mapped.iter().all(|(_, dungeon)| !dungeon.upper()));

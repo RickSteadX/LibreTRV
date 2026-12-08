@@ -23,8 +23,8 @@ next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open
 left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
 spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
 # OBSERVED: the 19 saved Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
-# adventure world's draw (ours); the rule that there a kit's barricades open when the elites at its quest spots
-# die (libretrv_world::traps) holds for one an admin places by name.
+# adventure world's draw (ours); one an admin places by name opens a part's barricades when the elites at its quest
+# spots die, as every adventure dungeon does (libretrv_world::traps).
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,
@@ -32,6 +32,10 @@ kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdu
        shadowdungeon_tree, shadowdungeon_underthesea, shadowdungeon_titan]
 # WIKI ST: the five "Normal floor types", the first skulls' waves: 6 mobs, then 2 mini bosses. The prefabs are
 # INFERRED from the wiki's names through their trophies' names.
+# Remnant (owner, 2026-12-08): the removed Shadow Arena's other four assaults, FACT quest ids
+# shadow_dungeon_assault_{dragon_ice, giant_shadow_boss, golem_shadow, observer_shadow}, with tower bosses
+# dragon_ice_boss (Dracolich Lord), giant_shadow, golem_shadow_boss and observer_boss. No original blueprint is left
+# to host them, so they are not floor types. They wait here until one surfaces.
 floor_types:
   - mobs: {npc/spider_shadow: 2, npc/biped_shadow: 4}
     mini_bosses: {npc/shadow_knight: 2}

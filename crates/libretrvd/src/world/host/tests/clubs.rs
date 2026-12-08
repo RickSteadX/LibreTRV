@@ -147,7 +147,7 @@ fn join_told(
         started: None,
     };
     let told = f.host.join(&mut f.store, join).unwrap();
-    f.host.client_loaded(SessionId(session));
+    f.host.client_loaded(&mut f.store, SessionId(session));
     (reader, told)
 }
 
@@ -300,6 +300,15 @@ fn a_visitor_enters_builds_nothing_and_is_kept_out_once_blocked() {
     let book = clubs.read().unwrap();
     assert_eq!(crate::slash::club_named(&book, " zq CREW "), Some(club));
     assert_eq!(crate::slash::club_named(&book, "Zq"), None);
+    drop(book);
+    // By its world's text ID too.
+    let text = Command::SetWorldTextId {
+        club,
+        text: "zqbase".to_owned(),
+    };
+    ask(&mut f, master, text);
+    let book = clubs.read().unwrap();
+    assert_eq!(crate::slash::club_named(&book, " ZQBASE "), Some(club));
     drop(book);
     let blocked = Command::Block {
         club,
@@ -1651,6 +1660,127 @@ fn board_1100_ranks_clubs_by_their_top_fifty_power_ranks() {
     );
 }
 
+/// Club Power Rank's weekly contest (data/leaderboards.yaml) pays its tier, the "Club Leader
+/// Aquamarine" claim, once the week ends to a member whose primary club placed within the cut,
+/// and to no one who holds only an invite or joined after the end. Contests on for three weeks,
+/// the week that ended before a join pays, the two before it, never kept, do not.
+#[test]
+fn the_club_power_rank_contest_pays_the_members_of_its_placed_clubs() {
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
+    use libretrv_content::tables::{Board, BoardSource, Claim, Claims, LeaderboardTable};
+    use libretrv_entity::ObjectBuilder;
+    const WEDNESDAY: i64 = 1_793_793_600_000;
+    const MONDAY: i64 = 1_794_222_000_000;
+    const KEY: &str = "club_leaderboard_title";
+    let board = |id, reset, source| Board {
+        id,
+        name: String::new(),
+        reset,
+        contest_only: false,
+        tracking: 0,
+        source,
+    };
+    let classes =
+        (0..18).map(|class| board(1000 + class, 0, BoardSource::PowerRankClass { class }));
+    let mut boards: Vec<Board> = classes.collect();
+    boards.push(board(1100, 0, BoardSource::ClubPowerRank));
+    // A weekly board, whose period's end the contests pay at, as the install's do.
+    let metric = libretrv_content::tables::player_metric("TotalPrestigeLevels").unwrap();
+    let weekly = board(50000, 2, BoardSource::PlayerMetric { metric });
+    boards.push(Board {
+        tracking: 1,
+        ..weekly
+    });
+    let mut content = (*tables::placeholder()).clone();
+    content.leaderboards = LeaderboardTable {
+        boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+    };
+    let claim = Claim {
+        kind: "ClaimPrefab".into(),
+        object: ObjectBuilder::new("claimprefab").unwrap().encode(),
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([(KEY.to_owned(), claim)]);
+    let (mut f, [master, member, _], crew, _, _) = clubs_fixture_over(Arc::new(content));
+    let invited = f.account("Zqinvited");
+    let late = f.account("Zqlate");
+    let joined = |account, rank, joined_at| {
+        libretrv_store::ClubChange::Member(MemberRow {
+            club: crew,
+            account,
+            name: None,
+            rank,
+            joined_at,
+            join_chat: true,
+            position: 3,
+            primary: rank > 1,
+            power_rank: 0,
+            last_online: None,
+        })
+    };
+    let changes = [
+        joined(invited, 1, 1_000),
+        joined(late, 4, MONDAY / 1_000 + 1),
+    ];
+    f.store
+        .clubs()
+        .write(Actor::server(), None, &changes)
+        .unwrap();
+    let ranks = [(member, 250.0), (invited, 9_000.0), (late, 9_000.0)];
+    let stored: Vec<_> = (ranks.into_iter())
+        .map(|(account, score)| {
+            let row = libretrv_store::Score {
+                board: 1001,
+                period_ends: 0,
+                score,
+                at: 1,
+            };
+            (account, vec![row])
+        })
+        .collect();
+    f.store.metrics().upsert(&[], &stored).unwrap();
+    let data = f.host.registry().content().data.clubs().clone();
+    let book = Book::load(&mut f.store, data).unwrap();
+    *f.host.clubs.as_ref().unwrap().write().unwrap() = book;
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), WEDNESDAY - 21 * 86_400_000);
+    let content = Arc::clone(f.host.registry().content());
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), &content, &players);
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
+    let contests = Contests::load(&content.leaderboards, &content.claims, |_| None);
+    assert_eq!(contests.boards(), BTreeSet::from([1100]), "listed weekly");
+    f.host.set_contests(&mut f.store, Some(Arc::new(contests)));
+    f.host.registry.set_wall_clock(Instant::now(), WEDNESDAY);
+    let joined = [(MEMBER, member), (CAPTAIN, invited), (VISITOR, late)];
+    for (session, account) in joined {
+        let (mut to, _) = f.join(session, account, 40 + session);
+        drain(&mut to);
+    }
+    let at = |f: &mut Fixture, ms| {
+        f.host.registry.set_wall_clock(Instant::now(), ms);
+        for _ in 0..4 {
+            f.host.think(&mut f.store, Instant::now());
+        }
+    };
+    at(&mut f, MONDAY + 1_000);
+    let paid = |f: &mut Fixture, account| {
+        let rows = f.store.claims().list(account).unwrap().into_iter();
+        rows.filter_map(|row| row.template).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paid(&mut f, member),
+        [KEY],
+        "the last week alone, then the grace"
+    );
+    at(&mut f, MONDAY + 62_000);
+    assert_eq!(paid(&mut f, member), [KEY, KEY]);
+    assert!(paid(&mut f, invited).is_empty(), "an invite places no one");
+    assert!(paid(&mut f, late).is_empty(), "joined after the week's end");
+    assert!(paid(&mut f, master).is_empty(), "paid at its own join");
+}
+
 /// A terraformer turns a zone of a club's world of template 2 as the owner's recording showed
 /// (docs/flows.md "Terraforming", OBSERVED 2, event 1's hex): its pick sends the area's map
 /// columns as they stand; its countdown's end sends `Cancel`, the whole definition with a fixed
@@ -1949,6 +2079,161 @@ fn hub_store_spawn(
         asset_path: Some(prefab.into()),
         ..wire::WorldSpawnEntity::default()
     }
+}
+
+/// The donation box's flow, as the client runs it: `CheckChestDepositInternal` answered true to a
+/// member and false to an invite or a visitor, then `TransferItemInternal` of Clubits from the
+/// currency bag into the `ClubVault`: given, the vault and the member's donations up, logged 36,
+/// answered with a Result of code 0; past the vault's cap, nothing taken and code 1.
+#[test]
+fn a_member_donates_clubits_through_the_vaults_transfer() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef};
+    use libretrv_schema::ParamKind;
+    use libretrv_world::club_fixtures::CLUBIT;
+    use libretrv_world::inventory::ContainerKind;
+
+    use crate::world::inventory::{self, ChestTransfer};
+
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Currency".into(),
+        stackable: true,
+        ..ItemDef::new(CLUBIT)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(tables::placeholder()).with_items(items));
+    let (mut f, [_, member, _], club, world, _) = clubs_fixture_over(content);
+    let visitor = f.account("Zqvisitor");
+    let invited = f.account("Zqinvited");
+    let invite = libretrv_store::ClubChange::Member(MemberRow {
+        club,
+        account: invited,
+        name: None,
+        rank: 1,
+        joined_at: 1_000,
+        join_chat: true,
+        position: 3,
+        primary: false,
+        power_rank: 0,
+        last_online: None,
+    });
+    f.store
+        .clubs()
+        .write(Actor::server(), None, &[invite])
+        .unwrap();
+    let data = f.host.registry().content().data.clubs().clone();
+    let book = Book::load(&mut f.store, data).unwrap();
+    *f.host.clubs.as_ref().unwrap().write().unwrap() = book;
+    let mut to_member = join_in(&mut f, world, MEMBER, member);
+    let mut to_visitor = join_in(&mut f, world, VISITOR, visitor);
+    let mut to_invited = join_in(&mut f, world, CAPTAIN, invited);
+    let (posts, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_club_posts(posts);
+    let grant = [libretrv_world::ItemStack::new(CLUBIT, 500)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &grant,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_member);
+    // The answer named `name` among `frames`: its request and its second parameter.
+    let answer = |frames: &[RawMessage], name: &str, second: ParamKind| {
+        let found = frames.iter().find_map(|message| {
+            let event = wire::WorldNetEvent::from_raw(message).ok()?;
+            let ours = event.event_name == name
+                && event.event_constant == Some(inventory::CHEST_TRANSFER_INDEX);
+            ours.then_some(event)
+        });
+        let event = found.expect(name);
+        let kinds = [ParamKind::Int64, second];
+        let params = net_event::parse_params_as(&event.params.bytes, &kinds).unwrap();
+        (params[0].as_i64().unwrap(), params[1].clone())
+    };
+    let checked = |f: &mut Fixture, session| {
+        let check = ChestTransfer::Check { request: 7 };
+        (f.host).club_chest_transfer(&mut f.store, SessionId(session), check);
+    };
+    checked(&mut f, MEMBER);
+    let said = answer(
+        &drain(&mut to_member),
+        "OnChestDepositResponse",
+        ParamKind::Uint,
+    );
+    assert_eq!(said, (7, Param::Uint(1)));
+    for (session, to) in [(VISITOR, &mut to_visitor), (CAPTAIN, &mut to_invited)] {
+        checked(&mut f, session);
+        let said = answer(&drain(to), "OnChestDepositResponse", ParamKind::Uint);
+        assert_eq!(said, (7, Param::Uint(0)));
+    }
+
+    // The client's request, read as the world connection reads it.
+    let slot = |f: &Fixture| {
+        let bag = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
+        let currency = bag.container(ContainerKind::Currency).unwrap();
+        let mut slots = currency.slots();
+        slots.position(|slot| slot.is_some_and(|slot| slot.item.prefab == CLUBIT))
+    };
+    let at = i64::try_from(slot(&f).unwrap()).unwrap();
+    let request = |count: i64| {
+        let params = [
+            Param::Int64(8),
+            Param::text("CurrencyInventory"),
+            Param::text(inventory::CLUB_VAULT_NAME),
+            Param::Int(at),
+            Param::Int(count),
+            Param::Int(-1),
+        ];
+        inventory::chest_transfer(inventory::TRANSFER_ITEM_INTERNAL, &params).unwrap()
+    };
+    let vault = |f: &Fixture| {
+        let clubs = f.host.clubs.as_ref().unwrap().read().unwrap();
+        let fixtures = &clubs.club(club).unwrap().fixtures;
+        (fixtures.clubits, fixtures.donations.get(&member).copied())
+    };
+    (f.host).club_chest_transfer(&mut f.store, SessionId(MEMBER), request(300));
+    let frames = drain(&mut to_member);
+    let (asked, result) = answer(&frames, "OnTransferItemResponse", ParamKind::Result);
+    assert_eq!(asked, 8);
+    assert!(matches!(result, Param::Result { code: 0, .. }));
+    assert_eq!(vault(&f), (300, Some(300)));
+    let held = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
+    assert_eq!(held.count_of(CLUBIT), 200);
+    assert_eq!(logs_posted(&mut posted), [(club, 36, member.0, 300)]);
+
+    // The Union's first tier holds 3,000: a gift past it is refused and takes nothing.
+    let grant = [libretrv_world::ItemStack::new(CLUBIT, 3_000)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &grant,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_member);
+    let at = i64::try_from(slot(&f).unwrap()).unwrap();
+    let params = [
+        Param::Int64(9),
+        Param::text("CurrencyInventory"),
+        Param::text(inventory::CLUB_VAULT_NAME),
+        Param::Int(at),
+        Param::Int(3_000),
+        Param::Int(-1),
+    ];
+    let over = inventory::chest_transfer(inventory::TRANSFER_ITEM_INTERNAL, &params).unwrap();
+    (f.host).club_chest_transfer(&mut f.store, SessionId(MEMBER), over);
+    let frames = drain(&mut to_member);
+    let (asked, result) = answer(&frames, "OnTransferItemResponse", ParamKind::Result);
+    assert_eq!(asked, 9);
+    assert!(matches!(result, Param::Result { code: 1, .. }));
+    assert_eq!(vault(&f), (300, Some(300)));
+    let held = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
+    assert_eq!(held.count_of(CLUBIT), 3_200);
 }
 
 /// U18's behaviour: a T2 market stands its merchants in the club's world (FACT, the market's
@@ -2307,4 +2592,119 @@ fn a_heart_likes_its_club_world_which_the_player_then_holds_among_its_favourites
     let told = drain(&mut to_visitor);
     assert_eq!(notice(&told).as_deref(), Some("$WorldLike_Error_Throttled"));
     assert_eq!(f.store.likes().count(world).unwrap(), 1);
+}
+
+/// The hub's club portals (data/club_hq.yaml): of the entry's three "Currently Active NPC"
+/// portals, the highest x first, the first two lead to board 1100's best club and then a club it
+/// does not rank, a vault club never, and the third to the club world with the most players,
+/// the board's best while nobody is in one. A player in the hub is shown them at its load and a
+/// change at the next look, and a begin on one goes to its club's world.
+#[test]
+fn the_hubs_club_portals_lead_to_the_best_clubs_and_the_busiest_club_world() {
+    use libretrv_entity::UpdateView;
+
+    const PORTAL: &str = "placeable/portal/activenpc_interactive";
+    let portal = |id: u64, x: f32| {
+        let at = [x, 86.0, 120.5];
+        let transform = crate::protocol::transform_component(at, None, Some(0.0));
+        let message = crate::protocol::object_spawn(id, PORTAL, transform, at);
+        wire::WorldSpawnEntity::from_raw(&message).unwrap()
+    };
+    let entry = HubEntry::synthetic(None).unwrap();
+    let entry = (entry.with_spawn(portal(900_201, 103.5)))
+        .with_spawn(portal(900_202, 115.5))
+        .with_spawn(portal(900_203, 109.5));
+    let (mut f, accounts, crew, crew_world, _) = clubs_fixture_in(tables::placeholder(), 1, entry);
+    // A third club, ranked on board 1100 by its member's power rank.
+    let new = NewClub {
+        name: "Zq Best".to_owned(),
+        kind: 0,
+        creator: accounts[2],
+        primary: false,
+        position: 2,
+        joined_at: 1_000,
+        template: 1,
+    };
+    let best = f.store.clubs().create(Actor::server(), &new).unwrap().club;
+    let ranked = libretrv_store::ClubChange::Member(MemberRow {
+        club: best.id,
+        account: accounts[1],
+        name: None,
+        rank: 4,
+        joined_at: 1_000,
+        join_chat: true,
+        position: 2,
+        primary: false,
+        power_rank: 500,
+        last_online: None,
+    });
+    f.store
+        .clubs()
+        .write(Actor::server(), None, &[ranked])
+        .unwrap();
+    let data = f.host.registry().content().data.clubs().clone();
+    let book = Book::load(&mut f.store, data).unwrap();
+    f.host.set_clubs(Arc::new(RwLock::new(book)));
+    f.host.serve_club_world(&mut f.store, best.id).unwrap();
+    let (trips, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_trips(trips);
+
+    // Each portal's 0x134 f10 and f11 an update in `sent` sets.
+    let labels = |sent: &[RawMessage]| -> Vec<(u64, Option<Val>, Option<Val>)> {
+        let updates = sent
+            .iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let labels = updates.filter_map(|message| {
+            let entity = message.field(0)?.value.as_int()?;
+            let view = UpdateView::parse(message.field(1)?.value.as_bytes()?).ok()?;
+            let placed = view.component(protocol::PLACED_OBJECT_COMPONENT)?;
+            Some((entity as u64, placed.field(10), placed.field(11)))
+        });
+        labels.collect()
+    };
+    let to = |world: WorldId, name: &str| {
+        let wire = protocol::wire_world_id(world.0);
+        (Some(Val::I64(wire)), Some(Val::Str(name.to_owned())))
+    };
+
+    // Before the first look, a player in the hub is shown nothing: the spawns lead nowhere.
+    let alice = f.account("Zqalice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    assert!(labels(&drain(&mut to_alice)).is_empty());
+
+    // The first look: the ranked club, the unranked one, the board's best for nobody playing.
+    let start = Instant::now();
+    f.host.think(&mut f.store, start);
+    let at = |shown: &[(u64, Option<Val>, Option<Val>)], id: u64| {
+        let (_, f10, f11) = shown.iter().find(|(entity, ..)| *entity == id).unwrap();
+        (f10.clone(), f11.clone())
+    };
+    let shown = labels(&drain(&mut to_alice));
+    assert_eq!(at(&shown, 900_202), to(best.world, "Zq Best"));
+    assert_eq!(at(&shown, 900_203), to(crew_world, "Zq Crew"));
+    assert_eq!(at(&shown, 900_201), to(best.world, "Zq Best"));
+    // A player in play later is shown them at its load.
+    let bob = f.account("Zqbob");
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let shown = labels(&drain(&mut to_bob));
+    assert_eq!(shown.len(), 3);
+    assert_eq!(at(&shown, 900_203), to(crew_world, "Zq Crew"));
+
+    // Players in the crew's world make it trending, at the next look alone.
+    f.host.set_club_players(vec![(best.id, 0), (crew, 2)]);
+    f.host.think(&mut f.store, start + Duration::from_secs(1));
+    assert!(labels(&drain(&mut to_alice)).is_empty());
+    f.host.think(&mut f.store, start + Duration::from_secs(31));
+    let shown = labels(&drain(&mut to_alice));
+    assert_eq!(shown.len(), 1);
+    assert_eq!(at(&shown, 900_201), to(crew_world, "Zq Crew"));
+
+    // A begin on a portal goes to its club's world.
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), 900_202, 7);
+    let trip = crate::travel::Trip {
+        account: alice,
+        to: crate::travel::Destination::Club(best.id),
+    };
+    assert_eq!(asked.try_recv().ok(), Some(trip));
 }

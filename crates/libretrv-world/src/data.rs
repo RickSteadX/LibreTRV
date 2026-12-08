@@ -37,13 +37,18 @@ pub struct MobId(usize);
 pub struct Mob {
     pub name: String,
     pub prefab: String,
-    /// Its own health where the roster gives one (the piñatas' and Bobble Pods', their prefabs'
-    /// MaxHealth), which an admin's spawn outside a tiered world takes; every other birth takes
-    /// its tier's ([`crate::mobs::TierStats`]).
-    pub health: Option<u32>,
+    /// Whether an admin's spawn outside a tiered world takes its prefab's own MaxHealth (the
+    /// piñatas' and Bobble Pods'; [`crate::WorldContent::own_health`]); every other birth takes its
+    /// tier's ([`crate::mobs::TierStats`]).
+    pub own_health: bool,
     pub ability: String,
     pub attack_state: String,
     pub shot: Option<Shot>,
+    /// The language key a dungeon quest names it by where its prefab's file does not give it
+    /// ([`crate::WorldContent::mob_name`]), and as a large dungeon's boss where that one's three-star
+    /// name differs.
+    pub name_key: Option<String>,
+    pub large_name_key: Option<String>,
 }
 
 /// A Good Karma NPC (mobs.yaml's `good_karma`): a noaggro collectible born like the open ground's
@@ -1340,6 +1345,21 @@ pub struct Tuning {
     pub sky_water: SkyWaterTuning,
     pub land_pools: LandPoolsTuning,
     pub caches: Caches,
+    pub tether: TetherTuning,
+}
+
+/// The tether groups (tuning.yaml's `tether`; libretrvd's `world/host/tether.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TetherTuning {
+    /// The most players a group holds.
+    pub size: usize,
+    /// How near, in blocks, an invite's target stands.
+    pub reach: f32,
+    /// The refusals of one inviter's invites that hold its next ones back.
+    pub declines: u32,
+    /// How long, in seconds, those refusals count.
+    pub declines_s: f64,
 }
 
 /// The most trvd's caches keep (tuning.yaml's `caches`): what each drops it remakes when it is
@@ -1409,6 +1429,7 @@ pub struct PoolLayerRow {
 #[serde(deny_unknown_fields)]
 pub struct VoidTuning {
     pub below: f32,
+    pub below_map: f32,
     pub stand_slack: f32,
     #[serde(rename = "again_after_ms", deserialize_with = "millis")]
     pub again_after: Duration,
@@ -1979,10 +2000,13 @@ struct Defaults {
 struct Row {
     name: String,
     prefab: String,
-    health: Option<u32>,
+    #[serde(default)]
+    own_health: bool,
     ability: Option<String>,
     attack_state: Option<String>,
     shot: Option<Shot>,
+    name_key: Option<String>,
+    large_name_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2148,12 +2172,14 @@ impl Data {
             .map(|row| Mob {
                 name: row.name,
                 prefab: row.prefab,
-                health: row.health,
+                own_health: row.own_health,
                 ability: row.ability.unwrap_or_else(|| defaults.ability.clone()),
                 attack_state: row
                     .attack_state
                     .unwrap_or_else(|| defaults.attack_state.clone()),
                 shot: row.shot,
+                name_key: row.name_key,
+                large_name_key: row.large_name_key,
             })
             .collect();
         let by_name = |name: &str| roster.iter().position(|mob| mob.name == name).map(MobId);
@@ -2238,9 +2264,6 @@ impl Data {
             if name.is_empty() || !name.bytes().all(fits) || taken {
                 let what = format!("mobs.yaml: {name:?} is not a !spawn name of its own");
                 return Err(DataError(what));
-            }
-            if let Some(health) = mob.health {
-                above_zero("mobs.yaml", &format!("roster.{name}.health"), health.into())?;
             }
             if let Some(shot) = &mob.shot {
                 for (key, value) in [
@@ -2693,9 +2716,13 @@ pub struct KitData {
     /// A land word's biomes.
     #[serde(deserialize_with = "unique")]
     pub folders: BTreeMap<String, Biomes>,
-    /// A world.dungeons kit's biome by a word its name holds, the first that matches winning
-    /// ([`crate::dungeons::kit_biome`]).
+    /// A world.dungeons kit's biome, where `kit_biomes` lacks its name, by a word its name holds,
+    /// the first that matches winning ([`crate::dungeons::kit_biome`]).
     pub name_words: Vec<(String, Biome)>,
+    /// A world.dungeons kit's biome by its exact name: its official land
+    /// ([`crate::dungeons::kit_biome`]).
+    #[serde(deserialize_with = "unique")]
+    pub kit_biomes: BTreeMap<String, Biome>,
     /// A captured lair's biome by its first word, where that names no biome of trvd's
     /// ([`crate::dungeons::lair_biome`]).
     pub lair_words: Vec<(String, Biome)>,

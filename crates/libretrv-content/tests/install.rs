@@ -700,6 +700,31 @@ fn every_class_has_a_look_and_its_skins() {
     assert!(gatlings > 0);
 }
 
+/// The head catalogue gives the Lunar Lancer (11) and the Revenant (12) their own heads, the very
+/// models the exe's authority writes the first time either class is active (FACT 103-475
+/// `0x140697b60`), and no other class one.
+#[test]
+fn the_lancer_and_the_revenant_own_the_heads_the_exe_gives_them() {
+    let Some(install) = install() else { return };
+    let data = install
+        .read(tables::HEADS_PATH)
+        .expect("the head catalogue");
+    let heads = tables::class_heads(&data);
+    let models = |class| {
+        let head = &heads[&class];
+        (head.head.as_str(), head.hair.as_str(), head.eyes.as_str())
+    };
+    assert_eq!(heads.keys().copied().collect::<Vec<_>>(), [11, 12]);
+    let lancer = (
+        "C_P_head_lunarLancer_01",
+        "C_P_hair_male_02",
+        "C_P_eyes_lunarLancer",
+    );
+    assert_eq!(models(11), lancer);
+    assert_eq!(models(12), ("empty", "C_P_hair_bald", "empty"));
+    assert_eq!(heads[&12].race, "$CustomHead_Race_Headless");
+}
+
 /// The item catalog reads every prefab with the identity component, and each names its own prefab
 /// (docs/research/gear-items.md section 2.1; docs/research/s7-action-content.md section 4.1).
 #[test]

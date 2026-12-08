@@ -629,7 +629,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   one site at 0.5 and recipe lairs drawn among the lairs): Frontier, Candy and Dragon (but its empty share) have their own,
   from the Shadows Eve weeks, Highlands its lairs, mostly from Novice, and its recipe share, from those weeks,
   the Lost Isles theirs, Peaceful the isles' (a stand-in), Tundra its recipe share, and Novice Highlands has no large dungeon. The kit is
-  one of its biome's: those of the folder `world.dungeons` names, each in the biome its name says, and of the
+  one of its biome's: those of the folder `world.dungeons` names, each in its official land by its exact name
+  (data/kits.yaml `kit_biomes`: WIKI, trovesaurus's page of it, or OBSERVED) or else the biome its name's words say, and of the
   dungeon archive, or trvd's own lairs from the install's blueprints without either, and the captured lairs of
   `world.lairs`, each in the biome its name's first word says (outposts in none), held by its own box. A hex draws its
   designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up
@@ -735,7 +736,8 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   same mobs. The weights are the aw capture's counts per biome family (levels 0 to 13) of the lair bosses, the large
   dungeons' bosses, the quest mini bosses and the residents on structures and in caves (OBSERVED; the giantlands'
   residents INFERRED from the mobs near its lair bosses, the isles' lair bosses from their large dungeons'; peaceful
-  takes the highlands' lists, ours). The shadow invasion's knights and fae stood among them in the capture (their
+  takes the highlands' lists, ours); the mini bosses of the biomes where none was seen are the wiki's one-star bosses
+  (WIKI), or their lair bosses (ours), as a lesser boss's quest names it. The shadow invasion's knights and fae stood among them in the capture (their
   three extra tags) and are left out of the residents. The strength of each is mob_tiers.yaml's, its levels 0 to 10
   and 13 OBSERVED in the same capture.
 - Its Cursed Skulls (data/biomes.yaml `dungeons.skulls`, `libretrv_world::skulls`): a lair's boss spot or a large

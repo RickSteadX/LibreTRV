@@ -34,7 +34,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libretrv_content::tables::{
-    DamageInfo, DamageParameters, EffectDetail, HealingParameters, HitClamp, SAVE_BLOCK_COMPONENT,
+    CRIT_ON_TAGS_COMPONENT, DamageInfo, DamageParameters, EffectDetail, HealingParameters,
+    HitClamp, SAVE_BLOCK_COMPONENT,
 };
 use tracing::debug;
 
@@ -665,7 +666,9 @@ impl Sim {
         }
         let vitals = *self.ents.vitals.get(&target)?;
         let dealer = &hit.dealer;
-        let damage = &dealer.deals(&hit.damage)?;
+        let mut damage = dealer.deals(&hit.damage)?;
+        damage.critical_chance += self.crit_on_tags(root, target);
+        let damage = &damage;
         let mut landing = Landing::default();
         if !vitals.alive() {
             return Some(landing);
@@ -1507,6 +1510,39 @@ impl Sim {
         Some((before, 0.0, Wounded::Killed))
     }
 
+    /// The fall of the living player of `session` out of its minigame's map at `now`
+    /// ([`crate::void_rescue`]): all its health taken by no one's hit, never saved, then its death
+    /// or knockout as a hit's ([`Sim::fell`]), every player present told. Nothing for one gone.
+    pub(crate) fn fall_out(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let Some(player) = self.players.get(&session) else {
+            return Vec::new();
+        };
+        let (victim, at) = (player.entity, player.position.to_array());
+        let amount = self
+            .ents
+            .vitals
+            .get(&victim)
+            .map_or(0.0, |vitals| vitals.max);
+        let Some((before, after, wounded)) = self.wound(session, (amount, true, true), now) else {
+            return Vec::new();
+        };
+        let hurt = WorldEvent::PlayerHurt {
+            victim,
+            attacker: NO_CASTER,
+            kind: HitKind::Trap,
+            health_after: after,
+            amount: before - after,
+            critical: false,
+            text: 0,
+            saved: None,
+            form: HitForm::Direct,
+            push: None,
+        };
+        let sessions: Vec<SessionId> = self.players.keys().copied().collect();
+        let died = self.fell(wounded, (session, &sessions), NO_CASTER, at);
+        tell(&sessions, hurt, died)
+    }
+
     /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
     /// its death, which leaves a tombstone where it fell that `told` are told of (none for a
     /// Pinnacle's dead, whom the server raises, or in a minigame; ours), or its knockout to the
@@ -1889,5 +1925,34 @@ impl Sim {
             landed.spawns.extend(applied.spawns);
         }
         landed
+    }
+}
+
+impl Sim {
+    /// The critical chance the 0x2DA effects `dealer` holds add to its hit on `target`: each whose
+    /// dealer tags `dealer` holds and target tags `target` holds
+    /// ([`libretrv_content::tables::CritOnTags`]; FACT
+    /// `FUN_140696a30`, `FUN_140696820`).
+    fn crit_on_tags(&self, dealer: EntityId, target: EntityId) -> f32 {
+        let holds = |who: EntityId, tags: &[String], all: bool| {
+            let held = |tag: &String| self.holds_tag(who, tag);
+            tags.is_empty()
+                || if all {
+                    tags.iter().all(held)
+                } else {
+                    tags.iter().any(held)
+                }
+        };
+        let rule = |prefab: &str| match &self.content.prefabs.get(prefab)?.effect.as_ref()?.detail {
+            EffectDetail::CritOnTags(rule) => Some(rule),
+            _ => None,
+        };
+        (self.effects.on(dealer))
+            .filter(|effect| effect.component == CRIT_ON_TAGS_COMPONENT)
+            .filter_map(|effect| rule(&effect.prefab))
+            .filter(|rule| holds(dealer, &rule.dealer, rule.dealer_all))
+            .filter(|rule| holds(target, &rule.target, rule.target_all))
+            .map(|rule| rule.chance)
+            .sum()
     }
 }

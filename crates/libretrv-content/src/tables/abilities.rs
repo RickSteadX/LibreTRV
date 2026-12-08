@@ -129,6 +129,9 @@ pub const FUEL_PICK_USE: u64 = 0x1D0;
 pub const LAUNCHER_USE: u64 = 0x222;
 /// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
 pub const TIMED_USE: u64 = 0x164;
+/// The ally revive (`ability_reviver`; index 193), a timed use of the 0x164's own s1 (FACT its
+/// base `FUN_14063a650`; [`super::Prefab::revive_channel`]).
+pub const REVIVER_USE: u64 = 0x182;
 /// The channel, a mob's use or a player's held one (FACT `FUN_1406d8fe0`; [`ChannelUse`]).
 pub const CHANNEL_USE: u64 = 0x184;
 /// The familiar breath (index 204; FACT `FUN_140658dc0`, `FUN_140658390`; [`Breath`]).
@@ -214,7 +217,7 @@ pub const RUN_USES: [u64; 22] = [
 
 /// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
 /// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
-pub const RUN: [u64; 95] = [
+pub const RUN: [u64; 96] = [
     NET_USE,
     // A net's explosion asks the fishing for its catch (`libretrv_world::nets`).
     super::NET_CATCH_COMPONENT,
@@ -240,6 +243,8 @@ pub const RUN: [u64; 95] = [
     super::PLAYER_EVENT_COMPONENT,
     super::FORCED_USE_COMPONENT,
     super::REFLECT_COMPONENT,
+    // A hit its holder deals reads it (`libretrv_world::combat`).
+    super::CRIT_ON_TAGS_COMPONENT,
     super::DROP_COMPONENT,
     super::DROP_TABLE_COMPONENT,
     super::PICKUP_COMPONENT,

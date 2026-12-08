@@ -512,7 +512,7 @@ impl Instance {
 
     /// The block whose cell is of `kind` and `value`, air for kind 0: the palette's, else the
     /// first block item's.
-    fn block_of(&self, kind: u16, value: u32) -> Option<Block> {
+    pub(crate) fn block_of(&self, kind: u16, value: u32) -> Option<Block> {
         if kind == 0 {
             return Some(Block::Air);
         }

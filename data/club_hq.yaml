@@ -1,0 +1,29 @@
+# The hub's club portals (crate::club_hq and the world host's club_hq; docs/flows.md "Club HQ portals"): the plan's
+# decision 11, the top clubs of board 1100 and the trending club world. src per row: FACT | OBSERVED | WIKI |
+# INFERRED | ours.
+#
+# The 2026 hub entries stand three "Currently Active NPC" club portals, placeable/portal/activenpc_interactive (0x134
+# type 7), in a row by the Club House (OBSERVED: x 115.5, 109.5 and 103.5, z 120.5, in the October and the December
+# hub; in October two of them held a club world's id in 0x134 f10 and its name in f11). The client names such a portal
+# "Currently Active NPC - {f11}" and tells "Press [HK:Loot] to enter this world." while f10 names a world, else "Add an
+# NPC to your club to appear here!" (FACT, FUN_1407cffc0 and FUN_14038d290). The Club HQ prefabs (clubhq_*, types 17
+# to 21) are named "@No Longer Active" by the client whatever they hold (FACT, FUN_1407cffc0), and no hub stands a
+# trending_world portal (OBSERVED), so trvd drives the three the hubs stand.
+on: true
+# The hub entry's club portals, by prefab.
+prefab: placeable/portal/activenpc_interactive
+# What each of them leads to, the one of the highest x first (the nearest the Club House sign, OBSERVED at x 119.5):
+# `board` the best club of board 1100 (Club Power Rank) not led to by an earlier `board`, `trending` the club world
+# with the most players now. Ours.
+picks: [board, board, trending]
+# Seconds between two looks at the ranking and the club worlds' players (ours). A hub's portals change for its players
+# at once when a look finds a change.
+refresh_s: 30
+# Who is led to:
+# - a live club, not opted out of the Club HQ portals (`/club portalsoptout`, SetAllowInClubHQ, FACT) and not a vault
+#   club, whose world takes its members alone;
+# - for `board`, board 1100's order, then the clubs it does not rank (a score of 0) by id: none stays empty while a
+#   club is left (WIKI 12/6/16, "none should ever be empty"; ours the order);
+# - for `trending`, the most players in a club world, the lower club id first at a tie; with nobody in any, the best
+#   club of the board (ours).
+# Left out: the official rule of a Clubit spent in the past week (WIKI 11/14/17); trvd keeps no Clubit spending.

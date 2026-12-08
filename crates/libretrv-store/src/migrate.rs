@@ -69,6 +69,9 @@ const MIGRATIONS: &[Migration] = &[
     migration!(41, "0041_moderation_record.sql"),
     migration!(42, "0042_world_likes.sql"),
     migration!(43, "0043_item_ledger.sql"),
+    migration!(44, "0044_codes.sql"),
+    migration!(45, "0045_club_world_text_id.sql"),
+    migration!(46, "0046_contest_standings.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -190,7 +193,9 @@ mod tests {
                 "club_zone_builders",
                 "club_zones",
                 "clubs",
+                "code_redemptions",
                 "collections",
+                "contest_standings",
                 "cornerstone_slots",
                 "cornerstones",
                 "dead_residents",
@@ -209,6 +214,7 @@ mod tests {
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",
+                "referrals",
                 "sanctions",
                 "server_settings",
                 "spam_reports",

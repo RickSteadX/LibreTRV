@@ -12,7 +12,7 @@ use libretrv_world::adventures::Event;
 const ADVENTURINE: &str = "item/currency/adventurine_01";
 const AUTO: &str = "item/consumable/donation/auto_adventure_complete_geodian_hub";
 const GIVER: &str = "npc/pebble_gabbro_aide";
-const ID: &str = "adv_geode_gabbro_interact_critter";
+pub(super) const ID: &str = "adv_geode_gabbro_interact_critter";
 const CLAIM: &str = "crystal_lesser_xp_geodeadventure";
 const OTHER: &str = "adv_geode_thlan_collect_organic";
 
@@ -31,7 +31,7 @@ fn giver_spawn(id: u64) -> wire::WorldSpawnEntity {
     }
 }
 
-fn content() -> libretrv_world::WorldContent {
+pub(super) fn content() -> libretrv_world::WorldContent {
     let item = |path: &str, category: &str| ItemDef {
         category: category.into(),
         stackable: true,
@@ -211,7 +211,10 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
 
 /// A host over [`content`] whose hub holds the pebble's giver `giver`, its claims payable, and
 /// Alice joined as session 1, entity 41.
-fn pebble_host(giver: u64, content: libretrv_world::WorldContent) -> (Fixture, OutboxReader) {
+pub(super) fn pebble_host(
+    giver: u64,
+    content: libretrv_world::WorldContent,
+) -> (Fixture, OutboxReader) {
     let entry = HubEntry::synthetic(None)
         .unwrap()
         .with_spawn(giver_spawn(giver));

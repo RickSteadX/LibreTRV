@@ -109,6 +109,10 @@ pub(crate) enum Destination {
     Minigame,
     /// The PvP match of a world, while its lobby has a seat ([`seat_in_match`]).
     Pvp(WorldId),
+    /// A private PvP match of the mode at `mode` in data/minigames.yaml's `pvp.modes`, opened now
+    /// for the player and `with`, its queue's other player ([`private_match`]); only a world
+    /// host's trip asks for it.
+    Private { mode: u8, with: AccountId },
     /// A tutorial world with room, made when there is none ([`serve_tutorial`]).
     Tutorial,
 }
@@ -246,7 +250,9 @@ pub(crate) fn serve_trips(shared: &Arc<Shared>, mut trips: UnboundedReceiver<Tri
             let Some(Trip { account, to }) = trip else {
                 break;
             };
-            if let Some(session) = served.registry.in_world(account) {
+            if let Destination::Private { mode, with } = to {
+                private_match(&served, mode, [account, with]).await;
+            } else if let Some(session) = served.registry.in_world(account) {
                 info!(%account, ?to, "world change through a placed portal");
                 let _ = change_world(&served, &session, to).await;
             } else if let Some(puppet) = served.puppets.of_account(account) {
@@ -793,8 +799,9 @@ async fn seat_in_match(
         .filter(|instance| instance.world.kind == WorldKind::Minigame)
         .ok_or(protocol::WORLD_NOT_FOUND)?;
     let hold = WORLD_INFO_AFTER_TRANSFER + shared.timeouts.world_login;
+    let mates = crate::pvp_teams::mates_of(shared, account);
     let seat = move |_: &mut Store, host: &mut WorldHost| {
-        let seated = host.pvp_seat(world, account, hold);
+        let seated = host.pvp_seat(world, account, mates, hold);
         if seated {
             host.keep_minigame(world);
         }
@@ -804,6 +811,47 @@ async fn seat_in_match(
         Ok(instance)
     } else {
         Err(protocol::WORLD_FULL)
+    }
+}
+
+/// A private PvP match of the mode at `mode` (`crate::world::host`'s `duel`): served now on
+/// data/minigames.yaml's map, not shown at the hub's portal, and `players` taken in, each as a
+/// world change into a match is, a puppet as its trip is.
+async fn private_match(shared: &Arc<Shared>, mode: u8, players: [AccountId; 2]) {
+    let Some(minigames) = &shared.minigames else {
+        return;
+    };
+    let data = &minigames.data.pvp;
+    let Some((key, look)) = data.modes.iter().nth(usize::from(mode)) else {
+        return;
+    };
+    let setup = crate::world::host::MatchSetup {
+        mode: key.clone(),
+        map: data.map.clone(),
+        kills: look.kills,
+        play_s: data.play_s,
+    };
+    let served = {
+        let _creating = shared.worlds.creation_lock().lock().await;
+        serve_made(shared, "a private PvP match", move |store, host| {
+            host.serve_pvp(store, setup)
+        })
+        .await
+    };
+    let world = match served {
+        Ok(instance) => instance.world.id,
+        Err(code) => {
+            warn!(code, "a private PvP match was not served");
+            return;
+        }
+    };
+    info!(world = %world, mode = key, "a private PvP match is open");
+    for account in players {
+        if let Some(session) = shared.registry.in_world(account) {
+            let _ = change_world(shared, &session, Destination::Pvp(world)).await;
+        } else if let Some(puppet) = shared.puppets.of_account(account) {
+            move_puppet(shared, puppet, Destination::Pvp(world)).await;
+        }
     }
 }
 
@@ -860,6 +908,17 @@ pub(crate) async fn open_pvp(
     let report = move |_: &mut Store, host: &mut WorldHost| host.pvp_report(world);
     let report = instance.host.call_world(report).await.ok().flatten();
     report.ok_or_else(|| refused(PvpRefusal::Unserved(protocol::WORLD_NOT_FOUND)))
+}
+
+/// Whether `world`, served now, holds a PvP match, asked of its host: a coin game's world is of
+/// the same kind ([`WorldHost::holds_match`]).
+pub(crate) async fn holds_match(shared: &Shared, world: WorldId) -> bool {
+    let Some(instance) = served(shared, world).filter(|i| i.world.kind == WorldKind::Minigame)
+    else {
+        return false;
+    };
+    let asked = move |_: &mut Store, host: &mut WorldHost| host.holds_match(world);
+    instance.host.call_world(asked).await.unwrap_or(false)
 }
 
 /// `pvp.show`: the matches of the worlds served now.
@@ -1283,6 +1342,8 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         }
         Destination::Minigame => Some(serve_minigame(shared, session.account.id).await?),
         Destination::Pvp(world) => Some(seat_in_match(shared, session.account.id, world).await?),
+        // Opened by its trip alone (`serve_trips`).
+        Destination::Private { .. } => return Err(protocol::WORLD_NOT_FOUND),
         Destination::Tutorial => Some(serve_tutorial(shared).await?),
         Destination::Club(club) => {
             crate::clubs::admits(shared, session, club)?;

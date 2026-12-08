@@ -52,7 +52,7 @@ use std::time::Instant;
 
 use libretrv_content::tables::{
     ArmorStat, ClassGear, CollectionBonus, ItemDef, MasteryTable, Modifier, PowerRankTable,
-    StatRoll, Transmute, slot_type,
+    StatRange, StatRoll, Transmute, slot_type,
 };
 
 use crate::WorldContent;
@@ -330,6 +330,8 @@ pub struct StatSheet {
     transmutes: BTreeMap<u64, (Transmute, Vec<Modifier>)>,
     /// The movement modifiers of the conveyance its player rides ([`StatSheet::ride`]).
     conveyance: Vec<Modifier>,
+    /// The stat ranges of its `SetStatRescaler` mode ([`StatSheet::rescale`]).
+    ranges: Option<Arc<BTreeMap<usize, StatRange>>>,
 }
 
 impl StatSheet {
@@ -347,6 +349,7 @@ impl StatSheet {
             context: Self::DEFAULT_CONTEXT,
             transmutes: BTreeMap::new(),
             conveyance: Vec::new(),
+            ranges: None,
         }
     }
 
@@ -496,6 +499,13 @@ impl StatSheet {
         transmuted || !change.is_empty()
     }
 
+    /// Rescales its stats by `ranges`, a `SetStatRescaler` mode's, or stops with `None` (FACT
+    /// `FUN_14072f450`: the stats component's rescaler; [`libretrv_content::tables::StatRanges`]):
+    /// no modifier changes, so nothing is told but the mode.
+    pub fn rescale(&mut self, ranges: Option<Arc<BTreeMap<usize, StatRange>>>) {
+        self.ranges = ranges;
+    }
+
     /// Sets the context mask.
     pub fn set_context(&mut self, context: i64) -> StatChange {
         if context == self.context {
@@ -594,6 +604,10 @@ impl StatSheet {
         let mut v = limit((a.add * a.mul * a.sum).bound());
         if let Some(set) = set {
             v = set;
+        }
+        // Its rescaler's range, between the set and the second stage (FACT `FUN_1408f35b0`).
+        if let Some(range) = self.ranges.as_ref().and_then(|ranges| ranges.get(&stat)) {
+            v = T::of(range.rescale(v.single()));
         }
         limit(((v + b.add) * b.mul * b.sum).bound())
     }
@@ -744,6 +758,7 @@ trait Running: Copy + std::ops::Add<Output = Self> + std::ops::Mul<Output = Self
     fn bound(self) -> Self;
     fn min(self, other: Self) -> Self;
     fn max(self, other: Self) -> Self;
+    fn single(self) -> f32;
 }
 
 impl Running for f32 {
@@ -759,6 +774,9 @@ impl Running for f32 {
     fn max(self, other: Self) -> Self {
         f32::max(self, other)
     }
+    fn single(self) -> f32 {
+        self
+    }
 }
 
 impl Running for f64 {
@@ -773,6 +791,10 @@ impl Running for f64 {
     }
     fn max(self, other: Self) -> Self {
         f64::max(self, other)
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    fn single(self) -> f32 {
+        self as f32
     }
 }
 
@@ -1527,6 +1549,22 @@ impl Registry {
         let after = player.stats.power_rank();
         instance.sim.follow_max_health(session);
         (change, (after != before).then_some(after), gains)
+    }
+
+    /// Rescales `session`'s player's stats by `SetStatRescaler` mode `mode`, 0 for none
+    /// ([`StatSheet::rescale`]; a mode the install lacks is none): its most health follows, a
+    /// rise raising its health by as much. Its sheet lives as long as its world, so leaving drops
+    /// it.
+    pub fn set_stat_rescaler(&mut self, session: SessionId, mode: i64) {
+        let ranges = self.content().stat_ranges.mode(mode).cloned().map(Arc::new);
+        let Ok(instance) = self.located_mut(session) else {
+            return;
+        };
+        let Some(player) = instance.player_mut(session) else {
+            return;
+        };
+        player.stats.rescale(ranges);
+        instance.sim.grow_max_health(session);
     }
 
     /// Recomputes `what` of `session`'s player's stats ([`Registry::restat_change`]): every player

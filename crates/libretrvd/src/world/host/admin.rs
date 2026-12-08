@@ -324,7 +324,7 @@ impl WorldHost {
         // It moves over the blocks with its prefab's box and gravity, attacks as its prefab says
         // and, a boss, makes its moves (`libretrv_world::MobKind::of`). In an adventure world of a
         // tier, a mob of that tier (`libretrv_world::mobs::TierStats`, as the world's own are born);
-        // elsewhere of level 0's, or of its own health where the roster gives one (a piñata's).
+        // elsewhere of level 0's, or of its prefab's own health where the roster asks (a piñata's).
         let level = self
             .registry
             .world_of(session)
@@ -338,10 +338,10 @@ impl WorldHost {
             .iter()
             .position(|row| data.by_prefab(&row.titan) == Some(id))
             .and_then(|floor| content.titan_seed(floor + 1, Difficulty::Normal));
-        let seed = match (titan, level, mob.health) {
+        let seed = match (titan, level, content.own_health(id)) {
             (Some((_, titan)), _, _) => titan,
             (None, Some(level), _) => content.mob_seed(id, level, role),
-            (None, None, Some(own)) => content.mob_seed(id, 0, role).with_health(own.into()),
+            (None, None, Some(own)) => content.mob_seed(id, 0, role).with_health(own),
             (None, None, None) => content.mob_seed(id, 0, role),
         };
         self.spawn_seeded(session, seed, count)

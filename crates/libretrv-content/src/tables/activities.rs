@@ -438,6 +438,23 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// Whether the client counts it available again after its completion, so that a
+    /// `personalobjective` with field 3 set asks for a completion within its period (FACT 475
+    /// `0x1407569a0`: a value of 2, 3, 4, 6, 7 or 8 at +0x2E8 of the object its definition refers
+    /// to, or 5 with field 12 at 0 or more; INFERRED that value is the category, whose numbers
+    /// these are). A golden-thread or expertise step never is.
+    #[must_use]
+    pub fn repeats(&self) -> bool {
+        match self.category {
+            category::AGENCY => self.duration >= 0.0,
+            category::CLUB..=category::TUTORIAL
+            | category::GEODIAN
+            | category::CRYSTALLOGY
+            | category::AUTO => true,
+            _ => false,
+        }
+    }
+
     /// The activity of a vector element of a file of `category` (module docs).
     fn read(value: &Value<'_>, category: i64, file: &str) -> Option<Self> {
         let sections: Vec<&Object<'_>> = match value {

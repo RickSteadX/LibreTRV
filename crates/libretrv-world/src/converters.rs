@@ -1,5 +1,5 @@
-//! What a block converter in its `TransformerPrefab` mode does to the world's cells
-//! (`libretrv_content::tables::converter`). Each act the effects queued ([`crate::effects`])
+//! What a block converter in its `TransformerPrefab` or `Transformer` mode does to the world's
+//! cells (`libretrv_content::tables::converter`). Each act the effects queued ([`crate::effects`])
 //! puts its block in each cell its shape meets about its holder (`cells::overlaps`) that its
 //! `Supported` filter takes, when it holds one ([`block_kinds::supported`]), its kinds let in (FACT
 //! `FUN_140624200`) and whose stored flags hold none its `Flags` refuses, while its holder lives
@@ -7,7 +7,20 @@
 //! INFERRED that the caster is its holder), in a world type it allows ([`world_type`]). The cells
 //! go in the world's transient layer, never saved, and with `lasts` go back unless they changed
 //! (FACT: a change of kind cancels it, `FUN_1409268a0`); a cell an edit, a cornerstone, an object
-//! or a protected area holds is not taken (ours).
+//! or a protected area holds is not taken (ours). A `Transformer`'s cell keeps its quarter turn,
+//! and one that spares its holder skips the cells the holder's box meets, a player's box at its
+//! size (ours for any other holder).
+//!
+//! A converter of the chosen block (`transformerprefabequipped`, the Bovine Buildmaster's and the
+//! Seed Sower's) lays the block its holder's player chose in build mode on the cells of its
+//! `groundpath`: across the way its player moves, a row 1.5 blocks behind it, in each column the
+//! air cell over a ground of the kinds its filter lets in (INFERRED that it lays over the ground,
+//! not in it: the sower's seeds, of kind 62, and the Buildmaster's "trail of the blocks", FACT its
+//! text), none while it stands (FACT `FUN_140628870`, under 0.1 blocks² a second²). Each cell is
+//! its player's own placing from the build bag (`crate::Registry::lay_chosen`): the world's edit,
+//! the block's own value under the converter's turn and flags (as the building tool keeps it),
+//! refused where it may not build or where its item's placement rules refuse it
+//! ([`crate::placement_rules`]), a seed planted as a seed is, the bag spent, its player told too.
 //!
 //! A liquid's cells wake the one liquid flow ([`crate::flow`]) as their holder's patch, by its row
 //! of data/liquids.yaml (OBSERVED, 103-463 capture: an isolated Hydrakken pool's 12 cells
@@ -19,7 +32,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::Cell;
-use libretrv_content::tables::BlockTransformer;
+use libretrv_content::tables::{BlockTransformer, Cells, PutBlock};
 use libretrv_store::WorldKind;
 use tracing::debug;
 
@@ -31,6 +44,9 @@ use crate::events::{BlockChange, EntityId, Outgoing, SessionId};
 use crate::flow::Origin;
 use crate::geom::BlockPos;
 use crate::instance::Instance;
+use crate::inventory::ContainerKind;
+use crate::motion::{PLAYER_BOUNDS, body_box};
+use crate::worldgen::MATERIAL_BITS;
 
 /// An act the effects queued (module docs): the converter's, its holder and where it stood and
 /// faced.
@@ -40,6 +56,23 @@ pub(crate) struct Conversion {
     pub(crate) holder: EntityId,
     pub(crate) at: [f32; 3],
     pub(crate) yaw: f32,
+}
+
+/// A cell a converter of the chosen block lays (module docs): its holder's player, where, and the
+/// turn and flags its cell gets over the chosen block's own (wire bits 27 to 31).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Laying {
+    pub(crate) session: SessionId,
+    pub(crate) pos: BlockPos,
+    pub(crate) bits: u32,
+}
+
+/// What an act puts in each cell it takes: a block of its kind, or its player's chosen block,
+/// which its player places (module docs).
+#[derive(Clone, Copy)]
+enum Put {
+    Block(Block, u16),
+    Chosen(SessionId),
 }
 
 /// A converted cell that goes back (module docs): when, its holder, where, the cell put there and
@@ -75,6 +108,9 @@ pub(crate) fn world_type(kind: WorldKind) -> i64 {
         WorldKind::Tutorial => 0,
     }
 }
+
+/// A cell's quarter turn, wire data bits 27 and 28.
+const TURN_BITS: u32 = 3 << 27;
 
 /// The quarter turn of a cell put by a holder facing `yaw`, wire data bits 27 and 28 (FACT,
 /// `FUN_1408f9540`): 0 or 2 along ±z, else 1 or 3 along ±x.
@@ -118,14 +154,14 @@ impl Instance {
     }
 
     /// The cell at `pos` and the one under it where a converter may put a cell (module docs): in
-    /// the world's bounds, of its generated terrain, with no object and no protected area.
-    fn convertible(&self, pos: BlockPos) -> Option<(Cell, Cell)> {
+    /// the world's bounds, with no object, and, unless a player `places` it, of the world's
+    /// generated terrain and in no protected area.
+    fn convertible(&self, pos: BlockPos, places: bool) -> Option<(Cell, Cell)> {
         let (open, below) = (self.is_open(), BlockPos::new(pos.x, pos.y - 1, pos.z));
         let (cell, under) = (self.cell_at(pos, open)?, self.cell_at(below, open)?);
         let free = pos.is_in(&self.config().bounds)
-            && self.is_generated(pos)
             && self.object_at(pos).is_none()
-            && self.protection_at(pos).is_none();
+            && (places || self.is_generated(pos) && self.protection_at(pos).is_none());
         free.then_some((cell, under))
     }
 
@@ -137,35 +173,71 @@ impl Instance {
         if !allowed || transformer.refused.contains(&world) {
             return Vec::new();
         }
-        let blocks = &self.content().blocks;
-        let kind_of = |id| u16::try_from(blocks.material(id)?.block_type).ok();
-        let found = blocks.item_block(&transformer.block);
-        let Some((id, kind)) = found.and_then(|id| Some((id, kind_of(id)?))) else {
-            debug!(block = %transformer.block, "a converter's block the catalog lacks; nothing put");
-            return Vec::new();
+        let put = match &transformer.put {
+            // The chosen block is its player's to place (`crate::Registry::lay_chosen`).
+            PutBlock::Chosen { kinds } => match self.chosen_by(act.holder, kinds) {
+                Some(session) => Put::Chosen(session),
+                None => return Vec::new(),
+            },
+            other => match self.put_block(other) {
+                Some((block, kind)) => Put::Block(block, kind),
+                None => {
+                    debug!(put = ?other, "a converter's block the catalog lacks; nothing put");
+                    return Vec::new();
+                }
+            },
         };
-        let offset = turned(transformer.offset, act.yaw);
-        let anchor = [0, 1, 2].map(|axis| act.at[axis] + offset[axis]);
+        let (cells, air) = match &transformer.cells {
+            &Cells::Shape { shape, offset, air } => {
+                let offset = turned(offset, act.yaw);
+                let anchor = [0, 1, 2].map(|axis| act.at[axis] + offset[axis]);
+                (shape_cells(shape, anchor, act.yaw), air)
+            }
+            Cells::GroundPath {
+                depth,
+                width,
+                ground,
+            } => (self.ground_path(act.holder, *depth, *width, ground), true),
+        };
         let [set, clear] = transformer.flags.map(|flags| (flags & 7) << 29);
-        let block = Block::Palette(id);
+        let factor = self.sim.size_factor(act.holder);
+        let holder_box = body_box(act.at, PLAYER_BOUNDS.map(|side| side * factor));
+        let spared = |pos: BlockPos| {
+            let corner = pos.to_array().map(|at| at as f32);
+            let (low, high) = holder_box;
+            transformer.spare_holder
+                && (0..3).all(|i| low[i] < corner[i] + 1.0 && corner[i] < high[i])
+        };
         let lasts = transformer.lasts.map(Duration::try_from_secs_f32);
         let back = lasts.and_then(|lasts| now.checked_add(lasts.ok()?));
         let mut changes = Vec::new();
-        for pos in shape_cells(transformer.shape, anchor, act.yaw) {
-            let Some((cell, under)) = self.convertible(pos) else {
+        for pos in cells {
+            let Some((cell, under)) = self.convertible(pos, matches!(put, Put::Chosen(_))) else {
                 continue;
             };
             let [let_in, refused] = &transformer.kinds;
-            let takes = (transformer.air || cell.is_solid())
+            let takes = (air || cell.is_solid())
                 && (let_in.is_empty() || let_in.contains(&cell.kind))
                 && !refused.contains(&cell.kind)
                 && cell.data >> 29 & transformer.refused_flags == 0
                 && (!transformer.supported
                     || block_kinds::supported(cell.kind, under.kind, pos.y - 1));
-            if !takes {
+            if !takes || spared(pos) {
                 continue;
             }
-            let data = (((cell.data & 0xE000_0000) | set) & !clear) | (quarter(act.yaw) << 27);
+            let turn = match transformer.put {
+                PutBlock::Kind(_) => cell.data & TURN_BITS,
+                _ => quarter(act.yaw) << 27,
+            };
+            let data = (((cell.data & 0xE000_0000) | set) & !clear) | turn;
+            let (block, kind) = match put {
+                Put::Block(block, kind) => (block, kind),
+                Put::Chosen(session) => {
+                    let bits = data & !MATERIAL_BITS;
+                    self.laying.push(Laying { session, pos, bits });
+                    continue;
+                }
+            };
             let put = Cell {
                 kind,
                 data,
@@ -187,9 +259,92 @@ impl Instance {
         }
         if let Some(first) = changes.first() {
             let (holder, cells) = (act.holder, changes.len());
-            debug!(?holder, block = %transformer.block, cells, at = ?first.pos, "a converter put its cells");
+            let put = &transformer.put;
+            debug!(?holder, ?put, cells, at = ?first.pos, "a converter put its cells");
         }
         changes
+    }
+
+    /// The block a converter puts and its kind ([`PutBlock`]): a placeable's, or the block of a
+    /// kind's cell of value 0; `None` for one the catalog lacks, or the chosen block, its player's
+    /// to place.
+    fn put_block(&self, put: &PutBlock) -> Option<(Block, u16)> {
+        let blocks = &self.content().blocks;
+        match put {
+            PutBlock::Placeable(path) => {
+                let id = blocks.item_block(path)?;
+                let kind = u16::try_from(blocks.material(id)?.block_type).ok()?;
+                Some((Block::Palette(id), kind))
+            }
+            PutBlock::Kind(kind) => Some((self.block_of(*kind, 0)?, *kind)),
+            PutBlock::Chosen { .. } => None,
+        }
+    }
+
+    /// The open cells of a `groundpath` (module docs): across the way `holder` moves, a row of
+    /// `width` cells 1.5 blocks behind it, in each the first cell over a ground of `ground`'s
+    /// kinds within `depth` under its feet; none while it stands (moves under 0.1 blocks² a
+    /// second²).
+    fn ground_path(
+        &self,
+        holder: EntityId,
+        depth: u32,
+        width: u32,
+        ground: &[u16],
+    ) -> Vec<BlockPos> {
+        let open = self.is_open();
+        let Some(player) = self
+            .sim
+            .players
+            .values()
+            .find(|player| player.entity == holder)
+        else {
+            return Vec::new();
+        };
+        let velocity @ [vx, vy, vz] = player.velocity;
+        if vx * vx + vz * vz < 0.1 {
+            return Vec::new();
+        }
+        let length = (vx * vx + vy * vy + vz * vz).sqrt();
+        let at = player.position.to_array();
+        let [x, y, z] = [0, 1, 2].map(|i| (at[i] - velocity[i] / length * 1.5).floor() as i32);
+        // The row runs along x while it moves along z more than along x, else along z.
+        let along_x = vx.abs() <= vz.abs();
+        let half = (width / 2) as i32;
+        let mut cells = Vec::new();
+        for step in (0..width as i32).map(|step| step - half) {
+            let (x, z) = if along_x {
+                (x + step, z)
+            } else {
+                (x, z + step)
+            };
+            for down in 0..depth as i32 {
+                let pos = BlockPos::new(x, y - down, z);
+                let below = BlockPos::new(x, y - down - 1, z);
+                let (Some(cell), Some(under)) =
+                    (self.cell_at(pos, open), self.cell_at(below, open))
+                else {
+                    break;
+                };
+                if cell.kind == 0 && ground.contains(&under.kind) {
+                    cells.push(pos);
+                    break;
+                }
+            }
+        }
+        cells
+    }
+
+    /// The player that is `holder`, when the block it chose in build mode is of one of `kinds`,
+    /// any when empty (as a `BlockType` lets in).
+    fn chosen_by(&self, holder: EntityId, kinds: &[u16]) -> Option<SessionId> {
+        let (&session, player) = (self.sim.players.iter()).find(|(_, p)| p.entity == holder)?;
+        let bag = player.inventory.container(ContainerKind::Build)?;
+        let item = &bag.get(player.chosen_block?)?.item.prefab;
+        let blocks = &self.content().blocks;
+        let kind = blocks.material(blocks.item_block(item)?)?.block_type;
+        let lets_in = kinds.is_empty() || kinds.iter().any(|&k| i64::from(k) == kind);
+        lets_in.then_some(session)
     }
 
     /// The holder whose converted cell `pos` shows, while it shows it and goes back: the patch a

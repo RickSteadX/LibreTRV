@@ -20,7 +20,7 @@
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot, after the gliding 0x1EA's `Deactivate` when it ends a glide |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`), or while the player rides a kind its world bars (a PvP match's map rules) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` of a barred kind answered with 0xA2 on foot and the mask; a `SetClientMounted` while a no-ride holds also told to the world host, for a conveyance form's bar and way out (`host::forms`) | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost, a mysticism potion or an item used by its effects alone (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); `ability_reviver`: its 0x182's `SetTarget` tombstone's player raised once its channel ran its 0x182's length (`libretrv_world`'s `revive`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost, a mysticism potion or an item used by its effects alone (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57), the charged throw (380) or a fishing net (1020): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`libretrv_world::fishing`); other RPCs: nothing, the name logged once | nothing |
@@ -195,6 +195,14 @@ const NET_RPC_COMPONENT: i64 = 1020;
 /// The recall to the hub, the one interaction trvd carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
 const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
+/// The ally revive in bar slot 21 (`libretrv_world`'s `revive`).
+const REVIVER_PATH: &[u8] = libretrv_world::REVIVER.as_bytes();
+/// How long the revive's channel runs where the prefabs hold no reviver (a placeholder install):
+/// the install's (`ability_reviver`'s 0x182 s1 f0; [`Actions::revive_channel`]).
+const REVIVE_CHANNEL: Duration = Duration::from_secs(4);
+/// An end of the revive's interaction this near its channel's end completes it, as the client
+/// ends its own channel when it is full (ours).
+const REVIVE_SLACK: Duration = Duration::from_millis(250);
 
 /// The class abilities (`abilities/<class>/...`) and the player's own ability items
 /// (`ability_dodge`, `ability_delete_block`, `ability_homeworld`), whose interactions are never
@@ -615,6 +623,9 @@ enum Due {
     /// Outside a hub, the world change to the hub at the end of the homeworld channel, unless the
     /// interaction `counter` ends first ([`Actions::take_recall`]).
     Recall { counter: i64 },
+    /// The end of the revive's channel of the interaction `counter`, unless it ends first or its
+    /// 0x182 sends `Cancel` ([`Actions::take_revive`]).
+    Revive { counter: i64 },
 }
 
 #[derive(Debug)]
@@ -1110,6 +1121,10 @@ pub(super) struct Actions {
     noted: Vec<(&'static str, &'static str, u64)>,
     /// A recall's channel ended outside a hub ([`Actions::take_recall`]).
     recall: bool,
+    /// The revive under way: its interaction's counter, and its 0x182's `SetTarget` once sent.
+    reviving: Option<(i64, Option<i64>)>,
+    /// The tombstone a full revive channel was held on ([`Actions::take_revive`]).
+    revive: Option<i64>,
     /// Where the hub's recall last sent the player by `TeleportTo` ([`Actions::take_teleported`]).
     teleported: Option<[f32; 3]>,
     /// The player's facing from its last `SetInput`.
@@ -1767,6 +1782,13 @@ impl Actions {
                 Due::Cooldown(Bytes::copy_from_slice(path)),
             );
             true
+        } else if path[..] == *REVIVER_PATH {
+            // The revive: its 0x182 names the tombstone (`SetTarget`), and its channel's end
+            // raises it (libretrv_world's `revive`).
+            self.drop_revive();
+            self.reviving = Some((counter, None));
+            let channel = Self::revive_channel(context.prefabs);
+            self.schedule(context.now + channel, Due::Revive { counter })
         } else if path[..] == *HOMEWORLD_PATH {
             let due = match context.home {
                 Some(to) => Due::Teleport { counter, to },
@@ -2017,6 +2039,7 @@ impl Actions {
                 until: until.map(Instant::into_std),
             }));
         }
+        self.end_revive(counter, context.now);
         self.timers.retain(|timer| {
             !matches!(
                 timer.due,
@@ -2124,6 +2147,10 @@ impl Actions {
             && let Some(input) = self.pole_rpc(item.as_i64(), rpc, payload)
         {
             return Answer::for_inbox(AbilityInput::Fish(input));
+        }
+        if component.as_i64() == Some(net_event::REVIVER_COMPONENT) {
+            self.reviver_rpc(rpc, counter.as_i64(), payload);
+            return Answer::default();
         }
         let throwers = [
             THROWER_RPC_COMPONENT,
@@ -2355,9 +2382,9 @@ impl Actions {
 
     /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
     /// or an object places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the
-    /// block tool or a class ability wear and take blocks away, `SetTarget` gets nothing. `None`
-    /// for another RPC; one whose interaction or payload does not fit is dropped (logged at debug,
-    /// without values).
+    /// block tool or a class ability wear and take blocks away, `SetTarget` and `ClearTarget` get
+    /// nothing. `None` for another RPC; one whose interaction or payload does not fit is dropped
+    /// (logged at debug, without values).
     fn build_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) -> Option<Answer> {
         let name = std::str::from_utf8(rpc).ok()?;
         let held = self.held(counter);
@@ -2406,7 +2433,8 @@ impl Actions {
                 }
                 _ => None,
             },
-            net_event::SET_TARGET => return Some(Answer::default()),
+            // trvd keeps no target, so neither the aim nor its drop changes anything.
+            net_event::SET_TARGET | net_event::CLEAR_TARGET => return Some(Answer::default()),
             _ => return None,
         };
         let Some(request) = request else {
@@ -2615,6 +2643,62 @@ impl Actions {
         std::mem::take(&mut self.recall)
     }
 
+    /// The tombstone a revive's full channel was held on since the last call: the game connection
+    /// has the world host raise its player (`libretrv_world`'s `revive`).
+    pub(super) fn take_revive(&mut self) -> Option<i64> {
+        self.revive.take()
+    }
+
+    /// How long the revive's channel runs: its 0x182's length in `prefabs`, else
+    /// [`REVIVE_CHANNEL`].
+    fn revive_channel(prefabs: &Prefabs) -> Duration {
+        let reviver = prefabs.get(libretrv_world::REVIVER);
+        let channel = reviver.and_then(|reviver| reviver.revive_channel);
+        channel
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .unwrap_or(REVIVE_CHANNEL)
+    }
+
+    /// The revive's channel of the interaction `counter` ends at `now`: done when its channel is
+    /// over within [`REVIVE_SLACK`], its timer then due at once, so that the game loop's next
+    /// drain takes it ([`Actions::due`], [`Actions::take_revive`]); else called off.
+    fn end_revive(&mut self, counter: i64, now: Instant) {
+        let timer = (self.timers.iter_mut())
+            .find(|timer| matches!(timer.due, Due::Revive { counter: of } if of == counter));
+        let Some(timer) = timer else { return };
+        if timer.at <= now + REVIVE_SLACK {
+            timer.at = timer.at.min(now);
+        } else {
+            self.drop_revive();
+        }
+    }
+
+    /// The revive under way, and its channel's timer, called off.
+    fn drop_revive(&mut self) {
+        self.reviving = None;
+        (self.timers).retain(|timer| !matches!(timer.due, Due::Revive { .. }));
+    }
+
+    /// An RPC of the reviver's 0x182 ([`REVIVER_COMPONENT`]) of the interaction `counter`:
+    /// `SetTarget (int64)` names its tombstone, `Cancel` calls it off (FACT `FUN_140736a20`,
+    /// `FUN_140736aa0`).
+    fn reviver_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) {
+        let Some((of, target)) = self.reviving.as_mut() else {
+            return;
+        };
+        if counter.is_some_and(|counter| counter != *of) {
+            return;
+        }
+        if rpc[..] == *net_event::CANCEL.as_bytes() {
+            self.drop_revive();
+        } else if rpc[..] == *net_event::SET_TARGET.as_bytes() {
+            let params = build::payload_params(payload);
+            *target = params
+                .and_then(|params| params.first()?.as_i64())
+                .or(*target);
+        }
+    }
+
     /// Where the hub's recall sent the player by `TeleportTo` since the last call: the game
     /// connection has the world host send the columns there at once.
     pub(super) fn take_teleported(&mut self) -> Option<[f32; 3]> {
@@ -2659,6 +2743,12 @@ impl Actions {
                 }
                 Due::Recall { .. } => {
                     self.recall = true;
+                    None
+                }
+                Due::Revive { counter } => {
+                    // Its channel ran: its target, once named, is taken.
+                    let reviving = self.reviving.take_if(|(of, _)| *of == counter);
+                    self.revive = reviving.and_then(|(_, target)| target).or(self.revive);
                     None
                 }
             })
@@ -4017,6 +4107,41 @@ mod tests {
         f.on(net_event::END_OR_QUEUE_INTERACTION, &release).unwrap();
         f.later(3_000);
         assert!(f.due().is_empty() && !f.actions.take_recall());
+
+        // The revive raises the tombstone its 0x182 named once its channel ran whole, an end
+        // within the slack of its end too; released sooner, or cancelled, it raises nothing.
+        let rpc = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
+        let reviver = net_event::REVIVER_COMPONENT;
+        let revive = |f: &mut Fixture, counter: i64, held: u64, cancel: bool| {
+            f.on(begin, &interaction(77, counter, "ability_reviver"))
+                .unwrap();
+            let stone = [Param::Int64(900)];
+            f.on(rpc, &item_rpc_params("SetTarget", reviver, counter, &stone));
+            if cancel {
+                f.on(rpc, &item_rpc_params("Cancel", reviver, counter, &[]));
+            }
+            f.later(held);
+            let release = [Param::Int64(counter), text("ability_reviver")];
+            f.on(net_event::END_OR_QUEUE_INTERACTION, &release).unwrap();
+            // As the game loop: the revive is taken at a drain, which comes once a timer is due.
+            let due = f.actions.next_due().is_some_and(|at| at <= f.now);
+            due.then(|| {
+                f.due();
+                f.actions.take_revive()
+            })
+            .flatten()
+        };
+        assert_eq!(revive(&mut f, 20, 4_000, false), Some(900));
+        assert_eq!(revive(&mut f, 21, 3_900, false), Some(900));
+        assert_eq!(revive(&mut f, 22, 3_000, false), None);
+        assert_eq!(revive(&mut f, 23, 4_000, true), None);
+        f.on(begin, &interaction(77, 24, "ability_reviver"))
+            .unwrap();
+        let stone = [Param::Int64(901)];
+        f.on(rpc, &item_rpc_params("SetTarget", reviver, 24, &stone));
+        f.later(4_000);
+        assert!(f.due().is_empty());
+        assert_eq!(f.actions.take_revive(), Some(901));
 
         // Too many uses waiting: the recall is cancelled instead.
         let mut f = Fixture::new();

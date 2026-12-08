@@ -33,6 +33,9 @@ pub(crate) struct Sights {
     shown: BTreeMap<SessionId, HashSet<EntityId>>,
     /// The mobs removed since the last sweep, whose removal still goes to those shown them.
     gone: HashSet<EntityId>,
+    /// The followers told to their own player alone, a companion (`crate::welcome_back`), and that
+    /// player: kept past the follower's despawn, so that its removal goes to that player too.
+    own: BTreeMap<EntityId, SessionId>,
 }
 
 impl Sights {
@@ -67,6 +70,21 @@ impl Sights {
         }
     }
 
+    /// The follower `id` is told to the player of `session` alone.
+    pub(crate) fn own(&mut self, id: EntityId, session: SessionId) {
+        self.own.insert(id, session);
+    }
+
+    /// The player the follower `id` is told to alone, if it is one such.
+    pub(crate) fn owner_of(&self, id: EntityId) -> Option<SessionId> {
+        self.own.get(&id).copied()
+    }
+
+    /// Forgets the followers gone from `followers`, whose removals went out.
+    pub(crate) fn keep_own<T>(&mut self, followers: &BTreeMap<EntityId, T>) {
+        self.own.retain(|id, _| followers.contains_key(id));
+    }
+
     fn admit(&mut self, session: SessionId, mob: EntityId) {
         self.shown.entry(session).or_default().insert(mob);
     }
@@ -97,6 +115,8 @@ pub(crate) enum Audience<'s> {
     Seers(EntityId),
     /// Those told of the birth of the cast it is about, still present.
     Told(&'s [SessionId]),
+    /// Its own player alone: a companion's.
+    Owner(SessionId),
 }
 
 /// The entity an event is about when it may be a mob or what a mob's chain cast: the mob of a
@@ -164,6 +184,14 @@ impl Sim {
     /// Who is told `event` (module docs): every player present but for an event about a mob or
     /// what a mob's chain cast.
     pub(crate) fn audience(&self, event: &WorldEvent) -> Audience<'_> {
+        let follower = match event {
+            WorldEvent::AllySpawned(view) => Some(view.ally),
+            WorldEvent::AllyMoved { ally, .. } | WorldEvent::AllyGone { ally, .. } => Some(*ally),
+            _ => about(event),
+        };
+        if let Some(owner) = follower.and_then(|id| self.sights.owner_of(id)) {
+            return Audience::Owner(owner);
+        }
         if self.sights.band.is_none() {
             return Audience::All;
         }

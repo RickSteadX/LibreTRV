@@ -2219,3 +2219,48 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
     assert_eq!(times(first), [0, 800, 1_600, 2_400]);
     assert_eq!(times(second.unwrap()), [1_600, 2_400]);
 }
+
+/// A 0x2DA its holder holds adds its chance to the holder's hits on a target holding its target
+/// tags (FACT `FUN_140696a30`, `FUN_140696820`): a sure crit on a dazed mob, none on a bare one.
+#[test]
+fn a_crit_on_tags_effect_adds_its_chance_on_a_target_holding_its_tags() {
+    const SURE: &str = "abilities/test/sure_crit";
+    const DAZED: &str = "abilities/test/dazed";
+    let rule = libretrv_content::tables::CritOnTags {
+        chance: 1.0,
+        dealer: Vec::new(),
+        target: vec!["no attack".to_owned()],
+        dealer_all: false,
+        target_all: false,
+    };
+    let component = libretrv_content::tables::CRIT_ON_TAGS_COMPONENT;
+    let sure = prefab(SURE, component, base(60.0), EffectDetail::CritOnTags(rule));
+    let mut dazed = bare(DAZED, 60.0);
+    dazed.tags = vec!["no attack".to_owned()];
+    let mut rig = Rig::new([sure, dazed], Some(1));
+    let alice = rig.join(1);
+    let (marked, plain) = (rig.mob(1, 1e9), rig.mob(1, 1e9));
+    rig.apply(alice, alice, SURE, Via::Applier, 0);
+    rig.apply(marked, marked, DAZED, Via::Applier, 0);
+    let now = rig.at(100);
+    let sim = &mut rig.instance().sim;
+    let critical = [marked, plain].map(|mob| {
+        let blow = Hit {
+            dealer: sim.dealer_of(alice, None, now).unwrap(),
+            damage: DamageInfo {
+                critical: 1.0,
+                ..flat(100)
+            },
+            form: HitForm::Direct,
+            tags: &[],
+            spike: false,
+        };
+        let landing = sim.land(mob, &blow, now, Rolls::Never).unwrap();
+        let told = to(&landing.events, 1);
+        told.into_iter().find_map(|event| match event {
+            WorldEvent::MobHit { critical, .. } => Some(*critical),
+            _ => None,
+        })
+    });
+    assert_eq!(critical, [Some(true), Some(false)]);
+}

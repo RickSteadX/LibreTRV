@@ -5522,6 +5522,159 @@ fn a_roster_bomb_throwers_bomb_flies_lands_and_hurts_the_player_where_it_lands_a
     assert!(at("Bob hurt").is_none(), "{told:?}");
 }
 
+/// A timed use whose end state its set lacks runs on the engine (FACT `FUN_14063b1b0`: its end
+/// starts its cooldown and ends it whether the state was found or not): the kind does not fall
+/// back, as it does while that state is unread, and the use ends when its begin's length is up,
+/// the slow its begin's `movespeed_25` key put on the fae lifted there.
+#[test]
+fn a_timed_use_whose_end_state_is_missing_runs_and_ends_with_its_begin() {
+    use libretrv_content::tables::{Clip, CreatureKeys, KeyTimes, Prefab, TIMED_USE, TimedUse};
+    use libretrv_world::mobs::MobRole;
+    let spin = Prefab {
+        path: "abilities/test/keyless_spin".into(),
+        components: vec![TIMED_USE],
+        timed: Some(Box::new(TimedUse {
+            length: 1.0,
+            least: 0.35,
+            begin: "spin_begin".into(),
+            end: "spin_end".into(),
+            cooldown: 5.0,
+            mods: Vec::new(),
+            held: None,
+            unread: false,
+        })),
+        ..Prefab::default()
+    };
+    let clip = Clip {
+        duration: 2.0,
+        keys: vec![(0.1, "movespeed_25".to_owned())],
+        ..Clip::default()
+    };
+    let begin = (LANDED_FAE.to_owned(), "spin_begin".to_owned());
+    let keys: CreatureKeys = [(begin, KeyTimes { clips: vec![clip] })]
+        .into_iter()
+        .collect();
+    let unread = landed_content(spin.clone(), Vec::new(), keys.clone());
+    let content = landed_content(spin, Vec::new(), keys.with_absent(LANDED_FAE, "spin_end"));
+    let kind = content.data.by_prefab(LANDED_FAE).unwrap();
+    assert!(unread.mob_kinds[&kind].falls_back());
+    assert!(!content.mob_kinds[&kind].falls_back());
+    // Alice beside the fae: its use, its begin's slow, and the slow lifted at the begin's end.
+    let mut t = stage(&content);
+    let zone = libretrv_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    players(&mut t, Some(world), ["Alice"], Some(1e9));
+    let start = Instant::now();
+    let born = spawn_one(&mut t, content.mob_seed(kind, 1, MobRole::Normal), start);
+    let [x, y, z] = born.position;
+    put(&mut t, 1, [x + 1.5, y, z], [0.0; 3]);
+    let (mut now, mut told, mut slows) = (start, Vec::new(), Vec::new());
+    while now - start < Duration::from_secs(4) {
+        now += TICK;
+        let ms = (now - start).as_millis();
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobAttack { mob, .. } if mob == born.entity => told.push((ms, "use")),
+                WorldEvent::MobSheetChanged { mob, change } if mob == born.entity => {
+                    let added = change.added.iter();
+                    let added = added.filter(|(_, entry)| entry.modifier.label == "movespeed");
+                    for (key, entry) in added {
+                        assert_eq!(entry.modifier.amount, 0.25, "{change:?}");
+                        slows.push(*key);
+                        told.push((ms, "slowed"));
+                    }
+                    let lifted = change.removed.iter().filter(|key| slows.contains(key));
+                    told.extend(lifted.map(|_| (ms, "lifted")));
+                }
+                _ => {}
+            }
+        }
+    }
+    let at = |what| {
+        told.iter()
+            .find(|(_, told)| *told == what)
+            .map(|(ms, _)| *ms)
+    };
+    let used = at("use").unwrap_or_else(|| panic!("{told:?}"));
+    let slowed = at("slowed").unwrap_or_else(|| panic!("{told:?}"));
+    let lifted = at("lifted").unwrap_or_else(|| panic!("{told:?}"));
+    assert!((80..=160).contains(&(slowed - used)), "{told:?}");
+    assert!((1_000..=1_080).contains(&(lifted - used)), "{told:?}");
+}
+
+/// A boss of the Teleport mod comes to Alice's side and never moves her; one of its reverse,
+/// Teleport Summon, a mod of its own (WIKI), takes her from where she stood to its side (FACT
+/// 0x14A, `FUN_1407a2f30`): the boss's move told still, hers a `PlayerTaken`. The shadow knight's
+/// `spin_short`, whose `spin_end` holds no key trvd reads, runs on the engine (FACT
+/// `FUN_14063b1b0`).
+#[test]
+fn a_teleport_mods_boss_comes_to_its_target_and_a_summon_mods_takes_it_to_the_boss() {
+    use libretrv_world::mobs::MobRole;
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    let knight = content.data.by_prefab("npc/shadow_knight").unwrap();
+    assert!(!content.mob_kinds[&knight].falls_back());
+    let [alice] = players(&mut t, None, ["Alice"], Some(1e12));
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+    let wight = content.data.by_prefab("npc/biped_wight_king_boss").unwrap();
+    let modded = |affix: &str| {
+        let mut seed = content.mob_seed(wight, 13, MobRole::Boss);
+        seed.tags.insert(0, "affixes".to_owned());
+        seed.affix = Some(affix.to_owned());
+        seed
+    };
+    let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    // `ticks` ticks from `from`: the first still move of `boss` within 3 of `near`, and where
+    // Alice was first taken.
+    let watch = |t: &mut Harness, boss: EntityId, near: [f32; 3], from: Instant, ticks: u32| {
+        let (mut came, mut taken) = (None, None);
+        for step in 1..=ticks {
+            for event in to(&t.registry.tick(from + TICK * step), 1) {
+                match event {
+                    WorldEvent::MobMoved {
+                        mob,
+                        position,
+                        velocity,
+                        ..
+                    } if mob == boss && velocity == [0.0; 3] && flat(position, near) < 3.0 => {
+                        came.get_or_insert(position);
+                    }
+                    WorldEvent::PlayerTaken { entity, spawn } if entity == alice => {
+                        taken.get_or_insert(spawn.to_array());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (came, taken)
+    };
+    let now = Instant::now();
+    let comes = spawn_one(&mut t, modded("teleport"), now);
+    let [x, y, z] = comes.position;
+    let away = [x + 9.0, y, z];
+    put(&mut t, 1, away, [0.0; 3]);
+    let (came, taken) = watch(&mut t, comes.entity, away, now, 120);
+    assert!(
+        came.is_some() && taken.is_none(),
+        "came {came:?}, taken {taken:?}"
+    );
+    // The summoner, Alice 9 blocks from it: she is taken to its side, far from where she stood.
+    let now = now + TICK * 120;
+    let summons = spawn_one(&mut t, modded("teleport_summon"), now);
+    let [x, y, z] = summons.position;
+    let stood = [x - 9.0, y, z];
+    put(&mut t, 1, stood, [0.0; 3]);
+    let (_, taken) = watch(&mut t, summons.entity, stood, now, 120);
+    let taken = taken.unwrap_or_else(|| panic!("never taken from {stood:?}"));
+    assert!(
+        flat(taken, summons.position) < 3.0,
+        "{taken:?} {:?}",
+        summons.position
+    );
+    assert!(flat(taken, stood) > 5.0, "{taken:?} {stood:?}");
+}
+
 /// An Uber boss rolled with a named mod (mob_tiers.yaml's `mods`) wears its ability in the slot
 /// past its own and uses it on Alice, told and on the engine; a large caterpillar's death splits
 /// it in two small ones, born at its level with its tier's numbers (U13; needs `TRV_INSTALL`).

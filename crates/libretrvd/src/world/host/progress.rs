@@ -30,7 +30,8 @@
 //! levels and skills pay nothing.
 //!
 //! A level reached for the first time pays its rewards' claims of credits and cubits
-//! ([`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry.
+//! ([`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry. Level 20's
+//! `TROVE_REFERRAL_TRIGGER` counts the player's referral (`super::referrals`).
 //!
 //! # Geode mastery
 //!
@@ -701,7 +702,7 @@ impl WorldHost {
     /// Pays `account` the rewards of the `track` mastery levels above the highest paid
     /// ([`track_keys`]) up to `level`, each claim paid whole, at a level gained and at join: the
     /// TRV track's cubits and credits alone, the Geode track's and Battle Level's items too
-    /// (module docs).
+    /// (module docs). A TRV level counts the account's referral (`super::referrals`).
     pub(super) fn pay_mastery(
         &mut self,
         store: &mut Store,
@@ -709,6 +710,9 @@ impl WorldHost {
         track: Track,
         level: u32,
     ) {
+        if track == Track::Trv {
+            self.count_referral(store, account, level);
+        }
         let Some(catalog) = self.catalog.clone() else {
             return;
         };

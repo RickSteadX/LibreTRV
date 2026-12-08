@@ -70,6 +70,8 @@ pub struct ClubRow {
     pub hq_opt_out: bool,
     /// Its world's own name (`/renameworld`), `None` for the club's name.
     pub world_name: Option<String>,
+    /// Its world's text ID (`SetWorldTextId`), `None` for none.
+    pub world_text_id: Option<String>,
 }
 
 /// What the club book keeps of an account across restarts ([`Clubs::accounts`]): its last
@@ -408,6 +410,13 @@ pub enum ClubChange {
         /// The world's name.
         name: Option<String>,
     },
+    /// Gives the club's world a text ID, or takes it away (`None`).
+    WorldTextId {
+        /// The club.
+        club: ClubId,
+        /// The text ID, which no other club holds.
+        text: Option<String>,
+    },
     /// Disbands the club; its row, world and chests stay.
     Disband {
         /// The club.
@@ -426,7 +435,7 @@ const CHILD_TABLES: [&str; 6] = [
 ];
 
 const CLUB_COLUMNS: &str = "id, name, kind, motd, world_id, created_at, disbanded_at, fixture_auto_pay, \
-     experience, level, experience_today, day_ends, hq_opt_out, world_name";
+     experience, level, experience_today, day_ends, hq_opt_out, world_name, world_text_id";
 
 fn club_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClubRow> {
     Ok(ClubRow {
@@ -444,6 +453,7 @@ fn club_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClubRow> {
         day_ends: row.get(11)?,
         hq_opt_out: row.get(12)?,
         world_name: row.get(13)?,
+        world_text_id: row.get(14)?,
     })
 }
 
@@ -1313,10 +1323,28 @@ fn apply(tx: &Transaction<'_>, change: &ClubChange) -> Result<(ClubId, &'static 
             )?;
             (*club, "club.world_name", String::new())
         }
+        ClubChange::WorldTextId { club, text } => {
+            if let Some(text) = text {
+                check_name(text)?;
+            }
+            live_club(tx, *club)?;
+            let set = tx.execute(
+                "UPDATE clubs SET world_text_id = ?1 WHERE id = ?2",
+                params![text, club],
+            );
+            match set {
+                Err(error) if is_unique_violation(&error) => {
+                    return Err(StoreError::ClubNameTaken);
+                }
+                other => other?,
+            };
+            (*club, "club.world_text_id", String::new())
+        }
         ClubChange::Disband { club } => {
             let row = live_club(tx, *club)?;
+            // Its world's text ID goes with it, free for a live club (migration 46).
             tx.execute(
-                "UPDATE clubs SET disbanded_at = ?1 WHERE id = ?2",
+                "UPDATE clubs SET disbanded_at = ?1, world_text_id = NULL WHERE id = ?2",
                 params![Ts(ts::now()), club],
             )?;
             for table in CHILD_TABLES {

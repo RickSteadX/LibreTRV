@@ -1088,10 +1088,11 @@ pub fn thrown_creatures<'a>(
     creatures
 }
 
-/// Whether a throw of the bag item at `path` of `content` bears piñatas: the tags of each creature
-/// it may bear ([`thrown_creatures`]) name a piñata's rolls of the item; `None` for an item whose
-/// throw bears no creature. The engine bears them where the item's world types allow
-/// (`Instance::bears_pinata`), and the shop sells such an item.
+/// Whether a throw of the bag item at `path` of `content` bears piñatas: each creature it may
+/// bear ([`thrown_creatures`]) is a mob of the roster, which a birth needs (data/mobs.yaml), and
+/// its tags name a piñata's rolls of the item; `None` for an item whose throw bears no creature.
+/// The engine bears them where the item's world types allow (`Instance::bears_pinata`), else
+/// cancels the throw, and the shop sells such an item.
 #[must_use]
 pub fn thrown_pinatas(content: &WorldContent, path: &str) -> Option<bool> {
     let creatures = thrown_creatures(&content.abilities, &content.prefabs, path);
@@ -1099,11 +1100,32 @@ pub fn thrown_pinatas(content: &WorldContent, path: &str) -> Option<bool> {
         return None;
     }
     let book = &content.lootboxes;
-    let rolled = |own: &&Prefab| {
+    let born = |own: &&Prefab| {
         let tag = book.pinata_tag(&own.tags);
-        tag.is_some_and(|tag| book.pinata_thrown(tag, path))
+        let rolled = tag.is_some_and(|tag| book.pinata_thrown(tag, path));
+        rolled && content.data.by_prefab(&own.path).is_some()
     };
-    Some(creatures.iter().all(rolled))
+    Some(creatures.iter().all(born))
+}
+
+/// The items of the piñatas' rolls (data/lootboxes.yaml) whose throw `content` does not bear
+/// ([`thrown_pinatas`]), each with its throw's creatures the roster lacks.
+#[must_use]
+pub fn unborn_pinatas(content: &WorldContent) -> Vec<(&str, Vec<&str>)> {
+    let tags = content.lootboxes.data.pinatas.tags.values();
+    let items: BTreeSet<&str> = tags.flat_map(|r| &r.items).map(String::as_str).collect();
+    let unborn = items
+        .into_iter()
+        .filter(|item| thrown_pinatas(content, item) != Some(true));
+    let lacked = |item: &str| {
+        let creatures = thrown_creatures(&content.abilities, &content.prefabs, item);
+        let lacked = creatures
+            .into_iter()
+            .filter(|c| content.data.by_prefab(&c.path).is_none());
+        let lacked: BTreeSet<&str> = lacked.map(|c| c.path.as_str()).collect();
+        lacked.into_iter().collect()
+    };
+    unborn.map(|item| (item, lacked(item))).collect()
 }
 
 impl crate::Instance {

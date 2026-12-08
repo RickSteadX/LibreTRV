@@ -160,6 +160,8 @@ pub struct PlayerProfile {
     /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
     /// (FACT).
     pub flash: bool,
+    /// Its account's referrals counted, 0xA6 f11 (`crate::protocol::REFERRALS_FIELD`).
+    pub referrals: u32,
     /// Its account's NPC store purchases by offer key, 0xA6 f15
     /// ([`crate::protocol::npc_purchase_counts`]); none for the client's defaults.
     pub npc_purchases: BTreeMap<String, i64>,
@@ -461,6 +463,7 @@ impl PlayerProfile {
             wallet: Wallet::default(),
             entitlements: BTreeSet::new(),
             flash: false,
+            referrals: 0,
             npc_purchases: BTreeMap::new(),
             item_expansions: BTreeMap::new(),
             club_badge: libretrv_world::clubs::Badge::default(),
@@ -682,6 +685,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_flash(mut self, flash: bool) -> Self {
         self.flash = flash;
+        self
+    }
+
+    /// This profile with its account's referrals counted (see [`PlayerProfile::referrals`]).
+    #[must_use]
+    pub fn with_referrals(mut self, referrals: u32) -> Self {
+        self.referrals = referrals;
         self
     }
 

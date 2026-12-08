@@ -1,6 +1,6 @@
 //! The operations methods' parameters and results: `server.reload`, the account snapshots,
-//! restore, export and deletion, the economy flow, the trade history and the gift to every
-//! account.
+//! restore, export and deletion, the economy flow, the trade history, the gift to every
+//! account and the redeem codes.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,8 @@ pub const GIFT_ITEMS_MAX: usize = 10;
 pub const GIFT_DAYS_MAX: u32 = 365;
 /// How long a `claims.grant_all` gift waits without `days` (ours).
 pub const GIFT_DAYS_DEFAULT: u32 = 14;
+/// Shortest and longest code an admin chooses for `redeem.create`, in letters and digits (ours).
+pub const REDEEM_CODE_CHARS: std::ops::RangeInclusive<usize> = 4..=24;
 
 /// Parameters of `account.restore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +91,110 @@ pub struct GrantAllParams {
     /// it): every account that logs in before then gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days: Option<u32>,
+}
+
+/// Parameters of `redeem.create`: a code each of `uses` accounts may redeem once, for a claim of
+/// a template or of items. Its `Debug` leaves out the code.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedeemCreateParams {
+    /// The claim template's key (`tome_flux`), when no items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// The claim's stacks, 1 to [`GIFT_ITEMS_MAX`], when no template.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Stack>,
+    /// The `$AdHocClaim_` text's end of an item claim (`SpecialCampaignItem` without it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The accounts that may redeem it, each once: 1 to [`crate::INVITE_USES_MAX`].
+    pub uses: u32,
+    /// Days it lives, 1 to [`crate::CODE_DAYS_MAX`]; never ends when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// The code itself, [`REDEEM_CODE_CHARS`] letters and digits (dashes, spaces and case aside);
+    /// trvd makes one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Who or what it is for, at most [`crate::INVITE_NOTE_MAX`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl std::fmt::Debug for RedeemCreateParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedeemCreateParams")
+            .field("template", &self.template)
+            .field("items", &self.items)
+            .field("uses", &self.uses)
+            .field("days", &self.days)
+            .field("code", &self.code.as_ref().map(|_| "<secret>"))
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedeemCreateParams {
+    pub(crate) fn check(&self) -> Result<(), InvalidValue> {
+        match (&self.template, self.items.is_empty()) {
+            (Some(_), false) | (None, true) => {
+                return Err(InvalidValue::new("a redeem code gives a template or items"));
+            }
+            (Some(_), true) if self.text.is_some() => {
+                return Err(InvalidValue::new("a template's claim keeps its own text"));
+            }
+            (None, false) => GrantAllParams {
+                items: self.items.clone(),
+                text: None,
+                days: None,
+            }
+            .check()?,
+            (Some(_), true) => {}
+        }
+        if !(1..=crate::INVITE_USES_MAX).contains(&self.uses) {
+            return Err(InvalidValue::new(format!(
+                "uses must be 1 to {}",
+                crate::INVITE_USES_MAX
+            )));
+        }
+        if self
+            .days
+            .is_some_and(|days| !(1..=crate::CODE_DAYS_MAX).contains(&days))
+        {
+            return Err(InvalidValue::new(format!(
+                "days must be 1 to {}",
+                crate::CODE_DAYS_MAX
+            )));
+        }
+        let read = self.code.as_deref().map(redeem_code_text);
+        if read.as_ref().is_some_and(Option::is_none) {
+            return Err(InvalidValue::new(format!(
+                "a code is {} to {} letters and digits",
+                REDEEM_CODE_CHARS.start(),
+                REDEEM_CODE_CHARS.end()
+            )));
+        }
+        match &self.note {
+            Some(note) if note.chars().count() > crate::INVITE_NOTE_MAX => Err(InvalidValue::new(
+                format!("a note is at most {} characters", crate::INVITE_NOTE_MAX),
+            )),
+            Some(note) => crate::types::check_free_text("note", note),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A redeem code as it is stored and typed: its letters and digits, upper case, without dashes,
+/// spaces or underscores; `None` when that is not [`REDEEM_CODE_CHARS`] ASCII letters and digits.
+#[must_use]
+pub fn redeem_code_text(typed: &str) -> Option<String> {
+    let text: String = typed
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '_'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let fits =
+        REDEEM_CODE_CHARS.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric());
+    fits.then_some(text)
 }
 
 impl FlowParams {

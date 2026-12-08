@@ -18,8 +18,8 @@ use libretrv_content::tables::{
 };
 use libretrv_content::tables::{
     Activities, Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses,
-    FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, VisibilityGates,
-    appearance_type, item_type,
+    FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, StatRanges,
+    VisibilityGates, appearance_type, item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -31,6 +31,7 @@ use crate::loot_tags::LootTags;
 use crate::lootbox::{LootboxBook, LootboxData};
 use crate::objects::ObjectCatalog;
 use crate::trade::TradingData;
+use crate::welcome_back::WelcomeBack;
 
 /// Block palette, object items, class table and levels, item catalog, power rank table and gem
 /// tiers, shared by every instance.
@@ -84,9 +85,9 @@ pub struct WorldContent {
     /// `Hat Style Vault`, ...), which a made piece draws its look from
     /// ([`crate::drops::look_of`]); empty unless read or given.
     pub style_groups: BTreeMap<i64, BTreeMap<String, Vec<Appearance>>>,
-    /// The display names of the items and the loot pools' looks, the tower's texts and the names
-    /// of a club's world, from the language table; empty unless given ([`WorldContent::find_items`] then
-    /// matches prefabs alone).
+    /// The display names of the items and the loot pools' looks, the tower's texts, the names
+    /// of a club's world and the roster mobs' ([`WorldContent::mob_name`]), from the language
+    /// table; empty unless given ([`WorldContent::find_items`] then matches prefabs alone).
     pub names: BTreeMap<String, String>,
     /// What each mob of the data's roster is from its prefab ([`crate::mobs::MobKind::of`]),
     /// for those whose prefab is a creature's; empty unless read from the install, when every mob
@@ -151,6 +152,9 @@ pub struct WorldContent {
     pub claims: Claims,
     /// The claims the Star Bar's fills pay ([`StarBarTiers`]); empty unless read or given.
     pub star_bar: StarBarTiers,
+    /// The stat ranges of each `SetStatRescaler` mode ([`StatRanges`]); empty unless read or
+    /// given.
+    pub stat_ranges: StatRanges,
     /// The weekdays' Daily Bonus stat rows ([`DailyBonuses`]); empty unless read or given.
     pub daily_bonus: DailyBonuses,
     /// The club levels (`prefabs/club/levels`); none unless read or given.
@@ -210,6 +214,9 @@ pub struct WorldContent {
     /// Every NPC and placeable prefab whose interaction requirement decides who sees it
     /// ([`VisibilityGates`]); empty unless read or given.
     pub visibility: Arc<VisibilityGates>,
+    /// Cranny's Welcome Back crates' collectables by item path
+    /// ([`crate::welcome_back::crate_pools`]); none unless read or given.
+    pub welcome_crates: BTreeMap<String, Vec<(i64, String)>>,
 }
 
 impl WorldContent {
@@ -257,6 +264,7 @@ impl WorldContent {
             professions: Professions::default(),
             claims: Claims::default(),
             star_bar: StarBarTiers::default(),
+            stat_ranges: StatRanges::default(),
             daily_bonus: DailyBonuses::default(),
             club_levels: libretrv_content::tables::ClubLevels::default(),
             challenges: Challenges::default(),
@@ -280,6 +288,7 @@ impl WorldContent {
             npc_stores: Arc::default(),
             forms: crate::conveyance_forms::ConveyanceForms::default(),
             visibility: Arc::default(),
+            welcome_crates: BTreeMap::new(),
         }
     }
 
@@ -363,11 +372,41 @@ impl WorldContent {
         }
     }
 
+    /// The health of the data's mob `kind` born outside a tiered world where its roster row asks
+    /// for its own ([`crate::data::Mob::own_health`]): its prefab's MaxHealth.
+    #[must_use]
+    pub fn own_health(&self, kind: crate::data::MobId) -> Option<f64> {
+        let own = self.data.mob(kind).own_health;
+        let most = own.then(|| self.mob_prefab(kind)?.max_health()).flatten();
+        most.map(f64::from)
+    }
+
     /// The prefab of the data's mob `kind`: its kind's where the world knows it, else the table's.
     #[must_use]
     pub fn mob_prefab(&self, kind: crate::data::MobId) -> Option<&tables::Prefab> {
         let known = self.mob_kinds.get(&kind).map(|known| &*known.prefab);
         known.or_else(|| self.prefabs.get(&self.data.mob(kind).prefab))
+    }
+
+    /// The language key a dungeon quest names the data's mob `kind` by, as a large dungeon's boss
+    /// when `large` ([`crate::kill_quests`]; the client fills `$Quest_KillDescription` with its
+    /// text, and shows a key its language lacks as it is, FACT `FUN_14085b270`,
+    /// `FUN_140829480`): mobs.yaml's `large_name_key` or `name_key`, else the first of its
+    /// prefab's file's key (`$fae_darkfae_king_boss`: the install names its creatures so) and its
+    /// brain's (0x56 f4) that [`WorldContent::names`] holds, else the file's.
+    #[must_use]
+    pub fn mob_name(&self, kind: crate::data::MobId, large: bool) -> String {
+        let mob = self.data.mob(kind);
+        let given = large.then_some(&mob.large_name_key).into_iter();
+        if let Some(key) = given.chain([&mob.name_key]).flatten().next() {
+            return key.clone();
+        }
+        let file = file_name_key(&mob.prefab);
+        let brain = self.mob_prefab(kind).and_then(|prefab| prefab.name.clone());
+        let mut named = [Some(file.clone()), brain].into_iter().flatten();
+        named
+            .find(|key| self.names.contains_key(key))
+            .unwrap_or(file)
     }
 
     /// The seed of an open-ground resident of the data's mob `kind` of `role` at zone level
@@ -577,7 +616,7 @@ impl WorldContent {
             .list
             .iter()
             .flat_map(|challenge| &challenge.levels);
-        let names = catalog
+        let mut names: BTreeMap<String, String> = catalog
             .items
             .iter()
             .map(|item| &item.name_key)
@@ -652,6 +691,18 @@ impl WorldContent {
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
+        // The names a dungeon quest may give a roster mob that the language holds: its prefab's
+        // file's key and its brain's ([`WorldContent::mob_name`]).
+        let mob_names = data.roster().flat_map(|(id, mob)| {
+            let brain = mob_kinds.get(&id).and_then(|kind| kind.prefab.name.clone());
+            [Some(file_name_key(&mob.prefab)), brain]
+                .into_iter()
+                .flatten()
+        });
+        names.extend(mob_names.filter_map(|key| {
+            let text = language.get(&key)?.to_owned();
+            Some((key, text))
+        }));
         for (&id, _) in mob_kinds.iter().filter(|(_, kind)| kind.falls_back()) {
             let mob = data.mob(id).name.as_str();
             tracing::warn!(
@@ -745,6 +796,7 @@ impl WorldContent {
             professions,
             claims,
             star_bar,
+            stat_ranges: StatRanges::load(install)?,
             daily_bonus: DailyBonuses::load(install)?,
             club_levels: libretrv_content::tables::ClubLevels::load(install)?,
             challenges,
@@ -771,6 +823,7 @@ impl WorldContent {
             npc_stores: Arc::new(NpcStores::load(install)?),
             forms: forms.clone(),
             visibility: Arc::new(VisibilityGates::load(install)?),
+            welcome_crates: crate::welcome_back::crate_pools(install, WelcomeBack::builtin())?,
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -785,6 +838,13 @@ impl WorldContent {
             tracing::warn!(
                 name,
                 "a name of data/fishing.yaml the install's fishing tables lack"
+            );
+        }
+        for (item, lacked) in crate::lootbox::unborn_pinatas(&content) {
+            tracing::warn!(
+                item,
+                ?lacked,
+                "a piñata of data/lootboxes.yaml the world does not bear: its throw is cancelled"
             );
         }
         content.vault_keys = crate::locks::keys(&content);
@@ -904,6 +964,12 @@ pub(crate) fn whole_hits(prefab: Option<&tables::Prefab>) -> u8 {
     most.clamp(0.0, f32::from(u8::MAX)) as u8
 }
 
+/// The language key of a creature's prefab's file `prefab` (`npc/fae_darkfae_king_boss`):
+/// `$fae_darkfae_king_boss`.
+fn file_name_key(prefab: &str) -> String {
+    format!("${}", prefab.rsplit('/').next().unwrap_or(prefab))
+}
+
 /// The classes of biomes.yaml's `props.chests` rows, each one prefab for every biome.
 const CHESTS: [KitClass; 3] = [KitClass::Lair, KitClass::Recipe, KitClass::Large];
 
@@ -963,7 +1029,11 @@ fn world_prefabs(
         .chain((catalog.items.iter()).flat_map(|item| item.riding_abilities.clone()))
         // What every player in an official zone wears (`crate::zone_effects`).
         .chain(crate::worlds::official::AdventureWorlds::builtin().player_effects())
+        // A returning player's effect, its companion and its crates' pools.
+        .chain(WelcomeBack::builtin().prefabs())
         .chain(data.player_jump_effects().iter().cloned())
+        // The reviver, whose 0x182 times the revive (`crate::revive`).
+        .chain([crate::REVIVER.to_owned()])
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))

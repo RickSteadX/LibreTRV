@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
-    ItemDef, RecipeBook, RecipeItem, Requirement, collection_type, recipe_item_type,
+    ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type,
 };
 use libretrv_store::{ItemRow, RECIPE_COLLECTION, Store};
 use libretrv_world::lootbox::draw_evenly;
@@ -292,10 +292,8 @@ impl WorldHost {
         let requirements = def.map_or(&[][..], |def| def.requirements.as_slice());
         let owned = store.profile().owned_classes(account).unwrap_or_default();
         let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
-        let completed = |id: &str| super::golden_thread::completed(member, id);
-        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
         let wall = self.registry.wall_ms(std::time::Instant::now());
-        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
+        let (completed, tagged, host) = super::golden_thread::player_tests(member, &content, wall);
         if !self.registry.meets_with(
             session,
             requirements,
@@ -358,17 +356,52 @@ impl WorldHost {
             protocol::random_collectable(entity.0, kind.index(), item, &key, drawn)
         });
         let around = (picked.into_iter().collect(), Vec::new());
-        self.consume_for(store, session, (kind, at, item), around, &new);
+        let used = ((kind, at, item), protocol::recipe_learnt as Answer);
+        self.consume_for(store, session, used, around, &new);
+    }
+
+    /// `session`'s player's use of `item`, a crate of one of `pool`'s collectables it lacks
+    /// (`super::welcome_back`): one drawn evenly, kept as an unlocker's are, the crate used up and
+    /// answered `OnConsumed` on its consumable (as a box's use is); whether it lacked one.
+    pub(super) fn open_crate(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: i64,
+        pool: &[(i64, String)],
+    ) -> bool {
+        let held = u64::try_from(item)
+            .ok()
+            .and_then(|id| self.registry.inventory(session)?.usable(EntityId(id)));
+        let (Some((kind, at, _)), Some(member)) = (held, self.members.get(&session)) else {
+            return false;
+        };
+        let given = pool.iter().map(|(kind, key)| (*kind, key.as_str()));
+        let lacked = unearned(self.entry.players(), &member.collected, given);
+        let Some(picked) = draw_evenly(&lacked, crate::admin::roll_seed()).cloned() else {
+            return false;
+        };
+        debug!(session = %session, collectable = %picked.1, "a crate opened");
+        let granted = Granted {
+            collectables: vec![picked],
+            ..Granted::default()
+        };
+        let answer: Answer =
+            |own, container, item| protocol::box_consumed(own, container, item.unsigned_abs());
+        let around = (Vec::new(), Vec::new());
+        self.consume_for(store, session, ((kind, at, item), answer), around, &granted);
+        true
     }
 
     /// `session`'s player uses up one `item`, held in `kind` at `at`, for the recipes and
-    /// collectables of `granted` it lacks: they are stored in the item's take's commit, so that a
-    /// crash keeps both or neither, then shown as [`WorldHost::unlock`] shows them.
+    /// collectables of `granted` it lacks, answered `answer`: they are stored in the item's take's
+    /// commit, so that a crash keeps both or neither, then shown as [`WorldHost::unlock`] shows
+    /// them.
     fn consume_for(
         &mut self,
         store: &mut Store,
         session: SessionId,
-        held: (ContainerKind, usize, i64),
+        (held, answer): ((ContainerKind, usize, i64), Answer),
         around: (Vec<RawMessage>, Vec<RawMessage>),
         granted: &Granted,
     ) {
@@ -389,7 +422,6 @@ impl WorldHost {
             .map(|(_, key, name)| (name.as_str(), key.as_str()))
             .chain(recipe_rows)
             .collect();
-        let answer = protocol::recipe_learnt;
         let Some(new) = self.consume_storing(store, session, (held, answer), around, &rows) else {
             return;
         };

@@ -1064,6 +1064,10 @@ impl WorldHost {
                         tags: &tags,
                     };
                     self.adventure_event(session, &killed);
+                    // Party credit: the killer's tether group within its reach (ours, `tether`).
+                    for mate in self.tether_mates_near(session) {
+                        self.adventure_event(mate, &killed);
+                    }
                 }
                 Act::GemStatsFull { stats, whole } => {
                     self.feed(session, Feed::GemStatsFull, stats.into(), |_| true);

@@ -426,9 +426,13 @@ impl WorldHost {
         let lacked = |result: &RecipeItem| {
             super::unlocks::lacks(&content, players, member, owned_classes, result)
         };
-        let completed = |id: &str| super::golden_thread::completed(member, id);
-        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
-        let host = |node: &Requirement| earned_node(node, member, (entitlements, owned.len()));
+        let wall = self.registry.wall_ms(Instant::now());
+        let (completed, tagged, objective) =
+            super::golden_thread::player_tests(member, &content, wall);
+        // A title's own nodes, else those every requirement trvd tests asks of the host.
+        let host = |node: &Requirement| {
+            earned_node(node, member, (entitlements, owned.len())).or_else(|| objective(node))
+        };
         let tests: libretrv_world::crafting::RequirementTests<'_> = (&lacked, &completed, &tagged);
         let mastery = member.mastery.level;
         (self.titles.iter())

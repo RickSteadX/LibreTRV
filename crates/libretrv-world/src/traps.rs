@@ -35,7 +35,9 @@
 //! - A cleared dungeon's switched traps go off ([`block_kinds::SWITCHED_OFF`]; FACT, they then do
 //!   nothing) and its gates open in one block change (OBSERVED: the official batches came 0 to 80
 //!   ms after the quest's rewards), never saved; a part opens its gates once its quest spots'
-//!   quests end ([`crate::skulls`]).
+//!   quests end, in every dungeon (`Instance::gates_of`; [`crate::skulls`], the lesser
+//!   bosses' kill quests); one whose lesser bosses were all left unborn, the world's mobs full,
+//!   stands open from the wake (ours).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
@@ -664,19 +666,44 @@ impl Instance {
         self.tell_changes(changes, None)
     }
 
-    /// The gated parts of `dungeon` ([`gated`]), the run's room `room` or without one an adventure
-    /// dungeon; none for an adventure dungeon whose kit data/shadow_tower.yaml's `kits` lacks.
+    /// The gated parts of `dungeon` ([`gated`]) that wait, and the gate cells of those that stand
+    /// open from its wake: of the run's room `room`, on their quest spots, whose Cursed Skulls end
+    /// them; without one, of any adventure dungeon, a shadow dungeon or a large one alike, on
+    /// those of their quest spots that hold one of its `elites` (a lesser boss or Cursed Skulls),
+    /// or on all its elites for a part whose spots hold none (WEB BIO26: "minor quests are usually
+    /// tied to 'Barricade 0', which blocks the way to the main boss; completing the minor quest
+    /// removes it"; FACT, its text: "You shall not pass (until you've completed the quest)!").
+    /// Such a part waits only on the spots whose quest `stands` (a lesser boss born, Cursed
+    /// Skulls, or a quest already ended), and one left with none, every lesser boss of its spots
+    /// unborn for want of room in the world's mobs, stands open (ours, as their quests are left
+    /// out: else it could never open before the clear, the boss behind it).
     pub(crate) fn gates_of(
         &self,
         dungeon: &PlacedDungeon,
         cells: &DungeonCells,
         room: Option<usize>,
-    ) -> Vec<Gated> {
-        let shadow = &crate::tower::TowerData::builtin().kits;
-        if room.is_none() && !shadow.contains(&dungeon.kit.name) {
-            return Vec::new();
+        elites: &[[i32; 3]],
+        stands: &dyn Fn([i32; 3]) -> bool,
+    ) -> (Vec<Gated>, Vec<BlockPos>) {
+        let gates = gated(dungeon, cells, &self.content().data);
+        if room.is_some() {
+            return (gates, Vec::new());
         }
-        gated(dungeon, cells, &self.content().data)
+        let (mut waiting, mut open) = (Vec::new(), Vec::new());
+        for mut gate in gates {
+            gate.quests.retain(|at| elites.contains(at));
+            if gate.quests.is_empty() {
+                gate.quests = elites.to_vec();
+            }
+            let waits = !gate.quests.is_empty();
+            gate.quests.retain(|&at| stands(at));
+            if waits && gate.quests.is_empty() {
+                open.extend(gate.cells);
+            } else {
+                waiting.push(gate);
+            }
+        }
+        (waiting, open)
     }
 
     /// The parts of the dungeon woken at `origin` whose quests have all ended open,

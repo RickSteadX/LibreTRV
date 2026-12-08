@@ -1,9 +1,10 @@
 //! Each account's lifetime counters (`KPlayerMetric` ids with a value) and its leaderboard
 //! scores; a counter at 0 has no row. Every write names the account; a board's ranking reads every
 //! account's. [`crate::Profiles::reset`] snapshots and removes both. `lb_state` holds the server's
-//! `contests_since`, which no profile touches.
+//! `contests_since`, which no profile touches, and the last period end of each board whose contest
+//! standing is kept ([`Metrics::keep_standing`]).
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::Store;
@@ -33,6 +34,13 @@ pub(crate) fn canonical(conn: &Connection, account: AccountId) -> Result<(Value,
     let scores = statement.query_map([account], score)?;
     let scores = scores.collect::<rusqlite::Result<Vec<Value>>>()?;
     Ok((json!(load(conn, account)?), Value::Array(scores)))
+}
+
+/// The last period end whose contest standing of `board` is kept ([`Metrics::keep_standing`]).
+fn kept_through(conn: &Connection, board: i64) -> Result<Option<i64>> {
+    let sql = "SELECT value FROM lb_state WHERE name = ?1";
+    let name = format!("contest_frozen:{board}");
+    Ok(conn.query_row(sql, [name], |row| row.get(0)).optional()?)
 }
 
 /// One leaderboard score of an account.
@@ -177,10 +185,72 @@ impl Metrics<'_> {
         Ok(Some(conn.query_row(sql, [], |row| row.get(0))?))
     }
 
-    /// Removes the scores of the periods that ended before `before`; returns how many.
+    /// Removes the scores and the kept contest standings of the periods that ended before
+    /// `before`; returns how many.
     pub fn prune(&mut self, before: i64) -> Result<usize> {
+        let tx = self.store.conn.transaction()?;
         let sql = "DELETE FROM board_scores WHERE period_ends != 0 AND period_ends < ?1";
-        Ok(self.store.conn.execute(sql, [before])?)
+        let scores = tx.execute(sql, [before])?;
+        let sql = "DELETE FROM contest_standings WHERE period_ends < ?1";
+        let standings = tx.execute(sql, [before])?;
+        tx.commit()?;
+        Ok(scores + standings)
+    }
+
+    /// Whether `board`'s contest standing at the period end `ends` is kept
+    /// ([`Metrics::keep_standing`]).
+    pub fn standing_kept(&self, board: i64, ends: i64) -> Result<bool> {
+        Ok(kept_through(&self.store.conn, board)?.is_some_and(|kept| kept >= ends))
+    }
+
+    /// Keeps `rows`, each an account's rank and score, as `board`'s contest standing at the period
+    /// end `ends`, in one transaction, unless one is kept for it or a later end: whether these
+    /// were kept.
+    pub fn keep_standing(
+        &mut self,
+        board: i64,
+        ends: i64,
+        rows: &[(AccountId, i64, f64)],
+    ) -> Result<bool> {
+        let tx = self.store.conn.transaction()?;
+        if kept_through(&tx, board)?.is_some_and(|kept| kept >= ends) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO lb_state (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            params![format!("contest_frozen:{board}"), ends],
+        )?;
+        {
+            let mut put = tx.prepare_cached(
+                "INSERT INTO contest_standings (board, period_ends, account_id, rank, score)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for &(account, rank, score) in rows {
+                put.execute(params![board, ends, account, rank, score])
+                    .map_err(|err| map_account_fk(err, account))?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// `account`'s rank and score in `board`'s contest standing kept at the period end `ends`;
+    /// `None` when it holds none.
+    pub fn kept_standing(
+        &self,
+        board: i64,
+        ends: i64,
+        account: AccountId,
+    ) -> Result<Option<(i64, f64)>> {
+        let sql = "SELECT rank, score FROM contest_standings
+                   WHERE board = ?1 AND period_ends = ?2 AND account_id = ?3";
+        let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        let found = self
+            .store
+            .conn
+            .query_row(sql, params![board, ends, account], row);
+        Ok(found.optional()?)
     }
 
     /// Writes each account's `(metric, value)` counters and its `scores` in one transaction; a

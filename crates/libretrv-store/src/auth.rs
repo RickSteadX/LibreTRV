@@ -13,6 +13,10 @@
 //! and drops the provisional one. One not completed by its `provisional_until` is deleted
 //! ([`Auth::purge_provisional`]), which frees its name.
 //!
+//! A redeem code drops its claim in the Claims window of each account that redeems it, once an
+//! account ([`Auth::redeem`]). An invite may name its inviter: each account it signs up is that
+//! account's referral ([`Auth::count_referral`], [`Auth::referrals_counted`]).
+//!
 //! An account made by a sign-up takes the client account id [`LIBRE_ID_BASE`] + its local id
 //! (kept in `accounts.glyph_account_id`), which no Glyph id reaches (INFERRED from Glyph's ids,
 //! all below 2^52; the client carries 2^52 + 1 intact, OBSERVED in spike S0). A Glyph-era account
@@ -28,6 +32,7 @@ use tracing::info;
 use crate::Store;
 use crate::accounts;
 use crate::audit::{self, Actor};
+use crate::claims::{self, ClaimRow};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::import::ImportKind;
@@ -105,6 +110,9 @@ pub enum AuthRefusal {
     /// The provisional login was not completed in time and is gone.
     #[error("the sign-up was not finished in time")]
     Lapsed,
+    /// The account redeemed the code before.
+    #[error("the code was redeemed by this account before")]
+    Redeemed,
 }
 
 text_enum! {
@@ -114,6 +122,9 @@ text_enum! {
         Invite => "invite",
         /// Sets the login of the one account it names (one use).
         Setup => "setup",
+        /// Drops its claim in the Claims window of each account that redeems it, once an account,
+        /// as many accounts as its uses allow.
+        Redeem => "redeem",
     }
 }
 
@@ -274,14 +285,18 @@ pub struct NewCode<'a> {
     pub kind: CodeKind,
     /// The [`digest`] of the code.
     pub code: [u8; 32],
-    /// The account a setup code sets up; `None` for an invite.
+    /// The account a setup code sets up; `None` for the others.
     pub account: Option<AccountId>,
-    /// How many sign-ups it takes (1 for a setup code).
+    /// How many sign-ups or redemptions it takes (1 for a setup code).
     pub uses: u32,
     /// When it stops working; `None` for never.
     pub expires_at: Option<OffsetDateTime>,
     /// The admin's note (who it is for), at most [`CODE_NOTE_MAX`] characters.
     pub note: Option<&'a str>,
+    /// The account that invited an invite's holders: each it signs up is its referral.
+    pub inviter: Option<AccountId>,
+    /// What a redeem code gives, as trvd's JSON; `None` for the others.
+    pub claim: Option<&'a str>,
 }
 
 /// A code, without the code itself.
@@ -305,10 +320,14 @@ pub struct CodeRow {
     pub revoked_at: Option<OffsetDateTime>,
     /// The admin's note.
     pub note: Option<String>,
+    /// The inviter of an invite's holders.
+    pub inviter: Option<AccountId>,
+    /// What a redeem code gives, as trvd's JSON.
+    pub claim: Option<String>,
 }
 
 impl CodeRow {
-    /// Whether it still takes a sign-up at `now`.
+    /// Whether it still takes a sign-up, or a redemption, at `now`.
     #[must_use]
     pub fn is_live(&self, now: OffsetDateTime) -> bool {
         self.revoked_at.is_none()
@@ -381,8 +400,8 @@ fn ticket_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TicketRow> {
     })
 }
 
-const CODE_COLUMNS: &str =
-    "id, kind, account_id, uses_left, uses, expires_at, created_at, revoked_at, note";
+const CODE_COLUMNS: &str = "id, kind, account_id, uses_left, uses, expires_at, created_at, \
+     revoked_at, note, inviter_id, claim";
 
 fn code_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeRow> {
     Ok(CodeRow {
@@ -395,6 +414,8 @@ fn code_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeRow> {
         created_at: row.get::<_, Ts>(6)?.0,
         revoked_at: row.get::<_, Option<Ts>>(7)?.map(|ts| ts.0),
         note: row.get(8)?,
+        inviter: row.get(9)?,
+        claim: row.get(10)?,
     })
 }
 
@@ -469,7 +490,7 @@ fn new_account(conn: &Connection, now: OffsetDateTime) -> Result<AccountId> {
 }
 
 /// The live code of digest `code` that `admission` takes: any setup code, an invite unless
-/// sign-up is off.
+/// sign-up is off; never a redeem code.
 fn live_code(
     conn: &Connection,
     code: &[u8; 32],
@@ -478,8 +499,55 @@ fn live_code(
 ) -> Result<CodeRow> {
     code_by_digest(conn, code)?
         .filter(|code| code.is_live(now))
-        .filter(|code| code.kind == CodeKind::Setup || admission.invites)
+        .filter(|code| match code.kind {
+            CodeKind::Setup => true,
+            CodeKind::Invite => admission.invites,
+            CodeKind::Redeem => false,
+        })
         .ok_or(StoreError::Auth(AuthRefusal::CodeRefused))
+}
+
+/// The redeem code of digest `code` that `account` may redeem at `now` ([`Auth::redeemable`]).
+fn redeemable(
+    conn: &Connection,
+    account: AccountId,
+    code: &[u8; 32],
+    now: OffsetDateTime,
+) -> Result<CodeRow> {
+    let row = code_by_digest(conn, code)?
+        .filter(|code| code.kind == CodeKind::Redeem)
+        .ok_or(StoreError::Auth(AuthRefusal::CodeRefused))?;
+    // The account's own redemption first: the player who spent the last use hears that it did.
+    let redeemed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM code_redemptions WHERE code_id = ?1 AND account_id = ?2)",
+        params![row.id, account],
+        |row| row.get(0),
+    )?;
+    if redeemed {
+        return Err(StoreError::Auth(AuthRefusal::Redeemed));
+    }
+    if !row.is_live(now) {
+        return Err(StoreError::Auth(AuthRefusal::CodeRefused));
+    }
+    Ok(row)
+}
+
+/// Records `account`, signed up by `code`, as the referral of the code's inviter, if it names
+/// one; the audit note's words for it.
+fn refer(
+    conn: &Connection,
+    account: AccountId,
+    code: &CodeRow,
+    now: OffsetDateTime,
+) -> Result<String> {
+    let Some(inviter) = code.inviter else {
+        return Ok(String::new());
+    };
+    conn.execute(
+        "INSERT INTO referrals (account_id, inviter_id, signed_up_at) VALUES (?1, ?2, ?3)",
+        params![account, inviter, Ts(now)],
+    )?;
+    Ok(format!(", referred by account {inviter}"))
 }
 
 /// The provisional login of `account`, live at `now`.
@@ -584,7 +652,7 @@ impl Auth<'_> {
                     ],
                 )?;
                 let how = match &code {
-                    Some(code) => format!("invite {}", code.id),
+                    Some(code) => format!("invite {}{}", code.id, refer(&tx, account, code, now)?),
                     None => "open sign-up".to_owned(),
                 };
                 let wait = if approved { "" } else { "; waits for approval" };
@@ -714,7 +782,7 @@ impl Auth<'_> {
                     params![account, approved, Ts(now)],
                 )?;
                 let how = match &code {
-                    Some(code) => format!("invite {}", code.id),
+                    Some(code) => format!("invite {}{}", code.id, refer(&tx, account, code, now)?),
                     None => "open sign-up".to_owned(),
                 };
                 let wait = if approved { "" } else { "; waits for approval" };
@@ -1065,20 +1133,38 @@ impl Auth<'_> {
         Ok(revoked)
     }
 
-    /// Makes a code. Audited as `invite.create` or `account.setup_code`.
+    /// Makes a code. Audited as `invite.create`, `account.setup_code` or `redeem.create`.
     ///
     /// # Errors
     ///
-    /// [`StoreError::InvalidInput`] for an invite naming an account, a setup code naming none or
-    /// with more than one use, no uses, or a long note; [`StoreError::AccountNotFound`].
+    /// [`StoreError::InvalidInput`] for an invite or a redeem code naming an account, a setup code
+    /// naming none or with more than one use, an inviter on another than an invite, a redeem code
+    /// without its claim or a claim on another, no uses, a long note, or a code already made;
+    /// [`StoreError::AccountNotFound`].
     pub fn create_code(&mut self, actor: Actor, code: &NewCode<'_>) -> Result<CodeRow> {
         match (code.kind, code.account) {
-            (CodeKind::Invite, None) | (CodeKind::Setup, Some(_)) => {}
+            (CodeKind::Invite | CodeKind::Redeem, None) | (CodeKind::Setup, Some(_)) => {}
             _ => {
                 return Err(StoreError::InvalidInput(
-                    "a setup code names its account, an invite none".into(),
+                    "a setup code names its account, an invite or a redeem code none".into(),
                 ));
             }
+        }
+        if code.inviter.is_some() && code.kind != CodeKind::Invite {
+            return Err(StoreError::InvalidInput(
+                "only an invite names an inviter".into(),
+            ));
+        }
+        let claim_fits = match (code.kind, code.claim) {
+            (CodeKind::Redeem, Some(claim)) => {
+                serde_json::from_str::<serde_json::Value>(claim).is_ok()
+            }
+            (kind, claim) => kind != CodeKind::Redeem && claim.is_none(),
+        };
+        if !claim_fits {
+            return Err(StoreError::InvalidInput(
+                "a redeem code holds its claim as JSON, the others none".into(),
+            ));
         }
         if code.uses == 0 || (code.kind == CodeKind::Setup && code.uses != 1) {
             return Err(StoreError::InvalidInput(
@@ -1093,12 +1179,16 @@ impl Auth<'_> {
             )));
         }
         let tx = self.store.conn.transaction()?;
-        if let Some(account) = code.account {
-            accounts::ensure_exists(&tx, account)?;
+        for account in code.account.iter().chain(&code.inviter) {
+            accounts::ensure_exists(&tx, *account)?;
+        }
+        if code_by_digest(&tx, &code.code)?.is_some() {
+            return Err(StoreError::InvalidInput("that code is taken".into()));
         }
         tx.execute(
-            "INSERT INTO auth_codes (code_hash, kind, account_id, uses_left, expires_at, created_at, note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO auth_codes (code_hash, kind, account_id, uses_left, expires_at, created_at,
+                 note, inviter_id, claim)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 &code.code[..],
                 code.kind,
@@ -1106,19 +1196,26 @@ impl Auth<'_> {
                 code.uses,
                 code.expires_at.map(Ts),
                 Ts(ts::now()),
-                code.note
+                code.note,
+                code.inviter,
+                code.claim
             ],
         )?;
         let id = tx.last_insert_rowid();
-        let (action, target) = match code.account {
-            Some(account) => ("account.setup_code", account.audit_target()),
-            None => ("invite.create", format!("invite:{id}")),
+        let (action, target) = match (code.kind, code.account) {
+            (_, Some(account)) => ("account.setup_code", account.audit_target()),
+            (CodeKind::Redeem, None) => ("redeem.create", format!("redeem:{id}")),
+            (_, None) => ("invite.create", format!("invite:{id}")),
         };
         let end = code
             .expires_at
             .and_then(|end| ts::format(end).ok())
             .unwrap_or_else(|| "never".to_owned());
-        let note = format!("code {id}: {} use(s), ends {end}", code.uses);
+        let by = code
+            .inviter
+            .map(|inviter| format!(", inviter account {inviter}"))
+            .unwrap_or_default();
+        let note = format!("code {id}: {} use(s), ends {end}{by}", code.uses);
         audit::note(&tx, actor, action, &target, &note)?;
         let row =
             code_by_id(&tx, id)?.ok_or_else(|| StoreError::Corrupt("code vanished".into()))?;
@@ -1150,18 +1247,94 @@ impl Auth<'_> {
                 "UPDATE auth_codes SET revoked_at = ?2 WHERE id = ?1",
                 params![id, Ts(ts::now())],
             )?;
-            audit::note(
-                &tx,
-                actor,
-                "invite.revoke",
-                &format!("invite:{id}"),
-                "revoked",
-            )?;
+            let target = match before.kind {
+                CodeKind::Redeem => format!("redeem:{id}"),
+                _ => format!("invite:{id}"),
+            };
+            audit::note(&tx, actor, "invite.revoke", &target, "revoked")?;
         }
         let row =
             code_by_id(&tx, id)?.ok_or_else(|| StoreError::Corrupt("code vanished".into()))?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The redeem code of digest `code` that `account` may redeem at `now`: live and not
+    /// redeemed by it before.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthRefusal::CodeRefused`] for no live redeem code of that digest;
+    /// [`AuthRefusal::Redeemed`] when the account redeemed it before.
+    pub fn redeemable(
+        &self,
+        account: AccountId,
+        code: &[u8; 32],
+        now: OffsetDateTime,
+    ) -> Result<CodeRow> {
+        redeemable(&self.store.conn, account, code, now)
+    }
+
+    /// Redeems the code of digest `code` for `account` at `now` in one transaction: a use spent,
+    /// the redemption kept, and `claim` stored in its Claims window as [`crate::Claims::add`]
+    /// stores it. Audited as `redeem.use`, by the account's id. Returns the claim's `seq`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Auth::redeemable`]; [`StoreError::AccountNotFound`].
+    pub fn redeem(
+        &mut self,
+        actor: Actor,
+        account: AccountId,
+        code: &[u8; 32],
+        claim: &ClaimRow,
+        now: OffsetDateTime,
+    ) -> Result<i64> {
+        let tx = self.store.conn.transaction()?;
+        let row = redeemable(&tx, account, code, now)?;
+        spend(&tx, &row)?;
+        tx.execute(
+            "INSERT INTO code_redemptions (code_id, account_id, redeemed_at) VALUES (?1, ?2, ?3)",
+            params![row.id, account, Ts(now)],
+        )?;
+        let seq = claims::insert(&tx, account, claim)?;
+        let note = format!("redeem code {}", row.id);
+        audit::note(&tx, actor, "redeem.use", &account.audit_target(), &note)?;
+        tx.commit()?;
+        info!(%account, code = row.id, "a code was redeemed");
+        Ok(seq)
+    }
+
+    /// Counts `account` toward its inviter's referrals from `now` on, once: returns the inviter
+    /// when this counted it, `None` when it has no inviter or counted before.
+    pub fn count_referral(
+        &mut self,
+        account: AccountId,
+        now: OffsetDateTime,
+    ) -> Result<Option<AccountId>> {
+        let inviter = self
+            .store
+            .conn
+            .query_row(
+                "UPDATE referrals SET counted_at = ?2
+                 WHERE account_id = ?1 AND counted_at IS NULL RETURNING inviter_id",
+                params![account, Ts(now)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(inviter) = inviter {
+            info!(%account, %inviter, "a referral counts");
+        }
+        Ok(inviter)
+    }
+
+    /// How many of `inviter`'s referrals count ([`Auth::count_referral`]).
+    pub fn referrals_counted(&self, inviter: AccountId) -> Result<u32> {
+        Ok(self.store.conn.query_row(
+            "SELECT count(*) FROM referrals WHERE inviter_id = ?1 AND counted_at IS NOT NULL",
+            [inviter],
+            |row| row.get(0),
+        )?)
     }
 
     /// The sign-up settings an admin switched.
@@ -1246,6 +1419,8 @@ mod tests {
             uses: 1,
             expires_at: None,
             note: None,
+            inviter: None,
+            claim: None,
         };
         store.auth().create_code(admin(), &setup).unwrap();
         let set_up = store
@@ -1279,6 +1454,8 @@ mod tests {
             uses: 1,
             expires_at: None,
             note: Some("for a friend"),
+            inviter: None,
+            claim: None,
         };
         store.auth().create_code(admin(), &invite).unwrap();
         let sign_up = |name| SignUp {
@@ -1313,5 +1490,122 @@ mod tests {
         ));
         let codes = store.auth().codes().unwrap();
         assert_eq!((codes[0].uses, codes[0].uses_left), (1, 0));
+    }
+
+    #[test]
+    fn a_redeem_code_gives_each_account_once_and_an_invite_counts_its_referrals() {
+        let mut store = Store::open_in_memory().unwrap();
+        let admission = Admission {
+            open: false,
+            invites: true,
+            approval: false,
+        };
+        let code = |kind, text, inviter, claim| NewCode {
+            kind,
+            code: digest(text),
+            account: None,
+            uses: 2,
+            expires_at: None,
+            note: None,
+            inviter,
+            claim,
+        };
+        let gift = r#"{"template":"tome_flux"}"#;
+        let refused = store
+            .auth()
+            .create_code(admin(), &code(CodeKind::Redeem, "GIFT", None, None));
+        assert!(matches!(refused, Err(StoreError::InvalidInput(_))));
+        store
+            .auth()
+            .create_code(admin(), &code(CodeKind::Redeem, "GIFT", None, Some(gift)))
+            .unwrap();
+        // A redeem code signs nobody up.
+        let sign_up = |name, text| SignUp {
+            login_name: name,
+            password_hash: HASH,
+            code: Some(digest(text)),
+            admission,
+        };
+        let by_gift = store
+            .auth()
+            .sign_up(Actor::server(), &sign_up("gifted", "GIFT"));
+        assert!(matches!(
+            by_gift,
+            Err(StoreError::Auth(AuthRefusal::CodeRefused))
+        ));
+        let open = code(CodeKind::Invite, "OPEN", None, None);
+        store.auth().create_code(admin(), &open).unwrap();
+        let inviter = store
+            .auth()
+            .sign_up(Actor::server(), &sign_up("inviter", "OPEN"))
+            .unwrap()
+            .account();
+        let invite = code(CodeKind::Invite, "FRIEND", Some(inviter), None);
+        store.auth().create_code(admin(), &invite).unwrap();
+        let friend = store
+            .auth()
+            .sign_up(Actor::server(), &sign_up("friend", "FRIEND"))
+            .unwrap()
+            .account();
+        // Once an account, as many accounts as its uses.
+        let now = ts::now();
+        let row = ClaimRow {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            template: Some("tome_flux".into()),
+            ..ClaimRow::default()
+        };
+        let seq = store
+            .auth()
+            .redeem(Actor::server(), friend, &digest("GIFT"), &row, now);
+        assert_eq!(seq.unwrap(), 1);
+        let again = store
+            .auth()
+            .redeem(Actor::server(), friend, &digest("GIFT"), &row, now);
+        assert!(matches!(
+            again,
+            Err(StoreError::Auth(AuthRefusal::Redeemed))
+        ));
+        let row = ClaimRow {
+            id: "00000000-0000-4000-8000-000000000002".into(),
+            ..row
+        };
+        store
+            .auth()
+            .redeem(Actor::server(), inviter, &digest("GIFT"), &row, now)
+            .unwrap();
+        let spent = store.auth().redeemable(AccountId(99), &digest("GIFT"), now);
+        assert!(matches!(
+            spent,
+            Err(StoreError::Auth(AuthRefusal::CodeRefused))
+        ));
+        assert_eq!(store.claims().list(friend).unwrap().len(), 1);
+        // The invited account counts for its inviter once.
+        assert_eq!(store.auth().referrals_counted(inviter).unwrap(), 0);
+        assert_eq!(store.auth().count_referral(inviter, now).unwrap(), None);
+        assert_eq!(
+            store.auth().count_referral(friend, now).unwrap(),
+            Some(inviter)
+        );
+        assert_eq!(store.auth().count_referral(friend, now).unwrap(), None);
+        assert_eq!(store.auth().referrals_counted(inviter).unwrap(), 1);
+
+        // The inviter erased: its invite stays the admin's, live, naming no inviter.
+        let invites = |store: &mut Store| {
+            let codes = store.auth().codes().unwrap().into_iter();
+            codes
+                .filter(|code| code.kind == CodeKind::Invite)
+                .collect::<Vec<_>>()
+        };
+        let before = invites(&mut store);
+        assert!(before.iter().any(|code| code.inviter == Some(inviter)));
+        store.erase_account(admin(), inviter).unwrap();
+        let after = invites(&mut store);
+        assert_eq!(after.len(), before.len());
+        let kept = |code: &CodeRow| code.is_live(now) && code.inviter.is_none();
+        assert!(after.iter().all(kept), "{after:?}");
+        let later = store
+            .auth()
+            .sign_up(Actor::server(), &sign_up("later", "FRIEND"));
+        assert!(matches!(later, Ok(SignedUp::Created { .. })), "{later:?}");
     }
 }

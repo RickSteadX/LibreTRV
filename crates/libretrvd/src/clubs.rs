@@ -35,7 +35,7 @@
 //! | `/club add\|remove\|clearrankpermissions "<club>" <rank> <permissions>` | `CLUB_COMMAND` 15, 16, 17 (the client rebuilds the text so) | the rank's permissions; each by id or name, apart by spaces or commas |
 //! | `/club setrankname "<club>" <rank> "<name>"` | `CLUB_COMMAND` 14, the rank as its number (the client sends it only for privilege 1000 or more) | the rank's name; an empty one gives the rank its own again |
 //! | `/club block\|unblock <club> <player>` | `CLUB_COMMAND` 18, 19 | the blocklist (the record's f19); the player is the last word; a blocked player standing in the club's world is told and sent to the hub ([`blocked_out`]) |
-//! | `/club portalsoptout`, `portalsoptin`, `getportalsoptout` | `SetAllowInClubHQ`, `RequestClubHQOptOutStatus` on the own 0x188 | the Club HQ opt-out (no Club HQ portal stands in trvd's hub), its status |
+//! | `/club portalsoptout`, `portalsoptin`, `getportalsoptout` | `SetAllowInClubHQ`, `RequestClubHQOptOutStatus` on the own 0x188 | the Club HQ opt-out (the hub's club portals pass over the club, `crate::club_hq`), its status |
 //! | `/renameworld <name>` | `WORLD_RENAME {0: name}` on the world connection (FACT, its builder `FUN_140476570` sends through the world connection's global) | the club world's name ([`rename_world`]), answered `RENAME_WORLD_RESULT` |
 //! | `/club newworld` and any other word | `CLUB_COMMAND` 9 | refused as not served (`$ClubCommand_PlatformNotSupported`) |
 //! | the invite prompt's answers | `CLUB_INVITE_ACCEPT`, `CLUB_INVITE_DECLINE`: the club is whichever field names a club the player is invited to (the map's field order is INFERRED) | accept, decline (a decline starts no cooldown) |
@@ -538,6 +538,13 @@ pub(crate) async fn window_event(shared: &Arc<Shared>, session: &Arc<Session>, e
         E::HqStatus(club) => (
             Command::HqStatus {
                 club: club_of(club),
+            },
+            Loud::Yes,
+        ),
+        E::SetWorldTextId(club, text) => (
+            Command::SetWorldTextId {
+                club: club_of(club),
+                text,
             },
             Loud::Yes,
         ),

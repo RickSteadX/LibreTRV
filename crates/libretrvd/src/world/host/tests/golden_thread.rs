@@ -485,3 +485,138 @@ fn an_expertise_threads_first_objective_holds_step_2_and_shows_its_gated_npc() {
     assert!(record.get(SECOND).is_some_and(|held| !held.done) && !record.reached(SECOND));
     assert!(shown(&f));
 }
+
+/// Gemsly, whom a hub entry lacks, stands in it (data/golden_thread.yaml `hub_npcs`), and the
+/// player's own entry of him is told as the client tests his gate (FACT, the install's:
+/// `setall [personalobjective golden_thread_22_quest, setnone [personalobjective
+/// expertise_gems_01b_objectivesetany]]`, both with field 3 set): hidden before the Delve step is
+/// done, shown once it is (the day after too), hidden again once his talk is done.
+#[test]
+fn gemsly_stands_in_the_hub_and_shows_from_the_delve_step_until_his_talk() {
+    use libretrv_content::tables::{
+        Param, Requirement, VISIBILITY_FLAG_COMPONENT, VisibilityGates,
+    };
+    const GEMSLY: &str = "npc/hub/gemsly_scriptable_01";
+    const DELVE: &str = "golden_thread_22_quest";
+    const TALK: &str = "expertise_gems_01b_objectivesetany";
+    const DAY_MS: i64 = 86_400_000;
+    let node = |kind: &str, fields, children| Requirement {
+        kind: kind.into(),
+        fields,
+        children,
+    };
+    let objective = |id: &str| {
+        let fields = vec![
+            (0, Param::Text(id.into())),
+            (1, Param::Text(String::new())),
+            (2, Param::Int(0)),
+            (3, Param::Int(1)),
+        ];
+        node("personalobjective", fields, Vec::new())
+    };
+    let talked = node("setnone", Vec::new(), vec![objective(TALK)]);
+    let gate = node("setall", Vec::new(), vec![objective(DELVE), talked]);
+    let mut content = content();
+    content.visibility = Arc::new(VisibilityGates::from_gates([(GEMSLY, vec![gate])]));
+    let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
+    let entry = HubEntry::synthetic(None)
+        .unwrap()
+        .with_spawn(qubesly_spawn());
+    let (entry, _) = entry.with_npcs(npcs);
+    let gemsly = (entry.spawn_burst())
+        .find(|spawn| crate::world::content::spawn_prefab(spawn).as_deref() == Some(GEMSLY))
+        .and_then(|spawn| spawn.entity_id)
+        .expect("Gemsly stands in the hub");
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
+    let alice = f.account("Alice");
+    let marker = serde_json::json!("103-473");
+    let extras = [(libretrv_world::new_start::START_KEY, &marker)];
+    f.store.profile().set_extras(alice, &extras).unwrap();
+    // Her own entry: op 1 told first, op 2 in place; false 0, true 2.
+    let entry = |op: u8, sees: u8| vec![op, 0x52, 0x00, sees, 0x1e];
+    let told = |sent: &[RawMessage], entry: Vec<u8>| {
+        let flags = deltas(sent, gemsly, VISIBILITY_FLAG_COMPONENT);
+        flags
+            .iter()
+            .any(|body| body.windows(5).any(|at| at == entry))
+    };
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    assert!(told(&drain(&mut to_alice), entry(1, 0)));
+    let complete = |f: &mut Fixture, id: &str, at: i64| {
+        let member = f.host.members.get_mut(&SessionId(1)).unwrap();
+        let adventurer = member.adventurer.as_mut().unwrap();
+        adventurer.completed.insert(id.into(), at);
+    };
+    let wall = f.host.registry.wall_ms(Instant::now());
+    complete(&mut f, DELVE, wall - DAY_MS);
+    let now = Instant::now();
+    f.host.think(&mut f.store, now + Duration::from_secs(2));
+    assert!(told(&drain(&mut to_alice), entry(2, 2)));
+    complete(&mut f, TALK, wall);
+    f.host.think(&mut f.store, now + Duration::from_secs(4));
+    assert!(told(&drain(&mut to_alice), entry(2, 0)));
+}
+
+/// A `personalobjective` with field 3 asks for a completion the objective's category does not
+/// make available again (FACT 475 `0x1407569a0`): a repeating one (category 8, or 5 with a
+/// duration) is available again from the game day after its completion, and any other never is,
+/// so a one-shot step done yesterday still holds mode 0 and fails mode 2.
+#[test]
+fn a_repeating_objective_is_available_again_the_day_after_and_a_one_shot_one_never() {
+    use crate::world::host::golden_thread::objective_node;
+    use libretrv_content::tables::{Param, Requirement};
+    const DAY_MS: i64 = 86_400_000;
+    let (mut f, alice) = new_player();
+    let (_to_alice, _) = f.join(1, alice, 41);
+    let mut book = Activities::default();
+    let objectives = [
+        ("daily", 8, 0.0),
+        ("quest", 1, 0.0),
+        ("agency_timed", 5, 0.0),
+        ("agency_endless", 5, -1.0),
+    ];
+    for (id, category, duration) in objectives {
+        let activity = Activity {
+            id: id.into(),
+            category,
+            duration,
+            ..Activity::default()
+        };
+        book.by_id.insert(id.into(), activity);
+    }
+    let wall = f.host.registry.wall_ms(Instant::now());
+    let member = f.host.members.get_mut(&SessionId(1)).unwrap();
+    let completed = &mut member.adventurer.as_mut().unwrap().completed;
+    completed.insert("daily_today".into(), wall);
+    for (id, ..) in objectives {
+        completed.insert(id.into(), wall - DAY_MS);
+    }
+    book.by_id
+        .insert("daily_today".into(), book.by_id["daily"].clone());
+    let member = f.host.members.get(&SessionId(1)).unwrap();
+    // Modes 0 and 2, both with field 3.
+    let holds = |id: &str| {
+        [0, 2].map(|mode| {
+            let fields = vec![
+                (0, Param::Text(id.into())),
+                (2, Param::Int(mode)),
+                (3, Param::Int(1)),
+            ];
+            let node = Requirement {
+                kind: "personalobjective".into(),
+                fields,
+                children: Vec::new(),
+            };
+            objective_node(member, &book, &node, wall)
+        })
+    };
+    let again = [Some(false), Some(true)];
+    let done = [Some(true), Some(false)];
+    assert_eq!(holds("daily"), again);
+    assert_eq!(holds("agency_timed"), again);
+    assert_eq!(holds("daily_today"), done);
+    assert_eq!(holds("quest"), done);
+    assert_eq!(holds("agency_endless"), done);
+    assert_eq!(holds("never_done"), again);
+}

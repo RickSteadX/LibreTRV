@@ -242,6 +242,9 @@ pub(crate) struct Player {
     /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
     /// matches its speed ([`crate::allies`]), and a push carries it on (`Sim::player_hurt`).
     pub(crate) velocity: [f32; 3],
+    /// The build bag slot of the block it chose in build mode, the Placeable of its equipment
+    /// ([`crate::Registry::choose_block`]): the block a mount of `transformerprefabequipped` lays.
+    pub(crate) chosen_block: Option<usize>,
     /// When its last move arrived, when the host said ([`crate::Registry::move_player_at`]): a
     /// throw carries its feet on from there (`crate::ability_entities`).
     pub(crate) moved_at: Option<Instant>,
@@ -307,6 +310,8 @@ pub(crate) struct Player {
     pub(crate) ally: Option<EntityId>,
     /// Its familiar ([`crate::allies`]): what its worn bar asks and what stands.
     pub(crate) familiar: crate::allies::Familiar,
+    /// Its companion and the NPC prefab of it ([`crate::welcome_back`]): none at its join.
+    pub(crate) companion: Option<(EntityId, String)>,
     /// The items it wears, whose effects it holds while it lives ([`crate::Registry::wear`]): none
     /// at its join, a transfer's too.
     pub(crate) worn: Vec<crate::abilities::Worn>,
@@ -627,10 +632,16 @@ pub struct Instance {
     edits: EditLayer,
     /// The cells the server changed, never saved ([`crate::traps`]).
     pub(crate) transient: crate::traps::Transient,
+    /// The block entities the server set at cells, never saved: the coins taken
+    /// ([`crate::minigame::SetBodies`]).
+    pub(crate) set_bodies: crate::minigame::SetBodies,
     /// When the mobs next meet the players' spikes ([`crate::traps`]).
     pub(crate) mob_spikes: crate::traps::MobSpikes,
     /// The converters' cells that go back, in the order they were put ([`crate::converters`]).
     pub(crate) reverts: Vec<crate::converters::Revert>,
+    /// The cells converters of the chosen block lay, for the registry to place
+    /// ([`crate::Registry::lay_chosen`]).
+    pub(crate) laying: Vec<crate::converters::Laying>,
     /// Its FishingService's nibble chance and when it next rises ([`crate::fishing`]).
     pub(crate) nibble: (f32, Option<Instant>),
     /// The liquid flow: its flowed cells, never saved, and the cells due a look ([`crate::flow`]).
@@ -906,8 +917,10 @@ impl Instance {
             areas,
             edits,
             transient: crate::traps::Transient::default(),
+            set_bodies: crate::minigame::SetBodies::default(),
             mob_spikes: crate::traps::MobSpikes::default(),
             reverts: Vec::new(),
+            laying: Vec::new(),
             nibble: (0.0, None),
             flow: crate::flow::Flow::default(),
             plots,
@@ -1296,10 +1309,15 @@ impl Instance {
         // The block entities of its baked cells: a cornerstone's planted cells (crate::garden),
         // a placed fishing pool (crate::fishing).
         let blocks = &self.content.blocks;
-        let bodies: Vec<crate::columns::CellBody> = (baked.iter())
+        let mut bodies: Vec<crate::columns::CellBody> = (baked.iter())
             .filter(|(_, cell)| blocks.bodied(cell.kind))
             .filter_map(|&(index, _)| Some((index, self.body_at(pos_in_column(origin, index))?)))
             .collect();
+        // The bodies the server set, over the ground's own records (crate::minigame).
+        for (index, body) in self.set_bodies.in_column(origin) {
+            bodies.retain(|&(at, _)| at != index);
+            bodies.push((index, Arc::clone(body)));
+        }
         let encoded = terrain.encode_column_with(origin, open, baked, &bodies);
         Some(encoded.map(|mut column| {
             if let Some(plot) = lot {
@@ -1631,6 +1649,7 @@ impl Instance {
             position: self.generator.spawn(),
             rotation: Rotation::default(),
             velocity: [0.0; 3],
+            chosen_block: None,
             moved_at: None,
             regen_at: arrival.health.regen_at,
             regen_from: None,
@@ -1655,6 +1674,7 @@ impl Instance {
             interaction: Interaction::default(),
             ally: None,
             familiar: crate::allies::Familiar::default(),
+            companion: None,
             worn: Vec::new(),
             bar: Vec::new(),
             held: crate::progression::Held::default(),
@@ -1793,9 +1813,13 @@ impl Instance {
         moved_at: Option<Instant>,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let world = self.world.id;
-        // A fall out of the world is put back before the bounds refuse it (crate::void_rescue).
-        if let Some(rescued) = self.rescue_from_void(session, position, moved_at.or(self.last_tick))
-        {
+        // A fall out of a minigame's map kills, and one out of the world is put back, before the
+        // bounds refuse it (crate::void_rescue).
+        let at = moved_at.or(self.last_tick);
+        if let Some(fell) = self.fall_out_of_map(session, position, at) {
+            return Ok(fell);
+        }
+        if let Some(rescued) = self.rescue_from_void(session, position, at) {
             return Ok(rescued);
         }
         let valid = position.is_finite()
@@ -1945,6 +1969,12 @@ impl Instance {
         {
             return Err(reject(RejectReason::UnknownBlock(id)));
         }
+        // A mimic placed becomes a copy of a neighbour (crate::building_blocks); its placer
+        // learns of it from its placing's answer, as of any block it places.
+        let copy = (cause == EditCause::Place).then(|| self.mimic_copy(pos, block));
+        let (block, word) = copy
+            .flatten()
+            .map_or((block, word), |(copy, word)| (copy, Some(word)));
         let permit = guard::authorize_block(&self.rules(), editor, pos, cause).map_err(reject)?;
         if !block.is_air() && self.object_cells.contains_key(&pos) {
             return Err(reject(RejectReason::Occupied));
@@ -1989,6 +2019,21 @@ impl Instance {
             target,
             events,
         })
+    }
+
+    /// The block and data word a mimic `block` placed at `pos` becomes
+    /// ([`crate::building_blocks::mimicked`]): the block of the neighbour's cell as it shows, a
+    /// converter's or a flow's too, not the block under it; `None` for any other block, or a mimic
+    /// with nothing to copy or whose copy no block makes.
+    fn mimic_copy(&self, pos: BlockPos, block: Block) -> Option<(Block, u32)> {
+        let own = block_cell(&self.content.blocks, block)?;
+        if own.kind != crate::building_blocks::mimic_kind() {
+            return None;
+        }
+        let open = self.is_open();
+        let copy = crate::building_blocks::mimicked(pos, own, |at| self.cell_at(at, open))?;
+        let value = copy.data & crate::worldgen::MATERIAL_BITS;
+        Some((self.block_of(copy.kind, value)?, copy.data))
     }
 
     /// Whether `session`'s player may place a block at `pos` ([`Instance::edit`]'s rules, nothing
@@ -2260,12 +2305,16 @@ impl Instance {
     }
 
     /// The block-entity body the cell at `pos` carries to the client, beside the cell
-    /// [`Instance::cell_at`] gives: a cornerstone's planted cell's, as its seed places it or what
+    /// [`Instance::cell_at`] gives: one the server set (a coin taken, crate::minigame); a
+    /// cornerstone's planted cell's, as its seed places it or what
     /// it grew into carries it ([`crate::BlockCatalog::body`]), a garden plant's naming its upkeep
     /// entity and holding its upkeep (`garden::plant_body`; crate::garden); else the body of the
     /// block shown there, as its item places it (a fishing pool's, crate::fishing). `None` for any
     /// other cell.
     pub fn body_at(&self, pos: BlockPos) -> Option<Arc<[u8]>> {
+        if let Some(body) = self.set_bodies.get(pos) {
+            return Some(Arc::clone(body));
+        }
         if let Some(body) = self.club_plant_body(pos) {
             return Some(body);
         }
@@ -3689,7 +3738,14 @@ impl Instance {
             .map(|&([x, y, z], _)| BlockPos::new(x, y, z));
         let traps: Vec<BlockPos> = traps.collect();
         let shots = self.schedule_shots(&traps, now);
-        let gates = self.gates_of(&dungeon, &cells, room);
+        // Its gates wait on the quest spots whose quests stand: a lesser boss born, Cursed Skulls
+        // or a quest already ended (crate::traps).
+        let stands = |at: [i32; 3]| {
+            elites.iter().any(|&(spot, _)| spot == at)
+                || skulls_at(at).is_some()
+                || self.runs.ended.contains(&at)
+        };
+        let (gates, unborn) = self.gates_of(&dungeon, &cells, room, &roster.elites, &stands);
         // An adventure dungeon's quests, those of a lesser boss not born left out but for an
         // ended one (crate::kill_quests); then its skulls' totems, each naming its spot's quest.
         let quests = if room.is_none() && ground.is_some() {
@@ -3756,6 +3812,7 @@ impl Instance {
             .collect();
         events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         events.extend(quests);
+        events.extend(self.clear_traps(&unborn));
         events
     }
 

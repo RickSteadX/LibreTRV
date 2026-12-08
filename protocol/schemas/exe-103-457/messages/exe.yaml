@@ -1849,22 +1849,29 @@ PRIME_LEVEL_BROADCAST:
     - {num: 6, name: unknown_6, kind: int, int: i64, optional: true}
 PVP_INVITE:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
-    - {num: 2, name: unknown_2, kind: int, int: i64, optional: true}
-    - {num: 3, name: unknown_3, kind: int, int: i64, optional: true}
-    - {num: 4, name: unknown_4, kind: string, optional: true, sensitive: personal}
-    - {num: 5, name: unknown_5, kind: int, int: i64, optional: true}
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: 'a PvP team invite''s outcome: 0 accepted (to the invitee:
+        $PVPInviteAccepted, then OnJoinPVPResponse), 2 $PVPInvitePlayerNotFound, 3 $PVPInviteBusy, 4 $FailForDND,
+        5 $WorldAccessDenied, 12 $PVPInviteRejected, 13 $PVPInviteAlreadyInPVP, 15 $PVPInvitePlayerLeftTeam (FACT FUN_140255610)'}
+    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the other player, the texts'' {0} (FACT
+        FUN_140255610)'}
+    - {num: 2, name: invite, kind: int, int: i64, optional: true, notes: 'the invite, OnJoinPVPResponse''s first (FACT
+        FUN_140255610)'}
+    - {num: 3, name: player, kind: int, int: i64, optional: true, notes: 'code 0 goes on only when it is the own player''s id
+        (FACT FUN_140255610; INFERRED the account''s, the social id)'}
+    - {num: 4, name: unknown_4, kind: string, optional: true, sensitive: personal, notes: 'OnJoinPVPResponse''s third (FACT)'}
+    - {num: 5, name: unknown_5, kind: int, int: i64, optional: true, notes: 'OnJoinPVPResponse''s second (FACT)'}
 PVP_INVITE_EXPIRED:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '3 shows $PVPInviteExpired, any other nothing (FACT
+        FUN_1402560e0)'}
+    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the text''s {0} (FACT FUN_1402560e0)'}
     - {num: 2, name: unknown_2, kind: int, int: i64, optional: true}
     - {num: 3, name: unknown_3, kind: int, int: i64, optional: true}
 PVP_INVITE_RESULT:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
+    - {num: 0, name: invite, kind: int, int: i64, optional: true, notes: 'an incoming PvP team invite, queued once by it and
+        answered by RespondToPVPInvite (invite, code) (FACT FUN_140256390, FUN_140255610)'}
+    - {num: 1, name: inviter_name, kind: string, optional: true, sensitive: personal}
     - {num: 2, name: unknown_2, kind: string, optional: true, sensitive: personal}
     - {num: 3, name: unknown_3, kind: int, int: i64, optional: true}
 RECIPE_UNLOCK_FAIL:

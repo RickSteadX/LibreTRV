@@ -1544,8 +1544,8 @@ impl MobSeed {
         }
     }
 
-    /// This seed born at `health`, its most, on its sheet too (an admin's spawn of a roster mob
-    /// of its own health outside a tiered world, [`crate::data::Mob::health`]).
+    /// This seed born at `health`, its most, on its sheet too (an admin's spawn outside a tiered
+    /// world of a roster mob at its prefab's own health, [`crate::WorldContent::own_health`]).
     #[must_use]
     pub fn with_health(mut self, health: f64) -> Self {
         let mut values: [f32; crate::stats::STAT_COUNT] =
@@ -4133,6 +4133,21 @@ impl Brain {
         }
     }
 
+    /// It is put at `to` at `now`, still, to fall from there if it stands on nothing (a boss
+    /// mod's teleport, `super::affixes`); the move as players are told it.
+    pub(crate) fn teleport(&mut self, now: Instant, to: [f32; 3]) -> Act {
+        self.throw(to, [0.0; 3]);
+        (self.since, self.told_position) = (now, now);
+        (self.meant, self.pushed) = ([0.0; 3], [0.0; 2]);
+        self.route = None;
+        Act::Move {
+            position: to,
+            yaw: self.yaw,
+            look: self.look(),
+            velocity: [0.0; 3],
+        }
+    }
+
     /// It is launched from where it is at `now` at `velocity` (an air vent, `crate::traps`): it
     /// flies under its gravity until it lands, its course gone; the move as players are told it.
     pub(crate) fn launch(&mut self, now: Instant, velocity: [f32; 3]) -> Act {
@@ -4503,7 +4518,7 @@ pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// Distance in space.
-pub(crate) fn distance_3d(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn distance_3d(a: [f32; 3], b: [f32; 3]) -> f32 {
     distance(a, b).hypot(b[1] - a[1])
 }
 

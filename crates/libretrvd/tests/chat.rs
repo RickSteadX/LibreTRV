@@ -122,7 +122,8 @@ fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let tags = get(wires::TAGS, 1);
     let born = matches!(&tags, Some(Val::List(tags)) if shown(tags));
     assert!(born, "{tags:?}");
-    // Its health: the roster's own, else its tier's, the MaxHealth its 0x0E tells.
+    // Its health: its tier's, or its prefab's own where the roster asks, the MaxHealth its 0x0E
+    // tells.
     let told = view.component(wires::STATS).and_then(|c| c.patch(0, 0));
     let most = told.and_then(|told| {
         let most = told.entries.iter().find(|(index, _)| *index == 2)?;
@@ -131,7 +132,7 @@ fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
             _ => None,
         }
     });
-    let health = mob.health.map(f64::from).or(most).map(Val::F64);
+    let health = most.map(Val::F64);
     let stats = view.component(wires::STATS).and_then(|c| c.patch(0, 1));
     let own = stats.is_some_and(|mods| !mods.entries.is_empty());
     assert!(titan || own || get(wires::HEALTH, 22) == health);
@@ -521,21 +522,22 @@ async fn chat_lines_are_held_to_the_clients_length_and_a_pace() {
     let mut other = enter(&harness, LATER, EMAIL_C, 2).await;
     expect_arrival(&mut other.world).await;
     expect_arrival(&mut speaker.world).await;
-    let longest = "é".repeat(limits.line as usize);
+    // The longest lines the client sends, each its own (a repeat is refused, crate::chat_spam).
+    let longest = |n: u32| format!("{}{n}", "é".repeat(limits.line as usize - 1));
 
     // One UTF-16 unit over the client's own input length: refused, heard by no one.
     speaker
         .as_conn
-        .send(&chat_line(&format!("{longest}!")))
+        .send(&chat_line(&format!("{}!", longest(0))))
         .await;
     assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 10);
     // The longest line the client sends is relayed, and so are the rest of the burst.
-    for _ in 1..limits.burst {
-        speaker.as_conn.send(&chat_line(&longest)).await;
+    for n in 1..limits.burst {
+        speaker.as_conn.send(&chat_line(&longest(n))).await;
         for listener in [&mut other, &mut speaker] {
             assert_eq!(
                 expect_player_line(&mut listener.as_conn).await,
-                said("Watcher", &longest, HUB_SAY)
+                said("Watcher", &longest(n), HUB_SAY)
             );
         }
     }
@@ -543,6 +545,45 @@ async fn chat_lines_are_held_to_the_clients_length_and_a_pace() {
     speaker.as_conn.send(&chat_line("too fast")).await;
     assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 8);
     other.as_conn.stays_open(Duration::from_millis(300)).await;
+    speaker.world.stays_open(Duration::from_millis(10)).await;
+    other.world.stays_open(Duration::from_millis(10)).await;
+}
+
+/// Chat anti-spam (data/chat_spam.yaml): a line again on a channel soon after, case and spacing
+/// aside, goes nowhere and is answered `$Broadcast_TooSpammy`; a fifth chat channel is refused
+/// `CHAT_ERROR` 6, `$ChatError_TooManyChannels`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_line_and_a_fifth_channel_are_refused() {
+    let harness = Harness::start().await;
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    harness.allow_and_skip(LATER, "Later").await;
+    let mut speaker = enter(&harness, WATCHER, EMAIL_B, 1).await;
+    let mut other = enter(&harness, LATER, EMAIL_C, 2).await;
+    expect_arrival(&mut other.world).await;
+    expect_arrival(&mut speaker.world).await;
+
+    speaker.as_conn.send(&chat_line("Selling a sword")).await;
+    for listener in [&mut other, &mut speaker] {
+        let heard = expect_player_line(&mut listener.as_conn).await;
+        assert_eq!(heard, said("Watcher", "Selling a sword", HUB_SAY));
+    }
+    speaker.as_conn.send(&chat_line("selling  a SWORD ")).await;
+    assert_eq!(
+        expect_system_line(&mut speaker.as_conn).await,
+        "$Broadcast_TooSpammy"
+    );
+    other.as_conn.stays_open(Duration::from_millis(300)).await;
+
+    for n in 1..=4 {
+        join_global(&mut speaker.as_conn, &format!("Global_Watcher{n}#en")).await;
+    }
+    speaker
+        .as_conn
+        .send(&global_join("Global_Watcher5#en"))
+        .await;
+    assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 6);
+    speaker.as_conn.send(&global_join("Trade")).await;
+    assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 6);
     speaker.world.stays_open(Duration::from_millis(10)).await;
     other.world.stays_open(Duration::from_millis(10)).await;
 }

@@ -523,6 +523,51 @@ fn a_five_star_kit_stands_in_no_draw_and_its_dungeon_says_it_is_one() {
     }
 }
 
+/// A world.dungeons kit stands in its official land by its exact name (data/kits.yaml
+/// `kit_biomes`), whatever words its name holds: the Forbidden Spires' Dragon Keep in the Spires,
+/// not the Dragonfire Peaks; the Arcanium Museum in the Desert Frontier, not Neon City; the Cloud
+/// Dungeon in Permafrost, not the Peaceful Hills; the Hydrotech Lab, which no word named, in Neon
+/// City. A kit the table lacks goes by its words, and one neither names stands in no draw.
+#[test]
+fn a_kit_stands_in_its_official_biome_by_its_name_before_its_words() {
+    let mut source = MemoryPieces::new();
+    let names = [
+        "arcanium",
+        "cloudislands",
+        "dino_rock",
+        "hydrotechlab",
+        "neonpagoda",
+        "spires_dragon_castle",
+    ];
+    let kits: Vec<Kit> = names
+        .iter()
+        .map(|name| {
+            let tags = vec![joint(4, 0, [1, 1, 0])];
+            let root = piece(name, joint(0, 0, [0, 0, 0]), 2, vec![], tags, &mut source);
+            Kit {
+                name: (*name).into(),
+                ..kit(KitKind::Dungeon, vec![(root, 1, 1.0)])
+            }
+        })
+        .collect();
+    let kits = Kits::new(kits, Arc::new(source), &[]);
+    let draws: Vec<(&str, &[Biome], Option<OutOfDraw>)> = kits
+        .draws()
+        .map(|(kit, draw)| (kit.name.as_str(), draw.biomes.as_slice(), draw.out))
+        .collect();
+    assert_eq!(
+        draws,
+        [
+            ("arcanium", &[Biome::Frontier][..], None),
+            ("cloudislands", &[Biome::Tundra], None),
+            ("dino_rock", &[Biome::Dino], None),
+            ("hydrotechlab", &[Biome::NeonCity], None),
+            ("neonpagoda", &[], Some(OutOfDraw::NoBiome)),
+            ("spires_dragon_castle", &[Biome::Spires], None),
+        ]
+    );
+}
+
 #[test]
 fn a_kit_takes_the_pieces_kits_yaml_adds_to_its_manifest_and_assembles_with_them() {
     use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};

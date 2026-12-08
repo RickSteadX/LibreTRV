@@ -29,6 +29,7 @@
 //! | 0x19A attached | 0 the owner's bone | [`Prefab::attached`], [`Prefab::familiar_form`] |
 //! | 0xBA shooter use, 0x6C melee, 0x11E brain use, 0x10E self-cast | s1; its volume; 0's class, s1 1; s1 | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`], [`Prefab::brain_shape`], [`super::SelfCast`] |
 //! | 0x164 timed state | s1 0, 4, 5, 7, 8, 11; s2 1, 2 its inline 0x108 (whose s1 follows in s2, its s2 in s3), 6 (in s4) | [`super::TimedUse`] |
+//! | 0x182 reviver | s1 0 and 7, as 0x164's | [`Prefab::revive_channel`] |
 //!
 //! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole; its f16 is the
 //! effect each target gets, its f20 a second one. A kind not read in detail keeps its component
@@ -114,6 +115,24 @@ pub const USE_TRIGGER_COMPONENT: u64 = 0x1E0;
 /// The player-event listener (index 337; FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`):
 /// [`PlayerEvent`], the Quester's and Conjurer's Vials' charge back.
 pub const PLAYER_EVENT_COMPONENT: u64 = 0x2A2;
+/// A 0x2DA's s1 (FACT `FUN_140696a30`, `FUN_140696820`): while held, a hit its holder deals
+/// takes `chance` more critical chance (DamageParameters f28) where the holder holds `dealer`'s
+/// tags and the target `target`'s, any of each, or all with `dealer_all` and `target_all`, an
+/// empty list passing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CritOnTags {
+    /// Field 0.
+    pub chance: f32,
+    /// Field 1.
+    pub dealer: Vec<String>,
+    /// Field 2.
+    pub target: Vec<String>,
+    /// Field 3.
+    pub dealer_all: bool,
+    /// Field 4.
+    pub target_all: bool,
+}
+
 /// The forced use, a timed stat set that uses its holder's item at a slot type again and again
 /// (index 280; FACT `FUN_14061ec80`, `FUN_14061eb00`):
 /// [`EffectDetail::ForcedUse`], the Berserker Emblem's frenzy.
@@ -121,6 +140,10 @@ pub const FORCED_USE_COMPONENT: u64 = 0x230;
 /// The damage reflect (index 336; FACT `FUN_1406ed420`, `FUN_140733eb0`):
 /// [`Reflect`], the Damage Reflection Emblem's.
 pub const REFLECT_COMPONENT: u64 = 0x2A0;
+/// The teleport (FACT `FUN_1407a33e0`, `FUN_1407a2f30`): [`EffectDetail::Teleport`], a boss mod's.
+pub const TELEPORT_EFFECT_COMPONENT: u64 = 0x14A;
+/// The critical chance on tags (FACT `FUN_140696a30`, `FUN_140696820`): [`CritOnTags`].
+pub const CRIT_ON_TAGS_COMPONENT: u64 = 0x2DA;
 /// The effect that drops pickups, by the 0x4E beside it (index 234).
 pub const DROP_COMPONENT: u64 = 0x1D4;
 /// A drop's numbers, on a 0x1D4's prefab; on a mob, server-only data of its own (FACT, the schema).
@@ -818,6 +841,9 @@ pub struct Prefab {
     pub swing: Option<Box<super::BrainSwing>>,
     /// 0x164: its timed state, a brain's use.
     pub timed: Option<Box<super::TimedUse>>,
+    /// 0x182: seconds from its revive's begin to its end, which raises its target, as a timed
+    /// use's ([`super::TimedUse::lasts`]).
+    pub revive_channel: Option<f64>,
     /// 0x184 s1: its channel, a brain's use.
     pub channel: Option<Box<super::ChannelUse>>,
     /// 0x78 s1: its leap, a brain's use.
@@ -1598,6 +1624,8 @@ impl Prefab {
             swing: super::melee::swing_of(&entity).map(Box::new),
             timed: (doc(super::TIMED_USE))
                 .map(|doc| Box::new(super::TimedUse::read(&doc.sections, &held))),
+            revive_channel: (doc(super::REVIVER_USE))
+                .map(|doc| super::TimedUse::read(&doc.sections, "").lasts()),
             channel: doc(super::CHANNEL_USE)
                 .and_then(|doc| Some(Box::new(super::ChannelUse::read(doc.sections.get(1)?)))),
             leap: doc(super::DASH_COMPONENT)
@@ -2489,6 +2517,16 @@ impl Effect {
                     blocks: super::converter::shaped_part([s1, section(2)]),
                 }))
             }
+            TELEPORT_EFFECT_COMPONENT => EffectDetail::Teleport {
+                swap: boolean(section(1), 7, false),
+            },
+            CRIT_ON_TAGS_COMPONENT => EffectDetail::CritOnTags(CritOnTags {
+                chance: float(section(1), 0).unwrap_or(0.0),
+                dealer: strings(section(1), 1),
+                target: strings(section(1), 2),
+                dealer_all: boolean(section(1), 3, false),
+                target_all: boolean(section(1), 4, false),
+            }),
             _ => EffectDetail::Other,
         };
         Self {
@@ -2608,6 +2646,8 @@ impl Effect {
             | EffectDetail::Immunity { .. }
             | EffectDetail::Transmute(_)
             | EffectDetail::SetEnergy(_)
+            | EffectDetail::Teleport { .. }
+            | EffectDetail::CritOnTags(_)
             | EffectDetail::EnergyVfx { .. }
             | EffectDetail::GrappleAttach(_)
             | EffectDetail::SaveBlock { .. }
@@ -2862,6 +2902,17 @@ pub enum EffectDetail {
     Transmute(Transmute),
     /// 0x7D8.
     SetEnergy(SetEnergy),
+    /// 0x14A, at its start: its holder goes to the side of its 0x0C f2 entity it faces, or with
+    /// `swap` (s1 f7) that entity to its holder's, a body's width off, at the other's height, else
+    /// onto the other where that box meets a block; then it ends (FACT `FUN_1407a33e0`,
+    /// `FUN_1407a2f30`). Its from and to spots and their particles (s1 f2, f3, f5, f6) are not
+    /// sent.
+    Teleport {
+        /// Field 7.
+        swap: bool,
+    },
+    /// 0x2DA.
+    CritOnTags(CritOnTags),
     /// 0x240.
     Aura(Aura),
     /// 0x7DA.
@@ -6534,6 +6585,18 @@ pub(super) mod tests {
         assert!(failed.is_err());
         assert_eq!(looped.len(), 1);
         assert_eq!(looped.reach(["abilities/zq/a"]).prefabs.len(), 1);
+    }
+
+    /// The reviver's channel is its 0x182's 4 s (FACT, the install).
+    #[test]
+    fn the_revivers_channel_reads_from_its_0x182() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = crate::Install::open(root).unwrap();
+        let data = install.read("prefabs/ability_reviver.binfab").unwrap();
+        let reviver = Prefab::read("ability_reviver", &data).unwrap();
+        assert_eq!(reviver.revive_channel, Some(4.0));
     }
 
     /// The 103-475 install's slow falls, each of which gained a field in 0x1F8's own section

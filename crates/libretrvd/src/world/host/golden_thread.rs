@@ -29,8 +29,9 @@
 //! | `challengeCompleted` | a level of an hourly challenge reached (`tally`) |
 //! | `mount` (a set's part) | as `mounttype` |
 //!
-//! The effects 0x854 and 0x856 (103-475, the welcome-back ones) take away the held steps they name
-//! and track the step they name ([`WorldHost::objective_effect`]). At a step's completion the
+//! The effect 0x854 (103-475, the welcome-back one) gives a thread trvd runs that names one of its
+//! steps again from its first step and lets go of another thread's held steps it names, and 0x856
+//! tracks the step it names ([`WorldHost::objective_effect`]). At a step's completion the
 //! TitleService's titles whose rule is a `personalobjective` of it are granted (the expertise
 //! threads' last steps; FACT, the service's rules), with no catch-up for steps done before.
 //!
@@ -105,12 +106,43 @@ pub(super) fn completed(member: &super::Member, id: &str) -> bool {
     (member.adventurer.as_ref()).is_some_and(|record| record.reached(id))
 }
 
+/// The host's own tests of the requirements trvd tests against the player of `member` at `wall`,
+/// Unix ms (`libretrv_world::crafting::RequirementTests` but for what it lacks of the grants, each
+/// caller's own, and `HostTest`): the objectives it completed ([`completed`]), the tags it holds
+/// (`super::progression::holds_tag`) and a `personalobjective` with a mode or field 3
+/// ([`objective_node`]). Every gate, craft, unlock and deconstruction takes them from here, so a
+/// node is tested alike everywhere. They only borrow (`Copy`), so the borrows end at their last
+/// use.
+#[allow(clippy::type_complexity)] // three closures, which no type alias can name
+pub(super) fn player_tests<'a>(
+    member: &'a super::Member,
+    content: &'a libretrv_world::WorldContent,
+    wall: i64,
+) -> (
+    impl Fn(&str) -> bool + Copy + 'a,
+    impl Fn(&str) -> bool + Copy + 'a,
+    impl Fn(&libretrv_content::tables::Requirement) -> Option<bool> + Copy + 'a,
+) {
+    (
+        move |id: &str| completed(member, id),
+        move |tag: &str| super::progression::holds_tag(content, member, tag),
+        move |node: &libretrv_content::tables::Requirement| {
+            objective_node(member, &content.activities, node, wall)
+        },
+    )
+}
+
 /// Whether the player of `member` meets a `personalobjective` `node` whose mode (field 2) or field
-/// 3 is set, at `wall`, Unix ms (`libretrv_world::requirements`): mode 0 completed today, 1 held
-/// and not done, 2 not completed today, a completion counting today from the game day's start
-/// (11:00 UTC); `None` for any other node or mode, which fails.
+/// 3 is set, at `wall`, Unix ms (`libretrv_world::requirements`), as the client tests it (FACT 475
+/// `0x14087fdf0`, 457 `FUN_140859100`): mode 0 completed, and with field 3 set not available again;
+/// mode 1 held and not done; mode 2 not completed, or available again. An objective `book` counts
+/// repeating ([`libretrv_content::tables::Activity::repeats`]) is available again until its
+/// completion within the game day, from 11:00 UTC (FACT `0x140755200` compares the completion with
+/// its period's start; ours: the period is the game day); any other never is. `None` for any other
+/// node or mode, which fails.
 pub(super) fn objective_node(
     member: &super::Member,
+    book: &libretrv_content::tables::Activities,
     node: &libretrv_content::tables::Requirement,
     wall: i64,
 ) -> Option<bool> {
@@ -128,12 +160,13 @@ pub(super) fn objective_node(
         all.find(|(done, _)| done.eq_ignore_ascii_case(id))
             .map(|(_, &at)| at)
     });
-    let today = completed.is_some_and(|at| day(at) == day(wall));
+    let repeats = (book.get(id)).is_some_and(libretrv_content::tables::Activity::repeats);
+    let again = repeats && completed.is_none_or(|at| day(at) < day(wall));
     let held = record.and_then(|record| record.get(id));
     match int(2) {
-        0 => Some(today),
+        0 => Some(completed.is_some() && !(int(3) != 0 && again)),
         1 => Some(held.is_some_and(|held| !held.done)),
-        2 => Some(!today),
+        2 => Some(completed.is_none() || again),
         _ => None,
     }
 }
@@ -446,35 +479,16 @@ impl WorldHost {
         }
     }
 
-    /// What an effect on `session`'s player asks of its objectives ([`ObjectiveChange`]):
-    /// a `trigger` moved by its key, the held steps an 0x854 names taken away, the step an 0x856
-    /// names tracked; each told in one own update.
+    /// What an effect on `session`'s player asks of its objectives ([`ObjectiveChange`]): a
+    /// `trigger` moved by its key, the threads an 0x854 names given again from their first step
+    /// ([`WorldHost::remove_objectives`]), the step an 0x856 names tracked; each told in one own
+    /// update. Its Welcome Back companion is then brought in line (`super::welcome_back`).
     pub(super) fn objective_effect(&mut self, session: SessionId, change: &ObjectiveChange) {
         match change {
             ObjectiveChange::Trigger(key) => {
                 self.adventure_event(session, &Event::Triggered { key });
             }
-            ObjectiveChange::Remove(ids) => {
-                let Some(member) = self.members.get_mut(&session) else {
-                    return;
-                };
-                let own = member.entity.0;
-                let Some(adventurer) = member.adventurer.as_mut() else {
-                    return;
-                };
-                let mut frame = Vec::new();
-                for id in ids {
-                    let was = adventurer.tracked.eq_ignore_ascii_case(id);
-                    if let Some(held) = adventurer.abandon(id) {
-                        let count = adventurer.held.len();
-                        frame.push(objectives::removed(own, &held.id, count, was));
-                    }
-                }
-                if !frame.is_empty() {
-                    member.adventures_moved = true;
-                    self.deliver_frame(session, frame, Delivery::Reliable);
-                }
-            }
+            ObjectiveChange::Remove(ids) => self.remove_objectives(session, ids),
             ObjectiveChange::Track(id) => {
                 let Some(member) = self.members.get_mut(&session) else {
                     return;
@@ -494,6 +508,52 @@ impl WorldHost {
                     self.deliver_frame(session, frame, Delivery::Reliable);
                 }
             }
+        }
+        self.keep_companion(session, Instant::now());
+    }
+
+    /// The steps an 0x854 names taken from `session`'s player (FACT: the install's one,
+    /// welcome_back_removethread, names its thread's five, f1 and f2 set): a thread it runs that
+    /// names one is given again from its first step, its steps held or completed before forgotten
+    /// (INFERRED: the lapse effect's trigger 0.05 s on completes that first step, so it must be
+    /// held again); a step of another thread is let go when held. Told in one own update.
+    fn remove_objectives(&mut self, session: SessionId, ids: &[String]) {
+        let data = ThreadData::builtin();
+        let book = Arc::clone(&self.registry.content().activities);
+        let standing = self.standing(session);
+        let now = self.registry.wall_ms(Instant::now());
+        let Some(before) = (self.members.get(&session)).and_then(|m| m.adventurer.clone()) else {
+            return;
+        };
+        let mut after = before.clone();
+        let mut again: Vec<&str> = Vec::new();
+        for id in ids {
+            match book.thread_of(id) {
+                Some((thread, _)) if data.runs(thread) && after.has_thread(thread) => {
+                    if !again.contains(&thread) {
+                        again.push(thread);
+                    }
+                }
+                _ => {
+                    after.abandon(id);
+                }
+            }
+        }
+        for thread in again {
+            let Some(first) = book.threads.get(thread).and_then(|steps| steps.first()) else {
+                continue;
+            };
+            let tracked = (thread, data.tracked.as_str());
+            let start = ThreadStart::At(first);
+            after.give_thread(&book, tracked, start, now, &|o| standing.of(o));
+        }
+        let update = self.thread_changed(session, &before, &after);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.adventurer = Some(after);
+            member.adventures_moved = true;
+        }
+        if let Some(update) = update {
+            self.deliver_frame(session, vec![update], Delivery::Reliable);
         }
     }
 

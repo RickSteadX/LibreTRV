@@ -11,11 +11,15 @@
 //! player of the world the cell's new body, so the coin goes for its taker alone and stays for
 //! the others (FACT, the block entity's reads `FUN_140557840` and `FUN_140557920`).
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
 use libretrv_content::dungeon::Kit;
 
-use crate::columns::COLUMN_HEIGHT;
+use crate::columns::{COLUMN_HEIGHT, column_origin, index_in_column};
 use crate::dungeons::{Layout, Placed};
+use crate::geom::BlockPos;
 use crate::pads::Pads;
 
 /// The block type of a coin: 160, "Collision Target" (FACT, the client's block registrations and
@@ -129,6 +133,35 @@ pub fn coin_body(prefab: &str, takers: &[u64]) -> Vec<u8> {
     binfab::encode_sections(&[s0, s1])
 }
 
+/// The block entities the server set at cells while the world is loaded, never saved: each taken
+/// coin's [`coin_body`], by map column and index in it. Every column sent after carries them
+/// over the map's own records ([`crate::Instance::column`]): the client drops a column past its
+/// draw distance and is sent it again when the player comes back, and a coin taken there must
+/// stay gone for its taker (OBSERVED: coins never come back in a game).
+#[derive(Debug, Default)]
+pub(crate) struct SetBodies(HashMap<[i32; 2], BTreeMap<u32, Arc<[u8]>>>);
+
+impl SetBodies {
+    /// The body set at `pos`, if one is.
+    pub(crate) fn get(&self, pos: BlockPos) -> Option<&Arc<[u8]>> {
+        let origin = column_origin(pos.x, pos.z);
+        self.0.get(&origin)?.get(&index_in_column(origin, pos)?)
+    }
+
+    /// The bodies set in the column at `origin`, by index, rising.
+    pub(crate) fn in_column(&self, origin: [i32; 2]) -> impl Iterator<Item = (u32, &Arc<[u8]>)> {
+        let bodies = self.0.get(&origin).into_iter().flatten();
+        bodies.map(|(&index, body)| (index, body))
+    }
+
+    pub(crate) fn set(&mut self, pos: BlockPos, body: Arc<[u8]>) {
+        let origin = column_origin(pos.x, pos.z);
+        if let Some(index) = index_in_column(origin, pos) {
+            self.0.entry(origin).or_default().insert(index, body);
+        }
+    }
+}
+
 /// A pickup cell's record as a map stands it: a coin's [`coin_body`] taken by nobody, any other
 /// record as the blueprint holds it.
 #[must_use]
@@ -194,6 +227,16 @@ pub fn barred_rides(tags: impl IntoIterator<Item = u8>) -> u8 {
         kind.map_or(allowed, |kind| allowed | 1 << kind)
     });
     ALL_RIDES & !allowed
+}
+
+/// The conveyance kinds the map `pads` bars, a bit by kind ([`barred_rides`] of the rule tags
+/// its first room holds): a coin map with none bars all four (WIKI: "no mounts/wings may be
+/// used"; OBSERVED: the captured game set all four of the joiner's 0xA2 f6).
+#[must_use]
+pub fn map_barred_rides(pads: &Pads) -> u8 {
+    let room = pads.rooms().first();
+    let held = |tag: &u8| room.is_some_and(|room| !room.tagged(*tag).is_empty());
+    barred_rides(RIDE_RULE_TAGS.into_iter().filter(held))
 }
 
 /// A PvP match's side of a player: its team and where it comes back after a death

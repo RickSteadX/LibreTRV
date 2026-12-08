@@ -50,6 +50,8 @@ pub struct MinigamesData {
     pub linger_s: u64,
     /// How often the timer is synced while the game plays.
     pub sync_every_s: f64,
+    /// The respawn rule's wait: a dead player comes back this long after its death.
+    pub respawn_s: f64,
     /// The points of a pickup, by value.
     pub points: BTreeMap<u32, i64>,
     /// How near a player's feet come to a coin to take it.
@@ -58,6 +60,8 @@ pub struct MinigamesData {
     pub offset: [i32; 3],
     /// The cell of the hub's portal.
     pub portal_at: [i32; 3],
+    /// The slot types of the bar a player may not use in a game.
+    pub locked_slots: Vec<u64>,
     /// The PvP matches.
     pub pvp: PvpData,
 }
@@ -103,10 +107,26 @@ pub struct PvpData {
     /// The claims of the day's first match completed and won.
     #[serde(default)]
     pub daily: PvpDaily,
+    /// The teams made by invite.
+    pub team: PvpTeam,
+    /// The private queues: each placed matchmaker's object, with the mode its match plays, one of
+    /// two players (`crate::travel`'s `Destination::Private` carries a pair).
+    #[serde(default)]
+    pub private: BTreeMap<String, String>,
     /// The teams' colours, team 0 first.
     pub colours: Vec<u32>,
     /// The colour of a player on a team of its own.
     pub lone_colour: u32,
+}
+
+/// The teams of [`PvpData`] made by invite (`crate::pvp_teams`).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PvpTeam {
+    /// The most players a team holds.
+    pub size: usize,
+    /// How long an invite waits for its answer, in seconds.
+    pub invite_s: f64,
 }
 
 /// The Battle XP of [`PvpData`]: the PvP track's sources (`KMetaExperienceType`) of a win and
@@ -175,6 +195,11 @@ impl PvpData {
             Some("a match's announcement must come before its spawn")
         } else if self.min_players < 2 || self.open_s <= 0.0 {
             Some("a match needs two players and some time to find them")
+        } else if (self.private.values())
+            .any(|mode| self.modes.get(mode).is_none_or(|mode| mode.capacity != 2))
+            || self.team.size < 2
+        {
+            Some("a private queue needs a mode of two players, a team two players")
         } else if (self.modes.values()).any(|mode| {
             mode.teams > self.colours.len()
                 || mode.teams == 1
@@ -203,7 +228,8 @@ impl MinigamesData {
     }
 
     /// The minigame data of `text`; a lobby, game or countdown of no time, a warning past the
-    /// game's length, no capacity or a spawn after the countdown's first second refuses it.
+    /// game's length, no capacity, a spawn after the countdown's first second or a respawn wait
+    /// below 0 refuses it.
     ///
     /// # Errors
     ///
@@ -220,6 +246,8 @@ impl MinigamesData {
             Some("the announcement must come before the spawn, the waiting line every so often")
         } else if data.sync_every_s <= 0.0 || data.collect_prefix.is_empty() {
             Some("the timer must sync every so often, and the coin games need a prefix")
+        } else if data.respawn_s < 0.0 || !data.respawn_s.is_finite() {
+            Some("the respawn wait must be a time of 0 or more")
         } else {
             data.pvp.wrong()
         };

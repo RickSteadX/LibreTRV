@@ -470,7 +470,7 @@ pub(crate) struct Run {
 pub struct Gated {
     /// The gate cells.
     pub cells: Vec<BlockPos>,
-    /// The quest spots (tag 3) whose quests open them; none, and they never open.
+    /// The quest spots (tag 3) whose quests open them; none, and they open only at the clear.
     pub quests: Vec<[i32; 3]>,
 }
 

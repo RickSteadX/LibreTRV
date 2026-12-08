@@ -122,7 +122,8 @@ impl WorldHost {
     /// [`libretrv_world::Registry::use_effect_item`], [`libretrv_world::Registry::use_ring_box`]);
     /// a refused use cancels the interaction, but a 0x31C item's whose effects CanApply refuses
     /// and a gearcraft item's that gives nothing, which libretrv-world answers `OnBlocked`. An
-    /// adventure crystal's use gets no answer (`request_adventure`).
+    /// adventure crystal's use gets no answer (`request_adventure`), nor one whose client asks
+    /// first ([`libretrv_world::Registry::use_asks`]), which waits for [`WorldHost::answer_use`].
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,
@@ -130,9 +131,13 @@ impl WorldHost {
         item: i64,
         counter: i64,
     ) {
-        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+        if let Some(opened) = self.welcome_crate(store, session, item) {
+            // One whose pool the player owns whole stays, its use cancelled (`welcome_back`).
+            if !opened && let Some(member) = self.members.get(&session) {
+                self.cancel_interaction(session, member.entity, counter);
+            }
             return;
-        };
+        }
         if self.registry.experience_coin_of(session, item).is_some() {
             return self.use_experience_coin(store, session, item, counter);
         }
@@ -143,6 +148,46 @@ impl WorldHost {
             // The client asks the player and sends its YES as a request (`request_adventure`).
             return;
         }
+        if self.registry.use_asks(session, item) {
+            if let Some(member) = self.members.get_mut(&session) {
+                member.asking = Some((item, counter));
+            }
+            return;
+        }
+        self.use_now(store, session, item, counter);
+    }
+
+    /// `session`'s player's answer to the question its client asked about its use of `item`
+    /// (`libretrv_world::baits`): `SpawnEffects` on a Yes uses it ([`WorldHost::use_box`]
+    /// without the question), `Cancel` on a No cancels the interaction (ours, as a refused use
+    /// does). An answer for no waiting use, or for another item, is dropped.
+    pub(crate) fn answer_use(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: i64,
+        yes: bool,
+    ) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let entity = member.entity;
+        let Some((_, counter)) = member.asking.take_if(|(asked, _)| *asked == item) else {
+            debug!(session = %session, yes, "an answer for no waiting use; dropped");
+            return;
+        };
+        if yes {
+            self.use_now(store, session, item, counter);
+        } else {
+            self.cancel_interaction(session, entity, counter);
+        }
+    }
+
+    /// [`WorldHost::use_box`]'s use, the question asked or not needed.
+    fn use_now(&mut self, store: &mut Store, session: SessionId, item: i64, counter: i64) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
         let prefab = self.usable_prefab(session, item);
         let used = if self.registry.gearcraft_of(session, item).is_some() {

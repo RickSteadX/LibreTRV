@@ -16,7 +16,13 @@
 //!   a self-cast's effects on itself untold and a pattern's spawns, as the engine runs a mob's
 //!   (`crate::ability_entities`'s `uses`);
 //! - its `struck` effects go on whoever's hit took its health, cast by it, at the next tick
-//!   (OBSERVED `damage_shield` on the player attacker; INFERRED the trigger).
+//!   (OBSERVED `damage_shield` on the player attacker; INFERRED the trigger);
+//! - an `every` teleport (0x14A, [`EffectDetail::Teleport`]) takes the mob to its target, or with
+//!   its swap the target to the mob: the target stands as the effect's 0x0C f2 entity (ours: the
+//!   mod is the server's alone), and the mover lands a body's width short of the other on the
+//!   side it came from, at the other's height, else on the other where that box meets a block
+//!   (FACT `FUN_1407a33e0`, `FUN_1407a2f30`). A player is told its `TeleportTo`, the others the
+//!   mob's move. Only an `every` part names the target, so a teleport elsewhere does not run.
 //!
 //! A part the engine does not run whole ([`Readiness::chain_ready`]) is skipped where it would
 //! run, logged.
@@ -26,15 +32,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libretrv_content::tables::{Prefab, Prefabs, Readiness};
+use libretrv_content::tables::{EffectDetail, Prefab, Prefabs, Readiness};
 use tracing::debug;
 
 use super::MobSeed;
 use crate::data::BossMod;
 use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::geom::Position;
 use crate::instance::Sim;
-use crate::motion::Blocks;
+use crate::motion::{Blocks, PLAYER_BOUNDS, body_box, overlaps};
 
 /// The tag of an affixed birth (data/spawn_layers.yaml's `affixes`; OBSERVED by its length).
 pub const AFFIXES_TAG: &str = "affixes";
@@ -142,6 +149,38 @@ fn ready(path: &str, prefabs: &Prefabs) -> bool {
     Readiness::of_chain(path, prefabs).chain_ready()
 }
 
+/// The swap of the teleport at `path`, if it is one.
+fn teleport(path: &str, prefabs: &Prefabs) -> Option<bool> {
+    match prefabs.get(path)?.effect.as_ref()?.detail {
+        EffectDetail::Teleport { swap } => Some(swap),
+        _ => None,
+    }
+}
+
+/// Where a teleport puts a mover of `bounds` at `from` beside the anchor of `held` at `to` over
+/// `blocks` (module docs; FACT `FUN_1407a2f30`).
+fn teleport_spot(
+    (from, bounds): ([f32; 3], [f32; 3]),
+    (to, held): ([f32; 3], [f32; 3]),
+    blocks: &Blocks,
+) -> [f32; 3] {
+    let half = |[w, _, d]: [f32; 3]| w.max(d) / 2.0;
+    let off = half(bounds) + half(held);
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let flat = dx.hypot(dz);
+    let (ux, uz) = if flat >= 0.001 {
+        (dx / flat, dz / flat)
+    } else {
+        (0.0, 0.0)
+    };
+    let spot = [to[0] - off * ux, to[1], to[2] - off * uz];
+    if overlaps(body_box(spot, bounds), blocks) {
+        to
+    } else {
+        spot
+    }
+}
+
 /// Whether the engine runs the ability at `path` from a mod's slot: a self-cast whose effects it
 /// runs whole, or a spawn pattern it places whose spawns it runs, with a shape that finds its
 /// target.
@@ -160,13 +199,16 @@ fn slot_runs(path: &str, prefabs: &Prefabs) -> bool {
     cast || pattern
 }
 
-/// Whether the engine runs any of `row`'s parts.
+/// Whether the engine runs any of `row`'s parts: an `every` teleport too, which the mod runs
+/// itself (module docs).
 fn runs(row: &BossMod, prefabs: &Prefabs) -> bool {
-    let effects =
-        (row.held.iter().chain(&row.struck)).chain(row.every.iter().map(|cast| &cast.effect));
+    let every = row.every.iter().map(|cast| cast.effect.as_str());
+    let teleports = every.clone().any(|path| teleport(path, prefabs).is_some());
+    let effects = (row.held.iter().chain(&row.struck)).map(String::as_str);
     !row.tags.is_empty()
         || !row.plain_numbers()
-        || effects.into_iter().any(|path| ready(path, prefabs))
+        || teleports
+        || effects.chain(every).any(|path| ready(path, prefabs))
         || row.slots.iter().any(|path| slot_runs(path, prefabs))
 }
 
@@ -316,7 +358,12 @@ impl Sim {
                 .map(|(slot, _)| mind.first_use(*slot, &content.prefabs))
                 .collect();
             for path in casts {
-                events.extend(self.affix_on(blocks, (id, id), path, now));
+                match teleport(path, &content.prefabs) {
+                    Some(swap) => {
+                        events.extend(self.affix_teleport(blocks, (id, target), swap, now))
+                    }
+                    None => events.extend(self.affix_on(blocks, (id, id), path, now)),
+                }
             }
             for ((slot, path), touch) in uses.into_iter().zip(touches) {
                 let used = WorldEvent::MobAttack {
@@ -330,6 +377,37 @@ impl Sim {
             }
         }
         events
+    }
+
+    /// The mob `mob`'s teleport to its target `target`, or with `swap` its target's to it, at
+    /// `now` over `blocks` (module docs).
+    fn affix_teleport(
+        &mut self,
+        blocks: &Blocks,
+        (mob, target): (EntityId, EntityId),
+        swap: bool,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (mover, anchor) = if swap { (target, mob) } else { (mob, target) };
+        let bounds = |id| (self.ents.brain.get(&id)).map_or(PLAYER_BOUNDS, |mind| mind.ai.bounds());
+        let (Some(from), Some(to)) = (self.at(mover, now), self.at(anchor, now)) else {
+            return Vec::new();
+        };
+        let at = teleport_spot((from, bounds(mover)), (to, bounds(anchor)), blocks);
+        if let Some(mind) = self.ents.brain.get_mut(&mover) {
+            let moved = mind.ai.teleport(now, at).motion(mover);
+            return moved.map(|event| self.to_all(&event)).unwrap_or_default();
+        }
+        let session = self.ents.session.get(&mover).copied();
+        let Some(player) = session.and_then(|session| self.players.get_mut(&session)) else {
+            return Vec::new();
+        };
+        let spawn = Position::new(at[0], at[1], at[2]);
+        (player.position, player.velocity) = (spawn, [0.0; 3]);
+        self.to_all(&WorldEvent::PlayerTaken {
+            entity: mover,
+            spawn,
+        })
     }
 
     /// The mob `id`'s use of its mod's ability `path` at `now` over `blocks`, as the engine runs a

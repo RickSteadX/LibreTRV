@@ -91,7 +91,11 @@ pub use self::look::{
 };
 /// The head component, 0xDC (`CustomHeadComponent`).
 pub(crate) const HEAD_COMPONENT: u64 = look::HEAD;
-pub use self::minigames::{Game, Minigames, MinigamesData, PvpData, PvpMode, levels_reached};
+/// The rig component, 0x50.
+pub(crate) const RIG_COMPONENT: u64 = look::RIG;
+pub use self::minigames::{
+    Game, Minigames, MinigamesData, PvpData, PvpMode, PvpTeam, levels_reached,
+};
 #[cfg(test)]
 pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{

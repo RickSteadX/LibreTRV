@@ -23,6 +23,8 @@ async fn the_login_endpoint_speaks_the_clients_contract() {
             uses: 1,
             expires_at: None,
             note: None,
+            inviter: None,
+            claim: None,
         };
         store.auth().create_code(Actor::server(), &invite).unwrap();
     });
@@ -100,6 +102,7 @@ async fn an_invite_is_spent_once_and_audited() {
             uses: 1,
             days: Some(7),
             note: Some("a friend".into()),
+            inviter: None,
         }))
         .await
         .unwrap();

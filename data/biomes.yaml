@@ -5,7 +5,9 @@
 # `open_ground`: the spawner draws by index. A dungeon draws its mobs by weight
 # (libretrv_world::dungeon_runs): its boss from `bosses`, a large dungeon's from `large_bosses`
 # (absent: `bosses`), each lesser boss spot's mini boss from `mini_bosses` (absent: `dungeon_mobs`)
-# and each enemy spot's mob from `dungeon_mobs`; the aw capture's counts are the weights. `lots` is
+# and each enemy spot's mob from `dungeon_mobs`; the aw capture's counts are the weights. A large dungeon's
+# lesser boss has a quest naming it, so a biome with large dungeons names its `mini_bosses`, mobs the
+# install's languages name (WIKI: a biome's one-star bosses are its lairs' or a dungeon's two mini bosses). `lots` is
 # the share of a biome's map columns that are cornerstone lots (libretrv_world::adventure::lots),
 # counted per biome in the goldens' adventure worlds; `starting_lots` the starting zones'.
 # `dungeons` is how a biome's hexes hold dungeons (libretrv_world::adventure::dungeons): `lairs` the
@@ -40,6 +42,7 @@ biomes:
     open_ground: [spider, mushroom, fae, skeleton]   # OBSERVED: S1's Medieval Highlands
     bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # OBSERVED aw: 7 lair bosses at 0, 4 and 5
     large_bosses: {mushroom_boss: 1}                 # OBSERVED aw: 1 at 5
+    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # WIKI: the Medieval Highlands' one-star bosses of the roster (Dire Wasp, Hungry Faterpillar, Razorwing Shearfly, Golden Scarab, Restless Dreadbones, Forest Tarantula); the weights ours
     dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # OBSERVED aw: 65 lair residents
     lots: 0.016                                      # OBSERVED: 47 of 2,971 map columns
     dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1, density: 6, skulls: {lair: 0.35}}   # OBSERVED: lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice); skulls OBSERVED aw and na: 11 of 31 lair quests
@@ -47,6 +50,7 @@ biomes:
     open_ground: [ladybug, mushroom, bee]            # ours
     bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # ours: the highlands' (no peaceful lair seen)
     large_bosses: {mushroom_boss: 1}                 # ours: the highlands'
+    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # ours: the highlands'
     dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # ours: the highlands'
     lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
     dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 8.5}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
@@ -62,6 +66,7 @@ biomes:
     open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
     bosses: {shadow_knight: 11, fae_darkfae_queen_boss: 10, fae_darkfae_king_boss: 7, pitcher_plant_boss: 3}   # OBSERVED aw: 31 lair bosses at 4 and 6
     large_bosses: {fae_wildfae_king_boss: 2, fae_darkfae_queen_boss: 2, fae_darkfae_king_boss: 1}   # OBSERVED aw
+    mini_bosses: {fae_darkfae_king_boss: 1, fae_darkfae_queen_boss: 1, pitcher_plant_boss: 1, caterpillar_large: 1}   # WIKI: the Fae Wilds' one-star bosses; the weights ours
     dungeon_mobs: {fae_darkfae_mwarrior: 30, fae_darkfae_fwarrior: 26, fae_darkfae_mcaster: 25, wildfae: 21, wildfae_fighter: 18, fae_wildfae_mrogue: 14, fae_wildfae_fcaster: 10, fae_darkfae_frogue: 9}   # OBSERVED aw: 153 lair residents
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
     dungeons: {density: 3.9, skulls: {lair: 0.10}}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes); skulls OBSERVED aw and na: 2 of 20 lair quests
@@ -100,6 +105,7 @@ biomes:
   radiant:
     open_ground: [radiant_fae, crystal_spider]       # ours
     bosses: {punchbot_boss: 1}                       # ours
+    mini_bosses: {punchbot_boss: 1}                  # ours: its bosses'
     dungeon_mobs: {radiant_fae: 1, crystal_spider: 1}   # ours: its open ground's
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
     dungeons: {}   # today's: no capture of its own
@@ -114,6 +120,7 @@ biomes:
     open_ground: [viking_skeleton, trog]             # ours
     bosses: {shadow_knight: 10, beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # OBSERVED aw: 13 lair bosses at 10 and 13
     large_bosses: {shadow_knight: 3}                 # OBSERVED aw
+    mini_bosses: {beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # ours: its lair bosses but the recipe lairs' Shadow Knight
     dungeon_mobs: {golem_ashen_basic: 10, crab_ashen: 5, caterpillar_ashen_large: 5, golem_ashen_caster: 4, pentapod_radiant: 4}   # INFERRED aw: the 28 mobs within 30 blocks of a lair boss
     lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
     dungeons:
@@ -144,6 +151,7 @@ biomes:
     open_ground: [radiant_fae, crystal_spider]       # ours, as the radiant ruins' until a row of its own
     bosses: {punchbot_boss: 4, shadow_knight: 2}     # OBSERVED aw: 6 lair bosses at 6 to 8
     large_bosses: {robowraith_boss: 2, quetzalcoatlus_amperium: 1, punchbot_amperium_boss: 1, shadow_knight: 1}   # OBSERVED aw
+    mini_bosses: {robot_cannon_biped: 1, robot_cannon_flying: 1, punchbot_boss: 1}   # WIKI: Neon City's one-star bosses (Killtron Shootfacer, Aerotron Aimbot, Super Punchbot); the weights ours
     dungeon_mobs: {robowraith: 26, robot_cannon_biped_amperium: 11, punchbot: 6, golem_ampcannon: 5, robot: 2, bee_cyberdrone: 2, amperiumbot: 2, bee_amperiumdrone: 2, robowraith_amperium: 1}   # OBSERVED aw: 57 lair residents, Data Spires' and Luminopolis'
     lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
     dungeons: {density: 4.8, skulls: {lair: 0.38}}   # today's: no count of its own; skulls OBSERVED aw and na: 8 of 21 lair quests

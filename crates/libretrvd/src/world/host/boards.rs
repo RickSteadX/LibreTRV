@@ -246,6 +246,17 @@ impl Boards {
         self.kept_reset(self.kept.get(&board)?)
     }
 
+    /// Whether tracked board `board` ranks clubs (`ClubPowerRank`) rather than players.
+    pub(super) fn ranks_clubs(&self, board: i64) -> bool {
+        matches!(self.kept.get(&board), Some(Kept::Clubs))
+    }
+
+    /// Whether tracked board `board` ranks what stands now, whatever the period asked: the clubs,
+    /// or a board that never resets (a contest pays it from a kept standing, `super::contests`).
+    pub(super) fn ranks_live(&self, board: i64) -> bool {
+        self.ranks_clubs(board) || self.reset(board) == Some(0)
+    }
+
     /// The reset of `kept`: a slot's, or the one all a sum's parts share.
     fn kept_reset(&self, kept: &Kept) -> Option<i64> {
         match kept {
@@ -572,7 +583,7 @@ impl WorldHost {
     /// this world, else the one its club roster keeps from its last world entry (part D's member
     /// f12, when above 0), else the stored one of the class whose power rank rose last (WIKI: the
     /// class of its last world change, login or logout).
-    fn club_ranked(&mut self, store: &mut Store) -> Result<Vec<BoardRow>, StoreError> {
+    pub(super) fn club_ranked(&mut self, store: &mut Store) -> Result<Vec<BoardRow>, StoreError> {
         let Some(clubs) = self.clubs.clone() else {
             return Ok(Vec::new());
         };

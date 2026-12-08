@@ -6,6 +6,10 @@
 //! code is read without regard to case, dashes, spaces or underscores, and stored and looked up
 //! only as the SHA-256 of that reading ([`libretrv_store::auth::digest`]). The 16-character
 //! Crockford codes of the first build still read ([`read`]).
+//!
+//! A redeem code, typed after `/redeem`, is made the same way or chosen by its admin (a word, as the
+//! official codes were); it reads as its letters and digits in upper case, dashes, spaces and
+//! underscores aside ([`redeem_digest`]), so a made one reads as [`read`] reads it.
 
 use zeroize::Zeroizing;
 
@@ -74,6 +78,13 @@ fn read_first_build(code: &str) -> Option<String> {
     fits.then_some(read)
 }
 
+/// The stored digest of a redeem code as typed or chosen
+/// (`libretrv_admin::operations::redeem_code_text`); `None` when it cannot be one.
+pub(crate) fn redeem_digest(typed: &str) -> Option<[u8; 32]> {
+    let text = libretrv_admin::operations::redeem_code_text(typed)?;
+    Some(libretrv_store::auth::digest(&text))
+}
+
 /// The stored digest of a typed code ([`read`]).
 pub(crate) fn digest(typed: &str) -> Option<[u8; 32]> {
     read(typed).map(|code| libretrv_store::auth::digest(&code))
@@ -95,6 +106,8 @@ mod tests {
                 "{code}"
             );
             assert_eq!(digest(&typed.to_lowercase()), digest(&code));
+            // Typed after `/redeem`, it reads the same.
+            assert_eq!(redeem_digest(&typed.to_lowercase()), digest(&code));
         }
         // A first-build code still reads, an L typed for its 1.
         assert_eq!(digest("7KQ2-M9XD-4RTV-8WZ1"), digest("7kq2m9xd4rtv8wzl"),);

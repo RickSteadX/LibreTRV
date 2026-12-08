@@ -1770,6 +1770,7 @@ impl ServerBuilder {
         crate::travel::serve_trips(&shared, trips_asked);
         crate::clubs::serve_posts(&shared, club_posts_asked);
         crate::clubs::serve_fixture_news(&shared, club_news_heard);
+        crate::club_hq::serve(&shared);
         crate::broadcasts::serve(&shared, shouts_heard);
         crate::telemetry::serve(&shared);
         crate::traffic::serve(&shared);

@@ -14,19 +14,21 @@
 //!   changes go to the players shown it (its column held); its spawn carries its state then, as a
 //!   hub post's goes to a joiner ([`WorldHost::posts_at_join`]).
 //! - **A trade's end** is `TradeTerminated (key, reason)` on the post, to each side libretrv-world
-//!   names, ahead of the entry's removal. Every end a removal of a post or a player made goes out
-//!   before anything else of the call that made it ([`WorldHost::send_trade_ends`]): the client's
-//!   trade window reads its post with no null check.
+//!   names, ahead of the entry's removal; a cancel or a leave sends none, the entry's removal
+//!   closing the partner's window (FACT `FUN_1407b2f30`). Every end a removal of a post or a
+//!   player made goes out before anything else of the call that made it
+//!   ([`WorldHost::send_trade_ends`]): the client's trade window reads its post with no null
+//!   check.
 //! - **The Escrow's post**, its own 0xE2 s1.0 int64, goes to its player alone (FACT, flag 0x2).
 //!
 //! | Request | Done | Answer |
 //! |---|---|---|
 //! | the post's interaction, or `PendingPlayerAdded (own)` on it | at once | the listing; a refusal cancels the interaction |
 //! | `InitiateTrade (post, other)`, or `(other)` at the player's post | at once | the two removals and the trade's insertion; a refusal ends the player's listing, as the exe does |
-//! | `GiveTo` and `TakeFrom` of the Escrow | after `EQUIP_ANSWER_DELAY` | the containers' change, then the trade's patch, both states 0 |
+//! | `GiveTo` and `TakeFrom` of the Escrow | after `EQUIP_ANSWER_DELAY` | the containers' change, then the trade's patch: the changer's state 0, a partner's 2 back to 1 (FACT `FUN_1407b4250`) |
 //! | `LockInventory ()` | at once | the trade's patch |
 //! | `AcceptOffer ()` | after `EQUIP_ANSWER_DELAY` | the trade's patch, or when both accepted the swap and the end |
-//! | `CancelTrade ()` | at once | the end, reason 1 to the partner, listed again; or the listing's removal |
+//! | `CancelTrade ()` | at once | the end with no `TradeTerminated`, the partner listed again; or the listing's removal |
 //!
 //! **A trade block** (`account.trade_block`, a sanction of kind `trade`) refuses the account's
 //! use of a post, its `InitiateTrade` and its Marketplace listings and buys, each with
@@ -47,8 +49,8 @@ use libretrv_world::trade::{
 use libretrv_world::{EntityId, SessionId, WorldEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::WorldHost;
 use super::encode::Via;
+use super::{WorldHost, id64};
 use crate::admin::{admin_account, admin_world};
 use crate::protocol;
 use crate::world::content::spawn_prefab;
@@ -520,11 +522,6 @@ impl WorldHost {
 /// A key of the post's maps: a counter from 1, never negative.
 fn map_key(key: i64) -> u64 {
     u64::try_from(key).unwrap_or_default()
-}
-
-/// An entity id as an int64 parameter or field: its eight bytes as they are.
-fn id64(entity: EntityId) -> i64 {
-    entity.0 as i64
 }
 
 /// s1.0's element, `{0: entity}`.

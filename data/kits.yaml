@@ -22,20 +22,50 @@ folders:                             # a land word (an archive path's second par
   luminopolis: neoncity              # OBSERVED: a Neon City sub-zone
   ncn: neoncity                      # as neoncity; INFERRED a Luminopolis cut
   spires: spires                     # INFERRED by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, OBSERVED)
-name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are OBSERVED (aw: their official places, all in the Lost Isles; none in peaceful)
+name_words:                          # a world.dungeons kit kit_biomes lacks: its biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are OBSERVED (aw: their official places, all in the Lost Isles; none in peaceful)
   [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
-  [alligator, dino], [tarpit, dino], [fae, fae], [thorvian, fae], [natura, fae], [frog, fae], [dragon, dragon],
+  [tarpit, dino], [fae, fae], [natura, fae], [dragon, dragon],
   [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, spires], [frigid, tundra],
   [ice, tundra], [frozen, tundra], [lich, undead], [catacomb, undead], [bone, undead], [haunted, undead],
-  [darktemple, fae], [nighttemple, undead], [ziggurat, undead], [thorn, undead],
+  [darktemple, fae], [ziggurat, undead], [thorn, undead],
   [cactus, frontier], [desert, frontier], [gulch, frontier], [pueblo, frontier], [wildwest, frontier],
-  [sandworm, frontier], [ancient, frontier], [cityofstone, frontier], [kingtomb, frontier], [castle, highlands],
-  [highlands, highlands], [regal, highlands], [mansion, highlands], [hedgemaze, highlands], [bathhouse, highlands],
-  [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [treefort, peaceful], [rainbow, peaceful],
-  [cloud, peaceful], [skystones, peaceful], [crescentisle, pirate], [krakenepic, pirate],
+  [sandworm, frontier], [cityofstone, frontier], [castle, highlands],
+  [highlands, highlands], [mansion, highlands],
+  [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [rainbow, peaceful],
+  [skystones, peaceful], [crescentisle, pirate], [krakenepic, pirate],
   [jellyfish, pirate], [floatingdock, pirate], [warship, pirate], [piratecove, pirate], [lighthouseisland, pirate],
-  [lighthouse, peaceful], [cove, peaceful], [pirate, pirate],
-  [luminopolis, neoncity], [luminsquare, neoncity], [arcanium, neoncity], [cybercore, neoncity], [giantlands, giantlands]]
+  [lighthouse, peaceful], [pirate, pirate],
+  [luminopolis, neoncity], [luminsquare, neoncity], [cybercore, neoncity], [giantlands, giantlands]]
+kit_biomes:                          # a world.dungeons kit's biome by its exact name, before name_words: its official land, WIKI (trovesaurus's page of the dungeon, by its title) or OBSERVED (dgarchive's goldens)
+  alligatorisland: pirate            # WIKI "Alligator Island", Treasure Isles
+  ancienttemple: undead              # ours: its manifest's name, trovianancienttempleundead; no page found
+  arcanium: frontier                 # WIKI "Arcanium Museum", Desert Frontier; OBSERVED whole in frontier01
+  arcbreak: tundra                   # WIKI "Arkbreak", Permafrost
+  bathhouse: undead                  # WIKI "Cursed Bathhouse", Cursed Vale
+  bitcastle: neoncity                # WIKI "Bit Castle", Neon City; OBSERVED a part in neoncity01
+  cloudislands: tundra               # WIKI "Cloud Dungeon", Permafrost; OBSERVED whole in tundra02
+  craterisland: pirate               # WIKI "Crater Island", Treasure Isles
+  d_mkii_annihilation_vessel: neoncity  # WIKI "MKII Annihilation Vessel", Neon City
+  domeofcreation: highlands          # WIKI "Dome of the creators", Medieval Highlands
+  dragonlair_pirate: pirate          # WIKI "Dragon Lair - Flakbeard, the Relentless", Treasure Isles
+  dragonlair_sea: pirate             # WIKI "Dragon Lair - Thallasion, Shaper of the Currents", Treasure Isles
+  factory: dragon                    # WIKI "Condemned Factory Zone", Dragonfire Peaks
+  frogpond: highlands                # WIKI "The Pond", Medieval Highlands
+  hedgemaze: fae                     # WIKI "Hedge Maze", Fae Forest
+  hydrotechlab: neoncity             # WIKI "Hydrotech Lab", Neon City
+  kingtomb: undead                   # INFERRED: its rework's (kingtomb2)
+  kingtomb2: undead                  # WIKI "Crypt" (KingsTombRework), Cursed Vale
+  lostcove: pirate                   # WIKI "Treasure Lake Isle", Treasure Isles
+  meteor: frontier                   # WIKI "Comet Impact", Desert Frontier
+  nighttemple: fae                   # WIKI "The Night Temple", Fae Forest
+  powergenerator: neoncity           # WIKI "Power Generator", Neon City
+  regaltower: frontier               # WIKI "Regal Tower", Desert Frontier
+  rubikscube: neoncity               # WIKI "Rubix Neon Cube", Neon City
+  spires_dragon_castle: spires       # WIKI "Dragon Keep", Forbidden Spires
+  spires_flying_dragon: spires       # WIKI "Ruler of the skies", Forbidden Spires
+  thorvianmound: undead              # WIKI "Thorvian's Burial Mound", Cursed Vale
+  treefort: highlands                # OBSERVED a part in highlands02 (WIKI's "Tree Fort" is another builder's Jurassic Jungle lair)
+  trovestation2600: neoncity         # WIKI "Trovestation 2600", Neon City
 lair_words: []                      # a captured lair's first word that names no biome of trvd's, with the biome it stands in (ours); none today
 classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
@@ -64,9 +94,9 @@ event_biomes:                        # an event's kit, by its exact name: where 
   snowfest_tree_highlands: highlands # ARCHIVE: the same
   snowfest_tree_tundra: tundra       # ARCHIVE: the same
   snowfest_tree_undead: undead       # ARCHIVE: the same
-  snowfest_tree_isletreasure: peaceful   # ours: as isletreasure
-  snowfest_tree_neoncity: radiant        # ours: as neoncity
-  snowfest_tree_spires: none             # ours: waits for the Forbidden Spires
+  snowfest_tree_isletreasure: pirate     # ARCHIVE: the same (folders: isletreasure)
+  snowfest_tree_neoncity: neoncity       # ARCHIVE: the same
+  snowfest_tree_spires: spires           # ARCHIVE: the same
   lair/holiday/snowfest: tundra          # ours
   lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
   shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it

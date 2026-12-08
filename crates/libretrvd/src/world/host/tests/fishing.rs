@@ -435,6 +435,10 @@ impl Pond {
 #[test]
 fn a_cast_left_alone_or_left_by_the_client_ends_with_cancel_fishing_and_no_catch() {
     let mut p = Pond::new();
+    // Monday 2026-12-07 12:00 UTC: Tuesday's Gathering Day halves the bite range (data/fishing.yaml).
+    p.f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_796_644_800_000);
 
     // The cast: the projectile, its explosion and the bobber for both, and SpawnedLure of the
     // bobber to them, whose bite clock the cast keeps. Bob sees the pole in Alice's hand and her

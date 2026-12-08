@@ -14,7 +14,7 @@
 //! |---|---|---|
 //! | `/say <text>`, `/s` | relays the text on the say channel of the player's world, as a chat line there ([`crate::chat::spread`]) | WIKI: to players within 40 blocks |
 //! | `/reply <text>`, `/r` | whispers the text to the last player who whispered to this one ([`crate::chat::reply`]) | WIKI |
-//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial or a cornerstone world ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
+//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, then of that world text ID (`SetWorldTextId`), its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial or a cornerstone world ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
 //! | `/clubworld <club>` | as `/joinworld` of a club's name; with none, `$PlayerCommand_Clubworld_HowTo` | the install's key, unused by the exe; ours that it is `/joinworld`'s |
 //! | `/respawn` | a dead player respawns; a living one goes to its world's spawn; in a run or a coin game `$Respawn_NotAllowed` | WIKI "forces your character to respawn"; the key is the install's, unused by the exe |
 //! | `/kick <name>` | in a Shadow Tower run, by the player who opened it: the player of that name there leaves the run for the lobby and is no longer one of its members (it enters again only while the run has room); `$SlashCommand_Kick_KickedPlayer` to the opener, `_KickedFromWorld` to the player; in a club's world, by a member whose rank holds Kick, of a player of a lower rank: the player goes to the hub (ours, `/club kick`'s rule), the same lines, else `_Error_NotOfficer` for a rank without Kick or a visitor, `_Error_InsufficientRank` for a member not below; elsewhere `_Error_Generic`, and `_Error_PlayerNotFound`, `_Error_Self`, `_Error_GM` | WIKI; the keys are the install's, unused by the exe |
@@ -23,6 +23,7 @@
 //! | `wadd <prefab> [count]` | for an account of `admin.chat_accounts`, `!give`'s grant; refused for any other | FACT, `/sadd`, `/waddpath` and `/geodeloot` send it |
 //! | `/buycoins` | refused: real money | the install's `$BuyCoinsUsage` |
 //! | `clear<tab>inventorynoconfirm` (tab `adventure`, `build`, `currency`, `geode`, `discovery` or `all`) | for an account of `admin.chat_accounts`, every stack of that inventory tab (all five with `all`) taken for good, audited `inventory.clear`; refused for any other | FACT: the client's `/clear<tab>inventory` (privilege over 999, `trvctl account privilege <account> developer`) asks `$ClearInventoryConfirm`, then runs the line `clear{0}inventorynoconfirm` (`FUN_140468000`); INFERRED that it comes as `SLASH_COMMAND`, no command of that name being registered |
+//! | `/redeem <code>` | a live redeem code (`trvctl redeem create`) the account has not redeemed puts its claim in the player's Claims window ([`crate::world::host::WorldHost::redeem_code`]); one try in data/rewards.yaml's `codes.redeem_every_ms`; the answers are ours | ours: the 475 client has no redeem path (FACT, no redeem string in the exe); WIKI the official codes were redeemed on the publisher's site and landed as claims |
 //! | `/chaosfactor` | `$ChaosFactorFormat` with the player's Chaos Factor, the rewards earned today and those left (`crate::world::host`'s `chaos_factor`) | FACT, `$Stat_ChaosFactor_Description` names it; the exe has no command of that name |
 //!
 //! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
@@ -123,6 +124,11 @@ pub(crate) const COMMANDS: &[Row] = &[
         names: &["buycoins"],
         listed: false,
         run: |ask| Box::pin(buy_coins(ask)),
+    },
+    Row {
+        names: &["redeem"],
+        listed: true,
+        run: |ask| Box::pin(redeem(ask)),
     },
     Row {
         names: &["chaosfactor"],
@@ -351,7 +357,8 @@ fn by_club_name(ask: &Ask<'_>) -> Result<Destination, i32> {
         .ok_or(protocol::WORLD_NOT_FOUND)
 }
 
-/// The live club named `name`, its case ignored (club names are ASCII).
+/// The live club named `name`, else the one whose world's text ID it is (`SetWorldTextId`), its
+/// case ignored (club names and text IDs are ASCII).
 pub(crate) fn club_named(
     book: &libretrv_world::clubs::Book,
     name: &str,
@@ -360,9 +367,13 @@ pub(crate) fn club_named(
     if name.is_empty() {
         return None;
     }
-    let mut clubs = book.clubs();
-    clubs
-        .find(|club| club.name.eq_ignore_ascii_case(name))
+    let named = |club: &&libretrv_world::clubs::Club| club.name.eq_ignore_ascii_case(name);
+    let text_id = |club: &&libretrv_world::clubs::Club| {
+        (club.world_text_id.as_deref()).is_some_and(|id| id.eq_ignore_ascii_case(name))
+    };
+    let found = book.clubs().find(named);
+    found
+        .or_else(|| book.clubs().find(text_id))
         .map(|club| club.id)
 }
 
@@ -559,6 +570,35 @@ async fn clear_inventory(ask: &Ask<'_>, kinds: &'static [ContainerKind]) -> Answ
     match cleared {
         Ok(Ok(stacks)) => line(&format!("Cleared {stacks} stacks.")),
         Ok(Err(error)) => line(&format!("Not cleared: {error}.")),
+        Err(_) => line("trvd is shutting down."),
+    }
+}
+
+/// `/redeem`'s answer without a code (ours).
+const REDEEM_HOW_TO: &str = "Format: /redeem CODE";
+
+/// `/redeem <code>` (module docs): the code is never logged.
+async fn redeem(ask: &Ask<'_>) -> Answer {
+    if ask.args.is_empty() {
+        return line(REDEEM_HOW_TO);
+    }
+    let account = ask.session.account.id;
+    let code = crate::identity::codes::redeem_digest(ask.args);
+    let at = std::time::Instant::now();
+    let host = ask.shared.host_of(account);
+    let redeemed = host
+        .call_world(move |store, host| host.redeem_code(store, account, code, at))
+        .await;
+    match redeemed {
+        Ok(Ok(())) => {
+            info!(session = ask.session.id, "a code redeemed");
+            line(crate::world::host::REDEEMED)
+        }
+        Ok(Err(refusal)) => {
+            debug!(?refusal, "a redeem refused");
+            ask.shared.telemetry.refused(&refusal);
+            line(refusal.line())
+        }
         Err(_) => line("trvd is shutting down."),
     }
 }

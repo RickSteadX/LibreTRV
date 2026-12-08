@@ -871,6 +871,77 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
     assert!(t.registry.is_dead(SessionId(2)));
 }
 
+/// Alice's full revive channel on Bob's tombstone raises him where he fell, his tombstone gone,
+/// and counts her `Revives` and his `Revived`; from beyond the reach, or on no tombstone (Bob's
+/// own entity among them), nothing.
+#[test]
+fn a_revive_raises_the_tombstones_player_in_reach_and_counts_both() {
+    let combat = tuning().combat.clone();
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    let saved = Instant::now();
+    let died = saved + combat.hit_window;
+    let mut stone = None;
+    for at in [saved, died] {
+        let lethal = flat_hit(1_000_000);
+        let hit = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&lethal), at, &everyone);
+        for event in to(&hit.unwrap().events, 1) {
+            if let WorldEvent::PlayerDied { tombstone, .. } = event {
+                stone = tombstone;
+            }
+        }
+    }
+    let stone = stone.expect("a tombstone");
+    let now = died + TICK;
+    t.registry.tick(now);
+    // From 10 blocks off, or on another entity, the dead one's own too, nothing.
+    step(&mut t, 1, [stone.position[0] + 10.0, spawn.y, spawn.z]);
+    assert!(
+        t.registry
+            .revive(SessionId(1), stone.entity, now)
+            .is_empty()
+    );
+    step(&mut t, 1, [stone.position[0] + 1.0, spawn.y, spawn.z]);
+    for other in [EntityId(1), EntityId(2)] {
+        assert!(t.registry.revive(SessionId(1), other, now).is_empty());
+    }
+    assert!(t.registry.is_dead(SessionId(2)));
+    let raised = t.registry.revive(SessionId(1), stone.entity, now);
+    assert!(!t.registry.is_dead(SessionId(2)));
+    let metric =
+        |name| libretrv_content::tables::player_metric(name).and_then(|m| usize::try_from(m).ok());
+    let told = to(&raised, 2);
+    assert!(
+        told.iter()
+            .any(|event| matches!(event, WorldEvent::PlayerRespawned {
+            raised: true, tombstone: Some(gone), spawn: at, ..
+        } if *gone == stone && at.to_array() == stone.position)),
+        "{told:?}"
+    );
+    let revived = WorldEvent::MetricAdded {
+        player: EntityId(2),
+        metric: metric("Revived").unwrap(),
+        amount: 1,
+    };
+    assert!(told.contains(&revived), "{told:?}");
+    let revives = WorldEvent::MetricAdded {
+        player: EntityId(1),
+        metric: metric("Revives").unwrap(),
+        amount: 1,
+    };
+    assert!(to(&raised, 1).contains(&revives));
+}
+
 #[test]
 fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
     let combat = tuning().combat.clone();

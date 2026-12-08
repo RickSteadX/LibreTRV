@@ -24,6 +24,16 @@
 //! add effect mappings to the abilities of a group (`basic_bomb`, ...): their root's field 0 is the
 //! mappings, field 3 the name key, field 5 the group. A class prefab's field 14 holds the class's
 //! own mappings.
+//!
+//! The head catalogue, [`HEADS_PATH`] (FACT, the 103-475 install): its 0xE0 field 0 lists the
+//! barbershop's races, each `{0: name key, 1: [{0: kind, 2: colours, 3: [{0: name key, 1:
+//! model}]}], 2: the classes that may pick it, 3: the class it belongs to, -1 none}`, kind 0 the
+//! head, 1 the eyes and 2 the hair. Two races belong to a class: `$CustomHead_Race_Lunar_Lancer` to
+//! the Lunar Lancer (11), whom no other race lists, and `$CustomHead_Race_Headless` to the
+//! Revenant (12). The first piece of each kind of those races is the head the authority gives the
+//! class the first time it is active (FACT 103-475 `0x140697b60`, called at the class change on
+//! role 0 alone: 11 gets `C_P_head_lunarLancer_01`, `C_P_hair_male_02`, `C_P_eyes_lunarLancer`, 12
+//! `empty`, `C_P_hair_bald`, `empty`): [`class_heads`].
 
 use std::collections::BTreeMap;
 
@@ -468,6 +478,62 @@ fn skin_part(part: &Object<'_>) -> Option<SkinPart> {
             _ => Vec::new(),
         },
     })
+}
+
+/// The head catalogue (module docs).
+pub const HEADS_PATH: &str = "prefabs/custom_heads_service.binfab";
+/// Its component, the races.
+const HEAD_RACES: u64 = 0xe0;
+
+/// A class's own head: the first piece of each kind of the race that belongs to it (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassHead {
+    /// The race's name key.
+    pub race: String,
+    /// The head's model, kind 0.
+    pub head: String,
+    /// The eyes' model, kind 1.
+    pub eyes: String,
+    /// The hair's model, kind 2.
+    pub hair: String,
+}
+
+/// The heads of the classes a race of the catalogue `data` belongs to, by class (the client's
+/// class enum), each from its first such race (module docs).
+#[must_use]
+pub fn class_heads(data: &[u8]) -> BTreeMap<i64, ClassHead> {
+    let binfab::Binfab::Entity { components, .. } = binfab::parse(data) else {
+        return BTreeMap::new();
+    };
+    let Some(races) = components.iter().find(|c| c.kind == HEAD_RACES) else {
+        return BTreeMap::new();
+    };
+    let doc = races.parse();
+    let mut heads = BTreeMap::new();
+    let races = doc
+        .root()
+        .and_then(|root| root.items(0))
+        .unwrap_or_default();
+    for race in races.iter().filter_map(first_section) {
+        let Some(class) = race.get(3).and_then(Value::as_zigzag).filter(|c| *c >= 0) else {
+            continue;
+        };
+        let kinds = race.items(1).unwrap_or_default().iter();
+        let first = |kind: i64| {
+            let mut kinds = kinds.clone().filter_map(first_section);
+            let category = kinds.find(|c| c.get(0).and_then(Value::as_zigzag) == Some(kind))?;
+            let piece = category.items(3)?.iter().find_map(first_section)?;
+            piece.str(1).map(str::to_owned)
+        };
+        let head = ClassHead {
+            race: race.str(0).unwrap_or_default().to_owned(),
+            head: first(0).unwrap_or_default(),
+            eyes: first(1).unwrap_or_default(),
+            hair: first(2).unwrap_or_default(),
+        };
+        heads.entry(class).or_insert(head);
+    }
+    heads
 }
 
 /// An object element: an object, or the first of its sections.

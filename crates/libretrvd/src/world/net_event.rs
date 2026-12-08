@@ -421,6 +421,13 @@ pub(crate) const CONFIRM_BLOCK_DESTRUCTION: &str = "ConfirmBlockDestruction";
 /// The item RPC of the block the block tool aims at, `(vec3)` in its payload; no answer
 /// (OBSERVED).
 pub(crate) const SET_TARGET: &str = "SetTarget";
+/// The reviver 0x182's index, on which its `SetTarget (int64 tombstone)` and `Cancel` come (FACT
+/// `FUN_140736a20`, `FUN_140736aa0`; `ability_reviver`).
+pub(crate) const REVIVER_COMPONENT: i64 = 193;
+/// The item RPC that drops the stored target, `()`, on the block tool's 0x8A and the class
+/// beams' 0x36A; no answer (FACT: two senders, `FUN_1405f7460` and `FUN_14075e930`; OBSERVED
+/// on 0x8A, na 68 and aw 30).
+pub(crate) const CLEAR_TARGET: &str = "ClearTarget";
 /// The item RPC of a summon's aim, `(vec3f horizontal direction, vec3f target point)` in its
 /// payload, on 0x16E (FACT, its handler `FUN_14079efd0`; OBSERVED 56 for the ice mage's 28
 /// icicledrops, docs/research/abilities-icemage.md section 3.3).
@@ -640,8 +647,13 @@ pub const SET_ZONE_ID: &str = "SetZoneId";
 /// `()`: the terraform's countdown ended (FACT, `FUN_14029d6f0`; OBSERVED 2).
 pub const START_ZONE_CHANGE: &str = "StartZoneChange";
 /// The server's `()` that ends the client's terraform mode (OBSERVED 2, the first answer to
-/// [`START_ZONE_CHANGE`]; INFERRED its meaning); the client sends it itself on a No.
+/// [`START_ZONE_CHANGE`]; INFERRED its meaning); the client sends it itself on a No. Also the
+/// client's No to `$EffectConsumable_Confirm`, on a consumable's 0x31C ([`SPAWN_EFFECTS`]).
 pub const CANCEL: &str = "Cancel";
+/// `()`: the client's Yes to `$EffectConsumable_Confirm`, the question it asks before a use
+/// that replaces a held effect (FACT, 103-475 `0x140142e40`; INFERRED the item RPC wrapping, as
+/// the terraformer's on its item component).
+pub const SPAWN_EFFECTS: &str = "SpawnEffects";
 /// The Name Change Card's component, 0xFA (FACT, `item/namechanger`'s; protocol-map
 /// components.md: it handles `ResetName`, `OnNameChangeReponse`, `OnConsumedItem`).
 pub const NAME_CHANGER_COMPONENT: u64 = 0xFA;
@@ -732,8 +744,12 @@ pub(crate) const SET_ALLOW_IN_CLUB_HQ: &str = "SetAllowInClubHQ";
 /// `(i64 club)`: `/club getportalsoptout`, answered `$CmdClub_GetPortalOptOut_Allow` or
 /// `_NotAllow` (FACT the signature and the texts; INFERRED the pairing).
 pub(crate) const REQUEST_CLUB_HQ_OPT_OUT_STATUS: &str = "RequestClubHQOptOutStatus";
+/// `(i64 club, string text)`: `/club setworldtextid`, the text the client's own prompt
+/// (`$Club_SetWorldTextIDPrompt`) took (FACT the sender `FUN_14023c7f0` in 103-475, the prompt and
+/// the command; INFERRED the club, as every club window event's first).
+pub(crate) const SET_WORLD_TEXT_ID: &str = "SetWorldTextId";
 /// The club window's events trvd serves (`club_event`).
-pub const CLUB_EVENTS: [&str; 21] = [
+pub const CLUB_EVENTS: [&str; 22] = [
     ADD_TO_DISPLAY_PRIORITY_LIST,
     INCREASE_CLUB_DISPLAY_PRIORITY,
     INVITE,
@@ -755,10 +771,11 @@ pub const CLUB_EVENTS: [&str; 21] = [
     SET_FIXTURE_AUTO_PAY_ENABLED,
     SET_ALLOW_IN_CLUB_HQ,
     REQUEST_CLUB_HQ_OPT_OUT_STATUS,
+    SET_WORLD_TEXT_ID,
 ];
-/// The club window's events trvd does not serve, each noted (terraforming (`/club resetzone` too,
-/// FACT `FUN_140483c10`) and the world text wait on their forms).
-pub const CLUB_EVENTS_UNSERVED: [&str; 2] = ["SetWorldTextId", "TerraformZone"];
+/// The club window's events trvd does not serve, each noted (terraforming, `/club resetzone` too,
+/// FACT `FUN_140483c10`, waits on its form).
+pub const CLUB_EVENTS_UNSERVED: [&str; 1] = ["TerraformZone"];
 
 /// A club window event, read ([`club_event`]): the club first, ids as sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -806,6 +823,8 @@ pub(crate) enum ClubEvent {
     SetHqAllowed(i64, bool),
     /// [`REQUEST_CLUB_HQ_OPT_OUT_STATUS`].
     HqStatus(i64),
+    /// [`SET_WORLD_TEXT_ID`]: the text.
+    SetWorldTextId(i64, String),
 }
 
 /// The club window event `name` with `params`, in the forms of [`CLUB_EVENTS`]; a bool is any
@@ -856,6 +875,7 @@ pub(crate) fn club_event(name: &str, params: &[Param]) -> Option<ClubEvent> {
             ClubEvent::SetHqAllowed(club.as_i64()?, on(allowed)?)
         }
         (REQUEST_CLUB_HQ_OPT_OUT_STATUS, [club]) => ClubEvent::HqStatus(club.as_i64()?),
+        (SET_WORLD_TEXT_ID, [club, id]) => ClubEvent::SetWorldTextId(club.as_i64()?, text(id)?),
         (SET_ZONE_DAMAGEABLE, [club, zone, damageable]) => {
             ClubEvent::SetZoneDamageable(club.as_i64()?, bits(zone)?, on(damageable)?)
         }
@@ -1237,6 +1257,43 @@ pub(crate) const HEART_COMPONENT_ID: u32 = 139;
 /// The trade's requests (`crate::world::game`), each with [`ESCROW_COMPONENT_ID`].
 pub(crate) const TRADE_EVENTS: [&str; 4] =
     [INITIATE_TRADE, LOCK_INVENTORY, ACCEPT_OFFER, CANCEL_TRADE];
+/// A tether invite, `(i64 target)` on the inviter's own 0x33A (FACT, the schema; the authority's
+/// rules `FUN_1407a60e0`). "Invite" is also a club event: told apart by field 4.
+pub(crate) const TETHER_INVITE: &str = "Invite";
+/// A tether leave, `(i64 player)` on the own 0x33A (FACT the form and `FUN_1407a8710`); ours
+/// that another player than the sender is its leader's kick.
+pub(crate) const TETHER_LEAVE: &str = "Leave";
+/// A tether kick, a third request of the 0x33A dispatcher `FUN_1407a6d70` (FACT the name,
+/// `0x140ffe048`; its handler a stub, so the form `(i64 player)` and the leader's alone ours).
+pub(crate) const TETHER_KICK: &str = "Kick";
+/// `()` on the own 0x33A: the pending tether invite taken (FACT `FUN_1407a64d0`).
+pub(crate) const ON_ACCEPT_INVITATION: &str = "OnAcceptInvitation";
+/// `()` on the own 0x33A: the pending tether invite refused (FACT `FUN_1407a6670`).
+pub(crate) const ON_DECLINE_INVITATION: &str = "OnDeclineInvitation";
+/// `(int group, i64 inviter)` on the invitee's 0x33A, -1 for a group the accept makes (FACT, the
+/// schema and `FUN_1407a60e0`).
+pub(crate) const ON_INVITED: &str = "OnInvited";
+/// `(int code)` on a player's 0x33A: 1 MaxCapacity, 2 InvalidGroup, 3 InvalidTarget,
+/// 4 InvitationDeclined, 5 InvitationCooldown (FACT `FUN_1401630e0`).
+pub(crate) const ON_TETHER_ERROR: &str = "OnError";
+/// Field 4 of the tether's events: 413, the own 0x33A.
+pub(crate) const TETHER_COMPONENT_ID: u32 = component(ON_ACCEPT_INVITATION);
+/// The tether's requests (`crate::world::game`), each with [`TETHER_COMPONENT_ID`].
+pub(crate) const TETHER_EVENTS: [&str; 5] = [
+    TETHER_INVITE,
+    TETHER_LEAVE,
+    TETHER_KICK,
+    ON_ACCEPT_INVITATION,
+    ON_DECLINE_INVITATION,
+];
+/// `InvitePlayerToPVPTeam (string name)` on the inviter's own 0x2F0 (FACT `FUN_140686200`, the
+/// Friends window's OnInviteToJoinPVP).
+pub(crate) const INVITE_PLAYER_TO_PVP_TEAM: &str = "InvitePlayerToPVPTeam";
+/// `RespondToPVPInvite (i64 invite, int code)` on the invitee's own 0x2F0 (FACT `FUN_140686910`).
+pub(crate) const RESPOND_TO_PVP_INVITE: &str = "RespondToPVPInvite";
+/// `OnJoinPVPResponse (i64 invite, i64, string, bool)` on the invitee's own 0x2F0, after an
+/// accepted invite's `PVP_INVITE` code 0 (FACT `FUN_140255610`).
+pub(crate) const ON_JOIN_PVP_RESPONSE: &str = "OnJoinPVPResponse";
 /// A player listed at a trading post, `(i64 player)` on the post's 0x3C, to every player near it
 /// (FACT, `FUN_1407b40f0`; OBSERVED 5 of 5 with field 4 30); the schema gives it both ways, so a
 /// client-sent one naming its own player is taken as a use of the post (ours).
@@ -1660,7 +1717,7 @@ pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
 /// A 0x31C item's use refused, `(bool already applied, string reason)` (FACT, `FUN_140674630`).
 pub(crate) const ON_BLOCKED: &str = "OnBlocked";
 /// The consumable component 0x31C's index, field 4 of a ring box's [`ON_CONSUMED`] (OBSERVED 5 of
-/// 5, S1).
+/// 5, S1) and field 3 of its item RPCs ([`SPAWN_EFFECTS`]).
 pub(crate) const CONSUMABLE_COMPONENT_ID: u32 = 398;
 /// A coin's pick of its store page, `(string product)`, or an unlocker's grant, `()`, in
 /// `ReceiveItemRPCFromClient`'s wrapping on the item's coin or unlocker component (FACT,

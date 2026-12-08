@@ -10,7 +10,7 @@ keep_weeks: 4             # how long the scores of an ended period are kept, and
 # list with `pick` names that many of its boards a period, in turn (ours). OBSERVED, the weekly contests of the five
 # goldens' 0x2E6 on boards trvd tracks, the tiers' ints zigzag-decoded; a tier pays when its score and rank are met
 # (FACT, the REWARDS panel's rule). An all-time board in a weekly contest pays its standing as the week ends. Left
-# out: PvP, delves, clubs and Harts (untracked boards); Geode and world bosses, whose boards trvd tracks since U20,
+# out: PvP, delves and Harts (untracked boards); Geode and world bosses, whose boards trvd tracks since U20,
 # wait for their tiers.
 contests:
   daily: []
@@ -25,6 +25,12 @@ contests:
     - boards: [20]
       tiers:
         - [geode_mastery_leaderboard_title, 1, 2000, 5000]
+    # Club Power Rank's "Club Leader Aquamarine" (FACT the claim, 7 days, and its texts): every member whose primary club
+    # placed within the cut, the club's standing kept at the week's end (ours: the cut 10 and the members, as the mastery
+    # boards' leaders are their top players; the official cut is UNKNOWN).
+    - boards: [1100]
+      tiers:
+        - [club_leaderboard_title, 1, 10, 5000]
     # Effort, three classes a week (WIKI; OBSERVED one week of three).
     - boards: [4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008, 4009, 4010, 4011, 4012, 4013, 4014, 4015, 4016, 4017]
       pick: 3

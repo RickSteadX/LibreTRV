@@ -647,18 +647,18 @@ impl Registry {
         })
     }
 
-    /// What `session`'s player sees of each of `gates`, as [`Registry::meets`] tests them (no
-    /// host tests): `None` for one whose answer rests on a node trvd does not test
-    /// (`crate::requirements`); every one `None` when it is in no world.
+    /// What `session`'s player sees of each of `gates`, as [`Registry::meets_with`] tests them:
+    /// `None` for one whose answer rests on a node neither `crate::requirements` nor `host` tests;
+    /// every one `None` when it is in no world.
     #[must_use]
     pub fn decides(
         &self,
         session: SessionId,
         gates: &[&[Requirement]],
         tests: RequirementTests<'_>,
-        mastery: u32,
+        (mastery, host): (u32, HostTest<'_>),
     ) -> Vec<Option<bool>> {
-        let decided = self.with_subject(session, tests, (mastery, &|_| None), None, |subject| {
+        let decided = self.with_subject(session, tests, (mastery, host), None, |subject| {
             gates.iter().map(|gate| subject.decides(gate)).collect()
         });
         decided.unwrap_or_else(|| vec![None; gates.len()])

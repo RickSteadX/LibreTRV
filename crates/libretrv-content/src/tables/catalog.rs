@@ -31,7 +31,7 @@
 //! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
 //! | 0x19E club card (s1) | 0 the club type it makes | `club_card` ([`ClubType`]) |
 //! | 0x152 terraformer (s1) | 0 the objective its zone becomes | `terraform` |
-//! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
+//! | 0x31C consumable (s1) | 0 the entities its use spawns, 4 the tags of the held effects a use asks to replace | `spawns`, `replaces` |
 //! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
 //! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
@@ -728,6 +728,10 @@ pub struct ItemDef {
     /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
     /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
     pub spawns: Vec<String>,
+    /// 0x31C section 1 field 4: the tags of the effects its use replaces, for which the client
+    /// asks first, `$EffectConsumable_Confirm`, when its player holds one (FACT, 103-475
+    /// `0x1406a5710`, `0x140143160`); the install's 16 baits name `fishingbait`.
+    pub replaces: Vec<String>,
     /// 0x1FC or 0x26C section 1: what it gives through the store.
     pub store_item: Option<StoreItem>,
     /// 0x3B0 field 5: its decay rules, in file order.
@@ -809,6 +813,7 @@ impl ItemDef {
             club_card: None,
             terraform: None,
             spawns: Vec::new(),
+            replaces: Vec::new(),
             store_item: None,
             decay: Vec::new(),
             watering: None,
@@ -1036,6 +1041,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             .map(|terraformer| text(&terraformer, 0))
             .filter(|objective| !objective.is_empty()),
         spawns: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 0)),
+        replaces: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 4)),
         store_item: second(COIN_COMPONENT)
             .map(|coin| StoreItem::Coin(text(&coin, 0)))
             .or_else(|| {

@@ -32,7 +32,7 @@ zone_aliases:
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
-  npckilled: {hook: "a mob's kill, its killer alone", src: ours}
+  npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit)", src: ours}
   itemfished: {hook: "a catch", src: ours}
   interacted: {hook: "a world interaction, by the entity's prefab, and an item's use (a box opened or used, a key at a vault), by the item's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
   activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}

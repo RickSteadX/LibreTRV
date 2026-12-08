@@ -145,6 +145,10 @@ pub enum Command {
     /// Invite codes for sign-up (auth.mode libre): make, list, revoke.
     #[command(subcommand)]
     Invite(InviteCommand),
+    /// Redeem codes: each drops a claim in the Claims window of every player who types
+    /// `/redeem CODE`, once a player: make, list, revoke.
+    #[command(subcommand)]
+    Redeem(RedeemCommand),
     /// Inspect and re-run the one-time profile import (admin only).
     #[command(subcommand)]
     Import(ImportCommand),
@@ -1350,12 +1354,54 @@ pub enum InviteCommand {
         /// Who it is for.
         #[arg(long, value_name = "TEXT")]
         note: Option<String>,
+        /// The account that invites: each account the code signs up is its referral, counted
+        /// toward its Refer-A-Friend badge once that player reaches mastery 20.
+        #[arg(long, value_name = "ACCOUNT", value_parser = quiet::<AccountRef>())]
+        inviter: Option<AccountRef>,
     },
     /// List the invite and setup codes (without the codes).
     List,
     /// Make a code stop working.
     Revoke {
         /// The code's id (`invite list`).
+        id: i64,
+    },
+}
+
+/// `redeem` verbs.
+#[derive(Debug, Subcommand)]
+pub enum RedeemCommand {
+    /// Make a redeem code for a claim of a template or of items; it is shown this once.
+    Create {
+        /// Each stack, PREFAB or PREFAB:COUNT, when not --template.
+        #[arg(value_name = "PREFAB[:COUNT]", required_unless_present = "template")]
+        items: Vec<String>,
+        /// A claim template's key (`tome_flux`) in place of items.
+        #[arg(long, value_name = "KEY", conflicts_with_all = ["items", "text"])]
+        template: Option<String>,
+        /// The items' claim text, the end of an `$AdHocClaim_` text (`SpecialCampaignItem`
+        /// without it).
+        #[arg(long)]
+        text: Option<String>,
+        /// Players who may redeem it, each once.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        uses: u32,
+        /// Days it lives; 0 for no end.
+        #[arg(long, default_value_t = 14, value_name = "D")]
+        days: u32,
+        /// The code itself, 4 to 24 letters and digits (a word players share); made when absent.
+        #[arg(long, value_name = "CODE")]
+        code: Option<String>,
+        /// Who or what it is for.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// List every code, the redeem codes with the invites and setup codes (without the codes),
+    /// as `invite list` does.
+    List,
+    /// Make a redeem code stop working.
+    Revoke {
+        /// The code's id (`redeem list`).
         id: i64,
     },
 }

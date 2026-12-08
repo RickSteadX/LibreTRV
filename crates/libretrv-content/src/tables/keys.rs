@@ -95,6 +95,12 @@ pub struct KeyTimes {
 }
 
 impl KeyTimes {
+    /// Whether one of its animations holds a key or a path.
+    #[must_use]
+    pub fn keyed(&self) -> bool {
+        (self.clips.iter()).any(|clip| !clip.keys.is_empty() || !clip.bones.is_empty())
+    }
+
     /// The `n`th key it reaches: seconds from its start, and the key; `None` past the last of one
     /// whose loop holds no key or lasts no time.
     #[must_use]
@@ -170,6 +176,9 @@ pub struct CreatureKeys {
     rest: BTreeMap<(String, String), SwingSample>,
     /// The creatures of their own whose set holds no [`MOVE_STATE`] ([`CreatureKeys::walks`]).
     still: BTreeSet<String>,
+    /// The states a use asks of a creature of its own whose set holds none, or whose play holds
+    /// no key it reads, by (creature, state): they apply nothing ([`CreatureKeys::runs`]).
+    absent: BTreeSet<(String, String)>,
 }
 
 impl CreatureKeys {
@@ -202,6 +211,7 @@ impl CreatureKeys {
         let creature = prefab_key(creature);
         self.by.retain(|(of, _), _| *of != creature);
         self.rest.retain(|(of, _), _| *of != creature);
+        self.absent.retain(|(of, _)| *of != creature);
         self.still.remove(&creature);
         self
     }
@@ -231,11 +241,25 @@ impl CreatureKeys {
 
     /// Whether `creature`'s `state` was read and the engine runs whole what each of its keys
     /// applies ([`Readiness::of_chain`]): a timed use's work.
+    ///
+    /// A state its set does not hold, or whose play holds no key, applies nothing and runs: a use
+    /// asking for it goes on by its own clock (FACT `FUN_14063b1b0`: a 0x164's end starts its
+    /// cooldown and ends it whether `FUN_1405fab00` found the state or not; the shadow knight's
+    /// `spin_end` holds only `hit_end` and `interruptible`).
     #[must_use]
     pub fn runs(&self, creature: &Prefab, state: &str, prefabs: &Prefabs) -> bool {
-        self.get(&creature.path, state).is_some()
-            && (self.fired(creature, state))
-                .all(|effect| Readiness::of_chain(effect, prefabs).chain_ready())
+        let key = (prefab_key(&creature.path), state.to_owned());
+        self.absent.contains(&key)
+            || (self.get(&creature.path, state).is_some()
+                && (self.fired(creature, state))
+                    .all(|effect| Readiness::of_chain(effect, prefabs).chain_ready()))
+    }
+
+    /// The table with `creature`'s set holding no `state`, for tests.
+    #[must_use]
+    pub fn with_absent(mut self, creature: &str, state: &str) -> Self {
+        self.absent.insert((prefab_key(creature), state.to_owned()));
+        self
     }
 
     /// Reads, for each prefab of `prefabs` with text keys or among the `creatures` and with an
@@ -260,6 +284,7 @@ impl CreatureKeys {
             })
             .collect();
         let (mut by, mut rest, mut still) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        let mut absent = BTreeSet::new();
         let of_own = |prefab: &Prefab| creatures.iter().any(|path| prefab_key(path) == prefab.path);
         let keyed = |prefab: &&Prefab| !prefab.text_keys.is_empty() || of_own(prefab);
         for creature in prefabs.iter().filter(keyed) {
@@ -319,6 +344,13 @@ impl CreatureKeys {
             let own = skeleton.as_ref().map(|skeleton| (skeleton, &bones));
             let standing = own.iter().flat_map(|_| [MOVE_STATE, IDLE_STATE]);
             for state in states.union(&uses).copied().chain(standing) {
+                if own.is_some()
+                    && uses.contains(state)
+                    && gsf::state_files(&sources, state).is_empty()
+                {
+                    absent.insert((creature.path.clone(), state.to_owned()));
+                    continue;
+                }
                 let control: &[&str] = match (channels.contains(state), casts.contains(state)) {
                     (true, _) => &CHANNEL,
                     (false, true) => &[INTERRUPTIBLE],
@@ -330,8 +362,11 @@ impl CreatureKeys {
                 // Only a creature of its own reads its control events.
                 let control = if own.is_some() { control } else { &[] };
                 let keys = (creature.text_keys.as_slice(), control);
-                if let Some(times) = played(install, &file, &sources, state, keys, own) {
-                    by.insert((creature.path.clone(), state.to_owned()), times);
+                let key = (creature.path.clone(), state.to_owned());
+                match played(install, &file, &sources, state, keys, own) {
+                    Some(times) if times.keyed() => _ = by.insert(key, times),
+                    Some(_) if own.is_some() && uses.contains(state) => _ = absent.insert(key),
+                    _ => {}
                 }
             }
         }
@@ -371,7 +406,12 @@ impl CreatureKeys {
                 rest.insert((class.clone(), bone.to_owned()), sample);
             }
         }
-        Self { by, rest, still }
+        Self {
+            by,
+            rest,
+            still,
+            absent,
+        }
     }
 }
 
@@ -384,6 +424,7 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
                 .collect(),
             rest: BTreeMap::new(),
             still: BTreeSet::new(),
+            absent: BTreeSet::new(),
         }
     }
 }
@@ -550,9 +591,8 @@ impl MoveKeys {
                     continue;
                 };
                 let control = (keys.as_slice(), &[INTERRUPTIBLE][..]);
-                if let Some(times) =
-                    played(install, &file, &sources, &animated.state, control, None)
-                {
+                let times = played(install, &file, &sources, &animated.state, control, None);
+                if let Some(times) = times.filter(KeyTimes::keyed) {
                     by.insert(prefab_key(path), times);
                 }
             }
@@ -617,7 +657,8 @@ fn is_shot_event(text: &str) -> bool {
 /// The animation files `state` of the set `file` plays in turn: a state machine that hands on no
 /// events of its own from its start, its variants' ([`gsf::entered`]); else each state's that
 /// hands on its events ([`gsf::event_source`]), else its first, on by its `tr_onloop`, stopping
-/// at one it played; `None` when the set lacks one, or past [`MAX_CLIPS`].
+/// at one it played or one that plays no file (the shadow knight's `spin_end` goes on to an `idle`
+/// its set plays by no source); `None` when the set lacks `state`, or past [`MAX_CLIPS`].
 fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<String>> {
     let heard = |name: &str| gsf::event_source(file, name).ok().flatten();
     let entered = (heard(state).is_none()).then(|| gsf::entered(file, state).ok());
@@ -642,7 +683,11 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
         let named = |s: &Source| s.path.last() == source.as_ref();
         let picked =
             (files.iter()).find(|(_, path)| sources.iter().any(|s| s.file == *path && named(s)));
-        paths.push(picked.or(files.first())?.1.clone());
+        match picked.or(files.first()) {
+            Some((_, path)) => paths.push(path.clone()),
+            None if names.is_empty() => return None,
+            None => break,
+        }
         next = gsf::on_loop(file, &name).ok().flatten();
         names.push(name);
     }
@@ -652,8 +697,8 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
 /// What `state` of the set `file` plays (module docs), its animations as [`chain`] gives them,
 /// with their events among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`])
 /// kept and, for a creature of its own (`own`: its skeleton and the bones to follow), its turning
-/// and pace, and those bones' paths; `None` when the set lacks it, an animation of it cannot be
-/// read, or none holds a key or a path.
+/// and pace, and those bones' paths; `None` when the set lacks it or an animation of it cannot be
+/// read ([`KeyTimes::keyed`] tells whether one holds a key or a path).
 fn played(
     install: &Install,
     file: &GrannyFile,
@@ -698,8 +743,7 @@ fn played(
             drift,
         });
     }
-    let keyed = (clips.iter()).any(|clip| !clip.keys.is_empty() || !clip.bones.is_empty());
-    keyed.then_some(KeyTimes { clips })
+    Some(KeyTimes { clips })
 }
 
 /// How far `animation` moves `skeleton`'s root, its first bone of no parent, on the ground (x, z)

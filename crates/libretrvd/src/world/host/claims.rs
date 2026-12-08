@@ -1,8 +1,9 @@
 //! A player's Claims window: the claims it lists at its entry
 //! ([`WorldHost::listed_claims`]), the answer to its look at them ([`WorldHost::claims_seen`]),
 //! its CLAIM and CLAIM ALL ([`WorldHost::claim`], [`WorldHost::claim_all`]), an admin's gift
-//! ([`WorldHost::give_gift`]) and a reward of play, paid or waiting ([`WorldHost::give_claim`]).
-//! A `ClaimTitleColor` pays its name colour (`super::titles`).
+//! ([`WorldHost::give_gift`]), a redeem code's ([`WorldHost::redeem_code`]) and a reward of play,
+//! paid or waiting ([`WorldHost::give_claim`]). A `ClaimTitleColor` pays its name colour
+//! (`super::titles`).
 //!
 //! A claim whose items would put its player past a carry limit (`Registry::carry_room`) waits:
 //! a reward is stored waiting, a hidden claim is left for later, and a CLAIM gets
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Delta, Val};
+use libretrv_store::auth::AuthRefusal;
 use libretrv_store::claims::{CLAIMED, CLAIMS_KEPT, EXPIRED, UNCLAIMED};
 use libretrv_store::{AccountId, Actor, ClaimRow, ClaimWrite, Store, StoreError};
 use libretrv_world::SessionId;
@@ -42,7 +44,10 @@ pub(crate) struct AdHoc {
     pub(crate) text: String,
 }
 
-/// What an admin gives.
+/// What an admin gives, and what a redeem code keeps as its claim (`{"template": key}` or
+/// `{"ad_hoc": {"items": [[prefab, count]], "text": key}}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Gift {
     /// A template's claim, by its key.
     Template(String),
@@ -66,6 +71,37 @@ pub(crate) enum GiftRefusal {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+/// Why a `/redeem` gave nothing (`crate::slash`), each with its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RedeemRefusal {
+    /// Typed within data/rewards.yaml's `codes.redeem_every_ms` of the player's last.
+    TooSoon,
+    /// No live redeem code reads as what was typed.
+    Unknown,
+    /// The account redeemed the code before.
+    Redeemed,
+    /// Its claim is of a template or an item the install lacks, or one the window would not list.
+    NotServed,
+    /// The player is in no world here, or the store failed.
+    NotNow,
+}
+
+impl RedeemRefusal {
+    /// Its answer (ours: the client has no redeem path, FACT, so no text of its own).
+    pub(crate) fn line(self) -> &'static str {
+        match self {
+            Self::TooSoon => "Wait a moment before you try a code again.",
+            Self::Unknown => "That code is not valid.",
+            Self::Redeemed => "You have redeemed that code already.",
+            Self::NotServed => "That code's reward cannot be given on this server.",
+            Self::NotNow => "The code could not be redeemed now; try again later.",
+        }
+    }
+}
+
+/// The answer to a redeemed code (ours).
+pub(crate) const REDEEMED: &str = "Code redeemed: its reward waits in your Claims window.";
 
 /// A new claim given at `now`: waiting, unseen and shown.
 pub(super) fn new_row(now: i64) -> ClaimRow {
@@ -536,11 +572,24 @@ impl WorldHost {
         gift: Gift,
     ) -> Result<bool, GiftRefusal> {
         let now = self.registry.wall_ms(Instant::now());
-        let (mut row, note) = match gift {
-            Gift::Template(key) => {
-                let row = self.waiting(&key, now).ok_or(GiftRefusal::NoTemplate)?;
-                (row, key)
-            }
+        let mut row = self.gift_claim(&gift, now)?;
+        row.seq = store.claims().add(account, &row)?;
+        let note = match gift {
+            Gift::Template(key) => key,
+            Gift::AdHoc(_) => "ad-hoc".to_owned(),
+        };
+        super::progress::audit_progress(store, actor, "claims.grant", account, &note);
+        Ok(self.tell_new_claim(account, &row))
+    }
+
+    /// The waiting claim `gift` gives at `now`, its id new and its seq left for the store.
+    ///
+    /// # Errors
+    ///
+    /// [`GiftRefusal::NoTemplate`], [`GiftRefusal::NoItem`], or one of [`Self::gift_listed`]'s.
+    pub(crate) fn gift_claim(&self, gift: &Gift, now: i64) -> Result<ClaimRow, GiftRefusal> {
+        let row = match gift {
+            Gift::Template(key) => self.waiting(key, now).ok_or(GiftRefusal::NoTemplate)?,
             Gift::AdHoc(adhoc) => {
                 let items = &self.registry.content().items;
                 if adhoc
@@ -550,17 +599,71 @@ impl WorldHost {
                 {
                     return Err(GiftRefusal::NoItem);
                 }
-                let row = ClaimRow {
-                    adhoc: serde_json::to_value(&adhoc).ok(),
+                ClaimRow {
+                    adhoc: serde_json::to_value(adhoc).ok(),
                     ..new_row(now)
-                };
-                (row, "ad-hoc".to_owned())
+                }
             }
         };
         self.gift_listed(&row)?;
-        row.seq = store.claims().add(account, &row)?;
-        super::progress::audit_progress(store, actor, "claims.grant", account, &note);
-        Ok(self.tell_new_claim(account, &row))
+        Ok(row)
+    }
+
+    /// `account`'s player's `/redeem` at `at` of the code that reads as the digest `code`
+    /// (`crate::identity::codes::redeem_digest`; `None` for text that is none): a live redeem
+    /// code it has not redeemed puts the code's claim in its Claims window, with the client's
+    /// toast, as an admin's gift does; one use spent, the redemption kept and the claim stored in
+    /// one transaction. A player tries one code in data/rewards.yaml's `codes.redeem_every_ms`
+    /// (ours), so that guessing is slow.
+    ///
+    /// # Errors
+    ///
+    /// The refusal; nothing is stored then.
+    pub(crate) fn redeem_code(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        code: Option<[u8; 32]>,
+        at: Instant,
+    ) -> Result<(), RedeemRefusal> {
+        let every = Duration::from_millis(RewardsData::builtin().codes.redeem_every_ms);
+        let session = self.session_of_account(account);
+        let member = session.and_then(|session| self.members.get_mut(&session));
+        let member = member.ok_or(RedeemRefusal::NotNow)?;
+        if member.redeemed.is_some_and(|last| at < last + every) {
+            return Err(RedeemRefusal::TooSoon);
+        }
+        member.redeemed = Some(at);
+        let code = code.ok_or(RedeemRefusal::Unknown)?;
+        let refused = |error: StoreError| match error {
+            StoreError::Auth(AuthRefusal::Redeemed) => RedeemRefusal::Redeemed,
+            StoreError::Auth(_) => RedeemRefusal::Unknown,
+            error => {
+                warn!(%error, "a redeem code did not read or store");
+                RedeemRefusal::NotNow
+            }
+        };
+        let now = time::OffsetDateTime::now_utc();
+        let found = store
+            .auth()
+            .redeemable(account, &code, now)
+            .map_err(refused)?;
+        let gift = found.claim.as_deref().map(serde_json::from_str::<Gift>);
+        let Some(Ok(gift)) = gift else {
+            warn!(code = found.id, "a redeem code's claim does not read");
+            return Err(RedeemRefusal::NotServed);
+        };
+        let wall = self.registry.wall_ms(at);
+        let mut row = self.gift_claim(&gift, wall).map_err(|refusal| {
+            debug!(code = found.id, %refusal, "a redeem code's claim is not given");
+            RedeemRefusal::NotServed
+        })?;
+        let redeemed = store
+            .auth()
+            .redeem(Actor::server(), account, &code, &row, now);
+        row.seq = redeemed.map_err(refused)?;
+        self.tell_new_claim(account, &row);
+        Ok(())
     }
 
     /// `row` as a gift's claim lists it: refused when it does not fit its class or would wait

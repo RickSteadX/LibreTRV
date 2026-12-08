@@ -5,9 +5,9 @@
 //! schema has them, so a table added later is covered without a change here. The erasure deletes
 //! the account's own rows and keeps, under its id alone, what other accounts' records need: the
 //! append-only ledgers (wallet, trades, Marketplace), the audit log and the clubs' rows; a column
-//! that may be empty (a placed object's owner, a listing's buyer) is emptied. The `accounts` row
-//! stays, without its name or Glyph id and never allowed again, so that those records still
-//! resolve.
+//! that may be empty (a placed object's owner, a listing's buyer, an invite's inviter) is emptied,
+//! but a setup code's account, whose code goes with it. The `accounts` row stays, without its
+//! name or Glyph id and never allowed again, so that those records still resolve.
 
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde_json::{Map, Value, json};
@@ -38,6 +38,9 @@ pub const GIFT_ALL_ACTION: &str = "claims.grant_all";
 const KEPT: [&str; 3] = ["wallet_ledger", "trade_log", "market_log"];
 /// The columns never exported: a login's password hash.
 const SECRET_COLUMNS: [&str; 1] = ["password_hash"];
+/// The column of a setup code's account, a credential of that account alone: an erasure deletes
+/// the code rather than empty it (its kind needs the account).
+const SETUP_CODE_ACCOUNT: (&str, &str) = ("auth_codes", "account_id");
 /// The tables never exported: login tickets and codes, which are credentials.
 const SECRET_TABLES: [&str; 2] = ["auth_tickets", "auth_codes"];
 /// A blob longer than this is exported as its length and SHA-256 (a cornerstone's voxels).
@@ -185,7 +188,7 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 report.kept += u64::try_from(n).unwrap_or_default();
-            } else if *nullable && table != "auth_codes" {
+            } else if *nullable && (table.as_str(), column.as_str()) != SETUP_CODE_ACCOUNT {
                 let n = tx.execute(
                     &format!("UPDATE {table} SET {column} = NULL WHERE {sql}"),
                     [account],
@@ -195,7 +198,8 @@ impl Store {
         }
         for (table, column, nullable) in &columns {
             let kept = KEPT.contains(&table.as_str()) || table.starts_with("club_");
-            if !kept && (!nullable || table == "auth_codes") {
+            let setup = (table.as_str(), column.as_str()) == SETUP_CODE_ACCOUNT;
+            if !kept && (!nullable || setup) {
                 let n = tx.execute(
                     &format!("DELETE FROM {table} WHERE {column} = ?1"),
                     [account],

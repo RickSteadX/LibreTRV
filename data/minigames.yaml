@@ -25,6 +25,7 @@ warning_s: 30        # OBSERVED: TimeWarning 75 s into the game, 30 s before its
 exit_s: 60           # INFERRED f17 60.0: after the end, a player still in goes back to the hub (OBSERVED: the clients left after ~10 s)
 linger_s: 30         # ours: a game's world goes this long after its last player left (a player on its way in renews it)
 sync_every_s: 1      # OBSERVED: SyncTimer about every 1.01 s while the game runs
+respawn_s: 3         # OBSERVED: the respawn rule's s1 f0 3.0; a player who died is brought back this long after
 
 # The points of a pickup, by its value (FACT: "worth 1 point", "worth 5 points"; OBSERVED: 117 of 117 pickups).
 points: {2: 1, 3: 5}
@@ -37,6 +38,10 @@ reach: {across: 1.5, below: 1.75, above: 1.5}
 offset: [64, 90, 64]
 # The cell of the hub's portal while a coin game's challenge runs (OBSERVED: its spawn at (63.5, 85, 56.5)).
 portal_at: [63, 85, 56]
+# The bar's slot types a player may not use in a game (OBSERVED: the join's own 0x14 f7 locked 1 PrimaryAbility,
+# 2 Ability1 and 3 Ability2; FACT the client disables a locked slot's item). The basic attack (17) and dodge (20)
+# stay, as the official game left them; mounts and wings are barred by the map (its ride rule tags).
+locked_slots: [1, 2, 3]
 
 # The PvP matches an admin opens (`trvctl pvp open`; docs/flows.md, "PvP match"). A match is played on a PvP map of
 # the dungeon archive (its `e_g_pvp_*` blueprints), stamped as a coin game's map is, so it too needs the archive. Its
@@ -81,6 +86,14 @@ pvp:
   # The day's first match completed and first match won, each game day from 11:00 UTC (FACT the claims and their
   # text, "your first Player-vs-Player match each day").
   daily: {complete: pvp_adv_daily_complete_game, win: pvp_adv_daily_win_game}
+  # PvP teams made by invite (crate::pvp_teams): the most players one holds (ours: a 5v5 side) and how long an invite
+  # waits for its answer (ours). A team's players go to one side of a team match while it has room (ours).
+  team: {size: 5, invite_s: 60}
+  # The private queues: a placed matchmaker's object and the mode its match plays (FACT the Private 1v1 Deathmatch
+  # Queue's 0x7E2: scenario pvp_dm_2_private, two players; the mode ours). A use queues its player or takes it out;
+  # once two are in, a match opens for them alone, not shown at the hub's portal (ours). The mode must be of two
+  # players: the match takes a queue's pair only, and a row naming another is refused at load.
+  private: {placeable/matchmaker/pvp/dm_1v1_interactive: dm_2}
   # The teams' colours, team 0 first (FACT the names: red, blue, green, yellow; the values ours), and a lone player's.
   colours: [0xD03030FF, 0x3060D0FF, 0x30B040FF, 0xE0C020FF]
   lone_colour: 0x808080FF

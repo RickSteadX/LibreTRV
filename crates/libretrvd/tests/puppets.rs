@@ -4843,8 +4843,12 @@ async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
     let Some(mut stage) = Stage::open() else {
         return;
     };
-    // Faes that neither die nor walk and hurt little, and a spider of 1 health.
-    let spider = ("npc/spider_brown}", "npc/spider_brown, health: 1}");
+    // Faes that neither die nor walk and hurt little, and a spider of 1 health: its prefab's tier
+    // factor (mob_tiers.yaml) a billionth of the faes' billion.
+    let spider = (
+        "\nprefabs:\n",
+        "\nprefabs:\n  - {prefab: npc/spider_brown, health: 0.000000001, source: test}\n",
+    );
     stage.retune(
         &[STILL_FAES[0], STILL_FAES[1], STILL_FAES[2], spider],
         &STILL_TUNING,

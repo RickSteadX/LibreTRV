@@ -2474,11 +2474,16 @@ impl PlayerBuilder {
                     if profile.wallet != Wallet::default()
                         || !profile.entitlements.is_empty()
                         || profile.flash
+                        || profile.referrals > 0
                         || !profile.npc_purchases.is_empty() =>
                 {
                     let mut store = protocol::wallet_body(&profile.wallet, &profile.entitlements)?;
                     if profile.flash {
                         store.set(14, Val::Bool(true))?;
+                    }
+                    if profile.referrals > 0 {
+                        let referrals = Val::Int(i64::from(profile.referrals));
+                        store.set(protocol::REFERRALS_FIELD, referrals)?;
                     }
                     if !profile.npc_purchases.is_empty() {
                         let counts = protocol::npc_purchase_counts(&profile.npc_purchases);

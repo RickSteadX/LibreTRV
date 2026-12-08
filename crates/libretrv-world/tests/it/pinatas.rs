@@ -301,3 +301,78 @@ fn the_installs_clubit_pinatas_and_flask_fixture_read_as_trvd_rolls_them() {
         );
     }
 }
+
+/// The install's piñatas are each born of their throw: the world bears every item of
+/// data/lootboxes.yaml's piñatas, the roster holding each creature it may bear, at its prefab's
+/// own MaxHealth outside a tiered world (FACT the Spring piñata's 20, the Yaba-Nata's 15 and the
+/// Pinzata's 150). Alice's Starglint
+/// Pinata, thrown in the hub, lands as its creature and breaks after 20 hits for her own rolls and
+/// every player's (it was thrown and gone, its creature off the roster).
+#[test]
+fn every_installed_pinata_is_born_of_its_throw_and_the_starglint_breaks_for_its_rolls() {
+    use libretrv_world::lootbox::unborn_pinatas;
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = libretrv_content::Install::open(root).unwrap();
+    let content = Arc::new(libretrv_world::WorldContent::from_install(&install, "en").unwrap());
+    assert_eq!(unborn_pinatas(&content), []);
+    let mut own = (content.data.roster()).filter(|(_, mob)| mob.own_health);
+    assert!(own.all(|(kind, _)| content.own_health(kind).is_some()));
+    let own = |name: &str| content.own_health(content.data.find(name).unwrap());
+    let healths = ["spring_pinata", "yaba_nata_pinata", "pinzata"].map(own);
+    assert_eq!(healths, [Some(20.0), Some(15.0), Some(150.0)]);
+    let factory = Box::new(flat_worlds(&content.blocks));
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), factory);
+    let account = t.account("Alice");
+    let alice = joined_entity(&t.join(1, account), 1);
+    let (now, path) = (Instant::now(), "item/pinata_starbar_notrade".to_owned());
+    let (item, counter, hit) = (9_000, 1, ShotHit::Full);
+    let begin = AbilityInput::Begin {
+        item,
+        counter,
+        path,
+        hit,
+    };
+    let (direction, container) = ([1.0, -1.0, 0.0], 0);
+    let throw = AbilityInput::Throw {
+        item,
+        counter,
+        direction,
+        container,
+    };
+    let mut events = t.registry.ability_input(SessionId(1), begin, now);
+    events.extend(t.registry.ability_input(SessionId(1), throw, now));
+    for tick in 1..=25 {
+        events.extend(t.registry.tick(now + TICK * tick));
+    }
+    let born = events.iter().find_map(|out| match &out.event {
+        WorldEvent::MobSpawned(view) => Some(view.clone()),
+        _ => None,
+    });
+    let born = born.expect("the Starglint piñata is born");
+    assert_eq!(born.kind, "starglint_pinata");
+    let [x, y, z] = born.position;
+    let beside = (Position::new(x - 1.0, y, z), Rotation::default());
+    let moved = t
+        .registry
+        .move_player(SessionId(1), beside.0, beside.1, [0.0; 3]);
+    moved.unwrap();
+    let blow = flat_hit(1_000_000);
+    let mut counts = BTreeSet::new();
+    for hit in 1..=20 {
+        let at = now + Duration::from_secs(2) + Duration::from_millis(500 * hit);
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&blow), at, &|_| true);
+        for out in struck.unwrap().events {
+            if let WorldEvent::LootCollected(cube) = out.event {
+                assert_eq!((hit, cube.owner), (20, alice), "{cube:?}");
+                counts.insert(cube.count);
+            }
+        }
+    }
+    // Every player's common x10 and the thrower's x100 (lootboxes.yaml `starbarpinata`).
+    assert!(counts.contains(&10) && counts.contains(&100), "{counts:?}");
+}

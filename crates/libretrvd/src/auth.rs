@@ -150,6 +150,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
     drop(guard);
     crate::clubs::logged_out(shared, &session);
     crate::friends::logged_out(shared, &session);
+    crate::pvp_teams::logged_out(shared, &session);
 }
 
 /// A login held at a gate (`crate::signup`) until it passes ([`pass_gate`]): its claim on the
@@ -694,11 +695,18 @@ async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Resu
     let named = login.naming != Naming::No;
     let clubs = crate::clubs::login_states(shared, session);
     crate::moderation::load_mutes(shared, session).await;
+    let id = session.account.id;
+    let account = shared.store.call(move |store| store.accounts().get(id));
+    let created_ms = account.await.ok().and_then(Result::ok).flatten();
+    let created_ms = created_ms.and_then(|account| {
+        i64::try_from(account.created_at.unix_timestamp_nanos() / 1_000_000).ok()
+    });
     let notices = protocol::login_notices(&protocol::LoginNotices {
         connection: session.id,
         glyph: login.glyph,
         name: &name,
         named,
+        created_ms,
         world: &login.world,
         clubs: &clubs,
         muted: crate::moderation::muted_world_channels(session),
@@ -1170,9 +1178,28 @@ async fn on_message(
     Ok(Next::Stay)
 }
 
+/// A join of a chat channel past the most a session keeps (`crate::chat_spam`): refused,
+/// `CHAT_ERROR` 6.
+async fn too_many_channels(
+    shared: &Shared,
+    conn: &mut Conn,
+    session: &Session,
+) -> Result<(), ConnError> {
+    debug!("a chat channel past the most a session keeps; refused");
+    shared
+        .telemetry
+        .refused(&crate::chat_spam::SpamRefusal::TooManyChannels);
+    conn.send(&protocol::chat_error(
+        session.id,
+        protocol::CHAT_TOO_MANY_CHANNELS,
+    ))
+    .await
+}
+
 /// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
-/// the official AS did (s2b-s7a section 2.6), a chat line answered or relayed ([`crate::chat`]).
-/// How it met the inner goes into `outcome` (`crate::telemetry`).
+/// the official AS did (s2b-s7a section 2.6), past the most a session keeps refused, a chat line
+/// answered or relayed ([`crate::chat`]). How it met the inner goes into `outcome`
+/// (`crate::telemetry`).
 async fn session_data(
     shared: &Arc<Shared>,
     conn: &mut Conn,
@@ -1195,7 +1222,7 @@ async fn session_data(
                 // `/join trade` and Settings' "Join Trade Chat" (crate::chat): the channel
                 // named "Trade" whatever the case asked.
                 if !session.join_channel(protocol::TRADE_CHANNEL) {
-                    debug!("the trade chat channel past the most a session keeps; not relayed");
+                    return too_many_channels(shared, conn, session).await;
                 }
                 let muted = session.muted(libretrv_store::MuteChannel::Global).is_some();
                 conn.send(&protocol::trade_channel_joined(session.id, muted))
@@ -1207,7 +1234,7 @@ async fn session_data(
                 // The name holds the player's name: it is echoed and kept for the chat relay,
                 // never logged.
                 if !session.join_channel(&channel) {
-                    debug!("a global chat channel past the most a session keeps; not relayed");
+                    return too_many_channels(shared, conn, session).await;
                 }
                 let muted = session.muted(libretrv_store::MuteChannel::Global).is_some();
                 conn.send(&protocol::global_channel_joined(

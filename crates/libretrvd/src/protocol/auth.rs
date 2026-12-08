@@ -254,6 +254,13 @@ pub struct LoginNotices<'a> {
     /// Whether the player chose the name at this login ([`name_prompt`]): `NM_USERNAME` field 5
     /// true (OBSERVED, the naming login alone).
     pub named: bool,
+    /// When the account was made, Unix ms: `NM_USERNAME` field 1. The client reads it as Unix ms
+    /// and joins `Global_NewPlayers#<language>` while it is 168 hours old or less, else
+    /// `Global_ExperiencedPlayers#<language>`, when Settings > Social > Join Global Chat is on
+    /// (FACT 103-475 `FUN_1405ba250`, its epoch shift `FUN_140a489c0` and hours `FUN_140a46f80`;
+    /// 103-457 `FUN_1400fcff0`, `FUN_14058aa50`). INFERRED that it is when the account was made
+    /// (OBSERVED one value per account, 2 in 5 logins). `None` leaves it out.
+    pub created_ms: Option<i64>,
     /// The world the client goes to.
     pub world: &'a WorldInfo,
     /// The account's clubs as `CLUB_STATE`s (`crate::clubs::login_states`), a frame of their own
@@ -269,15 +276,14 @@ pub struct LoginNotices<'a> {
 ///
 /// ```text
 /// frame 1: NM_REQUEST_NAME {0: 3}, NM_LOGIN_QUEUE {0: 1, 2: -1}, NM_RECV_LOGIN {2: cluster name}
-/// frame 2: NM_USERNAME {0: name, 5: true after a name prompt}, NM_ACK {}
+/// frame 2: NM_USERNAME {0: name, 1: account made, Unix ms, 5: true after a name prompt}, NM_ACK {}
 /// frame 3: CLUB_STATE of each of the account's clubs, when it is in any
 /// frame 4: NM_ACCOUNT_ID {0: account id}
 /// frame 5: CHANNEL_JOIN $Channel_World#<id>, CHANNEL_JOIN $Channel_Say#<id>, NM_WORLD_INFO
 /// ```
 ///
-/// OBSERVED forms and order. Left out, since trvd has nothing to put in them: `NM_USERNAME`'s
-/// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO` and the word
-/// list `0x0836B4C2`. The social list `0x09CE8109` follows in a frame of its own
+/// OBSERVED forms and order. Left out, since trvd has nothing to put in them: the system chat
+/// line after `NM_WORLD_INFO` and the word list `0x0836B4C2`. The social list `0x09CE8109` follows in a frame of its own
 /// (`crate::friends`). Which of these messages the client needs
 /// before it opens the world connection is UNKNOWN; the likeliest are `NM_WORLD_INFO` and the
 /// two channel joins. A new account's name prompt ([`name_prompt`]) comes between frames 1 and 2
@@ -289,6 +295,7 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
         glyph,
         name,
         named,
+        created_ms,
         world,
         clubs,
         muted,
@@ -301,6 +308,7 @@ pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
                 connection,
                 wire::NmUsername {
                     name: Secret::new(name.to_owned()),
+                    unknown_1: created_ms.and_then(|ms| u64::try_from(ms).ok()),
                     unknown_5: named.then_some(true),
                     ..wire::NmUsername::default()
                 },
@@ -567,6 +575,10 @@ pub const CHAT_MUTED: i32 = 9;
 
 /// `CHAT_ERROR` code `$ChatError_TextTooLong` (FACT, `FUN_1404bf840`).
 pub const CHAT_TEXT_TOO_LONG: i32 = 10;
+
+/// `CHAT_ERROR` code `$ChatError_TooManyChannels` (FACT, `FUN_1404bf840`): a channel join past
+/// the most a session keeps (`crate::chat_spam`).
+pub const CHAT_TOO_MANY_CHANNELS: i32 = 6;
 
 /// A refused chat line's answer: `NET_NM` carrying `CHAT_ERROR {0: code}`, which the client shows
 /// in its `#INFO` channel as the code's text (FACT, `FUN_1404bf840`; neither text above takes

@@ -132,9 +132,16 @@ mods:
   - name: ignite
     struck: [abilities/npc/affixes/damage_shield]
     source: "WIKI Ignite!; FACT damage_shield, a damage over time; OBSERVED it on the player attacker 3 times (abilities-icemage.md 4.4)"
+  # Teleport and its reverse are two mods, a boss holding one (WIKI: "An alternate but visually identical version
+  # exists that teleports a player in front of the boss instead"), at half a share each (ours: one WIKI mod).
   - name: teleport
-    every: [{effect: abilities/npc/affixes/teleport, seconds: 8}, {effect: abilities/npc/affixes/teleport_summon, seconds: 8}]
-    source: "WIKI Teleport (and its reverse); FACT teleport, teleport_summon (kind 0x14A, unread: not run)"
+    share: 0.5
+    every: [{effect: abilities/npc/affixes/teleport, seconds: 8}]
+    source: "WIKI Teleport, 'periodically teleports directly in front of the attacker'; FACT teleport (kind 0x14A, the mover the boss: FACT FUN_1407a2f30)"
+  - name: teleport_summon
+    share: 0.5
+    every: [{effect: abilities/npc/affixes/teleport_summon, seconds: 8}]
+    source: "WIKI Teleport's alternate version, 'teleports a player in front of the boss'; FACT teleport_summon (kind 0x14A, s1 f7 swaps: the mover its target)"
   - name: toxic
     every: [{effect: abilities/npc/affixes/stink_cloud, seconds: 8}]
     source: "WIKI Toxic; FACT stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5"

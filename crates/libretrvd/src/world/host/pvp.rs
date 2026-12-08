@@ -41,7 +41,7 @@ use libretrv_content::dungeon::{KitLimits, load_poi};
 use libretrv_entity::Val;
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::dungeons::FilePieces;
-use libretrv_world::minigame::{self, CLASS_RULE_TAG, RIDE_RULE_TAGS, SPAWN_TAG, Side};
+use libretrv_world::minigame::{self, CLASS_RULE_TAG, SPAWN_TAG, Side};
 use libretrv_world::pads::Pads;
 use libretrv_world::{EntityId, ObjectSpec, SessionId, WorldError};
 use tracing::{debug, error, info, warn};
@@ -161,6 +161,13 @@ struct Fighter {
     since: Instant,
 }
 
+impl Fighter {
+    /// Its scoreboard row's key ([`wire::row_key`]).
+    fn key(&self) -> u64 {
+        wire::row_key(self.account.0)
+    }
+}
+
 /// Where a match's end placed a player still in it, for its pay (`super::battle`).
 #[derive(Debug, Clone)]
 pub(super) struct Placing {
@@ -200,8 +207,9 @@ pub(super) struct Match {
     home: Option<Instant>,
     next_waiting: Option<Instant>,
     next_sync: Option<Instant>,
-    /// The seats promised to accounts on their way in, each until its world login is due.
-    promised: BTreeMap<AccountId, Instant>,
+    /// The seats promised to accounts on their way in, each until its world login is due, with
+    /// the account's PvP team mates (`crate::pvp_teams`), which pick its side.
+    promised: BTreeMap<AccountId, (Instant, Vec<AccountId>)>,
     players: BTreeMap<SessionId, Fighter>,
     arrivals: usize,
     /// When its play began.
@@ -213,19 +221,62 @@ pub(super) struct Match {
 }
 
 impl Match {
+    /// A match of `setup` in the mode `look` whose lobby waits for its first player: `teams`, its
+    /// lobby's `spawns` and each team's `sides`; no ride barred, its services still to be named.
+    fn lobby(
+        setup: MatchSetup,
+        look: PvpMode,
+        teams: Vec<Team>,
+        spawns: Vec<[f32; 3]>,
+        sides: BTreeMap<i64, Vec<[f32; 3]>>,
+    ) -> Self {
+        Self {
+            setup,
+            look,
+            teams,
+            spawns,
+            sides,
+            barred: 0,
+            game_service: 0,
+            board: 0,
+            state: State::Lobby,
+            opened: Instant::now(),
+            starts: None,
+            next: Beat::Close,
+            home: None,
+            next_waiting: None,
+            next_sync: None,
+            promised: BTreeMap::new(),
+            players: BTreeMap::new(),
+            arrivals: 0,
+            began: None,
+            first_kill: None,
+            placings: Vec::new(),
+        }
+    }
+
     /// Whether it takes another player through the portal: in its lobby with a seat left.
     fn open(&self) -> bool {
         self.state == State::Lobby && self.promised.len() + self.players.len() < self.look.capacity
     }
 
-    /// The team of the next player: the team with fewest players, the lower id first; a team of
-    /// its own in a free-for-all.
-    fn team_for_next(&self) -> i64 {
+    /// The team of the next player, whose PvP team mates are `mates`: a mate's team while it has
+    /// room (ours), else the team with fewest players, the lower id first; a team of its own in a
+    /// free-for-all.
+    fn team_for_next(&self, mates: &[AccountId]) -> i64 {
         let taken = |team: i64| (self.players.values()).filter(|f| f.team == team).count();
         if self.look.teams == 0 {
             return (LONE_TEAMS..)
                 .find(|&team| taken(team) == 0)
                 .unwrap_or(LONE_TEAMS);
+        }
+        let room = self.look.capacity / self.look.teams.max(1);
+        let mates_team = (self.players.values())
+            .filter(|fighter| mates.contains(&fighter.account))
+            .map(|fighter| fighter.team)
+            .find(|&team| taken(team) < room);
+        if let Some(team) = mates_team {
+            return team;
         }
         (self.teams.iter())
             .map(|team| team.id)
@@ -320,6 +371,26 @@ impl Match {
     }
 }
 
+/// The teams of a match of the mode `look`: each player's own in a free-for-all, from
+/// [`LONE_TEAMS`] in `data`'s lone colour, else the mode's from 0 in `data`'s colours.
+fn teams_of(look: &PvpMode, data: &PvpData) -> Vec<Team> {
+    if look.teams == 0 {
+        (0..look.capacity)
+            .map(|n| Team {
+                id: LONE_TEAMS + i64::try_from(n).unwrap_or(0),
+                colour: data.lone_colour,
+            })
+            .collect()
+    } else {
+        (data.colours.iter().take(look.teams).enumerate())
+            .map(|(id, &colour)| Team {
+                id: i64::try_from(id).unwrap_or(0),
+                colour,
+            })
+            .collect()
+    }
+}
+
 impl WorldHost {
     /// The match whose lobby the hub's portal leads to, the cell every host shares.
     fn open_match(&self) -> Option<OpenMatch> {
@@ -392,31 +463,14 @@ impl WorldHost {
         if spawns.is_empty() {
             spawns.push(centre_top(&pads, offset));
         }
-        let rules = RIDE_RULE_TAGS
-            .into_iter()
-            .filter(|&tag| !room.tagged(tag).is_empty());
-        let barred = minigame::barred_rides(rules);
+        let barred = minigame::map_barred_rides(&pads);
         if !room.tagged(CLASS_RULE_TAG).is_empty() {
             warn!(
                 map = setup.map,
                 "a PvP map forces a class trvd cannot name; not played"
             );
         }
-        let teams: Vec<Team> = if look.teams == 0 {
-            (0..look.capacity)
-                .map(|n| Team {
-                    id: LONE_TEAMS + i64::try_from(n).unwrap_or(0),
-                    colour: data.lone_colour,
-                })
-                .collect()
-        } else {
-            (data.colours.iter().take(look.teams).enumerate())
-                .map(|(id, &colour)| Team {
-                    id: i64::try_from(id).unwrap_or(0),
-                    colour,
-                })
-                .collect()
-        };
+        let teams = teams_of(&look, data);
         let sides = (teams.iter().take(look.teams))
             .zip(&team_spawns)
             .map(|(team, at)| {
@@ -457,27 +511,10 @@ impl WorldHost {
             teams: teams.clone(),
         };
         let made = Match {
-            setup,
-            look,
-            teams,
-            spawns,
-            sides,
             barred,
             game_service,
             board,
-            state: State::Lobby,
-            opened: Instant::now(),
-            starts: None,
-            next: Beat::Close,
-            home: None,
-            next_waiting: None,
-            next_sync: None,
-            promised: BTreeMap::new(),
-            players: BTreeMap::new(),
-            arrivals: 0,
-            began: None,
-            first_kill: None,
-            placings: Vec::new(),
+            ..Match::lobby(setup, look, teams, spawns, sides)
         };
         self.matches.insert(id, made);
         Ok(HostedWorld {
@@ -489,16 +526,23 @@ impl WorldHost {
 
     /// A seat in the match of `world` for `account`'s player on its way in through the hub's
     /// portal, held for `hold`, while its lobby has one; whether it was given. A promise not kept
-    /// is given back, and an account's new one takes the place of its old.
-    pub(crate) fn pvp_seat(&mut self, world: WorldId, account: AccountId, hold: Duration) -> bool {
+    /// is given back, and an account's new one takes the place of its old. `mates`, its PvP team
+    /// mates, pick its side ([`Match::team_for_next`]).
+    pub(crate) fn pvp_seat(
+        &mut self,
+        world: WorldId,
+        account: AccountId,
+        mates: Vec<AccountId>,
+        hold: Duration,
+    ) -> bool {
         let Some(game) = self.matches.get_mut(&world) else {
             return false;
         };
         let now = Instant::now();
-        (game.promised).retain(|holder, due| *holder != account && *due > now);
+        (game.promised).retain(|holder, (due, _)| *holder != account && *due > now);
         let open = game.open();
         if open {
-            game.promised.insert(account, now + hold);
+            game.promised.insert(account, (now + hold, mates));
         }
         open
     }
@@ -532,8 +576,8 @@ impl WorldHost {
         }
         // The players before it, whose rows its scoreboard lacks (its entry held none).
         let others: Vec<Fighter> = game.players.values().cloned().collect();
-        game.promised.remove(&account);
-        let team = game.team_for_next();
+        let mates = (game.promised.remove(&account)).map_or_else(Vec::new, |(_, mates)| mates);
+        let team = game.team_for_next(&mates);
         let starts = *game
             .starts
             .get_or_insert(now + Duration::from_secs_f64(data.lobby_s));
@@ -568,13 +612,14 @@ impl WorldHost {
             + game
                 .starts
                 .map_or(0.0, |at| (at - now.min(at)).as_secs_f64());
-        let row = Row::joined(entity, entity, &name, clock)
+        let key = wire::row_key(account.0);
+        let row = Row::joined(entity, key, &name, clock)
             .with(1, Val::I64(team))
             .with(KILLS_FIELD, Val::Int(0))
             .with(DEATHS_FIELD, Val::Int(0))
             .with(SCORE_FIELD, Val::Int(0));
         let mut all = vec![wire::dying_vfx(entity, began)];
-        match Board::default().insert(entity, row).update(board) {
+        match Board::default().insert(key, row).update(board) {
             Ok(update) => all.extend(update),
             Err(error) => error!(%error, "a PvP match's row could not be built"),
         }
@@ -601,6 +646,7 @@ impl WorldHost {
         own.extend(self.rows_for_newcomer(&others, began, board));
         inbox.bar_rides(barred);
         self.deliver_frame(session, own, Delivery::Reliable);
+        self.registry.set_stat_rescaler(session, wire::PVP_RANGES);
         self.send_burst(session, spawn);
         self.tell_match(world, &all);
         debug!(session = %session, world = %world, team, "a player is in a PvP match");
@@ -615,12 +661,12 @@ impl WorldHost {
             let Some((_, name)) = self.shown_owner(other.account) else {
                 continue;
             };
-            let row = Row::joined(other.entity, other.entity, &name, 0.0)
+            let row = Row::joined(other.entity, other.key(), &name, 0.0)
                 .with(1, Val::I64(other.team))
                 .with(KILLS_FIELD, Val::Int(other.kills.into()))
                 .with(DEATHS_FIELD, Val::Int(other.deaths.into()))
                 .with(SCORE_FIELD, Val::Int(other.kills.into()));
-            caught_up = caught_up.insert(other.entity, row);
+            caught_up = caught_up.insert(other.key(), row);
             *teams.entry(other.team).or_default() += i64::from(other.kills);
         }
         if began {
@@ -650,7 +696,7 @@ impl WorldHost {
         let short = game.players.len() < min_players;
         let _ = self.registry.set_side(session, None);
         let row = Row::default().with(3, Val::Bool(false));
-        match Board::default().patch(fighter.entity, row).update(board) {
+        match Board::default().patch(fighter.key(), row).update(board) {
             Ok(Some(update)) => self.tell_match(world, &[update]),
             Ok(None) => {}
             Err(error) => error!(%error, "a PvP match's leaver could not be shown"),
@@ -685,7 +731,7 @@ impl WorldHost {
         let (dead, deaths) = (victim.entity, victim.deaths);
         let team_match = game.look.teams > 0;
         let mut board = Board::default().patch(
-            dead,
+            victim.key(),
             Row::default().with(DEATHS_FIELD, Val::Int(deaths.into())),
         );
         // A fall's, a mob's or its own hit counts no kill (ours).
@@ -697,12 +743,13 @@ impl WorldHost {
             killer_session = Some(scorer_session);
             game.first_kill.get_or_insert(scorer_session);
             scorer.kills += 1;
-            let (entity, team, kills) = (scorer.entity, scorer.team, scorer.kills);
+            let (entity, key, team, kills) =
+                (scorer.entity, scorer.key(), scorer.team, scorer.kills);
             let row = Row::default()
                 .with(KILLS_FIELD, Val::Int(kills.into()))
                 .with(SCORE_FIELD, Val::Int(kills.into()));
             let team_kills = game.team_kills(team);
-            board = board.patch(entity, row).team_score(team, team_kills.into());
+            board = board.patch(key, row).team_score(team, team_kills.into());
             let reached = if game.look.teams == 0 {
                 kills
             } else {
@@ -764,9 +811,11 @@ impl WorldHost {
         }
     }
 
-    /// The conveyance kinds the match of `world` bars, a bit each; none elsewhere.
+    /// The conveyance kinds the match or coin game of `world` bars, a bit each; none elsewhere.
     pub(super) fn barred_rides(&self, world: WorldId) -> u8 {
-        self.matches.get(&world).map_or(0, |game| game.barred)
+        let game = self.games.get(&world).map(|game| game.barred);
+        game.or_else(|| self.matches.get(&world).map(|game| game.barred))
+            .unwrap_or(0)
     }
 
     /// Whether a match here has started its lobby's clock and has beats left.
@@ -950,7 +999,7 @@ impl WorldHost {
                     let side = game.side(f.team);
                     let spawn = side.spawns[*nth % side.spawns.len()];
                     *nth += 1;
-                    teamed = teamed.patch(f.entity, Row::default().with(1, Val::I64(f.team)));
+                    teamed = teamed.patch(f.key(), Row::default().with(1, Val::I64(f.team)));
                     all.extend(wire::team_change(f.entity, f.team).ok());
                     all.push(wire::player_spawned(f.entity));
                     all.push(wire::dying_vfx(f.entity, true));
@@ -973,7 +1022,7 @@ impl WorldHost {
                 all.extend(state(State::Playing));
                 all.extend(fighters.iter().map(|(_, f)| wire::begin_game(f.entity)));
                 let begun = (fighters.iter()).fold(Board::default(), |board, (_, f)| {
-                    board.patch(f.entity, Row::default().with(13, Val::F64(clock)))
+                    board.patch(f.key(), Row::default().with(13, Val::F64(clock)))
                 });
                 let ends = clock + game.setup.play_s;
                 all.extend(begun.timer(Some(ends)).update(board).ok().flatten());
@@ -1044,7 +1093,7 @@ impl WorldHost {
             let row = Row::default()
                 .with(14, Val::F64(clock))
                 .with(21, Val::Bool(true));
-            ended = ended.patch(fighter.entity, row);
+            ended = ended.patch(fighter.key(), row);
         }
         match ended.update(game.board) {
             Ok(update) => frame.extend(update),
@@ -1100,6 +1149,49 @@ impl WorldHost {
             seconds: game.setup.play_s as u32,
             players,
         })
+    }
+
+    /// Whether `world` holds a PvP match (a coin game's world is of the same kind).
+    pub(crate) fn holds_match(&self, world: WorldId) -> bool {
+        self.matches.contains_key(&world)
+    }
+
+    /// A match of the mode `mode` with room for `capacity` in `world`, its lobby waiting, every
+    /// spawn at `at`: a test's, with no map read.
+    #[cfg(test)]
+    pub(crate) fn open_test_match(
+        &mut self,
+        world: WorldId,
+        mode: &str,
+        capacity: usize,
+        at: [f32; 3],
+    ) {
+        let Some(data) = self.pvp_data() else {
+            return;
+        };
+        let look = PvpMode {
+            capacity,
+            ..data.modes[mode].clone()
+        };
+        let setup = MatchSetup {
+            mode: mode.to_owned(),
+            map: data.map.clone(),
+            kills: look.kills,
+            play_s: data.play_s,
+        };
+        let teams = teams_of(&look, &data);
+        let sides = (teams.iter().take(look.teams))
+            .map(|team| (team.id, vec![at]))
+            .collect();
+        let made = Match::lobby(setup, look, teams, vec![at], sides);
+        self.matches.insert(world, made);
+    }
+
+    /// The team of `session`'s player in the match of its world.
+    #[cfg(test)]
+    pub(crate) fn pvp_team(&self, session: SessionId) -> Option<i64> {
+        let game = self.matches.get(&self.registry.world_of(session)?)?;
+        game.players.get(&session).map(|fighter| fighter.team)
     }
 }
 

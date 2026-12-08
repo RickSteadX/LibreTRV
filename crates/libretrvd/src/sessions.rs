@@ -95,15 +95,17 @@ pub(crate) struct Session {
     /// Whether its client logged out (`AUTH_LOGOUT`), a clean end: its next login goes where any
     /// login goes, not back to the world it left (`crate::server::Shared::left_world`).
     logged_out: AtomicBool,
-    /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
-    /// the player's name: never logged).
+    /// The global chat channels its client joined, at most data/chat_spam.yaml's `channels.most`
+    /// (their names hold the player's name: never logged).
     channels: Mutex<Vec<String>>,
     /// The club chat channels its client was joined to, each with the club's name it was joined
     /// under (`crate::clubs`), kept apart from the global ones and not counted in
-    /// [`MAX_CHANNELS`].
+    /// data/chat_spam.yaml's `channels.most`.
     club_channels: Mutex<BTreeMap<ClubId, String>>,
     /// When its chat pace is whole again ([`Session::pace_chat_line`]); `None` while it is.
     chat_paced_until: Mutex<Option<Instant>>,
+    /// Its last chat lines, for the repeat filter ([`Session::repeats_line`]).
+    chat_recent: Mutex<crate::chat_spam::Recent>,
     /// The account whose whisper reached its client last, whom `/reply` answers
     /// (`crate::chat::whisper`).
     last_whisperer: Mutex<Option<AccountId>>,
@@ -140,6 +142,14 @@ pub(crate) struct Social {
     pub(crate) reported: std::collections::BTreeSet<AccountId>,
     /// When it may invite again.
     pub(crate) next_invite: Option<Instant>,
+    /// The PvP team invites it got and may still answer: the invite, the inviter and when the
+    /// invite lapses (`crate::pvp_teams`).
+    pub(crate) pvp_invites: Vec<(i64, AccountId, Instant)>,
+    /// Its PvP team's other players (`crate::pvp_teams`).
+    pub(crate) pvp_mates: std::collections::BTreeSet<AccountId>,
+    /// The PvP team invite it accepted last and its inviter, whose match its
+    /// `OnJoinPVPResponse` asks for (`crate::pvp_teams`).
+    pub(crate) pvp_accepted: Option<(i64, AccountId)>,
 }
 
 /// A session's random tag ([`Session::tag`]); 0 when no random bytes could be had, which only
@@ -158,10 +168,6 @@ pub(crate) const LINES_WAITING: usize = 16;
 /// Most frames of world changes waiting for a session's AS connection ([`Session::post_travel`]);
 /// ours: a change sends two, a refusal one.
 pub(crate) const TRAVEL_WAITING: usize = 8;
-
-/// Most global chat channels a session keeps ([`Session::join_channel`]); ours (S1's client
-/// joined one per login).
-pub(crate) const MAX_CHANNELS: usize = 4;
 
 /// A session's queue for its AS connection: the sending side, and the receiving side until the
 /// AS connection takes it.
@@ -332,6 +338,16 @@ impl Session {
         true
     }
 
+    /// Whether the chat line `text` repeats one of its last relayed (`crate::chat_spam::Recent`).
+    pub(crate) fn repeats_line(&self, text: &str) -> bool {
+        lock(&self.chat_recent).repeats(text, Instant::now())
+    }
+
+    /// Keeps the chat line `text`, relayed now, for [`Session::repeats_line`].
+    pub(crate) fn keep_line(&self, text: &str) {
+        lock(&self.chat_recent).keep(text, Instant::now());
+    }
+
     /// The account whose whisper reached its client last ([`Session::whispered_by`]).
     pub(crate) fn last_whisperer(&self) -> Option<AccountId> {
         *lock(&self.last_whisperer)
@@ -385,13 +401,13 @@ impl Session {
     }
 
     /// Notes that its client joined the global chat channel `name`: `false`, and nothing is
-    /// noted, when it already keeps [`MAX_CHANNELS`] others.
+    /// noted, when it already keeps data/chat_spam.yaml's `channels.most` others.
     pub(crate) fn join_channel(&self, name: &str) -> bool {
         let mut channels = lock(&self.channels);
         if channels.iter().any(|joined| joined == name) {
             return true;
         }
-        if channels.len() >= MAX_CHANNELS {
+        if channels.len() >= crate::chat_spam::data().channels.most {
             return false;
         }
         channels.push(name.to_owned());
@@ -767,6 +783,7 @@ impl Registry {
             channels: Mutex::new(Vec::new()),
             club_channels: Mutex::new(BTreeMap::new()),
             chat_paced_until: Mutex::new(None),
+            chat_recent: Mutex::default(),
             last_whisperer: Mutex::new(None),
             dnd: AtomicBool::new(false),
             hidden: AtomicBool::new(false),

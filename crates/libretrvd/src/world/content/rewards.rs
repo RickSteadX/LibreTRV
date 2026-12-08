@@ -21,6 +21,8 @@ pub struct RewardsData {
     pub star_bar: StarBarRow,
     /// The Claims window's.
     pub claims: ClaimsRow,
+    /// The redeem codes' and the referrals'.
+    pub codes: CodesRow,
     /// What Paragon levels pay besides their claims.
     pub paragon: ParagonRow,
     /// What a five-star dungeon's run pays, by the biome it stands in.
@@ -133,6 +135,19 @@ pub struct ClaimsRow {
     pub claim_all_every_ms: u64,
     /// The milliseconds a session waits between two CLAIMs.
     pub claim_every_ms: u64,
+    /// Its source.
+    pub src: String,
+}
+
+/// The redeem codes' pace and the referrals' level (`crate::world::host`'s `claims` and
+/// `badges`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodesRow {
+    /// The milliseconds a player waits between two `/redeem`s.
+    pub redeem_every_ms: u64,
+    /// The TRV mastery level at which an invited player counts for its inviter.
+    pub referral_mastery: u32,
     /// Its source.
     pub src: String,
 }

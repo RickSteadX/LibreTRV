@@ -867,7 +867,7 @@ pub(crate) fn auth_status(
     )
 }
 
-/// `invite create`, `account setup-code`, `account password-reset`.
+/// `invite create`, `redeem create`, `account setup-code`, `account password-reset`.
 pub(crate) fn code_issued(
     out: &mut dyn Write,
     code: &libretrv_admin::results::CodeIssued,
@@ -875,13 +875,18 @@ pub(crate) fn code_issued(
     let end = code
         .expires_at
         .map_or_else(|| "no end".to_owned(), |end| format!("until {end}"));
-    let (what, how) = match code.account {
-        Some(account) => (
+    let (what, how) = match (code.account, code.kind.as_str()) {
+        (Some(account), _) => (
             format!("setup code {} for account {account}", code.id),
             "The player types a login name (its own, or a new one) and a new password in the \
              game's login window, then this code in the box that opens.",
         ),
-        None => (
+        (None, "redeem") => (
+            format!("redeem code {}, {} player(s)", code.id, code.uses),
+            "A player types /redeem and this code in the game's chat; its claim waits in the \
+             Claims window, once a player.",
+        ),
+        (None, _) => (
             format!("invite {}, {} use(s)", code.id, code.uses),
             "A new player types a new login name and password in the game's login window, then \
              this code in the box that opens.",
@@ -912,11 +917,15 @@ pub(crate) fn codes(
             (false, Some(_)) => "revoked",
             (false, None) => "spent or ended",
         };
+        let account = match (code.account, code.inviter) {
+            (Some(account), _) => account.to_string(),
+            (None, Some(inviter)) => format!("by {inviter}"),
+            (None, None) => "-".to_owned(),
+        };
         table.row([
             code.id.to_string(),
             code.kind.clone(),
-            code.account
-                .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+            account,
             code.uses_left.to_string(),
             code.uses.to_string(),
             code.expires_at

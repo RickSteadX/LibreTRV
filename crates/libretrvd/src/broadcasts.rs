@@ -3,7 +3,7 @@
 //! (`crate::world::host::broadcasts`, data/broadcasts.yaml) and shout them here ([`Shouts`]);
 //! [`serve`] puts each in every live session's chat on the AS (`crate::protocol`'s
 //! `loot_announcement`, `level_broadcast` and `phone_line`), and takes a phone's mark on a
-//! friend's name to the friend's world host.
+//! friend's name, and a referral counted, to the friend's or the inviter's world host.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,9 @@ pub(crate) enum Shout {
     },
     /// A system line for the chat admins and moderators online alone.
     Admins(String),
+    /// No line: a referral of `inviter`'s counted, which its world host tells it
+    /// (`crate::world::host::WorldHost::referral_counted`).
+    Referred { inviter: AccountId },
 }
 
 /// Where the hosts shout, and when each account's phone last spoke, which every host shares so
@@ -113,6 +116,14 @@ pub(crate) fn serve(shared: &Arc<Shared>, mut shouts: UnboundedReceiver<Shout>) 
 pub(crate) fn tell(shared: &Shared, shout: &Shout) -> u32 {
     if let Shout::Admins(text) = shout {
         crate::moderation::tell_admins(shared, text);
+        return 0;
+    }
+    if let Shout::Referred { inviter } = *shout {
+        let posted = (shared.host_of(inviter))
+            .post_world(move |store, host| host.referral_counted(store, inviter));
+        if !posted {
+            debug!("a referral found no world thread");
+        }
         return 0;
     }
     let mut told = 0;
@@ -181,6 +192,6 @@ fn line(session: &Session, shout: &Shout) -> Option<libretrv_codec::RawMessage> 
             (key, *colour),
             args,
         )),
-        Shout::Admins(_) => None,
+        Shout::Admins(_) | Shout::Referred { .. } => None,
     }
 }

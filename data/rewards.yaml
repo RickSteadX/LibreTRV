@@ -20,6 +20,11 @@ claims:
   claim_all_every_ms: 1000   # at most one press a second per session, server side
   claim_every_ms: 100        # one CLAIM in this window per session: FACT the client's own 0.1 s between presses
   src: ours; FACT that a limit exists ($Claims_TooManyToClaimAllAtOnce), its value UNKNOWN
+codes:   # redeem codes (`trvctl redeem create`, typed as /redeem CODE) and referrals (`trvctl invite create --inviter`)
+  redeem_every_ms: 2000      # one /redeem in this window per player, so that guessing a code is slow
+  referral_mastery: 20       # an invited player counts toward its inviter's Refer-A-Friend badge from this TRV mastery
+  src: "ours the pace; WIKI a referral counts at Mastery Rank 20, FACT mastery level 20's rewards name the claim
+    TROVE_REFERRAL_TRIGGER"
 paragon:   # what Paragon levels pay besides their class's claims (the class prefab's fields 24, 25 and 28)
   rollover: 1000   # WIKI: a class at Paragon level 1,000 loops back to 0 and re-collects every reward
   # Prime Time, the calendar's switch (events.yaml prime_time): each Paragon level gained while it is on rolls `rolls`

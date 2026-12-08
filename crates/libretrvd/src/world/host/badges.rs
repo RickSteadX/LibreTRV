@@ -8,8 +8,8 @@
 //! bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`, the
 //! goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its floor
 //! set), the souls of a dragon, Paragon levels across classes, classes at a level and power rank
-//! (the subclass badge), a class owned for its entitlement, friends made (the store's list), or a
-//! tier of no counter met as
+//! (the subclass badge), a class owned for its entitlement, friends made (the store's list),
+//! referrals counted (`super::referrals`), or a tier of no counter met as
 //! data/metrics.yaml's `badges` says. Those of no counter are checked at the join and when what
 //! they read changes: a Paragon level, a level up or a subclass chosen, a class given (a store
 //! purchase, a coin, a claim or an admin's grant), a soul or a recipe item consumed, a friend made. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
@@ -171,7 +171,7 @@ impl WorldHost {
         }
     }
 
-    fn badges_due(&mut self, session: SessionId) {
+    pub(super) fn badges_due(&mut self, session: SessionId) {
         let tally = self
             .members
             .get_mut(&session)
@@ -209,6 +209,10 @@ impl WorldHost {
             Goal::Friends { count } => {
                 let friends = store.friends().count(member.account, Relation::Friend);
                 friends.is_ok_and(|friends| i64::try_from(friends).unwrap_or(i64::MAX) >= *count)
+            }
+            Goal::Referrals { count } => {
+                let counted = store.auth().referrals_counted(member.account);
+                counted.is_ok_and(|counted| i64::from(counted) >= *count)
             }
             Goal::Entitlement { name } => {
                 let owned = store.profile().owned_classes(member.account);
@@ -387,6 +391,7 @@ impl WorldHost {
             .filter_map(|row| row.template)
             .collect();
         let paid: Paid = self.stored_extra(store, account, BADGES_KEY);
+        let referrals = store.auth().referrals_counted(account)?;
         let content = Arc::clone(self.registry.content());
         let table = &content.badges;
         let held = table.groups.iter().map(|group| {
@@ -408,6 +413,9 @@ impl WorldHost {
                     (Goal::DragonSouls { dragon, souls }, _) => {
                         let held = value(SOULS_ROW + dragon);
                         format!("rank {rank}: dragon {dragon}'s souls {held} of {souls}")
+                    }
+                    (Goal::Referrals { count }, _) => {
+                        format!("rank {rank}: referrals {referrals} of {count}")
                     }
                     (Goal::None, _) if none_rule(&group.id).is_none() => {
                         format!("rank {rank}: {} is not served", tier.class)

@@ -284,6 +284,7 @@ impl Sim {
             Audience::All => true,
             Audience::Seers(mob) => self.sights.sees(*to, mob),
             Audience::Told(told) => told.contains(to),
+            Audience::Owner(owner) => *to == owner,
         };
         players
             .filter(told)
@@ -439,6 +440,17 @@ impl Sim {
         };
         if let Some(vitals) = self.ents.vitals.get_mut(&player.entity) {
             vitals.follow(player.stats.max_health());
+        }
+    }
+
+    /// The most health of `session`'s player follows stat 2 of its sheet, a rise raising its
+    /// health by as much ([`Vitals::grow`]): a `SetStatRescaler`'s (ours).
+    pub(crate) fn grow_max_health(&mut self, session: SessionId) {
+        let Some(player) = self.players.get(&session) else {
+            return;
+        };
+        if let Some(vitals) = self.ents.vitals.get_mut(&player.entity) {
+            vitals.grow(player.stats.max_health());
         }
     }
 

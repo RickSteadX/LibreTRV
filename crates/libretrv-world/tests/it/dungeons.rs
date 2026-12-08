@@ -774,3 +774,62 @@ fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
         failed.len()
     );
 }
+
+/// Every name a dungeon quest gives its mob is a key of the install's English, so its HUD line
+/// reads "Slay the Dark Fae King!" and never the key (the owner's "Slay the
+/// $fae_darkfae_mwarrior": a fae lesser boss drawn from the dungeon mobs, which no language names;
+/// FACT the client shows a missing key as it is, `WorldContent::mob_name`). A quest's mob is its
+/// biome's draw for the role whatever the kit, so this goes over each biome's lairs' bosses and,
+/// where its hexes hold large dungeons, a large dungeon's boss and lesser bosses, and over the
+/// biomes and classes of the archive's dungeons when `TRV_DUNGEON_ARCHIVE` names it.
+#[test]
+fn every_dungeon_quest_names_its_mob_by_a_key_of_the_installs_english() {
+    use libretrv_content::Install;
+    use libretrv_content::tables::LanguageTable;
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = Install::open(&root).unwrap();
+    let content = libretrv_world::WorldContent::from_install(&install, "en").unwrap();
+    let english = LanguageTable::load(&install, "en").unwrap();
+    let data = &content.data;
+    let mut dungeons: BTreeSet<(Biome, bool)> = BTreeSet::new();
+    for biome in Biome::ALL {
+        dungeons.insert((biome, false));
+        if data.dungeon_row(biome).large > 0.0 {
+            dungeons.insert((biome, true));
+        }
+    }
+    if let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") {
+        let kinds = &KitData::builtin().kinds;
+        let (archive, _) = load_archive(Path::new(&root), kinds, &KitLimits::DEFAULT).unwrap();
+        let files = Arc::new(FilePieces::new(KitLimits::DEFAULT));
+        let kits = Kits::archive(archive, files, &[]);
+        for (_, draw) in kits.draws().filter(|(_, draw)| draw.out.is_none()) {
+            let large = draw.class == KitClass::Large;
+            dungeons.extend(draw.biomes.iter().map(|&biome| (biome, large)));
+        }
+    }
+    let mut unnamed = BTreeSet::new();
+    for (biome, large) in dungeons {
+        let mobs = data.biome(biome);
+        // The boss's quest, then a large dungeon's lesser bosses' (`Instance::wake`'s draws).
+        let bosses = if large {
+            mobs.large_bosses.or(&mobs.bosses)
+        } else {
+            &mobs.bosses
+        };
+        let mut quarries: Vec<_> = bosses.mobs().map(|kind| (kind, large)).collect();
+        if large {
+            let lesser = mobs.mini_bosses.or(&mobs.dungeon_mobs);
+            quarries.extend(lesser.mobs().map(|kind| (kind, false)));
+        }
+        for (kind, as_large) in quarries {
+            let key = content.mob_name(kind, as_large);
+            if english.get(&key).is_none() {
+                unnamed.insert(format!("{} {}: {key}", biome.name(), data.mob(kind).name));
+            }
+        }
+    }
+    assert!(unnamed.is_empty(), "{unnamed:?}");
+}

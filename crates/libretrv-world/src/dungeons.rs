@@ -767,8 +767,9 @@ impl Kits {
         }
     }
 
-    /// `kits`, those of `world.dungeons`, whose cells `source` gives, each in the biome its name
-    /// says ([`kit_biome`]) or else its parent folder's word (data/kits.yaml `folders`), `live`
+    /// `kits`, those of `world.dungeons`, whose cells `source` gives, each in its official biome
+    /// or the one its name says ([`kit_biome`]) or else its parent folder's word (data/kits.yaml
+    /// `folders`), `live`
     /// the events on, with the pieces data/kits.yaml's `pieces_added` names for it.
     #[must_use]
     pub fn new(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
@@ -1063,14 +1064,18 @@ mod cuts;
 #[cfg(test)]
 mod tests;
 
-/// The biome `name`'s kit stands in by the words of its name (data/kits.yaml `name_words`; ours:
-/// the download names no biome): the first word the name holds decides; a kit no word names
-/// stands nowhere.
+/// The biome `name`'s kit stands in: its official land by its exact name (data/kits.yaml
+/// `kit_biomes`, WIKI or OBSERVED), else by the words of its name (`name_words`; ours: the
+/// download names no biome), the first word the name holds deciding; a kit neither names stands
+/// nowhere.
 #[must_use]
 pub fn kit_biome(name: &str) -> Option<Biome> {
     let name = name.to_ascii_lowercase();
-    let words = &KitData::builtin().name_words;
-    words
+    let data = KitData::builtin();
+    if let Some(&biome) = data.kit_biomes.get(&name) {
+        return Some(biome);
+    }
+    data.name_words
         .iter()
         .find(|(word, _)| name.contains(word.as_str()))
         .map(|&(_, biome)| biome)

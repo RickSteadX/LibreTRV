@@ -133,15 +133,15 @@ impl std::fmt::Debug for IssuedTicket {
     }
 }
 
-/// Result of `invite.create` and `account.setup_code`: the code, shown this once (trvd keeps only
-/// its digest).
+/// Result of `invite.create`, `redeem.create` and `account.setup_code`: the code, shown this once
+/// (trvd keeps only its digest).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeIssued {
     /// Its id, for `invite.revoke`.
     pub id: i64,
     /// The code to hand out.
     pub code: String,
-    /// `invite` or `setup`.
+    /// `invite`, `setup` or `redeem`.
     pub kind: String,
     /// The account a setup code sets up.
     #[serde(default)]
@@ -169,14 +169,17 @@ impl std::fmt::Debug for CodeIssued {
 pub struct CodeInfo {
     /// Its id.
     pub id: i64,
-    /// `invite` or `setup`.
+    /// `invite`, `setup` or `redeem`.
     pub kind: String,
     /// The account a setup code sets up.
     #[serde(default)]
     pub account: Option<AccountId>,
-    /// Sign-ups it still takes.
+    /// The account that invited an invite's holders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inviter: Option<AccountId>,
+    /// Sign-ups or redemptions it still takes.
     pub uses_left: u32,
-    /// Sign-ups it took.
+    /// Sign-ups or redemptions it took.
     pub uses: u32,
     /// When it stops working; never when absent.
     #[serde(default)]
@@ -186,7 +189,7 @@ pub struct CodeInfo {
     /// When it was revoked.
     #[serde(default)]
     pub revoked_at: Option<Timestamp>,
-    /// Whether it takes a sign-up now.
+    /// Whether it takes a sign-up or a redemption now.
     pub live: bool,
     /// The admin's note.
     #[serde(default)]

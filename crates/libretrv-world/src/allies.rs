@@ -155,10 +155,11 @@ pub(crate) struct Familiar {
 }
 
 impl crate::instance::Player {
-    /// The followers it has: its ally, then its familiar.
+    /// The followers it has: its ally, then its familiar, then its companion.
     pub(crate) fn followers(&self) -> impl Iterator<Item = EntityId> + use<> {
         let familiar = self.familiar.standing.as_ref().map(|(id, _)| *id);
-        self.ally.into_iter().chain(familiar)
+        let companion = self.companion.as_ref().map(|(id, _)| *id);
+        self.ally.into_iter().chain(familiar).chain(companion)
     }
 }
 
@@ -279,6 +280,30 @@ impl Sim {
         events
     }
 
+    /// `session`'s companion becomes one of `npc` (`None`: none) at `now`: the old one's
+    /// [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside its player,
+    /// each told to that player alone (`super::instance::sight`).
+    pub(crate) fn set_companion(
+        &mut self,
+        session: SessionId,
+        npc: Option<&str>,
+        now: Instant,
+    ) -> Vec<WorldEvent> {
+        let new = npc.map(|npc| (self.ids.next(), npc.to_owned()));
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let owner = player.entity;
+        let standing = (player.position.to_array(), player.rotation.yaw);
+        let old = std::mem::replace(&mut player.companion, new.clone());
+        let gone = old.and_then(|(old, _)| self.ally_gone(old, Some(now)));
+        let born = new.map(|new| {
+            self.sights.own(new.0, session);
+            self.follower_born(new, owner, standing, FamiliarForm::Follower, now)
+        });
+        gone.into_iter().chain(born).collect()
+    }
+
     /// Takes the ally `id` away at `now` (rule 4 of `entities.rs`), telling nobody: its
     /// [`WorldEvent::AllyGone`] where it is then, `None` for no ally.
     pub(crate) fn ally_gone(&mut self, id: EntityId, now: Option<Instant>) -> Option<WorldEvent> {
@@ -303,6 +328,7 @@ impl Sim {
     pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
         let walk = walk_speed(&self.content.data);
+        self.sights.keep_own(&self.ents.ally);
         let mut changed = self.keep_familiars(now);
         let mut remade = Vec::new();
         let followers = self.players.iter().flat_map(|(&session, player)| {
@@ -426,6 +452,9 @@ impl Sim {
             player.ally = Some(new);
         } else if let Some(standing) = player.familiar.standing.as_mut().filter(|s| s.0 == old) {
             standing.0 = new;
+        } else if let Some(companion) = player.companion.as_mut().filter(|c| c.0 == old) {
+            companion.0 = new;
+            self.sights.own(new, session);
         } else {
             return Vec::new();
         }
@@ -472,7 +501,9 @@ impl Sim {
         let mut shown = Vec::new();
         let views = self.players.values().flat_map(|player| {
             let (owner, each) = (player.entity, player.followers());
-            each.filter_map(move |id| self.follower_view(owner, id, now))
+            // A companion is shown to its own player alone.
+            let shown = move |id: &EntityId| self.sights.owner_of(*id).is_none_or(|own| own == to);
+            (each.filter(shown)).filter_map(move |id| self.follower_view(owner, id, now))
         });
         for view in views {
             let on_its_way = self.ents.ally.get(&view.ally).filter(|f| f.moving());

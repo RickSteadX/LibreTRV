@@ -470,11 +470,22 @@ const TABS = {
     card({ title: 'Make an invite', method: 'invite.create', fields: [
       { name: 'uses', type: 'int', value: 1 },
       { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' },
-      { name: 'note', optional: true, placeholder: 'who it is for' }],
-      note: 'The code is shown this once; trvd keeps only its digest.' }),
-    card({ title: 'Invites and setup codes', method: 'invite.list', wide: true, after: (reply, holder) => {
+      { name: 'note', optional: true, placeholder: 'who it is for' },
+      account({ name: 'inviter', optional: true })],
+      note: 'The code is shown this once; trvd keeps only its digest. With an inviter, each account it signs up is the inviter\'s referral, counted toward its Refer-A-Friend badge once that player reaches mastery 20.' }),
+    card({ title: 'Make a redeem code', method: 'redeem.create', fields: [
+      { name: 'items', optional: true, placeholder: 'item/crafting/flux:500, item/...' },
+      { name: 'template', label: 'or template', optional: true, placeholder: 'tome_flux' },
+      { name: 'text', optional: true, placeholder: 'SpecialCampaignItem' },
+      { name: 'uses', type: 'int', value: 1, help: 'players, each once' },
+      { name: 'days', type: 'int', optional: true, value: 14, help: 'empty: no end' },
+      { name: 'code', optional: true, placeholder: 'made when empty' },
+      { name: 'note', optional: true }],
+      build: (v) => ({ ...v, items: (v.items || '').split(',').map((s) => s.trim()).filter((s) => s).map((s) => { const at = s.lastIndexOf(':'); return at > 0 ? { item: s.slice(0, at), count: Number(s.slice(at + 1)) } : { item: s, count: 1 }; }) }),
+      note: 'A player types /redeem and the code in chat; its claim waits in the Claims window, once a player. Listed and revoked with the invites. Shown this once.' }),
+    card({ title: 'Invites, setup and redeem codes', method: 'invite.list', wide: true, after: (reply, holder) => {
       if (!reply.ok) return;
-      show(holder, table(reply.result, [['Id', (r) => r.id], ['Kind', (r) => r.kind], ['Account', (r) => r.account || ''], ['Left', (r) => r.uses_left], ['Used', (r) => r.uses], ['Ends', (r) => r.expires_at || 'never'], ['Live', (r) => r.live], ['Note', (r) => r.note || '']]));
+      show(holder, table(reply.result, [['Id', (r) => r.id], ['Kind', (r) => r.kind], ['Account', (r) => r.account || (r.inviter ? `by ${r.inviter}` : '')], ['Left', (r) => r.uses_left], ['Used', (r) => r.uses], ['Ends', (r) => r.expires_at || 'never'], ['Live', (r) => r.live], ['Note', (r) => r.note || '']]));
     } }),
     card({ title: 'Revoke a code', method: 'invite.revoke', fields: [{ name: 'id', type: 'int' }], confirm: 'Make this code stop working?' }),
     card({ title: 'Setup or reset code', method: 'account.setup_code', fields: [account(), { name: 'days', type: 'int', optional: true, value: 7, help: 'empty: no end' }],

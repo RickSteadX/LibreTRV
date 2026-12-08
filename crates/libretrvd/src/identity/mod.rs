@@ -524,6 +524,8 @@ mod tests {
             uses: 1,
             expires_at: None,
             note: None,
+            inviter: None,
+            claim: None,
         };
         store.auth().create_code(admin, &invite).unwrap();
         let rules = SignUpRules {

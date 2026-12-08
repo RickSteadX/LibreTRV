@@ -800,11 +800,11 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     offer(&mut t);
     assert_eq!(in_escrow(&t), 4);
     let events = t.registry.cancel_trade(SessionId(1), now);
-    // Reason 1 to the partner alone, before the entry goes.
-    assert_eq!(ended(&events, Reason::Canceled), [SessionId(2)]);
-    let first = |pick: fn(&WorldEvent) -> bool| events.iter().position(|out| pick(&out.event));
-    let end = first(|e| matches!(e, WorldEvent::TradeEnded { .. })).unwrap();
-    let removal = first(|e| {
+    // No TradeTerminated at a cancel (FACT `FUN_1407b2f30`): the entry's removal closes the
+    // partner's window.
+    let told = |pick: fn(&WorldEvent) -> bool| events.iter().any(|out| pick(&out.event));
+    assert!(!told(|e| matches!(e, WorldEvent::TradeEnded { .. })));
+    assert!(told(|e| {
         matches!(
             e,
             WorldEvent::TradePost {
@@ -812,8 +812,7 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
                 ..
             }
         )
-    });
-    assert!(end < removal.unwrap());
+    }));
     assert_eq!(in_escrow(&t), 4 - 4);
     assert!(bag_slot(&t, SCROLL).is_some());
     let views = t.registry.trade_posts(world);
@@ -858,6 +857,88 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     drop(t);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(stored_by(&mut store, &[alice, bob]), live);
+}
+
+/// The trade's states as the exe sets them (FACT `FUN_1407b4250`): an accept needs no lock but
+/// more than 1.5 s since the last change; a change puts the changer back to 0 and the partner's
+/// accept back to LOCK IN, a lock kept; LOCK IN takes back an accept; a side locked in changes
+/// its offer too, back to 0 (FACT `FUN_1406cfe90`).
+#[test]
+fn an_offer_change_takes_back_the_partners_accept_and_keeps_its_lock() {
+    use libretrv_world::trade::Accept::{Accepted, LockedIn, None as Open};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let AtPost {
+        mut t,
+        accounts: [alice, bob],
+        entities,
+        post,
+        ..
+    } = at_post(&path);
+    let world = t.registry.world_of(SessionId(1)).unwrap();
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(SCROLL, 4)], &[])
+        .unwrap();
+    t.registry
+        .grant_items(&mut t.store, bob, &[ItemStack::new(FLUX, 500)], &[])
+        .unwrap();
+    let start = Instant::now();
+    for session in [1, 2] {
+        t.registry
+            .use_post(SessionId(session), post, 20, start)
+            .unwrap();
+    }
+    t.registry
+        .initiate_trade(SessionId(1), post, entities[1], start)
+        .unwrap();
+    let states = |t: &Harness| {
+        let views = t.registry.trade_posts(world);
+        let [(_, a), (_, b)] = views[0].trades[0].sides;
+        (a, b)
+    };
+    let slot = |t: &Harness, session: u64, prefab: &str| {
+        let held = t.registry.inventory(SessionId(session)).unwrap();
+        let mut slots = held.container(BAG).unwrap().slots();
+        slots.position(|slot| slot.is_some_and(|s| s.item.prefab == prefab))
+    };
+    let at = slot(&t, 1, SCROLL).unwrap();
+    t.registry
+        .escrow_give(SessionId(1), BAG, at, 2, start)
+        .unwrap();
+    // Exactly 1.5 s is too soon; Bob accepts without locking past it.
+    let wait = Duration::from_millis(1_500);
+    let early = t
+        .registry
+        .accept_trade(&mut t.store, SessionId(2), start + wait);
+    assert_eq!(early, Err(TradeRefusal::TooSoon));
+    let later = start + Duration::from_secs(2);
+    t.registry
+        .accept_trade(&mut t.store, SessionId(2), later)
+        .unwrap();
+    assert_eq!(states(&t), (Open, Accepted));
+    // Alice adds to her offer: Bob's accept goes back to LOCK IN.
+    let at = slot(&t, 1, SCROLL).unwrap();
+    t.registry
+        .escrow_give(SessionId(1), BAG, at, 2, later)
+        .unwrap();
+    assert_eq!(states(&t), (Open, LockedIn));
+    // A locked partner stays locked through a change; LOCK IN takes back an accept.
+    let again = later + Duration::from_secs(2);
+    t.registry
+        .accept_trade(&mut t.store, SessionId(2), again)
+        .unwrap();
+    t.registry.lock_trade(SessionId(2)).unwrap();
+    assert_eq!(states(&t), (Open, LockedIn));
+    t.registry.escrow_take(SessionId(1), 0, 1, again).unwrap();
+    assert_eq!(states(&t), (Open, LockedIn));
+    // Alice locks in; Bob, locked in, offers flux: his side back to 0, hers kept.
+    t.registry.lock_trade(SessionId(1)).unwrap();
+    let at = slot(&t, 2, FLUX).unwrap();
+    t.registry
+        .escrow_give(SessionId(2), BAG, at, 100, again)
+        .unwrap();
+    assert_eq!(states(&t), (LockedIn, Open));
 }
 
 /// Alice offers a chest for Bob's 500 flux; both lock and Bob accepts. Her LOOT BOX open sent on

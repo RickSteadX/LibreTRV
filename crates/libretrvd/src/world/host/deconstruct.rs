@@ -151,10 +151,8 @@ impl WorldHost {
         let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
         let requirements = Requirement::list(&station.requirement);
         let mastery = member.mastery.level;
-        let completed = |id: &str| super::golden_thread::completed(member, id);
-        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
         let wall = self.registry.wall_ms(std::time::Instant::now());
-        let host = |node: &Requirement| super::golden_thread::objective_node(member, node, wall);
+        let (completed, tagged, host) = super::golden_thread::player_tests(member, &content, wall);
         self.registry.meets_with(
             session,
             &requirements,

@@ -9,14 +9,19 @@
 //! - **trvd**: each client is told its own player's entry alone (ours; the captures held one per
 //!   player of the world, which no client reads but its own), as a placed object is shown to it,
 //!   in the spawn's frame, and for the hub entry's spawns once it is in play (the capture's own
-//!   entries are left out of them, `HubEntry::without_stale_flags`). Every [`GATE_LOOK`] each
-//!   player's gates are tested again and a changed answer goes out in place (ours: the official
-//!   timing is UNKNOWN). The tests are libretrv-world's ([`libretrv_world::Registry::decides`]):
-//!   a player's tags hold its upgrades', its effects' and those of the effects its equipment
-//!   lists (a Catastrophe banner's `catastrophe_vision_banner` carries `visibility_catastrophe`,
-//!   which Fiona Catastra asks), and `IsOwner` holds for a placed object's owner (INFERRED: "the
-//!   viewer owns it"). A gate whose answer rests on a test trvd does not run writes nothing, as
-//!   before, leaving it to the client.
+//!   entries are left out of them, `HubEntry::without_stale_flags`): false where it fails the
+//!   gate, and true where it passes (ours: so that a thread's NPC, Gemsly after the Delve step,
+//!   shows by trvd's word and not only the client's). Every [`GATE_LOOK`] each player's gates are
+//!   tested again and a changed answer goes out in place (ours: the official timing is UNKNOWN).
+//!   The tests are libretrv-world's ([`libretrv_world::Registry::decides`]): a player's tags hold
+//!   its upgrades', its effects' and those of the effects its equipment lists (a Catastrophe
+//!   banner's `catastrophe_vision_banner` carries `visibility_catastrophe`, which Fiona Catastra
+//!   asks), `IsOwner` holds for a placed object's owner (FACT 475 `0x1408722a0`: the tested
+//!   entity's owner, read through `0x14090dc10`, is the player), and a `personalobjective` with a
+//!   mode or field 3 is the client's test of the player's objectives
+//!   (`golden_thread::objective_node`). A gate whose answer rests on a test trvd does not run
+//!   writes nothing, leaving it to the client: `TinyQuestAvailable` (the Tiny Quest boards; trvd
+//!   serves no Tiny Quests).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -88,7 +93,7 @@ fn owned(gate: &[Requirement], owns: Option<bool>) -> Cow<'_, [Requirement]> {
 impl WorldHost {
     /// What `session`'s player sees of each gated prefab of `asked`, by its path and whether the
     /// player owns it: `None` where trvd cannot tell (module docs) or the prefab is not gated.
-    fn decide_gates(
+    pub(super) fn decide_gates(
         &self,
         session: SessionId,
         asked: &[(&str, Option<bool>)],
@@ -105,18 +110,19 @@ impl WorldHost {
             .collect();
         // What the player holds of the collectables is the store's: unsure here.
         let lacks = |_: &RecipeItem| None;
-        let completed = |id: &str| super::golden_thread::completed(member, id);
-        let tagged = |tag: &str| super::progression::holds_tag(&content, member, tag);
+        let wall = self.registry.wall_ms(Instant::now());
+        let (completed, tagged, host) = super::golden_thread::player_tests(member, &content, wall);
         let tests: libretrv_world::crafting::RequirementTests<'_> = (&lacks, &completed, &tagged);
-        let decided = (self.registry).decides(session, &held, tests, member.mastery.level);
+        let level = member.mastery.level;
+        let decided = (self.registry).decides(session, &held, tests, (level, &host));
         (decided.into_iter().zip(&gates))
             .map(|(sees, gate)| sees.filter(|_| gate.is_some()))
             .collect()
     }
 
-    /// `to`'s client was sent `object`'s spawn: its own entry, false where its player fails the
-    /// object's gate, to go in the spawn's frame; `None` when it passes, trvd cannot tell, or the
-    /// object is not gated. The client's entry is noted for [`WorldHost::follow_gates`].
+    /// `to`'s client was sent `object`'s spawn: its own entry, whether its player passes the
+    /// object's gate, to go in the spawn's frame; `None` when trvd cannot tell or the object is
+    /// not gated. The client's entry is noted for [`WorldHost::follow_gates`].
     pub(super) fn gate_placed(&mut self, to: SessionId, object: &ObjectView) -> Option<RawMessage> {
         let entity = object.entity?.0;
         self.registry.content().visibility.gate(&object.path)?;
@@ -130,15 +136,14 @@ impl WorldHost {
             .decide_gates(to, &[(&object.path, owns)])
             .pop()
             .flatten();
-        let hidden = sees == Some(false);
         let gated = Gated {
             path: object.path.clone(),
             owns,
-            shown: !hidden,
-            told: hidden,
+            shown: sees.unwrap_or(true),
+            told: sees.is_some(),
         };
         self.members.get_mut(&to)?.gated.insert(entity, gated);
-        hidden.then(|| protocol::visibility_update(entity, viewer, false, true))
+        sees.map(|sees| protocol::visibility_update(entity, viewer, sees, true))
     }
 
     /// `to`'s client let go of the object shown as `entity`.
@@ -149,7 +154,7 @@ impl WorldHost {
     }
 
     /// `session`'s player is in play in a hub: its own entries of the hub entry's gated spawns,
-    /// false for each whose gate it fails, in one frame.
+    /// whether it passes each gate trvd decides, in one frame.
     pub(super) fn gate_entry(&mut self, session: SessionId) {
         let instance = self.registry.world_of(session);
         let kind = instance
@@ -175,16 +180,15 @@ impl WorldHost {
         let viewer = member.entity.0;
         let mut frame = Vec::new();
         for ((entity, path), sees) in spawns.iter().zip(decided) {
-            let hidden = sees == Some(false);
             let gated = Gated {
                 path: path.clone(),
                 owns: None,
-                shown: !hidden,
-                told: hidden,
+                shown: sees.unwrap_or(true),
+                told: sees.is_some(),
             };
             member.gated.insert(*entity, gated);
-            if hidden {
-                frame.push(protocol::visibility_update(*entity, viewer, false, true));
+            if let Some(sees) = sees {
+                frame.push(protocol::visibility_update(*entity, viewer, sees, true));
             }
         }
         if !frame.is_empty() {
@@ -212,7 +216,8 @@ impl WorldHost {
     }
 
     /// Every [`GATE_LOOK`] at most: each player's gated entities tested again, and each whose
-    /// answer changed told in place, all of a player's in one frame (module docs).
+    /// answer changed, or first decided, told in place, all of a player's in one frame (module
+    /// docs).
     pub(super) fn follow_gates(&mut self, now: Instant) {
         if self.entry_gates.next_look.is_some_and(|next| now < next) {
             return;
@@ -243,7 +248,7 @@ impl WorldHost {
                 let (Some(sees), Some(gated)) = (sees, member.gated.get_mut(entity)) else {
                     continue;
                 };
-                if gated.shown != sees {
+                if gated.shown != sees || !gated.told {
                     frame.push(protocol::visibility_update(
                         *entity,
                         viewer,

@@ -25,10 +25,11 @@
 //!   that step's completion). Field 2 is a mode and field 3 a flag (FACT `FUN_140859100`,
 //!   `FUN_14084c0e0`): mode 0 is completed, with field 3 also not `FUN_140722e60`; 1 held and not
 //!   done; 2 passes unless completed and not `FUN_140722e60`. A node with either set is the
-//!   host's to test ([`crate::Registry::meets_with`]), as is its record: trvd takes
-//!   `FUN_140722e60` for a completion before the game day's start (INFERRED: the 10 January
-//!   Renewus recipes, the only ones with field 3, ask `setnone` of their day's quest, a daily
-//!   one), so mode 0 with field 3 is completed today and mode 2 not completed today;
+//!   host's to test ([`crate::Registry::meets_with`]), as is its record: trvd's test
+//!   (libretrvd's `golden_thread::objective_node`) takes `FUN_140722e60` for "available again",
+//!   which only an objective of a repeating category is
+//!   (`libretrv_content::tables::Activity::repeats`, FACT 475 `0x1407569a0`), until its
+//!   completion within the game day (ours);
 //! - `tags` holds when the player holds every tag its field 0 lists, as the host says
 //!   ([`crate::CraftRequest::tagged`]; trvd: the tags of its held progression upgrades, INFERRED
 //!   from the names: gearcrafting's `gearcrafting_tier_2` upgrade tag and the Crystal 2 recipes'

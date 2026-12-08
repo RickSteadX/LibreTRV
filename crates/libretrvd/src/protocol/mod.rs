@@ -116,11 +116,11 @@ pub use auth::{
 };
 pub(crate) use auth::{
     CHAT_INVALID_FOR_CHANNEL, CHAT_NO_CHANNEL, CHAT_PLAYER_OFFLINE, CHAT_SPAM_REPORTED,
-    CHAT_TARGET_DND, CHAT_TEXT_TOO_LONG, CHAT_TOO_MANY_MESSAGES, GLOBAL_CHANNEL_PREFIX,
-    INFO_CHANNEL, LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND, SYSTEM_LINE_KIND,
-    WHISPER_CHANNEL, WorldInfo, account_name, channel_list, chat_error_about, do_not_disturb,
-    global_channel_joined, keyed_system_line, keyed_world_line, left_channel, presence_line,
-    trade_channel_joined, whisper_echo, world_kind_number, world_line,
+    CHAT_TARGET_DND, CHAT_TEXT_TOO_LONG, CHAT_TOO_MANY_CHANNELS, CHAT_TOO_MANY_MESSAGES,
+    GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND,
+    SYSTEM_LINE_KIND, WHISPER_CHANNEL, WorldInfo, account_name, channel_list, chat_error_about,
+    do_not_disturb, global_channel_joined, keyed_system_line, keyed_world_line, left_channel,
+    presence_line, trade_channel_joined, whisper_echo, world_kind_number, world_line,
 };
 pub(crate) use auth::{CHAT_MUTED, auth_resp2_banned, language_code, login_locked, word_list};
 pub use auth::{LOGIN_BANNED, SERVERS_LOCKED, muted_flag};
@@ -170,11 +170,11 @@ pub use entities::{
 };
 pub(crate) use entities::{
     ALLY_TAG, BulletSpawn, CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON, EQUIPMENT_COMPONENT,
-    MOB_STATES, ON_FOOT, QUICK_SLOT_COMPONENT, TURRET_IDLE, TURRET_SHOOT, WINGS_KIND, WINGS_SLOT,
-    alive_update, ally_spawn, conveyance_body, conveyance_kind, death_save_update, facing_update,
-    liquid_update, minion_target, mob_awoke, mob_position, mob_state_of, placed_object_spawn_with,
-    predicted_spawn_of, prism_spawn, prop_spawn, respawn_gate_held, respawn_gate_reset,
-    scale_update, slot_hide_update, tombstone_spawn,
+    MOB_STATES, ON_FOOT, PLACED_OBJECT_COMPONENT, QUICK_SLOT_COMPONENT, TURRET_IDLE, TURRET_SHOOT,
+    WINGS_KIND, WINGS_SLOT, alive_update, ally_spawn, conveyance_body, conveyance_kind,
+    death_save_update, facing_update, liquid_update, minion_target, mob_awoke, mob_position,
+    mob_state_of, placed_object_spawn_with, predicted_spawn_of, prism_spawn, prop_spawn,
+    respawn_gate_held, respawn_gate_reset, scale_update, slot_hide_update, tombstone_spawn,
 };
 pub(crate) use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub(crate) use events::add_external_velocity;
@@ -266,11 +266,11 @@ pub use stats::{
 pub use store::{
     ABILITY_BAR_COMPONENT, BONUS_COMPONENT_ID, CHAOS_COIN_USED, CHAOS_FACTOR_COMPONENT,
     CHAOS_FACTOR_FINAL, CHAOS_FACTOR_NAG, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID,
-    PENDING_ENTITLEMENTS_FIELD, STORE_COMPONENT, STORE_COMPONENT_ID, chaos_coin_consumed,
-    chaos_factor_body, chaos_factor_notice, class_grant_reply, deal_update, deals_expirations,
-    entitlement_key, entitlements_body, entitlements_settled, grant_complete, item_rpc_reply,
-    patron_level_change, payment_methods, product_book_response, product_loaded, purchase_update,
-    scheduled_event, store_event, wallet_body, wallet_update,
+    PENDING_ENTITLEMENTS_FIELD, REFERRALS_FIELD, STORE_COMPONENT, STORE_COMPONENT_ID,
+    chaos_coin_consumed, chaos_factor_body, chaos_factor_notice, class_grant_reply, deal_update,
+    deals_expirations, entitlement_key, entitlements_body, entitlements_settled, grant_complete,
+    item_rpc_reply, patron_level_change, payment_methods, product_book_response, product_loaded,
+    purchase_update, referrals_update, scheduled_event, store_event, wallet_body, wallet_update,
 };
 pub use titles::{
     NO_NAME_COLOUR, TITLE_SERVICE_COMPONENT, TITLES_COMPONENT, name_colours_update, titles_body,

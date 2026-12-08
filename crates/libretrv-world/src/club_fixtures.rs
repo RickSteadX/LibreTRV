@@ -12,7 +12,7 @@
 //! | A fixture of rent 0 is active while placed (the window's pay button needs a due of 1 or more, FACT `FUN_140173a50`) | ours |
 //! | Auto-pay pays each placed fixture whose period ended, in place order, while the vault holds its rent | OBSERVED; the order and a short vault's skip ours (partial payment UNKNOWN) |
 //! | The vault's cap is the Trovian Clubit Union's tier's: 3,000, 9,000, none | FACT, OBSERVED |
-//! | A donation adds to the vault and the member's f14 | OBSERVED (f14 nonzero for 83 of C's members), log 36 |
+//! | A donation adds to the vault and the member's f14, a member above Initiate's alone ([`donates`]) | OBSERVED (f14 nonzero for 83 of C's members), log 36; ours who donates |
 //! | The Clubit Stand pays its market tier's 100/200/300 into the vault once a game day per club, needing the market active and permission 17 | FACT inst, OBSERVED 300 and log 39, INFERRED once a day |
 //! | The buffs reach members whose primary club it is, outside world types 10, 12 and 17 | FACT text and `effects/club_dmg_autoremove` |
 //! | A fixture's effects beyond stats go on those members as worn effects ([`effects_of`], [`crate::abilities::FIXTURE_WORN`]): the flask's tier's consume listener, `abilities/fixture/flask_effect_N`, a charge back on 1, 2 or 3 % of drinks | FACT inst (0x1E0, its 0x20C fuel +1); the members and worlds the buffs' (INFERRED) |
@@ -669,6 +669,14 @@ pub struct FixturePlan {
     pub log: Vec<LogEntry>,
 }
 
+/// Whether `account` may give Clubits to `club`'s vault: a member, above Initiate (FACT
+/// `FUN_140590c70`, the client's member; ours that the vault takes a member's alone).
+#[must_use]
+pub fn donates(book: &Book, club: ClubId, account: AccountId) -> bool {
+    book.standing(club, account)
+        .is_some_and(|standing| standing.rank.is_member())
+}
+
 /// Plans `request` of `actor`'s in `club` at `now` (Unix ms; module docs).
 ///
 /// # Errors
@@ -901,6 +909,9 @@ pub fn plan(
                 .push(paid.text(def.name_key()).detail(owned.tier.into()));
         }
         Request::Donate { clubits } => {
+            if !donates(book, club, actor) {
+                return Err(FixtureRefusal::InsufficientPrivilege);
+            }
             let room = fixtures
                 .cap()
                 .map_or(i64::MAX, |cap| cap - fixtures.clubits);

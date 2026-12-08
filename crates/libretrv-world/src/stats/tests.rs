@@ -472,3 +472,30 @@ fn a_conveyance_s_speed_counts_untold_for_the_kind_it_moves_as() {
     sheet.ride(Vec::new());
     assert_eq!((sheet.value(8), sheet.value(26)), (15.0, 20.0));
 }
+
+#[test]
+fn a_rescalers_row_curves_floors_and_eases_a_stat_past_its_soft_cap_till_it_stops() {
+    // PvP's physical damage row: the curve from 168 at 0.666, a soft cap of 600 easing to 780.
+    let range = StatRange {
+        stat: 0,
+        floor: 0.0,
+        cap: 600.0,
+        curve: Some((168.0, 0.666)),
+        raise: false,
+        limit: 780.0,
+    };
+    let ranges = Some(Arc::new(BTreeMap::from([(0, range)])));
+    let rescaled = |base: f32| {
+        let mut sheet = sheet(base, Vec::new());
+        sheet.rescale(ranges.clone());
+        sheet
+    };
+    // √(10,000 − 168) × 0.666 + 168; far past the cap it nears the limit; below the curve's start
+    // it stays, with no raise.
+    assert!((rescaled(10_000.0).value(0) - 234.04).abs() < 0.01);
+    assert!((779.9..780.0).contains(&rescaled(10_000_000.0).value(0)));
+    assert!((rescaled(100.0).value(0) - 100.0).abs() < 1e-3);
+    let mut stopped = rescaled(10_000.0);
+    stopped.rescale(None);
+    assert!((stopped.value(0) - 10_000.0).abs() < 1e-3);
+}

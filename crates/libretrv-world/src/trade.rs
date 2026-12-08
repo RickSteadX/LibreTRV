@@ -21,15 +21,24 @@
 //!   names the post in its Escrow's s1.0. [`Registry::initiate_trade`] takes two listed
 //!   players into one trade under the initiator's key, both states 0.
 //! - Each side offers stacks from its bag into its own Escrow ([`Registry::escrow_give`],
-//!   [`Registry::escrow_take`]); any change sets both sides back to 0 and stamps the trade (ours).
-//!   [`Registry::lock_trade`] locks a side in; [`Registry::accept_trade`] accepts once both are
-//!   locked in and the offers have stood `trade.accept_after_s`. When both accepted, the two
-//!   Escrows swap through [`Registry::commit_held`] with the trade's log and audit rows in one
-//!   transaction; an untradable stack, a bag without room or a store failure ends
-//!   the trade with reason 2 and changes nothing.
-//! - [`Registry::cancel_trade`], and a leave ([`Registry::leave_posts`]), end the trade with reason
-//!   1 to the partner, who is listed again under a new key (ours: the partner alone is told).
-//! - Every end tells `TradeTerminated` first, removes the trade's entry, clears the Escrows' s1.0
+//!   [`Registry::escrow_take`]), locked in or accepted too (FACT: the Escrow's add and remove,
+//!   `FUN_1406cfe90` and `FUN_1406cff60`, ask only that its player is in a trade at its post,
+//!   `FUN_1407b3b00`). A change puts the changer's side to 0 and a partner's ACCEPT back to LOCK
+//!   IN (a partner locked in stays so), and stamps the trade with the world clock (FACT
+//!   `FUN_1407b4250`, the Escrow's change hook).
+//! - [`Registry::lock_trade`] sets a side to LOCK IN, an accepted side too (FACT `FUN_1407b3ba0`);
+//!   [`Registry::accept_trade`] accepts once the offers have stood more than
+//!   `trade.accept_after_s` (FACT 1.5 s, `FUN_1407b2e20`), with no lock test (FACT
+//!   `FUN_1407b2a60`). When both accepted, the two Escrows swap through
+//!   [`Registry::commit_held`] with the trade's log and audit rows in one transaction; an
+//!   untradable stack, a bag without room or a store failure ends the trade with reason 2 and
+//!   changes nothing.
+//! - [`Registry::cancel_trade`], and a leave ([`Registry::leave_posts`]), end the trade with no
+//!   `TradeTerminated` at all; the partner, listed again under a new key, sees the entry go, which
+//!   closes its window (FACT: `FUN_1407b2f30` ends it through `FUN_1407b30b0` with no event; the
+//!   client's `FUN_1402a06f0` drops its trade at the entry's removal).
+//! - The swap's end tells `TradeTerminated (key, 0 or 2)` to both sides first (FACT), then
+//!   removes the trade's entry, clears the Escrows' s1.0
 //!   and pours each Escrow back into its owner's bag. [`Registry::use_post`] and
 //!   [`Registry::initiate_trade`] pour first too, as the client's session start does, and
 //!   refuse with [`TradeRefusal::NoRoom`] while a stack does not fit.
@@ -229,12 +238,25 @@ pub enum Accept {
     Accepted = 2,
 }
 
+/// How a trade ends ([`Registry::end_trade`]).
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// `by`'s cancel or leave: no `TradeTerminated`, its partner listed again.
+    Cancelled { by: SessionId },
+    /// The swap, made or failed: `TradeTerminated` with `reason` to both sides, and the
+    /// failure's `cause`.
+    Swapped {
+        reason: Reason,
+        cause: Option<TradeRefusal>,
+    },
+}
+
 /// Why a trade ended: `TradeTerminated`'s reason (FACT `FUN_140394a10`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// The swap was made; the client shows nothing.
     Done = 0,
-    /// `$TradingPost_TradeCanceled`: the other side cancelled or left, or the post went.
+    /// `$TradingPost_TradeCanceled`: the post went (ours: a cancel or a leave sends none, FACT).
     Canceled = 1,
     /// `$TradingPost_TradeFailed`: the swap could not be made.
     Failed = 2,
@@ -266,9 +288,6 @@ pub enum TradeRefusal {
     /// The player is in no trade.
     #[error("not in a trade")]
     NotInTrade,
-    /// The player's side is locked in or accepted, so its offer is fixed.
-    #[error("the offer is locked in")]
-    Locked,
     /// The item may not trade ([`tradable`]).
     #[error("the item cannot be traded")]
     NotTradable,
@@ -281,9 +300,6 @@ pub enum TradeRefusal {
     /// The taker would hold more of an item than its carry limit ([`crate::item_limits`]).
     #[error("past an item's carry limit")]
     OverLimit,
-    /// ACCEPT before this side, or the partner's, locked in.
-    #[error("not locked in")]
-    NotLocked,
     /// ACCEPT before the offers stood `trade.accept_after_s`.
     #[error("the offers changed too recently")]
     TooSoon,
@@ -641,17 +657,16 @@ impl Registry {
     }
 
     /// `session`'s player, in a trade, offers `count` of the item in slot `at` of `from` at `now`:
-    /// into its Escrow ([`Inventory::into_escrow`]), noted as any move of its own; both sides go
-    /// back to state 0 and the trade is stamped (ours). How the client names `from` and `at` is
+    /// into its Escrow ([`Inventory::into_escrow`]), noted as any move of its own; the trade's
+    /// states and stamp change as the module docs say. How the client names `from` and `at` is
     /// the host's.
     ///
     /// # Errors
     ///
-    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::Locked`] once its side locked in,
-    /// [`TradeRefusal::NotTradable`] for an item that may not trade ([`tradable`]),
-    /// [`TradeRefusal::EscrowFull`] with its 16 stacks offered, and the inventory's own
-    /// refusals ([`TradeRefusal::Refused`]: no item there, a count of 0, above the stack or above
-    /// 9,999); nothing changes then.
+    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::NotTradable`] for an item that may not trade
+    /// ([`tradable`]), [`TradeRefusal::EscrowFull`] with its 16 stacks offered, and the
+    /// inventory's own refusals ([`TradeRefusal::Refused`]: no item there, a count of 0, above the
+    /// stack or above 9,999); nothing changes then.
     pub fn escrow_give(
         &mut self,
         session: SessionId,
@@ -660,7 +675,7 @@ impl Registry {
         count: u32,
         now: Instant,
     ) -> Result<Vec<Outgoing>, TradeRefusal> {
-        let (world, post, key) = self.offering(session)?;
+        let (world, post, key, _) = self.trading(session)?;
         if count > ContainerKind::Escrow.stack_limit() {
             return Err(TradeRefusal::Refused(InventoryRefusal::BadCount));
         }
@@ -687,13 +702,13 @@ impl Registry {
     }
 
     /// `session`'s player, in a trade, takes `count` of its Escrow's slot `at` back at `now`, into
-    /// the container its category names ([`Inventory::out_of_escrow`]); both sides go back to
-    /// state 0 and the trade is stamped (ours). How the client asks it is the host's.
+    /// the container its category names ([`Inventory::out_of_escrow`]); the trade's states and
+    /// stamp change as the module docs say. How the client asks it is the host's.
     ///
     /// # Errors
     ///
-    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::Locked`], [`TradeRefusal::NoRoom`], and the
-    /// inventory's own refusals ([`TradeRefusal::Refused`]); nothing changes then.
+    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::NoRoom`], and the inventory's own refusals
+    /// ([`TradeRefusal::Refused`]); nothing changes then.
     pub fn escrow_take(
         &mut self,
         session: SessionId,
@@ -701,7 +716,7 @@ impl Registry {
         count: u32,
         now: Instant,
     ) -> Result<Vec<Outgoing>, TradeRefusal> {
-        let (world, post, key) = self.offering(session)?;
+        let (world, post, key, _) = self.trading(session)?;
         let content = Arc::clone(self.content());
         let ids = self.entity_ids().clone();
         let wall = self.wall_ms(now);
@@ -715,8 +730,8 @@ impl Registry {
         Ok(self.offer_changed(world, post, key, session, update, now))
     }
 
-    /// `session`'s player locks its offer in (`LockInventory`); a side locked in or accepted
-    /// already changes nothing.
+    /// `session`'s player locks its offer in (`LockInventory`), an accepted side too (FACT
+    /// `FUN_1407b3ba0`); a side locked in already changes nothing.
     ///
     /// # Errors
     ///
@@ -727,7 +742,7 @@ impl Registry {
             return Err(TradeRefusal::NotInTrade);
         };
         let mine = &mut trade.sides[side].state;
-        if *mine != Accept::None {
+        if *mine == Accept::LockedIn {
             return Ok(Vec::new());
         }
         *mine = Accept::LockedIn;
@@ -740,8 +755,8 @@ impl Registry {
         Ok(self.tell_post(world, post, states))
     }
 
-    /// `session`'s player accepts at `now` (`AcceptOffer`): its side locked in, its partner's
-    /// at least locked in, and the offers unchanged for `trade.accept_after_s`. When both have
+    /// `session`'s player accepts at `now` (`AcceptOffer`) once the offers have stood more than
+    /// `trade.accept_after_s`, locked in or not (FACT `FUN_1407b2a60`). When both have
     /// accepted, the two Escrows swap in one commit with the trade's log and audit rows
     /// ([`libretrv_store::Trades::commit`]), and the trade ends with reason 0; a stack no
     /// longer tradable, a side past an item's carry limit ([`crate::item_limits`]), a bag
@@ -750,8 +765,7 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::NotLocked`] and [`TradeRefusal::TooSoon`];
-    /// nothing changes then.
+    /// [`TradeRefusal::NotInTrade`] and [`TradeRefusal::TooSoon`]; nothing changes then.
     pub fn accept_trade(
         &mut self,
         store: &mut Store,
@@ -764,13 +778,10 @@ impl Registry {
             return Err(TradeRefusal::NotInTrade);
         };
         let theirs = trade.sides[1 - side].state;
-        match trade.sides[side].state {
-            Accept::Accepted => return Ok(Vec::new()),
-            Accept::None => return Err(TradeRefusal::NotLocked),
-            Accept::LockedIn if theirs == Accept::None => return Err(TradeRefusal::NotLocked),
-            Accept::LockedIn => {}
+        if trade.sides[side].state == Accept::Accepted {
+            return Ok(Vec::new());
         }
-        if now.saturating_duration_since(trade.changed).as_secs_f64() < wait {
+        if now.saturating_duration_since(trade.changed).as_secs_f64() <= wait {
             return Err(TradeRefusal::TooSoon);
         }
         trade.sides[side].state = Accept::Accepted;
@@ -786,9 +797,9 @@ impl Registry {
         Ok(self.tell_post(world, post, states))
     }
 
-    /// `session`'s player cancels at `now` (`CancelTrade`): in a trade, the trade ends with
-    /// reason 1 to the partner alone (ours), the partner listed again under a new key; only listed,
-    /// it leaves the list. Its Escrow names no post then. Nothing for a player at no post.
+    /// `session`'s player cancels at `now` (`CancelTrade`): in a trade, the trade ends with no
+    /// `TradeTerminated` (FACT `FUN_1407b2f30`), the partner listed again under a new key; only
+    /// listed, it leaves the list. Its Escrow names no post then. Nothing for a player at no post.
     pub fn cancel_trade(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(world) = self.world_of(session) else {
             return Vec::new();
@@ -799,8 +810,7 @@ impl Registry {
             .and_then(|posts| posts.place_of(session));
         match place {
             Some((post, Place::Trading { key, .. })) => {
-                let by = Some(session);
-                self.end_trade(world, post, key, (Reason::Canceled, by, None), now)
+                self.end_trade(world, post, key, End::Cancelled { by: session }, now)
             }
             Some((post, Place::Pending(key))) => {
                 let trader = self
@@ -833,9 +843,9 @@ impl Registry {
 
     /// Cancels at `now`, as [`Registry::cancel_trade`], `session`'s trade or listing at a placed
     /// post whose column its client no longer holds (ours: whether the client closes the
-    /// window by distance first is unread). A nonzero `TradeTerminated` later, a partner's cancel
-    /// or leave, would make that client read a post it lacks; its own cancel sends it none,
-    /// and the entry's removal does not reach it.
+    /// window by distance first is unread). A nonzero `TradeTerminated` later, the post's
+    /// removal's (1) or a failed swap's (2), would make that client read a post it lacks; its own
+    /// cancel sends it none, and the entry's removal does not reach it.
     pub(crate) fn leave_posts_out_of_view(
         &mut self,
         session: SessionId,
@@ -1003,7 +1013,10 @@ impl Registry {
                 match self.commit_held(store, &sessions, change, commit) {
                     Ok((changes, log)) => {
                         debug!(world = %world, log, "a trade swapped");
-                        let done = (Reason::Done, None, None);
+                        let done = End::Swapped {
+                            reason: Reason::Done,
+                            cause: None,
+                        };
                         let mut events = self.end_trade(world, post, key, done, now);
                         events.extend(changes.into_iter().flat_map(|change| change.events));
                         return events;
@@ -1016,7 +1029,11 @@ impl Registry {
             }
             _ => TradeRefusal::Store,
         };
-        self.end_trade(world, post, key, (Reason::Failed, None, Some(cause)), now)
+        let failed = End::Swapped {
+            reason: Reason::Failed,
+            cause: Some(cause),
+        };
+        self.end_trade(world, post, key, failed, now)
     }
 
     /// Whether either side of `traders` would hold more of an item the other offers than its
@@ -1060,16 +1077,17 @@ impl Registry {
         false
     }
 
-    /// Ends the trade `key` at `post` at `now` for `(reason, by, cause)`:
-    /// `TradeTerminated` to each side but `by`, the canceller; the entry's removal; `by`'s partner
-    /// listed again; the Escrows' s1.0 cleared but the relisted partner's (ours: it is at the post
-    /// again); each Escrow poured back.
+    /// Ends the trade `key` at `post` at `now` as `end` says: a swap's end tells both sides
+    /// `TradeTerminated` first (FACT; the exe broadcasts it, and any other client drops a key not
+    /// its own, `FUN_1402a0620`), a cancel none (FACT `FUN_1407b2f30`). Then the
+    /// entry's removal; the canceller's partner listed again; the Escrows' s1.0 cleared but the
+    /// relisted partner's (ours: it is at the post again); each Escrow poured back.
     fn end_trade(
         &mut self,
         world: WorldId,
         post: EntityId,
         key: i64,
-        (reason, by, cause): (Reason, Option<SessionId>, Option<TradeRefusal>),
+        end: End,
         now: Instant,
     ) -> Vec<Outgoing> {
         let trade = self
@@ -1079,14 +1097,20 @@ impl Registry {
             return Vec::new();
         };
         let traders = trade.sides.map(|side| side.trader);
-        let ended = WorldEvent::TradeEnded {
-            post,
-            key,
-            reason,
-            cause,
+        let mut events = Vec::new();
+        let by = match end {
+            End::Cancelled { by } => Some(by),
+            End::Swapped { reason, cause } => {
+                let ended = WorldEvent::TradeEnded {
+                    post,
+                    key,
+                    reason,
+                    cause,
+                };
+                events.extend(Outgoing::each(traders.map(|t| t.session), &ended));
+                None
+            }
         };
-        let told = traders.iter().filter(|t| Some(t.session) != by);
-        let mut events: Vec<Outgoing> = Outgoing::each(told.map(|t| t.session), &ended).collect();
         events.extend(self.tell_post(world, post, PostChange::Removed { key }));
         let relisted = by.and_then(|by| traders.into_iter().find(|t| t.session != by));
         if let Some(partner) = relisted {
@@ -1125,8 +1149,9 @@ impl Registry {
         Outgoing::each(instance.sessions(), &event).collect()
     }
 
-    /// An offer of `session`'s changed by `update` at `now`: noted as its own move, told as one,
-    /// and both sides of the trade back to state 0, stamped (ours).
+    /// An offer of `session`'s changed by `update` at `now`: noted as its own move, told as one;
+    /// its side back to 0, the partner's ACCEPT back to LOCK IN, the trade stamped (FACT
+    /// `FUN_1407b4250`).
     fn offer_changed(
         &mut self,
         world: WorldId,
@@ -1139,7 +1164,11 @@ impl Registry {
         let mut events = self.note_own_move(session, update);
         if let Some(trade) = self.trade_mut(world, post, key) {
             for side in &mut trade.sides {
-                side.state = Accept::None;
+                side.state = match side.state {
+                    _ if side.trader.session == session => Accept::None,
+                    Accept::Accepted => Accept::LockedIn,
+                    state => state,
+                };
             }
             trade.changed = now;
             let sides = trade.shown();
@@ -1214,18 +1243,6 @@ impl Registry {
             Some((post, Place::Trading { key, side })) => Ok((world, post, key, side)),
             _ => Err(TradeRefusal::NotInTrade),
         }
-    }
-
-    /// `session`'s trade while its side may still change its offer.
-    fn offering(&mut self, session: SessionId) -> Result<(WorldId, EntityId, i64), TradeRefusal> {
-        let (world, post, key, side) = self.trading(session)?;
-        let trade = self
-            .trade_mut(world, post, key)
-            .ok_or(TradeRefusal::NotInTrade)?;
-        if trade.sides[side].state != Accept::None {
-            return Err(TradeRefusal::Locked);
-        }
-        Ok((world, post, key))
     }
 
     fn post_mut(&mut self, world: WorldId, post: EntityId) -> Option<&mut Post> {

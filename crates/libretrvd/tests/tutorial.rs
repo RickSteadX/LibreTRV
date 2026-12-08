@@ -174,6 +174,8 @@ async fn a_first_login_takes_its_code_in_the_name_box_then_its_name() {
             uses: 1,
             expires_at: None,
             note: None,
+            inviter: None,
+            claim: None,
         };
         let invite = code(CodeKind::Invite, "ABCDE23456", None);
         store.auth().create_code(admin, &invite).unwrap();

@@ -106,7 +106,7 @@ pub const PVP_KILLS_MAX: u32 = 500;
 pub const PVP_MINUTES_MAX: u32 = 60;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 143] = [
+pub const METHODS: [&str; 144] = [
     "status",
     "server.metrics",
     "server.net",
@@ -224,6 +224,7 @@ pub const METHODS: [&str; 143] = [
     "invite.create",
     "invite.list",
     "invite.revoke",
+    "redeem.create",
     "account.setup_code",
     "account.ban",
     "account.unban",
@@ -826,6 +827,11 @@ pub enum Request {
     /// [`CodeInfo`](crate::results::CodeInfo).
     #[serde(rename = "invite.revoke")]
     InviteRevoke(InviteRevokeParams),
+    /// `redeem.create`: a redeem code each of `uses` accounts may redeem once with `/redeem`,
+    /// for a claim of a template or of items, ending after `days` (none: never); `invite.list` and
+    /// `invite.revoke` take it too; returns [`CodeIssued`](crate::results::CodeIssued).
+    #[serde(rename = "redeem.create")]
+    RedeemCreate(crate::operations::RedeemCreateParams),
     /// `account.setup_code`: a one-use code that sets an existing account's login name and
     /// password on the sign-up page (a Glyph-era account's first, or a forgotten password's new
     /// one), ending after `days`; returns [`CodeIssued`](crate::results::CodeIssued).
@@ -1315,6 +1321,10 @@ pub struct InviteCreateParams {
     /// Who it is for, at most [`INVITE_NOTE_MAX`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The account that invites: each account the invite signs up is its referral, counted for
+    /// its Refer-A-Friend badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inviter: Option<AccountRef>,
 }
 
 /// Parameters of `invite.revoke`.
@@ -2929,6 +2939,7 @@ impl Request {
             Self::InviteCreate(_) => "invite.create",
             Self::InviteList => "invite.list",
             Self::InviteRevoke(_) => "invite.revoke",
+            Self::RedeemCreate(_) => "redeem.create",
             Self::AccountSetupCode(_) => "account.setup_code",
             Self::AccountBan(_) => "account.ban",
             Self::AccountUnban(_) => "account.unban",
@@ -3086,6 +3097,7 @@ impl Request {
             | Self::AuthSignup(_)
             | Self::InviteCreate(_)
             | Self::InviteRevoke(_)
+            | Self::RedeemCreate(_)
             | Self::AccountSetupCode(_)
             | Self::AccountBan(_)
             | Self::AccountUnban(_)
@@ -3242,6 +3254,7 @@ impl Request {
             Self::EconomyFlow(params) => params.check(),
             Self::TradeHistory(params) => params.check(),
             Self::ClaimsGrantAll(params) => params.check(),
+            Self::RedeemCreate(params) => params.check(),
             Self::WorldCreate(params)
                 if matches!(
                     params.kind,
@@ -4412,8 +4425,25 @@ mod tests {
                     uses: 5,
                     days: Some(7),
                     note: None,
+                    inviter: Some(AccountRef::Id(AccountId(3))),
                 }),
-                json!({"method": "invite.create", "params": {"uses": 5, "days": 7}}),
+                json!({"method": "invite.create", "params": {"uses": 5, "days": 7, "inviter": 3}}),
+            ),
+            (
+                Request::RedeemCreate(crate::operations::RedeemCreateParams {
+                    template: None,
+                    items: vec![crate::operations::Stack {
+                        item: PrefabPath::new("item/crafting/flux").unwrap(),
+                        count: 500,
+                    }],
+                    text: None,
+                    uses: 100,
+                    days: Some(14),
+                    code: Some("WINTER2026".into()),
+                    note: None,
+                }),
+                json!({"method": "redeem.create", "params": {"items": [{"item": "item/crafting/flux",
+                       "count": 500}], "uses": 100, "days": 14, "code": "WINTER2026"}}),
             ),
             (Request::InviteList, json!({"method": "invite.list"})),
             (
@@ -4792,6 +4822,7 @@ mod tests {
             "auth.signup",
             "invite.create",
             "invite.revoke",
+            "redeem.create",
             "account.setup_code",
             "account.ban",
             "account.unban",

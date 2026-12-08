@@ -16,6 +16,16 @@
 //! `off` leaves the player falling, as before. A kill instead of the rescue is not offered: a
 //! death from no hit has no official form to copy, and the world's `respawn_releasable` respawn
 //! is UNKNOWN (no death in the capture).
+//!
+//! A minigame's map floats too (a coin game's or a PvP match's, [`crate::minigame`]), and there a
+//! fall out of it kills: a move of a living player reported `void.below_map` below the map's
+//! lowest cell takes all its health, hit by no one and never saved, and its death follows as a
+//! hit's would, or with the deaths switch off its knockout to its comeback (`Sim::fall_out`); the
+//! rest of the move is not run. No fall kills it again until it has stood on a block, so a late
+//! move of its fall after its respawn does not. Its respawn is then any death's, at its side's
+//! spawn or the map's arrival. The kill is FACT for the game (the client's PvP feed has "{0} fell
+//! to their doom! How clumsy.", `$PVP_OtherFell`, a death cause of its own) and the height ours
+//! (UNKNOWN).
 
 use std::time::Instant;
 
@@ -24,6 +34,7 @@ use tracing::debug;
 
 use crate::adventure::sky::AIR_CURRENT;
 use crate::block_kinds;
+use crate::converters::MINIGAME_WORLD_TYPE;
 use crate::events::{Outgoing, SessionId, WorldEvent};
 use crate::geom::{BlockPos, Position};
 use crate::instance::Instance;
@@ -46,6 +57,9 @@ pub(crate) struct Footing {
     pub(crate) stood: Option<Position>,
     /// When it was last put back.
     pub(crate) rescued: Option<Instant>,
+    /// Whether it fell out of its minigame's map and has stood nowhere since: no fall kills it
+    /// again until it stands, so that a late move of its fall after its respawn does not.
+    pub(crate) fell: bool,
 }
 
 impl Instance {
@@ -94,6 +108,42 @@ impl Instance {
         Some(self.to_all(&WorldEvent::PlayerTaken { entity, spawn: to }))
     }
 
+    /// The fall of `session`'s player out of its minigame's map, reported at `position` at `now`
+    /// (module docs): `None` when the move goes on as any other, a dead player's too; else its
+    /// death or knockout, the move dropped.
+    pub(crate) fn fall_out_of_map(
+        &mut self,
+        session: SessionId,
+        position: Position,
+        now: Option<Instant>,
+    ) -> Option<Vec<Outgoing>> {
+        let floor = self.map_floor()?;
+        if !position.is_finite() || position.y >= floor {
+            return None;
+        }
+        let now = now?;
+        let player = self.sim.players.get_mut(&session)?;
+        if player.death.is_some() || player.footing.fell {
+            return None;
+        }
+        player.position = position;
+        player.footing.fell = true;
+        let entity = player.entity;
+        debug!(world = %self.id(), player = %entity, "a player fell out of the map");
+        Some(self.sim.fall_out(session, now))
+    }
+
+    /// Below what height a minigame's player falls out of its map (module docs); `None` in any
+    /// other world.
+    fn map_floor(&self) -> Option<f32> {
+        if self.sim.world_type != MINIGAME_WORLD_TYPE {
+            return None;
+        }
+        let (low, _) = self.pads()?.rooms().first()?.bounds();
+        let below = self.content().data.tuning().void.below_map;
+        Some(low[1] as f32 - below)
+    }
+
     /// Keeps `session`'s player's place when it stands on a block there (module docs).
     pub(crate) fn keep_footing(&mut self, session: SessionId) {
         let Some(player) = self.sim.players.get(&session) else {
@@ -105,6 +155,7 @@ impl Instance {
             && let Some(player) = self.sim.players.get_mut(&session)
         {
             player.footing.stood = Some(at);
+            player.footing.fell = false;
         }
     }
 

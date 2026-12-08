@@ -1271,18 +1271,75 @@ fn kits_named(name: &str) -> Kits {
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
 
-/// In a shadow dungeon a part's barricade goes when its elite dies, and the rest at the clear.
+/// In any adventure dungeon, a shadow dungeon or a large one as Luminopolis's Command Centre (whose
+/// two "minor" wings hold barricades, OBSERVED in the world.dungeons kit), a part's barricade goes
+/// when its elite dies, and the rest at the clear.
 #[test]
-fn in_a_shadow_dungeon_a_parts_barricade_goes_when_its_elite_dies_and_the_rest_at_the_clear() {
-    let (barricades, [at_elite, at_clear]) = opened(shadow_kits);
-    assert_eq!(at_elite, [vec![barricades[0]]]);
-    assert_eq!(at_clear, [vec![barricades[1]]]);
+fn in_any_adventure_dungeon_a_parts_barricade_goes_when_its_elite_dies_and_the_rest_at_the_clear() {
+    let both: [fn() -> Kits; 2] = [shadow_kits, || kits_named("luminopolis_commandcentre")];
+    for kits in both {
+        let (barricades, [at_elite, at_clear]) = opened(kits);
+        assert_eq!(at_elite, [vec![barricades[0]]]);
+        assert_eq!(at_clear, [vec![barricades[1]]]);
+    }
+}
 
-    let (barricades, [at_elite, at_clear]) = opened(|| kits_named("lair"));
-    assert_eq!(at_elite, Vec::<Vec<_>>::new(), "another kit's wait");
+/// A dungeon woken with room in the world's mobs for its boss alone leaves its lesser bosses
+/// unborn, with no quest: the barricades that waited on them stand open from its wake, so that its
+/// boss can be reached, and its death clears it.
+#[test]
+fn a_dungeon_woken_with_room_for_its_boss_alone_stands_its_barricades_open() {
+    use libretrv_world::BlockPos;
+    let kits = || kits_named("luminopolis_commandcentre");
+    let mut t = harness_of(Store::open_in_memory().unwrap(), content_with_chest(), kits);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let [x, y, z] = dungeon.origin;
+    let barricades = [0, 1].map(|part| {
+        let [px, py, pz] = dungeon.layout.placed[part].at(BARRICADES[part]);
+        BlockPos::new(x + px, y + py, z + pz)
+    });
     let mut both = barricades.to_vec();
     both.sort_unstable();
-    assert_eq!(at_clear, [both]);
+    let spots = dungeon.spots();
+    let (_, boss) = spots.iter().find(|(spot, _)| *spot == Spot::Boss).unwrap();
+    // The world's mobs one short of full.
+    let start = Instant::now();
+    let held = |t: &Harness| t.registry.instance(world).unwrap().mob_count();
+    while held(&t) + 1 < tuning().world.max_mobs {
+        let fae = mob("fae", 50.0);
+        t.registry.spawn_mobs(SessionId(1), fae, 1, start).unwrap();
+    }
+    step(&mut t, stand(*boss));
+    let told = to(&t.registry.tick(start), 1);
+    let born = told.iter().filter_map(|event| match event {
+        WorldEvent::MobSpawned(view) => Some(view.home),
+        _ => None,
+    });
+    assert_eq!(born.collect::<Vec<_>>(), [*boss]);
+    let changed = told.iter().filter_map(|event| match event {
+        WorldEvent::BlocksChanged(changes) => {
+            let mut cells: Vec<BlockPos> = changes.iter().map(|c| c.pos).collect();
+            cells.sort_unstable();
+            Some(cells)
+        }
+        _ => None,
+    });
+    assert_eq!(changed.collect::<Vec<_>>(), [both]);
+    let killed = t
+        .registry
+        .kill_mobs(SessionId(1), 8.0, true, start)
+        .unwrap();
+    assert_eq!(killed.killed.len(), 1);
+    let told = to(&t.registry.tick(start + tuning().dungeons.check), 1);
+    assert!(told.contains(&WorldEvent::DungeonsCleared));
 }
 
 /// In an adventure world of `kits`, its dungeon's [`BARRICADES`] and the cells each block change

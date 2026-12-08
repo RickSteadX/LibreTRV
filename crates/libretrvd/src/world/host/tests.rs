@@ -236,6 +236,21 @@ impl Fixture {
         entity: u64,
         seat: Seat,
     ) -> (OutboxReader, Vec<RawMessage>) {
+        let joined = self.join_unloaded(session, account, entity, seat);
+        // Its client has loaded the world, as `game.rs` tells the host at its first
+        // `MovementUpdate`; until then no mob fights it.
+        self.host.client_loaded(&mut self.store, SessionId(session));
+        joined
+    }
+
+    /// [`Fixture::join_seat`], its client still on the loading screen.
+    fn join_unloaded(
+        &mut self,
+        session: u64,
+        account: AccountId,
+        entity: u64,
+        seat: Seat,
+    ) -> (OutboxReader, Vec<RawMessage>) {
         let (outbox, reader) = outbox();
         // A client's map-data connection; its reader is kept for the test to look at.
         let map = (seat == Seat::Client).then(|| {
@@ -266,9 +281,6 @@ impl Fixture {
                 },
             )
             .unwrap();
-        // Its client has loaded the world, as `game.rs` tells the host at its first
-        // `MovementUpdate`; until then no mob fights it.
-        self.host.client_loaded(SessionId(session));
         (reader, direct)
     }
 
@@ -9426,7 +9438,7 @@ fn a_limited_offer_sells_to_its_limit_until_the_reset_and_a_cubit_offer_takes_cu
 
     // Loaded, the store's offers carry this period's keys, then its reset.
     drain(&mut to_alice);
-    f.host.client_loaded(alice_s);
+    f.host.client_loaded(&mut f.store, alice_s);
     let told = drain(&mut to_alice);
     let reset = protocol::npc_store_event(merchant, "OnDailyReset", "");
     let at = told.iter().position(|message| *message == reset).unwrap();
@@ -17849,8 +17861,9 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
     assert_eq!(f1_changes(&drain(&mut to_alice), 41).1, [*effect]);
 }
 
-/// A Lure used from the bag puts its bait on, with all its uses, a second replacing it, and the
-/// bait stays through a world change of the same login; every player owns the Basic Fishing Pole,
+/// A Lure used from the bag puts its bait on, with all its uses, a second replacing it once its
+/// client's question is answered Yes (a No cancels it), and the bait stays through a world
+/// change of the same login; every player owns the Basic Fishing Pole,
 /// which stands on the bar's slot 27; the store's MORE tab sells the Lure.
 #[test]
 fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
@@ -17873,6 +17886,7 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
         category: "Items".into(),
         stackable: true,
         spawns: vec![BAIT.into()],
+        replaces: vec!["fishingbait".into()],
         ..ItemDef::new(LURE)
     };
     let base = EffectBase {
@@ -17957,7 +17971,7 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
             started: Some(std::time::SystemTime::UNIX_EPOCH + started),
         };
         let direct = f.host.join(&mut f.store, join).unwrap();
-        f.host.client_loaded(SessionId(1));
+        f.host.client_loaded(&mut f.store, SessionId(1));
         (reader, direct)
     };
     let (mut to_alice, _) = join(&mut f, LOGIN);
@@ -17998,8 +18012,18 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
     assert_eq!((path.as_str(), removed.len()), (BAIT, 0));
     assert_eq!(uses_left(&f), Some((BAIT.into(), 100)));
 
+    // A second waits for the question its 0x31C makes the client ask: a No cancels it, a Yes
+    // uses it.
     let item = lure_id(&f);
     f.host.use_box(&mut f.store, SessionId(1), item, 8);
+    assert!(drain(&mut to_alice).is_empty(), "the use waits");
+    f.host.answer_use(&mut f.store, SessionId(1), item, false);
+    assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 8)]);
+    assert_eq!(held(&f), 1);
+    f.host.answer_use(&mut f.store, SessionId(1), item, true);
+    assert!(drain(&mut to_alice).is_empty(), "no use waits");
+    f.host.use_box(&mut f.store, SessionId(1), item, 9);
+    f.host.answer_use(&mut f.store, SessionId(1), item, true);
     let own = drain(&mut to_alice);
     assert_eq!(held(&f), 0);
     let (added, removed) = f1_changes(&own, 41);
@@ -24587,8 +24611,9 @@ fn a_dragon_coin_doubler_doubles_claimed_coins_until_its_count_runs_out() {
 /// `PendingPlayerAdded` ahead of the post's delta, the post kept while in use, the trade's
 /// insertion naming both at state 0, an offer the partner sees in the giver's Escrow, the swap
 /// ended with `TradeTerminated (key, 0)` to both and the bags swapped; then a leave mid-trade ends
-/// it on the partner's client, reason 1, before the leaver's despawn, its offer back in its stored
-/// bag.
+/// it on the partner's client with no `TradeTerminated` (FACT `FUN_1407b2f30`): the trade's entry
+/// goes and the partner is listed again before the leaver's despawn, the leaver's offer back in
+/// its stored bag.
 #[test]
 fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
@@ -24814,8 +24839,9 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
     assert_eq!((held(&f, 2, STONE), held(&f, 2, FLUX)), (1, 0));
     assert!(!f.host.registry().post_in_use(EntityId(post)));
 
-    // A second trade, Bob offering the stone; Bob leaves mid-trade. Alice is told the end,
-    // reason 1, in a frame before Bob's despawn, and Bob's stored bag holds the stone again.
+    // A second trade, Bob offering the stone; Bob leaves mid-trade. Alice sees the entry go and
+    // herself listed again in a frame before Bob's despawn, with no TradeTerminated, and Bob's
+    // stored bag holds the stone again.
     f.host
         .world_interaction(&mut f.store, SessionId(1), subject, 9);
     f.host
@@ -24828,9 +24854,10 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
     drain(&mut to_alice);
     f.host.leave(&mut f.store, SessionId(2));
     let frames = drain_frames(&mut to_alice);
-    let ended = frames
-        .iter()
-        .position(|frame| !terminated(frame).is_empty());
+    assert!(frames.iter().all(|frame| terminated(frame).is_empty()));
+    let ended = frames.iter().position(|frame| {
+        on_post(frame, net_event::PENDING_PLAYER_ADDED) == [vec![Param::Int64(41)]]
+    });
     let removed = protocol::player_removed(42);
     let gone = frames.iter().position(|frame| frame.contains(&removed));
     let (Some(ended), Some(gone)) = (ended, gone) else {
@@ -24840,8 +24867,6 @@ fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
         ended < gone,
         "the end at frame {ended}, the despawn at {gone}"
     );
-    let reason = terminated(&frames[ended]).concat();
-    assert_eq!(reason.get(1), Some(&Param::Int(1)));
     let rows = f.store.items().load(bob).unwrap();
     let escrow = libretrv_world::inventory::ContainerKind::Escrow.index();
     assert!(
@@ -25640,6 +25665,8 @@ mod calendar;
 mod chaos_factor;
 mod club_garden;
 mod clubs;
+mod codes;
+mod coin_game;
 mod collections;
 mod fishing;
 mod forms;
@@ -25653,5 +25680,7 @@ mod riding;
 mod store;
 mod titles;
 mod trial;
+mod two_players;
 mod unsaved;
 mod visibility;
+mod welcome_back;

@@ -943,6 +943,10 @@ async fn net_event(
         terraform_event(player, entry, terraform).await;
         return Ok(());
     }
+    if let Some(answer) = use_answer(&event) {
+        use_answer_event(player, entry, answer).await;
+        return Ok(());
+    }
     if let Some(grant) = item_grant(&event) {
         return grant_event(player, conn, entry, grant).await;
     }
@@ -1133,6 +1137,13 @@ async fn net_event(
             inventory_event(player, entry, &event, &name).await;
             Ok(())
         }
+        transfer
+            if inventory::CHEST_TRANSFER_EVENTS.contains(&transfer)
+                && event.event_constant == Some(inventory::CHEST_TRANSFER_INDEX) =>
+        {
+            chest_transfer_event(player, entry, &event, &name);
+            Ok(())
+        }
         store if shop::STORE_EVENTS.contains(&store) => {
             store_event(player, conn, entry, &event, &name).await
         }
@@ -1318,10 +1329,30 @@ async fn net_event(
             trade_event(player, entry, &event, &name).await;
             Ok(())
         }
+        tether
+            if entry.joined
+                && event.event_constant == Some(net_event::TETHER_COMPONENT_ID)
+                && net_event::TETHER_EVENTS.contains(&tether) =>
+        {
+            // Its params name entities alone, never a player by name.
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let (session, name) = (player.session, event.event_name.clone());
+            let at = std::time::Instant::now();
+            let host = &player.instance.host;
+            _ = host.post_world(move |_, world| world.tether_event(session, &name, &params, at));
+            Ok(())
+        }
         net_event::INVITE_PLAYER | net_event::JOIN_PLAYER
             if entry.joined && event.event_constant == Some(net_event::SOCIAL_COMPONENT_ID) =>
         {
             social_event(player, conn, entry, &event, &name).await
+        }
+        net_event::INVITE_PLAYER_TO_PVP_TEAM
+        | net_event::RESPOND_TO_PVP_INVITE
+        | net_event::ON_JOIN_PVP_RESPONSE
+            if entry.joined && event.event_constant == Some(net_event::SOCIAL_COMPONENT_ID) =>
+        {
+            pvp_team_event(player, conn, entry, &event, &name).await
         }
         net_event::REQUEST_SPECIFIC_WORLD
             if entry.joined && event.event_constant == Some(net_event::SOCIAL_COMPONENT_ID) =>
@@ -1490,7 +1521,10 @@ async fn game_action(
         let body = player
             .instance
             .host
-            .call_world(move |store, world| world.equipment(store, session, None))
+            .call_world(move |store, world| {
+                world.choose_block(session, None);
+                world.equipment(store, session, None)
+            })
             .await;
         if let Ok(Some(body)) = body {
             conn.send_packed(&[equipment_update(player.entity.0, body)])
@@ -1542,6 +1576,10 @@ async fn actions_due(
     }
     if entry.actions.take_recall() {
         to_hub(player, "the recall").await;
+    }
+    if let Some(target) = entry.actions.take_revive() {
+        let session = player.session;
+        _ = (player.instance.host).post_world(move |_, world| world.revive(session, target));
     }
     Ok(())
 }
@@ -1626,7 +1664,7 @@ async fn movement(
         if !player
             .instance
             .host
-            .post_world(move |_, world| world.client_loaded(session))
+            .post_world(move |store, world| world.client_loaded(store, session))
         {
             trace!("the world host is gone; the load not told");
         }
@@ -1701,9 +1739,10 @@ async fn equip_item(
         .instance
         .host
         .call_world(move |store, world| {
-            world
-                .holds_block(session, slot)
-                .then(|| world.equipment(store, session, Some(slot)))
+            world.holds_block(session, slot).then(|| {
+                world.choose_block(session, Some(slot));
+                world.equipment(store, session, Some(slot))
+            })
         })
         .await;
     let body = match answer {
@@ -1878,6 +1917,29 @@ fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
         });
     if !posted {
         trace!("the world host is gone; station event dropped");
+    }
+}
+
+/// A chest transfer event on the player's own 0x82A ([`inventory::chest_transfer`]), the club
+/// vault's donation: the world host answers it.
+fn chest_transfer_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    let own = event.entity_id == player.entity.0;
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(asked) = inventory::chest_transfer(name, &params).filter(|_| own && entry.joined)
+    else {
+        note_event(entry, name, "chest transfer in another layout; ignored");
+        return;
+    };
+    let session = player.session;
+    let posted = (player.instance.host)
+        .post_world(move |store, world| world.club_chest_transfer(store, session, asked));
+    if !posted {
+        trace!("the world host is gone; chest transfer dropped");
     }
 }
 
@@ -2224,6 +2286,54 @@ async fn social_event(
     if let crate::friends::Answer::World(messages) = answer {
         for message in &messages {
             conn.send(message).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A PvP team invite's event on the own 0x2F0 (`crate::pvp_teams`): the invite, its answer and
+/// the join after an accept; a refusal of an invite goes on the AS.
+async fn pvp_team_event(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let (shared, login, entity) = (player.shared, &player.login, player.entity.0);
+    match event.event_name.as_str() {
+        net_event::INVITE_PLAYER_TO_PVP_TEAM => {
+            // The other player's name: never logged.
+            let Some(other) = params.first().and_then(text_param) else {
+                note_event(entry, name, "a PvP invite without a name; ignored");
+                return Ok(());
+            };
+            for message in crate::pvp_teams::invite(shared, login, entity, &other).await {
+                conn.send(&message).await?;
+            }
+        }
+        net_event::RESPOND_TO_PVP_INVITE => {
+            let ints: Vec<i64> = params.iter().filter_map(net_event::Param::as_i64).collect();
+            match ints.as_slice() {
+                &[invite, code] => crate::pvp_teams::respond(shared, login, invite, code).await,
+                _ => note_event(
+                    entry,
+                    name,
+                    "a PvP invite's answer in another layout; ignored",
+                ),
+            }
+        }
+        _ => {
+            // (invite, _, _, go): the first the invite, the last a bool (FACT `FUN_1406864a0`).
+            let invite = params.first().and_then(net_event::Param::as_i64);
+            let go = params.last().and_then(net_event::Param::as_i64);
+            match go {
+                Some(go) => {
+                    crate::pvp_teams::join_response(shared, login, invite, go != 0).await;
+                }
+                None => note_event(entry, name, "a PvP join in another layout; ignored"),
+            }
         }
     }
     Ok(())
@@ -2719,6 +2829,36 @@ fn terraformer_rpc(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<u32>
     values
         .is_empty()
         .then_some((item, event.event_constant?, None))
+}
+
+/// A consumable's answer on its 0x31C ([`net_event::CONSUMABLE_COMPONENT_ID`]): its item and
+/// whether it is `SpawnEffects ()`, the Yes, rather than `Cancel ()`, the No (FACT, 103-475
+/// `0x140142e40`).
+fn use_answer(event: &wire::WorldNetEvent) -> Option<(i64, bool)> {
+    let component = net_event::CONSUMABLE_COMPONENT_ID;
+    let (yes, (item, values)) = item_rpc(event, net_event::SPAWN_EFFECTS, component)
+        .map(|rpc| (true, rpc))
+        .or_else(|| Some((false, item_rpc(event, net_event::CANCEL, component)?)))?;
+    values.is_empty().then_some((item, yes))
+}
+
+/// A consumable's answer ([`use_answer`]), done by the world host
+/// ([`host::WorldHost::answer_use`]); a Yes after [`super::EQUIP_ANSWER_DELAY`], as its use takes
+/// the item the client's tooltip shows (as the use itself waits).
+async fn use_answer_event(player: &Player<'_>, entry: &Entry, (item, yes): (i64, bool)) {
+    if !entry.joined {
+        trace!("a consumable's answer before the player entered its world; ignored");
+        return;
+    }
+    if yes {
+        tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
+    }
+    let session = player.session;
+    let host = &player.instance.host;
+    let answered = host.call_world(move |store, world| world.answer_use(store, session, item, yes));
+    if let Err(gone) = answered.await {
+        debug!(%gone, "the world host is gone; a consumable's answer dropped");
+    }
 }
 
 /// A terraformer's pick or its countdown's end ([`terraformer_rpc`]), done by the world host

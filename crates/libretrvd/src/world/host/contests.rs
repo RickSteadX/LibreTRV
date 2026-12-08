@@ -7,17 +7,25 @@
 //! tier's rank below 1 or the shown rank within it) go in one `give_claim`, each claim's text the
 //! board, rank and score, the period marked paid ([`PAID_KEY`]) in that commit; none earned, the
 //! mark alone.
+//!
+//! A board that ranks what stands now, whatever the period asked (Club Power Rank, and a board that
+//! never resets in a weekly contest), pays from its standing kept in the store at the period's end
+//! ([`WorldHost::keep_standing`]): the first host to pay the latest ended period keeps it, as it
+//! ranks it then, and the host that prunes the boards keeps it once the grace passes if none did.
+//! It holds each account that earned a tier; on a board of clubs, each member above Initiate whose
+//! primary club placed (the row the REWARDS panel shows, FACT `FUN_140349be0`) and that joined it
+//! before the end, with the club's rank and score. An older period never kept pays no one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use libretrv_content::tables::{Claims, LeaderboardTable};
-use libretrv_store::Store;
+use libretrv_store::{AccountId, ClubId, Store, StoreError};
 use libretrv_world::SessionId;
 use libretrv_world::crafting::next_reset;
 use serde::Deserialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::WorldHost;
 use super::boards::{Boards, data};
@@ -79,9 +87,11 @@ impl Contests {
             let mut contest = contest.clone();
             contest.boards.retain(|&board| {
                 // An all-time board in a weekly contest: its standing at the week's end (OBSERVED,
-                // the goldens' weekly mastery boards 1, 20 and 100).
+                // the goldens' weekly mastery boards 1, 20 and 100), kept (module docs).
+                // Club Power Rank, summed live, likewise (ours).
                 let of = tracked.reset(board);
-                let kept = of == Some(reset) || (of == Some(0) && reset == 2);
+                let live = tracked.ranks_clubs(board) && reset == 2;
+                let kept = of == Some(reset) || (of == Some(0) && reset == 2) || live;
                 if !kept {
                     warn!(
                         board,
@@ -127,6 +137,14 @@ impl Contests {
         })
         .collect()
     }
+}
+
+/// The keys of `tiers` that `rank` and `score` earn, by the REWARDS panel's rule (module docs).
+fn earned(tiers: &[ContestTier], rank: i64, score: f64) -> impl Iterator<Item = &String> {
+    let earns = move |(_, least, worst, _): &&ContestTier| {
+        score >= *least && (*worst < 1 || rank <= *worst)
+    };
+    tiers.iter().filter(earns).map(|(key, ..)| key)
 }
 
 /// The ends of the periods of `reset` after `after` until `until`, oldest first.
@@ -195,6 +213,9 @@ impl WorldHost {
             self.contests_at = None;
             let tallies = self.members.values_mut().filter_map(|m| m.tally.as_mut());
             tallies.for_each(|tally| tally.contests = true);
+            if self.prunes_boards {
+                self.keep_standings(store, &contests, (since, wall));
+            }
         }
         let due = self.members.iter_mut().find_map(|(&session, member)| {
             let tally = member.tally.as_mut()?;
@@ -231,31 +252,33 @@ impl WorldHost {
         let content = Arc::clone(self.registry.content());
         let mut marked = false;
         for reset in [1, 2] {
-            for ends in ends_between(reset, after, wall - file.grace_s * 1000) {
+            let ended = ends_between(reset, after, wall - file.grace_s * 1000);
+            let latest = ended.last().copied();
+            for ends in ended {
                 for (board, tiers) in contests.named(reset, ends) {
                     if paid.get(&board).is_some_and(|&at| at >= ends) {
                         continue;
                     }
                     paid.insert(board, ends);
                     marked = true;
-                    let Some(rows) = self.contest_ranking(store, board, ends) else {
-                        warn!(board, "a contest's ranking did not read; it pays later");
-                        return;
+                    let own = self.contest_standing(store, (board, tiers), ends, account, latest);
+                    let own = match own {
+                        Ok(own) => own,
+                        Err(error) => {
+                            warn!(board, %error, "a contest's ranking did not read; it pays later");
+                            return;
+                        }
                     };
-                    let Some(own) = rows.iter().find(|row| row.id == account.0) else {
+                    let Some((rank, score)) = own else {
                         continue;
                     };
-                    let rank = i64::from(own.rank);
-                    let earned = tiers.iter().filter(|(_, score, worst, _)| {
-                        own.score >= *score && (*worst < 1 || rank <= *worst)
-                    });
-                    let keys: Vec<String> = earned.map(|(key, ..)| key.clone()).collect();
+                    let keys: Vec<String> = earned(tiers, rank, score).cloned().collect();
                     if keys.is_empty() {
                         continue;
                     }
                     let name = content.leaderboards.boards.get(&board);
                     let name = name.map_or("", |board| board.name.as_str());
-                    let score = format!("{:.0}", own.score.floor());
+                    let score = format!("{:.0}", score.floor());
                     let text = [CONTEST_TEXT, name, &rank.to_string(), &score].map(str::to_owned);
                     let mark = serde_json::json!(paid);
                     let reward = Reward {
@@ -289,6 +312,101 @@ impl WorldHost {
         }
     }
 
+    /// `account`'s rank and score on contest board `board` in its period that ended at `ends`;
+    /// `None` when it has none. A board ranked live reads the standing kept at that end, kept
+    /// first when `ends` is the `latest` ended (module docs).
+    fn contest_standing(
+        &mut self,
+        store: &mut Store,
+        (board, tiers): (i64, &[ContestTier]),
+        ends: i64,
+        account: AccountId,
+        latest: Option<i64>,
+    ) -> Result<Option<(i64, f64)>, StoreError> {
+        if !self.boards.ranks_live(board) {
+            let rows = self.contest_ranking(store, board, ends)?;
+            let own = rows.iter().find(|row| row.id == account.0);
+            return Ok(own.map(|row| (i64::from(row.rank), row.score)));
+        }
+        if latest == Some(ends) {
+            self.keep_standing(store, (board, tiers), ends)?;
+        }
+        store.metrics().kept_standing(board, ends, account)
+    }
+
+    /// On the host that prunes the boards, once a period's grace passed: the standing of each
+    /// board ranked live of the latest ended periods kept, if no host kept it (module docs).
+    fn keep_standings(
+        &mut self,
+        store: &mut Store,
+        contests: &Contests,
+        (since, wall): (i64, i64),
+    ) {
+        let grace = data().grace_s * 1000;
+        for reset in [1, 2] {
+            let Some(&ends) = ends_between(reset, since, wall - grace).last() else {
+                continue;
+            };
+            for (board, tiers) in contests.named(reset, ends) {
+                if !self.boards.ranks_live(board) {
+                    continue;
+                }
+                if let Err(error) = self.keep_standing(store, (board, tiers), ends) {
+                    warn!(board, %error, "a contest's standing was not kept");
+                }
+            }
+        }
+    }
+
+    /// Keeps contest board `board`'s standing at the period end `ends` as it ranks now, unless a
+    /// host kept it already: each account that earns one of `tiers`, on a board of clubs each
+    /// member of a placed club that pays (module docs), with the club's rank and score.
+    fn keep_standing(
+        &mut self,
+        store: &mut Store,
+        (board, tiers): (i64, &[ContestTier]),
+        ends: i64,
+    ) -> Result<(), StoreError> {
+        if store.metrics().standing_kept(board, ends)? {
+            return Ok(());
+        }
+        let rows = self.ranked(store, board, ends - 1)?;
+        let placed = rows.iter().filter_map(|row| {
+            let rank = i64::from(row.rank);
+            earned(tiers, rank, row.score).next()?;
+            Some((row.id, rank, row.score))
+        });
+        let mut kept: Vec<(AccountId, i64, f64)> = Vec::new();
+        if self.boards.ranks_clubs(board) {
+            if let Some(clubs) = &self.clubs {
+                let book = clubs.read().unwrap_or_else(PoisonError::into_inner);
+                for (club, rank, score) in placed {
+                    let Some(club) = book.club(ClubId(club)) else {
+                        continue;
+                    };
+                    let pays = |(_, member): &(&AccountId, &libretrv_world::clubs::Member)| {
+                        member.primary
+                            && member.rank.is_member()
+                            && member.joined_at.saturating_mul(1000) < ends
+                    };
+                    let members = club.members.iter().filter(pays);
+                    kept.extend(members.map(|(&account, _)| (account, rank, score)));
+                }
+            }
+        } else {
+            kept.extend(placed.map(|(account, rank, score)| (AccountId(account), rank, score)));
+        }
+        if store.metrics().keep_standing(board, ends, &kept)? {
+            info!(
+                board,
+                ends,
+                accounts = kept.len(),
+                "a contest's standing kept at its end"
+            );
+        }
+        Ok(())
+    }
+
     /// Keeps `paid`, as the store holds it, on `session`'s tally.
     fn keep_paid(&mut self, session: SessionId, paid: &BTreeMap<i64, i64>) {
         let member = self.members.get_mut(&session);
@@ -298,20 +416,19 @@ impl WorldHost {
     }
 
     /// The ranking of contest board `board` in its period that ended at `ends`, read once: an
-    /// ended period is frozen; `None`, logged, when it did not read.
+    /// ended period is frozen.
     fn contest_ranking(
         &mut self,
         store: &mut Store,
         board: i64,
         ends: i64,
-    ) -> Option<Arc<Vec<BoardRow>>> {
+    ) -> Result<Arc<Vec<BoardRow>>, StoreError> {
         if let Some(rows) = self.contest_rankings.get(&(board, ends)) {
-            return Some(Arc::clone(rows));
+            return Ok(Arc::clone(rows));
         }
-        let rows = self.ranked(store, board, ends - 1);
-        let rows = Arc::new(rows.inspect_err(|error| warn!(%error)).ok()?);
-        let kept = Arc::clone(&rows);
-        self.contest_rankings.insert((board, ends), kept);
-        Some(rows)
+        let rows = Arc::new(self.ranked(store, board, ends - 1)?);
+        self.contest_rankings
+            .insert((board, ends), Arc::clone(&rows));
+        Ok(rows)
     }
 }

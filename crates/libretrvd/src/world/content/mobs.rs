@@ -605,8 +605,8 @@ pub(crate) fn plain_view(
         home,
         yaw,
         velocity: [0.0; 3],
-        max_health: plain_health(data, mob),
-        health: plain_health(data, mob),
+        max_health: plain_health(data),
+        health: plain_health(data),
         mods: Vec::new(),
         slots: Vec::new(),
         speed: data.tuning().ai.speed,
@@ -622,13 +622,11 @@ pub(crate) fn plain_view(
     }
 }
 
-/// The health of a plain birth of `data`'s `mob`: the roster's own, else level 0's
+/// The health of a plain birth (a test's, a puppet's) of `data`'s mobs: level 0's
 /// (mob_tiers.yaml).
-fn plain_health(data: &Data, mob: MobId) -> f64 {
-    let novice = data
-        .mob_tier(libretrv_world::worlds::ZoneLevel::NOVICE)
-        .health;
-    data.mob(mob).health.map_or(novice, f64::from)
+fn plain_health(data: &Data) -> f64 {
+    data.mob_tier(libretrv_world::worlds::ZoneLevel::NOVICE)
+        .health
 }
 
 /// The ability slot of `path` under the id `id`, with the override 0x62 {f22 1} and f1 1 (module
@@ -1421,7 +1419,7 @@ mod tests {
         assert_eq!(stats.entries[2].1, Change::Update(Val::F32(1100.0)));
         assert_eq!(
             component(wires::HEALTH).get(0, 22),
-            Some(Val::F64(plain_health(Data::builtin(), mob("fae"))))
+            Some(Val::F64(plain_health(Data::builtin())))
         );
         assert_eq!(
             component(wires::BEHAVIOUR_HOST).get(0, 1),

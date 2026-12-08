@@ -5,10 +5,10 @@
 //!
 //! | Client event | What trvd does | Basis |
 //! |---|---|---|
-//! | `SetPreviewMode ()` | opens a preview from the active class's head kept | OBSERVED that the batch began with it; nothing answered |
+//! | `SetPreviewMode ()` | opens a preview from the active class's head shown: the one kept over its own ([`crate::world::content::GearLooks::head_of`]) | OBSERVED that the batch began with it; nothing answered |
 //! | `SetRace`, `SetHeadModel`, `SetHairModel`, `SetEyeModel (string)` | the preview's race and models | OBSERVED, nothing answered |
 //! | `SetHairColor`, `SetEyeColor (color4)` | the preview's colours | OBSERVED, nothing answered |
-//! | `ApplyPreview ()` | the preview kept as the active class's head ([`HEADS_KEY`]); the player and the others who see it get one update of 0xDC ([`applied_head`]) | OBSERVED, 198 ms after the batch |
+//! | `ApplyPreview ()` | the preview kept as the active class's head ([`HEADS_KEY`]); the player and the others who see it get one update of 0xDC ([`applied_head`]), and the rig's delta after it when a hat's part mode changes with the hair (`C_P_hair_bald`; ours) | OBSERVED, 198 ms after the batch |
 //! | `DiscardPreview ()` | the preview dropped, nothing told | ours |
 //!
 //! An event outside an open preview opens one (ours). A head that does not store is not shown.
@@ -86,11 +86,12 @@ impl WorldHost {
         let Some(class) = self.active_wire_class(session) else {
             return;
         };
+        let looks = self.entry.players().looks();
         let Some(member) = self.members.get_mut(&session) else {
             return;
         };
         let (kept, preview) = &mut member.heads;
-        let kept = kept.get(&class).cloned().unwrap_or_default();
+        let kept = looks.head_of(class, kept.get(&class)).unwrap_or_default();
         if edit == HeadEdit::Discard {
             *preview = None;
             return;
@@ -128,16 +129,19 @@ impl WorldHost {
         if let Some(member) = self.members.get_mut(&session) {
             member.heads.0 = heads;
         }
+        // The look its clients hold now has the head: later deltas start from it.
+        let (_, change) = self.look_change(own);
         let update = match applied_head(class, &head) {
             Ok(delta) => {
                 let mut run = libretrv_entity::UpdateBuilder::new();
                 run.push_raw(crate::world::content::HEAD_COMPONENT, delta);
+                if let Some(rig) = change.rig {
+                    run.push_raw(crate::world::content::RIG_COMPONENT, rig);
+                }
                 entity_update(own.0, &[run.bytes()])
             }
             Err(error) => return warn!(%error, "a barbershop head's update could not be built"),
         };
-        // The look its clients hold now has the head: later deltas start from it.
-        self.keep_look(session);
         debug!(session = %session, class, "a barbershop head kept");
         self.deliver_frame(session, vec![update.clone()], Delivery::Reliable);
         self.deliver_to_mates(session, &[update], Delivery::Reliable);

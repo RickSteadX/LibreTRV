@@ -15,7 +15,7 @@
 //! `All`'s second f0 lists its clauses, each the sections of a class object whose fields follow
 //! its class name and parameters: `Hardness` (f0 to f1) and `Flags` (f0 the flags a cell must
 //! hold, always empty; f1 those it must not). A converter with any other clause or mode, such as
-//! the withered garden's `Metadata` or a `Transformer`, is not read, so it does not run. A shaped
+//! the withered garden's `Metadata`, is not read, so it does not run. A shaped
 //! hit's block part (in its s1 or s2, [`BlockPart`]) is the same target, its selector numbered 2
 //! (FACT: the same selector holder, vtable `0x14110b0e8`, in `FUN_1408de400` and `FUN_140622a20`).
 //!
@@ -24,8 +24,9 @@
 //! type its f5 lets in (any when empty) and f3 does not refuse, on the cells its Shape's `KShape`
 //! meets about its holder plus its offset, air too with the Shape's f2: f0's block, flags f1 set and
 //! f2 cleared, for f3 seconds or, negative, for good. The Shape's fields follow its class name and
-//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read with the
-//! `Supported` filter alone (the Spike Walker's four, FACT) or an `All`, which takes a cell every
+//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read, in any
+//! of the modes below too, with a bare filter, `Supported` (the Spike Walker's four, FACT),
+//! `BlockType` (the chosen block's mounts) or `Flags`, or with an `All`, which takes a cell every
 //! clause takes, of `Supported`, one `BlockType` (f0 the kinds it lets in, any when empty or left
 //! out, f1 those it refuses; FACT `FUN_140623ee0`, `FUN_140624200`; the Hydrakken's acid) and one
 //! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`),
@@ -33,6 +34,24 @@
 //! install; INFERRED that the exe's factory ignores case). Not one that lets in kind 179, which the
 //! exe judges by an inner kind trvd does not keep, nor with what the engine does not run: a cap
 //! (the Shape's f3), f4, f5 false, f6 true.
+//!
+//! Its `Transformer` mode ([`PutBlock::Kind`]; FACT 457 `FUN_140627750`, its fields 0x30 apart from
+//! +0x68) is the same act with a block kind in f0 (`DAT_1413cff30`'s type of it): the cell gets
+//! that kind, value 0, flags f1 set and f2 cleared, and keeps its quarter turn (bits 3 and 4 of the
+//! exe's word); f4 set spares the cells its holder's box meets (`FUN_1408b94c0`). The ice and
+//! shadow mounts' ground, the ice raptor's water and the Ice Comet affix's frost (OBSERVED the
+//! install). A let-in kind 179 is dropped from its list (ours, as above), the transformer kept
+//! while the list keeps another kind.
+//!
+//! Its `transformerprefabequipped` mode ([`PutBlock::Chosen`]; FACT 457 `FUN_140627e50`) puts the
+//! block of the item in its holder's equipment slot of type f0 (9, the block chosen in build mode;
+//! read with 9 alone), when that block's kind is one f5's `BlockType` lets in, through the block
+//! placement tool, so from the build bag; f4 spares its holder. The Bovine Buildmaster's and the
+//! Seed Sower's, which take its cells from a `groundpath` selector ([`Cells::GroundPath`]; FACT
+//! `FUN_140628870`): its filter a bare `BlockType`, the section's f0 the levels it looks down and
+//! f1 the row's width, the row 1.5 blocks behind its holder along its velocity, across it, nothing
+//! while it stands. Their period and world types come in the section after the action's (OBSERVED
+//! the install).
 
 use super::catalog::{float, text};
 use super::effects::{whole, wholes};
@@ -75,23 +94,41 @@ pub struct BlockPart {
     pub offset: [f32; 3],
 }
 
+/// The cells a transformer looks at (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cells {
+    /// A `Shape`: the cells its `KShape` meets about its holder plus its offset, turned with it,
+    /// air too with its f2.
+    Shape {
+        shape: MeleeShape,
+        offset: [f32; 3],
+        air: bool,
+    },
+    /// A `groundpath`: the open cells on a row of `width` ground cells of the kinds `ground` lets
+    /// in across its holder's way, 1.5 blocks behind it, the ground looked for down to `depth`
+    /// cells under its feet.
+    GroundPath {
+        depth: u32,
+        width: u32,
+        ground: Vec<u16>,
+    },
+}
+
 /// A block converter in its `TransformerPrefab` mode (module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockTransformer {
-    /// The Shape's `KShape`.
-    pub shape: MeleeShape,
-    /// The Shape's offset from its holder, turned with it.
-    pub offset: [f32; 3],
-    /// The Shape's f2: air cells are taken too.
-    pub air: bool,
+    /// The cells it looks at.
+    pub cells: Cells,
     /// Its `BlockType`'s f0 and f1: the kinds a cell it takes holds, any when empty, and not.
     pub kinds: [Vec<u16>; 2],
     /// Its filter holds `Supported`: it takes only a replaceable cell over a solid one.
     pub supported: bool,
     /// Its `Flags`' f1: the flags a cell it takes must not hold, its stored bits 0 to 2.
     pub refused_flags: u32,
-    /// f0: the placeable whose block it puts in a cell.
-    pub block: String,
+    /// f0: what it puts in a cell.
+    pub put: PutBlock,
+    /// `Transformer`'s f4: it spares the cells its holder's box meets.
+    pub spare_holder: bool,
     /// f1 and f2: the flags it sets and clears in a cell, its stored bits 0 to 2 (wire 29 to 31).
     pub flags: [u32; 2],
     /// f3: the seconds before a cell goes back; `None`, negative, for good.
@@ -102,6 +139,18 @@ pub struct BlockTransformer {
     pub refused: Vec<i64>,
     /// The action's f5: the world types it acts in, any when empty.
     pub allowed: Vec<i64>,
+}
+
+/// What a transformer puts in a cell (module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutBlock {
+    /// `TransformerPrefab`'s f0: the placeable whose block it puts, turned to its holder's facing.
+    Placeable(String),
+    /// `Transformer`'s f0: a block kind, of value 0, the cell keeping its quarter turn.
+    Kind(u16),
+    /// `transformerprefabequipped`: the block its holder chose in build mode (f0, slot type 9),
+    /// of one of `kinds` (its f5's `BlockType`), from its build bag.
+    Chosen { kinds: Vec<u16> },
 }
 
 /// The value of field `number` of `object` after its class name and parameters (module docs).
@@ -215,7 +264,7 @@ fn refused(low: &Value<'_>, high: &Value<'_>) -> Option<u32> {
 fn filter_of(filter: &Object<'_>) -> Option<([Vec<u16>; 2], bool, u32)> {
     let class = |object: &Object<'_>| text(object, 0).to_ascii_lowercase();
     let clauses = match class(filter).as_str() {
-        "supported" => vec![filter],
+        "supported" | "blocktype" | "flags" => vec![filter],
         "all" => (after_class(filter, 0)?.as_items()?.iter())
             .map(|clause| clause.as_sections()?.first())
             .collect::<Option<Vec<_>>>()?,
@@ -241,7 +290,7 @@ fn filter_of(filter: &Object<'_>) -> Option<([Vec<u16>; 2], bool, u32)> {
             _ => return None,
         }
     }
-    (!kinds[0].contains(&179)).then_some((kinds, supported, flags.unwrap_or(0)))
+    Some((kinds, supported, flags.unwrap_or(0)))
 }
 
 /// The transformer a prefab's 0x1F4 sections hold (module docs); `None` for another mode or
@@ -250,10 +299,12 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
     let target = doc.sections.get(1)?;
     let selector = target.get(0)?.as_object()?;
     let filter = selector.get(1)?.as_object()?.get(0)?.as_object()?;
-    let (kinds, supported, refused_flags) = filter_of(filter)?;
-    if text(selector, 0) != "Shape" {
-        return None;
-    }
+    let (mut kinds, supported, refused_flags) = filter_of(filter)?;
+    let path = match text(selector, 0).as_str() {
+        "Shape" => false,
+        "groundpath" => true,
+        _ => return None,
+    };
     let own = |number| {
         let after = target
             .fields
@@ -263,33 +314,160 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
         after_class(selector, number).or(after.map(|field| &field.value))
     };
     let whole_of = |value: Option<&Value<'_>>| value?.as_zigzag();
-    let [x, y, z] = own(1)?.as_items()? else {
-        return None;
+    let at = 2 + doc
+        .sections
+        .iter()
+        .skip(2)
+        .position(|s| s.get(1).is_some())?;
+    let section = &doc.sections[at];
+    // Its period and world types follow the action, in the next section where a parameter is an
+    // object of two sections (the chosen block's filter; OBSERVED the install).
+    let tail = match section.get(2) {
+        Some(_) => section,
+        None => doc.sections.get(at + 1)?,
     };
-    let section = doc.sections.iter().skip(2).find(|s| s.get(1).is_some())?;
     let action = section.get(1)?.as_object()?;
     let params = action.get(1)?.as_object()?;
-    let runs = whole_of(own(3))? == 0
-        && whole(params, 4)? == 0
-        && whole(params, 5)? != 0
-        && whole(params, 6)? == 0;
-    if text(action, 0) != "TransformerPrefab" || !runs {
+    let (put, spare_holder, runs) = match text(action, 0).as_str() {
+        "TransformerPrefab" => {
+            let runs = whole(params, 4)? == 0
+                && whole(params, 5)? != 0
+                && whole(params, 6)? == 0
+                && !kinds[0].contains(&179);
+            (PutBlock::Placeable(text(params, 0)), false, runs)
+        }
+        "Transformer" => {
+            let kind = u16::try_from(whole(params, 0)?).ok()?;
+            let lets_in = !kinds[0].is_empty();
+            kinds[0].retain(|&kind| kind != 179);
+            let runs = !lets_in || !kinds[0].is_empty();
+            (PutBlock::Kind(kind), whole(params, 4)? != 0, runs)
+        }
+        "transformerprefabequipped" => {
+            let (chosen, ..) = filter_of(params.get(5)?.as_object()?)?;
+            let kinds = chosen[0].clone();
+            (
+                PutBlock::Chosen { kinds },
+                whole(params, 4)? != 0,
+                whole(params, 0)? == 9,
+            )
+        }
+        _ => return None,
+    };
+    let cells = if path {
+        let count = |number| u32::try_from(whole_of(own(number))?).ok();
+        let ground = std::mem::take(&mut kinds[0]);
+        if supported || refused_flags != 0 || !kinds[1].is_empty() {
+            return None;
+        }
+        Cells::GroundPath {
+            depth: count(0)?,
+            width: count(1)?,
+            ground,
+        }
+    } else {
+        if whole_of(own(3))? != 0 {
+            return None;
+        }
+        let [x, y, z] = own(1)?.as_items()? else {
+            return None;
+        };
+        Cells::Shape {
+            shape: shape(own(0)?.as_object()?)?,
+            offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
+            air: whole_of(own(2))? != 0,
+        }
+    };
+    if !runs {
         return None;
     }
     let flag = |number| u32::try_from(whole(params, number)?).ok();
     let lasts = float(params, 3)?;
     Some(BlockTransformer {
-        shape: shape(own(0)?.as_object()?)?,
-        offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
-        air: whole_of(own(2))? != 0,
+        cells,
         kinds,
         supported,
         refused_flags,
-        block: text(params, 0),
+        put,
+        spare_holder,
         flags: [flag(1)?, flag(2)?],
         lasts: (lasts >= 0.0).then_some(lasts),
-        period: float(section, 2)?,
-        refused: wholes(section, 3),
-        allowed: wholes(section, 5),
+        period: float(tail, 2)?,
+        refused: wholes(tail, 3),
+        allowed: wholes(tail, 5),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tables::{EffectDetail, Prefab};
+
+    /// The install's mount converters of the `Transformer` and `transformerprefabequipped` modes
+    /// read whole (OBSERVED, the 103-475 install): the ice raptor's water turned to ice, and the
+    /// Bovine Buildmaster's chosen block and the Seed Sower's seeds laid over a `groundpath`
+    /// whose filter is a bare `BlockType`, in club worlds alone.
+    #[test]
+    fn the_ice_raptors_buildmasters_and_sowers_converters_read_from_the_install() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = crate::Install::open(root).unwrap();
+        let read = |name: &str| {
+            let path = format!("abilities/equipment/{name}");
+            let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            let effect = Prefab::read(&path, &data).and_then(|prefab| prefab.effect);
+            match effect.map(|effect| effect.detail) {
+                Some(EffectDetail::Convert(read)) => read,
+                _ => panic!("{name} reads no transformer"),
+            }
+        };
+        let period = 1.0 / 60.0;
+        let ice = BlockTransformer {
+            cells: Cells::Shape {
+                shape: MeleeShape::Box {
+                    size: [0.25, 1.2, 0.25],
+                },
+                offset: [0.0, -0.5, 0.0],
+                air: false,
+            },
+            kinds: [vec![19, 65, 68], Vec::new()],
+            supported: false,
+            refused_flags: 2,
+            put: PutBlock::Kind(102),
+            spare_holder: true,
+            flags: [2, 0],
+            lasts: Some(2.0),
+            period,
+            refused: vec![11, 17],
+            allowed: Vec::new(),
+        };
+        assert_eq!(read("mount_block_water_ice"), ice);
+        let chosen = |width, ground, kinds, refused| BlockTransformer {
+            cells: Cells::GroundPath {
+                depth: 1,
+                width,
+                ground,
+            },
+            kinds: [Vec::new(), Vec::new()],
+            supported: false,
+            refused_flags: 0,
+            put: PutBlock::Chosen { kinds },
+            spare_holder: true,
+            flags: [0, 0],
+            lasts: None,
+            period,
+            refused,
+            allowed: vec![11],
+        };
+        let building = vec![
+            1, 2, 3, 100, 18, 54, 56, 55, 20, 21, 22, 23, 24, 26, 50, 51, 62, 6, 10, 28, 79, 94,
+            172, 161,
+        ];
+        let buildmaster = chosen(3, building.clone(), building, vec![17]);
+        assert_eq!(read("mount_block_equipped"), buildmaster);
+        let ground = vec![1, 2, 3, 18, 20, 21, 22, 23, 24, 26, 50, 51];
+        let sower = chosen(1, ground, vec![62], Vec::new());
+        assert_eq!(read("mount_block_garden_sower"), sower);
+    }
 }

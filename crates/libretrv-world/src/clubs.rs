@@ -18,7 +18,7 @@
 //!
 //! | Request | Needs | Refused with |
 //! |---|---|---|
-//! | create | a card of the type (`/club new` takes the bag's first), a name of 1 to `name_most` of `[A-Za-z0-9 ]` (FACT the card's prompt), free without case; at most `clubs_most` clubs, a primary one for the last (FACT the install's text) | `NoCard`, `BadName`, `NameTaken`, `TooManyClubs`, `NeedPrimary` |
+//! | create | a card of the type (`/club new` takes the bag's first), a name of 1 to `name_most` of `[A-Za-z0-9 ]` (FACT the card's prompt), free without case (no other club's name or world text ID); at most `clubs_most` clubs, a primary one for the last (FACT the install's text) | `NoCard`, `BadName`, `NameTaken`, `TooManyClubs`, `NeedPrimary` |
 //! | invite | Invite; the player online, not in the club, not blocked; room in the club; the player under `clubs_most` (a primary one for its last); `invite_cooldown_s` since the last invite | `NoPermission`, `TargetNotFound`, `TargetOffline`, `AlreadyMember`, `AlreadyInvited`, `Blocked`, `ClubFull`, `TargetTooManyClubs`, `TargetNeedsPrimary`, `Cooldown` |
 //! | accept, decline | an invite; a primary club to accept the last | `NotInvited`, `NeedPrimary` |
 //! | leave | a place in the club; a Master's goes to the highest member holding PresidentialCandidate, else the highest member, the earliest joined first; the last member's disbands | `NotMember` |
@@ -33,6 +33,7 @@
 //! | Club HQ opt-out, in | AccessControl (FACT the install's text) | `NoPermission` |
 //! | Club HQ status | a place in the club | `NotMember` |
 //! | rename the world (`/renameworld`) | Terraform (FACT the install's text), standing in the club's world, a name by the club name's rule | `NoPermission`, `NotClubWorld`, `BadName` |
+//! | world text ID (`SetWorldTextId`) | Terraform; a name by the club name's rule, free as a club's name is; an empty one takes it away | `NoPermission`, `BadName`, `NameTaken` |
 //! | AWOL President ([`Book::plan_awol`], no request) | the Master offline `president_awol_s` (WIKI 30 days); a member holding PresidentialCandidate seen within that time, the highest rank, then the earliest joined, takes over, the old Master Leader | - |
 //! | restrict a zone, make it damageable or not | AccessControl; never in a vault club's world; a zone of its world's ([`crate::club_world::holds_zone`]), a restriction one of the client's four masks ([`zone_masks`]) | `NoPermission`, `BadPermission` |
 //! | restrict a zone by account or by rank, name a builder of it | as a zone above; a builder holds a place in the club | `NoPermission`, `BadPermission`, `TargetNotMember` |
@@ -794,11 +795,13 @@ pub struct Club {
     pub fixtures: crate::club_fixtures::Fixtures,
     /// The heroes at its Rally of Heroes, by point (f20, crate::club_heroes).
     pub heroes: crate::club_heroes::Heroes,
-    /// Whether it opted out of the hub's Club HQ portals (`SetAllowInClubHQ`); kept, shown by
-    /// `RequestClubHQOptOutStatus` alone (trvd's hub has no Club HQ portal).
+    /// Whether it opted out of the hub's Club HQ portals (`SetAllowInClubHQ`), which then pass
+    /// over it (trvd's `club_hq`); shown by `RequestClubHQOptOutStatus`.
     pub hq_opt_out: bool,
     /// Its world's own name (`/renameworld`), `None` for the club's.
     pub world_name: Option<String>,
+    /// Its world's text ID (`SetWorldTextId`, the record's f8), `None` for none.
+    pub world_text_id: Option<String>,
 }
 
 impl Club {
@@ -849,6 +852,7 @@ impl Club {
             heroes: crate::club_heroes::heroes_of(heroes),
             hq_opt_out: club.hq_opt_out,
             world_name: club.world_name,
+            world_text_id: club.world_text_id,
         }
     }
 
@@ -1155,6 +1159,14 @@ pub enum Command {
         club: Option<ClubId>,
         /// The name.
         name: String,
+    },
+    /// Gives the club's world a text ID, or takes it away with an empty one (`SetWorldTextId`,
+    /// `/club setworldtextid`).
+    SetWorldTextId {
+        /// The club.
+        club: ClubId,
+        /// The text ID, as sent.
+        text: String,
     },
     /// Sets the mask a zone of the club's world requires (`RestrictZone`, `/zonerestrict`).
     RestrictZone {
@@ -2047,9 +2059,14 @@ impl Book {
         Ok(name.to_owned())
     }
 
+    /// Whether a club but `besides` holds `name` as its name or its world's text ID, its case
+    /// ignored: `/joinworld` finds one club by either (`SetWorldTextId`).
     fn taken(&self, name: &str, besides: Option<ClubId>) -> bool {
-        (self.clubs.values())
-            .any(|club| Some(club.id) != besides && club.name.eq_ignore_ascii_case(name))
+        let holds = |held: &str| held.eq_ignore_ascii_case(name);
+        (self.clubs.values()).any(|club| {
+            Some(club.id) != besides
+                && (holds(&club.name) || club.world_text_id.as_deref().is_some_and(holds))
+        })
     }
 
     /// What `command` by `actor` at `now` changes, or why it is refused (module docs).
@@ -2567,6 +2584,28 @@ impl Book {
                 plan.changes.push(ClubChange::WorldName { club, name });
                 self.log(&mut plan, club, renamed);
             }
+            // As `/renameworld` (ours); an empty one takes it away. No other club may hold it as
+            // its text ID or its name ([`Book::taken`]).
+            Command::SetWorldTextId { club, text } => {
+                let (found, _) = self.holding(club, actor, Permission::Terraform)?;
+                let text = if text.trim().is_empty() {
+                    None
+                } else {
+                    let text = self.named(&text)?;
+                    if self.taken(&text, Some(club)) {
+                        return Err(ClubRefusal::NameTaken);
+                    }
+                    Some(text)
+                };
+                if text == found.world_text_id {
+                    return Ok(plan);
+                }
+                let changed = LogKind::WorldTextIdChanged.at(at).by(actor);
+                let changed = changed.text(text.clone().unwrap_or_default());
+                plan.changes.push(ClubChange::WorldTextId { club, text });
+                plan.touched.insert(club);
+                self.log(&mut plan, club, changed);
+            }
             Command::RestrictZone {
                 club,
                 zone,
@@ -2946,6 +2985,11 @@ impl Book {
                     club.world_name.clone_from(name);
                 }
             }
+            ClubChange::WorldTextId { club, text } => {
+                if let Some(club) = self.clubs.get_mut(club) {
+                    club.world_text_id.clone_from(text);
+                }
+            }
             ClubChange::Disband { club } => {
                 self.clubs.remove(club);
                 self.invited_at.retain(|(id, _), _| id != club);
@@ -3046,6 +3090,85 @@ mod tests {
             book.plan_awol(club, |_| false, now).is_none(),
             "b was seen a day ago"
         );
+    }
+
+    /// `SetWorldTextId`: a rank with Terraform gives the club's world a text ID, logged 18 with
+    /// it and kept over a reload; a rank without, a bad name and one another club holds as its
+    /// name are refused; an empty one takes it away. No club is made or renamed onto a text ID,
+    /// and a disbanded club's is free.
+    #[test]
+    fn a_club_world_takes_a_text_id_by_its_rules() {
+        let mut store = Store::open_in_memory().unwrap();
+        let operator = Actor::Admin { uid: 1, pid: 1 };
+        let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
+        let [a, b, c] = ["zq-a", "zq-b", "zq-c"].map(&mut allow);
+        let data = Data::builtin().clubs().clone();
+        let mut book = Book::new(data.clone());
+        let (store, book) = (&mut store, &mut book);
+        ask(store, book, a, create("Zq Crew")).unwrap();
+        ask(store, book, c, create("Zq Other")).unwrap();
+        let club = book.clubs_of(a)[0];
+        ask(store, book, a, invite(club, b)).unwrap();
+        ask(store, book, b, Command::Accept { club }).unwrap();
+        let text = |text: &str| Command::SetWorldTextId {
+            club,
+            text: text.to_owned(),
+        };
+        let refused =
+            |store: &mut Store, book: &mut Book, actor, asked| ask(store, book, actor, asked).err();
+        assert_eq!(
+            refused(store, book, b, text("zqbase")),
+            Some(ClubRefusal::NoPermission)
+        );
+        assert_eq!(
+            refused(store, book, a, text("zq other")),
+            Some(ClubRefusal::NameTaken)
+        );
+        assert_eq!(
+            refused(store, book, a, text("zq_base!")),
+            Some(ClubRefusal::BadName)
+        );
+        ask(store, book, a, text(" zqbase ")).unwrap();
+        let logged = |book: &Book| {
+            let entry = &book.club(club).unwrap().log.entries.back().unwrap().1;
+            (entry.kind, entry.actor, entry.text.clone())
+        };
+        let changed = LogKind::WorldTextIdChanged.id();
+        assert_eq!(logged(book), (changed, a.0, "zqbase".to_owned()));
+        let reloaded = Book::load(store, data.clone()).unwrap();
+        let held = reloaded.club(club).unwrap().world_text_id.clone();
+        assert_eq!(held.as_deref(), Some("zqbase"));
+        // Another club may not take it, its case aside.
+        let other = book.clubs_of(c)[0];
+        let taken = Command::SetWorldTextId {
+            club: other,
+            text: "ZQBASE".to_owned(),
+        };
+        assert_eq!(refused(store, book, c, taken), Some(ClubRefusal::NameTaken));
+
+        let renamed = Command::Rename {
+            club: other,
+            name: "Zqbase".to_owned(),
+        };
+        assert_eq!(
+            refused(store, book, c, renamed),
+            Some(ClubRefusal::NameTaken)
+        );
+        let made = refused(store, book, b, create("ZQBASE"));
+        assert_eq!(made, Some(ClubRefusal::NameTaken));
+
+        ask(store, book, a, text("")).unwrap();
+        assert_eq!(logged(book), (changed, a.0, String::new()));
+        let reloaded = Book::load(store, data).unwrap();
+        assert_eq!(reloaded.club(club).unwrap().world_text_id, None);
+
+        ask(store, book, a, text("zqbase")).unwrap();
+        ask(store, book, a, Command::Disband { club }).unwrap();
+        let freed = Command::SetWorldTextId {
+            club: other,
+            text: "ZQBASE".to_owned(),
+        };
+        ask(store, book, c, freed).unwrap();
     }
 
     #[test]

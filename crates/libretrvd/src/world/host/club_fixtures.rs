@@ -9,6 +9,7 @@
 //! | Remove | `Remove (type, place, string)` | `Remove (code)`, the blueprint's blocks cleared and its objects taken away | FACT the events; ours the clearing |
 //! | Upgrade | `LevelUp (slot)` | `LevelUp (code)`, a placed fixture's blueprint stamped again at its new tier | FACT the events |
 //! | Rent | `PayUpkeep (type, place)` | `PayUpkeep ()` | FACT the events |
+//! | Donate | the donation box's `CheckChestDepositInternal (request, string)` on the player's 0x82A, then `TransferItemInternal (request, source, "ClubVault", slot, count, target slot)` of Clubits | `OnChestDepositResponse (request, member)`, then `OnTransferItemResponse (request, Result)`, code 0 done, 1 refused, and the bag's change | FACT the events, their senders and what the client does with each answer (103-457 `FUN_14015fa80`, 103-475 `0x14016c950`, `0x14016cd80`, `0x14016bdd0`); ours a member's check and code 1 |
 //! | Donate | `GiveTo (clubvault, slot, count, 407, …)` of Clubits from the bag | the bag's change | INFERRED the form, as a club chest's |
 //! | Stand | the interaction of the market's `market_bonus_N_interactive` | stands | FACT the prefabs (each market tier's blueprint); ours the answer |
 //!
@@ -44,6 +45,7 @@ use tracing::{debug, info, warn};
 use super::{Delivery, WorldHost, block_of};
 use crate::protocol;
 use crate::protocol::clubs::FixtureServices;
+use crate::world::inventory::{self, ChestTransfer};
 use crate::world::net_event::{self, FixtureEvent, Param};
 use crate::world::stamp::{self, QuarterTurn};
 
@@ -238,7 +240,7 @@ impl WorldHost {
         vault: EntityId,
         (from, at, count): (ContainerKind, usize, u32),
     ) {
-        if let Err(refusal) = self.donate(store, session, vault, (from, at, count)) {
+        if let Err(refusal) = self.donate(store, session, Some(vault), (from, at, count)) {
             debug!(?refusal, "a donation refused");
             self.count_refused(&refusal);
             let notice = protocol::clubs::club_notice(refusal.key(), &[]);
@@ -246,11 +248,70 @@ impl WorldHost {
         }
     }
 
+    /// `session`'s player's chest transfer event on its 0x82A ([`ChestTransfer`], module docs):
+    /// a check answered whether it may give to the vault of the club whose world it stands in (a
+    /// member above Initiate, [`fixtures::donates`]), a gift into
+    /// the `ClubVault` its donation's Result, code 0 when given, 1 when refused (ours; the client
+    /// shows its own line for either).
+    pub(crate) fn club_chest_transfer(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        asked: ChestTransfer,
+    ) {
+        let Some(own) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        let (name, params) = match asked {
+            ChestTransfer::Check { request } => {
+                let member = self.club_world_of(session).is_ok_and(|(account, _, club)| {
+                    self.club_book().is_ok_and(|book| {
+                        let book = book.read().unwrap_or_else(PoisonError::into_inner);
+                        fixtures::donates(&book, club, account)
+                    })
+                });
+                let answer = vec![Param::Int64(request), Param::Uint(u64::from(member))];
+                (inventory::ON_CHEST_DEPOSIT_RESPONSE, answer)
+            }
+            ChestTransfer::Give {
+                request,
+                from: (from, at),
+                count,
+                into,
+            } => {
+                let given = if into == inventory::CLUB_VAULT_NAME {
+                    self.donate(store, session, None, (from, at, count))
+                } else {
+                    Err(FixtureRefusal::InternalError)
+                };
+                let (code, text) = match given {
+                    Ok(()) => (0, Vec::new()),
+                    Err(refusal) => {
+                        debug!(?refusal, "a donation refused");
+                        self.count_refused(&refusal);
+                        (1, refusal.key().as_bytes().to_vec())
+                    }
+                };
+                let result = Param::Result {
+                    code,
+                    text: libretrv_codec::Secret::new(text),
+                };
+                let answer = vec![Param::Int64(request), result];
+                (inventory::ON_TRANSFER_ITEM_RESPONSE, answer)
+            }
+        };
+        let index = inventory::CHEST_TRANSFER_INDEX;
+        let answer = protocol::net_event_message(own, name, &params, index);
+        self.deliver_frame(session, vec![answer], Delivery::Reliable);
+    }
+
+    /// Gives `count` of the Clubits in slot `at` of `from` into the club's vault, shown by the
+    /// world service `vault` when the request names it.
     fn donate(
         &mut self,
         store: &mut Store,
         session: SessionId,
-        vault: EntityId,
+        vault: Option<EntityId>,
         (from, at, count): (ContainerKind, usize, u32),
     ) -> Result<(), FixtureRefusal> {
         let (account, world, club) = self.club_world_of(session)?;
@@ -264,7 +325,7 @@ impl WorldHost {
         let held = (self.registry.inventory(session))
             .and_then(|inventory| inventory.container(from)?.get(at))
             .filter(|slot| slot.item.prefab == fixtures::CLUBIT && slot.count >= count);
-        if shown != vault || held.is_none() || count == 0 {
+        if vault.is_some_and(|vault| vault != shown) || held.is_none() || count == 0 {
             return Err(FixtureRefusal::InternalError);
         }
         let request = Request::Donate {

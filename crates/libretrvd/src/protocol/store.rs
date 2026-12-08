@@ -150,6 +150,24 @@ pub fn deal_update(entity: u64, live: bool) -> Result<RawMessage, BuildError> {
     Ok(entity_update(entity, &[run.bytes()]))
 }
 
+/// 0xA6 field 11, the player's referrals counted, which the Refer-A-Friend badge's check reads
+/// (FACT, "{0}/{1} referrals", `FUN_14060e670`, `FUN_14060a130`).
+pub const REFERRALS_FIELD: u64 = 11;
+
+/// The own entity `entity`'s update to its referrals counted, 0xA6 field 11
+/// ([`REFERRALS_FIELD`]).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn referrals_update(entity: u64, count: u32) -> Result<RawMessage, BuildError> {
+    let mut body = Body::new(STORE_COMPONENT)?;
+    body.set(REFERRALS_FIELD, Val::Int(i64::from(count)))?;
+    let mut run = UpdateBuilder::new();
+    run.push(&body);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
 /// `HandleMTXScheduledEvent ()`, on which an open store asks for its page again (FACT,
 /// `LAB_1402a2e10`).
 #[must_use]

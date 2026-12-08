@@ -52,6 +52,9 @@ pub enum Goal {
     /// `friends`: `count` friends or more (the Friends Added badge; FACT the client's own check,
     /// its FriendsList count at or above f0, `FUN_14060e390`).
     Friends { count: i64 },
+    /// `referafriend`: `count` referrals or more (the Refer-A-Friend badge; FACT the client's own
+    /// check, its 0xA6 f11 at or above f0, "{0}/{1} referrals", `FUN_14060e670`).
+    Referrals { count: i64 },
     /// `none`: met by no counter.
     None,
     /// A status trvd does not serve ([`BadgeTier::class`] names it).
@@ -94,6 +97,7 @@ impl Goal {
             },
             "entitlementunlocked" => Self::Entitlement { name: text(own, 0) },
             "friends" => Self::Friends { count: number(0) },
+            "referafriend" => Self::Referrals { count: number(0) },
             "none" => Self::None,
             _ => Self::NotServed,
         }
@@ -292,6 +296,8 @@ mod tests {
             metric(47, [1, 3, 6, 9, 18, 27])
         );
         assert_eq!(goals("allgemstats_badge"), metric(48, [1, 2, 3, 5, 7, 9]));
+        let referrals = [1, 3, 5, 10, 30].map(|count| Goal::Referrals { count });
+        assert_eq!(goals("referral_badge"), referrals);
         assert_eq!(table.unknown_rewards(), [("rampage_badge", 1, "cubits_10")]);
         // 375 badge templates; of the claims the tiers name, one is in no file.
         let file = Claims::parse(&install.read("prefabs/claim/badge.binfab").unwrap());

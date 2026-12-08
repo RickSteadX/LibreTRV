@@ -76,7 +76,7 @@ dungeons:
   elites: 2                   # the most elites at its other quest spots; ours, kept: no capture tells a quest spot's birth from an enemy spot's
   break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
   portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
-  interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart or a Shadow Tower station uses it; ours: about a loot cube's 7 (the Loot key)
+  interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; ours: about a loot cube's 7 (the Loot key); FACT their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
   skull_waves: [3, 4]         # an adventure dungeon's Cursed Skulls' waves, their mobs (libretrv_world::skulls); OBSERVED aw and na: 3 then 4 in 110 of the 122 skull quests, 3 then 3 in 11, 2 then 3 in 1
   skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem; ours, as shadow_tower.yaml's wave_reach
@@ -144,7 +144,7 @@ loot:
   notice_after_ms: 1000       # the "+n" notice goes this after the first item; OBSERVED 0.2 to 2 s; ours
   notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
   lifetime_ms: 300000         # a cube waits this long for its owner; ours: the official one is UNKNOWN
-  chest_reach: 12.0           # a player this near a chest uses it; ours
+  chest_reach: 12.0           # a player this near a chest uses it; ours (FACT the chest's CanInteract tests no range: see dungeons' interact_reach)
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
   pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
   # Magic Find on a dropped gear piece (libretrv_world::drops::magic_find): a step's chance is the looter's MagicFind
@@ -209,7 +209,7 @@ wear:
 
 # Crafting at a station (libretrv_world::crafting).
 crafting:
-  station_reach: 12.0         # a player this near a station crafts at it, trvd's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN; ours
+  station_reach: 12.0         # a player this near a station crafts at it, trvd's build reach; at up to twice it the craft is still made, and logged; ours (FACT the station's CanInteract tests no range: see dungeons' interact_reach)
 
 # A cornerstone's claim (libretrv_world::cornerstone).
 cornerstones:
@@ -275,6 +275,7 @@ land_pools:
 # UNKNOWN: the Radiant Ruins capture holds no fall out of the world (its lowest solid cell is at y 20).
 void:
   below: 0.0                  # a move reported below this height is put back where the player last stood; ours
+  below_map: 8.0              # in a minigame's world, a move this far below its map's lowest cell dies there; ours (WIKI: the maps float; the official height UNKNOWN)
   stand_slack: 0.05           # a player stands when its feet are this near a whole block height over a solid cell; OBSERVED every standing sample at a whole height
   again_after_ms: 2000        # the next rescue waits this long, while the client takes the first; ours
 
@@ -293,3 +294,10 @@ caches:
   piece_cells: 16000000       # cells of dungeon pieces read from their files, 16 bytes each, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links; ours, as the source the placements read through before the sources shared one
   column_memo_mib: 64         # encoded map columns a world keeps, the least recently read dropped past it; ours
   kept_class_columns: null    # map columns whose cell classes a world keeps for walks and stands, the least recently read dropped past it; null keeps every one (ours)
+
+# The tether groups (libretrvd's world/host/tether.rs): players near each other join one by invite.
+tether:
+  size: 8                     # players a group holds; FACT FUN_1407a8420 (a ninth gets $Tether_MaxCapacity)
+  reach: 30.0                 # blocks between an inviter and its target; FACT DAT_14135b834, 900 the square
+  declines: 2                 # refusals of one inviter that hold its next invites back ($Tether_InvitationCooldown); FACT FUN_1407a62f0
+  declines_s: 300             # how long those refusals count; ours (the exe keeps a time beside them, its span unread)

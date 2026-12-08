@@ -21,6 +21,11 @@
 //! [`Registry::resume_bait`]), and a respawn puts back what the death ended, as boosts do
 //! (`crate::boosts`).
 //!
+//! A bait used while its player holds one is asked about first ([`Registry::use_asks`]): its
+//! 0x31C names `fishingbait` as the tag of the effects it replaces, and the client then shows
+//! `$EffectConsumable_Confirm` and sends `SpawnEffects` on a Yes, `Cancel` on a No, the use
+//! waiting for it (FACT, 103-475 `0x1406a5710`, `0x140143160`, `0x140142e40`).
+//!
 //! [`EffectDetail::Other`]: libretrv_content::tables::EffectDetail::Other
 
 use std::sync::Arc;
@@ -112,6 +117,31 @@ impl Registry {
         let known = |prefab: &Prefab| content.fishing.bait(&prefab.path).is_some();
         let known = known(effect) || listed(&content.prefabs, effect).any(known);
         known.then(|| effect.path.clone())
+    }
+
+    /// Whether `session`'s player's use of its item `item` waits for its answer to the client's
+    /// question (module docs): the item's 0x31C names the tag
+    /// ([`libretrv_content::tables::ItemDef::replaces`]) of an effect its player holds.
+    #[must_use]
+    pub fn use_asks(&self, session: SessionId, item: i64) -> bool {
+        let Some(def) = self.kept_item_def(session, item) else {
+            return false;
+        };
+        let (Some(player), Ok((_, instance))) = (self.player(session), self.located(session))
+        else {
+            return false;
+        };
+        let prefabs = &self.content().prefabs;
+        let tags = |held: &crate::effects::Effect| {
+            prefabs
+                .get(&held.prefab)
+                .map_or(&[][..], |prefab| &prefab.tags[..])
+        };
+        instance
+            .sim
+            .effects
+            .on(player.entity)
+            .any(|held| tags(held).iter().any(|tag| def.replaces.contains(tag)))
     }
 
     /// The bait `session`'s player holds at `now`; `None` for none ([`HeldBait::holds`]).

@@ -165,6 +165,13 @@ pub fn club_object(
         .expect(IN_SCHEMA)
         .set(4, Val::Map(members.collect()))
         .expect(IN_SCHEMA)
+        // f8 beside f3: its world's text ID, which `/club list` shows (FACT the client reads at most
+        // five, `FUN_140590860`; INFERRED that each is f3's world's).
+        .set(
+            8,
+            Val::List(club.world_text_id.iter().cloned().map(Val::Str).collect()),
+        )
+        .expect(IN_SCHEMA)
         .set(10, Val::Map(names.collect()))
         .expect(IN_SCHEMA)
         .set(11, Val::List(ranks.collect()))
@@ -1176,6 +1183,7 @@ mod tests {
             heroes: Default::default(),
             hq_opt_out: false,
             world_name: None,
+            world_text_id: Some("zqcrew".to_owned()),
         };
         let bytes = club_object(&club, data, |account| account == master, -1_000_005);
         let view = ObjectView::parse(CLUB_CLASS, &bytes).unwrap();
@@ -1185,6 +1193,8 @@ mod tests {
         assert_eq!(view.notes(), []);
         assert_eq!(view.get(0, 0), Some(Val::I64(3)));
         assert_eq!(view.get(0, 3), Some(Val::List(vec![Val::I64(-1_000_005)])));
+        let text_id = Val::Str("zqcrew".to_owned());
+        assert_eq!(view.get(0, 8), Some(Val::List(vec![text_id])));
         assert_eq!(view.get(0, 13), Some(Val::Int(VAULT_CLUB)));
         assert_eq!(view.get(0, 19), Some(Val::List(vec![Val::I64(40)])));
         // f4 keyed by the account, each member's f2 the same id; the online bit.

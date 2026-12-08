@@ -8,6 +8,15 @@
 //! `$ObjectiveComplete` once it ended (FACT `FUN_1408299f0`). Without the quest, nothing shows in
 //! a dungeon (the owner's item 6).
 //!
+//! The name key is one the install's English holds ([`crate::WorldContent::mob_name`]): the client
+//! shows a key its language lacks as it is, "Slay the $fae_darkfae_mwarrior!" (FACT 103-475: the
+//! description `FUN_14085b270` fills in what its lookup `FUN_140829480` gives, the key itself
+//! where neither it nor its lower case is in the table). The old captures' keys matched the
+//! prefab's brain's name, else `$` and its file's name, in 362 of 456 quests (OBSERVED); but a
+//! brain's name is often an editor's label no language holds (`Yeti` on the four trog chiefs),
+//! and the names the wiki gives the bosses are the file keys' texts (WIKI: Frozen Soulstealer,
+//! Viking Bonejarl, Smoldering Dragon), so the file's key goes first.
+//!
 //! Its life (OBSERVED, the na capture's 4 ends, the forms on all 363 spawns):
 //! - It comes with its dungeon's first waking ([`crate::dungeon_runs`]): its cell its boss's spot,
 //!   its region a lair's 35.2-block cylinder round it, a large dungeon's boss's the dungeon's box,
@@ -209,13 +218,7 @@ impl Instance {
         let objective = match quarry.foe {
             Foe::Boss(kind, born) => {
                 let boss = self.content().data.mob(kind).prefab.clone();
-                let named = self.content().mob_prefab(kind);
-                let named = named.and_then(|prefab| prefab.name.clone());
-                // The prefab's brain's name key, else `$` and its file's name (OBSERVED: the
-                // official quests' name keys were so in 362 of 456).
-                let base = boss.rsplit('/').next().unwrap_or(&boss);
-                let name = named.filter(|name| !name.is_empty());
-                let name = name.unwrap_or_else(|| format!("${base}"));
+                let name = self.content().mob_name(kind, role == QuestRole::Boss);
                 Objective::Kill {
                     boss,
                     name,

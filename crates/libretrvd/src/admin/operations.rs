@@ -13,7 +13,6 @@ use serde_json::Value;
 use tracing::info;
 
 use super::{Backend, JobError, audit, existing, label, timestamp};
-use crate::world::host::{AdHoc, GiftRefusal};
 
 impl Backend {
     /// Refused while `id` has a session (a login, a player in a world or a puppet), whose state
@@ -259,13 +258,10 @@ impl Backend {
         actor: Actor,
         params: GrantAllParams,
     ) -> Result<Value, AdminError> {
-        let text = params.text.as_deref().unwrap_or("GiftFromOperationsTeam");
-        if !crate::protocol::GIFT_TEXTS.contains(&text) {
-            let texts = crate::protocol::GIFT_TEXTS.join(", ");
-            return Err(AdminError::invalid_params(format!(
-                "text must be one of {texts}"
-            )));
-        }
+        let items = (params.items.iter())
+            .map(|stack| (stack.item.as_str().to_owned(), stack.count))
+            .collect();
+        let adhoc = super::adhoc_gift(items, params.text.as_deref(), "GiftFromOperationsTeam")?;
         let days = params.days.unwrap_or(GIFT_DAYS_DEFAULT);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -273,24 +269,14 @@ impl Backend {
                 i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
             });
         let expires = now + i64::from(days) * 86_400_000;
-        let adhoc = AdHoc {
-            items: (params.items.iter())
-                .map(|stack| (stack.item.as_str().to_owned(), stack.count))
-                .collect(),
-            text: format!("$AdHocClaim_{text}"),
-        };
-        let note = format!("{} stack(s), {text}, {days} day(s)", adhoc.items.len());
+        let note = format!(
+            "{} stack(s), {}, {days} day(s)",
+            adhoc.items.len(),
+            adhoc.text
+        );
         let gifts = self
             .world(move |store, host| {
-                let row = host
-                    .gift_row(&adhoc, expires)
-                    .map_err(|refusal| match refusal {
-                        GiftRefusal::Store(error) => JobError::Store(error),
-                        GiftRefusal::NoItem => JobError::Items(
-                            libretrv_world::inventory::InventoryRefusal::UnknownItem,
-                        ),
-                        refusal => JobError::Refused(refusal.to_string()),
-                    })?;
+                let row = host.gift_row(&adhoc, expires)?;
                 let accounts = store.accounts().list()?;
                 let mut gifts: Vec<(AccountId, libretrv_store::ClaimRow)> = (accounts.iter())
                     .filter(|account| account.allowed)

@@ -645,6 +645,7 @@ fn the_login_notices_follow_the_official_order() {
         glyph: 12_345_678,
         name: "Tester",
         named: false,
+        created_ms: Some(1_796_700_000_000),
         world: &world,
         clubs: &[],
         muted: [false; 2],
@@ -680,6 +681,12 @@ fn the_login_notices_follow_the_official_order() {
     let body = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().body.0;
     assert_eq!(hex(&body(&frames[0][0])), "03 03 0f");
     assert_eq!(hex(&body(&frames[0][1])), "01 12 01 0f");
+    // NM_USERNAME f1: when the account was made, Unix ms, which picks its global chat channel.
+    let nm = wire::NetNm::from_raw(&frames[1][0]).unwrap();
+    let wire::NetNmInner::NmUsername(user) = nm.inner().unwrap() else {
+        panic!("not NM_USERNAME");
+    };
+    assert_eq!(user.unknown_1, Some(1_796_700_000_000));
     let channels: Vec<(String, Option<String>)> = frames[3][..2]
         .iter()
         .map(|message| {

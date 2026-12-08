@@ -10,8 +10,8 @@
 //! | `TakeFrom` | the target container's index | (i64 source entity, int slot, int count, int source container index, int requester, int target slot or −1) | [`InventoryRequest::Give`] |
 //! | `TrashItem` | the container's index | (int slot, int count) | [`InventoryRequest::Trash`] |
 //! | `ReorderAndCleanUp` | the container's index | (int first, int end, list of (int slot, i64 entity)) | [`InventoryRequest::Sort`] |
-//! | `GiveTo` into the Escrow | the source container's index, or 8 (the player inventory) with a global slot | (i64 own entity, int slot, int count, int 113, int 30, int −1) (FACT, `FUN_1402a01d0`) | [`Asked::Escrow`], [`EscrowMove::In`] |
-//! | `GiveTo` or `TakeFrom` out of the Escrow | `GiveTo`'s 113, or `TakeFrom` naming 113 as its source | as above | [`Asked::Escrow`], [`EscrowMove::Out`] |
+//! | `GiveTo` into the Escrow | 8 (the player inventory) with a global slot (FACT: the trade window sends it on the player's own inventory, `FUN_1402a01d0`); a container's index with its local slot is read too | (i64 own entity, int slot, int count, int 113, int 30, int −1) (FACT, `FUN_1402a01d0`) | [`Asked::Escrow`], [`EscrowMove::In`] |
+//! | `GiveTo` or `TakeFrom` out of the Escrow | `TakeFrom` on 8 naming 113 as its source (FACT `FUN_1402a0410`, the window's drag out); `GiveTo` on 113 is read too | as above | [`Asked::Escrow`], [`EscrowMove::Out`] |
 //! | `SetQuickSlot` | 47, the quick slots | (int mode, int index, int global slot) | [`InventoryRequest::QuickSlot`] |
 //! | `SetUIShownSlots` | 8, the player inventory | (int 0, int 55 or −1, int container index) | none: the official server never answered it (OBSERVED, section 3.7) |
 //! | `Expand` | 8 | (int) | none: bag expansions are not served, every bag being at its largest |
@@ -54,6 +54,97 @@ pub(crate) const EXPAND: &str = "Expand";
 /// The player inventory's registry index, by which a request names an item with a global slot
 /// (FACT, `FUN_1408d5060`; `SetUIShownSlots`' field 4).
 const PLAYER_INVENTORY: i64 = 8;
+
+/// `CheckChestDepositInternal (i64 request, string)`: whether the player may give into the club
+/// vault, which the donation box's window asks before its prompt (FACT, 103-475 `0x14016c950`;
+/// 103-457 `FUN_140160f70`).
+pub(crate) const CHECK_CHEST_DEPOSIT_INTERNAL: &str = "CheckChestDepositInternal";
+/// `TransferItemInternal (i64 request, string source, string target, int slot, int count, int
+/// target slot)`: a stack given from the inventory named `source` into the one named `target`,
+/// the club vault's donation (FACT, 103-457 `FUN_14015fa80`, `FUN_140161400`).
+pub(crate) const TRANSFER_ITEM_INTERNAL: &str = "TransferItemInternal";
+/// The answer to [`CHECK_CHEST_DEPOSIT_INTERNAL`], `(i64 request, bool)`: true opens the
+/// prompt "Donate how many Clubits?", false nothing (FACT, 103-475 `0x14016cd80`).
+pub(crate) const ON_CHEST_DEPOSIT_RESPONSE: &str = "OnChestDepositResponse";
+/// The answer to [`TRANSFER_ITEM_INTERNAL`], `(i64 request, Result)`: code 0 shows
+/// `$ClubVault_Added_Message` with the count, any other `$ClubVault_Donation_Invalid` (FACT,
+/// 103-475 `0x14016bdd0`); the Result's text is not shown.
+pub(crate) const ON_TRANSFER_ITEM_RESPONSE: &str = "OnTransferItemResponse";
+/// The chest transfer component 0x82A's index, field 4 of the events above: the player's own
+/// (FACT, the component schema; `FUN_14015fa80` takes it off the source inventory's entity).
+pub(crate) const CHEST_TRANSFER_INDEX: u32 = 1045;
+/// The club vault inventory's name, [`TRANSFER_ITEM_INTERNAL`]'s target (FACT, 103-475: the name
+/// getter at +0x1B8 of the vault's vtable returns it).
+pub(crate) const CLUB_VAULT_NAME: &str = "ClubVault";
+
+/// The events of the chest transfer component.
+pub(crate) const CHEST_TRANSFER_EVENTS: [&str; 2] =
+    [CHECK_CHEST_DEPOSIT_INTERNAL, TRANSFER_ITEM_INTERNAL];
+
+/// A chest transfer event ([`chest_transfer`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChestTransfer {
+    /// May the player give into the vault?
+    Check {
+        /// The request, which the answer names.
+        request: i64,
+    },
+    /// `count` of the stack in slot `at` of `from` given into the inventory named `into`.
+    Give {
+        /// The request, which the answer names.
+        request: i64,
+        /// The source container and slot.
+        from: (ContainerKind, usize),
+        /// How many.
+        count: u32,
+        /// The target inventory's name.
+        into: String,
+    },
+}
+
+/// The registry index of the player's inventory named `name` (each class's name getter at
+/// vtable +0x1B8, FACT, docs/research/protocol-map/components.md), the player inventory's for
+/// `PlayerInventory`, whose slot is a global one; `None` for any other, and for `PersonalChest`,
+/// the name of all six chests (ours: refused rather than guessed).
+fn container_named(name: &str) -> Option<i64> {
+    let kind = match name {
+        "PlayerInventory" => return Some(PLAYER_INVENTORY),
+        "AdventureInventory" => ContainerKind::Adventure,
+        "BuildInventory" => ContainerKind::Build,
+        "CurrencyInventory" => ContainerKind::Currency,
+        "GeodeInventory" => ContainerKind::Geode,
+        "DiscoveryInventory" => ContainerKind::Discovery,
+        "GemInventory" => ContainerKind::Gems,
+        "OverflowInventory" => ContainerKind::Overflow,
+        _ => return None,
+    };
+    Some(i64::from(kind.index()))
+}
+
+/// Reads a chest transfer event `name` with `params` ([`CHEST_TRANSFER_EVENTS`]); `None` when it
+/// is not in its layout or its source is no inventory of the player's that a stack leaves.
+pub(crate) fn chest_transfer(name: &str, params: &[Param]) -> Option<ChestTransfer> {
+    let int = |at: usize| params.get(at).and_then(Param::as_i64);
+    let text = |at: usize| {
+        let bytes = params.get(at)?.as_text()?;
+        String::from_utf8(bytes.to_vec()).ok()
+    };
+    match (name, params.len()) {
+        (CHECK_CHEST_DEPOSIT_INTERNAL, 2) => Some(ChestTransfer::Check {
+            request: int(0).filter(|_| text(1).is_some())?,
+        }),
+        (TRANSFER_ITEM_INTERNAL, 6) => {
+            let source = container_named(&text(1)?)?;
+            Some(ChestTransfer::Give {
+                request: int(0)?,
+                from: item_place(source, int(3)?)?,
+                count: u32::try_from(int(4)?).ok()?,
+                into: text(2)?,
+            })
+        }
+        _ => None,
+    }
+}
 
 /// The events this module reads.
 pub(crate) const INVENTORY_EVENTS: [&str; 8] = [
@@ -136,8 +227,8 @@ pub(crate) enum Unread {
 }
 
 /// The container and local slot a request names an item of the player's by: a container index
-/// with its local slot, or the player inventory's (8) with a global slot (the client's form is
-/// unread, so both are taken; an Escrow offer's and a listing's alike).
+/// with its local slot, or the player inventory's (8) with a global slot (FACT for an Escrow
+/// offer, G1; both are taken, a listing's alike).
 #[must_use]
 pub(crate) fn item_place(index: i64, slot: i64) -> Option<(ContainerKind, usize)> {
     match index {

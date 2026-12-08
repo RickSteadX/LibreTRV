@@ -16,10 +16,11 @@ tracked: golden_thread
 # (OBSERVED 35 to 38 objectives at each entry). trvd runs these, the expertise threads of the Quests
 # tab (each opens with a nameless gate on a golden-thread step; their NPCs show by the client's own
 # `personalobjective` gates on 0x23A f8, FACT), and the other hidden tip threads (FACT,
-# hidden_badge_thread). Left out (blocked): expertise_tinyquest and hidden_tinyquest_slot_*, as trvd
-# serves no tiny quests; geodian_thread, geodian_phase2_thread and depths_adventure_thread, which wait
-# for captures; welcome_back_questline, owner decision 4.
-threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank,
+# hidden_badge_thread), and welcome_back_questline: every account holds its nameless first step, which
+# a return after data/welcome_back.yaml's absence completes (trvd's `welcome_back`). Left out (blocked):
+# expertise_tinyquest and hidden_tinyquest_slot_*, as trvd serves no tiny quests; geodian_thread,
+# geodian_phase2_thread and depths_adventure_thread, which wait for captures.
+threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank, welcome_back_questline,
   expertise_fishing, expertise_building, expertise_cranny, expertise_fluxion, expertise_gearcrafting,
   expertise_gems, expertise_marketplace, expertise_martialarts, expertise_mysticism, expertise_prestige,
   expertise_starchart, expertise_tomes,
@@ -102,6 +103,10 @@ auto_complete:
   - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
   - {step: expertise_gems_43, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
   - {step: expertise_gems_44, src: "ours: a Class Gem Key, used at the Everdark's vault"}
+  # Welcome Back's three steps trvd cannot move: no delves, no tiny quests, PvP only by an admin's match.
+  - {step: welcome_back_delve, src: "ours: Complete 3 Delve Floors"}
+  - {step: welcome_back_pvp, src: "ours: Finish a PVP Game"}
+  - {step: welcome_back_tinyquest, src: "ours: Complete 3 Tiny Quests"}
 
 # The world entities whose interaction the official server left unanswered, beside every `scriptable`
 # NPC (the Qubesly, the hub's pizza): a step that names one completes from the begin, and trvd cancels
@@ -134,9 +139,11 @@ unanswered:
 # The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a spawn of
 # its prefab, and the client shows it while its requirements pass (FACT 0x1DE on each prefab: Qubesly
 # 01 until 03 done, 02 from 03 to 09, 03 from 09 to 16, 04 from 16 to 19_equipped, 05 from
-# 19_equipped; the arrows from 00 to 01). Places OBSERVED in the October hub trvd serves, which holds
-# all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the November hub (conn 8), its height
-# the October hub's floor at its column plus the 0.001 every hub NPC stands above it (ours).
+# 19_equipped; the arrows from 00 to 01; Gemsly from golden_thread_22_quest done until
+# expertise_gems_01b done, his purple "!" (0x3DC) while 01b is not done). Places OBSERVED in the
+# October hub trvd serves, which holds all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the
+# November hub (conn 8), its height the October hub's floor at its column plus the 0.001 every hub NPC
+# stands above it (ours). The December hub holds all but Qubesly 04 too.
 hub_npcs:
   - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 0.0, src: OBSERVED}
@@ -146,3 +153,4 @@ hub_npcs:
   - {prefab: npc/hub/arrow_horizontal, at: [53.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/gemsly_scriptable_01, at: [64.5, 85.001, 33.5], yaw: 0.0, src: OBSERVED}

@@ -9,6 +9,7 @@
 //! | 91 | Instrument | the value becomes `(value + 1) % 19` | FACT `FUN_14055e8e0` |
 //! | 92 | Numbers | the value becomes `(value + 1) % 10` | FACT `FUN_14055f890` |
 //! | 94 | LED | bits 16-17 swap 0 and 1, 2 and 3 | FACT `FUN_14055cc00` |
+//! | 121 | Monorail track | a switch piece's value becomes the next of its ring of data/building_blocks.yaml | FACT `FUN_140581ba0` |
 //!
 //! The new word is the cell's own from then on ([`Instance::write_word`]), told to every player
 //! present (INFERRED: `InteractWithBlock` was never captured, so the official answer is unseen;
@@ -26,6 +27,7 @@ use crate::events::{BlockChange, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::guard::{self, EditCause};
 use crate::instance::Instance;
+use crate::worldgen::MATERIAL_BITS;
 
 /// The Music Note block's kind.
 pub const MUSIC_NOTE: u16 = 90;
@@ -35,9 +37,6 @@ pub const INSTRUMENT: u16 = 91;
 pub const NUMBERS: u16 = 92;
 /// The LED block's kind.
 pub const LED: u16 = 94;
-
-/// The value bits of a cell's data word, wire bits 0 to 23.
-const VALUE: u32 = 0x00FF_FFFF;
 
 /// The Music Note's next pitch by its value, 0 to 71: the first int of each of the 72 entries of
 /// 0x20 bytes at 0x1413501F4 (FACT, static data of the 457 exe; INFERRED the same in 475).
@@ -51,8 +50,8 @@ pub const NEXT_PITCH: [u32; 72] = [
 /// kind no press changes.
 #[must_use]
 pub fn pressed(kind: u16, data: u32) -> Option<u32> {
-    let value = data & VALUE;
-    let with_value = |value: u32| (data & !VALUE) | value;
+    let value = data & MATERIAL_BITS;
+    let with_value = |value: u32| (data & !MATERIAL_BITS) | value;
     match kind {
         MUSIC_NOTE => {
             let pitch = NEXT_PITCH[value.min(71) as usize];
@@ -63,7 +62,7 @@ pub fn pressed(kind: u16, data: u32) -> Option<u32> {
         INSTRUMENT => Some(with_value((value + 1) % 19)),
         NUMBERS => Some(with_value((value + 1) % 10)),
         LED => Some(data ^ 0x0001_0000),
-        _ => None,
+        _ => crate::building_blocks::switched(kind, data),
     }
 }
 

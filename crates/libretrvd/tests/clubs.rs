@@ -590,6 +590,25 @@ async fn said(conn: &mut Client) -> (String, String, String) {
     }
 }
 
+/// A sets the Member rank's permission `p` of `club` `on`, then its Listen off and on: B's
+/// channel leave and join tell that the change is in.
+async fn member_permission(a: &mut Player, b: &mut Player, club: i64, (p, on): (i64, u64)) {
+    for (p, on) in [(p, on), (25, 0), (25, 1)] {
+        let params = [
+            Param::Int64(club),
+            Param::Int(3),
+            Param::Int(p),
+            Param::Uint(on),
+        ];
+        a.world
+            .send(&window(a.entity, "SetRankPermission", &params))
+            .await;
+    }
+    let channel = club_channel_name(libretrv_world::clubs::ClubId(club));
+    assert_eq!(club_channel(&mut b.as_conn).await, (channel.clone(), None));
+    assert_eq!(club_channel(&mut b.as_conn).await.0, channel);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_club_line_reaches_members_with_listen() {
     let harness = Harness::start_with(Options {
@@ -625,6 +644,24 @@ async fn a_club_line_reaches_members_with_listen() {
     let heard = ("Zqa".to_owned(), "hello crew".to_owned(), channel.clone());
     assert_eq!(said(&mut b.as_conn).await, heard);
     assert_eq!(said(&mut a.as_conn).await, heard);
+
+    // Without Speak, B's line goes nowhere; given Speak again, the same line goes, no repeat
+    // of one never relayed (`crate::chat_spam`).
+    member_permission(&mut a, &mut b, club, (2, 0)).await;
+    b.as_conn.send(&chat_line_on("hi crew", &channel)).await;
+    loop {
+        let message = b.as_conn.expect(wire::NetNm::TYPE_ID).await;
+        assert_eq!(parse_player_line(&message), None, "B's line went");
+        if let Some(text) = libretrvd::reading::parse_system_line(&message) {
+            assert_eq!(text, "$ClubCommand_InsufficientPrivileges");
+            break;
+        }
+    }
+    member_permission(&mut a, &mut b, club, (2, 1)).await;
+    b.as_conn.send(&chat_line_on("hi crew", &channel)).await;
+    let heard = ("Zqb".to_owned(), "hi crew".to_owned(), channel.clone());
+    assert_eq!(said(&mut a.as_conn).await, heard);
+    assert_eq!(said(&mut b.as_conn).await, heard);
 
     // A Member's rank loses Listen: B is taken out of the channel and hears A no more.
     let deaf = [

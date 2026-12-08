@@ -144,6 +144,7 @@ async fn the_server_lists_its_commands_and_answers_whispers_replies_and_say() {
             "respawn",
             "kick",
             "region",
+            "redeem",
             "chaosfactor"
         ]
     );

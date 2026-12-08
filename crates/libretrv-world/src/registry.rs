@@ -34,14 +34,14 @@ use tracing::{debug, error, info, warn};
 use crate::ability_entities::NO_LOOT;
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
-use crate::columns::COLUMN_EDGE;
+use crate::columns::{COLUMN_EDGE, material_cell};
 use crate::combat::{Dice, EngineMelee, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone::{self, Content, CornerstoneSettings, LOT_DIMS, PlacedCornerstone, Saving};
 use crate::cornerstone_file::LotBuild;
 use crate::crafting::Crafting;
 use crate::error::{CornerstoneRejection, RejectReason, WorldError};
-use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId};
+use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::garden::{self, GardenEntry};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::{EditCause, EditTarget, Protection};
@@ -63,6 +63,7 @@ use crate::terrain::FlatTerrain;
 use crate::tower::Portal;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
+use crate::worldgen::MATERIAL_BITS;
 use crate::worlds::{RECIPE_VERSION, Recipe, TierRefusal, TierWorld, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
@@ -3538,6 +3539,15 @@ impl Registry {
         Ok(applied)
     }
 
+    /// `session`'s player chose the block of its build bag slot `at` to place, or put it away
+    /// (`None`, leaving build mode): the block its mount lays where it lays the chosen one
+    /// (`Registry::lay_chosen`).
+    pub fn choose_block(&mut self, session: SessionId, at: Option<usize>) {
+        if let Some(player) = self.player_mut(session) {
+            player.chosen_block = at;
+        }
+    }
+
     /// `session`'s player builds, with the framework item `item` of its build bag placed at `pos`,
     /// the framework whose blocks are `cells` ([`crate::frameworks`]): one `item` leaves the bag
     /// when a block was placed, and the wear of each cell it changed ends. What the players are
@@ -5122,6 +5132,7 @@ impl Registry {
             events.extend(self.land_catches(world, now));
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
+            events.extend(self.lay_chosen(world));
         }
         events.extend(self.craft_resets(now));
         events.extend(self.craft_due(now));
@@ -5183,6 +5194,57 @@ impl Registry {
             || !self.pending_saves.is_empty()
             || !self.unsaved_items.is_empty()
             || self.chests.is_unsaved()
+    }
+
+    /// The cells `world`'s converters of the chosen block laid this tick, each placed by its
+    /// player as it places a block of its build bag ([`Registry::place_held_block`]): the block's
+    /// material value under the converter's turn and flags (as trvd's building tool keeps the
+    /// material's value under its own bits), the item's placement rules checked first
+    /// ([`crate::placement_rules`]), one of the chosen item spent, and its player told too, its
+    /// client having placed nothing (the prefab is the server's, `UseServerPrefab`); a refused
+    /// cell lays nothing, and an empty bag stops it.
+    fn lay_chosen(&mut self, world: WorldId) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for laying in std::mem::take(&mut instance.laying) {
+            let session = laying.session;
+            let Some(player) = self.player(session) else {
+                continue;
+            };
+            let bag = player.inventory.container(ContainerKind::Build);
+            let chosen = player.chosen_block.and_then(|at| bag?.get(at));
+            let Some(item) = chosen.map(|slot| slot.item.prefab.clone()) else {
+                continue;
+            };
+            let Some(id) = self.content.blocks.item_block(&item) else {
+                continue;
+            };
+            let material = self.content.blocks.material(id);
+            let Some(cell) = material.and_then(material_cell) else {
+                continue;
+            };
+            let rules = (self.content.items.get(&item)).map_or(0, |def| def.placement_rules);
+            if let Some(rule) = self.placement_refusal(session, laying.pos, rules) {
+                debug!(rule, "a chosen block refused by its placement rules");
+                continue;
+            }
+            let word = (cell.data & MATERIAL_BITS) | (laying.bits & !MATERIAL_BITS);
+            let word = (word != cell.data).then_some(word);
+            let block = Block::Palette(id);
+            match self.place_held_block(session, laying.pos, block, &item, word) {
+                Ok(applied) => {
+                    if let Some(change) = applied.change {
+                        let own = WorldEvent::BlocksChanged(vec![change]);
+                        events.push(Outgoing::new(session, own));
+                    }
+                    events.extend(applied.events);
+                }
+                Err(refusal) => debug!(?refusal, "a chosen block not laid"),
+            }
+        }
+        events
     }
 
     /// The standing cornerstones' gardens grown to the wall clock at `now` (crate::garden), once
@@ -6022,7 +6084,12 @@ impl Registry {
                 progress: player.progress,
                 subclasses: player.subclasses,
                 inventory: player.inventory,
-                stats: player.stats,
+                // Its rescaler stays behind, as its client's stats component does.
+                stats: {
+                    let mut stats = player.stats;
+                    stats.rescale(None);
+                    stats
+                },
                 unbound: player.unbound,
                 // A transfer within the registry moves no client (trvd's world change is a
                 // leave and a join).
@@ -6349,6 +6416,16 @@ impl Registry {
         self.instances.get(&world).map_or(entity, |instance| {
             crate::ability_entities::root_of(&instance.sim.ents, entity)
         })
+    }
+
+    /// Sets the block-entity body of the cell at `pos` of `world` to `body` while the world is
+    /// loaded: every column sent after carries it (`minigame::SetBodies`). Whether the
+    /// world is loaded.
+    pub fn set_body(&mut self, world: WorldId, pos: BlockPos, body: Arc<[u8]>) -> bool {
+        let instance = self.instances.get_mut(&world);
+        instance
+            .map(|instance| instance.set_bodies.set(pos, body))
+            .is_some()
     }
 
     /// Puts `session`'s player on the side `side` of a PvP match, or on none: its team's players

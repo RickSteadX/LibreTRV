@@ -69,7 +69,8 @@ everywhere.
    yourself must carry the host's name or IP in its subjectAltName (OBSERVED, spike S0).
 3. `trvd auth kit --out DIR` writes the kit: the two scripts, `libre-server.cfg` and, once the key
    exchange's key exists, `server.pem`. Hand the folder to your players.
-4. Sign-up: `trvctl invite create --uses N --days D`; hand the code to the player. To let anyone
+4. Sign-up: `trvctl invite create --uses N --days D`; hand the code to the player (`--inviter
+   ACCOUNT` counts its sign-ups toward that player's Refer-A-Friend badge). To let anyone
    in, set `trvctl auth signup open` or `auth.signup: open`; `off` lets nobody new in. To hold
    each sign-up for your approval, add `--approval on` or set `auth.approval: true`; it shows in
    `trvctl account pending` as `signup-<id>`. A sign-up not finished within
