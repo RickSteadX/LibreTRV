@@ -1852,6 +1852,20 @@ impl HubEntry {
         self.with_respawn_rule(kind, RESPAWN_RULE, &body.encode())
     }
 
+    /// The entry with `body` in place of the component `wire` of the service `name`, the rest
+    /// as captured (a delve's empty portalservice, D4).
+    #[must_use]
+    pub fn with_service_component(mut self, name: &str, wire: u64, body: &[u8]) -> Self {
+        for service in &mut self.services {
+            if service.part.name.as_deref() == Some(name)
+                && let Some(swapped) = with_component(service, wire, body)
+            {
+                *service = swapped;
+            }
+        }
+        self
+    }
+
     /// The entry with its respawn service made the one `kind` names, its rule the component
     /// `wire` of `body` in the place of the hub's ([`HubEntry::with_respawn`]; a coin game's rule
     /// is another component, OBSERVED).

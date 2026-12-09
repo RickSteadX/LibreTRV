@@ -2745,11 +2745,14 @@ impl Sim {
                 continue;
             }
             let application = self.apply((id, caster, source), path, Via::Applier, now);
-            // Its own adds go in its spawn.
+            // Its own adds go in its spawn, and its scales' starts with them, its prefab's shape
+            // (crate::effects's `scale`).
             events.extend(application.events.into_iter().filter(|out| {
                 !matches!(
                     out.event,
-                    WorldEvent::EffectAdded { holder, .. } | WorldEvent::EffectRefreshed { holder, .. }
+                    WorldEvent::EffectAdded { holder, .. }
+                        | WorldEvent::EffectRefreshed { holder, .. }
+                        | WorldEvent::Reshaped { entity: holder, .. }
                         if holder == id
                 )
             }));

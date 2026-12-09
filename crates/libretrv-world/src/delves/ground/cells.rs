@@ -1,6 +1,6 @@
 //! The ground's cells (D1a; gap-1-4 §2, gap-2-12 §2-3 and §7-8, gap-2-7 §3-4): a column made of
 //! the filler (stone below y 50, void air above), the region's placements in chain order (the later
-//! write wins), their markers, and the light; the chunk word and byte; the block tier; the light of
+//! write wins, with the bodies of its cells), their markers, and the light; the chunk word and byte; the block tier; the light of
 //! a dug cell.
 
 use libretrv_content::kiwi::{Anchor, Cell};
@@ -134,6 +134,16 @@ pub(super) fn column(ground: &DelveGround, origin: [i32; 2]) -> Result<ColumnDat
                             let i = index(x, wy as usize, z);
                             cells[i] = cell;
                             written[i] = true;
+                            // Its body goes with it; a later room's cell takes an earlier's.
+                            match placement.body_at([wx, wy, wz]) {
+                                Some(body) => {
+                                    bodies.insert((x, z, wy), body.to_vec());
+                                }
+                                None if !bodies.is_empty() => {
+                                    bodies.remove(&(x, z, wy));
+                                }
+                                None => {}
+                            }
                         }
                     }
                 }

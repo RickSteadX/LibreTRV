@@ -11744,6 +11744,49 @@ fn a_pick_applies_one_entry_by_weight_and_a_refused_one_brings_nothing() {
     }
 }
 
+/// A mob's own 0x226 with a told shape (a 0x2C) is held and told, in f1, until the next tick,
+/// its pick applied all the same (OBSERVED delves conn 10: `viking_dino_delve_chancetoapply`,
+/// added in its mob's activation and removed in the next frame, 39-41 ms on); a player's is not
+/// told.
+#[test]
+fn a_mobs_shown_pick_is_told_until_the_next_tick() {
+    let mut pick = picks(URN_PICK, &[(POT_BLAST, 1.0)]);
+    pick.components.push(0x2C);
+    let (mut rig, alice, mob) = urn_rig(vec![pick, blast(POT_BLAST, 1.0, 100)]);
+    rig.tick(40);
+    let key = prefab_key(URN_PICK);
+    let applied = rig.outside(40, |instance, now| {
+        let mob_own = instance.apply_effect((mob, mob, None), URN_PICK, Via::Applier, now);
+        let player = instance.apply_effect((alice, alice, None), URN_PICK, Via::Applier, now);
+        (mob_own, player)
+    });
+    let added = |events: &[Outgoing]| -> Vec<(EntityId, EntityId, EffectMap)> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EffectAdded {
+                    holder,
+                    effect,
+                    prefab,
+                    map,
+                    ..
+                } if *prefab == key => Some((*holder, *effect, *map)),
+                _ => None,
+            })
+            .collect()
+    };
+    let [(holder, effect, map)] = added(&applied.0)[..] else {
+        panic!("{:?}", applied.0);
+    };
+    assert_eq!((holder, map), (mob, EffectMap::F1));
+    assert!(added(&applied.1).is_empty());
+    let removed = |events: &[Outgoing]| {
+        to(events, 1).into_iter().any(
+            |event| matches!(event, WorldEvent::EffectRemoved { effect: gone, .. } if *gone == effect),
+        )
+    };
+    assert!(removed(&rig.tick(80)));
+}
+
 /// A forced pick brings its chickens, its ring of bombs or its big pot.
 #[test]
 fn a_forced_pick_brings_its_chickens_its_ring_of_bombs_or_its_big_pot() {

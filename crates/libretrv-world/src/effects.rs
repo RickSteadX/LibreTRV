@@ -21,7 +21,8 @@
 //!   first tick at or past it (FACT `FUN_140792c10`; the end OBSERVED 103-463 capture:
 //!   the World Ender's bomb came 1.01 s after its delay's add, its base f4 1 and its s1.f10 1.5, 3
 //!   of 3).
-//! - Not held: a 0x226, one entry by weight (FACT `FUN_140797330`), and a 0x2A6, the effect of one
+//! - Not held: a 0x226, one entry by weight (FACT `FUN_140797330`), but a mob's with a told shape
+//!   held and told for a tick (OBSERVED, `TOLD_TICK`), and a 0x2A6, the effect of one
 //!   listener by weight (FACT `FUN_140797620`; `listener`); a 0x236, its s1.f0 once (FACT
 //!   `FUN_140703910`); a 0x220, its holder's removal set anew (FACT `FUN_1406ed7f0`).
 //! - A copy from the same caster refreshes as its base's [`libretrv_content::tables::Refreshes`] lets;
@@ -175,6 +176,11 @@ const ATTACHMENTS: u64 = 0x16A;
 /// 0.079 to 0.083 s after their adds, 32 of 32, the Hydrakken's rampage splitter 0.076 s on and
 /// the Dreadnought's blast splitter 0.080 s on, both in f0; the margin ours).
 const TOLD_HOLD: Duration = Duration::from_millis(60);
+
+/// How long a mob's 0x226 with a told shape is held: one tick, as it goes at the first tick past
+/// half of one (OBSERVED delves conn 10: `viking_dino_delve_chancetoapply`, whose 0x2C shows it,
+/// added in each monolith pack mob's activation and removed in the next frame, 39-41 ms on).
+const TOLD_TICK: Duration = Duration::from_millis(20);
 
 /// How near its end a holder is already due, which a 0x220 leaves as it is (FACT `FUN_1406ed7f0`,
 /// 1.19 × 10⁻⁷ s).
@@ -494,6 +500,14 @@ pub struct EffectStore {
     /// found its cooldown running, so it applies its s1 at the next tick, and how many of its
     /// player's cooldown starts and completions came before it (`kinds`).
     watches: Vec<(EntityId, bool, usize)>,
+    /// The scales by health (0x2BC) added since the effects' last tick, whose factor is first
+    /// checked at the next (`scale`).
+    growing: Vec<EntityId>,
+    /// How many apply steps are under way, one inside another (`Sim::apply_step`).
+    applying: u32,
+    /// What the 0x2BC starts of the applies under way rewrote of their holders' sizes, told when
+    /// the outermost ends (`scale`).
+    reshaped: Vec<Outgoing>,
 }
 
 impl EffectStore {
@@ -862,19 +876,10 @@ impl Sim {
     }
 }
 
-/// The start of `path`'s cooldown in `cooldowns` for `seconds` with one charge, silent when
-/// `tags` hold [`SILENT`] ([`Cooldowns::start`]).
-fn start_one(
-    cooldowns: &mut Cooldowns,
-    path: &str,
-    seconds: f32,
-    tags: &[String],
-) -> Option<Started> {
-    let sound = if has_tag(tags, SILENT) {
-        ""
-    } else {
-        START_SOUND
-    };
+/// The start of `path`'s cooldown in `cooldowns` for `seconds` with one charge, without its ready
+/// sound when `silent` ([`Cooldowns::start`]).
+fn start_one(cooldowns: &mut Cooldowns, path: &str, seconds: f32, silent: bool) -> Option<Started> {
+    let sound = if silent { "" } else { START_SOUND };
     cooldowns.start(path, f64::from(seconds), "", sound, 1, NO_REDUCTION)
 }
 
@@ -1069,8 +1074,27 @@ impl Sim {
         application
     }
 
-    /// One apply's step (module docs), recursing through intercepts and 0x5C lists.
+    /// One apply's step (module docs), recursing through intercepts and 0x5C lists; the outermost
+    /// tells at its end what the 0x2BC starts under it rewrote (`scale`).
     fn apply_step(
+        &mut self,
+        ask: Ask,
+        prefab: &str,
+        via: Via,
+        now: Instant,
+        depth: u8,
+        out: &mut Application,
+    ) {
+        self.effects.applying += 1;
+        self.apply_step_in(ask, prefab, via, now, depth, out);
+        self.effects.applying -= 1;
+        if self.effects.applying == 0 {
+            out.events.append(&mut self.effects.reshaped);
+        }
+    }
+
+    /// [`Sim::apply_step`]'s own work.
+    fn apply_step_in(
         &mut self,
         ask: Ask,
         prefab: &str,
@@ -1161,7 +1185,17 @@ impl Sim {
                 return;
             }
             EffectDetail::Random(random) => {
-                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
+                // A mob's with a shape the players see is held, and told, for a tick (module
+                // docs).
+                if shows(found) && self.ents.brain.contains_key(&ask.caster) {
+                    let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                    if let Some(added) = self.effects.get_mut(id) {
+                        added.end = Some(now + TOLD_TICK);
+                    }
+                    self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
+                } else {
+                    self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
+                }
                 if let Some(entry) = self.pick_entry(random) {
                     self.apply_step(ask, entry, Via::Hit, now, depth + 1, out);
                 }
@@ -1456,19 +1490,20 @@ impl Sim {
                 | Outcome::Timed
         );
         if lands {
-            self.cool(holder, &step.prefab, found, now, &mut out.events);
+            self.cool(holder, (&step.prefab, found), now, true, &mut out.events);
         }
         out.steps.push(step);
     }
 
     /// The start at `now` of `holder`'s cooldown of the path `key` for `found`'s base f9, where
-    /// it is above 0 (module docs): a brain holder's until its end, else a player's 0x112 entry.
+    /// it is above 0 (module docs): a brain holder's until its end, else a player's 0x112 entry,
+    /// with its ready sound when `sounded` (`leech`).
     fn cool(
         &mut self,
         holder: EntityId,
-        key: &str,
-        found: &Prefab,
+        (key, found): (&str, &Prefab),
         now: Instant,
+        sounded: bool,
         events: &mut Vec<Outgoing>,
     ) {
         let cools = Duration::try_from_secs_f32(found.apply_cooldown).ok();
@@ -1478,7 +1513,7 @@ impl Sim {
         if let Some(mind) = self.ents.brain.get_mut(&holder) {
             mind.cooling.insert(key.to_owned(), now + cools);
         } else {
-            events.extend(self.start_path(holder, key, found));
+            events.extend(self.start_path(holder, key, found, sounded));
         }
     }
 
@@ -1608,12 +1643,9 @@ impl Sim {
                 if !player.cooldowns().ready(&item.path) {
                     continue;
                 }
-                let started = start_one(
-                    player.cooldowns_mut(),
-                    &item.path,
-                    cooldown.seconds,
-                    &item.tags,
-                );
+                let silent = has_tag(&item.tags, SILENT);
+                let cooldowns = player.cooldowns_mut();
+                let started = start_one(cooldowns, &item.path, cooldown.seconds, silent);
                 events.extend(started.map(|started| Outgoing::new(session, started.told(holder))));
             }
         }
@@ -1714,12 +1746,20 @@ impl Sim {
 
     /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at an apply of
     /// `found` that landed, whose base f9 is above 0 (module docs): for f9 seconds with one charge,
-    /// silent under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add).
-    fn start_path(&mut self, holder: EntityId, key: &str, found: &Prefab) -> Option<Outgoing> {
+    /// silent under [`SILENT`] or without `sounded`, its owner told (FACT `FUN_14065ccf0`; INFERRED
+    /// the add).
+    fn start_path(
+        &mut self,
+        holder: EntityId,
+        key: &str,
+        found: &Prefab,
+        sounded: bool,
+    ) -> Option<Outgoing> {
         let session = *self.ents.session.get(&holder)?;
         let player = self.players.get_mut(&session)?;
         let cooldowns = player.cooldowns_mut();
-        let started = start_one(cooldowns, key, found.apply_cooldown, &found.tags)?;
+        let silent = !sounded || has_tag(&found.tags, SILENT);
+        let started = start_one(cooldowns, key, found.apply_cooldown, silent)?;
         Some(Outgoing::new(session, started.told(holder)))
     }
 
@@ -2387,11 +2427,13 @@ impl Instance {
 
 impl Sim {
     /// The effects' part of the tick at `now` (module docs): the cooldown watchers hear first
-    /// (`kinds`), the gone holders' effects drop, then each effect past its end ends with its
-    /// removal in id order, those that fire first (`fires_first`) firing first.
+    /// (`kinds`), the scales by health added before it take their first check (`scale`), the
+    /// gone holders' effects drop, then each effect past its end ends with its removal in id
+    /// order, those that fire first (`fires_first`) firing first.
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.hear_cooldowns(now);
         events.extend(self.alight_late(now));
+        events.extend(self.grow_started(now));
         if self.effects.is_empty() && self.effects.caught.is_empty() {
             return events;
         }

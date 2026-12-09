@@ -87,7 +87,7 @@ pub fn component(part: &LairPart) -> Option<(u64, Vec<u8>)> {
             delta.set(2, Val::Bool(*hidden)).expect(IN_SCHEMA);
             delta
         }
-        LairPart::Rewards(_) | LairPart::Done { .. } => return None,
+        LairPart::Rewards(_) | LairPart::Done { .. } | LairPart::DailyReset => return None,
     };
     Some((delta.wire(), delta.encode()))
 }
@@ -96,6 +96,10 @@ pub fn component(part: &LairPart) -> Option<(u64, Vec<u8>)> {
 /// entry, which the host writes).
 #[must_use]
 pub fn net(entity: EntityId, part: &LairPart) -> Option<RawMessage> {
+    if *part == LairPart::DailyReset {
+        let reset = net_event::ON_DAILY_RESET;
+        return Some(crate::protocol::npc_store_event(entity.0, reset, ""));
+    }
     let LairPart::Rewards(at) = part else {
         return None;
     };

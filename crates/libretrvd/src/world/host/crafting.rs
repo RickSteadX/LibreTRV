@@ -85,6 +85,11 @@ impl WorldHost {
             let [x, y, z] = protocol::placed_object_position(object.cell.to_array());
             return Some((Position::new(x, y, z), stations.get(&object.path)?.clone()));
         }
+        // A delve's lair station (the deconstructor, the shadowkey station; `delves`).
+        if let Some((prefab, cell)) = self.hosted_device(session, i64::try_from(subject.0).ok()?) {
+            let [x, y, z] = protocol::placed_object_position(cell);
+            return Some((Position::new(x, y, z), stations.get(&prefab)?.clone()));
+        }
         // A spawn of the world's entry (the hub's or the geode hub's, `WorldHost::entry_spawn`).
         let spawn = self.entry_spawn(session, subject.0)?;
         entry_station(spawn, stations)

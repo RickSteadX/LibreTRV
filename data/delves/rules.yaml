@@ -1,0 +1,11 @@
+# The rules of a delve's world (world type 17) that no prefab gives (D10). One owner (D10's world rules).
+# Marks per value: FACT (exe, install) | OBSERVED (the 2026-12-08 capture) | INFERRED | ours.
+src: target/agents/notes/delves/plan.md §1.6 and D10, answers.md Q11 default
+
+# The conveyance kinds the world bars, as the exe's enum names them (FACT: Mount 0, Cart 1, Wings 2, Boat 3):
+# 0xA2 f6 set for each at the join, so the client dismounts and begins none of them (FACT FUN_140771e20,
+# FUN_140772da0), and a begin of one is cancelled (Refusal::MountInDelve). Wings and glides stay.
+barred_rides: [mount, cart, boat]   # ours, plan §3 Q11 default: "refuse mounts; wings and glide as in adventures"
+# Whether a player places a block, an object or a framework; refused silently (Refusal::PlaceInDelve), the
+# editor given its cells back. Digging is not ruled here: the ground's own protection decides it.
+placing: false                      # ours; OBSERVED no text (plan §1.6), the build key sends SetMode 3

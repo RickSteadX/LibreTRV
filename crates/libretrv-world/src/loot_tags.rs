@@ -151,6 +151,8 @@ pub enum Source {
     Ore,
     /// A broken plant's, or a garden plot's or a wild plant's harvest.
     Plant,
+    /// A delve coin's (crate::delves::coins).
+    Coin,
 }
 
 /// What a [`Boost`] multiplies.

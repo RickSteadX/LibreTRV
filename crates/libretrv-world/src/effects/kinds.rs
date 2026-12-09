@@ -410,6 +410,7 @@ impl Sim {
         }
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
+        self.scale_started(&effect, events);
         self.tell_ride_block(&effect, true, events);
         self.hold_grapple(&effect, now);
         let fired = match effect.component {

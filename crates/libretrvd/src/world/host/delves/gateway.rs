@@ -37,7 +37,7 @@ use super::super::{Delivery, SessionId, WorldHost};
 use crate::delves::private::{GatewayData, GatewayKind, Replies, Rush};
 use crate::delves::{Ask, DeskLink, Queue};
 use crate::protocol::delves::gateway::{self as wire, GatewayFields, field};
-use crate::world::net_event::Param;
+use crate::world::net_event::{self, Param};
 
 /// The gateways of one host, their answers due, and the desk.
 #[derive(Debug, Default)]
@@ -352,18 +352,18 @@ impl WorldHost {
         params: &[Param],
         now: Instant,
     ) {
-        let Some((gateway, depth)) = wire::gateway_params(params) else {
+        let Some((gateway, depth)) = net_event::gateway_request(params) else {
             debug!(%session, event = name, "a gateway request in another layout; ignored");
             return;
         };
         let gateway = EntityId(gateway);
         match name {
-            wire::UPDATE_DEPTH => match depth {
+            net_event::UPDATE_DEPTH => match depth {
                 Some(depth) => self.step_depth(gateway, session, depth, now),
                 None => debug!(%session, "an UpdateDepth with no depth; ignored"),
             },
-            wire::ON_READY => self.gateway_ready(gateway, session, depth, now),
-            wire::ON_RUSH => self.gateway_rush(gateway, session, now),
+            net_event::ON_READY => self.gateway_ready(gateway, session, depth, now),
+            net_event::ON_RUSH => self.gateway_rush(gateway, session, now),
             _ => debug!(%session, event = name, "no gateway request; ignored"),
         }
     }

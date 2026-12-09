@@ -726,7 +726,14 @@ fn object<'a>(
 }
 
 /// A value as the binfab tree, as `expect` has it: a container takes its element tag and an
-/// object its class's field types from there. A prefab's payload comes from `payloads`.
+/// object its class's field types from there; a uint, field or element, goes on wire 1 as a plain
+/// varint. The client's array reader takes uint elements on that wire and no other (FACT
+/// `FUN_14091d010` against `FUN_14091c4e0`, encoding.md section 3.1); its field reader takes a
+/// uint on either wire, and the official server wrote every uint field seen plain (OBSERVED: the
+/// world seed, the delve service's `DelvePlayerData` f7-f9 and its members' f1, gap-1-12 §7).
+/// A uint is 32 bits, as the client's readers keep (FACT `FUN_1409f9c90`): the low 32 bits of its
+/// value travel, so a signed number of the same bits gives the same varint. A prefab's payload
+/// comes from `payloads`.
 pub(crate) fn tree<'a>(
     value: &'a Val,
     expect: Expect<'_>,
@@ -734,6 +741,10 @@ pub(crate) fn tree<'a>(
 ) -> Value<'a> {
     let element = Expect::element(expect.element);
     match value {
+        // The tree writes a `Signed` as the zigzag of its value: the plain varint of the uint.
+        Val::Int(v) if expect.kind == Some(FieldType::Uint) => {
+            Value::Signed(unzigzag(u64::from(*v as u32)))
+        }
         Val::Int(v) => Value::Varint(zigzag(*v)),
         Val::Bool(b) => Value::Varint(if *b { zigzag(1) } else { 0 }),
         Val::F32(v) => Value::Fixed32(v.to_bits()),
@@ -753,7 +764,7 @@ pub(crate) fn tree<'a>(
         Val::List(items) => Value::Vector {
             items: items
                 .iter()
-                .map(|item| element_tree(item, element, payloads))
+                .map(|item| tree(item, element, payloads))
                 .collect(),
             element: element_tag(items.first(), expect, payloads),
             header_extra: 0,
@@ -763,7 +774,7 @@ pub(crate) fn tree<'a>(
             reset: None,
             entries: items
                 .iter()
-                .map(|(index, item)| (*index, element_tree(item, element, payloads)))
+                .map(|(index, item)| (*index, tree(item, element, payloads)))
                 .collect(),
             element: element_tag(items.first().map(|(_, v)| v), expect, payloads),
         },
@@ -772,7 +783,7 @@ pub(crate) fn tree<'a>(
             reset: Some(*from),
             entries: (*from..)
                 .zip(items)
-                .map(|(index, item)| (index, element_tree(item, element, payloads)))
+                .map(|(index, item)| (index, tree(item, element, payloads)))
                 .collect(),
             element: element_tag(items.first(), expect, payloads),
         },
@@ -878,24 +889,8 @@ fn element_object<'a>(
     }
 }
 
-/// An element of an array or its delta, as `element` has it: a uint on wire 1, a plain varint,
-/// the wire the client's array reader takes for uint elements and no other (FACT `FUN_14091d010`
-/// against `FUN_14091c4e0`, encoding.md section 3.1); any other element as [`tree`] makes it.
-/// A uint field alone stays a zigzag varint on wire 0, which the client also takes.
-pub(crate) fn element_tree<'a>(
-    item: &'a Val,
-    element: Expect<'_>,
-    payloads: &'a Payloads<'_>,
-) -> Value<'a> {
-    match item {
-        // The tree writes a `Signed` as the zigzag of its value: the plain varint of the uint.
-        Val::Int(v) if element.kind == Some(FieldType::Uint) => Value::Signed(unzigzag(*v as u64)),
-        _ => tree(item, element, payloads),
-    }
-}
-
 /// The element tag of a container: from its first element as the container's element type has it
-/// ([`element_tree`]), or, when it is empty, the tag the client's reader takes for the field
+/// ([`tree`]), or, when it is empty, the tag the client's reader takes for the field
 /// ([`container_element`]).
 pub(crate) fn element_tag(
     first: Option<&Val>,
@@ -904,7 +899,7 @@ pub(crate) fn element_tag(
 ) -> Element {
     if let Some(value) = first {
         let element = Expect::element(expect.element);
-        return element_tree(value, element, payloads).element();
+        return tree(value, element, payloads).element();
     }
     container_element(expect.kind, expect.element).unwrap_or(Element::Scalar(0x0))
 }

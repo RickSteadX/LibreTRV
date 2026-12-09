@@ -607,21 +607,19 @@ pub(crate) fn spawn_as(
         let _ = mind.ai.launch(now, velocity);
         view.velocity = velocity;
     }
-    // Its spawn frame's effects (plan.yaml `spawn_effects`) go on through the effects engine,
-    // cast by itself, as a zone spawn's attached ones (D3a); a summon's own (D5b) by its owner.
+    // A summon's own effects (D5b) go on with its birth, cast by its owner; then its mods; then
+    // its spawn frame's effects (plan.yaml `spawn_effects`) through the effects engine, cast by
+    // itself, as a zone spawn's attached ones (D3a): the mods' ids come first (OBSERVED delves
+    // conn 10, each monolith pack mob's mutator the id before its chancetoapply).
     let spawned = (view.delve.as_ref()).map_or_else(Vec::new, |birth| birth.effects.clone());
     let caster = summoned.owner.unwrap_or(view.entity);
     let (sim, blocks) = instance.sim_and_blocks();
-    let mut events = if summoned.effects.is_empty() {
-        sim.birth_told(&blocks, &view, (&spawned, view.entity), now)
-    } else {
-        let mut events = sim.birth_told(&blocks, &view, (&summoned.effects, caster), now);
-        if !spawned.is_empty() {
-            events.extend(sim.mob_born(&blocks, view.entity, (&spawned, view.entity), now));
-        }
-        events
-    };
+    let mut events = sim.birth_told(&blocks, &view, (&summoned.effects, caster), now);
     events.extend(super::mods::born(instance, view.entity, birth, now));
+    if !spawned.is_empty() {
+        let (sim, blocks) = instance.sim_and_blocks();
+        events.extend(sim.mob_born(&blocks, view.entity, (&spawned, view.entity), now));
+    }
     (view.entity, events)
 }
 

@@ -4221,7 +4221,8 @@ impl Instance {
         }
     }
 
-    /// The broken chests whose removal fell due by `now` go.
+    /// The broken chests whose removal fell due by `now` go: a delve's as its devices go, told to
+    /// those shown it ([`Instance::remove_device`]).
     fn remove_broken(&mut self, now: Instant) -> Vec<Outgoing> {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runs.broken)
             .into_iter()
@@ -4229,6 +4230,9 @@ impl Instance {
         self.runs.broken = later;
         due.into_iter()
             .flat_map(|(_, entity, position)| {
+                if self.sim.ents.device.contains_key(&entity) {
+                    return self.remove_device(entity);
+                }
                 self.sim.remove_prop(entity);
                 self.to_all(&WorldEvent::PropRemoved { entity, position })
             })
@@ -5235,9 +5239,11 @@ impl Instance {
     }
 
     /// The players whose respawn would wait at `now`: those a wave holds, a Pinnacle's, and those
-    /// dead less than tuning.yaml's `combat.respawn_delay_ms` (0 as the PC server's, OBSERVED).
+    /// dead less than tuning.yaml's `combat.respawn_delay_ms` (0 as the PC server's, OBSERVED), in
+    /// a delve's world at least its gate (`crate::delves::death::gate`).
     fn respawn_waits(&self, now: Instant) -> BTreeSet<SessionId> {
         let delay = self.content.data.tuning().combat.respawn_delay;
+        let delay = crate::delves::death::gate(self).map_or(delay, |gate| gate.max(delay));
         let mut waits = self.held_by_waves();
         for (&session, player) in &self.sim.players {
             let soon = (player.death.as_ref())
@@ -5305,10 +5311,10 @@ impl Instance {
             return Ok(Vec::new());
         }
         let player = &self.sim.players[&session];
-        let (holder, spawn) = (
-            player.entity,
-            self.sim.comeback(player.entity, player.position),
-        );
+        // A delve's dead come back at their tier's cleared rooms (`crate::delves::death`).
+        let spawn = crate::delves::death::respawn_point(self, session)
+            .unwrap_or_else(|| self.sim.comeback(player.entity, player.position));
+        let holder = player.entity;
         let mut events = self.live_again(session, Some(spawn), now);
         let content = Arc::clone(self.content());
         let protection = &content.data.tuning().combat.respawn_protection;

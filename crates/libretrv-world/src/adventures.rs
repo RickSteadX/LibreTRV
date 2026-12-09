@@ -211,7 +211,9 @@ impl AdventuresData {
         self.login_crystal.get(usize::try_from(weekday).ok()?)
     }
 
-    /// Whether the requirement's zone tag `tag` names the biome `biome` ([`crate::worlds::Biome::name`]).
+    /// Whether the requirement's zone tag `tag` names the biome `biome`
+    /// ([`crate::worlds::Biome::name`]), or `delve`, a delve's world (data/adventures.yaml
+    /// `zone_aliases`).
     #[must_use]
     pub fn zone_names(&self, tag: &str, biome: &str) -> bool {
         let alias = self
@@ -329,10 +331,11 @@ pub enum Event<'a> {
         /// The mob's tags.
         tags: &'a [String],
     },
-    /// A quest (a dungeon's or a lair's chest) credited it: `quest`, by its name where the step
-    /// names some, at the step's least zone level or above.
+    /// A quest (a dungeon's or a lair's chest, a delve boss's death) credited it: `quest`, by its
+    /// name where the step names some, at the step's least zone level or above.
     Quest {
-        /// The quest's name; `None` for one of a dungeon or a lair, which name none.
+        /// The quest's name; `None` for one of a dungeon or a lair, which name none; a delve
+        /// tier's `delve_boss_<boss>`.
         name: Option<&'a str>,
         /// The world's zone level; 0 for a world of none.
         zone: i64,

@@ -41,10 +41,8 @@ pub enum DeviceKind {
     ShadowChest,
     /// The vault's key drop (L4; D6a).
     KeyLoot,
-    /// The vault tier's personal chest (L10; D6a).
+    /// The vault tier's storage chest, the player's own storage's (L10; D6a).
     PersonalChest,
-    /// A storage chest (D6a).
-    StorageChest,
     /// The vault tier's shadow key station (L11; D6a).
     ShadowkeyStation,
     /// The lair's armor forge (L7; D10).
@@ -53,25 +51,48 @@ pub enum DeviceKind {
     Deconstructor,
     /// The depth cap's sign (L12; D4).
     CannotAdvanceSign,
+    /// A castle plugin's crafting station (D1c's objects, [`super::objects`]).
+    PluginStation,
+    /// A castle plugin's small chest, which pays as a dungeon chest ([`super::objects`]).
+    PluginChest,
 }
 
 impl DeviceKind {
     /// Whether hits break it: a lair chest (3 hits standard, 5 heavy, OBSERVED gap-1-2 §5; its
-    /// hits its prefab's).
+    /// hits its prefab's), a plugin's chest.
     #[must_use]
     pub const fn breaks(self) -> bool {
-        matches!(self, Self::Chest { .. })
+        matches!(self, Self::Chest { .. } | Self::PluginChest)
     }
 
-    /// Whether it is a reward its players take: a lair chest, the vault or its key.
+    /// Whether the world host's station code serves its use, not the delve's (D10): the storage
+    /// chest's window, the shadowkey station's, the deconstructor's and a plugin's station's, the
+    /// armor forge's store.
+    #[must_use]
+    pub const fn hosted(self) -> bool {
+        matches!(
+            self,
+            Self::PersonalChest
+                | Self::ShadowkeyStation
+                | Self::Armorforge
+                | Self::Deconstructor
+                | Self::PluginStation
+        )
+    }
+
+    /// Whether it is a reward its players take: a lair chest, the vault or its key, a plugin's
+    /// chest.
     #[must_use]
     pub const fn is_reward(self) -> bool {
-        matches!(self, Self::Chest { .. } | Self::ShadowChest | Self::KeyLoot)
+        matches!(
+            self,
+            Self::Chest { .. } | Self::ShadowChest | Self::KeyLoot | Self::PluginChest
+        )
     }
 
     /// The prefab the official server spawned for the kind, where one prefab serves every tier
     /// (OBSERVED, gap-1-2 §5): `None` for the controller, which has none, and for the kinds whose
-    /// prefab its owner picks (a deltalith's modifier, a chest's depth band, a storage chest).
+    /// prefab its owner picks (a deltalith's modifier, a chest's depth band, a plugin's object).
     #[must_use]
     pub const fn prefab(self) -> Option<&'static str> {
         match self {
@@ -87,7 +108,11 @@ impl DeviceKind {
             Self::Armorforge => Some("placeable/armorforge_interactive"),
             Self::Deconstructor => Some("placeable/crafting/deconstructor_interactive"),
             Self::CannotAdvanceSign => Some("placeable/deco/delve/cannotadvance_sign"),
-            Self::Controller | Self::Deltalith | Self::Chest { .. } | Self::StorageChest => None,
+            Self::Controller
+            | Self::Deltalith
+            | Self::Chest { .. }
+            | Self::PluginStation
+            | Self::PluginChest => None,
         }
     }
 }
@@ -170,8 +195,6 @@ pub enum DeviceState {
     /// D6a.
     PersonalChest(super::vault::PersonalChestState),
     /// D6a.
-    StorageChest(super::vault::StorageChestState),
-    /// D6a.
     ShadowkeyStation(super::vault::ShadowkeyState),
     /// D10.
     Armorforge(ArmorforgeState),
@@ -179,6 +202,8 @@ pub enum DeviceState {
     Deconstructor(DeconstructorState),
     /// D4.
     CannotAdvanceSign(super::station::SignState),
+    /// A plugin's object, either kind.
+    Plugin(super::objects::PluginState),
 }
 
 impl DeviceState {
@@ -198,11 +223,11 @@ impl DeviceState {
             DeviceKind::ShadowChest => Self::ShadowChest(Default::default()),
             DeviceKind::KeyLoot => Self::KeyLoot(Default::default()),
             DeviceKind::PersonalChest => Self::PersonalChest(Default::default()),
-            DeviceKind::StorageChest => Self::StorageChest(Default::default()),
             DeviceKind::ShadowkeyStation => Self::ShadowkeyStation(Default::default()),
             DeviceKind::Armorforge => Self::Armorforge(Default::default()),
             DeviceKind::Deconstructor => Self::Deconstructor(Default::default()),
             DeviceKind::CannotAdvanceSign => Self::CannotAdvanceSign(Default::default()),
+            DeviceKind::PluginStation | DeviceKind::PluginChest => Self::Plugin(Default::default()),
         }
     }
 }
@@ -240,8 +265,16 @@ impl Instance {
         self.sim.ents.device.insert(id, device);
     }
 
+    /// The delve device `id` and where it stands, while it stands: its prefab names it to the
+    /// objectives (trvd's `interacted`) and the host's stations serve it (D10).
+    #[must_use]
+    pub fn delve_device(&self, id: EntityId) -> Option<(&DelveDevice, [f32; 3])> {
+        let device = self.sim.ents.device.get(&id)?;
+        Some((device, self.sim.ents.place.get(&id)?.at))
+    }
+
     /// The delve devices standing, in id order.
-    pub(crate) fn devices(&self) -> impl Iterator<Item = (EntityId, &DelveDevice)> {
+    pub fn devices(&self) -> impl Iterator<Item = (EntityId, &DelveDevice)> {
         self.sim
             .ents
             .device

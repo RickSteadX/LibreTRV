@@ -183,6 +183,14 @@ impl LootClock {
         self.flying.push((until, cube, at));
     }
 
+    /// Every cube in flight or waiting, which every player present was told of, and where it
+    /// appeared.
+    pub(crate) fn cubes(&self) -> impl Iterator<Item = (EntityId, Position)> + '_ {
+        let flying = self.flying.iter().map(|&(_, cube, at)| (cube, at));
+        let waiting = (self.waiting.iter()).map(|waiting| (waiting.cube.cube, waiting.cube.at));
+        flying.chain(waiting)
+    }
+
     /// `count` of the item whose notice entry is `entry` ([`notice_entry`]) reached `session`'s
     /// player at `now`, for its notice.
     pub(crate) fn notice(

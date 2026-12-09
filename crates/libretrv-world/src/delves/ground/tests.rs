@@ -9,7 +9,7 @@ use std::time::Instant;
 use libretrv_content::kiwi::Cell;
 use libretrv_store::Store;
 
-use super::templates::{Class, Face, Orient, Rooms};
+use super::templates::{Class, Face, Orient, Rooms, Slot};
 use super::walk::{Chain, WalkRule};
 use super::*;
 use crate::columns::{ColumnSet, ColumnTerrain};
@@ -17,7 +17,8 @@ use crate::geom::{BlockPos, Position};
 use crate::test_rig::{account, class, flat_hub, palette, registry};
 use crate::wear::BlockTool;
 use crate::{
-    BlockCatalog, ClassCatalog, PlayerSeed, SessionId, WorldContent, WorldFactory, WorldSpec,
+    BlockCatalog, ClassCatalog, DelveKind, PlayerSeed, SessionId, WorldContent, WorldFactory,
+    WorldSpec,
 };
 
 /// A run of `seed` at `depth`, private, regions 0 to 3.
@@ -26,7 +27,7 @@ fn run(seed: u64, depth: u32) -> DelveRun {
         seed,
         depth,
         cap: 3,
-        public: false,
+        mode: DelveKind::Private,
     }
 }
 
@@ -578,7 +579,11 @@ fn the_archive_rooms_keep_the_captured_layout() {
         let ground = ground_of(
             Arc::clone(&rooms),
             DelveRun {
-                public,
+                mode: if public {
+                    DelveKind::Public
+                } else {
+                    DelveKind::Private
+                },
                 ..run(seed, 23 + seed as u32)
             },
         );
@@ -597,4 +602,225 @@ fn the_archive_rooms_keep_the_captured_layout() {
     }
     assert_eq!(exits.len(), 5, "{exits:?}");
     assert!(families.len() >= 15, "{} families drawn", families.len());
+}
+
+/// Region n's joints on `ground`'s rooms (no dressing): every window and hole core open on both
+/// sides, and its placements' families of `set`.
+fn check_set_region(ground: &DelveGround, n: u32, set: &str) -> Vec<String> {
+    let data = ground.data();
+    let region = ground.region(n).unwrap();
+    let names: Vec<&str> = (ground.rooms().sets().iter())
+        .find(|s| s.key == set)
+        .unwrap()
+        .templates()
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    let c = &data.contract;
+    let placements = &region.placements;
+    for (i, pair) in placements.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!(
+            names.contains(&a.template.name.as_str()),
+            "{} in {set}",
+            a.template.name
+        );
+        let face = a.out.unwrap();
+        for (p, side) in [(a, face), (b, face.opposite())] {
+            let o = p.origin;
+            let plane = |u: i32, v: i32| match side {
+                Face::E => [o[0] + 63, o[1] + v, o[2] + u],
+                Face::W => [o[0], o[1] + v, o[2] + u],
+                Face::S => [o[0] + u, o[1] + v, o[2] + 63],
+                Face::N => [o[0] + u, o[1] + v, o[2]],
+                Face::U => [o[0] + u, o[1] + 63, o[2] + v],
+                Face::D => [o[0] + u, o[1], o[2] + v],
+            };
+            let core: Vec<[i32; 2]> = if side.is_side() {
+                (c.side[0] + 1..c.side[1])
+                    .flat_map(|u| (c.core_y[0]..=c.core_y[1]).map(move |v| [u, v]))
+                    .collect()
+            } else {
+                let r = c.hole_core[0]..=c.hole_core[1];
+                r.clone()
+                    .flat_map(|u| r.clone().map(move |v| [u, v]))
+                    .collect()
+            };
+            for [u, v] in core {
+                let shown = region.shown(plane(u, v), data).unwrap_or_default();
+                assert_eq!(
+                    shown.kind, 0,
+                    "{set} joint {i} {side:?} ({})",
+                    p.template.name
+                );
+            }
+        }
+    }
+    placements.iter().map(|p| p.template.name.clone()).collect()
+}
+
+/// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, its `poi` folder; D1c): every room loads into a
+/// template, every set holds every class, the default set keeps the capture's layout rules and
+/// each mode's start, and a CastleCatastra and a TheDepths tier stand on their own sets, the
+/// castle's flat, with their stalactites and the castle's plugins.
+#[test]
+fn the_dungeon_archive_rooms_make_every_biome_set() {
+    let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let all = super::super::DelveData::builtin();
+    let every = archive::read_all(root, &all.rooms, &all.ground.contract).unwrap();
+    assert_eq!(every.len(), 102, "every room a template");
+    let read = archive::read(root, &all.rooms, &all.ground.contract).unwrap();
+    assert_eq!((read.files, read.shapes.len()), (102, 102));
+    let rooms = Arc::new(read.rooms);
+    let keys: Vec<&str> = rooms.sets().iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["delve", "castle", "depths"]);
+    assert_eq!(rooms.set_for("Graveyard").key, "delve");
+    assert_eq!(rooms.stamps("Amperium", Slot::Hanger).len(), 4);
+    assert!(rooms.stamps("Graveyard", Slot::Hanger).is_empty());
+    for stamp in rooms.stamps("CastleCatastra", Slot::Plugin) {
+        assert_eq!(
+            stamp.objects.len(),
+            1,
+            "{}: its chest, bench or merchant",
+            stamp.name
+        );
+    }
+    // The default set: the capture's rules, each mode's own start.
+    let starts = rooms.default_set().starts.clone().unwrap();
+    let mut families = BTreeSet::new();
+    for seed in 0..6 {
+        let (mode, want) = match seed % 3 {
+            0 => (DelveKind::Public, &starts.public),
+            1 => (DelveKind::Private, &starts.private),
+            _ => (DelveKind::Challenge, &starts.challenge),
+        };
+        let ground = ground_of(
+            Arc::clone(&rooms),
+            DelveRun {
+                mode,
+                ..run(seed, 23)
+            },
+        );
+        for n in 0..2 {
+            check_region(&ground, n);
+            let index = ground.index(n).unwrap();
+            assert_eq!(&index.start.block.family, want);
+            families.extend(index.blocks.iter().map(|b| b.family.clone()));
+        }
+    }
+    assert!(families.len() >= 15, "{} families drawn", families.len());
+    // A tier of each biome set: its own rooms, the castle's flat with a plugin a path block.
+    for (biome, set) in [("CastleCatastra", "castle"), ("TheDepths", "depths")] {
+        for seed in 0..4 {
+            let look = move |_| dress::TierLook {
+                biome: biome.to_owned(),
+                level: 3,
+                vault: false,
+            };
+            let ground = ground_of(Arc::clone(&rooms), run(seed, 23)).with_tiers(Arc::new(look));
+            assert_eq!(ground.set_of(0).key, set);
+            let names = check_set_region(&ground, 0, set);
+            assert_eq!(
+                names[0],
+                rooms.set_for(biome).starts.as_ref().unwrap().private
+            );
+            let region = ground.region(0).unwrap();
+            let dressing = ground.dressing(0).unwrap();
+            let slots: usize = region
+                .placements
+                .iter()
+                .map(|p| p.template.plugins.len())
+                .sum();
+            if set == "castle" {
+                assert!(
+                    region.placements.iter().all(|p| p.cell[1] == 3),
+                    "a flat walk"
+                );
+                assert!(slots >= 12, "{slots} plugin slots");
+            }
+            assert_eq!(dressing.objects.len(), slots, "a game object a plugin");
+            // Its stalactites over the tag-9 slots: some slot cell stamped.
+            let stamped = (region.placements.iter())
+                .flat_map(|p| p.anchors())
+                .filter(|&(tag, at)| tag == 9 && dressing.cell(at).is_some())
+                .count();
+            assert!(stamped > 0, "{biome}: no stalactite");
+        }
+    }
+    let depths = rooms
+        .set_for("TheDepths")
+        .named("depths_south_entrance")
+        .unwrap();
+    assert!(
+        depths.has_bodies(),
+        "its collision cells keep their records"
+    );
+}
+
+/// The capture's families (`TRV_DELVE_ROOMS`) against the archive (`TRV_DUNGEON_ARCHIVE`): each is
+/// an archive room in one orientation, anchor for anchor, its box's inside cell for cell but the
+/// start structure the cut took for air and the path shades the markers left; so the cut adds
+/// none.
+#[test]
+fn the_capture_families_are_archive_rooms() {
+    let (Some(root), Some(cut)) = (
+        std::env::var_os("TRV_DUNGEON_ARCHIVE"),
+        std::env::var_os("TRV_DELVE_ROOMS"),
+    ) else {
+        return;
+    };
+    let all = super::super::DelveData::builtin();
+    let root = std::path::Path::new(&root);
+    let every = archive::read_all(root, &all.rooms, &all.ground.contract).unwrap();
+    let capture = Rooms::read(std::path::Path::new(&cut)).unwrap();
+    for family in capture.templates() {
+        let (room, o) = (every.iter())
+            .find_map(|t| templates::orient_onto(&family.anchors, &t.anchors).map(|o| (t, o)))
+            .unwrap_or_else(|| panic!("{}: no archive room", family.name));
+        let (mut kinds, mut shades, mut words) = (0, 0, 0);
+        for y in 1..63 {
+            for z in 1..63 {
+                for x in 1..63 {
+                    let (Some(a), Some(b)) =
+                        (family.cell([x, y, z]), room.cell(o.unplace([x, y, z])))
+                    else {
+                        kinds +=
+                            usize::from(family.cell([x, y, z]) != room.cell(o.unplace([x, y, z])));
+                        continue;
+                    };
+                    let keep = |w: u32| w & !(3 << 27);
+                    if a.0 != b.0 {
+                        kinds += 1;
+                    } else if a.0 == 36 && keep(a.1) != keep(b.1) {
+                        shades += 1;
+                    } else if keep(a.1) != keep(b.1) {
+                        words += 1;
+                    }
+                }
+            }
+        }
+        let start = family.class == Class::Start;
+        eprintln!(
+            "{} = {} o{}: kinds {kinds} shades {shades} words {words}",
+            family.name,
+            room.name,
+            o.index()
+        );
+        assert!(
+            kinds <= if start { 1_100 } else { 32 },
+            "{}: {kinds} cells",
+            family.name
+        );
+        assert!(
+            shades <= 32 && words == 0,
+            "{}: {shades} shades, {words} words",
+            family.name
+        );
+    }
+    let mut read = archive::read(root, &all.rooms, &all.ground.contract).unwrap();
+    let (added, matched) = read.rooms.add_missing(&capture, &read.shapes);
+    assert_eq!((added, matched.len()), (0, 36), "the cut adds no shape");
 }

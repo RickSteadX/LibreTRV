@@ -8,9 +8,9 @@
 //! order is made, and the members still in a world go in at the order's time, about 2 s after
 //! the rush (OBSERVED 2.00-2.36 s, gap-1-9 §3).
 //!
-//! [`GatewayKinds`] is the narrowest stand-in for D0b's libretrv-content readers of 0x3da (the
-//! item's min depth, forced entries, tier, cap) and of the placed prefab's 0x3b4 s1 f13 (the depth
-//! selector); landing switches [`GatewayKinds::read`] to them.
+//! [`GatewayKinds`] reads the item's 0x3da (min depth, forced entries, tier, cap) and the placed
+//! prefab's 0x3b4 s1 f13 (the depth selector) through libretrv-content's delve readers
+//! ([`libretrv_content::tables::DelveDefaults`]).
 //!
 //! [`Ask::Rush`]: super::Ask::Rush
 
@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use libretrv_content::Install;
-use libretrv_content::binfab::{self, Value};
+use libretrv_content::tables::{DelveDefaults, Prefab};
 use libretrv_store::WorldId;
 use libretrv_world::delves::store::Bucket;
 use libretrv_world::delves::{DelveOrder, ForcedEntry};
@@ -198,10 +198,14 @@ pub(crate) struct GatewayKind {
     pub(crate) selector: bool,
 }
 
-/// The gateway items trvd serves, by item path ([`GatewayKinds::get`]).
+/// The gateway items trvd serves, by item path ([`GatewayKinds::get`]), and the Public Delve
+/// Queue sign's cap.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GatewayKinds {
     by_item: HashMap<String, GatewayKind>,
+    /// The sign's 0x3B4 s1.18, Max Floors of a public delve (FACT, the install's prefab); `None`
+    /// without the install, where world.yaml's `cap` stands.
+    sign_cap: Option<u32>,
 }
 
 impl GatewayKinds {
@@ -211,7 +215,13 @@ impl GatewayKinds {
         let by_item = by_item.map(|kind| (kind.item.to_ascii_lowercase(), kind));
         Self {
             by_item: by_item.collect(),
+            sign_cap: None,
         }
+    }
+
+    /// The Public Delve Queue sign's cap (0x3B4 s1.18), when the install's prefab was read.
+    pub(crate) fn sign_cap(&self) -> Option<u32> {
+        self.sign_cap
     }
 
     /// The gateway the held item `item` places, if it is one.
@@ -267,9 +277,16 @@ impl GatewayKinds {
                     continue;
                 };
                 let prefab = install.read_entry(entry)?;
-                let Some((min_depth, forced, tier, cap)) = depth_gate(&prefab) else {
+                let Some(gate) = defaults(item, &prefab).and_then(|delve| delve.gateway) else {
                     continue;
                 };
+                let forced: Vec<ForcedEntry> = (gate.forced.iter())
+                    .map(|entry| ForcedEntry {
+                        name: entry.key.clone(),
+                        location: entry.f1,
+                        frequency: entry.f2,
+                    })
+                    .collect();
                 let Some(row) = data.kind_of(item, &forced) else {
                     continue;
                 };
@@ -280,51 +297,32 @@ impl GatewayKinds {
                 let Ok(placed) = install.read(&format!("prefabs/{places}.binfab")) else {
                     continue;
                 };
+                let matchmaker = defaults(&places, &placed).and_then(|delve| delve.matchmaker);
                 kinds.push(GatewayKind {
                     kind: row.name.clone(),
                     item: item.to_owned(),
-                    min_depth,
+                    min_depth: gate.min_depth,
                     forced,
-                    tier,
-                    cap: u32::try_from(cap).unwrap_or(0),
-                    selector: selector(&placed),
+                    tier: gate.mode,
+                    cap: u32::try_from(gate.cap).unwrap_or(0),
+                    selector: matchmaker.is_some_and(|matchmaker| matchmaker.f13),
                 });
             }
         }
-        Ok(Self::from_kinds(kinds))
+        let mut kinds = Self::from_kinds(kinds);
+        let sign = &super::public::data().sign;
+        if let Ok(placed) = install.read(&format!("prefabs/{sign}.binfab")) {
+            let matchmaker = defaults(sign, &placed).and_then(|delve| delve.matchmaker);
+            kinds.sign_cap = matchmaker.and_then(|matchmaker| u32::try_from(matchmaker.cap).ok());
+        }
+        Ok(kinds)
     }
 }
 
-/// The item prefab's 0x3da f0-f3, at its defaults where it leaves a field out (FACT the schema:
-/// −1, [], 0, 77); `None` without one.
-fn depth_gate(prefab: &[u8]) -> Option<(i64, Vec<ForcedEntry>, i64, i64)> {
-    let entity = binfab::parse_entity(prefab).ok()?;
-    let doc = binfab::parse_sections(entity.component(0x3da)?);
-    let fields = doc.sections.first()?;
-    let int = |n: u64, default: i64| fields.get(n).and_then(Value::as_zigzag).unwrap_or(default);
-    let entries = fields.get(1).and_then(Value::as_items).unwrap_or_default();
-    let forced = entries
-        .iter()
-        .filter_map(Value::as_object)
-        .map(|entry| ForcedEntry {
-            name: entry.str(0).unwrap_or_default().to_owned(),
-            location: entry.get(1).and_then(Value::as_zigzag).unwrap_or_default(),
-            frequency: entry.get(2).and_then(Value::as_zigzag).unwrap_or_default(),
-        });
-    Some((int(0, -1), forced.collect(), int(2, 0), int(3, 77)))
-}
-
-/// The placed prefab's 0x3b4 s1 f13, false where it leaves it out (FACT the schema's default).
-fn selector(prefab: &[u8]) -> bool {
-    let Some(entity) = binfab::parse_entity(prefab).ok() else {
-        return false;
-    };
-    let Some(body) = entity.component(0x3b4) else {
-        return false;
-    };
-    let doc = binfab::parse_sections(body);
-    let flag = doc.sections.get(1).and_then(|section| section.get(13));
-    flag.is_some_and(|value| value.as_varint().is_some_and(|bits| bits != 0))
+/// The delve components the prefab `data` at `path` sets ([`DelveDefaults`]), none for one that is
+/// no entity or sets none.
+fn defaults(path: &str, data: &[u8]) -> Option<DelveDefaults> {
+    Prefab::read(path, data)?.delve.map(|delve| *delve)
 }
 
 /// A gateway's rush handed to the desk: the delve's order, and when its members go in.

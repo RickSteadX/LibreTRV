@@ -87,6 +87,16 @@ impl Sights {
         }
     }
 
+    /// The client of `session`'s player was told everything gone at its transfer: it holds no
+    /// sight, and a delve's view sees nothing more for it until it leaves
+    /// ([`Instance::view_left`]).
+    fn depart(&mut self, session: SessionId) {
+        self.shown.remove(&session);
+        if let Some(columns) = self.columns.as_mut() {
+            columns.depart(session);
+        }
+    }
+
     /// The mob (or a delve's device) `mob` was removed: those shown it are told so, and the next
     /// sweep drops it.
     pub(crate) fn removed(&mut self, mob: EntityId) {
@@ -191,7 +201,9 @@ pub(crate) fn about(event: &WorldEvent) -> Option<EntityId> {
         | E::EffectRemoved { holder, .. }
         | E::EffectMarked { holder, .. }
         | E::DamageModified { holder, .. } => *holder,
-        E::Scaled { entity, .. } | E::AbilityEntityGone { entity, .. } => *entity,
+        E::Scaled { entity, .. }
+        | E::Reshaped { entity, .. }
+        | E::AbilityEntityGone { entity, .. } => *entity,
         E::BulletStopped { bullet, .. } | E::BulletTurned { bullet, .. } => *bullet,
         E::MinionActivated { minion }
         | E::WalkerActivated { minion, .. }

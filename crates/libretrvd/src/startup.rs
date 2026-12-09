@@ -23,8 +23,9 @@
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
 //!    hub entry's players ([`load_geode_hub`]).
-//! 10. Read the delve data and the room templates `world.delve_rooms` names, if any, else carve
-//!     trvd's own ([`load_delves`]).
+//! 10. Read the delve data and the dungeon archive's delve rooms (`world.dungeon_archive`), with
+//!     the shapes a capture cut (`world.delve_rooms`) adds, else carve trvd's own
+//!     ([`load_delves`]).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content,
 //! which comes from a private capture, is described by counts only.
@@ -1194,39 +1195,88 @@ pub(crate) fn load_map_columns(
 }
 
 /// Step 10: the delve data (data/delves/, [`libretrv_world::delves::DelveData`]) read, and the
-/// room templates of the archive `world.delve_rooms` names (D1t's form,
-/// [`libretrv_world::delves::ground::templates::Rooms::read`]); without the key, `None` and a
-/// warning that the delves stand on trvd's own rooms (data/delves/fallback_rooms.yaml). Logged by
-/// counts only.
+/// delves' rooms: the dungeon archive's (`world.dungeon_archive`, its `geode/delve` folder, a set
+/// per biome; [`libretrv_world::delves::ground::archive::read`]), with the shapes it lacks from
+/// the capture cut `world.delve_rooms` names (D1t's form); the cut alone without the archive;
+/// `None` and a warning without either, the delves then on trvd's own box rooms
+/// (data/delves/fallback_rooms.yaml). Logged by counts only.
 ///
 /// # Errors
 ///
-/// [`StartupError::Delves`] for data or an archive that does not read.
+/// [`StartupError::Delves`] for data, an archive folder or a cut that does not read.
 pub fn load_delves(
     config: &Config,
 ) -> Result<Option<Arc<libretrv_world::delves::ground::templates::Rooms>>, StartupError> {
+    use libretrv_world::delves::ground::{archive, templates::Rooms};
     libretrv_world::delves::DelveData::parse()
         .map_err(|error| StartupError::Delves(error.to_string()))?;
-    let Some(path) = &config.world.delve_rooms else {
+    let data = libretrv_world::delves::DelveData::builtin();
+    let capture = match &config.world.delve_rooms {
+        None => None,
+        Some(path) => {
+            let shown = path.display();
+            if !path.exists() {
+                return Err(StartupError::Delves(format!(
+                    "world.delve_rooms {shown}: not found"
+                )));
+            }
+            let rooms = Rooms::read(path).map_err(|error| {
+                StartupError::Delves(format!("world.delve_rooms {shown}: {error}"))
+            })?;
+            Some(rooms)
+        }
+    };
+    let folder = (config.world.dungeon_archive.as_ref())
+        .map(|root| (root, root.join(&data.rooms.folder)))
+        .filter(|(_, folder)| folder.is_dir());
+    let Some((root, folder)) = folder else {
+        if let Some(rooms) = capture {
+            info!(
+                families = rooms.templates().len(),
+                "the delves' rooms loaded from world.delve_rooms alone: set world.dungeon_archive \
+                 for the official rooms of every biome"
+            );
+            return Ok(Some(Arc::new(rooms)));
+        }
         warn!(
-            "world.delve_rooms is not set: the delves stand on trvd's own rooms \
-             (data/delves/fallback_rooms.yaml)"
+            "the dungeon archive's delve rooms are not there (world.dungeon_archive, its {} folder): \
+             the delves stand on trvd's own box rooms (data/delves/fallback_rooms.yaml)",
+            data.rooms.folder
         );
         return Ok(None);
     };
-    let shown = path.display();
-    if !path.exists() {
-        return Err(StartupError::Delves(format!(
-            "world.delve_rooms {shown}: not found"
-        )));
+    let mut read = archive::read(root, &data.rooms, &data.ground.contract).map_err(|error| {
+        StartupError::Delves(format!(
+            "world.dungeon_archive {}: {error}",
+            folder.display()
+        ))
+    })?;
+    if let Some(cut) = capture {
+        let (added, matched) = read.rooms.add_missing(&cut, &read.shapes);
+        info!(
+            added,
+            matched = matched.len(),
+            "world.delve_rooms: the capture's families the archive lacks added"
+        );
     }
-    let rooms = libretrv_world::delves::ground::templates::Rooms::read(path)
-        .map_err(|error| StartupError::Delves(format!("world.delve_rooms {shown}: {error}")))?;
     info!(
-        families = rooms.templates().len(),
-        "the delves' room templates loaded from world.delve_rooms"
+        files = read.files,
+        sets = read.rooms.sets().len(),
+        rooms = read
+            .rooms
+            .sets()
+            .iter()
+            .map(|set| set.templates().len())
+            .sum::<usize>(),
+        stamps = read
+            .rooms
+            .stamp_sets()
+            .iter()
+            .map(|set| set.stamps.len())
+            .sum::<usize>(),
+        "the delves' rooms loaded from the dungeon archive"
     );
-    Ok(Some(Arc::new(rooms)))
+    Ok(Some(Arc::new(read.rooms)))
 }
 
 /// Step 9: the geode hub `world.geode_hub` names, if any: its entry file, with its column manifest
@@ -1987,8 +2037,20 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Ok(None) => {}
         Err(error) => problem(&mut report, error.to_string()),
     }
-    if let Err(error) = load_delves(&config) {
-        problem(&mut report, error.to_string());
+    match load_delves(&config) {
+        Ok(Some(rooms)) => {
+            let counts: Vec<String> = (rooms.sets().iter())
+                .map(|set| format!("{} {}", set.key, set.templates().len()))
+                .collect();
+            let _ = writeln!(report, "the delves' rooms: {}", counts.join(", "));
+        }
+        Ok(None) => {
+            let _ = writeln!(
+                report,
+                "the delves' rooms: trvd's own box rooms (no archive)"
+            );
+        }
+        Err(error) => problem(&mut report, error.to_string()),
     }
     if let Some(path) = &config.world.store {
         match load_store(&config) {

@@ -40,7 +40,7 @@ use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::dungeons::FilePieces;
 use libretrv_world::minigame::{self, Coin, SPAWN_TAG};
 use libretrv_world::pads::Pads;
-use libretrv_world::{BlockPos, ObjectSpec, SessionId, WorldError};
+use libretrv_world::{BlockPos, EntityId, ObjectSpec, SessionId, WorldError};
 use tracing::{debug, error, info, warn};
 
 use super::{Delivery, HostedWorld, WorldHost};
@@ -128,8 +128,8 @@ pub(super) struct Game {
     run: Run,
     thresholds: Vec<f32>,
     coins: Vec<Coin>,
-    /// Who took each coin, by its index, the takers' entity ids.
-    takers: Vec<Vec<u64>>,
+    /// Who took each coin, by its index, the takers' entities.
+    takers: Vec<Vec<EntityId>>,
     spawns: Vec<[f32; 3]>,
     /// The conveyance kinds its map bars, a bit each ([`minigame::map_barred_rides`]).
     pub(super) barred: u8,
@@ -506,7 +506,7 @@ impl WorldHost {
         let mut taken = Vec::new();
         for (index, coin) in game.coins.iter().enumerate() {
             let far = (0..3).any(|axis| (coin.cell[axis] as f32 - from[axis]).abs() > near);
-            if far || game.takers[index].contains(&entity) {
+            if far || game.takers[index].contains(&EntityId(entity)) {
                 continue;
             }
             if minigame::touches(&data.reach, from, at, coin.cell) {
@@ -518,7 +518,7 @@ impl WorldHost {
         }
         let mut bodies = Vec::new();
         for &index in &taken {
-            game.takers[index].push(entity);
+            game.takers[index].push(EntityId(entity));
             let coin = &game.coins[index];
             let points = data.points_of(coin.value);
             player.score += points;

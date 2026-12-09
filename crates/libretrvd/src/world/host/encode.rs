@@ -431,7 +431,7 @@ impl WorldHost {
     /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it, where the world holds no block (a station's stays as the client holds it); then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects |
     /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`libretrv_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
-    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture) |
+    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]); an asset-form delve birth's carries the adds of its batch ([`WorldHost::activation_with_adds`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture; the delves capture) |
     /// | `MobAwoke` | `WORLD_ENTITY_UPDATE` of 0x56 f6, f8 and f18, with a target the walking slow and 0x76's attack state ([`protocol::mob_awoke`]) | world, reliable | OBSERVED (the 103-463 capture, 8 of 8 Titans) |
     /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) when that changed for the recipient ([`Told`]), and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1), the locomotion update at starts and stops alone (the aw capture); the states FACT and OBSERVED (`mob_locomotion`) |
     /// | `MobSteered` | as `MobMoved`, without the transform: the mob's next timed `MobPosition` carries it | world, reliable | OBSERVED (the aw capture of 2026-11-26: 525 of 16,034 mob `SetVelocity` frames held a transform) |
@@ -460,7 +460,7 @@ impl WorldHost {
     /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity the formula's plus the player's last reported one (OBSERVED 103-463 capture) |
     /// | `PlayerHurt` that kills | the same, its `SetHealthLocal` 0 | world, reliable | OBSERVED: a real death in c1, a seen player's in the Boomeranger capture, neither with `OnDeathSave` |
     /// | `PlayerHurt` that a death save ends | the same led by `SetHealthLocal (0)`, its `SetHealthLocal` 1, and for the victim's own client `OnDeathSave` after `CancelFishing` and `<0x02 {11: the world clock}>` last, the whole blow as the amount, in one frame | world, reliable | OBSERVED: own 7 of 7, hub-world; a seen player's 3 of 3, without the two |
-    /// | `PlayerDied` | `PlayDyingEffects` (4.0) and `OnPlayerDeath` on the player, its tombstone's spawn ([`protocol::tombstone_spawn`]) when it left one, then the death update ([`protocol::death_update`]), in one frame; no `ShowDeathUI` | world, reliable | OBSERVED PC 1/1 (the club world), its chat line and the update's 0x50, 0x102 and 0x0E parts left out; a Pinnacle's, with no tombstone, OBSERVED (103-463 capture, 2 of 2) |
+    /// | `PlayerDied` | `PlayDyingEffects` (4.0) and `OnPlayerDeath` on the player, its tombstone's spawn ([`protocol::tombstone_spawn`]; a delve's with its 0xCE epitaph, `delves::run`) when it left one, then the death update ([`protocol::death_update`]), in one frame; no `ShowDeathUI` | world, reliable | OBSERVED PC 1/1 (the club world), its chat line and the update's 0x50, 0x102 and 0x0E parts left out; a Pinnacle's, with no tombstone, OBSERVED (103-463 capture, 2 of 2) |
     /// | `TombstoneGone` | `WORLD_ENTITY_POSITION` of the tombstone ([`protocol::object_despawn`]) | world, reliable | OBSERVED for its own client, in the teleport's frame; the others' ours |
     /// | `Knockout` (`world.player_death: off`) | the health bar full, and for the victim's own client `SetHealthLocal` and `TeleportTo` the spawn, in one frame after its `PlayerHurt` | world, reliable | ours |
     /// | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks as new items under fresh ids, every other item kept with its id, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
@@ -540,6 +540,7 @@ impl WorldHost {
     /// | `WalkerActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::walker_activation`] | world, reliable | OBSERVED (the new capture, 24 of 24 walkers) |
     /// | `WalkerState` | [`protocol::walker_state`], 0x56, 0x0E and the brain's states as a mob's | world, reliable | OBSERVED (same capture); the key on a change only, ours |
     /// | `Scaled` | `WORLD_ENTITY_UPDATE` of 0x2E f4, 0x0A f4 and 0x2A f0 ([`protocol::scale_update`]) | world, reliable | OBSERVED (same golden, 56 of 56) |
+    /// | `Reshaped` | the same of the parts it holds alone, a capsule of one part its f4 of that field alone ([`protocol::size_update`]) | world, reliable | OBSERVED (gap-2-10 §2.3: 0x0A {4: {2}} on 82 of 82 first stacks, 0x2A on 28 of 28 later ones) |
     /// | `PlayerResized` | the same of the player's scale and box times its factor, no capsule | world, reliable | FACT what changes (`FUN_140736f10`); the form INFERRED from `Scaled`, no capture has one |
     /// | `PlayerHeadResized` | `WORLD_ENTITY_UPDATE` of 0x178 f2, the worn skin's head scale times its factor ([`protocol::head_scale_update`]) | world, reliable | FACT a 0x178 float changes (`FUN_140736f10`); f2 and the form INFERRED, no capture has one |
     /// | `MinionTargeted` | `WORLD_ENTITY_UPDATE` of 0x56 f8 and f18 and 0x76's state ([`protocol::minion_target`]) | world, reliable | OBSERVED (same golden); the state FACT |
@@ -1184,6 +1185,7 @@ impl WorldHost {
             }
             WorldEvent::PlayerDied {
                 victim,
+                killer,
                 away,
                 tombstone,
                 ..
@@ -1192,8 +1194,11 @@ impl WorldHost {
                     protocol::player_dying_effects(victim.0, *away),
                     protocol::on_player_death(victim.0),
                 ];
+                // A delve's tombstone carries its epitaph (`delves::run`).
                 frame.extend(tombstone.map(|stone| {
-                    protocol::tombstone_spawn(stone.entity.0, victim.0, stone.position, stone.yaw)
+                    let sign = self.delve_epitaph(to, *victim, *killer);
+                    let (id, at) = (stone.entity.0, stone.position);
+                    protocol::tombstone_spawn(id, victim.0, at, stone.yaw, sign)
                 }));
                 frame.push(protocol::death_update(victim.0, own(*victim)));
                 vec![(frame, world)]
@@ -1685,8 +1690,9 @@ impl WorldHost {
         };
         match crate::world::content::delve_birth(&content.data, prefab, view) {
             // The whole-prefab full form where the capture shows it (path mobs, D3b), else the
-            // asset form.
-            Ok(overrides) => {
+            // asset form; a giver's offer in its 0x336 (`adventures`).
+            Ok(mut overrides) => {
+                overrides.extend(self.delve_giver_offer(view).unwrap_or_default());
                 let form = view.delve.as_ref().map(|birth| birth.form);
                 let full = matches!(form, Some(SpawnForm::Full { .. } | SpawnForm::Awake { .. }));
                 let whole = full.then(|| {
@@ -2052,6 +2058,40 @@ fn wire_map(map: libretrv_world::effects::EffectMap) -> protocol::EffectMap {
     }
 }
 
+/// The add `event` is, an [`WorldEvent::EffectAdded`], as an ability entity's birth carries one.
+pub(super) fn birth_effect(event: &WorldEvent) -> Option<BirthEffect> {
+    let WorldEvent::EffectAdded {
+        effect,
+        map,
+        prefab,
+        component,
+        source,
+        caster,
+        team,
+        start,
+        transient,
+        next_tick,
+        from,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    Some(BirthEffect {
+        effect: *effect,
+        map: *map,
+        prefab: prefab.clone(),
+        component: *component,
+        source: *source,
+        caster: *caster,
+        team: *team,
+        from: *from,
+        start: *start,
+        transient: *transient,
+        next_tick: *next_tick,
+    })
+}
+
 /// A mob's sheet entry in the modifier form (`protocol::modifier_entry`).
 fn sheet_entry(key: u64, entry: &MobModifier) -> protocol::ModifierEntry<'_> {
     protocol::ModifierEntry {
@@ -2300,36 +2340,12 @@ impl WorldHost {
             | WorldEvent::CooldownStarted { .. }
             | WorldEvent::CooldownChanged { .. }
             | WorldEvent::CooldownCompleted { .. } => Vec::new(),
-            WorldEvent::EffectAdded {
-                holder,
-                effect,
-                map,
-                prefab,
-                component,
-                source,
-                caster,
-                team,
-                start,
-                transient,
-                next_tick,
-                from,
-            } => {
+            WorldEvent::EffectAdded { holder, map, .. } => {
                 let Some(size) = told_size else {
                     return Some(Vec::new());
                 };
-                // The add, as an ability entity's birth carries one.
-                let added = BirthEffect {
-                    effect: *effect,
-                    map: *map,
-                    prefab: prefab.clone(),
-                    component: *component,
-                    source: *source,
-                    caster: *caster,
-                    team: *team,
-                    from: *from,
-                    start: *start,
-                    transient: *transient,
-                    next_tick: *next_tick,
+                let Some(added) = birth_effect(event) else {
+                    return Some(Vec::new());
                 };
                 let add = self.effect_add(to, *holder, &added);
                 effects(*holder, *map, protocol::EffectChange::Added(add), size)
@@ -2543,6 +2559,21 @@ impl WorldHost {
                 capsule,
                 bounds,
             } => one(protocol::scale_update(entity.0, *scale, *capsule, *bounds)),
+            WorldEvent::Reshaped {
+                entity,
+                scale,
+                radius,
+                height,
+                bounds,
+            } => {
+                let size = protocol::Size {
+                    scale: *scale,
+                    radius: *radius,
+                    height: *height,
+                    bounds: *bounds,
+                };
+                one(protocol::size_update(entity.0, &size))
+            }
             WorldEvent::PlayerResized { player, factor } => one(protocol::scale_update(
                 player.0,
                 data.player_scale() * factor,
@@ -2743,6 +2774,42 @@ impl WorldHost {
             minion_birth(&birth),
             view.position,
         )
+    }
+
+    /// The activation of `mob`, born fighting or not ([`WorldEvent::MobActivated`]), carrying
+    /// `adds`, the adds its birth's batch made on it, each with its map's size as `to` was told it
+    /// (`WorldHost::route`): one 0x102 delta, its maps in order, after the 0x26
+    /// ([`MobCatalog::activation_with`]); `None`, logged, when the delta cannot be built.
+    pub(super) fn activation_with_adds(
+        &self,
+        to: SessionId,
+        mob: EntityId,
+        fighting: bool,
+        adds: &[(BirthEffect, u64)],
+    ) -> Option<RawMessage> {
+        let mut maps: Vec<protocol::EffectMapChange<'_>> = Vec::new();
+        for (added, size) in adds {
+            let map = wire_map(added.map);
+            let change = protocol::EffectChange::Added(self.effect_add(to, mob, added));
+            match maps.iter_mut().find(|change| change.map == map) {
+                Some(changes) => {
+                    changes.changes.push(change);
+                    changes.size = *size;
+                }
+                None => maps.push(protocol::EffectMapChange {
+                    map,
+                    changes: vec![change],
+                    size: *size,
+                }),
+            }
+        }
+        maps.sort_by_key(|change| change.map.field());
+        let delta = protocol::effects_delta(&maps)
+            .inspect_err(|error| error!(%error, "a birth's adds could not ride its activation"))
+            .ok()?;
+        let data = &self.registry.content().data;
+        let activation = MobCatalog::activation_with(data, fighting, &delta);
+        Some(protocol::object_activation(mob.0, activation))
     }
 
     /// The 0x102 add of `effect` on `holder` ([`protocol::effects_update`]), its times in `to`'s

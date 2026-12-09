@@ -25,6 +25,7 @@ pub mod lair;
 pub mod later;
 pub mod mods;
 pub mod monolith;
+pub mod objects;
 pub mod path;
 pub mod plan;
 pub mod presence;
@@ -60,6 +61,8 @@ const WORLD_YAML: &str = include_str!("../../../../data/delves/world.yaml");
 /// data/delves/ground.yaml and fallback_rooms.yaml (D1a), built into the binary.
 const GROUND_YAML: &str = include_str!("../../../../data/delves/ground.yaml");
 const FALLBACK_ROOMS_YAML: &str = include_str!("../../../../data/delves/fallback_rooms.yaml");
+/// data/delves/rooms.yaml (D1c): the dungeon archive's delve rooms, built into the binary.
+const ROOMS_YAML: &str = include_str!("../../../../data/delves/rooms.yaml");
 
 /// data/delves/dressing.yaml and the biome rows (D1b), built into the binary.
 const DRESSING_YAML: &str = include_str!("../../../../data/delves/dressing.yaml");
@@ -178,6 +181,12 @@ const MODS_YAML: &str = include_str!("../../../../data/delves/mods.yaml");
 const LAIR_YAML: &str = include_str!("../../../../data/delves/lair.yaml");
 /// data/delves/loot.yaml (D6a).
 const LOOT_YAML: &str = include_str!("../../../../data/delves/loot.yaml");
+/// data/delves/coins.yaml (D6b).
+const COINS_YAML: &str = include_str!("../../../../data/delves/coins.yaml");
+/// data/delves/station.yaml (D4).
+const STATION_YAML: &str = include_str!("../../../../data/delves/station.yaml");
+/// data/delves/run.yaml (D3c).
+const RUN_YAML: &str = include_str!("../../../../data/delves/run.yaml");
 
 /// A modifier tag a gateway forces on the run, WORLD_DATA f28 f1 (FACT: the item's 0x3da f1, the
 /// gateway's 0x3b4 s1.10).
@@ -321,6 +330,18 @@ pub struct Delve {
     /// Its loot's own state: the vaults' pays waiting, the weeks, the karma (D6a,
     /// [`chests::LootState`]).
     pub(crate) loot: chests::LootState,
+    /// Its coins: who took which, the pickups' steps waiting (D6b, [`coins::CoinsState`]).
+    pub(crate) coins: coins::CoinsState,
+    /// What its stations keep of its players: their zones and prompts, the portal entries (D4,
+    /// [`station::StationRunState`]).
+    pub(crate) station: station::StationRunState,
+    /// The shutdown lines told (D3c, [`shutdown::ShutdownState`]).
+    pub(crate) shutdown: shutdown::ShutdownState,
+    /// The seats' timer rewrite (D3c, [`dpd::DpdState`]).
+    pub(crate) dpd: dpd::DpdState,
+    /// The world descriptor's zone level and respawn point as the last blob told them (D10: a
+    /// late joiner's, [`Delve::descriptor`]); `None` while the entry's stand.
+    descriptor: Option<(i32, [i32; 3])>,
 }
 
 impl Delve {
@@ -350,7 +371,21 @@ impl Delve {
             mods: mods::ModsState::default(),
             lair: lair::LairState::default(),
             loot: chests::LootState::default(),
+            coins: coins::CoinsState::default(),
+            station: station::StationRunState::default(),
+            shutdown: shutdown::ShutdownState::default(),
+            dpd: dpd::DpdState::default(),
+            descriptor: None,
         }
+    }
+
+    /// The world descriptor's zone level and respawn point as the last blob told them, and the
+    /// world's clock at `now` (D10): what a player joining later is told after its load, its
+    /// entry's WORLD_DATA holding the first tier's; `None` while those stand.
+    #[must_use]
+    pub fn descriptor(&self, now: std::time::Instant) -> Option<(f64, i32, [i32; 3])> {
+        let (level, spawn) = self.descriptor?;
+        Some((path::world_s(self, now), level, spawn))
     }
 
     /// This delve with its tiers drawn from `seed`, its world's ([`plan::TierPlan::of`]).
@@ -360,7 +395,25 @@ impl Delve {
         self
     }
 
+    /// What it keeps of its stations, portals and players (D4).
+    #[must_use]
+    pub fn station(&self) -> &station::StationRunState {
+        &self.station
+    }
+
+    /// The run's seed, its world's.
+    #[must_use]
+    pub fn seed(&self) -> i64 {
+        self.plans.run().seed
+    }
+
     /// Its tiers' plans.
+    #[must_use]
+    pub fn plans(&self) -> &plan::Plans {
+        &self.plans
+    }
+
+    /// Its tiers' plans, to make one.
     pub fn plans_mut(&mut self) -> &mut plan::Plans {
         &mut self.plans
     }
@@ -404,6 +457,26 @@ impl Delve {
     #[must_use]
     pub fn started_at(&self) -> f64 {
         self.started_at
+    }
+
+    /// The blob of zone level `level`, respawn point `spawn` and clock `clock` to every player
+    /// (D3b at path end, D4 at a tier start, D6c at a zone change), kept for a late joiner
+    /// ([`Delve::descriptor`]).
+    pub(crate) fn blob(
+        instance: &mut crate::Instance,
+        level: i32,
+        spawn: [i32; 3],
+        clock: f64,
+    ) -> Vec<crate::Outgoing> {
+        if let Some(delve) = instance.delve.as_mut() {
+            delve.descriptor = Some((level, spawn));
+        }
+        let blob = crate::WorldEvent::Delve(events::DelveEvent::Blob {
+            level,
+            spawn,
+            clock,
+        });
+        instance.to_all(&blob)
     }
 
     /// Unix milliseconds of W0.
@@ -467,6 +540,8 @@ pub struct DelveData {
     pub ground: ground::GroundData,
     /// fallback_rooms.yaml (D1a).
     pub fallback_rooms: ground::fallback::FallbackData,
+    /// rooms.yaml (D1c): the dungeon archive's rooms and stamps.
+    pub rooms: ground::archive::RoomsData,
     /// path.yaml (D3a).
     pub path: path::PathData,
     /// mods.yaml (D5b): what the modifiers do.
@@ -475,10 +550,16 @@ pub struct DelveData {
     pub lair: lair::LairData,
     /// loot.yaml (D6a).
     pub loot: chests::LootData,
+    /// coins.yaml (D6b).
+    pub coins: coins::CoinsData,
+    /// station.yaml (D4).
+    pub station: station::StationData,
     /// dressing.yaml (D1b).
     pub dressing: ground::dress::DressingData,
     /// `biomes/<key>.yaml` (D1b), one row a biome.
     pub biomes: Vec<ground::dress::BiomeRow>,
+    /// run.yaml (D3c): deaths, the shutdown, DelvePlayerData and the experience.
+    pub run: dpd::RunData,
 }
 
 impl DelveData {
@@ -509,6 +590,8 @@ impl DelveData {
             .map_err(|error| DataError(format!("delves/ground.yaml: {error}")))?;
         let fallback_rooms = serde_norway::from_str(FALLBACK_ROOMS_YAML)
             .map_err(|error| DataError(format!("delves/fallback_rooms.yaml: {error}")))?;
+        let rooms = serde_norway::from_str(ROOMS_YAML)
+            .map_err(|error| DataError(format!("delves/rooms.yaml: {error}")))?;
         let path = serde_norway::from_str(PATH_YAML)
             .map_err(|error| DataError(format!("delves/path.yaml: {error}")))?;
         let mods = serde_norway::from_str(MODS_YAML)
@@ -517,8 +600,14 @@ impl DelveData {
             .map_err(|error| DataError(format!("delves/lair.yaml: {error}")))?;
         let loot = serde_norway::from_str(LOOT_YAML)
             .map_err(|error| DataError(format!("delves/loot.yaml: {error}")))?;
+        let coins = serde_norway::from_str(COINS_YAML)
+            .map_err(|error| DataError(format!("delves/coins.yaml: {error}")))?;
+        let station = serde_norway::from_str(STATION_YAML)
+            .map_err(|error| DataError(format!("delves/station.yaml: {error}")))?;
         let dressing = serde_norway::from_str(DRESSING_YAML)
             .map_err(|error| DataError(format!("delves/dressing.yaml: {error}")))?;
+        let run = serde_norway::from_str(RUN_YAML)
+            .map_err(|error| DataError(format!("delves/run.yaml: {error}")))?;
         let mut biomes = Vec::with_capacity(BIOME_YAMLS.len());
         for (key, text) in BIOME_YAMLS {
             let row: ground::dress::BiomeRow = serde_norway::from_str(text)
@@ -537,12 +626,16 @@ impl DelveData {
             plan,
             ground,
             fallback_rooms,
+            rooms,
             path,
             mods,
             lair,
             loot,
+            coins,
+            station,
             dressing,
             biomes,
+            run,
         })
     }
 }

@@ -1,5 +1,5 @@
 //! The column view walked (D9): a player of a delve's world passes a group of a deltalith, a
-//! controller and a mob, comes back soon and late, and teleports home.
+//! controller and a mob, comes back soon and late, teleports home and leaves by a transfer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -268,4 +268,37 @@ fn a_player_walking_past_a_group_sees_it_by_columns_awake_and_woken() {
     devices.push((c, SessionId(1)));
     devices.sort_unstable();
     assert_eq!(sent, devices);
+
+    // Her transfer (rule 8): what she was shown goes in one frame, J and W, then her ally, then a
+    // cube in flight. No pass sees for her after, and her leave tells her nothing more.
+    let now = walk.now();
+    let npc = Some("collections/pet/test_npc".to_owned());
+    let (ally, _) = walk.registry.set_ally(SessionId(1), npc, now).unwrap();
+    let ally = ally.unwrap();
+    let cube = walk.instance().sim.ids.next();
+    let at = Position::new(spawn[0], spawn[1], spawn[2]);
+    let lands = now + Duration::from_secs(3600);
+    walk.instance().loot_clock().fly(cube, at, lands);
+    let left = walk.registry.depart(SessionId(1), now).unwrap();
+    assert!(left.iter().all(|out| out.to == SessionId(1)));
+    assert_eq!(told_gone(&left), [j, w, ally, cube]);
+    assert_eq!(walk.registry.depart(SessionId(1), now).unwrap(), []);
+    walk.go((35, 2));
+    assert_eq!(walk.pass(), (vec![], vec![]));
+    let departure = walk.registry.leave(&mut store, SessionId(1)).unwrap();
+    assert_eq!(told_gone(&departure.events), []);
+}
+
+/// The ids told gone to session 1 among `events`, in order: a mob, a device, a follower, a cube.
+fn told_gone(events: &[Outgoing]) -> Vec<EntityId> {
+    let alice = events.iter().filter(|out| out.to == SessionId(1));
+    let gone = alice.filter_map(|out| match &out.event {
+        WorldEvent::MobRemoved { mob: id, .. }
+        | WorldEvent::PropRemoved { entity: id, .. }
+        | WorldEvent::AllyGone { ally: id, .. }
+        | WorldEvent::LootGone { cube: id, .. }
+        | WorldEvent::AbilityEntityGone { entity: id, .. } => Some(*id),
+        _ => None,
+    });
+    gone.collect()
 }

@@ -22,8 +22,9 @@
 //!   entities go out with the host's `show_mobs` ([`Instance::shown_devices`]).
 //! - What is made where players see it goes at once to those whose view holds its column: a mob's
 //!   birth (`Sim::admit_near`), a device's asset form ([`Instance::show_created`]) (rule 9).
-//! - A leave forgets what the leaver was shown and tells it all gone, in one frame
-//!   ([`Instance::view_left`], rule 8; trvd's host drops them today, below).
+//! - A transfer tells the leaver everything its client holds gone in one frame, and the view sees
+//!   nothing more for it ([`Instance::view_left`], rule 8): trvd's world connection asks for the
+//!   frame before it sends the transfer, and sends both in one write.
 //! - The first send of a device to a client runs the `first_sent` hook once; each send of a device
 //!   whose column slept (the woken form, or the arrival column's awake form) runs `woken_sent`
 //!   (rules 10, 11; the checkpoint's reset after a wake, §5.4). A device's parts are its owner's
@@ -33,7 +34,7 @@
 //! columns it sees and checks what it was shown: O(entities + players · (97 + shown)) every 13
 //! ticks, and a stamp of each player's 97 columns.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -97,6 +98,9 @@ pub(crate) struct Columns {
     /// The devices a join showed, whose `first_sent` (and `woken_sent` when their column slept)
     /// runs at the next tick, once the host sent them.
     first: Vec<(EntityId, SessionId, bool)>,
+    /// The players whose clients were told everything gone at their `WORLD_TRANSFER`
+    /// ([`Instance::view_left`]): no pass sees for them until they leave.
+    left: BTreeSet<SessionId>,
 }
 
 impl Columns {
@@ -125,6 +129,7 @@ impl Columns {
             seen: HashMap::new(),
             woken: Vec::new(),
             first: Vec::new(),
+            left: BTreeSet::new(),
         }
     }
 
@@ -160,8 +165,27 @@ impl Columns {
         (self.seen).retain(|_, &mut at| now.saturating_duration_since(at) <= sleep);
     }
 
-    /// The player of `session` left: its column and what it still waited for go.
+    /// The player of `session` joined or left: its column, what it still waited for and its
+    /// transfer's mark go.
     pub(super) fn forget(&mut self, session: SessionId) {
+        self.clear(session);
+        self.left.remove(&session);
+    }
+
+    /// The client of `session`'s player was told everything gone at its transfer: its column and
+    /// what it still waited for go, and no pass sees for it until it leaves ([`Columns::forget`]).
+    pub(super) fn depart(&mut self, session: SessionId) {
+        self.clear(session);
+        self.left.insert(session);
+    }
+
+    /// Whether the client of `session`'s player was told everything gone at its transfer.
+    fn departed(&self, session: SessionId) -> bool {
+        self.left.contains(&session)
+    }
+
+    /// `session`'s column and what it still waited for go.
+    fn clear(&mut self, session: SessionId) {
         self.centre.remove(&session);
         self.woken.retain(|&(to, ..)| to != session);
         self.first.retain(|&(_, to, _)| to != session);
@@ -225,6 +249,9 @@ impl Sim {
         let centre = column_at(self.players.get(&session)?.position.to_array());
         let ents = &self.ents;
         let columns = self.sights.columns.as_deref_mut()?;
+        if columns.departed(session) {
+            return None;
+        }
         columns.centre.insert(session, centre);
         let shown = self.sights.shown.get(&session);
         let queued: HashSet<EntityId> = (columns.woken.iter())
@@ -615,13 +642,18 @@ impl Instance {
         self.sim.to_all(&gone)
     }
 
-    /// The player of `session` leaves at `now`: every mob and device it was shown told gone to it,
-    /// in id order, in one frame (gap-2-9 rule 8: `WORLD_TRANSFER` despawns everything), and its
-    /// view forgotten. trvd's host takes the leaver's connection before it routes a leave's events,
-    /// so the frame does not go out yet; the client drops the world at the transfer anyway.
+    /// The client of `session`'s player is told at `now` that it leaves, its `WORLD_TRANSFER`
+    /// going out next: everything it holds told gone to it, in one frame, and no pass sees for it
+    /// after, until it leaves (gap-2-9 rule 8; OBSERVED, all four runs: the frame after the
+    /// transfer, within 2 ms, despawns every entity the client held but its players, the mobs,
+    /// the devices, the pet, the loot cubes; in no order we can name, neither id nor spawn order).
+    /// Ours the order: every mob (with its standing casts) and device it was shown, then
+    /// [`Instance::held_gone`]'s, each part in id order. Its leave tells it nothing more; one with
+    /// no transfer (its connection ended) is told the same at its leave, which goes nowhere.
     /// Nothing outside the column view.
     pub(crate) fn view_left(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
-        if self.sim.sights.columns.is_none() {
+        let columns = self.sim.sights.columns.as_deref();
+        if columns.is_none_or(|columns| columns.departed(session)) {
             return Vec::new();
         }
         let shown = self.sim.sights.shown.get(&session);
@@ -631,8 +663,45 @@ impl Instance {
         for id in ids {
             events.extend(self.view_drop(session, id, now));
         }
-        self.sim.sights.forget(session);
+        events.extend(self.held_gone(session, now));
+        self.sim.sights.depart(session);
         events
+    }
+
+    /// What else the client of `session` holds at `now`, told gone to it ([`Instance::view_left`]),
+    /// each part in id order: the followers present it was told of (every player's ally and
+    /// familiar, its own companion), the ability entities it was told of, then the loot cubes
+    /// (those in flight or waiting, which every player was told of, the drops' it was told of and
+    /// its coins').
+    fn held_gone(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let sim = &mut self.sim;
+        let followers = (sim.ents.ally.keys().copied())
+            .filter(|&id| sim.sights.owner_of(id).is_none_or(|owner| owner == session));
+        let mut gone: Vec<WorldEvent> = followers
+            .filter_map(|ally| {
+                let position = sim.at(ally, now)?;
+                Some(WorldEvent::AllyGone { ally, position })
+            })
+            .collect();
+        let ents = &mut sim.ents;
+        for (&entity, told) in &mut ents.told {
+            let before = told.len();
+            told.retain(|&other| other != session);
+            if told.len() == before {
+                continue;
+            }
+            let place = ents.place.get(&entity).map(|place| place.at);
+            let position = ents.stopped.get(&entity).copied().or(place);
+            let position = position.unwrap_or_default();
+            gone.push(WorldEvent::AbilityEntityGone { entity, position });
+        }
+        let mut cubes: Vec<_> = self.loot.cubes().collect();
+        cubes.extend(self.sim.pickups_told(session));
+        cubes.extend(crate::delves::coins::cubes_of(self, session));
+        cubes.sort_unstable_by_key(|&(cube, _)| cube);
+        gone.extend((cubes.into_iter()).map(|(cube, at)| WorldEvent::LootGone { cube, at }));
+        let to = |event| Outgoing::new(session, event);
+        gone.into_iter().map(to).collect()
     }
 }
 

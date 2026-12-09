@@ -38,6 +38,7 @@ delays:
   record: [110, 1210]       # the next tier's record after the kill
   leave2: [31, 39]          # trigger #2 gone after the kill
   leave_boss: [71, 79]      # the boss gone, and the world health list cleared, after the kill
+  forge_reset: [230, 230]   # the armor forge's OnDailyReset after its spawn (gap-1-3 §3.6; rewards §1 0.03-0.97 s)
 
 # The lines (OBSERVED; gap-2-4 §1 ours for the challenge ones, sent only in challenge mode, 0x3ac f12 = 2, FACT
 # KDelveCreationType Challenge).
@@ -62,11 +63,11 @@ sets:
   stopped_timeout: [chest, armorforge, sign, cannot_advance, deconstructor]
   stopped_cap: [chest, armorforge, station, discovery, deconstructor]
 
-# Each prop: a device kind or an NPC prefab, its ring and its yaw (OBSERVED gap-2-6 §4.3). The chest prefabs by
-# depth band, _01 below 50, _02 to 99, _03 past (ours, plan D6a; D6a fills their contents).
+# Each prop: a device kind or an NPC prefab, its ring and its yaw (OBSERVED gap-2-6 §4.3). The chests and the vault
+# stand through D6a's spawns (loot.yaml), the others in their kind's prefab.
 props:
-  chest: {device: chest, prefab: gameplay/chest_delve_standard_0, ring: centre}
-  heavy_chest: {device: heavy_chest, prefab: gameplay/chest_delve_lootlevel_0, ring: centre}
+  chest: {device: chest, ring: centre}              # loot.yaml's chest (D6a), its prefab by depth band
+  heavy_chest: {device: heavy_chest, ring: centre}  # loot.yaml's heavy chest (D6a)
   shadow_chest: {device: shadow_chest, ring: ring1}
   armorforge: {device: armorforge, ring: ring1}
   station: {device: station, ring: ring1}
@@ -74,9 +75,8 @@ props:
   discovery: {npc: npc/delve/discovery_caverns, ring: ring1}
   cannot_advance: {npc: npc/delve/adventure_caverns_cannotadvance, ring: ring1}
   deconstructor: {device: deconstructor, ring: deconstructor, yaw: 180.0}
-  storage_chest: {device: storage_chest, prefab: placeable/chest_personal_basic_interactive, ring: ring2, yaw: 180.0}
+  storage_chest: {device: storage_chest, ring: ring2, yaw: 180.0}
   shadowkey: {device: shadowkey, ring: ring2, yaw: 180.0}
-chest_bands: [50, 100]      # ours (plan D6a)
 
 # The ring (gap-2-6 §4.3, which wins over gap-1-2 §8.1): around C = P + centre, a uniform angle per prop, r from the
 # ring's start by `step` until the cell is lair floor and every placed prop is `apart` away (OBSERVED radii).

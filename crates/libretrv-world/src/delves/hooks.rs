@@ -62,7 +62,12 @@ pub fn on_prop_hit(
 }
 
 /// `session`'s player began an interaction with the device `entity`, its request `seq`, at `now`
-/// (D3a monolith, checkpoint; D3b trigger #2; D4 station, portal; D10 stations).
+/// (D3a monolith, checkpoint; D3b trigger #2; D4 station, portal; D10 stations). A device no part
+/// serves, the cannot-advance sign among them, has its begin cancelled as trvd cancels any
+/// entity's it does not serve: `CancelInteractionRPC (seq)` to the player and those who see it
+/// (ours, the world host's rule; docs/research/s7-net-events.md, "Interaction plumbing"). The sign holds no function
+/// component, only its hover text 0xCE (FACT, the install's prefab), and no capture used one
+/// (OBSERVED run 3), so what the official server answered is UNKNOWN.
 pub fn on_interact(
     instance: &mut Instance,
     session: SessionId,
@@ -70,11 +75,21 @@ pub fn on_interact(
     seq: i64,
     now: Instant,
 ) -> Vec<Outgoing> {
-    let _ = seq;
     let used = super::monolith::interact(instance, session, entity, now)
         .or_else(|| super::checkpoint::interact(instance, session, entity, now))
-        .or_else(|| super::lair::interact(instance, session, entity, now));
-    used.unwrap_or_default()
+        .or_else(|| super::lair::interact(instance, session, entity, now))
+        .or_else(|| super::station::interact(instance, session, entity, now));
+    used.unwrap_or_else(|| {
+        let Some(player) = instance.sim.players.get(&session).map(|p| p.entity) else {
+            return Vec::new();
+        };
+        let cancel = WorldEvent::InteractionCancelled {
+            player,
+            counter: seq,
+            to: crate::abilities::CancelTo::Viewers,
+        };
+        instance.sim.to_viewers(player, &cancel)
+    })
 }
 
 /// `session`'s player moved from `from` to `to` at `now` (D3a presence and crowd sample; D6b
@@ -86,20 +101,26 @@ pub fn on_move(
     to: [f32; 3],
     now: Instant,
 ) -> Vec<Outgoing> {
-    let _ = (from, now);
     super::presence::moved(instance, session, to);
+    super::coins::moved(instance, session, from, to, now);
     Vec::new()
 }
 
 /// The world's heartbeat at `now`, every tick (D3a crowd; D3b timers, f18; D3c shutdown lines):
-/// every tick the lair's first sights settle; on a beat the path's part, the timers', then the
-/// postpath when the path is done (D3b calls `path::path_met` after `path::heartbeat`).
+/// every tick the lair's first sights settle; on a beat the path's part, the timers' (with a
+/// seat's f4, D3c), the postpath when the path is done (D3b calls `path::path_met` after
+/// `path::heartbeat`), then the shutdown's.
 pub fn on_heartbeat(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
-    super::lair::settle(instance, now);
     let mut events = Vec::new();
+    // A lair first seen streams its deltaliths (D10).
+    for n in super::lair::settle(instance, now) {
+        events.extend(super::mods::ground_lair_signs(instance, n, now));
+    }
     if super::path::heartbeat(instance, now) {
         events.extend(super::timers::beat(instance, now));
+        super::dpd::beat(instance);
         events.extend(super::lair::beat(instance, now));
+        events.extend(super::shutdown::beat(instance, now));
     }
     events
 }
@@ -117,30 +138,38 @@ pub fn on_teleport_finished(
     Vec::new()
 }
 
-/// `session`'s player came into tier region `n` at `now` (D5b Under Pressure; D4 laggards).
+/// `session`'s player came into tier region `n` at `now` (D5b Under Pressure; D4 0x37C, laggards).
 pub fn on_region_enter(
     instance: &mut Instance,
     session: SessionId,
     n: u32,
     now: Instant,
 ) -> Vec<Outgoing> {
-    super::mods::pressure(instance, session, n, now)
+    let mut events = super::mods::pressure(instance, session, n, now);
+    events.extend(super::station::entered(instance, session, n, now));
+    events
 }
 
 /// `session`'s player joined the world at `now` (D3a presence; D3c late joiner; D4 station f0;
 /// D6c).
 pub fn on_join(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     super::presence::joined(instance, session);
-    super::mods::joined(instance, session, now)
+    let mut events = super::mods::joined(instance, session, now);
+    events.extend(super::station::joined(instance, session));
+    events.extend(super::shutdown::joined(instance, session, now));
+    events
 }
 
 /// `session`'s player leaves the world at `now`, still in it (D3a presence; D4 station f0).
 pub fn on_leave(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     super::presence::left(instance, session, now);
-    super::mods::left(instance, session, now)
+    let mut events = super::mods::left(instance, session, now);
+    events.extend(super::station::left(instance, session));
+    events
 }
 
-/// `session`'s player died at `at`, noticed at `now` (D3c respawn point).
+/// `session`'s player died at `at`, noticed at `now` (D3a presence; D3c's gate, respawn and
+/// respawn point are `Instance::respawn`'s and the tick's, `super::death`).
 pub fn on_player_death(
     instance: &mut Instance,
     session: SessionId,
@@ -151,17 +180,24 @@ pub fn on_player_death(
     Vec::new()
 }
 
-/// Tier `n` began at `now` (D3b lair; D5b mutators, deltaliths; D6c).
+/// Tier `n` began at `now` (D3b lair; D5b mutators; D10 the start room's deltaliths on the
+/// ground's slots; D6c; the castle plugins' objects, D1c's).
 pub fn on_tier_start(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     super::lair::stand(instance, n);
-    super::mods::tier_started(instance, n, now)
+    super::objects::stand(instance, n);
+    let mut events = super::mods::tier_started(instance, n, now);
+    events.extend(super::mods::ground_entry_signs(instance, n, now));
+    events
 }
 
-/// Tier `n`'s path ended at `now`, its record's f1 set (D3a presence stamp; D5b; D3c).
+/// Tier `n`'s path ended at `now`, its record's f1 and f8 set (D3a presence stamp; D5b; D3c path
+/// rating and the path end's experience).
 pub fn on_postpath(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let _ = now;
     super::presence::at_postpath(instance, n);
-    Vec::new()
+    let mut events = super::xp::path_end(instance, n);
+    events.extend(super::dpd::postpath(instance, n));
+    events
 }
 
 /// Tier `n`'s boss phase began at `now` (D5b flask; D3c).
@@ -181,7 +217,8 @@ pub fn on_boss_birth(
     super::mods::boss_born(instance, now)
 }
 
-/// Tier `n`'s boss `boss` died at `now` (D6a chests; D6c records; D3c XP, DPD).
+/// Tier `n`'s boss `boss` died at `now` (D6a chests; D6c records; D3c boss rating and DPD; its
+/// experience is the kill's, `xp::kill`).
 pub fn on_boss_death(
     instance: &mut Instance,
     n: u32,
@@ -193,11 +230,12 @@ pub fn on_boss_death(
     // step runs in this tick's `run_due` (D6c).
     let mut events = super::chests::boss_died(instance, n, now);
     events.extend(super::mods::boss_died(instance, n, now));
+    events.extend(super::dpd::boss_died(instance, n, now));
     events.extend(super::records::boss_died(instance, n, now));
     events
 }
 
-/// Tier `n`'s record was appended to 0x3AC f1 at `now` (D6c; D3c).
+/// Tier `n`'s record was appended to 0x3AC f1 at `now` (D6c; D3c's copies are `dpd::carried`).
 pub fn on_record_appended(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let _ = (instance, n, now);
     Vec::new()
@@ -228,7 +266,8 @@ pub fn woken_sent(
 
 /// The parts the column view's send of the device `entity` carries after its 0x00, in wire order:
 /// its owner's, from its state (D3a checkpoint and monolith, D3b controller and triggers, D4
-/// station and portal, D5b deltaliths, D6a chests, D10 stations each add their kind's arm).
+/// station and portal, D5b deltaliths, D6a chests, D10 stations, the plugins' chests each add
+/// their kind's arm).
 /// `awake` for the awake form, whose extra default fields the owner adds too (gap-2-9 §5.3: the
 /// checkpoint's and monolith's 0x52 f2 4, the controller's 0xC0 f13 false and 0xEE f3). `woke`
 /// when its column slept (every woken send, and the arrival column's awake one, §5.4): the
@@ -241,6 +280,8 @@ pub fn view_parts(instance: &Instance, entity: EntityId, awake: bool, woke: bool
     parts.extend(super::mods::view_parts(instance, entity));
     parts.extend(super::lair::view_parts(instance, entity, awake, woke));
     parts.extend(super::chests::view_parts(instance, entity));
+    parts.extend(super::objects::view_parts(instance, entity));
+    parts.extend(super::station::view_parts(instance, entity));
     parts
 }
 
@@ -289,8 +330,8 @@ pub(crate) fn teleported(
 }
 
 /// [`on_region_enter`] when `session`'s player, standing at `at`, is in another region than it
-/// was (or in its first).
-fn entered(
+/// was (or in its first); also D4's server-side teleports.
+pub(super) fn entered(
     instance: &mut Instance,
     session: SessionId,
     at: [f32; 3],
@@ -314,9 +355,9 @@ pub(crate) fn joined(instance: &mut Instance, session: SessionId, now: Instant) 
     on_join(instance, session, now)
 }
 
-/// [`on_leave`] of `session` at `now`, then everything it was shown told gone to it
-/// ([`Instance::view_left`]) and what the delve keeps of it forgotten; nothing outside a delve's
-/// world.
+/// [`on_leave`] of `session` at `now`, then everything its client holds told gone to it unless its
+/// transfer told it already ([`Instance::view_left`]), and what the delve keeps of it forgotten;
+/// nothing outside a delve's world.
 pub(crate) fn leaving(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     if instance.delve.is_none() {
         return Vec::new();
@@ -339,14 +380,20 @@ pub(crate) fn interacted(
     seq: i64,
     now: Instant,
 ) -> Option<Vec<Outgoing>> {
-    if instance.delve.is_none() || !instance.sim.ents.device.contains_key(&entity) {
+    let device = instance
+        .delve
+        .as_ref()
+        .and(instance.sim.ents.device.get(&entity))?;
+    // The storage chest, the stations and the forge are the host's (D10).
+    if device.kind.hosted() {
         return None;
     }
     Some(on_interact(instance, session, entity, seq, now))
 }
 
 /// The delve's part of the world's tick at `now`: the device hits and player deaths noted since
-/// the last ([`on_prop_hit`], [`on_player_death`]), the delayed steps due (`run_due`), the
+/// the last ([`on_prop_hit`], [`on_player_death`]), the dead whose gate opened back
+/// (`death::tick`), the delayed steps due (`run_due`), the
 /// heartbeat ([`on_heartbeat`]), then the 0x3AC model's flush ([`flush_service`]). Outside a
 /// delve's world it only lets the notes go.
 pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
@@ -368,6 +415,7 @@ pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     for (session, at) in deaths {
         events.extend(on_player_death(instance, session, at, now));
     }
+    events.extend(super::death::tick(instance, now));
     events.extend(super::mods::bear_summons(instance, now));
     events.extend(run_due(instance, now));
     events.extend(on_heartbeat(instance, now));
@@ -394,6 +442,7 @@ fn step(instance: &mut Instance, what: What, now: Instant) -> Vec<Outgoing> {
         What::Records(step) => super::records::step(instance, step, now),
         What::Lair(step) => super::lair::step(instance, step, now),
         What::Loot(step) => super::chests::step(instance, step, now),
+        What::Station(step) => super::station::step(instance, step, now),
     }
 }
 

@@ -12,10 +12,12 @@
 //! - the single fields alone.
 
 use libretrv_codec::RawMessage;
-use libretrv_entity::{BuildError, Delta, Obj, UpdateBuilder, Val};
+use libretrv_content::binfab::{self, Value};
+use libretrv_content::varint::zigzag;
+use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 use libretrv_world::delves::WorldData;
 use libretrv_world::delves::service::{
-    Fields, PlayerOp, Pulse, Requirement, Rooms, SVal, ServiceChange, ServiceDelta,
+    Fields, PlayerOp, Pulse, Requirement, Rooms, SVal, ServiceChange, ServiceDelta, ServiceState,
 };
 
 /// A field value as the schema's writer takes it.
@@ -186,6 +188,93 @@ pub fn delta(data: &WorldData, changes: &[ServiceChange]) -> Result<Delta, Build
     Ok(delta)
 }
 
+/// The whole 0x3AC of `state`, as an entry holds it (D4: a late joiner's entry, from what the
+/// players already in the world hold): every vector whole; a tier's players (f6) a whole bigmap
+/// in the official form (`whole_bigmaps`), its accomplishments (f7) empty and its f8 and f10
+/// given; the single fields all but the empty strings. The entry's state gives the entry's own
+/// body (`entry::service_body`).
+///
+/// # Errors
+///
+/// A value the schema refuses, which the model's types rule out.
+pub fn body(data: &WorldData, state: &ServiceState) -> Result<Vec<u8>, BuildError> {
+    let mut body = Body::new(data.services.delve_service.component)?;
+    let spawns = (state.spawns.iter()).map(|row| Val::Obj(object(&row.fields(), Vec::new())));
+    body.set(0, Val::List(spawns.collect()))?;
+    let tiers = state.tiers.iter().map(|record| {
+        let players: Vec<(u64, Val)> = (record.players.iter())
+            .map(|pd| {
+                let fields = object(&pd.fields(), Vec::new());
+                (pd.player.cast_unsigned(), Val::Obj(fields))
+            })
+            .collect();
+        let mut more = vec![
+            (7, Val::StrMap(Vec::new())),
+            (8, Val::F32(record.f8)),
+            (10, Val::F32(record.f10)),
+        ];
+        if !players.is_empty() {
+            more.push((6, Val::Map(players)));
+        }
+        let fields: Fields = (record.fields().into_iter())
+            .filter(|(num, _)| *num != 8 && *num != 10)
+            .collect();
+        Val::Obj(object(&fields, more))
+    });
+    body.set(1, Val::List(tiers.collect()))?;
+    if let Some(node) = &state.requirement {
+        body.set(3, requirement(node))?;
+    }
+    let decos = state.deltaliths.iter().cloned().map(Val::Str);
+    body.set(9, Val::List(decos.collect()))?;
+    body.set(17, rooms(&state.rooms))?;
+    body.set(19, pulse(&state.pulse))?;
+    for (num, value) in state.scalars.all_fields() {
+        if !matches!(&value, SVal::Str(text) if text.is_empty()) {
+            body.set(num, val(&value))?;
+        }
+    }
+    Ok(whole_bigmaps(body.encode()))
+}
+
+/// `bytes`, a whole 0x3AC, with each tier record's players (f1's elements' f6), which the entity
+/// crate writes in the map form, in the official whole form of a bigmap: H, X X2, then `01`, the
+/// zigzag key and the element for each, then `04 00` (OBSERVED, the hub's portalservice 0xAC).
+fn whole_bigmaps(bytes: Vec<u8>) -> Vec<u8> {
+    let mut doc = binfab::parse_sections(&bytes);
+    if doc.failure.is_some() {
+        return bytes;
+    }
+    for section in &mut doc.sections {
+        for field in section.fields.iter_mut().filter(|field| field.number == 1) {
+            let Value::Vector { items, .. } = &mut field.value else {
+                continue;
+            };
+            for item in items {
+                let Value::Object(record) = item else {
+                    continue;
+                };
+                for players in record.fields.iter_mut().filter(|field| field.number == 6) {
+                    if let Value::Map {
+                        entries, element, ..
+                    } = &mut players.value
+                    {
+                        let entries = std::mem::take(entries).into_iter();
+                        players.value = Value::IntMap {
+                            entries: entries
+                                .map(|(key, v)| (zigzag(key.cast_signed()), v))
+                                .collect(),
+                            element: *element,
+                            header_extra: [0, 0],
+                        };
+                    }
+                }
+            }
+        }
+    }
+    binfab::encode_sections(&doc.sections)
+}
+
 /// `WORLD_ENTITY_UPDATE {0: the service's entity, 1: its 0x3AC delta}` of `delta`.
 ///
 /// # Errors
@@ -338,6 +427,7 @@ mod tests {
         let entered = 1_765_000_000_000;
         let data = service.state_mut().tiers[1].player_mut(EntityId(PLAYER));
         data.entered_ms = entered;
+        (data.f7, data.f8, data.f9) = (66, 67, 295);
         data.f13 = 3;
         let (body, changes) = flushed(&mut service);
         let mut want = vec![0xBE, 0x01, 0xAE, 0x02];
@@ -348,6 +438,8 @@ mod tests {
         want.extend(PLAYER.to_le_bytes());
         want.push(0x26);
         want.extend(entered.to_le_bytes());
+        // f7-f9, uints: wire 1, plain varints (FACT bytes, gap-1-12 §7: `42`, `43`, `a702`).
+        want.extend([0x72, 0x42, 0x82, 0x01, 0x43, 0x92, 0x01, 0xA7, 0x02]);
         want.extend([0xD0, 0x01, 0x06, 0x1E, 0x04, 0x00, 0x1E, 0x08, 0x1E]);
         assert_eq!(body, want, "{changes:?}");
         let patch = view(&body).patch(0, 1).unwrap();
@@ -491,5 +583,51 @@ mod tests {
         all.sort_unstable();
         all.dedup();
         assert_eq!(all.len(), drawn, "no id drawn twice");
+    }
+
+    /// A late joiner's 0x3AC (D4): the entry's state gives the entry's own bytes; a state past a
+    /// tier start holds both records, the second's players, the requirement and the new
+    /// scalars.
+    #[test]
+    fn a_late_joiners_entry_holds_what_the_others_hold() {
+        let data = &DelveData::builtin().world;
+        let order = libretrv_world::delves::DelveOrder::private(data, 23, Vec::new());
+        let entry = ServiceState::entry(data, &order, 100.0, 1_000);
+        assert_eq!(
+            body(data, &entry).unwrap(),
+            crate::protocol::delves::entry::service_body(data, &order, 100.0, 1_000)
+        );
+        let mut state = entry;
+        let mut record = TierRecord {
+            path_start_ms: 9_000,
+            tier: 1,
+            ..TierRecord::default()
+        };
+        record.player_mut(EntityId(PLAYER)).presence_ms = 1_500;
+        state.tiers.push(record);
+        state.requirement = Some(Requirement::post_boss_continue());
+        state.scalars.deadline = 640.5;
+        state.scalars.depth = 24;
+        let bytes = body(data, &state).unwrap();
+        let view = ComponentView::parse(data.services.delve_service.component, &bytes).unwrap();
+        let Some(Val::List(tiers)) = view.field(1) else {
+            panic!("no f1: {:?}", view.field(1));
+        };
+        assert_eq!(tiers.len(), 2);
+        let Val::Obj(second) = &tiers[1] else {
+            panic!("no record");
+        };
+        assert_eq!(second.get(0, 0), Some(&Val::I64(9_000)));
+        assert!(second.get(0, 6).is_some());
+        // T.f6 in the whole bigmap form: its token, H (1, kind 2), X X2 0, 01, the zigzag key.
+        let mut players = vec![0xee, 0x06, 0xae, 0x01, 0x00, 0x00, 0x01];
+        write_uleb(zigzag(PLAYER.cast_signed()), &mut players);
+        assert!(
+            bytes.windows(players.len()).any(|w| w == players),
+            "{bytes:02x?}"
+        );
+        assert!(view.field(3).is_some());
+        assert_eq!(view.field(14), Some(Val::F64(640.5)));
+        assert_eq!(view.field(7), Some(Val::Int(24)));
     }
 }

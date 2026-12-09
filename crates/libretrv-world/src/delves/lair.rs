@@ -21,7 +21,8 @@
 //!   trigger #2 gone 31-39 ms later, the boss and the world health list 71-79 ms later, the next
 //!   tier's record 0.11-1.21 s later ([`super::record`]).
 //! - A tier whose deadline passed ([`super::timers`]) ends `interphasepostbossstopped` with the
-//!   cannot-advance sign and NPC in the station's and discovery NPC's spots.
+//!   cannot-advance sign and NPC in the station's and discovery NPC's spots; the depth cap's too,
+//!   with the station at f9 4 and no sign or NPC (D4).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -79,6 +80,8 @@ pub enum LairPart {
     Hidden(bool),
     /// The net event `QuestRewardsGranted` on the controller at this point.
     Rewards([f32; 3]),
+    /// The net event `OnDailyReset` on an armor forge (its store's, 0x218; D10).
+    DailyReset,
     /// The world quest service's 0xC6 f6 entry of the controller {f0 `cell`, f1 `shape`}, `count`
     /// entries after it (trvd's host finds the service).
     Done {
@@ -271,6 +274,8 @@ pub enum LairStep {
     BossGone(EntityId),
     /// Tier `n`'s next record.
     Record(u32),
+    /// The armor forge's `OnDailyReset` (D10).
+    ForgeReset(EntityId),
 }
 
 // the data
@@ -289,7 +294,6 @@ pub struct LairData {
     pub done_shape: i64,
     pub sets: Sets,
     pub props: BTreeMap<String, PropRow>,
-    pub chest_bands: [u32; 2],
     pub ring: RingData,
     pub trophy_prefix: String,
     pub trophies: BTreeMap<String, String>,
@@ -335,6 +339,7 @@ pub struct Delays {
     pub record: [u64; 2],
     pub leave2: [u64; 2],
     pub leave_boss: [u64; 2],
+    pub forge_reset: [u64; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -415,7 +420,7 @@ impl PropDevice {
             Self::Station => DeviceKind::Station,
             Self::Sign => DeviceKind::CannotAdvanceSign,
             Self::Deconstructor => DeviceKind::Deconstructor,
-            Self::StorageChest => DeviceKind::StorageChest,
+            Self::StorageChest => DeviceKind::PersonalChest,
             Self::Shadowkey => DeviceKind::ShadowkeyStation,
         }
     }
@@ -649,14 +654,14 @@ pub(crate) fn first_sent(instance: &mut Instance, entity: EntityId, session: Ses
 }
 
 /// Every tick at `now`: the retirements of the triggers #1 whose controllers were first sent
-/// since the last.
-pub(crate) fn settle(instance: &mut Instance, now: Instant) {
+/// since the last; those tiers.
+pub(crate) fn settle(instance: &mut Instance, now: Instant) -> Vec<u32> {
     let Some(delve) = instance.delve.as_mut() else {
-        return;
+        return Vec::new();
     };
     let sighted = std::mem::take(&mut delve.lair.sighted);
     let seed = delve.plans.run().seed;
-    for n in sighted {
+    for &n in &sighted {
         let wait = path::delay(
             path::draw(seed, &[u64::from(n), 0x1a2]),
             data().delays.retire,
@@ -665,6 +670,7 @@ pub(crate) fn settle(instance: &mut Instance, now: Instant) {
             .later_mut()
             .push(now + wait, What::Lair(LairStep::Retire(n)));
     }
+    sighted
 }
 
 /// The parts of the lair device `id`'s send (module docs); none for another entity.
@@ -758,6 +764,14 @@ pub(crate) fn step(instance: &mut Instance, step: LairStep, now: Instant) -> Vec
             events
         }
         LairStep::Record(n) => super::record::append(instance, n, now),
+        LairStep::ForgeReset(id) if instance.sim.ents.device.contains_key(&id) => {
+            let reset = WorldEvent::Delve(DelveEvent::Net {
+                entity: id,
+                part: Part::Lair(LairPart::DailyReset),
+            });
+            instance.sim.to_all(&reset)
+        }
+        LairStep::ForgeReset(_) => Vec::new(),
     }
 }
 
@@ -848,12 +862,8 @@ pub fn postpath(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> 
     };
     let world = path::world_s(delve, now);
     let spawn = respawn(instance, n);
-    let blob = WorldEvent::Delve(DelveEvent::Blob {
-        level: i32::try_from(plan.level).unwrap_or(i32::MAX),
-        spawn,
-        clock: world,
-    });
-    events.extend(instance.to_all(&blob));
+    let level = i32::try_from(plan.level).unwrap_or(i32::MAX);
+    events.extend(super::Delve::blob(instance, level, spawn, world));
     let target = boss_target(instance, n);
     if let Some(delve) = instance.delve.as_mut() {
         let state = delve.service_mut().state_mut();
@@ -1197,7 +1207,7 @@ fn fighting(instance: &mut Instance, n: u32) -> Vec<Outgoing> {
 // the boss's death
 
 /// How tier `n` ends: stopped where a deadline passed in it, a vault tier's set, the depth cap's
-/// where the ground ends past it, else continue.
+/// at Max Floors or where the ground ends past it ([`super::station::at_cap`]), else continue.
 fn outcome(instance: &mut Instance, n: u32) -> Outcome {
     let late =
         (instance.delve().and_then(|delve| delve.lair.tiers.get(&n))).is_some_and(|tier| tier.late);
@@ -1207,12 +1217,7 @@ fn outcome(instance: &mut Instance, n: u32) -> Outcome {
     if plan::plan_of(instance, n).is_some_and(|plan| plan.vault) {
         return Outcome::Vault;
     }
-    let has_ground = instance
-        .column_terrain()
-        .and_then(crate::ColumnTerrain::set)
-        .and_then(|set| set.beyond().delve())
-        .is_some();
-    if has_ground && super::timers::ground_index(instance, n + 1).is_none() {
+    if super::station::at_cap(instance, n) {
         return Outcome::Cap;
     }
     Outcome::Continue
@@ -1271,7 +1276,7 @@ pub(crate) fn died(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<
             let seconds = (now_ms - record.boss_start_ms) as f64 / 1000.0;
             record.f10 = RatingData::builtin().tier_score(rating::Part::Boss, seconds);
         }
-        state.requirement = Some(if outcome == Outcome::Timeout {
+        state.requirement = Some(if matches!(outcome, Outcome::Timeout | Outcome::Cap) {
             Requirement::post_boss_stopped()
         } else {
             Requirement::post_boss_continue()
@@ -1400,7 +1405,8 @@ fn on_floor(instance: &Instance, spot: [f32; 3]) -> bool {
 }
 
 /// The prop `row` of tier `n` (`plan`) at `spot`: a device's asset spawn (the station's and the
-/// sign's through D4's [`super::station::spawn`]) or an NPC's birth.
+/// sign's through D4's `station::stand`, the chests' and the vault's through D6a's, with their
+/// vitals and loot), the armor forge's `OnDailyReset` after it, or an NPC's birth.
 fn spawn_prop(
     instance: &mut Instance,
     n: u32,
@@ -1420,39 +1426,35 @@ fn spawn_prop(
         return Vec::new();
     };
     let kind = device.kind();
-    let mut record = match device {
+    match device {
         PropDevice::Station | PropDevice::Sign => {
             if let Some(tier) = tier_mut(instance, n) {
                 tier.station = Some(spot);
             }
-            super::station::spawn(n, spot, kind)
+            return super::station::stand(instance, n, spot, kind, row.yaw, now);
         }
-        _ => {
-            let prefab = match (device, &row.prefab) {
-                (PropDevice::Chest | PropDevice::HeavyChest, Some(prefix)) => {
-                    format!("{prefix}{}", chest_band(plan.depth))
-                }
-                (_, Some(prefab)) => prefab.clone(),
-                (_, None) => kind.prefab().unwrap_or_default().to_owned(),
-            };
-            SpawnRecord::bare(Some(kind), prefab, n, spot)
+        PropDevice::Chest | PropDevice::HeavyChest => {
+            return super::chests::spawn_chest(instance, plan, spot, None);
         }
-    };
-    record.yaw = record.yaw.or(row.yaw);
-    let mut held = DelveDevice::new(kind, record.prefab.clone(), n);
-    if let Some(yaw) = record.yaw {
+        PropDevice::ShadowChest => return super::vault::spawn_vault(instance, plan, spot, now),
+        _ => {}
+    }
+    let prefab = (row.prefab.as_deref())
+        .or(kind.prefab())
+        .unwrap_or_default();
+    let mut record = SpawnRecord::bare(Some(kind), prefab, n, spot);
+    record.yaw = row.yaw;
+    let mut held = DelveDevice::new(kind, prefab, n);
+    if let Some(yaw) = row.yaw {
         held = held.facing(yaw);
     }
     let id = instance.sim.ids.next();
     instance.spawn_device(id, held, spot, None);
+    if device == PropDevice::Armorforge {
+        let wait = wait(instance, &[u64::from(n), 0x218], data().delays.forge_reset);
+        later(instance, now + wait, LairStep::ForgeReset(id));
+    }
     instance.show_created(id, record)
-}
-
-/// A chest prefab's suffix at `depth`: 1 below the first band, 2 below the second, else 3 (ours,
-/// plan D6a).
-fn chest_band(depth: u32) -> u32 {
-    let [low, high] = data().chest_bands;
-    1 + u32::from(depth >= low) + u32::from(depth >= high)
 }
 
 /// Where tier `n`'s ready station (or its sign) stands, which its portal takes (D4); `None`
@@ -1475,7 +1477,7 @@ pub fn boss_of(instance: &Instance, n: u32) -> Option<EntityId> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1493,14 +1495,14 @@ mod tests {
         WorldSpec,
     };
 
-    const ALICE: SessionId = SessionId(1);
-    const BOB: SessionId = SessionId(2);
-    const CAROL: SessionId = SessionId(3);
+    pub(crate) const ALICE: SessionId = SessionId(1);
+    pub(crate) const BOB: SessionId = SessionId(2);
+    pub(crate) const CAROL: SessionId = SessionId(3);
     /// The floor in the flat world (`FLAT_SURFACE_Y` + 1).
     const Y: i32 = 32;
 
     /// A depth-23 delve's world on flat ground, alice, bob and carol in it far from every lair.
-    fn world() -> (Store, Registry, WorldId) {
+    pub(crate) fn world() -> (Store, Registry, WorldId) {
         let mut store = Store::open_in_memory().unwrap();
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
@@ -1530,12 +1532,12 @@ mod tests {
     }
 
     /// P of tier n: x0 + (50, 0, 80).
-    fn lair_point(n: u32) -> [f32; 3] {
+    pub(crate) fn lair_point(n: u32) -> [f32; 3] {
         [832.0 * n as f32 + 50.0, Y as f32, 80.0]
     }
 
     /// Tier n's ground by hand: no path blocks, the lair at P.
-    fn ground(n: u32) -> GroundIndex {
+    pub(crate) fn ground(n: u32) -> GroundIndex {
         let p = lair_point(n).map(|v| v as i32);
         let block = BlockIndex {
             room: Some((23 + n) * 256 + 12),
@@ -1579,7 +1581,7 @@ mod tests {
 
     /// Tier n's plan by hand: a checkpoint objective of one room, the vampirism mutator, a lair
     /// mod and the fae queen.
-    fn plan(n: u32) -> TierPlan {
+    pub(crate) fn plan(n: u32) -> TierPlan {
         TierPlan {
             n,
             depth: 23 + n,
@@ -1600,28 +1602,28 @@ mod tests {
         }
     }
 
-    fn put(registry: &mut Registry, world: WorldId, session: SessionId, at: [f32; 3]) {
+    pub(crate) fn put(registry: &mut Registry, world: WorldId, session: SessionId, at: [f32; 3]) {
         let instance = registry.instance_mut(world).unwrap();
         let player = instance.sim.players.get_mut(&session).unwrap();
         player.position = Position::new(at[0], at[1], at[2]);
     }
 
-    fn instance(registry: &mut Registry, world: WorldId) -> &mut Instance {
+    pub(crate) fn instance(registry: &mut Registry, world: WorldId) -> &mut Instance {
         registry.instance_mut(world).unwrap()
     }
 
-    fn tier(registry: &Registry, world: WorldId, n: u32) -> TierLair {
+    pub(crate) fn tier(registry: &Registry, world: WorldId, n: u32) -> TierLair {
         registry.delve(world).unwrap().lair.tiers[&n].clone()
     }
 
     /// One tick 40 ms on.
-    fn tick(registry: &mut Registry, now: &mut Instant) -> Vec<Outgoing> {
+    pub(crate) fn tick(registry: &mut Registry, now: &mut Instant) -> Vec<Outgoing> {
         *now += Duration::from_millis(40);
         registry.tick(*now)
     }
 
     /// The ticks until one whose events `test` takes, within `ms`: that tick's events.
-    fn until(
+    pub(crate) fn until(
         registry: &mut Registry,
         now: &mut Instant,
         ms: u64,
@@ -1637,7 +1639,7 @@ mod tests {
         panic!("not within {ms} ms");
     }
 
-    fn told(events: &[Outgoing], session: SessionId) -> Vec<&WorldEvent> {
+    pub(crate) fn told(events: &[Outgoing], session: SessionId) -> Vec<&WorldEvent> {
         (events.iter())
             .filter(|out| out.to == session)
             .map(|out| &out.event)
@@ -1710,7 +1712,12 @@ mod tests {
     }
 
     /// Tier n begun with everyone 10 from its P, its objective met: the ticks to its trigger #2.
-    fn to_second(registry: &mut Registry, world: WorldId, n: u32, now: &mut Instant) -> TierLair {
+    pub(crate) fn to_second(
+        registry: &mut Registry,
+        world: WorldId,
+        n: u32,
+        now: &mut Instant,
+    ) -> TierLair {
         let p = lair_point(n);
         for session in [ALICE, BOB, CAROL] {
             put(registry, world, session, [p[0], p[1], p[2] - 10.0]);
@@ -2160,10 +2167,30 @@ mod tests {
         ];
         assert_eq!(kinds, want);
         let npc = alice.iter().find_map(|event| match event {
-            WorldEvent::MobSpawned(view) => Some(view.kind.as_str()),
+            WorldEvent::MobSpawned(view) => Some(view),
             _ => None,
         });
-        assert_eq!(npc, Some("npc/delve/adventure_caverns_cannotadvance"));
+        let npc = npc.unwrap();
+        assert_eq!(npc.kind, "npc/delve/adventure_caverns_cannotadvance");
+        // A delve birth: the host finds its giver by it (`adventures::delve_npc`).
+        assert!(npc.delve.is_some());
+        // The sign serves no use: its begin is cancelled to its player and those who see it.
+        let sign = alice.iter().find_map(|event| match event {
+            WorldEvent::Delve(DelveEvent::Spawn { entity, record, .. })
+                if record.kind == Some(DeviceKind::CannotAdvanceSign) =>
+            {
+                Some(*entity)
+            }
+            _ => None,
+        });
+        let used = registry
+            .delve_interaction(ALICE, sign.unwrap(), 7, now)
+            .unwrap();
+        let cancelled = |out: &Outgoing| {
+            let to = crate::abilities::CancelTo::Viewers;
+            matches!(out.event, WorldEvent::InteractionCancelled { counter: 7, to: told, .. } if told == to)
+        };
+        assert!(used.iter().all(cancelled) && used.iter().any(|out| out.to == ALICE));
         let stopped = Requirement::post_boss_stopped();
         assert!(
             alice.iter().any(|event| changes_of(event).is_some_and(
@@ -2173,5 +2200,97 @@ mod tests {
         let _ = until(&mut registry, &mut now, 1_300, |registry, _| {
             registry.delve(world).unwrap().service().state().tiers.len() == 3
         });
+    }
+
+    /// Plan D10's merged boss-death frame of a vault tier, through the lair: each of its set once
+    /// in its order, the heavy chest with its health and tags and the vault with its lock (D6a's
+    /// spawns, not bare ones), one storage chest; the armor forge's `OnDailyReset` its
+    /// `forge_reset` on.
+    #[test]
+    fn a_vault_tiers_boss_death_stands_its_set_once_and_the_forge_resets() {
+        let (_store, mut registry, world) = world();
+        let mut now = Instant::now();
+        let lair = to_second(&mut registry, world, 0, &mut now);
+        let delve = instance(&mut registry, world).delve.as_mut().unwrap();
+        let made = delve.plans.made(0).unwrap().clone();
+        let vault = TierPlan {
+            vault: true,
+            ..made
+        };
+        delve.plans.set(&DelveData::builtin().plan, vault);
+        let _ = registry.delve_interaction(ALICE, lair.second.unwrap(), 1, now);
+        let _ = until(&mut registry, &mut now, 400, |registry, _| {
+            tier(registry, world, 0).boss.is_some()
+        });
+        let boss = tier(&registry, world, 0).boss.unwrap();
+        let mut events = instance(&mut registry, world)
+            .sim
+            .admin_kill(boss, ALICE, now);
+        events.extend(registry.tick(now));
+        let died = now;
+        let alice = told(&events, ALICE);
+        let spawns: Vec<(EntityId, &SpawnRecord)> = (alice.iter())
+            .filter_map(|event| match event {
+                WorldEvent::Delve(DelveEvent::Spawn { entity, record, .. }) => {
+                    Some((*entity, record))
+                }
+                _ => None,
+            })
+            .collect();
+        let kinds: Vec<DeviceKind> = spawns
+            .iter()
+            .filter_map(|(_, record)| record.kind)
+            .collect();
+        let want = [
+            DeviceKind::Chest { heavy: true },
+            DeviceKind::ShadowChest,
+            DeviceKind::Armorforge,
+            DeviceKind::Station,
+            DeviceKind::Deconstructor,
+            DeviceKind::PersonalChest,
+            DeviceKind::ShadowkeyStation,
+        ];
+        assert_eq!(kinds, want);
+        let parts = |kind: DeviceKind| {
+            let found = spawns.iter().find(|(_, record)| record.kind == Some(kind));
+            found.map(|(_, record)| record.parts.clone()).unwrap()
+        };
+        let heavy = parts(DeviceKind::Chest { heavy: true });
+        assert!(
+            heavy
+                .iter()
+                .any(|part| matches!(part, Part::Common(CommonPart::Health(_))))
+        );
+        assert!(
+            heavy
+                .iter()
+                .any(|part| matches!(part, Part::Common(CommonPart::Tags(_))))
+        );
+        let locked = parts(DeviceKind::ShadowChest);
+        assert!(
+            locked
+                .iter()
+                .any(|part| matches!(part, Part::Loot(super::super::chests::LootPart::Lock(_))))
+        );
+        let instance = registry.instance(world).unwrap();
+        let personal = (instance.devices())
+            .filter(|(_, device)| device.kind == DeviceKind::PersonalChest)
+            .count();
+        assert_eq!(personal, 1);
+
+        // The forge's OnDailyReset.
+        let forge = spawns
+            .iter()
+            .find(|(_, record)| record.kind == Some(DeviceKind::Armorforge));
+        let forge = forge.unwrap().0;
+        let _ = until(&mut registry, &mut now, 400, |_, events| {
+            events.iter().any(|out| {
+                matches!(&out.event, WorldEvent::Delve(DelveEvent::Net { entity, part: Part::Lair(LairPart::DailyReset) })
+                    if *entity == forge)
+            })
+        });
+        let [low, high] = data().delays.forge_reset;
+        let after = (now - died).as_millis() as u64;
+        assert!((low..=high + 40).contains(&after), "{after}");
     }
 }

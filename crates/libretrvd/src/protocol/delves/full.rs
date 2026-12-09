@@ -28,6 +28,7 @@ use libretrv_content::binfab::{
 };
 use libretrv_content::tables::Prefabs;
 use libretrv_content::varint;
+use libretrv_world::delves::DelveData;
 use libretrv_world::delves::events::CommonPart;
 
 /// The threat table, a kind-44 entity's last component (OBSERVED, body `1e`: one empty section).
@@ -39,7 +40,8 @@ const EMPTY: [u8; 1] = [0x1e];
 static PREFABS: OnceLock<HashMap<String, Bytes>> = OnceLock::new();
 
 /// The prefabs a delve sends in the full form and the abilities their mobs' slots name: the
-/// delve's creatures, its `placeable/deco/delve/` decorations and the lair's trigger.
+/// delve's creatures, its `placeable/deco/delve/` decorations, the lair's trigger and the
+/// next-tier portal (D4).
 #[must_use]
 pub fn delve_paths(prefabs: &Prefabs) -> Vec<String> {
     let mut paths = Vec::new();
@@ -53,7 +55,9 @@ pub fn delve_paths(prefabs: &Prefabs) -> Vec<String> {
                     .iter()
                     .map(|path| path.to_lowercase()),
             );
-        } else if path.starts_with("placeable/deco/delve/") || path == "quest_assault_trigger_delve"
+        } else if path.starts_with("placeable/deco/delve/")
+            || path == "quest_assault_trigger_delve"
+            || *path == DelveData::builtin().station.prefabs.portal
         {
             paths.push(path.to_lowercase());
         }

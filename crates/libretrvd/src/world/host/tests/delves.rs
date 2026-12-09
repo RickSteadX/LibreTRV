@@ -125,8 +125,8 @@ async fn an_admins_delve_takes_the_player_into_a_world_of_kind_17_and_out() {
     assert_eq!(state.field(8), Some(Val::Bool(true)));
     assert_eq!(state.field(12), Some(Val::Int(1)));
     // The own 0x2F0 of the entry, the delve's alone.
-    assert!(crate::delves::entry_touch(&shared, &delve, delver, 1).is_some());
-    assert!(crate::delves::entry_touch(&shared, &hub, delver, 1).is_none());
+    assert!(crate::delves::entry_touch(&shared, &delve, delver, 1, None).is_some());
+    assert!(crate::delves::entry_touch(&shared, &hub, delver, 1, None).is_none());
 
     // The clock at W 6.2758: hour (12 + W/20) mod 24, day 0, the hub's clock's.
     let clock = &DelveData::builtin().world.clock;

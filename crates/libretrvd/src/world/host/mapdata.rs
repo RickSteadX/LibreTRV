@@ -129,9 +129,16 @@ fn columns_in(events: &[Outgoing]) -> Option<(usize, bool)> {
 }
 
 /// Where `event` sends the player whose entity is `own` by a `TeleportTo` to its own client, when
-/// it does: the encode table's `Knockout`, `PlayerRespawned` (not a raise) and `PlayerTaken` rows.
+/// it does: the encode table's `Knockout`, `PlayerRespawned` (not a raise) and `PlayerTaken` rows,
+/// and a delve's `TeleportTo` (a checkpoint's, a portal's, a laggard's).
 pub(super) fn teleport_of(event: &WorldEvent, own: EntityId) -> Option<[f32; 3]> {
+    use libretrv_world::delves::events::{DelveEvent, Part};
+    use libretrv_world::delves::path::PathPart;
     match event {
+        WorldEvent::Delve(DelveEvent::Net {
+            entity,
+            part: Part::Path(PathPart::TeleportTo { at, .. }),
+        }) if *entity == own => Some(*at),
         WorldEvent::Knockout { victim, spawn, .. } if *victim == own => Some(spawn.to_array()),
         WorldEvent::PlayerRespawned {
             entity,

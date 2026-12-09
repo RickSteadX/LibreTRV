@@ -1125,6 +1125,37 @@ pub(crate) fn banished_point(params: &[Param]) -> Option<u8> {
     }
 }
 
+/// A Delve Gateway's selector stepped, `(int64 gateway, int depth)` (OBSERVED, gap-1-9 §3;
+/// `crate::world::host::delves::gateway`).
+pub(crate) const UPDATE_DEPTH: &str = "UpdateDepth";
+/// A Delve Gateway's Ready, `(int64 gateway, int depth)` (OBSERVED).
+pub(crate) const ON_READY: &str = "OnReady";
+/// A Delve Gateway's Rush, `(int64 gateway)` (OBSERVED).
+pub(crate) const ON_RUSH: &str = "OnRush";
+/// Field 4 of the gateway's requests: 1003, the own 0x7D6's registry index (OBSERVED: the exe's
+/// table names no component for them).
+pub(crate) const MATCHMAKING_COMPONENT_ID: u32 = 1003;
+/// The gateway's requests trvd serves (`crate::world::game`), each with
+/// [`MATCHMAKING_COMPONENT_ID`].
+pub(crate) const GATEWAY_EVENTS: [&str; 3] = [UPDATE_DEPTH, ON_READY, ON_RUSH];
+
+/// A gateway request's gateway and depth: `(int64, int)` or `(int64)`. `None` in another layout.
+#[must_use]
+pub(crate) fn gateway_request(params: &[Param]) -> Option<(u64, Option<i64>)> {
+    let gateway = match params.first()? {
+        Param::Int64(id) | Param::Int(id) => u64::try_from(*id).ok()?,
+        Param::Uint(id) => *id,
+        _ => return None,
+    };
+    let depth = match params.get(1) {
+        None => None,
+        Some(Param::Int(depth) | Param::Int64(depth)) => Some(*depth),
+        Some(Param::Uint(depth)) => i64::try_from(*depth).ok(),
+        Some(_) => return None,
+    };
+    (params.len() <= 2).then_some((gateway, depth))
+}
+
 /// An adventure taken from its giver, `(string id, int64 giver)` on the own 0x23A (FACT, the
 /// client's sender `FUN_1403c1640`; OBSERVED in c1); `crate::world::host`'s `adventures`.
 pub(crate) const REQUEST_ADVENTURE: &str = "RequestAdventure";

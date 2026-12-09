@@ -48,6 +48,14 @@ pub enum RecordsPart {
     },
     /// The player's key opened the vault: the entries of its latest index are opened (f2 f3).
     Opened,
+    /// A tier's part moved the player's rating (D3c, `super::dpd`): its pair now, kept as the one
+    /// a delve of `kind` rates it on.
+    Rated {
+        /// The delve's kind.
+        kind: DelveKind,
+        /// The pair.
+        pair: super::rating::Pair,
+    },
 }
 
 /// A tier's end as its players' records take it.

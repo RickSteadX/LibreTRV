@@ -811,11 +811,12 @@ impl WorldHost {
         }
     }
 
-    /// The conveyance kinds the match or coin game of `world` bars, a bit each; none elsewhere.
+    /// The conveyance kinds the match or coin game of `world` bars, a bit each, or its delve's
+    /// (`delves::rules`); none elsewhere.
     pub(super) fn barred_rides(&self, world: WorldId) -> u8 {
         let game = self.games.get(&world).map(|game| game.barred);
         game.or_else(|| self.matches.get(&world).map(|game| game.barred))
-            .unwrap_or(0)
+            .unwrap_or_else(|| self.delve_barred_rides(world))
     }
 
     /// Whether a match here has started its lobby's clock and has beats left.

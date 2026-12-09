@@ -238,10 +238,10 @@ fn a_taken_coin_stays_taken_in_a_column_built_again() {
     let local = [x - origin[0], y % 16, z - origin[1]];
     let records = chunk.records().unwrap().block_entities;
     let record = records.iter().find(|record| record.pos == local).unwrap();
-    assert_eq!(record.body, minigame::coin_body(COIN, &[41]));
+    assert_eq!(record.body, minigame::coin_body(COIN, &[EntityId(41)]));
     assert_eq!(
         instance.body_at(BlockPos::new(x, y, z)).as_deref(),
-        Some(&minigame::coin_body(COIN, &[41])[..])
+        Some(&minigame::coin_body(COIN, &[EntityId(41)])[..])
     );
     // Back off it and on again: nothing changes.
     f.moved(1, [on_coin[0] + 3.0, on_coin[1], on_coin[2]]);

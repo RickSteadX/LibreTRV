@@ -102,6 +102,11 @@ impl Inbox {
         }
     }
 
+    /// The conveyance kinds the player's world bars, a bit each, whatever a no-ride holds.
+    pub(crate) fn world_barred(&self) -> u8 {
+        lock(&self.0).rides_barred
+    }
+
     /// How many inputs were dropped since the inbox was made.
     pub(crate) fn dropped(&self) -> u64 {
         lock(&self.0).dropped

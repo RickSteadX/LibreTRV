@@ -29,7 +29,7 @@ use tracing::{debug, info};
 
 use crate::net::lock;
 use crate::server::Shared;
-use crate::travel::{self, Destination};
+use crate::travel;
 
 /// One ask of the desk. The sign's asks are D8's. A private gateway's placement, depth and Ready
 /// are answered on its hub's world host, which joins the index itself ([`DeskLink`]); its rush
@@ -206,6 +206,11 @@ impl Desk {
         }
     }
 
+    /// The Public Delve Queue sign's cap, read from the install ([`private::GatewayKinds`]).
+    pub(crate) fn sign_cap(&self) -> Option<u32> {
+        self.kinds.sign_cap()
+    }
+
     /// The mode of the delve `world`, none for a world that is no delve the desk made.
     pub(crate) fn mode_of(&self, world: WorldId) -> Option<DelveKind> {
         let worlds = self.worlds.lock().unwrap_or_else(PoisonError::into_inner);
@@ -234,19 +239,23 @@ impl Desk {
 }
 
 /// The own 0x2F0 of `account`'s entry into the served `instance` as its entity `own`, the frame
-/// after `WORLD_LOCAL_PLAYER_LOADED`; none for a world that is no delve the desk made.
+/// after `WORLD_LOCAL_PLAYER_LOADED`, with its throttle `throttle` as its record keeps it
+/// (`WorldHost::delve_throttle`); none for a world that is no delve the desk made.
 pub(crate) fn entry_touch(
     shared: &Shared,
     instance: &crate::world::Instance,
     account: AccountId,
     own: u64,
+    throttle: Option<(i64, f32)>,
 ) -> Option<RawMessage> {
     let mode = shared.delves.mode_of(instance.world.id)?;
     let data = crate::world::host::delves::data();
     let len = data.throttle_touch.list_len;
     let worlds = (shared.delves).entered(account, instance.wire_world_id(), len);
     let now = crate::tower::now_ms();
-    Some(crate::world::host::delves::touch(own, mode, &worlds, now))
+    Some(crate::world::host::delves::touch(
+        own, mode, &worlds, now, throttle,
+    ))
 }
 
 /// Answers `asks` one at a time until trvd shuts down. Without `world.delves` the players' asks
@@ -337,9 +346,7 @@ async fn launch_order(
         tokio::time::sleep_until(at).await;
     }
     for member in members {
-        if let Some(session) = shared.registry.in_world(member) {
-            let _ = travel::change_world(shared, &session, Destination::Delve(world)).await;
-        }
+        travel::into_delve(shared, member, world).await;
     }
     Ok(world)
 }

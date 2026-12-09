@@ -10,8 +10,8 @@ use libretrv_content::binfab::{self, DeltaEntry, Field, Object, Value};
 use libretrv_content::varint::zigzag;
 
 use crate::body::{
-    Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, element_tree,
-    sent, tree, write_components,
+    Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, sent, tree,
+    write_components,
 };
 use crate::schema::{ComponentDef, Expect, FieldDef, FieldType, Schema};
 use crate::wires;
@@ -563,7 +563,7 @@ impl Edit {
                     element: element_tag(items.first().map(|(_, value)| value), expect, payloads),
                     entries: items
                         .into_iter()
-                        .map(|(index, value)| (*index, element_tree(value, element, payloads)))
+                        .map(|(index, value)| (*index, tree(value, element, payloads)))
                         .collect(),
                 }
             }

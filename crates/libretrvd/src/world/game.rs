@@ -366,14 +366,23 @@ async fn in_game(
                 break;
             }
             transfer = &mut departure => {
-                // A world change: the transfer goes out, then the map data and this connection
-                // close, after the client has had the time to take the transfer
+                // A world change: the transfer goes out, in the same write the frame that tells
+                // the client everything it holds gone (`WorldHost::depart`), then the map data and
+                // this connection close, after the client has had the time to take the transfer
                 // (crate::travel, [`after_transfer`]).
                 if let Some(tally) = conn.tally() {
                     tally.transfer_begun();
                 }
+                let leaver = player.session;
+                let gone = match (&transfer, entry.joined) {
+                    (Some(_), true) => {
+                        let frame = instance.host.call_world(move |_, host| host.depart(leaver));
+                        frame.await.unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
                 match transfer {
-                    Some(transfer) => match conn.send(&transfer).await {
+                    Some(transfer) => match send_transfer(&mut conn, &transfer, &gone).await {
                         Ok(()) => {
                             info!("world change: the transfer went out");
                             let (waited, closed) = after_transfer(&mut conn, &grant.game).await;
@@ -521,17 +530,33 @@ const ACK_POLL: Duration = Duration::from_millis(10);
 /// The round trip [`after_transfer`] stretches the world wait by at most, eight times over.
 const MAX_STRETCH_RTT: Duration = Duration::from_millis(1500);
 
+/// Sends `transfer` in its frame and, in the same write, the frame `gone` when it holds anything:
+/// the frame after the transfer despawns everything the client held, within 2 ms (OBSERVED, every
+/// transfer of the delve capture; gap-2-9 rule 8).
+async fn send_transfer(
+    conn: &mut Conn,
+    transfer: &RawMessage,
+    gone: &[RawMessage],
+) -> Result<(), ConnError> {
+    let transfer = std::slice::from_ref(transfer);
+    match gone {
+        [] => conn.send_frames(&[transfer]).await,
+        gone => conn.send_frames(&[transfer, gone]).await,
+    }
+}
+
 /// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it; what the
 /// client sends meanwhile is read and dropped. Gives how long it waited and whether the client
 /// closed it.
 ///
 /// A map-data close that reaches the client before the transfer ends its session: it is still in
 /// game and takes the close as a disconnect (docs/research/client-crashes.md section 7), which a
-/// lost and resent transfer makes likely on a lossy link. So where the kernel tells this connection's state ([`crate::tcp_state`]), the
-/// map-data connection closes [`MAP_DATA_OPEN_AFTER_TRANSFER`] after the client's TCP stack
-/// acknowledged everything sent here, the transfer last, and this one when the client closes it
-/// or after [`WORLD_OPEN_AFTER_TRANSFER`] plus eight round trips. Elsewhere the fixed timings
-/// hold: the map data closes 0.29 s after the transfer, this connection after 3 s.
+/// lost and resent transfer makes likely on a lossy link. So where the kernel tells this
+/// connection's state ([`crate::tcp_state`]), the map-data connection closes
+/// [`MAP_DATA_OPEN_AFTER_TRANSFER`] after the client's TCP stack acknowledged everything sent
+/// here, the transfer and its despawns last, and this one when the client closes it or after
+/// [`WORLD_OPEN_AFTER_TRANSFER`] plus eight round trips. Elsewhere the fixed timings hold: the map
+/// data closes 0.29 s after the transfer, this connection after 3 s.
 async fn after_transfer(conn: &mut Conn, game: &CancellationToken) -> (Duration, bool) {
     let start = Instant::now();
     let mut probe = conn.tcp_probe();
@@ -628,6 +653,12 @@ async fn handle(
         wire::WorldRename::TYPE_ID => rename_world(player, conn, entry, &message).await?,
         wire::SlashCommandListRequest::TYPE_ID => conn.send(&crate::slash::list()).await?,
         wire::SlashCommand::TYPE_ID => slash_command(player, conn, &message).await?,
+        // The lair prompt's yes (FACT builder FUN_140441880; the world connection INFERRED, its
+        // handler beside RENAME_WORLD_RESULT's): a delve's laggard taken ahead (D4).
+        wire::Exe06da29f6::TYPE_ID if entry.joined => {
+            let session = player.session;
+            _ = (player.instance.host).post_world(move |_, world| world.delve_ahead(session));
+        }
         other => {
             conn.outcome(other, Outcome::Unhandled);
             debug!(message = %type_name(other), "message not handled yet");
@@ -715,7 +746,7 @@ async fn enter(
         clock: Some(Arc::clone(&player.instance.clock)),
         started: Some(player.login.started),
     };
-    let session = player.session;
+    let (session, account) = (player.session, player.account);
     let Some(seat) = player
         .shared
         .worlds
@@ -742,12 +773,22 @@ async fn enter(
                 );
                 let mut services = world.club_entry_bodies(store, session);
                 services.extend(world.fishing_entry_body(session));
+                services.extend(world.delve_entry_bodies(session));
                 world.club_member_seen(store, session);
-                (present, profile, world.inbox(session), (day, services))
+                let throttle = (
+                    world.delve_throttle(store, account),
+                    world.delve_join_blob(session),
+                );
+                (
+                    present,
+                    profile,
+                    world.inbox(session),
+                    (day, services, throttle),
+                )
             })
         })
         .await;
-    let (present, profile, inbox, (day, service_bodies)) = match joined {
+    let (present, profile, inbox, (day, service_bodies, (throttle, descriptor))) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             refused(player, &error);
@@ -815,10 +856,19 @@ async fn enter(
     )
     .await?;
     // A delve's own 0x2F0, the frame after WORLD_LOCAL_PLAYER_LOADED (gap-1-9 §3).
-    let touch =
-        crate::delves::entry_touch(shared, player.instance, player.account, player.entity.0);
+    let touch = crate::delves::entry_touch(
+        shared,
+        player.instance,
+        player.account,
+        player.entity.0,
+        throttle,
+    );
     if let Some(touch) = touch {
         conn.send(&touch).await?;
+    }
+    // A delve joined after its first tier: the world descriptor's level and respawn now.
+    if let Some(descriptor) = descriptor {
+        conn.send(&descriptor).await?;
     }
     // The local player exists now: its clubs go on the AS, its friends see where it is.
     if let Some(session) = player.shared.registry.in_world(player.account) {
@@ -1040,8 +1090,8 @@ async fn net_event(
             Ok(())
         }
         asked
-            if event.event_constant == Some(protocol::delves::gateway::QUEUE_EVENTS)
-                && protocol::delves::gateway::EVENTS.contains(&asked) =>
+            if event.event_constant == Some(net_event::MATCHMAKING_COMPONENT_ID)
+                && net_event::GATEWAY_EVENTS.contains(&asked) =>
         {
             gateway_event(player, entry, &event, &name);
             Ok(())

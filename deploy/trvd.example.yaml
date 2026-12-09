@@ -224,10 +224,12 @@ world:
   # What a player who falls out of the world (below y 0, as off a Sky Realm island) meets.
   # `teleport`, the default: it is put back where it last stood. `off`: it falls on.
   # void_rescue: teleport
-  # The Delves: whether players reach them through the hub's gateways and queue sign. Off, the
-  # default, while they are being built; an admin's `/delve <depth> [public]` serves one either
-  # way. delve_rooms names the room templates `trvcap delve-rooms` cut; left out, flat ground.
-  # delves: false
+  # The Delves: whether players reach them through the hub's gateways and queue sign. On, the
+  # default; off, an admin's `/delve <depth> [public]` still serves one. Their rooms come from
+  # dungeon_archive (its geode/delve folder: the official rooms, with CastleCatastra's and
+  # TheDepths' own sets); without it, trvd's own box rooms. delve_rooms, a capture cut by
+  # `trvcap delve-rooms`, is optional: it adds only shapes the archive lacks.
+  # delves: true
   # delve_rooms: /var/lib/trvd/delve-rooms
 
 leaderboards:

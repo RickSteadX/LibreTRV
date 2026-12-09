@@ -285,22 +285,57 @@ pub fn scale_update(
     capsule: Option<[f32; 2]>,
     bounds: Option<[f32; 3]>,
 ) -> RawMessage {
+    let size = Size {
+        scale: Some(scale),
+        radius: capsule.map(|[radius, _]| radius),
+        height: capsule.map(|[_, height]| height),
+        bounds,
+    };
+    size_update(entity, &size)
+}
+
+/// The parts of an entity's drawn size one update tells, each `None` that it leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Size {
+    /// 0x2E f4.
+    pub scale: Option<f32>,
+    /// 0x0A f4's f1, its capsule's radius.
+    pub radius: Option<f32>,
+    /// 0x0A f4's f2, its capsule's height.
+    pub height: Option<f32>,
+    /// 0x2A f0.
+    pub bounds: Option<[f32; 3]>,
+}
+
+/// [`scale_update`] of the parts `size` holds alone, in its order, a capsule of one part its f4
+/// with that field alone (OBSERVED gap-2-10 §2.3: a berserker's add frame 0x0A {4: {2: h + 1}},
+/// a later stack's 0x2A alone).
+#[must_use]
+pub fn size_update(entity: u64, size: &Size) -> RawMessage {
     let mut run = UpdateBuilder::new();
-    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
-    transform.set(4, Val::F32(scale)).expect(IN_SCHEMA);
-    run.push_delta(&transform);
-    if let Some([radius, height]) = capsule {
-        let shape = Obj::new()
-            .with(1, Val::F32(radius))
-            .with(2, Val::F32(height));
+    if let Some(scale) = size.scale {
+        let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+        transform.set(4, Val::F32(scale)).expect(IN_SCHEMA);
+        run.push_delta(&transform);
+    }
+    if size.radius.is_some() || size.height.is_some() {
+        let mut shape = Obj::new();
+        if let Some(radius) = size.radius {
+            shape = shape.with(1, Val::F32(radius));
+        }
+        if let Some(height) = size.height {
+            shape = shape.with(2, Val::F32(height));
+        }
         let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
         body.set(4, Val::Obj(shape)).expect(IN_SCHEMA);
         run.push_delta(&body);
     }
-    if let Some(bounds) = bounds {
-        let mut size = Delta::new(BOUNDS_COMPONENT).expect(IN_SCHEMA);
-        size.set(0, Val::Floats(bounds.to_vec())).expect(IN_SCHEMA);
-        run.push_delta(&size);
+    if let Some(bounds) = size.bounds {
+        let mut box_size = Delta::new(BOUNDS_COMPONENT).expect(IN_SCHEMA);
+        box_size
+            .set(0, Val::Floats(bounds.to_vec()))
+            .expect(IN_SCHEMA);
+        run.push_delta(&box_size);
     }
     entity_update(entity, &[run.bytes()])
 }
@@ -1031,13 +1066,23 @@ pub fn respawn_gate_reset(own: u64) -> RawMessage {
 /// player_tombstone, 3/4/5: cell}`: the tombstone a dead player leaves where it fell, its owner the
 /// player's entity, after its `OnPlayerDeath` and before its death update; it goes with the
 /// respawn as [`object_despawn`], in the teleport's frame (OBSERVED PC 1/1, the club world: these
-/// 47 bytes of overrides).
+/// 47 bytes of overrides). `extra`, a component's wire and body, goes after them: a delve's 0xCE
+/// epitaph (ours, gap-1-10 §3: no death in the capture).
 #[must_use]
-pub fn tombstone_spawn(tombstone: u64, owner: u64, position: [f32; 3], yaw: f32) -> RawMessage {
+pub fn tombstone_spawn(
+    tombstone: u64,
+    owner: u64,
+    position: [f32; 3],
+    yaw: f32,
+    extra: Option<(u64, Vec<u8>)>,
+) -> RawMessage {
     let mut team = Body::new(wires::TEAM).expect(IN_SCHEMA);
     team.set(0, Val::I64(owner.cast_signed())).expect(IN_SCHEMA);
     let mut run = UpdateBuilder::new();
     run.push(&transform(position, None, Some(yaw))).push(&team);
+    if let Some((wire, body)) = extra {
+        run.push_raw(wire, body);
+    }
     object_spawn(tombstone, TOMBSTONE_PREFAB, run.bytes(), position)
 }
 

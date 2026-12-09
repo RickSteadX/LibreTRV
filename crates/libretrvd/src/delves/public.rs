@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_store::{AccountId, WorldId};
 use libretrv_world::DelveKind;
+use libretrv_world::delves::dpd;
 use libretrv_world::delves::rating::{Pair, RatingData};
 use libretrv_world::delves::store::DelveRecord;
 use libretrv_world::delves::{DelveOrder, MemberRow, Refusal};
@@ -46,7 +47,7 @@ use super::{Ask, Desk, Members, Queue};
 use crate::net::lock;
 use crate::protocol::delves::queue as wire;
 use crate::server::Shared;
-use crate::travel::{self, Destination};
+use crate::travel;
 
 /// data/delves/queue.yaml, built into the binary.
 const QUEUE_YAML: &str = include_str!("../../../../data/delves/queue.yaml");
@@ -313,12 +314,7 @@ async fn launch(shared: &Arc<Shared>, group: Vec<Queued>, frames: Vec<u64>) {
         let served = Arc::clone(shared);
         shared.tracker.spawn(async move {
             tokio::time::sleep_until(transfer_at.into()).await;
-            if let Some(session) = served.registry.in_world(account) {
-                let to = Destination::Delve(world);
-                if travel::change_world(&served, &session, to).await.is_err() {
-                    debug!(%account, %world, "a public delve's member did not go in");
-                }
-            }
+            travel::into_delve(&served, account, world).await;
         });
     }
 }
@@ -336,13 +332,18 @@ async fn order_of(shared: &Arc<Shared>, group: &[Queued]) -> Option<DelveOrder> 
     }
     let first = read.first()?.1.account;
     let hub = shared.worlds.of_account(first).map(|(_, at)| at.world.id);
-    Some(public_order(read, hub))
+    let cap = shared.delves.sign_cap();
+    Some(public_order(read, hub, cap))
 }
 
 /// A public order of `rows`, in queue order, from the hub `hub` (module docs): the group's start,
-/// its depth and share, its rows, the first queued its creator; the sign's cap (0x3B4 s1.18, the
-/// data's until D0b's reader).
-fn public_order(rows: Vec<(Pair, MemberRow)>, hub: Option<WorldId>) -> DelveOrder {
+/// its depth and share, its rows, the first queued its creator; the sign's cap `cap` (0x3B4
+/// s1.18, the install's), world.yaml's without one.
+fn public_order(
+    rows: Vec<(Pair, MemberRow)>,
+    hub: Option<WorldId>,
+    cap: Option<u32>,
+) -> DelveOrder {
     let world = crate::world::host::delves::data();
     let rating = RatingData::builtin();
     let pairs: Vec<Pair> = rows.iter().map(|(pair, _)| *pair).collect();
@@ -357,6 +358,9 @@ fn public_order(rows: Vec<(Pair, MemberRow)>, hub: Option<WorldId>) -> DelveOrde
         .unwrap_or(world.creation.private_f4);
     order.ratings = rows.into_iter().map(|(_, row)| row).collect();
     order.hub = hub;
+    if let Some(cap) = cap {
+        order.cap = cap;
+    }
     order
 }
 
@@ -375,8 +379,8 @@ pub(crate) fn member_row(
     let row = MemberRow {
         account,
         class,
-        // DelvePlayerData f9 = Major + 3 (contracts: D3c's).
-        plain: u64::from(done.major) + 3,
+        // DelvePlayerData f9 at entry (D3c's).
+        plain: u64::try_from(dpd::f9(i64::from(done.major))).unwrap_or(0),
         f2: i64::from(done.minor),
         f3: i64::from(done.major),
         power_rank,
@@ -405,6 +409,20 @@ pub(crate) fn refuse(shared: &Shared, account: AccountId, refusal: Refusal) {
     if let Some(key) = refusal.key() {
         notify(shared, account, wire::notice(key));
     }
+}
+
+/// A delve's seat refused to `account`'s player (`crate::travel`'s delve seat), counted: shown by
+/// `OnRequestDenied (reason, false)` on its own 0x2F0 where the client has a reason for it
+/// ([`Refusal::denied_reason`]: `$EnterWorldFail_ClosedDelve`, `_PlayerAlreadyInDelve`), else as
+/// [`refuse`]'s notice.
+pub(crate) fn seat_refused(shared: &Shared, account: AccountId, refusal: Refusal) {
+    let Some(reason) = refusal.denied_reason() else {
+        return refuse(shared, account, refusal);
+    };
+    debug!(%account, %refusal, reason, "a delve's seat refused");
+    shared.telemetry.refused(&refusal);
+    let host = shared.host_of(account);
+    host.post_world(move |_, host| host.delve_denied(account, reason));
 }
 
 /// `notice` on `account`'s world connection.

@@ -426,10 +426,12 @@ boss:
 kind: {ability: abilities/npc/basic_attack_melee, melee_state: meleeattack, shoot_state: shootattack, throw_state: throwattack}
 
 # Effects a prefab's birth takes in its spawn frame (OBSERVED gap-2-10 §4.1, modifiers §7: the dino prefabs; no prefab
-# names it, FACT).
+# names it, FACT). OBSERVED delves conn 10: in the activation of every asset birth of the four path prefabs, 7
+# dimetrodon, 8 trog_ape, 7 trog_bird and 10 trog_dino.
 spawn_effects:
   - effect: effects/viking_dino_delve_chancetoapply
-    prefabs: [npc/delve/path/dimetrodon, npc/delve/path/trog_ape, npc/delve/boss/saurianswamp_quetzalcoatlus]
+    prefabs: [npc/delve/path/dimetrodon, npc/delve/path/trog_ape, npc/delve/path/trog_bird, npc/delve/path/trog_dino,
+      npc/delve/boss/saurianswamp_quetzalcoatlus]
 
 # A gateway's forced entries (0x3da f1 {name, location, frequency}; gap-1-7 §8). Locations that steer the plan: 1
 # TierDecor (the biome by its decor), 7 LairMonsterPrefab (the boss by delve_boss_<name>) (FACT). Frequencies (FACT

@@ -1636,7 +1636,13 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
     );
     // The tombstone, in the 47 bytes of the club world's (OBSERVED, these values made up): its
     // place and facing, then its owner.
-    let spawn = round_trip(&tombstone_spawn(186_747, 20_446, [-45.1, 4.0, 94.95], 1.0));
+    let spawn = round_trip(&tombstone_spawn(
+        186_747,
+        20_446,
+        [-45.1, 4.0, 94.95],
+        1.0,
+        None,
+    ));
     let prefab = spawn.field(2).unwrap().value.as_bytes().unwrap().to_vec();
     assert_eq!(prefab, TOMBSTONE_PREFAB.as_bytes());
     let overrides = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
@@ -1954,11 +1960,10 @@ fn world_data_carries_the_world_definition() {
     };
     assert_eq!(desert.get(0, 29), Some(&Val::Int(TWO_LEVELS)));
 
-    // The seed is the zigzag of its bits as an i32, which fits the client's 32-bit reader whole:
-    // f4's token, then five bytes.
-    let seed = 0x9000_0001u32.cast_signed();
+    // The seed travels plain on wire 1, as the official server writes it, its 32 bits whole in
+    // the client's 32-bit reader: f4's token, then five bytes.
     let mut token = Writer::with_capacity(8);
-    token.bytes(&[0x40]).zigzag(i64::from(seed));
+    token.bytes(&[0x42]).varint(0x9000_0001);
     let token = token.into_vec();
     assert_eq!(token.len(), 6);
     assert!(data.world.windows(token.len()).any(|w| w == token));

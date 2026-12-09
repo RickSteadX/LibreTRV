@@ -877,6 +877,45 @@ pub fn entry_signs(
         .collect()
 }
 
+/// Tier `n`'s start-room deltaliths at `now` on the ground's start slots (D10): its tag-16 cells
+/// along the path (by x, as mods.yaml's template o0 places run: creatures nearest the arrival),
+/// the first as many as mods.yaml's creature places the creatures', the rest the others' (ours),
+/// each sign at its cell's centre on its floor. Nothing without the ground's index (a hand-built
+/// tier).
+pub fn ground_entry_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
+    let Some(index) = super::timers::ground_index(instance, n) else {
+        return Vec::new();
+    };
+    let mut cells = index.start.slots.clone();
+    cells.sort_by_key(|&[x, _, z]| (x, z));
+    let places: Vec<[f32; 3]> = cells.iter().map(|&cell| centre(cell)).collect();
+    let split = data().deltaliths.entry_creature.len().min(places.len());
+    let (first, second) = places.split_at(split);
+    entry_signs(instance, n, Some((first, second)), now)
+}
+
+/// Tier `n`'s lair deltaliths at `now` on the ground's lair slots A-D (D10: when the lair's
+/// controller is first sent, the lair room streaming in), each at its cell's centre on its
+/// floor. Nothing without the ground's index.
+pub fn ground_lair_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
+    let Some(index) = super::timers::ground_index(instance, n) else {
+        return Vec::new();
+    };
+    let places: Vec<[f32; 3]> = index
+        .lair
+        .deltaliths
+        .iter()
+        .map(|&cell| centre(cell))
+        .collect();
+    let origin = index.lair.block.bounds.0.map(|v| v as f32);
+    lair_signs(instance, n, Some(&places), origin, now)
+}
+
+/// The centre of the cell `[x, y, z]` on its floor.
+fn centre([x, y, z]: [i32; 3]) -> [f32; 3] {
+    [x as f32 + 0.5, y as f32, z as f32 + 0.5]
+}
+
 /// The lair deltaliths of `plan`: its mutator, its loot tag, its lair mod, then its boss's mods
 /// but the placebo; past `most`, the boss's second mod dropped (OBSERVED; module docs).
 fn lair_decos(plan: &TierPlan, most: usize) -> Vec<String> {
@@ -989,7 +1028,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use libretrv_content::tables::{
-        AreaCap, EffectDetail, FuelDef, FuelDefs, FuelMode, Model, Prefab, Prefabs, RandomVelocity,
+        ApplyEffects, AreaCap, BodyCapsule, EffectDetail, FuelDef, FuelDefs, FuelMode, GrowthScale,
+        Model, Prefab, Prefabs, RandomVelocity, RigidBody,
     };
     use libretrv_store::{Store, WorldId, WorldKind};
 
@@ -999,7 +1039,8 @@ mod tests {
     use crate::mobs::MobState;
     use crate::stats::op;
     use crate::test_rig::{
-        account, bare, class, flat_hub, modifier, palette, registry, spawner, stats, to, trigger,
+        account, bare, base, class, flat_hub, modifier, palette, prefab, registry, spawner, stats,
+        to, trigger,
     };
     use crate::{
         BlockCatalog, ClassCatalog, PlayerSeed, Registry, WorldContent, WorldFactory, WorldSpec,
@@ -1019,6 +1060,13 @@ mod tests {
     const VAMPIRISM: &str = "abilities/delve/mutators/player_vampirism";
     const PRESSURE: &str = "abilities/delve/healthregen_scaling";
     const SIGN: &str = "placeable/deco/delve/berserker_interactable";
+    const STACKING: &str = "abilities/delve/mutators/berserkerstacking_onallykilled";
+    const STACKING_SPLITTER: &str =
+        "abilities/delve/mutators/berserkerstacking_onallykilled_splitter";
+    const STACKING_SCALEUP: &str =
+        "abilities/delve/mutators/berserkerstacking_onallykilled_scaleup";
+    const STACKING_STATS: &str = "abilities/delve/mutators/berserkerstacking_onallykilled_stats";
+    const BEE: &str = "npc/delve/path/bee_taseroid";
     const PLAYER: SessionId = SessionId(1);
 
     /// The install's prefabs these tests need, in their shapes (FACT chains, ours the bodies).
@@ -1106,6 +1154,57 @@ mod tests {
                 false,
             ),
         ];
+        // berserkerHard's chain and a bee_taseroid's size (FACT gap-2-10 §2.1 and §2.3).
+        let splitter = ApplyEffects {
+            effects: vec![STACKING_SCALEUP.to_owned(), STACKING_STATS.to_owned()],
+            ..ApplyEffects::default()
+        };
+        let scaleup = GrowthScale {
+            scale: [1.1, 1.1],
+            share: [0.0, 0.1],
+            factor: 1.0,
+        };
+        prefabs.extend([
+            trigger(STACKING, STACKING_SPLITTER, |t| {
+                t.on_ally_death = true;
+                t.cooldown = 1.0;
+            }),
+            prefab(
+                STACKING_SPLITTER,
+                0x5C,
+                base(f32::MIN),
+                EffectDetail::Apply(splitter),
+            ),
+            prefab(
+                STACKING_SCALEUP,
+                0x2BC,
+                base(f32::MIN),
+                EffectDetail::Scale(scaleup),
+            ),
+            stats(
+                STACKING_STATS,
+                f32::MIN,
+                vec![modifier(12, op::ADD, 0.25, "delve_berserkerStrength")],
+                false,
+            ),
+            Prefab {
+                path: BEE.to_owned(),
+                kind: CREATURE,
+                scale: Some(0.5),
+                bounds: Some([0.5, 1.5, 0.5]),
+                rigid_body: Some(RigidBody {
+                    mask: 209,
+                    group: 8,
+                    aabb: None,
+                    capsule: Some(BodyCapsule {
+                        radius: 0.9,
+                        height: 2.2,
+                    }),
+                    parts: Vec::new(),
+                }),
+                ..Prefab::default()
+            },
+        ]);
         for deco in ["02", "03"] {
             let path =
                 format!("abilities/delve/mutators/tier_player_set_incomingdamagemod_t{deco}");
@@ -1374,6 +1473,128 @@ mod tests {
         assert!(!clone.tags.iter().any(|tag| tag == "berserker"));
         let instance = registry.instance_mut(world).unwrap();
         assert!(held(instance, clone.entity).is_empty());
+    }
+
+    /// berserkerHard's growth, a bee_taseroid's numbers (OBSERVED gap-2-10 §2.3, run 4): its add
+    /// frame rewrites the capsule's height alone, h + 1, after the adds and the mod; the next
+    /// frame grows it ×1.1 at once; a later stack's add restates its box alone, its next frame
+    /// grows it ×1.1 again.
+    #[test]
+    fn berserker_growth_goes_out_in_its_frames_as_observed() {
+        let (_store, mut registry, world) = world(114);
+        let t0 = Instant::now();
+        let instance = registry.instance_mut(world).unwrap();
+        let data = &DelveData::builtin().plan;
+        let plan = plan::plan_of(instance, 0).unwrap();
+        let path = Birth::path(data, &plan, 1).unwrap();
+        let bear = |instance: &mut Instance, mods: &[&str], dx: f32| {
+            let birth = Birth {
+                prefab: BEE.to_owned(),
+                mods: mods.iter().map(|&id| id.to_owned()).collect(),
+                ..path.clone()
+            };
+            let at = [32.5 + dx, 217.0, 31.5];
+            births::spawn(instance, &birth, at, 0.0, SpawnForm::Asset, t0).0
+        };
+        let holder = bear(instance, &["berserkerHard"], 0.0);
+        let allies = [2.0, 3.0].map(|dx| bear(instance, &["placebo"], dx));
+        // What the holder's frames tell of its size: (scale, radius, height, bounds).
+        type Size = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 3]>);
+        let sizes = |events: &[Outgoing]| -> (Vec<Size>, Vec<Size>) {
+            let (mut reshaped, mut scaled) = (Vec::new(), Vec::new());
+            for event in to(events, 1) {
+                match event {
+                    WorldEvent::Reshaped {
+                        entity,
+                        scale,
+                        radius,
+                        height,
+                        bounds,
+                    } if *entity == holder => reshaped.push((*scale, *radius, *height, *bounds)),
+                    WorldEvent::Scaled {
+                        entity,
+                        scale,
+                        capsule,
+                        bounds,
+                    } if *entity == holder => scaled.push((
+                        Some(*scale),
+                        capsule.map(|c| c[0]),
+                        capsule.map(|c| c[1]),
+                        *bounds,
+                    )),
+                    _ => {}
+                }
+            }
+            (reshaped, scaled)
+        };
+        let near = |a: &[Size], b: &[Size]| {
+            let one = |a: Option<f32>, b: Option<f32>| match (a, b) {
+                (Some(a), Some(b)) => (a - b).abs() < 1e-5,
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            let sides = |a: Option<[f32; 3]>, b: Option<[f32; 3]>| {
+                (0..3).all(|k| one(a.map(|a| a[k]), b.map(|b| b[k])))
+            };
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    one(a.0, b.0) && one(a.1, b.1) && one(a.2, b.2) && sides(a.3, b.3)
+                })
+        };
+        let kill = |registry: &mut Registry, ally: EntityId, at: Instant| {
+            let instance = registry.instance_mut(world).unwrap();
+            let mut out = instance.sim.admin_kill(ally, PLAYER, at);
+            out.extend(registry.tick(at + Duration::from_millis(40)));
+            out
+        };
+
+        // The first stack's add frame: the scaleup's and the stats' adds and the mod, then the
+        // capsule's height 2.2 + 1 alone.
+        let t1 = t0 + Duration::from_millis(100);
+        let added = kill(&mut registry, allies[0], t1);
+        let (reshaped, scaled) = sizes(&added);
+        assert!(scaled.is_empty(), "{scaled:?}");
+        assert!(
+            near(&reshaped, &[(None, None, Some(3.2), None)]),
+            "{reshaped:?}"
+        );
+        let told = to(&added, 1);
+        let at = |wants: &dyn Fn(&WorldEvent) -> bool| told.iter().position(|e| wants(e));
+        let stats_added = at(&|e| {
+            matches!(e, WorldEvent::EffectAdded { holder: h, prefab, .. }
+                if *h == holder && prefab == STACKING_STATS)
+        });
+        let modded =
+            at(&|e| matches!(e, WorldEvent::MobSheetChanged { mob, .. } if *mob == holder));
+        let rewrote =
+            at(&|e| matches!(e, WorldEvent::Reshaped { entity, .. } if *entity == holder));
+        assert!(
+            matches!((stats_added, modded, rewrote), (Some(a), Some(b), Some(c)) if a < b && b < c),
+            "{told:?}"
+        );
+        // The next frame: ×1.1, its capsule rebuilt, (h + 1)·F.
+        let grown = registry.tick(t1 + Duration::from_millis(80));
+        let (reshaped, scaled) = sizes(&grown);
+        assert!(reshaped.is_empty());
+        let first = (Some(0.55), Some(0.99), Some(3.52), Some([0.55, 1.65, 0.55]));
+        assert!(near(&scaled, &[first]), "{scaled:?}");
+
+        // A later stack, past its 1 s cooldown: its add restates the box alone, its next frame
+        // grows it ×1.1 again.
+        let t2 = t1 + Duration::from_millis(1_500);
+        let (reshaped, scaled) = sizes(&kill(&mut registry, allies[1], t2));
+        assert!(scaled.is_empty(), "{scaled:?}");
+        assert!(
+            near(&reshaped, &[(None, None, None, first.3)]),
+            "{reshaped:?}"
+        );
+        let (_, scaled) = sizes(&registry.tick(t2 + Duration::from_millis(80)));
+        let second = (
+            Some(0.605),
+            Some(1.089),
+            Some(3.872),
+            Some([0.605, 1.815, 0.605]),
+        );
+        assert!(near(&scaled, &[second]), "{scaled:?}");
     }
 
     #[test]

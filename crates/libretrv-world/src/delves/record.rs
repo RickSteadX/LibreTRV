@@ -2,20 +2,19 @@
 //!
 //! 0.11-1.21 s after a boss's death, a continued or a stopped tier alike (OBSERVED run 3 fr
 //! 10287): tier n + 1's record appended to 0x3AC f1 with its music and a copy of each player's
-//! record but f2 ([`super::plan::announce`] writes f2, f5 and f7, f6 where the zone changes), f14
-//! now + 450 and f4 now + P(next), which the heartbeat then tracks ([`super::timers::Track::Next`];
-//! recomputed at the tier's start). Where the zone level changes, the respawn blob goes in the same
-//! frame. Then the record hook.
+//! record but f2, its f5 and f6 a step on (D3c, [`super::dpd::carried`]; [`super::plan::announce`]
+//! writes f2, f5 and f7, f6 where the zone changes), f14 now + 450 and f4 now + P(next), which the
+//! heartbeat then tracks ([`super::timers::Track::Next`]; recomputed at the tier's start). Where the
+//! zone level changes, the respawn blob goes in the same frame. Then the record hook.
 
 use std::time::Instant;
 
 use super::DelveData;
-use super::events::DelveEvent;
 use super::path;
 use super::plan;
 use super::service::PlayerData;
 use super::timers::{self, Track};
-use crate::events::{Outgoing, WorldEvent};
+use crate::events::Outgoing;
 use crate::instance::Instance;
 
 /// Tier `n + 1`'s record appended at `now` (module docs).
@@ -41,10 +40,7 @@ pub(crate) fn append(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgo
     if let Some(record) = state.tiers.get_mut(next as usize) {
         for pd in players {
             if record.players.iter().all(|had| had.player != pd.player) {
-                record.players.push(PlayerData {
-                    entered_ms: 0,
-                    ..pd
-                });
+                record.players.push(super::dpd::carried(pd));
             }
         }
     }
@@ -64,12 +60,9 @@ pub(crate) fn append(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgo
         let spawn = timers::ground_index(instance, n).map(|index| index.lair.respawn);
         let point = (instance.delve().and_then(|delve| delve.lair.tiers.get(&n)))
             .map(|tier| tier.point.map(|v| v.floor() as i32));
-        let blob = WorldEvent::Delve(DelveEvent::Blob {
-            level: i32::try_from(level).unwrap_or(i32::MAX),
-            spawn: spawn.or(point).unwrap_or_default(),
-            clock: world,
-        });
-        events.extend(instance.to_all(&blob));
+        let level = i32::try_from(level).unwrap_or(i32::MAX);
+        let spawn = spawn.or(point).unwrap_or_default();
+        events.extend(super::Delve::blob(instance, level, spawn, world));
     }
     events.extend(super::hooks::on_record_appended(instance, next, now));
     events

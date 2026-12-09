@@ -375,8 +375,8 @@ pub struct ServerBuilder {
     pub(crate) chaos_forge_event: bool,
     /// `world.snap_back`: an impossible teleport is put back; off unless the config says so.
     pub(crate) snap_back: bool,
-    /// `world.delves`: the players reach the Delves (`crate::delves`); off unless the config says
-    /// so.
+    /// `world.delves`: the players reach the Delves (`crate::delves`); the config's default on, a
+    /// builder's off unless set.
     pub(crate) delves: bool,
     /// The Delve Gateways served, read from the install with `world.content: install`
     /// (`crate::delves::private`); none otherwise.
@@ -881,7 +881,7 @@ impl ServerBuilder {
         self
     }
 
-    /// The delves' room templates (for the binary, `world.delve_rooms`'s archive,
+    /// The delves' room templates (for the binary, the dungeon archive's,
     /// `crate::startup::load_delves`); none by default, and the delves stand on trvd's own rooms
     /// (`libretrv_world::delves::ground::fallback`).
     #[must_use]

@@ -1,6 +1,7 @@
 # The delve ground's geometry (D1a): the walk of a tier region, the room openings, the cells the templates and the
 # filler write, the chunk word and the block tier, the exit markers and the god strike. One owner (D1a); the room
-# templates are the owner's archive (`world.delve_rooms`) or data/delves/fallback_rooms.yaml.
+# templates are the dungeon archive's (`world.dungeon_archive`, data/delves/rooms.yaml), else a capture cut
+# (`world.delve_rooms`), else data/delves/fallback_rooms.yaml. start_variant names a cut's starts.
 # Marks per value: FACT (exe, install, wire) | OBSERVED (the 2026-12-08 capture, 10 chains of 14 blocks; the
 # archive of build-D1t) | INFERRED | ours.
 src: plan §D1a, gap-1-8 §1-3, gap-1-4 §2, gap-1-5 §10, gap-2-7 §2-3, gap-2-12 §1-8, build-D1t

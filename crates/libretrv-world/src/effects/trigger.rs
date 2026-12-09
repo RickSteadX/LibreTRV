@@ -486,7 +486,7 @@ impl Sim {
             if let (Some(held), Some(base)) = (held.map(|held| held.id), effect.effect.as_ref()) {
                 // A refresh starts the effect's own cooldown, not the trigger's (module docs).
                 self.refresh_effect(held, None, &base.base, now, &mut landed.events);
-                self.cool(target, path, effect, now, &mut landed.events);
+                self.cool(target, (path, effect), now, true, &mut landed.events);
                 continue;
             }
             if on_dead && effect.is_spawn() {

@@ -1938,7 +1938,7 @@ mod tests {
         world
             .set(0, Val::I64(-80_007))
             .unwrap()
-            .set(4, Val::Int(-7))
+            .set(4, Val::Int(0x9000_0001))
             .unwrap()
             .set(8, scenario.into_val())
             .unwrap()

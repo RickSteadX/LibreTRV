@@ -3319,12 +3319,21 @@ fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2
     let sheet = rig.registry.stats(SessionId(1)).unwrap();
     assert_eq!((sheet.context(), sheet.depth()), (context(true), None));
 
-    // The leech fires at the first hit once its cooldown from the add ran, then 2 s on each time.
+    // The leech fires at the first hit once its cooldown from the add ran, then 2 s on each time;
+    // the add's start names the ready sound, the fires' none (OBSERVED, 4 of 4 and 0 of 269).
+    let sounds = |events: &[Outgoing]| -> Vec<String> {
+        let started = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::CooldownStarted { started, .. } => Some(started.cooldown.sound.clone()),
+            _ => None,
+        });
+        started.collect()
+    };
     rig.registry.tick(rig.at(0));
-    rig.apply(alice, alice, None, LEECH, Via::Applier, 0);
+    let added = rig.apply(alice, alice, None, LEECH, Via::Applier, 0);
+    assert_eq!(sounds(&added.events), [crate::cooldowns::START_SOUND]);
     let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
     *vitals = Vitals::born(100.0, 1000.0).unwrap();
-    let mut fired = Vec::new();
+    let (mut fired, mut restarted) = (Vec::new(), Vec::new());
     for ms in (20..=6_600).step_by(20) {
         rig.registry.tick(rig.at(ms));
         if ms % 300 != 0 {
@@ -3336,8 +3345,10 @@ fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2
             WorldEvent::Healed { target, amount, .. } if *target == alice => Some((ms, *amount)),
             _ => None,
         }));
+        restarted.extend(sounds(&events));
     }
     assert_eq!(fired, [(2_100, 5.0), (4_200, 5.0), (6_300, 5.0)]);
+    assert_eq!(restarted, ["", "", ""]);
 
     // A mob's periodic without s2.f1 fires not while it idles, then each period in its chase.
     let mob = rig.mob(1);

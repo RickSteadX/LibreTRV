@@ -742,6 +742,13 @@ impl DelveService {
         &mut self.now
     }
 
+    /// The values its players hold: its entry's and the deltas since, a late joiner's entry
+    /// (D4, trvd's `protocol::delves::service::body`).
+    #[must_use]
+    pub fn told(&self) -> &ServiceState {
+        &self.told
+    }
+
     /// Whether a value differs from what its players hold.
     #[must_use]
     pub fn is_dirty(&self) -> bool {

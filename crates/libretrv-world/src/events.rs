@@ -1724,7 +1724,7 @@ pub enum WorldEvent {
     },
     /// What a 0x2BC its entity holds, or a 0x156 on a minion, changed of its drawn size
     /// ([`crate::effects`]): 0x2E f4, 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED
-    /// 56 of 56, golden C).
+    /// 56 of 56, golden C; the delve berserkers' 90 of 90, gap-2-10 §2.3).
     Scaled {
         /// The entity.
         entity: EntityId,
@@ -1733,6 +1733,22 @@ pub enum WorldEvent {
         /// Its capsule's radius and height, 0x0A f4 f1 and f2, when its prefab has one.
         capsule: Option<[f32; 2]>,
         /// Its box, 0x2A f0, when its prefab has one.
+        bounds: Option<[f32; 3]>,
+    },
+    /// A 0x2BC's add rewrote its holder's drawn size at its start factor ([`crate::effects`]'s
+    /// `scale`): the parts that changed, each `None` that did not, in one update after the add's
+    /// (OBSERVED gap-2-10 §2.3: 0x0A {f4 {f2}} on a berserker's first stack, 0x2A f0 on its later
+    /// ones).
+    Reshaped {
+        /// The entity.
+        entity: EntityId,
+        /// Its scale, 0x2E f4.
+        scale: Option<f32>,
+        /// Its capsule's radius, 0x0A f4 f1.
+        radius: Option<f32>,
+        /// Its capsule's height, 0x0A f4 f2.
+        height: Option<f32>,
+        /// Its box, 0x2A f0.
         bounds: Option<[f32; 3]>,
     },
     /// A 0x156 on a player began or ended ([`crate::effects`]): its size is `factor` times its own.

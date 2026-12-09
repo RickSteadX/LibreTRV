@@ -285,7 +285,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     gateway_event(
         &mut f,
         1,
-        gw::UPDATE_DEPTH,
+        net_event::UPDATE_DEPTH,
         &[id.clone(), Param::Int(23)],
         at,
     );
@@ -304,7 +304,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     gateway_event(
         &mut f,
         1,
-        gw::UPDATE_DEPTH,
+        net_event::UPDATE_DEPTH,
         &[id.clone(), Param::Int(23)],
         at,
     );
@@ -313,7 +313,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     gateway_event(
         &mut f,
         1,
-        gw::UPDATE_DEPTH,
+        net_event::UPDATE_DEPTH,
         &[id.clone(), Param::Int(top + 1)],
         at,
     );
@@ -328,11 +328,17 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     gateway_event(
         &mut f,
         1,
-        gw::UPDATE_DEPTH,
+        net_event::UPDATE_DEPTH,
         &[id.clone(), Param::Int(63)],
         at,
     );
-    gateway_event(&mut f, 1, gw::ON_READY, &[id.clone(), Param::Int(63)], at);
+    gateway_event(
+        &mut f,
+        1,
+        net_event::ON_READY,
+        &[id.clone(), Param::Int(63)],
+        at,
+    );
     tick(&mut f, at, 100);
     assert!(drain(&mut to_alice).is_empty());
     tick(&mut f, at, 130);
@@ -353,7 +359,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     // OnRush: {s4 [], s14} at 92-173 ms; the desk's rush at 192-297; at 241-377 {s8}, the used
     // cell, RemovedFromQueue and ForcedQueueSuccessful, own 0x7d6 {1: false}.
     let at = Instant::now();
-    gateway_event(&mut f, 1, gw::ON_RUSH, std::slice::from_ref(&id), at);
+    gateway_event(&mut f, 1, net_event::ON_RUSH, std::slice::from_ref(&id), at);
     tick(&mut f, at, 140);
     let rushed = drain(&mut to_alice);
     assert_eq!(deltas(&rushed, gateway.0, gw::GATEWAY_COMPONENT).len(), 1);
@@ -523,10 +529,16 @@ fn a_gateways_group_its_cap_its_index_its_launch_its_lot_the_refund_and_the_thro
     // The rush takes the eight; each leaves the index and takes +1 on its throttle.
     let id = Param::Int64(gateway.0 as i64);
     let at = now();
-    gateway_event(&mut f, 1, gw::ON_READY, &[id.clone(), Param::Int(30)], at);
+    gateway_event(
+        &mut f,
+        1,
+        net_event::ON_READY,
+        &[id.clone(), Param::Int(30)],
+        at,
+    );
     tick(&mut f, at, 130);
     let at = now();
-    gateway_event(&mut f, 1, gw::ON_RUSH, &[id], at);
+    gateway_event(&mut f, 1, net_event::ON_RUSH, &[id], at);
     tick(&mut f, at, 400);
     assert_eq!(keys(&drain(&mut to_bob)), [gw::GET_READY, gw::REMOVED]);
     let link = desk.link();

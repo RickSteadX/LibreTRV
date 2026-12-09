@@ -431,11 +431,10 @@ pub fn crystal_entity(data: &WorldData, id: u64) -> Vec<u8> {
 
 /// The own 0x2F0 the frame after `WORLD_LOCAL_PLAYER_LOADED` of a delve (gap-1-9 §3.2, entry.md
 /// §7.2): f0 the rolling list of the delve worlds entered, `worlds` on the wire, the newest
-/// last; f1 the world-creation throttle {f2 `at`, a FILETIME, f3 the data's level}.
+/// last; f1 the world-creation throttle {f2 `at`, a FILETIME, f3 `level`, the level then}.
 #[must_use]
-pub fn throttle_touch(data: &WorldData, own: u64, worlds: &[i64], at: i64) -> RawMessage {
+pub fn throttle_touch(own: u64, worlds: &[i64], at: i64, level: f32) -> RawMessage {
     let mut delta = Delta::new(THROTTLE_COMPONENT).expect(IN_SCHEMA);
-    let level = data.throttle_touch.level;
     let bucket = Obj::new().with(2, Val::I64(at)).with(3, Val::F32(level));
     delta
         .set(0, Val::List(worlds.iter().copied().map(Val::I64).collect()))

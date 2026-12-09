@@ -2677,6 +2677,29 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
             (0x2A, vec![(0, 0)])
         ]
     );
+    // A berserker's add frames (OBSERVED gap-2-10 §2.3): a first stack's 0x0A with its f4's f2
+    // alone, a later stack's 0x2A alone.
+    let reshaped = |height, bounds| {
+        encode(&WorldEvent::Reshaped {
+            entity: EntityId(900),
+            scale: None,
+            radius: None,
+            height,
+            bounds,
+        })
+    };
+    let first = reshaped(Some(3.2), None);
+    let run = first.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(forms(run), [(0x0A, vec![(0, 4)])]);
+    let update = libretrv_entity::UpdateView::parse(run).unwrap();
+    let shape = update.component(0x0A).and_then(|body| body.get(0, 4));
+    let Some(libretrv_entity::Val::Obj(shape)) = shape else {
+        panic!("{shape:?}");
+    };
+    assert_eq!(shape.fields(0), [(2, libretrv_entity::Val::F32(3.2))]);
+    let later = reshaped(None, Some([0.55, 1.65, 0.55]));
+    let run = later.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(forms(run), [(0x2A, vec![(0, 0)])]);
 }
 
 /// A creature's birth names its spawner in 0x0C f2, and f1 only off its prefab's team (OBSERVED,
@@ -25671,7 +25694,10 @@ mod codes;
 mod coin_game;
 mod collections;
 mod delve_records;
+mod delve_rules;
+mod delve_run;
 mod delves;
+mod delves_e2e;
 mod delves_public;
 mod fishing;
 mod forms;

@@ -713,6 +713,13 @@ impl WorldHost {
             let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), now)?;
             return Some(parsed(&catalogs));
         }
+        // A delve's armor forge, as a placed one (`delves`).
+        let device = i64::try_from(merchant).ok();
+        if let Some((prefab, cell)) = device.and_then(|id| self.hosted_device(session, id)) {
+            placed(&prefab)?;
+            let catalogs = placed_store_catalogs(&prefab, cell, self.hub_stores(), now)?;
+            return Some(parsed(&catalogs));
+        }
         let spawn = self.entry_spawn(session, merchant)?;
         let (prefab, catalogs) = catalogs_of(spawn)?;
         let prefab = prefab.trim_start_matches('!');
@@ -726,6 +733,23 @@ impl WorldHost {
             "a served merchant's catalogs"
         );
         Some(catalogs)
+    }
+
+    /// The 0x218 catalogs update of the store `prefab` standing in `cell` as `entity` that goes
+    /// after its spawn where the store is not a placed object (a delve's armor forge, its
+    /// data/merchants.yaml row's catalogs now); `None` for anything else.
+    pub(super) fn placed_store_update(
+        &self,
+        prefab: &str,
+        cell: [i32; 3],
+        entity: u64,
+    ) -> Option<RawMessage> {
+        placed(prefab)?;
+        let now = self.registry.wall_ms(std::time::Instant::now());
+        let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), now)?;
+        protocol::npc_store_catalogs_update(entity, catalogs)
+            .inspect_err(|error| warn!(%error, entity, "a store's catalogs update did not build"))
+            .ok()
     }
 
     /// The hub entries' store catalogs by prefab ([`HubStores`]), read at the first use.

@@ -558,20 +558,35 @@ impl MobCatalog {
     #[must_use]
     pub fn activation(data: &Data) -> Vec<u8> {
         let slow = Slow::On(data.tuning().ai.walk_slow);
-        build_activation(slow, wires::BEHAVIOUR).expect(FORMS)
+        build_activation(slow, wires::BEHAVIOUR, None).expect(FORMS)
     }
 
     /// The activation update's field 1 of a mob born fighting (module docs).
     #[must_use]
     pub fn fighting_activation() -> Vec<u8> {
-        build_activation(Slow::Off, wires::BEHAVIOUR).expect(FORMS)
+        build_activation(Slow::Off, wires::BEHAVIOUR, None).expect(FORMS)
+    }
+
+    /// [`MobCatalog::activation`], or [`MobCatalog::fighting_activation`], carrying `effects`,
+    /// the 0x102 delta of what its birth's frame added, after the 0x26 (OBSERVED delves capture:
+    /// 0x58, 0x26, 0x102, 0x0E, 0x76 in one update for every asset birth activated in its own
+    /// frame that took effects there, 41 of 41; those activated later, turrets and chickens, took
+    /// theirs in updates of their own).
+    #[must_use]
+    pub fn activation_with(data: &Data, fighting: bool, effects: &Delta) -> Vec<u8> {
+        let slow = if fighting {
+            Slow::Off
+        } else {
+            Slow::On(data.tuning().ai.walk_slow)
+        };
+        build_activation(slow, wires::BEHAVIOUR, Some(effects)).expect(FORMS)
     }
 
     /// A minion's activation update's field 1: the mobs' without 0x0E (OBSERVED, 12 of 12 plants
     /// in the chloromancer golden).
     #[must_use]
     pub fn minion_activation() -> Vec<u8> {
-        build_activation(Slow::Untouched, wires::BEHAVIOUR).expect(FORMS)
+        build_activation(Slow::Untouched, wires::BEHAVIOUR, None).expect(FORMS)
     }
 
     /// How many states the 0x76 map of `mob`'s birth holds (module docs); a mob that cannot be
@@ -591,7 +606,7 @@ impl MobCatalog {
     #[must_use]
     pub fn walker_activation(data: &Data, brain: &str) -> Vec<u8> {
         let slow = Slow::On(data.tuning().ai.walk_slow);
-        build_activation(slow, minion_states_wire(brain)).expect(FORMS)
+        build_activation(slow, minion_states_wire(brain), None).expect(FORMS)
     }
 }
 
@@ -1051,7 +1066,11 @@ enum Slow {
 /// A mob's activation (module docs), with `slow`, its state on the component `states`: its attack
 /// state for one born fighting, else idle. An ally's is these parts without 0x76
 /// (`protocol::ally_activation`), which must stay with them.
-fn build_activation(slow: Slow, states: u64) -> Result<Vec<u8>, BuildError> {
+fn build_activation(
+    slow: Slow,
+    states: u64,
+    effects: Option<&Delta>,
+) -> Result<Vec<u8>, BuildError> {
     let mut locomotion = Delta::new(wires::LOCOMOTION)?;
     // Never written by the client (flag 0x1); the official server sent it here and at every stop
     // of a mob, and the client reads it in a mob's updates (FACT, module docs).
@@ -1064,6 +1083,9 @@ fn build_activation(slow: Slow, states: u64) -> Result<Vec<u8>, BuildError> {
     behaviour.set_observed(0, 0, Val::Int(state))?;
     let mut run = UpdateBuilder::new();
     run.push_delta(&locomotion).push(&ground);
+    if let Some(effects) = effects {
+        run.push_delta(effects);
+    }
     // The `npcmovement` slow, f2 the factor (OBSERVED, s7-spawn-and-chat.md section 4.1): a
     // chase removes it and a give-up adds it again (`protocol::mob_state`).
     match slow {

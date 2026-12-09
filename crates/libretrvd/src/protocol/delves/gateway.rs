@@ -6,17 +6,15 @@
 //! | the queue flag | own 0x7d6 {1: queued} ([`queue_flag`]) | OBSERVED |
 //! | the throttle at placement | own 0x2f0 f1 {f2 the time, f3 the level} ([`throttle_placed`]) | OBSERVED f3 0.0, f2 the placement |
 //! | the answers | `WORLD_LOC_NOTIFICATION {0: true, 1: key, 3: -65536, 4: args}`; GetReady without f0 ([`notice`]) | OBSERVED |
-//! | the requests | `UpdateDepth (int64 gateway, int depth)`, `OnReady (int64, int)`, `OnRush (int64)` on registry index 1003 (0x7d6), c2s only ([`gateway_params`]) | OBSERVED `06` + 8 bytes, `00` + zigzag (`2e` 23, `7e` 63, `fc01` 126) |
+//! | the requests | `UpdateDepth (int64 gateway, int depth)`, `OnReady (int64, int)`, `OnRush (int64)` on registry index 1003 (0x7d6), c2s only (`crate::world::net_event::gateway_request`) | OBSERVED `06` + 8 bytes, `00` + zigzag (`2e` 23, `7e` 63, `fc01` 126) |
 //!
-//! The events and their component are stand-ins for D0b's (`net_event`): the exe's table names no
-//! component for them, so field 4 is matched here.
+//! The requests' names, their component and their parser are the net-event table's
+//! (`crate::world::net_event`), as every other event's.
 
 use libretrv_codec::RawMessage;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_entity::{Delta, Obj, UpdateBuilder, Val};
 use libretrv_world::delves::ForcedEntry;
-
-use crate::world::net_event::Param;
 
 /// The gateway's component (registry 474).
 pub const GATEWAY_COMPONENT: u64 = 0x3b4;
@@ -26,21 +24,6 @@ pub const QUEUE_COMPONENT: u64 = 0x7d6;
 
 /// The world-join throttle's component (registry 376), own only.
 pub const THROTTLE_COMPONENT: u64 = 0x2f0;
-
-/// Field 4 of the gateway's requests: 0x7d6's registry index (OBSERVED).
-pub const QUEUE_EVENTS: u32 = 1003;
-
-/// `UpdateDepth (int64 gateway, int depth)`: the owner stepped the selector.
-pub const UPDATE_DEPTH: &str = "UpdateDepth";
-
-/// `OnReady (int64 gateway, int depth)`: the owner's Ready.
-pub const ON_READY: &str = "OnReady";
-
-/// `OnRush (int64 gateway)`: the owner's Rush.
-pub const ON_RUSH: &str = "OnRush";
-
-/// The gateway's requests trvd serves, each on [`QUEUE_EVENTS`].
-pub const EVENTS: [&str; 3] = [UPDATE_DEPTH, ON_READY, ON_RUSH];
 
 /// "You have been queued to delve." (FACT the key; OBSERVED its form).
 pub const QUEUED: &str = "$Matchmaker_Delve_Queued";
@@ -263,21 +246,4 @@ pub fn notice(key: &str, args: &[String], flag: bool) -> RawMessage {
         ..wire::WorldLocNotification::default()
     }
     .to_raw()
-}
-
-/// A gateway request's gateway and depth: `(int64, int)` or `(int64)`. `None` in another layout.
-#[must_use]
-pub fn gateway_params(params: &[Param]) -> Option<(u64, Option<i64>)> {
-    let gateway = match params.first()? {
-        Param::Int64(id) | Param::Int(id) => u64::try_from(*id).ok()?,
-        Param::Uint(id) => *id,
-        _ => return None,
-    };
-    let depth = match params.get(1) {
-        None => None,
-        Some(Param::Int(depth) | Param::Int64(depth)) => Some(*depth),
-        Some(Param::Uint(depth)) => i64::try_from(*depth).ok(),
-        Some(_) => return None,
-    };
-    (params.len() <= 2).then_some((gateway, depth))
 }

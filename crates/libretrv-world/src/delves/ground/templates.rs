@@ -1,7 +1,8 @@
 //! The room templates (D1a): a family's cells in its own frame, the eight orientations that place
-//! it, its faces and its slot anchors (gap-1-8 §1-2). They come from the delve-rooms archive
-//! (D1t, `world.delve_rooms`; [`Rooms::read`]) or from the fallback recipes
-//! ([`super::fallback`]).
+//! it, its faces and its slot anchors (gap-1-8 §1-2). They come from the dungeon archive's delve
+//! rooms (D1c, `world.dungeon_archive`; [`super::archive`]), in a set per biome, with the shapes a
+//! capture cut adds (D1t, `world.delve_rooms`; [`Rooms::read`]), or from the fallback recipes
+//! ([`super::fallback`]) when there is no archive.
 //!
 //! Archive form (build-D1t): `delve-rooms.jsonl`, one [`Entry`] per family, and `{name}.blueprint`
 //! (kiwib v5) holding its cells at family-frame cells −1..=64, the kind as the voxel type (0 the
@@ -308,10 +309,29 @@ pub struct Template {
     /// Its marker's chevron shades (apex, inner, inner, outer, outer) as its own square holds
     /// them, when the square shows a chevron (`chevrons::tuple_of`).
     pub chevron: Option<[u8; 5]>,
+    /// Its plugin slots in its frame and their quarter turns (D1c: the castle rooms' `P` anchors).
+    pub plugins: Vec<([i32; 3], u8)>,
     /// Per cell of the region, 0 unwritten, else 1 + its index in `palette`.
-    cells: Box<[u8]>,
+    cells: Ids,
     /// The (kind, data) of its written cells.
     palette: Vec<(u16, u32)>,
+    /// The block-entity bodies of its cells that carry one, in its frame.
+    bodies: HashMap<[i32; 3], Arc<[u8]>>,
+}
+
+/// A template's palette ids: a byte a cell, two past 255 pairs.
+enum Ids {
+    Narrow(Box<[u8]>),
+    Wide(Box<[u16]>),
+}
+
+impl Ids {
+    fn get(&self, i: usize) -> Option<usize> {
+        match self {
+            Self::Narrow(ids) => ids.get(i).map(|&id| usize::from(id)),
+            Self::Wide(ids) => ids.get(i).map(|&id| usize::from(id)),
+        }
+    }
 }
 
 impl fmt::Debug for Template {
@@ -340,8 +360,20 @@ impl Template {
     /// nothing.
     #[must_use]
     pub fn cell(&self, p: [i32; 3]) -> Option<(u16, u32)> {
-        let id = *self.cells.get(slot(p)?)?;
-        (id != 0).then(|| self.palette[usize::from(id) - 1])
+        let id = self.cells.get(slot(p)?)?;
+        (id != 0).then(|| self.palette[id - 1])
+    }
+
+    /// The block-entity body of its cell at family-frame cell `p`, if it carries one.
+    #[must_use]
+    pub fn body(&self, p: [i32; 3]) -> Option<&Arc<[u8]>> {
+        self.bodies.get(&p)
+    }
+
+    /// Whether any of its cells carries a body.
+    #[must_use]
+    pub fn has_bodies(&self) -> bool {
+        !self.bodies.is_empty()
     }
 
     /// Its anchors of tag `tag`, in its frame.
@@ -372,6 +404,10 @@ impl Template {
 /// frozen into a [`Template`].
 pub(crate) struct Grid {
     cells: Vec<Option<(u16, u32)>>,
+    /// The bodies of the cells that carry one.
+    pub(crate) bodies: HashMap<[i32; 3], Arc<[u8]>>,
+    /// The plugin slots and their quarter turns.
+    pub(crate) plugins: Vec<([i32; 3], u8)>,
 }
 
 impl Grid {
@@ -379,6 +415,8 @@ impl Grid {
     pub(crate) fn new() -> Self {
         Self {
             cells: vec![None; CELLS],
+            bodies: HashMap::new(),
+            plugins: Vec::new(),
         }
     }
 
@@ -398,7 +436,7 @@ impl Grid {
     ///
     /// # Errors
     ///
-    /// When it holds more than 255 different (kind, data) pairs.
+    /// When it holds more than 65,535 different (kind, data) pairs.
     pub(crate) fn freeze(
         self,
         name: String,
@@ -408,7 +446,7 @@ impl Grid {
         anchors: Vec<(u8, [i32; 3])>,
     ) -> Result<Template, String> {
         let mut palette: Vec<(u16, u32)> = Vec::new();
-        let mut ids: HashMap<(u16, u32), u8> = HashMap::new();
+        let mut ids: HashMap<(u16, u32), u16> = HashMap::new();
         let mut cells = Vec::with_capacity(CELLS);
         for cell in self.cells {
             let id = match cell {
@@ -416,8 +454,8 @@ impl Grid {
                 Some(pair) => match ids.get(&pair) {
                     Some(&id) => id,
                     None => {
-                        let id = u8::try_from(palette.len() + 1)
-                            .map_err(|_| format!("{name}: more than 255 kinds of cell"))?;
+                        let id = u16::try_from(palette.len() + 1)
+                            .map_err(|_| format!("{name}: more than 65,535 kinds of cell"))?;
                         palette.push(pair);
                         ids.insert(pair, id);
                         id
@@ -426,6 +464,15 @@ impl Grid {
             };
             cells.push(id);
         }
+        // A byte a cell while the palette fits one (every room but the richest lairs).
+        let cells = match cells
+            .iter()
+            .map(|&id| u8::try_from(id))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(narrow) => Ids::Narrow(narrow.into_boxed_slice()),
+            Err(_) => Ids::Wide(cells.into_boxed_slice()),
+        };
         let mut template = Template {
             name,
             class,
@@ -433,8 +480,10 @@ impl Grid {
             weight,
             anchors,
             chevron: None,
-            cells: cells.into_boxed_slice(),
+            plugins: self.plugins,
+            cells,
             palette,
+            bodies: self.bodies,
         };
         template.chevron = super::chevrons::tuple_of(&template);
         Ok(template)
@@ -444,34 +493,194 @@ impl Grid {
 /// Where a set of rooms came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomSource {
-    /// The archive folder (its path is the owner's: shown in logs only).
+    /// The dungeon archive's delve rooms ([`super::archive`]; its path is the owner's: shown in
+    /// logs only), with any shapes a capture cut adds.
     Archive,
+    /// A capture cut alone (D1t, [`Rooms::read`]).
+    Capture,
     /// trvd's own rooms ([`super::fallback`]).
     Fallback,
 }
 
-/// The families a delve's ground draws from.
+/// The start family of each run mode, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Starts {
+    pub public: String,
+    pub private: String,
+    pub challenge: String,
+}
+
+/// The families one biome's tiers draw from (D1c): the archive's `delve_*` rooms for most biomes,
+/// `castle_*` for CastleCatastra, `depths_*` for TheDepths.
+#[derive(Debug)]
+pub struct RoomSet {
+    /// Its key (rooms.yaml).
+    pub key: String,
+    /// The biomes whose tiers stand on it; empty for the default set.
+    pub biomes: Vec<String>,
+    /// The walk's down weight on it, in place of ground.yaml's (0 a flat walk).
+    pub down: Option<f64>,
+    /// Its starts; `None` for ground.yaml's `start_variant`.
+    pub starts: Option<Starts>,
+    templates: Vec<Arc<Template>>,
+}
+
+impl RoomSet {
+    /// A set of `templates`.
+    #[must_use]
+    pub fn new(key: &str, biomes: Vec<String>, templates: Vec<Arc<Template>>) -> Self {
+        Self {
+            key: key.to_owned(),
+            biomes,
+            down: None,
+            starts: None,
+            templates,
+        }
+    }
+
+    /// Every family.
+    #[must_use]
+    pub fn templates(&self) -> &[Arc<Template>] {
+        &self.templates
+    }
+
+    /// The family called `name`.
+    #[must_use]
+    pub fn named(&self, name: &str) -> Option<&Arc<Template>> {
+        self.templates.iter().find(|t| t.name == name)
+    }
+
+    /// The families of `class`, in their order.
+    pub fn of_class(&self, class: Class) -> impl Iterator<Item = &Arc<Template>> + '_ {
+        self.templates.iter().filter(move |t| t.class == class)
+    }
+
+    /// The start of a run of `mode`: its own, else `variant`'s (ground.yaml), else its first.
+    #[must_use]
+    pub fn start(
+        &self,
+        mode: crate::DelveKind,
+        variant: &super::StartVariant,
+    ) -> Option<&Arc<Template>> {
+        use crate::DelveKind;
+        let name = match (&self.starts, mode) {
+            (Some(starts), DelveKind::Public) => &starts.public,
+            (Some(starts), DelveKind::Private) => &starts.private,
+            (Some(starts), DelveKind::Challenge) => &starts.challenge,
+            (None, DelveKind::Public) => &variant.public,
+            (None, _) => &variant.private,
+        };
+        (self.named(name)).or_else(|| self.of_class(Class::Start).next())
+    }
+
+    /// Whether a run can be made of them: a start, a lair, a tag-15 anchor in every family, and
+    /// every path class.
+    ///
+    /// # Errors
+    ///
+    /// The first class missing, or a family without its room point.
+    pub fn check(&self) -> Result<(), String> {
+        for class in [
+            Class::Start,
+            Class::Lair,
+            Class::Straight,
+            Class::Turn,
+            Class::DownExit,
+            Class::DownEntry,
+            Class::Shaft,
+        ] {
+            if self.of_class(class).next().is_none() {
+                return Err(format!("{}: no {class:?} family", self.key));
+            }
+        }
+        // One room point (OBSERVED 140 of 140 blocks); a room with two (castle_east_west_swirl)
+        // has its first.
+        if let Some(template) = self
+            .templates
+            .iter()
+            .find(|t| t.class != Class::Other && t.anchors_of(15).next().is_none())
+        {
+            return Err(format!("{}: no tag-15 anchor", template.name));
+        }
+        Ok(())
+    }
+}
+
+/// Where a stamp goes (rooms.yaml `stamps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    /// A tag-9 ceiling-ornament slot: the biome's stalactites in place of D1b's hangers.
+    Hanger,
+    /// A plugin slot (`P`): a castle set piece.
+    Plugin,
+}
+
+/// A stamp's cell: its offset, its (kind, data) (`None` a carve's air) and its body.
+pub type StampCell = ([i32; 3], Option<(u16, u32)>, Option<Arc<[u8]>>);
+
+/// A prop of the archive written at a slot: its cells about its origin.
+#[derive(Debug)]
+pub struct Stamp {
+    /// Its file's name.
+    pub name: String,
+    /// Its cells.
+    pub cells: Vec<StampCell>,
+    /// The game objects it stands (its kind-5 records): (offset, prefab, quarter turns).
+    pub objects: Vec<([i32; 3], String, u8)>,
+}
+
+/// The stamps of some biomes at one slot.
+#[derive(Debug)]
+pub struct StampSet {
+    /// The biomes.
+    pub biomes: Vec<String>,
+    /// The slot.
+    pub slot: Slot,
+    /// The stamps, drawn evenly.
+    pub stamps: Vec<Arc<Stamp>>,
+    /// The kinds that take bit 29 where they are written.
+    pub high: Vec<u16>,
+}
+
+/// The families a delve's ground draws from: a default set and the biome sets, and the stamps.
 #[derive(Debug)]
 pub struct Rooms {
-    templates: Vec<Arc<Template>>,
+    sets: Vec<RoomSet>,
+    stamps: Vec<StampSet>,
     source: RoomSource,
 }
 
 impl Rooms {
-    /// `templates` from `source`.
+    /// `templates` from `source`, one set for every biome.
     #[must_use]
     pub fn new(templates: Vec<Template>, source: RoomSource) -> Self {
+        let templates = templates.into_iter().map(Arc::new).collect();
+        Self::of_sets(
+            vec![RoomSet::new("default", Vec::new(), templates)],
+            Vec::new(),
+            source,
+        )
+    }
+
+    /// `sets`, the first the default, and `stamps`, from `source`.
+    #[must_use]
+    pub fn of_sets(sets: Vec<RoomSet>, stamps: Vec<StampSet>, source: RoomSource) -> Self {
         Self {
-            templates: templates.into_iter().map(Arc::new).collect(),
+            sets,
+            stamps,
             source,
         }
     }
 
-    /// The archive in `dir` (D1t's form): its index, then each family's blueprint.
+    /// The capture cut in `dir` (D1t's form, `world.delve_rooms`): its index, then each family's
+    /// blueprint.
     ///
     /// # Errors
     ///
-    /// A line, a blueprint or a face that does not read, a cell outside the region, or an archive
+    /// A line, a blueprint or a face that does not read, a cell outside the region, or a cut
     /// without the classes a run needs (a start, a lair, and the path classes).
     pub fn read(dir: &Path) -> Result<Self, String> {
         let index = dir.join(INDEX);
@@ -485,7 +694,7 @@ impl Rooms {
                 .map_err(|error| format!("{INDEX} line {}: {error}", number + 1))?;
             templates.push(Self::family(dir, entry)?);
         }
-        let rooms = Self::new(templates, RoomSource::Archive);
+        let rooms = Self::new(templates, RoomSource::Capture);
         rooms.check()?;
         Ok(rooms)
     }
@@ -524,34 +733,16 @@ impl Rooms {
         grid.freeze(name, class, faces, entry.instances.max(1), anchors)
     }
 
-    /// Whether a run can be made of them: a start, a lair, a tag-15 anchor in every family, and
-    /// every path class.
+    /// Whether a run can be made of every set ([`RoomSet::check`]).
     ///
     /// # Errors
     ///
-    /// The first class missing, or a family without its room point.
+    /// The first set's error.
     pub fn check(&self) -> Result<(), String> {
-        for class in [
-            Class::Start,
-            Class::Lair,
-            Class::Straight,
-            Class::Turn,
-            Class::DownExit,
-            Class::DownEntry,
-            Class::Shaft,
-        ] {
-            if self.of_class(class).next().is_none() {
-                return Err(format!("no {class:?} family"));
-            }
+        if self.sets.is_empty() {
+            return Err("no room set".to_owned());
         }
-        if let Some(template) = self
-            .templates
-            .iter()
-            .find(|t| t.class != Class::Other && t.anchors_of(15).count() != 1)
-        {
-            return Err(format!("{}: not one tag-15 anchor", template.name));
-        }
-        Ok(())
+        self.sets.iter().try_for_each(RoomSet::check)
     }
 
     /// Where they came from.
@@ -560,20 +751,108 @@ impl Rooms {
         &self.source
     }
 
-    /// Every family.
+    /// The default set.
+    #[must_use]
+    pub fn default_set(&self) -> &RoomSet {
+        &self.sets[0]
+    }
+
+    /// Every set, the default first.
+    #[must_use]
+    pub fn sets(&self) -> &[RoomSet] {
+        &self.sets
+    }
+
+    /// The set of `biome`'s tiers: the one naming it, else the default.
+    #[must_use]
+    pub fn set_for(&self, biome: &str) -> &RoomSet {
+        (self.sets.iter())
+            .find(|set| set.biomes.iter().any(|b| b == biome))
+            .unwrap_or(&self.sets[0])
+    }
+
+    /// The stamps of `biome` at `slot` (none for most).
+    #[must_use]
+    pub fn stamps(&self, biome: &str, slot: Slot) -> &[Arc<Stamp>] {
+        (self.stamps.iter())
+            .find(|set| set.slot == slot && set.biomes.iter().any(|b| b == biome))
+            .map_or(&[], |set| &set.stamps)
+    }
+
+    /// The kinds `biome`'s stamps at `slot` write with bit 29.
+    #[must_use]
+    pub fn high_kinds(&self, biome: &str, slot: Slot) -> &[u16] {
+        (self.stamps.iter())
+            .find(|set| set.slot == slot && set.biomes.iter().any(|b| b == biome))
+            .map_or(&[], |set| &set.high)
+    }
+
+    /// Every stamp set.
+    #[must_use]
+    pub fn stamp_sets(&self) -> &[StampSet] {
+        &self.stamps
+    }
+
+    /// The default set's families.
     #[must_use]
     pub fn templates(&self) -> &[Arc<Template>] {
-        &self.templates
+        self.default_set().templates()
     }
 
-    /// The family called `name`.
+    /// The default set's family called `name`.
     #[must_use]
     pub fn named(&self, name: &str) -> Option<&Arc<Template>> {
-        self.templates.iter().find(|t| t.name == name)
+        self.default_set().named(name)
     }
 
-    /// The families of `class`, in their order.
+    /// The default set's families of `class`, in their order.
     pub fn of_class(&self, class: Class) -> impl Iterator<Item = &Arc<Template>> + '_ {
-        self.templates.iter().filter(move |t| t.class == class)
+        self.default_set().of_class(class)
     }
+
+    /// Adds `extra`'s families to the default set where none of the archive's rooms has their
+    /// shape (`shapes`: each archive room's anchors, its frame), and returns how many it added
+    /// and the names of the ones it left out (D1c: a capture adds only what the archive lacks,
+    /// never in place of one of its rooms).
+    pub fn add_missing(
+        &mut self,
+        extra: &Rooms,
+        shapes: &[Vec<(u8, [i32; 3])>],
+    ) -> (usize, Vec<String>) {
+        let mut added = 0;
+        let mut left = Vec::new();
+        for template in extra.templates() {
+            if shapes
+                .iter()
+                .any(|shape| same_shape(&template.anchors, shape))
+            {
+                left.push(template.name.clone());
+            } else {
+                self.sets[0].templates.push(Arc::clone(template));
+                added += 1;
+            }
+        }
+        (added, left)
+    }
+}
+
+/// Whether the anchors `a` are those of `b` under one of the 8 orientations (as sets).
+#[must_use]
+pub fn same_shape(a: &[(u8, [i32; 3])], b: &[(u8, [i32; 3])]) -> bool {
+    orient_onto(a, b).is_some()
+}
+
+/// The orientation that places the anchors `b` on `a` (as sets), if one does.
+#[must_use]
+pub fn orient_onto(a: &[(u8, [i32; 3])], b: &[(u8, [i32; 3])]) -> Option<Orient> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let mut want = a.to_vec();
+    want.sort_unstable();
+    Orient::ALL.into_iter().find(|&o| {
+        let mut placed: Vec<(u8, [i32; 3])> = b.iter().map(|&(tag, p)| (tag, o.place(p))).collect();
+        placed.sort_unstable();
+        placed == want
+    })
 }

@@ -22,6 +22,8 @@ pub enum What {
     Lair(super::lair::LairStep),
     /// D6a's ([`super::chests::LootStep`]).
     Loot(super::chests::LootStep),
+    /// D4's ([`super::station::StationStep`]).
+    Station(super::station::StationStep),
 }
 
 /// A world's delayed delve steps (module docs).

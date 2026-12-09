@@ -272,18 +272,39 @@ pub(crate) fn serve_trips(shared: &Arc<Shared>, mut trips: UnboundedReceiver<Tri
                 info!(%account, ?to, "world change through a placed portal");
                 let _ = change_world(&served, &session, to).await;
             } else if let Some(puppet) = served.puppets.of_account(account) {
-                move_puppet(&served, puppet, to).await;
+                move_puppet(&served, puppet, account, to).await;
             }
         }
     });
 }
 
-/// Puppet `puppet`'s trip to `to`, as its player's world change: to the hub or a world by its id
-/// (a match's end sends its players home); nowhere else.
-async fn move_puppet(shared: &Arc<Shared>, puppet: u32, to: Destination) {
+/// `account`'s player into the delve `world` (its launch, `crate::delves`): a client's world
+/// change, or a puppet's trip.
+pub(crate) async fn into_delve(shared: &Arc<Shared>, account: AccountId, world: WorldId) {
+    let to = Destination::Delve(world);
+    if let Some(session) = shared.registry.in_world(account) {
+        let _ = change_world(shared, &session, to).await;
+    } else if let Some(puppet) = shared.puppets.of_account(account) {
+        move_puppet(shared, puppet, account, to).await;
+    }
+}
+
+/// Puppet `puppet`'s trip to `to`, `account` its player's, as its player's world change: to the
+/// hub, a world by its id (a match's end sends its players home) or a delve it may enter (its
+/// seat checked as a client's, [`seat_in_delve`]); nowhere else.
+pub(crate) async fn move_puppet(
+    shared: &Arc<Shared>,
+    puppet: u32,
+    account: AccountId,
+    to: Destination,
+) {
     let world = match to {
         Destination::Hub => live_hub(shared).await.map(|hub| hub.world.id),
         Destination::World(world) | Destination::Pvp(world) => Some(world),
+        Destination::Delve(world) => seat_in_delve(shared, account, world)
+            .await
+            .ok()
+            .map(|instance| instance.world.id),
         _ => None,
     };
     let Some(world) = world else {
@@ -866,7 +887,7 @@ async fn private_match(shared: &Arc<Shared>, mode: u8, players: [AccountId; 2]) 
         if let Some(session) = shared.registry.in_world(account) {
             let _ = change_world(shared, &session, Destination::Pvp(world)).await;
         } else if let Some(puppet) = shared.puppets.of_account(account) {
-            move_puppet(shared, puppet, Destination::Pvp(world)).await;
+            move_puppet(shared, puppet, account, Destination::Pvp(world)).await;
         }
     }
 }
@@ -1009,8 +1030,8 @@ pub(crate) async fn serve_delve(
 }
 
 /// The delve `world` for `account`'s player on its way in: a member's while it is open, else the
-/// refusal (`libretrv_world::delves::Delve::admits`), counted, as `$WorldAccessDenied` (its own
-/// key is the gateway's answer, D7).
+/// refusal (`libretrv_world::delves::Delve::admits`), counted and shown by `OnRequestDenied`
+/// (`crate::delves::public::seat_refused`), as `$WorldAccessDenied`.
 async fn seat_in_delve(
     shared: &Arc<Shared>,
     account: AccountId,
@@ -1024,8 +1045,7 @@ async fn seat_in_delve(
         Ok(Ok(())) => Ok(instance),
         Ok(Err(refusal)) => {
             info!(%account, %world, %refusal, "a delve refused a player");
-            // Its key as a notice: ours until D0b's `OnRequestDenied` shows it (D8).
-            crate::delves::public::refuse(shared, account, refusal);
+            crate::delves::public::seat_refused(shared, account, refusal);
             Err(protocol::WORLD_ACCESS_DENIED)
         }
         Err(_) => Err(protocol::WORLD_NOT_FOUND),

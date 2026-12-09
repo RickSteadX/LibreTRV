@@ -1660,6 +1660,29 @@ fn map_now(
     Some((mapped, cleared))
 }
 
+/// Each player and delve mob of `events` whose asset-form birth (`libretrv_world::delves`'
+/// `SpawnForm::Asset`) the player is told with its activation later in the same events
+/// ([`WorldHost::route`]).
+fn riding_births(events: &[Outgoing]) -> HashSet<(SessionId, EntityId)> {
+    use libretrv_world::delves::types::SpawnForm;
+    let mut born = HashSet::new();
+    let mut riding = HashSet::new();
+    for out in events {
+        match &out.event {
+            WorldEvent::MobSpawned(view)
+                if (view.delve.as_ref()).is_some_and(|birth| birth.form == SpawnForm::Asset) =>
+            {
+                born.insert((out.to, view.entity));
+            }
+            WorldEvent::MobActivated { mob, .. } if born.contains(&(out.to, *mob)) => {
+                riding.insert((out.to, *mob));
+            }
+            _ => {}
+        }
+    }
+    riding
+}
+
 /// The player entity an event is about, if it is about one.
 fn event_subject(event: &WorldEvent) -> Option<u64> {
     match event {
@@ -2522,6 +2545,10 @@ impl WorldHost {
         let geode = geode_mastery.total as f64;
         self.score(join.session, boards::Source::GeodeMastery, geode);
         self.follow_class(join.session);
+        // A delve's seat of its DelvePlayerData, before the next flush tells it (`delves::run`),
+        // and its rides barred (`delves::rules`).
+        self.delve_seat_record(store, join.session, join.world);
+        self.delve_rules_joined(join.session, join.world);
         // The spawn, built after the join, shows them; the badges and contests are checked at the
         // next think, after the entry (`badges`, `contests`).
         let contests = self.contests.is_some();
@@ -2939,6 +2966,12 @@ impl WorldHost {
                             && is_chest(content, &object.path)
                     })
                     .map(|object| (object.entity, object.path.clone()))
+            })
+            // A delve's storage chest (`delves`).
+            .or_else(|| {
+                let (path, _) = self.hosted_device(session, subject)?;
+                let chest = u64::try_from(subject).ok().map(EntityId);
+                is_chest(content, &path).then_some((chest, path))
             });
         if let Some((chest, path)) = chest {
             trace!(session = %session, "a chest's window opened");
@@ -3961,6 +3994,20 @@ impl WorldHost {
         let world = self.registry.world_of(session)?;
         let player = self.registry.instance(world)?.player(session)?;
         Some(player.position.to_array())
+    }
+
+    /// The frame `session`'s world connection sends right after its `WORLD_TRANSFER`: in a delve's
+    /// world everything its client holds told gone ([`Registry::depart`], gap-2-9 rule 8); empty
+    /// in another world and for one not here. Its leave follows when the connection ends.
+    pub(crate) fn depart(&mut self, session: SessionId) -> Vec<RawMessage> {
+        if !self.members.contains_key(&session) {
+            return Vec::new();
+        }
+        let Ok(events) = self.registry.depart(session, Instant::now()) else {
+            return Vec::new();
+        };
+        let frame = self.route(events, Some(session));
+        frame.into_iter().filter_map(Direct::build).collect()
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as libretrv-world does
@@ -5474,6 +5521,10 @@ impl WorldHost {
                 }
                 input => input,
             };
+            // A conveyance's begin its delve's world bars (`delves::rules`).
+            if self.delve_ride_refused(session, &input) {
+                continue;
+            }
             if let AbilityInput::Begin {
                 item,
                 counter,
@@ -5924,8 +5975,9 @@ impl WorldHost {
     /// or passed a profession tier are kept first (`crafting`), then the floors cleared
     /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
     /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), then their
-    /// hourly challenge's points ([`WorldHost::challenge_chests`]) and the delves' records
-    /// ([`WorldHost::keep_delve_records`]).
+    /// hourly challenge's points ([`WorldHost::challenge_chests`]), the delves' records
+    /// ([`WorldHost::keep_delve_records`]) and their bosses' quests
+    /// ([`WorldHost::delve_quests_done`]), then their lairs' QuestRewardsGranted.
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         let broke = events.iter().filter_map(|out| match out.event {
             WorldEvent::ChestBroken { role, at, biome } => Some((out.to, role, at, biome)),
@@ -5937,11 +5989,22 @@ impl WorldHost {
             .filter(|out| matches!(out.event, WorldEvent::DungeonCompleted { .. }));
         let done: Vec<Outgoing> = done.cloned().collect();
         let records = delves::records::facts(&events);
+        let quests = adventures::delve_quests(&events);
+        // A lair's QuestRewardsGranted goes after the kill's experience and what its quest
+        // completes (OBSERVED delves conn 18: GrantExperience, the adventure's GrantExperience,
+        // OnCompletedObjective, QuestRewardsGranted; without a completion GrantExperience then
+        // QuestRewardsGranted).
+        let (granted, events): (Vec<Outgoing>, Vec<Outgoing>) =
+            events.into_iter().partition(adventures::is_lair_rewards);
         self.route_gains(store, events);
         self.chaos_factor_rewards(store, &done);
         self.chest_rewards(store, &broke);
         self.challenge_chests(store, &broke);
         self.keep_delve_records(store, records);
+        self.delve_quests_done(store, &quests);
+        if !granted.is_empty() {
+            self.route(granted, None);
+        }
     }
 
     /// [`WorldHost::route_with_progress`] but the chests' rewards.
@@ -5994,8 +6057,12 @@ impl WorldHost {
         self.route(events, None);
         self.earn_tier_mastery(store, &tiers);
         for (killer, mine) in gains {
-            for gain in mine {
-                self.progress_made(store, killer, gain.amount, gain.progress, gain.levels);
+            // A frame's grants go each with its GrantExperience, its class progression once, after
+            // the last (OBSERVED delves run 2: 18 + 16 + 18 in one 0x14 of +52).
+            let last = mine.len().saturating_sub(1);
+            for (at, gain) in mine.into_iter().enumerate() {
+                let told = at == last;
+                self.progress_made(store, killer, gain, told);
             }
             if let Some(member) = self.members.get_mut(&killer) {
                 member.level_up_ids = None;
@@ -6041,15 +6108,14 @@ impl WorldHost {
     /// skin of the level, every other item it held kept with its id, then what it wears follows
     /// ([`WorldHost::follow_level`]) and the levels pay their mastery
     /// ([`WorldHost::class_mastery`]); Paragon levels pay their claims ([`WorldHost::pay_paragon`]).
-    /// The others are told of the level up as the encode table says.
-    fn progress_made(
-        &mut self,
-        store: &mut Store,
-        session: SessionId,
-        amount: u32,
-        progress: Progress,
-        levels: u32,
-    ) {
+    /// The others are told of the level up as the encode table says. Without `told` a gain with
+    /// no level up leaves its class progression to a later one of its frame's.
+    fn progress_made(&mut self, store: &mut Store, session: SessionId, gain: Gain, told: bool) {
+        let Gain {
+            amount,
+            progress,
+            levels,
+        } = gain;
         let Some(member) = self.members.get(&session) else {
             return;
         };
@@ -6073,7 +6139,7 @@ impl WorldHost {
                 level = progress.level,
                 "a player's class went up a level"
             );
-        } else if let Some(body) = self.entry.class_progress(&profile) {
+        } else if told && let Some(body) = self.entry.class_progress(&profile) {
             frame.push(class_switch_update(
                 entity.0,
                 vec![(protocol::CLASS_COMPONENT, body)],
@@ -7012,6 +7078,10 @@ impl WorldHost {
         let Some(world) = self.registry.world_of(session) else {
             return;
         };
+        // A delve's world takes no placement (`delves::rules`).
+        if self.delve_place_refused(world, session, &request) {
+            return;
+        }
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
         };
@@ -7840,6 +7910,12 @@ impl WorldHost {
         let mut teleported: Vec<(SessionId, [f32; 3])> = Vec::new();
         // The players who died, by their own copy of the death, and their killers.
         let mut died: Vec<(SessionId, EntityId)> = Vec::new();
+        // An asset-form delve birth activated in its own batch: the adds the batch made on it
+        // ride in its activation, held here until it comes (`encode`'s `activation_with_adds`;
+        // OBSERVED delves capture, 41 of 41). No other world's mob is activated in its birth's
+        // batch.
+        let mut riding = riding_births(&events);
+        let mut held: HashMap<(SessionId, EntityId), Vec<(WorldEvent, u64)>> = HashMap::new();
         // And a cast's begin's and reset's, the pole in the hand or gone (`encode`'s
         // `FishingState`).
         for out in &events {
@@ -7928,6 +8004,31 @@ impl WorldHost {
                 continue;
             }
             let told_size = self.note_told(to, &event);
+            match &event {
+                WorldEvent::EffectAdded { holder, .. } if riding.contains(&(to, *holder)) => {
+                    if let Some(size) = told_size {
+                        held.entry((to, *holder)).or_default().push((event, size));
+                    }
+                    continue;
+                }
+                WorldEvent::MobActivated { mob, fighting } if riding.remove(&(to, *mob)) => {
+                    let adds: Vec<_> = (held.remove(&(to, *mob)).unwrap_or_default().iter())
+                        .filter_map(|(add, size)| Some((encode::birth_effect(add)?, *size)))
+                        .collect();
+                    let update = (!adds.is_empty())
+                        .then(|| self.activation_with_adds(to, *mob, *fighting, &adds))
+                        .flatten();
+                    if let Some(update) = update {
+                        if Some(to) == newcomer {
+                            direct.push(Direct::Message(update));
+                        } else {
+                            self.deliver_frame(to, vec![update], Delivery::Reliable);
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
             let own = self.members.get(&to).map(|member| member.entity);
             teleported.extend(
                 own.and_then(|own| teleport_of(&event, own))
@@ -7961,6 +8062,20 @@ impl WorldHost {
                     }
                     Via::World(delivery) => self.deliver_frame(to, frame, delivery),
                     Via::Map(delivery) => self.send_map(to, frame, delivery),
+                }
+            }
+        }
+        // Adds whose activation did not come, on their own as any.
+        for ((to, _), adds) in held {
+            for (event, size) in adds {
+                for (frame, via) in self.encode(&event, to, &looks, Some(size)) {
+                    match via {
+                        Via::World(_) if Some(to) == newcomer => {
+                            direct.extend(frame.into_iter().map(Direct::Message));
+                        }
+                        Via::World(delivery) => self.deliver_frame(to, frame, delivery),
+                        Via::Map(delivery) => self.send_map(to, frame, delivery),
+                    }
                 }
             }
         }

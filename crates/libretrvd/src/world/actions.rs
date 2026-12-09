@@ -47,8 +47,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
-    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, RecipeBook, StoreItem,
-    UseKind, prefab_key, slot_type,
+    AbilityUse, AbilityUses, ItemCatalog, ItemDef, MOUNT_DATA_COMPONENT, Prefabs, RecipeBook,
+    StoreItem, UseKind, prefab_key, slot_type,
 };
 use libretrv_store::WorldKind;
 use libretrv_world::abilities::{AbilityInput, Ride as EngineRide, engine_begins};
@@ -1760,8 +1760,16 @@ impl Actions {
         } else {
             Delivery::Lossy
         };
-        let mut answer =
-            Answer::for_others(vec![protocol::begin_interaction(entity, subject)], delivery);
+        // One of a kind its world bars is told to no one else: its ride never comes, refused to
+        // its player alone (a delve's cancel, `host::delves::rules`; a match's `SetClientMounted`
+        // on foot, `stay_on_foot`), so the toggle would stay with them.
+        let barred = self.rides.as_ref().map_or(0, Inbox::world_barred);
+        let item = text.and_then(|path| context.items.get(path));
+        let mut answer = if item.is_some_and(|item| rides_barred(item, barred)) {
+            Answer::default()
+        } else {
+            Answer::for_others(vec![protocol::begin_interaction(entity, subject)], delivery)
+        };
         let served = if path.is_empty() {
             // A world interactive: the target is the spawned entity, the path empty (OBSERVED,
             // all 32 of S1, s7-action-content section 3.3). The world host knows which entities
@@ -3171,6 +3179,12 @@ fn ride_frames(
         others.len().saturating_sub(ahead),
         (vec![theirs], Delivery::Reliable),
     );
+}
+
+/// Whether the item `item` moves as a conveyance kind of `barred`, a bit each: one holding 0xA0
+/// whose s1 f5 names such a kind (FACT `FUN_140771060` reads it).
+pub(crate) fn rides_barred(item: &ItemDef, barred: u8) -> bool {
+    item.has(MOUNT_DATA_COMPONENT) && item.conveyance_kinds.iter().any(|&kind| bars(barred, kind))
 }
 
 /// Whether the conveyance kinds `barred`, a bit each, hold `kind` (on foot none does).

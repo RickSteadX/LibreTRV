@@ -177,6 +177,7 @@ pub(crate) use entities::{
     mob_state_of, placed_object_spawn_with, predicted_spawn_of, prism_spawn, prop_spawn,
     respawn_gate_held, respawn_gate_reset, scale_update, slot_hide_update, tombstone_spawn,
 };
+pub(crate) use entities::{Size, size_update};
 pub(crate) use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub(crate) use events::add_external_velocity;
 pub use events::lockbox_opened;

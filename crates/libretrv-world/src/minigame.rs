@@ -16,9 +16,11 @@ use std::sync::Arc;
 
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
 use libretrv_content::dungeon::Kit;
+use libretrv_content::varint::zigzag;
 
 use crate::columns::{COLUMN_HEIGHT, column_origin, index_in_column};
 use crate::dungeons::{Layout, Placed};
+use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::pads::Pads;
 
@@ -89,30 +91,26 @@ pub fn prefab_of(record: &[u8]) -> Option<String> {
     (!prefab.is_empty()).then(|| prefab.to_owned())
 }
 
-/// The block entity of a pickup cell of `prefab` that the players of the entity ids `takers`
-/// have taken: `{s0: {6: prefab}, s1: {0: {taker: {1: false, 2: false}}}}`, s1 f0 a kind-6 map
-/// of the entity ids (FACT, the class's visitor `FUN_140557a50`), each element's f1 whether the
-/// coin shows for that player and f2 whether it may take it (FACT: the element's constructor
-/// `FUN_140557250` lays out an int64 and then the two bools at +0x68 and +0x98, which
-/// `FUN_140557920` and `FUN_140557840` read; INFERRED form: the captured bodies' sizes, 52 bytes
-/// for none, 62 for one and 71 for two, fit it to the byte; rig-checked that f0 and f1 do not
-/// hide it). An empty map shows the coin to everyone.
+/// The block entity of a pickup cell of `prefab` that the players of `takers` have taken, in the
+/// order they did: `{s0: {6: prefab}, s1: {0: map}}`, s1 f0 a kind-6 map (FACT, the class's
+/// visitor `FUN_140557a50`) keyed by each taker's entity id as a zigzag varint, its element
+/// `{0: 0, 1: 0}` (OBSERVED, every coin claim of the delve capture, D6b: 76 bytes for one taker
+/// of a 3-byte id; the element's two bools are those its constructor `FUN_140557250` lays out
+/// after its int64, FACT, which `FUN_140557920` and `FUN_140557840` read). An empty map shows the
+/// coin to everyone: 52 bytes for a small coin, the coin game's captured body (OBSERVED). The
+/// delve's coins and the coin game share it.
 #[must_use]
-pub fn coin_body(prefab: &str, takers: &[u64]) -> Vec<u8> {
-    let taken = |taker: &u64| {
-        let gone = Object {
-            fields: vec![
-                Field {
-                    number: 1,
-                    value: Value::Varint(0),
-                },
-                Field {
-                    number: 2,
-                    value: Value::Varint(0),
-                },
-            ],
+pub fn coin_body(prefab: &str, takers: &[EntityId]) -> Vec<u8> {
+    let zero = |number| Field {
+        number,
+        value: Value::Varint(0),
+    };
+    let taken = |taker: &EntityId| {
+        let id = zigzag(i64::try_from(taker.0).unwrap_or(i64::MAX));
+        let element = Object {
+            fields: vec![zero(0), zero(1)],
         };
-        (*taker, Value::Object(gone))
+        (id, Value::Object(element))
     };
     let s0 = Object {
         fields: vec![Field {
@@ -314,14 +312,23 @@ mod tests {
         let none = coin_body(prefab, &[]);
         assert_eq!(none.len(), 52);
         assert_eq!(prefab_of(&none).as_deref(), Some(prefab));
-        assert_eq!(coin_body(prefab, &[30_001]).len(), 62);
-        assert_eq!(coin_body(prefab, &[30_001, 20_002]).len(), 71);
-        let body = coin_body(prefab, &[30_001]);
+        let (one, two) = ([EntityId(30_001)], [EntityId(30_001), EntityId(20_002)]);
+        assert_eq!(coin_body(prefab, &one).len(), 62);
+        assert_eq!(coin_body(prefab, &two).len(), 71);
+        let body = coin_body(prefab, &one);
         let doc = binfab::parse_sections(&body);
         let Some(Value::IntMap { entries, .. }) = doc.sections[1].get(0) else {
             panic!("s1 f0 is a kind-6 map");
         };
-        assert_eq!(entries[0].0, 30_001);
+        // The id zigzag, its element {0: 0, 1: 0} (the delve capture's form).
+        assert_eq!(entries[0].0, zigzag(30_001));
+        let Value::Object(element) = &entries[0].1 else {
+            panic!("an object element");
+        };
+        let fields: Vec<(u64, &Value)> = (element.fields.iter())
+            .map(|f| (f.number, &f.value))
+            .collect();
+        assert_eq!(fields, [(0, &Value::Varint(0)), (1, &Value::Varint(0))]);
     }
 
     /// A made-up map stamped at an offset keeps its kinds with the no-item and protected bits,

@@ -1,0 +1,48 @@
+# What walking over a delve's crystal coin gives (D6b), read by libretrv-world's delves::coins. One owner (D6b). The
+# coins themselves are D1b's (dressing.yaml `coins`, a biome row's `coins`). Delve Day is data/loot.yaml's
+# daily_bonus Monday row (×2, ×3 for a Patron) and the powerup's pickup tuning.yaml's loot.pickup_after_ms (527).
+# Marks per value: FACT (install) | OBSERVED (capture 20261208T181912Z, client 103-475, runs 1-4) | WIKI | INFERRED
+# | ours.
+src: plan.md D6b; gap-2-3 §6.1-§6.3; gap-2-1 §2.5; rewards.md
+
+reach: 1.0          # ours: the move's segment within 1.0 of the coin's centre (run 2: claimed at ≤ 1.43, not at ≥ 0.52)
+lift: 0.5           # OBSERVED gap-2-3 §6.3: the segment of the feet lifted half a block
+longest: 8.0        # ours, the coin game's: a move longer than this (a teleport) tests its end alone
+delays_ms:          # OBSERVED run 1, from the MovementUpdate (gap-2-3 §6.2)
+  claim: 28         # the body-only map change of the coin's cell
+  spawn: 29         # its drops
+  own: 70           # the items in the bag, the cubes flown, the 0x26 {160, 2}
+  gone: 189         # the item cubes go
+prefix: placeable/block/gameplay/pickup_coin_         # FACT the coins' prefabs
+powerup: abilities/discovery/crystal_pickup_powerup   # OBSERVED beside every coin's items; FACT its 0x1D8 effects
+
+# Each coin by its name (its prefab past `prefix`): its drops in spawn order, one cube each.
+coins:
+  geode_crystal_small:
+    src: OBSERVED 38/35/15/21 claims, 1:1 to the drop pairs (gap-2-1 §2.5)
+    drops:
+      - {item: item/crafting/crystal, count: 1}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+  geode_crystal_large:
+    src: INFERRED, the large delve coin's crystals without its shards (FACT the prefab; none claimed in the capture)
+    drops:
+      - {item: item/crafting/crystal, count: 15}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+  delve_crystal_small:
+    src: OBSERVED, the shard after the powerup
+    drops:
+      - {item: item/crafting/crystal, count: 1}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+      - {item: item/crafting/shadowshard, count: 1}
+  delve_crystal_large:
+    src: OBSERVED, one cube a stack
+    drops:
+      - {item: item/crafting/crystal, count: 15}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+      - {item: item/crafting/shadowshard, count: 5}
+  delve_crystal_catastrophe_small:
+    src: INFERRED, WIKI "Cat's Eye Gemeralds replace crystals" in Castle Catastra; FACT the currency (its 0x62 text)
+    drops:
+      - {item: item/currency/delve_crystal_catastrophe, count: 1}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+      - {item: item/crafting/shadowshard, count: 1}

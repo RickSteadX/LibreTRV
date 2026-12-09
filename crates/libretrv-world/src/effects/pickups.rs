@@ -42,6 +42,8 @@ pub(crate) struct Pickup {
     picked: Option<Instant>,
     /// When it goes, once its player has taken it.
     goes: Option<Instant>,
+    /// Whether its player alone is told of it (a delve coin's powerup, crate::delves::coins).
+    alone: bool,
 }
 
 impl Sim {
@@ -97,10 +99,45 @@ impl Sim {
                     owner: session,
                     picked: Some(now + loot.pickup_after),
                     goes: None,
+                    alone: false,
                 });
             }
         }
         events
+    }
+
+    /// `cube`, which its owner's player alone was told of, waits for that player of `owner` to
+    /// take it at `picked`, as a drop's cube (crate::delves::coins' powerup); none past
+    /// [`MAX_PICKUPS`].
+    pub(crate) fn hold_pickup(&mut self, cube: LootCube, owner: SessionId, picked: Instant) {
+        if self.pickups.len() < MAX_PICKUPS {
+            self.pickups.push(Pickup {
+                cube,
+                owner,
+                picked: Some(picked),
+                goes: None,
+                alone: true,
+            });
+        }
+    }
+
+    /// The cubes of drops still here that the player of `session` was told of, and where each
+    /// appeared.
+    pub(crate) fn pickups_told(
+        &self,
+        session: SessionId,
+    ) -> impl Iterator<Item = (EntityId, Position)> + '_ {
+        let told = move |pickup: &&Pickup| !pickup.alone || pickup.owner == session;
+        (self.pickups.iter().filter(told)).map(|pickup| (pickup.cube.cube, pickup.cube.at))
+    }
+
+    /// `event` about `pickup` to every player present, or to its player alone.
+    fn tell_of(&self, pickup: &Pickup, event: &WorldEvent) -> Vec<Outgoing> {
+        if pickup.alone {
+            vec![Outgoing::new(pickup.owner, event.clone())]
+        } else {
+            self.to_all(event)
+        }
     }
 
     /// A toss up at [`CUBE_TOSS_SPEED`], uniform in a disc of `out` to the side (OBSERVED: 11.0 on
@@ -130,13 +167,12 @@ impl Sim {
                 let seconds = flight(standing, pickup.cube.at);
                 pickup.picked = None;
                 pickup.goes = Some(now + Duration::from_secs_f32(seconds));
-                application
-                    .events
-                    .extend(self.to_all(&WorldEvent::LootPickedUp {
-                        cube,
-                        collector: taker,
-                        flight: seconds,
-                    }));
+                let flown = WorldEvent::LootPickedUp {
+                    cube,
+                    collector: taker,
+                    flight: seconds,
+                };
+                application.events.extend(self.tell_of(&pickup, &flown));
                 let effects = content.prefabs.get(&pickup.cube.prefab);
                 for effect in effects.iter().flat_map(|item| &item.pickup_effects) {
                     let applied = self.apply((taker, taker, None), effect, Via::Hit, now);
@@ -146,9 +182,8 @@ impl Sim {
             }
             if owner.is_none() || pickup.goes.is_some_and(|goes| goes <= now) {
                 let at = pickup.cube.at;
-                application
-                    .events
-                    .extend(self.to_all(&WorldEvent::LootGone { cube, at }));
+                let gone = WorldEvent::LootGone { cube, at };
+                application.events.extend(self.tell_of(&pickup, &gone));
             } else {
                 self.pickups.push(pickup);
             }

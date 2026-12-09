@@ -15,26 +15,28 @@ boost_base: 100
 # The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word (ours, after the
 # biome's display name; the tags OBSERVED on the official zones, data/adventure_worlds.yaml); every other tag is
 # matched against the biome's own name (`highlands`, `tundra`, ...). Luminopolis matches all of Neon City, its biome
-# (ours). The Delve has no trvd biome, so its adventures cannot progress in play (an admin's `adventure.complete`
-# still pays them).
+# (ours). A delve's world (kind 17) has no biome: it stands in the zone `delve`, its world kind's name (ours), which
+# the tag of the delve's one zone names (FACT: its WORLD_DATA zone f17 [`Delve Objective`], OBSERVED; the tag of
+# adv_daily_delve_bosses and golden_thread_22_quest, FACT).
 zone_aliases:
   Jurassic Jungle: dino
   Forbidden Spires: spires
   Treasure Isles: pirate
   neon city: neoncity
   luminopolis: neoncity
+  Delve Objective: delve
 
 # The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
 # moves it (ours). A type not listed is accepted and tracked but never progresses in play: tinyquestinstacompleted and
 # upgradepath (tiny quests and the Geodian's paths, which trvd does not run), and a metric with no feed in
-# data/metrics.yaml or whose feed's worlds trvd does not run (Delves, 5-star dungeons, Battle Royale, tiny quests,
+# data/metrics.yaml or whose feed's worlds trvd does not run (5-star dungeons, Battle Royale, tiny quests,
 # the Ring Polisher, hearts, invaders).
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit)", src: ours}
   itemfished: {hook: "a catch", src: ours}
-  interacted: {hook: "a world interaction, by the entity's prefab, and an item's use (a box opened or used, a key at a vault), by the item's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
+  interacted: {hook: "a world interaction, by the entity's prefab (a delve's device's and NPC's among them), and an item's use (a box opened or used, a key at a vault), by the item's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
   activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}
   craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: ours}
   equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "FACT: the step's f0 slot types, f1 collection types"}
@@ -45,11 +47,11 @@ progress:
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
   blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
-  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby) (Event::Entered); trvd has no Delve nor the Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place"}
+  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve) (Event::Entered); trvd has no Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
   objectivesetall: {hook: "its parts, all of them done completes it", src: INFERRED}
-  quest: {hook: "a quest chest that credits the player, at its world's zone level; a step that names quests takes those alone (Event::Quest)", src: "OBSERVED: progress at a dungeon's end; FACT: f0 the names, f1 a zonelevel requirement"}
+  quest: {hook: "a quest chest that credits the player, at its world's zone level; a delve boss's death, its quest delve_boss_<boss> at its tier's zone level, to every player of its world, a step it meets completed in the death's frame; a step that names quests takes those alone (Event::Quest)", src: "OBSERVED: progress at a dungeon's end; delves run 3-4: adv_daily_delve_bosses 1/2/3 at boss kills, completed in run 4 T115's boss-death frame; FACT: f0 the names, f1 a zonelevel requirement"}
   statTotal: {hook: "a stat's total at each power-rank change, the total held at the hold (Event::StatTotal)", src: "FACT: stat 25 at 60, the hidden power-rank thread"}
   classlevel: {hook: "the highest class level after each level change, the level held at the hold (Event::ClassLevel)", src: "FACT: f0 the level; ours the highest class"}
   mastery: {hook: "the TRV mastery level at each rise, the level held at the hold (Event::Mastery)", src: "FACT: f0 the level; ours the TRV track"}

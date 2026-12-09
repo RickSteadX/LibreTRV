@@ -58,10 +58,6 @@ pub struct ShadowChestState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PersonalChestState {}
 
-/// A storage chest's state.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct StorageChestState {}
-
 /// The shadow key station's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShadowkeyState {}
@@ -219,7 +215,8 @@ pub(crate) fn boss_died(
     };
     let mut events = Vec::new();
     if !has(instance, DeviceKind::ShadowChest) {
-        events.extend(spawn_vault(instance, plan, chest_at, now));
+        let at = ring_spot(instance, n, chest_at, vault.ring.first, 1);
+        events.extend(spawn_vault(instance, plan, at, now));
     }
     for (kind, salt) in [
         (DeviceKind::PersonalChest, 2),
@@ -242,12 +239,12 @@ pub(crate) fn boss_died(
     events
 }
 
-/// `plan`'s tier's vault at its first ring spot about `chest_at`, locked for the players present
-/// at the zone's power rank, each with its week's index (module docs).
-fn spawn_vault(
+/// `plan`'s tier's vault at `at` (its first ring spot, D3b's lair or [`boss_died`]'s), locked for
+/// the players present at the zone's power rank, each with its week's index (module docs).
+pub(crate) fn spawn_vault(
     instance: &mut Instance,
     plan: &TierPlan,
-    chest_at: [f32; 3],
+    at: [f32; 3],
     now: Instant,
 ) -> Vec<Outgoing> {
     let (vault, n) = (data(), plan.n);
@@ -255,7 +252,6 @@ fn spawn_vault(
     let prefab = kind.prefab().unwrap_or_default();
     let content = Arc::clone(instance.content());
     let health = f64::from(crate::content::whole_hits(content.prefabs.get(prefab)).max(1));
-    let at = ring_spot(instance, n, chest_at, vault.ring.first, 1);
     let accounts: Vec<AccountId> = instance.sim.players.values().map(|p| p.account).collect();
     let Some(delve) = instance.delve.as_mut() else {
         return Vec::new();

@@ -1,0 +1,164 @@
+# The delve rooms of the dungeon archive (D1c): the folder of `world.dungeon_archive` the ground reads its
+# room sets from, a set per biome, and the props it stamps at slots. One owner (D1c). The archive has no
+# licence: its files stay the owner's, read in place; this file holds names, counts and small constants only.
+# A capture cut (`world.delve_rooms`) adds only room shapes the archive lacks; without an archive the ground
+# stands on data/delves/fallback_rooms.yaml.
+# Marks per value: FACT (exe, install, archive files) | OBSERVED (the 2026-12-08 capture, 10 chains of 14
+# blocks; notes/delves/blueprints.md) | INFERRED | ours.
+src: notes/delves/blueprints.md, build-D1c, gap-2-12 §1, gap-1-8 §1-2, dungeons.rs
+
+folder: geode/delve        # FACT the archive's delve rooms: 102 blueprints under its poi folder
+props: geode/delve/props   # FACT its 33 props: stalactites and the castle plugins
+max_bytes: 4194304         # ours: the largest room is 37 KB
+shift: [32, 0, 32]         # OBSERVED a room's x and z run −32..32: +32 is the template frame (36 of 36 families)
+
+anchors:
+  kind: 38                 # FACT the tag kind (dungeon.rs TAG)
+  # The colour's blue byte → the column tag (OBSERVED anchor for anchor in all 36 families: E 9, F 10, I 11,
+  # L 14, N 15, O 16). Q (81), the depths start's only room-like anchor, stands on its floor with air above:
+  # INFERRED its room point. J (74, the U junctions) and K (75, unused lairs) are in no drawn room.
+  tags: [[69, 9], [70, 10], [73, 11], [76, 14], [78, 15], [79, 16], [81, 15]]
+  plugin: 80               # INFERRED P: one in each decorated castle room, on path with open air above
+
+carve: 39                  # FACT FakeAir: the stamp's air (dungeons.rs)
+game_object: 5             # FACT the game-object block: left out, its record the object the host stands
+keeps: [15, 26, 60]        # FACT no stamp write takes their place (dungeons.rs STAMP_KEEPS)
+protected:
+  kinds: [26, 60]          # OBSERVED 26: every shell cell of the 36 families; ours 60 (indestructible)
+  bits: 0x60000000         # OBSERVED bits 29 and 30 (0x600d1c54 live, 0x000d1c54 in the blueprint)
+
+# The sets. The first serves every biome no other set names. Weight 0: read for its shape, never drawn.
+sets:
+  - key: delve
+    biomes: []
+    starts:                # FACT by file name
+      public: delve_entrance_east_public
+      private: delve_entrance_east_private
+      challenge: delve_entrance_east_challenge
+    lairs:
+      - [delve_south_lair_cubic, 1]        # OBSERVED the only lair of 10 tiers
+      - [delve_south_lair_crystaltree, 0]  # ours: never seen live
+      - [delve_south_lair_orb, 0]
+      - [delve_south_lair_magiclotus_flat, 0]
+    # Every path room seen live, evenly (INFERRED: 1-8 sightings each over 140 blocks fit an even draw).
+    rooms:
+      - [delve_north_south, 1]
+      - [delve_north_south_donut, 1]
+      - [delve_north_south_steep, 1]
+      - [delve_north_south_echo, 1]
+      - [delve_north_south_pillars, 1]
+      - [delve_north_south_bottleneck, 1]
+      - [delve_east_west, 1]
+      - [delve_north_south_splitlevel, 1]
+      - [delve_north_south_spiral, 1]
+      - [delve_north_south_drop, 1]
+      - [delve_north_south_wiggle, 1]
+      - [delve_north_south_trick, 1]
+      - [delve_north_south_loop, 0]        # INFERRED unused: an even draw would show it (p 0.01 to miss in 57)
+      - [delve_north_east_zigzag, 1]
+      - [delve_east_south_ledge, 1]
+      - [delve_north_east_lesspillars, 1]
+      - [delve_west_south_pit, 1]
+      - [delve_east_south, 1]
+      - [delve_west_south_hang, 1]
+      - [delve_west_south_climb, 1]
+      - [delve_north_east_skybridge, 1]
+      - [delve_north_east_twist, 1]
+      - [delve_west_south_bend, 1]
+      - [delve_south_down_cavern, 1]
+      - [delve_north_down_shell, 1]
+      - [delve_south_down_perch, 1]
+      - [delve_south_down, 1]
+      - [delve_south_up, 1]
+      - [delve_north_up_spire, 1]
+      - [delve_south_up_bend, 1]
+      - [delve_south_up_wide, 1]
+      - [delve_up_down_easy, 1]
+      - [delve_up_down, 1]
+      - [delve_up_down_spiral, 1]
+      - [delve_up_down_claustrophobic, 0]  # INFERRED unused (p 0.05 to miss in 6 shafts)
+      - [delve_up_down_lab, 0]
+  # CastleCatastra: the castle rooms (INFERRED from the TierDecor key castle_catastrophe and the names). Its
+  # steppers carry the path modifier flat (FACT, install) and its decorated rooms hold no vertical class:
+  # INFERRED a flat walk. The greyboxes (black shell, explicit air and stone) back the vertical classes.
+  - key: castle
+    biomes: [CastleCatastra]
+    down: 0.0
+    starts:
+      public: castle_entrance_west_crypt
+      private: castle_entrance_west_crypt
+      challenge: castle_entrance_west_crypt
+    lairs:
+      - [castle_lair_south_summoning, 1]
+      - [castle_lair_south, 0]             # ours: the greybox
+    rooms:
+      - [castle_east_west_belltower, 1]
+      - [castle_east_west_swirl, 1]
+      - [castle_east_west_windows, 1]
+      - [castle_east_south_crossing, 1]
+      - [castle_east_south_highcorridor, 1]
+      - [castle_east_south_skylight, 1]
+      - [castle_east_west, 0]              # ours: the greyboxes of the flat classes
+      - [castle_east_south, 0]
+      - [castle_south_down, 1]             # never drawn on a flat walk
+      - [castle_south_up, 1]
+      - [castle_up_down, 1]
+  # TheDepths: the depths rooms (INFERRED from the TierDecor key depths and the names), one a class.
+  - key: depths
+    biomes: [TheDepths]
+    starts:
+      public: depths_south_entrance
+      private: depths_south_entrance
+      challenge: depths_south_entrance
+    lairs:
+      - [depths_south_lair_clam, 1]
+    rooms:
+      - [depths_north_south_clam, 1]
+      - [depths_north_east_pillars, 1]
+      - [depths_north_down_towertop, 1]
+      - [depths_north_up_towerbottom, 1]
+      - [depths_up_down_platform, 1]
+
+# The props, at the tag-9 slots of their biomes in place of the grown hangers (INFERRED from their names and
+# shapes; the biome row's ornaments.fill says how many) and at the castle rooms' plugin slots (INFERRED, every
+# one). `high`: the kinds written with bit 29 (OBSERVED on the live hangers' glowing kinds, D1b).
+stamps:
+  - biomes: [CastleCatastra]
+    slot: hanger
+    names: [stalactite_castle_big_01, stalactite_castle_big_02, stalactite_castle_big_03, stalactite_castle_big_04,
+      stalactite_castle_medium_01, stalactite_castle_medium_02, stalactite_castle_medium_03,
+      stalactite_castle_medium_04, stalactite_castle_small_01, stalactite_castle_small_02,
+      stalactite_castle_small_03, stalactite_castle_small_04]
+  - biomes: [TheDepths]
+    slot: hanger
+    names: [stalactite_depths_stone_01, stalactite_depths_stone_02, stalactite_depths_stone_03,
+      stalactite_depths_stone_04, stalactite_depths_stone_05, stalactite_depths_stone_06,
+      stalactite_depths_hole_01, stalactite_depths_hole_02, stalactite_depths_hole_03, stalactite_depths_hole_04,
+      stalactite_depths_hole_05, stalactite_depths_hole_06]
+  - biomes: [Amperium]
+    slot: hanger
+    names: [amperium_stalactite_01, amperium_stalactite_02, amperium_stalactite_03, amperium_stalactite_04]
+    high: [18, 24, 55, 56]
+  - biomes: [CastleCatastra]
+    slot: plugin
+    names: [plugin_castle_balefire, plugin_castle_coffin, plugin_castle_ribcage, plugin_castle_skull,
+      plugin_castle_stall]
+
+# The castle plugins' game objects (their kind-5 records, Dressing::objects; FACT the archive: balefire the keyed
+# chest, coffin the workbench, ribcage and skull a small chest, stall the merchant), by prefab, each stood at its
+# tier's start on its cell, faced as its anchor turns it, and sent by the column view as its column comes into
+# view (ours, as the path rooms' checkpoints and monoliths are; no capture holds a Castle Catastra tier):
+# - station: served by the host's crafting stations (FACT its 0x98/0x7A: Fi's Key, the weekly Castle Catastra
+#   crystals, the season's mount);
+# - chest: breaks at its prefab's MaxHealth in hits (FACT 3) and pays as a dungeon chest, its 0x4E f7 pieces
+#   (FACT 2) to each player within its f19 (FACT 45) and its 0xD4 tags' rolls (FACT; loot_tags.yaml has
+#   lairchest, raredrop and the fluxrocks, not smallchest nor delve_castle_catastrophe_crystals_chest: UNKNOWN)
+#   (ours: a dungeon chest's way, its prefab being one).
+# Not stood: the Reinforced Gemerald Cache (gameplay/chest_delve_castle_catastra_keyed), a lock one Fi's Key opens
+# for every player near it (FACT its sign and 0x172), which no lock here models (the vault's opens per member, its
+# members fixed at its birth), its loot item's own tag UNKNOWN; and Griff, Field Merchant
+# (npc/delve/merchant_catastrophe), whose prefab names the catalog delve_castle_catastrophe and holds no offer
+# (FACT): no capture holds its offers, and a store shown with none ends the client's game (merchants.yaml).
+objects:
+  placeable/crafting/delve/catastrophe_workbench_mini_interactive: station
+  gameplay/chest_delve_castle_catastra_small: chest

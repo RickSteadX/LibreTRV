@@ -62,7 +62,9 @@ done_ms: 1792972800000
 
 # Class experience a step's completion grants before tuning.yaml's xp.slowdown, told with the
 # completion (GrantExperience on 0x14). The objectives have no field for it (FACT: steps 04, 05, 10
-# and 12 differ only in id, texts, type, claim and icon); a step not listed grants none.
+# and 12 differ only in id, texts, type, claim and icon); a step not listed grants none. An
+# adventure listed here grants it alike: the official dailies pay class experience by a rule
+# UNKNOWN (notes/missing/quests-daily.md adventure-xp), so a row holds the one amount seen.
 experience:
   golden_thread_00_interact: {xp: 204, src: OBSERVED}
   golden_thread_01_requestworld: {xp: 48, src: OBSERVED}
@@ -88,23 +90,24 @@ experience:
   golden_thread_21_interact: {xp: 1306, src: "ours: step 12's"}
   golden_thread_22_quest: {xp: 1306, src: "ours: step 12's"}
   golden_thread_23_interact: {xp: 1306, src: "ours: step 12's"}
+  adv_daily_delve_bosses: {xp: 15888, src: "OBSERVED once: delves run 4 T115, in the boss-death frame (gap-2-3 §1.3)"}
 
 # Steps completed, and paid, as soon as they are held, each for a world or system trvd does not
-# serve (ours): without the Delve row the golden thread would stop at 22 and never reach step 23's
-# Patron day; without the gems rows the gems thread would stop at 13, and the Marketplace thread,
+# serve (ours): without the gems rows the gems thread would stop at 13, and the Marketplace thread,
 # which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). Take a row
 # out once its world or system is served. Step 21, "Queue Up For a Delve", is no row: it is an
 # `interacted` on placeable/matchmaker_delve_public_interactive (FACT), the hub's Public Delve Queue
 # sign, which every served hub entry stands (OBSERVED October, November and December), so its
-# interaction completes it although trvd cancels the begin.
+# interaction completes it although trvd cancels the begin. Step 22, "Complete a Delve Floor" (a
+# `quest` of the zone tag `Delve Objective`, FACT), and Welcome Back's "Complete 3 Delve Floors" (a
+# `quest` naming the `delve_boss_<boss>` quests, FACT) are no rows either: a delve boss's death
+# credits its quest to every player of its world (data/adventures.yaml `progress` quest).
 auto_complete:
-  - {step: golden_thread_22_quest, src: "ours: Complete a Delve Floor"}
   - {step: expertise_gems_13, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
   - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
   - {step: expertise_gems_43, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
   - {step: expertise_gems_44, src: "ours: a Class Gem Key, used at the Everdark's vault"}
-  # Welcome Back's three steps trvd cannot move: no delves, no tiny quests, PvP only by an admin's match.
-  - {step: welcome_back_delve, src: "ours: Complete 3 Delve Floors"}
+  # Welcome Back's two steps trvd cannot move: no tiny quests, PvP only by an admin's match.
   - {step: welcome_back_pvp, src: "ours: Finish a PVP Game"}
   - {step: welcome_back_tinyquest, src: "ours: Complete 3 Tiny Quests"}
 

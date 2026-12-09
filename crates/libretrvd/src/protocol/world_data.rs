@@ -777,18 +777,15 @@ impl WorldDefinition {
 
     /// The object's bytes, `WORLD_DATA` field 1.
     ///
-    /// The seed travels in the uint's zigzag form, which the client's reader takes as well as
-    /// the plain one the official server writes (FACT, the reader's uint case in `FUN_14091dd10`),
-    /// as the signed 32-bit number of its bits: the reader keeps 32 bits of the varint before it
-    /// unzigzags (FACT `FUN_1409f9c90`), so a seed above `i32::MAX` written as itself would lose
-    /// its top bit.
+    /// The seed, a uint, travels plain on wire 1 as the official server writes it (OBSERVED), its
+    /// 32 bits whole in the client's 32-bit reader (FACT `FUN_1409f9c90`).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut world = ObjectBuilder::new(WORLD_DEFINITION_CLASS).expect(IN_SCHEMA);
         world
             .set(0, Val::I64(self.id))
             .expect(IN_SCHEMA)
-            .set(4, Val::Int(i64::from(self.seed.cast_signed())))
+            .set(4, Val::Int(i64::from(self.seed)))
             .expect(IN_SCHEMA)
             .set(7, Val::Str(self.name.clone()))
             .expect(IN_SCHEMA)

@@ -902,8 +902,9 @@ impl WorldHost {
 
     /// Counts a quest chest of `role` that credited `session`'s player.
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
-        // A vault ends no quest (data/metrics.yaml's QuestsCompleted); a chest names no quest.
-        if role != ChestRole::Vault {
+        // A vault ends no quest (data/metrics.yaml's QuestsCompleted); a chest names no quest. A
+        // delve tier's quest was credited at its boss's death, by name (`adventures`).
+        if role != ChestRole::Vault && role != ChestRole::DelveTier {
             let world = self.registry.world_of(session);
             let world = world.and_then(|world| self.registry.instance(world));
             let zone = world

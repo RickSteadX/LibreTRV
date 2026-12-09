@@ -70,6 +70,7 @@ impl WorldHost {
                 RecordsPart::Tier(end) => self.delve_tier_end(store, session, &end),
                 RecordsPart::Vault { kind, at_ms } => self.delve_vault(store, session, kind, at_ms),
                 RecordsPart::Opened => self.delve_vault_opened(store, session),
+                RecordsPart::Rated { kind, pair } => self.delve_rated(store, session, kind, pair),
             }
         }
     }

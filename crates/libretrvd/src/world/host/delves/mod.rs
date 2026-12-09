@@ -3,11 +3,14 @@
 //! ([`touch`]), and the end of an empty one. The `DelveEvent` dispatch (D0b,
 //! `WorldHost::delve_frames`) has one arm per event group calling the group's file; [`gateway`]
 //! (D7) and [`public`] (D8) are the hub's stepper and sign; [`records`] (D6c) keeps what a run
-//! writes to its players' records.
+//! writes to its players' records; [`run`] (D3c) seats its players and keeps their ratings;
+//! [`rules`] (D10) bars its rides and placing.
 
 pub(crate) mod gateway;
 pub(crate) mod public;
 pub(crate) mod records;
+pub(crate) mod rules;
+pub(crate) mod run;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,12 +26,14 @@ use libretrv_world::{
 
 use libretrv_world::delves::events::{DelveEvent, Part};
 use libretrv_world::delves::lair::LairPart;
+use libretrv_world::delves::station::StationPart;
 use libretrv_world::{EntityId, SessionId};
 use tracing::{debug, error};
 
 use super::{AdventureGrounds, Delivery, HostedWorld, Via, WorldHost};
+use crate::protocol::WorldTime;
 use crate::protocol::delves::entry::{self, DelveDefinition};
-use crate::protocol::delves::{forms, service, view};
+use crate::protocol::delves::{forms, service, station, view};
 use crate::travel::Destination;
 use crate::world::Instance;
 use crate::world::content::HubEntry;
@@ -109,6 +114,11 @@ pub(crate) fn entry(
         &DelveData::builtin().ground.entry_columns,
     )
     .without_services(&dropped)
+    .with_service_component(
+        "portalservice",
+        station::PORTALS,
+        &station::portals_entry(&[]),
+    )
     .with_respawn_rule(
         entry::respawn_kind(data),
         data.services.respawn.component,
@@ -153,16 +163,36 @@ pub(crate) fn install(
 }
 
 /// The own 0x2F0 of `own`'s entry into a delve of `mode` ([`entry::throttle_touch`]): `worlds`
-/// the delves entered, on the wire, the newest last; f2 the data's time before `now_ms`.
+/// the delves entered, on the wire, the newest last; f1 the account's throttle `throttle` (Unix
+/// ms it was set, the level then: D7 settles it at the rush), else the data's level its time
+/// before `now_ms` (OBSERVED, an entry with no rush: an admin's `/delve`).
 pub(crate) fn touch(
     own: u64,
     mode: libretrv_world::DelveKind,
     worlds: &[i64],
     now_ms: i64,
+    throttle: Option<(i64, f32)>,
 ) -> RawMessage {
     let data = data();
-    let at = now_ms.saturating_sub(entry::touch_before_ms(data, mode));
-    entry::throttle_touch(data, own, worlds, crate::protocol::filetime(at))
+    let (at, level) = throttle.unwrap_or_else(|| {
+        let at = now_ms.saturating_sub(entry::touch_before_ms(data, mode));
+        (at, data.throttle_touch.level)
+    });
+    entry::throttle_touch(own, worlds, crate::protocol::filetime(at), level)
+}
+
+impl WorldHost {
+    /// `account`'s world-creation throttle as its record keeps it: the Unix ms it was last set
+    /// and the level then; `None` for one never set (`touch`).
+    pub(crate) fn delve_throttle(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Option<(i64, f32)> {
+        let record = libretrv_world::delves::store::DelveRecord::load(store, account).ok()?;
+        let throttle = record.throttle;
+        (throttle.at_ms > 0).then_some((throttle.at_ms, throttle.level))
+    }
 }
 
 impl WorldHost {
@@ -219,13 +249,29 @@ impl WorldHost {
                     Vec::new()
                 }
             },
-            // D4's tier start fills it (`protocol::delves::station`).
-            DelveEvent::Blob { .. } => Vec::new(),
+            // The world's definition anew, its zone level, respawn point and clock changed (D3b at
+            // path end, D4 at a tier start).
+            DelveEvent::Blob {
+                level,
+                spawn,
+                clock,
+            } => self
+                .delve_definition(to)
+                .map_or_else(Vec::new, |definition| {
+                    one(definition.blob(data(), WorldTime { age: *clock }, *level, *spawn))
+                }),
+            // A store's catalogs follow its spawn in the frame (the armor forge, `merchants`).
             DelveEvent::Spawn {
                 entity,
                 record,
                 shooter,
-            } => one(forms::spawn(*entity, record, *shooter)),
+            } => {
+                let spawn = forms::spawn(*entity, record, *shooter);
+                let cell = record.at.map(|v| v.floor() as i32);
+                let store = self.placed_store_update(&record.prefab, cell, entity.0);
+                let frame = std::iter::once(spawn).chain(store).collect();
+                vec![(frame, Via::World(Delivery::Reliable))]
+            }
             DelveEvent::DeviceUpdate { entity, parts } => {
                 forms::update(*entity, parts).map_or_else(Vec::new, one)
             }
@@ -247,6 +293,16 @@ impl WorldHost {
                 let done = [(entity.0, *cell, *shape)];
                 one(crate::protocol::world_quests_done(service, *count, &done))
             }
+            // The portal service's new entries (D4): the host knows the service.
+            DelveEvent::Net {
+                part: Part::Station(StationPart::Portals { count, entries }),
+                ..
+            } => {
+                let Some(service) = self.entry.service_holding(station::PORTALS) else {
+                    return Vec::new();
+                };
+                one(station::portals(service, *count, entries))
+            }
             DelveEvent::Net { entity, part } => {
                 forms::net(*entity, part).map_or_else(Vec::new, one)
             }
@@ -255,6 +311,56 @@ impl WorldHost {
                 Vec::new()
             }
             DelveEvent::Turn { entity, yaw } => one(view::turn(*entity, *yaw)),
+        }
+    }
+
+    /// The definition of the delve `session`'s player is in, as its entry made it ([`install`]):
+    /// its world id, its seed, its first tier's level and its matchmaking record.
+    fn delve_definition(&self, session: SessionId) -> Option<DelveDefinition> {
+        let world = self.registry.world_of(session)?;
+        let delve = self.registry.delve(world)?;
+        let order = delve.order();
+        let hub = order.hub.map(|hub| crate::protocol::wire_world_id(hub.0));
+        Some(DelveDefinition {
+            id: crate::protocol::wire_world_id(world.0),
+            seed: u32::try_from(delve.seed()).unwrap_or_default(),
+            level: first_level(order.depth),
+            record: entry::matchmaking(data(), order, hub),
+        })
+    }
+
+    /// The delve_service's 0x3AC and portalservice's 0xAC in `session`'s entry as the players
+    /// already in its world hold them (D4's late joiners; [`service::body`],
+    /// [`station::portals_entry`]): each service's id, wire and body, for the entry's
+    /// `service_bodies`; none outside a delve.
+    pub(crate) fn delve_entry_bodies(&self, session: SessionId) -> Vec<(u64, u64, Vec<u8>)> {
+        let Some(delve) = (self.registry.world_of(session)).and_then(|w| self.registry.delve(w))
+        else {
+            return Vec::new();
+        };
+        let mut bodies = Vec::new();
+        let model = delve.service();
+        if let Some(entity) = model.entity() {
+            match service::body(data(), model.told()) {
+                Ok(body) => bodies.push((entity.0, data().services.delve_service.component, body)),
+                Err(error) => error!(%error, "a delve's entry 0x3AC failed"),
+            }
+        }
+        let portals = delve.station().portals();
+        if let Some(id) = (!portals.is_empty())
+            .then(|| self.entry.service_holding(station::PORTALS))
+            .flatten()
+        {
+            bodies.push((id, station::PORTALS, station::portals_entry(portals)));
+        }
+        bodies
+    }
+
+    /// `session`'s client answered the lair prompt (0x06DA29F6): its player taken ahead
+    /// ([`libretrv_world::Registry::delve_ahead`]).
+    pub(crate) fn delve_ahead(&mut self, session: SessionId) {
+        if let Ok(events) = self.registry.delve_ahead(session, Instant::now()) {
+            self.route(events, None);
         }
     }
 
@@ -325,8 +431,51 @@ impl WorldHost {
         }
     }
 
-    /// Closes the delve `world`: it takes nobody more (D3c at its end; tests). Whether it was one.
-    #[allow(dead_code, reason = "D3c closes a delve at its end; the tests do now")]
+    /// The world descriptor anew for `session`'s player joining its delve's world after a tier
+    /// began: the blob of the current zone level and respawn point
+    /// (`libretrv_world::delves::Delve::descriptor`), which the players present were sent, its
+    /// entry's WORLD_DATA holding the first tier's; `None` while those stand (D4's late joiner).
+    pub(crate) fn delve_join_blob(&self, session: SessionId) -> Option<RawMessage> {
+        let world = self.registry.world_of(session)?;
+        let delve = self.registry.delve(world)?;
+        let (clock, level, spawn) = delve.descriptor(Instant::now())?;
+        let definition = self.delve_definition(session)?;
+        Some(definition.blob(data(), WorldTime { age: clock }, level, spawn))
+    }
+
+    /// The delve device `subject` names in `session`'s player's world whose use the host's station
+    /// code serves (`libretrv_world::delves::devices::DeviceKind::hosted`, D10): its prefab and
+    /// the cell it stands in; `None` for anything else.
+    pub(super) fn hosted_device(
+        &self,
+        session: SessionId,
+        subject: i64,
+    ) -> Option<(String, [i32; 3])> {
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let (device, at) = instance.delve_device(EntityId(u64::try_from(subject).ok()?))?;
+        let cell = at.map(|v| v.floor() as i32);
+        device.kind.hosted().then(|| (device.prefab.clone(), cell))
+    }
+
+    /// `OnRequestDenied (reason, false)` on `account`'s own entity in this host's world: a delve's
+    /// seat refused (`crate::delves::public::seat_refused`).
+    pub(crate) fn delve_denied(&mut self, account: AccountId, reason: i64) {
+        let Some(session) = self.session_of_account(account) else {
+            return;
+        };
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        let denied = crate::protocol::request_denied(entity, reason, false);
+        self.deliver_frame(session, vec![denied], Delivery::Reliable);
+    }
+
+    /// Closes the delve `world`: it takes nobody more (tests; the world closes itself at its
+    /// shutdown, `libretrv_world::delves::shutdown`). Whether it was one.
+    #[allow(
+        dead_code,
+        reason = "the world closes itself at its shutdown; the tests close early"
+    )]
     pub(crate) fn close_delve(&mut self, world: WorldId) -> bool {
         (self.registry.delve_mut(world))
             .map(libretrv_world::delves::Delve::close)

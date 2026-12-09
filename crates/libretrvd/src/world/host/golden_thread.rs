@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `interacted` | a `BeginOrQueueInteraction` on a world entity, by its prefab ([`WorldHost::subject_prefab`]), before whatever else answers it |
 //! | `activeUI` | `SendEventActiveUI (window)` on the own 0x23A ([`WorldHost::active_ui`]) |
-//! | `requestWorld` | the first `MovementUpdate` of a world entry, its kind and zone level ([`WorldHost::world_entered`]) |
+//! | `requestWorld` | the first `MovementUpdate` of a world entry, its kind (a delve's `Delve`) and zone level ([`WorldHost::world_entered`]) |
 //! | `craftingComplete`, `professionRank` | each step of a craft that made items, by its recipe, and the profession ranks it reached ([`WorldHost::crafted_objectives`]) |
 //! | `equipped` | an equip of gear, by the slot types it bound ([`WorldHost::equipped_objectives`]); a collectable chosen in the collections window, a style among them, by its `KCollectionType` |
 //! | `itemconsumed` | a lockbox opened or a box used, by its prefab ([`WorldHost::consumed_objectives`]) |
@@ -18,7 +18,7 @@
 //! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
 //! | `statTotal` | the player's power rank at each change (`tally`), the one stat a step names |
 //! | `classlevel`, `mastery` | the highest class level after each level change (`WorldHost::follow_level`), the TRV mastery level at each rise (`progress`); either held at the player's standing |
-//! | `quest` | a quest chest's credit (`tally`), unnamed, at the world's zone level |
+//! | `quest` | a quest chest's credit (`tally`), unnamed, at the world's zone level; a delve boss's death, its quest named ([`WorldHost::delve_quests_done`]) |
 //! | `equipGem` | a gem socketed (`WorldHost::gem_request`) |
 //! | `itemUpgrade`, `upgradematerial` | a forge's upgrade, by its `KItemUpgradeType` and the materials its cost took (`forge`) |
 //! | `subclassequipped` | a subclass set (`subclass`) |
@@ -282,13 +282,15 @@ fn step_named(steps: &[String], name: &str) -> Option<usize> {
 }
 
 /// The `requestWorld` name of a world of `kind` and the place it is (its f2); `None` for a kind no
-/// thread step names. The Shadow Tower's lobby is an adventure world's `shadowtower_lobby` (FACT,
-/// `expertise_gems_18` names it under `Adventure`).
+/// thread step or adventure names. The Shadow Tower's lobby is an adventure world's
+/// `shadowtower_lobby` (FACT, `expertise_gems_18` names it under `Adventure`); a delve's world is
+/// `Delve` (FACT, `adv_daily_delve_enterdelve`).
 fn world_name(kind: WorldKind) -> Option<(&'static str, Option<&'static str>)> {
     match kind {
         WorldKind::Hub => Some(("Hub", None)),
         WorldKind::Adventure => Some(("Adventure", None)),
         WorldKind::TowerLobby => Some(("Adventure", Some("shadowtower_lobby"))),
+        WorldKind::Delve => Some(("Delve", None)),
         _ => None,
     }
 }
@@ -399,7 +401,8 @@ impl WorldHost {
     }
 
     /// The prefab of the world entity `subject` names in `session`'s player's world: a placed
-    /// object's, else a spawn's of its world's entry ([`WorldHost::entry_spawn`], [`spawn_prefab`]).
+    /// object's, a delve's device's or NPC's (`libretrv_world::delves`), else a spawn's of its
+    /// world's entry ([`WorldHost::entry_spawn`], [`spawn_prefab`]).
     pub(super) fn subject_prefab(&self, session: SessionId, subject: i64) -> Option<String> {
         let id = u64::try_from(subject).ok()?;
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
@@ -409,6 +412,12 @@ impl WorldHost {
             .find(|object| object.entity == Some(entity))
         {
             return Some(object.path.clone());
+        }
+        if let Some((device, _)) = instance.delve_device(entity) {
+            return Some(device.prefab.clone());
+        }
+        if let Some(npc) = super::adventures::delve_npc(instance, entity) {
+            return Some(npc.to_owned());
         }
         spawn_prefab(self.entry_spawn(session, id)?)
     }

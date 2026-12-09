@@ -32,7 +32,9 @@
 //! binfabs; doc §4.5); a pointer's entity has the framing of [`super::parse_entity`]. An object
 //! written as several END-terminated sections cannot be told from its parent's next fields when it
 //! is the value of a field: the reader keeps the first section as the field and the others as
-//! fields of the parent, which writes back to the same bytes.
+//! fields of the parent, which writes back to the same bytes. A kind-4 map's key token and a
+//! later section opening with a plain varint (low nibble 2) are told apart only by the element's
+//! class; the reader takes the key, and the section when the key's entry does not read.
 //!
 //! Every varint must be in its shortest form ([`FailureKind::NonMinimalVarint`]; none occurs in
 //! 103-455's binfabs or in the own entity of the s1b capture, OBSERVED). The tree then holds every
@@ -891,6 +893,13 @@ impl<'a> Parser<'a> {
             return Some(Value::Object(first));
         }
         let mut sections = vec![first];
+        self.more_sections(&mut sections, next, least);
+        Some(Value::Sections(sections))
+    }
+
+    /// Further sections of an element after `sections`, until the next token is `next` and there
+    /// are `least`.
+    fn more_sections(&mut self, sections: &mut Vec<Object<'a>>, next: Next, least: usize) {
         while self.ok() {
             if self.element_ends(next) {
                 if sections.len() >= least || !self.at(Next::Token(COMPOSITE_TERMINATOR)) {
@@ -912,7 +921,6 @@ impl<'a> Parser<'a> {
                 sections.push(section);
             }
         }
-        Some(Value::Sections(sections))
     }
 
     fn fixed_array(&mut self) -> Option<Value<'a>> {
@@ -1066,7 +1074,14 @@ impl<'a> Parser<'a> {
             } else {
                 Next::Token(COMPOSITE_TERMINATOR)
             };
-            if let Some(value) = self.element_sections(tag_at, element, next) {
+            let value = self.element_sections(tag_at, element, next);
+            // A later section is of the last entry, which a key ended.
+            let last = entries.last_mut().map(|(_, value)| value);
+            if !self.ok() && self.later_section(key_at, last, Next::Key) {
+                i -= 1;
+                continue;
+            }
+            if let Some(value) = value {
                 entries.push((key >> 4, value));
             }
         }
@@ -1076,6 +1091,37 @@ impl<'a> Parser<'a> {
             element,
             header_extra,
         })
+    }
+
+    /// After the key token at `at` of a kind-4 map, whose entry did not read: whether that token
+    /// opened one more section of the last entry's object, a field whose token's low nibble is a
+    /// key's (2: a uint written plain, as the official server writes one). Only the element's
+    /// class tells the two apart (FACT: the client reads an element by its class's sections), so
+    /// the sections are taken, up to the next `next`, when the entry fails and they read: the
+    /// reader is then past them, else as it was.
+    fn later_section(&mut self, at: usize, last: Option<&mut Value<'a>>, next: Next) -> bool {
+        let Some(last @ (Value::Object(_) | Value::Sections(_))) = last else {
+            return false;
+        };
+        let (pos, depth, failure) = (self.pos, self.depth, self.failure.take());
+        self.pos = at;
+        let mut more = Vec::new();
+        if let Some(Value::Object(section)) = self.nested(|p| Some(Value::Object(p.object()))) {
+            more.push(section);
+            self.more_sections(&mut more, next, 1);
+        }
+        if !self.ok() {
+            (self.pos, self.depth, self.failure) = (pos, depth, failure);
+            return false;
+        }
+        let mut sections = match std::mem::replace(last, Value::Sections(Vec::new())) {
+            Value::Object(first) => vec![first],
+            Value::Sections(sections) => sections,
+            _ => unreachable!("matched above"),
+        };
+        sections.append(&mut more);
+        *last = Value::Sections(sections);
+        true
     }
 
     /// A kind-4 map delta after its element tag: key tokens of op 1 to 3, each but a removal
@@ -1101,6 +1147,13 @@ impl<'a> Parser<'a> {
                     break;
                 }
             };
+            let last = entries.last_mut().and_then(|(_, last)| match last {
+                DeltaEntry::Replace(value) | DeltaEntry::Update(value) => Some(value),
+                DeltaEntry::Remove => None,
+            });
+            if !self.ok() && self.later_section(token_at, last, Next::DeltaKey) {
+                continue;
+            }
             if let Some(entry) = entry {
                 entries.push((token >> 4, entry));
             }
@@ -1444,6 +1497,36 @@ mod tests {
                 assert_eq!(entries[1].1.as_sections().map(<[_]>::len), Some(1));
             }
             other => panic!("expected a map, got {other:?}"),
+        }
+
+        // The same map whole and as a delta, the first entry's second section opening with a
+        // plain varint f0 (token 0x02, a key token's nibble) of 5: the key's entry does not read,
+        // so the section is the first entry's.
+        let entries = [
+            0x12, 0x00, 0x01, 0x1E, 0x02, 0x05, 0x1E, 0x22, 0x00, 0x02, 0x1E, 0x08, 0x1E,
+        ];
+        let whole = [&[0x4E, 0xAE, 0x02, 0x00][..], &entries].concat();
+        let delta = [&[0x4E, 0xAE, 0x02][..], &entries].concat();
+        fn second<'a>(doc: &Document<'a>) -> (usize, Option<Value<'a>>) {
+            let first = match doc.sections[0].get(0) {
+                Some(Value::Map { entries, .. }) => entries[0].1.clone(),
+                Some(Value::MapDelta { entries, .. }) => match &entries[0].1 {
+                    DeltaEntry::Replace(value) => value.clone(),
+                    other => panic!("expected a replace, got {other:?}"),
+                },
+                other => panic!("expected a map, got {other:?}"),
+            };
+            let sections = first.as_sections().expect("sections").to_vec();
+            (sections.len(), sections[1].get(0).cloned())
+        }
+        for (data, doc) in [
+            (&whole, parse_sections(&whole)),
+            (&delta, parse_sections_delta(&delta)),
+        ] {
+            assert!(doc.is_complete(), "{doc}");
+            let five = Value::Signed(varint::unzigzag(5));
+            assert_eq!(second(&doc), (2, Some(five)));
+            assert_eq!(&crate::binfab::encode_document(&doc), data);
         }
     }
 

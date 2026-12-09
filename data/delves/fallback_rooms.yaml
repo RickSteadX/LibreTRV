@@ -1,4 +1,4 @@
-# trvd's own delve rooms (D1a), carved when the owner's archive (`world.delve_rooms`) is absent: one family per
+# trvd's own delve rooms (D1a), carved when no archive (`world.dungeon_archive`) or cut is set: one family per
 # class, each meeting the opening contract of ground.yaml. A family is air boxes (`rooms`), openings cut from its
 # faces (`openings`, `depth` cells in), solid boxes put back (`steps`), then a lining of dirt and shell around the
 # air, path on every floor the air stands on, a dirt pedestal under each explicit tag-16 slot and the first

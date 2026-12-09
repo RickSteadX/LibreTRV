@@ -1354,3 +1354,224 @@ fn the_installs_event_givers_and_login_crystals_are_whole() {
         assert!(claims.get(&row.claim).is_some(), "{}", row.claim);
     }
 }
+
+/// The delve's adventures (D10). Its cannot-advance NPC, born in a delve's world, is a giver:
+/// its spawn carries its offer in 0x336, its begin stands for the dialog, and its
+/// `RequestAdventure` for adv_daily_delve_findgeodian is taken; an interaction with it then moves
+/// that adventure, which the tick completes. A boss's death credits its tier's quest
+/// (`delve_boss_<boss>`) to the delve's zone: adv_daily_delve_bosses steps 1/2 and completes on
+/// the third in the death's frame, after the kill's GrantExperience, with its own experience
+/// before its `OnCompletedObjective` (OBSERVED run 4 T115), the lair's QuestRewardsGranted after
+/// them all (OBSERVED conn 18), and Welcome Back's delve step, which
+/// names the quest, with it; neither golden-thread delve row completes at once any longer. With
+/// the install `TRV_INSTALL` names, the definitions mirrored here are its own.
+#[test]
+fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
+    use libretrv_world::adventures::AdventuresData;
+    use libretrv_world::delves::births::DelveBirth;
+    use libretrv_world::delves::events::{DelveEvent, Part};
+    use libretrv_world::delves::lair::{self, LairPart};
+    use libretrv_world::delves::types::SpawnForm;
+    use libretrv_world::delves::{DelveData, DelveOrder};
+    use libretrv_world::golden_thread::ThreadData;
+    const BOSSES: &str = "adv_daily_delve_bosses";
+    const FIND: &str = "adv_daily_delve_findgeodian";
+    const WELCOME: &str = "welcome_back_delve";
+    const CANNOT: &str = "npc/delve/adventure_caverns_cannotadvance";
+    const DISCOVERY: &str = "npc/delve/discovery_caverns";
+    let folded = |of: &Objective| of.kind.to_ascii_lowercase();
+    if let Some(root) = std::env::var_os("TRV_INSTALL")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.join("manifest.txt").is_file())
+    {
+        let content = tables::from_install(&root).expect("the content loads");
+        let book = &content.activities;
+        let bosses = &book.get(BOSSES).unwrap().objective;
+        assert_eq!((folded(bosses).as_str(), bosses.count), ("quest", 3));
+        assert_eq!(bosses.zones, ["Delve Objective"]);
+        assert!(bosses.targets.is_empty());
+        let floor = &book.get("golden_thread_22_quest").unwrap().objective;
+        assert_eq!(folded(floor), "quest");
+        assert_eq!(floor.zones, ["Delve Objective"]);
+        let welcome = &book.get(WELCOME).unwrap().objective;
+        assert_eq!((folded(welcome).as_str(), welcome.count), ("quest", 3));
+        assert!(
+            welcome
+                .targets
+                .iter()
+                .all(|of| of.starts_with("delve_boss_"))
+        );
+        let find = &book.get(FIND).unwrap().objective;
+        assert_eq!(folded(find), "interacted");
+        for prefab in [CANNOT, DISCOVERY] {
+            assert!(find.targets.iter().any(|of| of == prefab), "{prefab}");
+        }
+        assert!(book.source(CANNOT).unwrap().offers(FIND));
+    } else {
+        eprintln!("TRV_INSTALL is not set or holds no install: its definitions not checked");
+    }
+    let data = ThreadData::builtin();
+    assert!(!data.completes_at_once("golden_thread_22_quest"));
+    assert!(!data.completes_at_once(WELCOME));
+    assert_eq!(data.experience_of(BOSSES), 15_888);
+    assert!(AdventuresData::builtin().zone_names("Delve Objective", "delve"));
+
+    // The book: the install's definitions, its claims the pebble's.
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let adventure = |id: &str, kind: &str, objective: Objective| Activity {
+        id: id.into(),
+        category: 6,
+        claim: CLAIM.into(),
+        objective: Objective {
+            kind: kind.into(),
+            ..objective
+        },
+        ..Activity::default()
+    };
+    let named = |list: &[&str]| list.iter().map(|of| (*of).to_owned()).collect::<Vec<_>>();
+    let bosses = Objective {
+        count: 3,
+        zones: named(&["Delve Objective"]),
+        ..Objective::default()
+    };
+    let find = Objective {
+        count: 1,
+        targets: named(&[DISCOVERY, CANNOT]),
+        ..Objective::default()
+    };
+    let welcome = Objective {
+        count: 3,
+        ..Objective::default()
+    };
+    for activity in [
+        adventure(BOSSES, "quest", bosses),
+        adventure(FIND, "interacted", find),
+        adventure(WELCOME, "quest", welcome),
+    ] {
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    book.active_limits.clear();
+    let pool = AdventureSource {
+        pool: vec![(FIND.into(), 1.0)],
+        ..AdventureSource::default()
+    };
+    book.sources.insert(CANNOT.into(), pool);
+    content.activities = Arc::new(book);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let order = DelveOrder::private(&DelveData::builtin().world, 23, vec![alice]);
+    let world = f.host.serve_delve(&mut f.store, &order, 7, 1_000);
+    let world = world.unwrap().world.id;
+    f.hub = world;
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let session = SessionId(1);
+    // Tier 0 begins: its lair stands.
+    let _ = f.host.registry.delve_tier_start(world, 0, Instant::now());
+    let instance = f.host.registry.instance(world).unwrap();
+    let controller = lair::controller_of(instance, 0).expect("tier 0's lair stands");
+    // Welcome Back's step names the quest of tier 0's boss, and another's.
+    let plans = f.host.registry.delve_mut(world).unwrap().plans_mut();
+    let quest = plans.made(0).unwrap().lair_entry();
+    let mut content = libretrv_world::WorldContent::clone(f.host.registry.content());
+    let mut book = Activities::clone(&content.activities);
+    let targets = vec![quest.to_lowercase(), "delve_boss_prophet_other".into()];
+    book.by_id.get_mut(WELCOME).unwrap().objective.targets = targets;
+    content.activities = Arc::new(book);
+    f.host.registry.set_content(Arc::new(content));
+    drain(&mut to_alice);
+
+    // The giver, born where she stands: its spawn's offer, its begin left for the dialog.
+    let data = &f.host.registry.content().data;
+    let mut seed = libretrv_world::MobSeed::new(CANNOT, data, 100.0);
+    seed.walks = false;
+    seed.delve = Some(Box::new(DelveBirth {
+        form: SpawnForm::Asset,
+        tier: 0,
+        dark: 0.0,
+        context: 0,
+        effects: Vec::new(),
+    }));
+    let born = f.host.registry.spawn_mobs(session, seed, 1, Instant::now());
+    let npc = born.unwrap().mobs.remove(0);
+    let offer = f.host.delve_giver_offer(&npc).expect("a giver's offer");
+    assert_eq!(offer, protocol::objectives::offer_component(FIND));
+    let subject = i64::try_from(npc.entity.0).unwrap();
+    f.host.world_interaction(&mut f.store, session, subject, 5);
+    assert!(drain(&mut to_alice).is_empty());
+    f.host
+        .request_adventure(&mut f.store, session, FIND, subject);
+    let accepted = objective_entries(&drain(&mut to_alice));
+    assert!(accepted.iter().any(|(key, ..)| key == FIND), "{accepted:?}");
+
+    // Its interaction meets the Geodian's adventure; the tick completes it.
+    f.host.world_interaction(&mut f.store, session, subject, 6);
+    drain(&mut to_alice);
+    f.host.follow_adventures(&mut f.store);
+    let done = drain_frames(&mut to_alice);
+    assert_eq!(names(&done[0])[0], "OnCompletedObjective");
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.reached(FIND));
+
+    // Three boss deaths, each with its kill's experience in the same engine pass.
+    for id in [BOSSES, WELCOME] {
+        let taken = f
+            .host
+            .accept_adventure(&mut f.store, session, id, (0, true));
+        taken.unwrap();
+    }
+    drain(&mut to_alice);
+    let completed = |id: &str| protocol::objectives::completed_event(41, id);
+    for kill in 1..=3 {
+        let mut events = f.host.registry.grant_experience(session, 40.0);
+        let amount = events.iter().find_map(|out| match out.event {
+            WorldEvent::ExperienceGained { amount, .. } => Some(amount),
+            _ => None,
+        });
+        let granted = protocol::grant_experience(41, amount.unwrap());
+        let rewards = DelveEvent::Net {
+            entity: controller,
+            part: Part::Lair(LairPart::Rewards([0.0; 3])),
+        };
+        events.push(Outgoing::new(session, WorldEvent::Delve(rewards)));
+        f.host.route_engine(&mut f.store, events, Instant::now());
+        let frames = drain_frames(&mut to_alice);
+        let messages: Vec<RawMessage> = frames.concat();
+        let steps = objective_entries(&messages);
+        let at = |id: &str| {
+            steps
+                .iter()
+                .find(|(key, ..)| key == id)
+                .map(|(_, op, _)| *op)
+        };
+        // Its QuestRewardsGranted after the kill's GrantExperience and any completion (OBSERVED
+        // conn 18).
+        let all = names(&messages);
+        let rewards = all.iter().position(|name| name == "QuestRewardsGranted");
+        let ends = all
+            .iter()
+            .rposition(|name| name == "GrantExperience" || name == "OnCompletedObjective");
+        assert!(rewards > ends && ends.is_some(), "kill {kill}: {all:?}");
+        if kill < 3 {
+            assert!(!messages.contains(&completed(BOSSES)), "kill {kill}");
+            assert_eq!((at(BOSSES), at(WELCOME)), (Some(2), Some(2)), "kill {kill}");
+            continue;
+        }
+        let frame = frames
+            .iter()
+            .find(|frame| frame.contains(&completed(BOSSES)));
+        let frame = frame.expect("the completion in the death's frame");
+        let place = |wanted: &RawMessage| frame.iter().position(|m| m == wanted).unwrap();
+        let (kill, done) = (place(&granted), place(&completed(BOSSES)));
+        let names = names(frame);
+        let own = (kill + 1..done).filter(|&at| names[at] == "GrantExperience");
+        assert_eq!(own.count(), 1, "{names:?}");
+        assert!(frames.concat().contains(&completed(WELCOME)));
+    }
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.reached(BOSSES) && record.reached(WELCOME));
+}

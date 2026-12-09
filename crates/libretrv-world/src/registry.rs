@@ -3408,6 +3408,22 @@ impl Registry {
         Ok(crate::delves::hooks::teleported(instance, session, now))
     }
 
+    /// `session`'s client is told at `now` that it leaves its world, its `WORLD_TRANSFER` going
+    /// out next: in a delve's world everything it was shown told gone to it, for the frame after
+    /// the transfer, and nothing shown to it after (`Instance::view_left`, gap-2-9 rule 8);
+    /// nothing in another world. Its leave comes when its connection ends.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world.
+    pub fn depart(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        Ok(self.located_mut(session)?.view_left(session, now))
+    }
+
     /// `session`'s player began an interaction with `entity`, its request `seq`, at `now`: the
     /// delve's hook when `entity` is a delve device (`crate::delves::hooks::on_interact`); `None`
     /// when it is none, or the session is in no world, for the world's own routes.
@@ -4101,6 +4117,27 @@ impl Registry {
         Ok(MobsRemoved { removed, events })
     }
 
+    /// An admin's kill of `session`'s living player at `now`: all its health taken by no one's
+    /// hit, never saved, then its death or knockout as a hit's (a fall out of a map's,
+    /// `Sim::fall_out`), every player present told.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn kill_player(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        let instance = self.located_mut(session)?;
+        let alive = (instance.sim.players.get(&session)).is_some_and(|p| p.death.is_none());
+        Ok(if alive {
+            instance.sim.fall_out(session, now)
+        } else {
+            Vec::new()
+        })
+    }
+
     /// An admin's kill (`trvctl mob kill`): the live mobs within `reach` blocks of `session`'s
     /// player, a dungeon's bosses alone when `bosses`, each dying as a hit of the player's would
     /// kill it, a boss's dungeon cleared at its next check as by any other kill.
@@ -4186,7 +4223,8 @@ impl Registry {
     /// of the prefab's tags at its run's difficulty or Normal's ([`crate::loot_tags`]), both at
     /// the world's zone level or a run's room's floor's, in its dungeon's biome, falling where the
     /// chest stood; then the
-    /// player whose chain broke it is told it broke one.
+    /// player whose chain broke it is told it broke one. A delve's castle plugin chest pays so, by
+    /// its own prefab ([`crate::delves::objects`]); the delve's other chests pay their own way.
     pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -4195,9 +4233,13 @@ impl Registry {
         if broken.is_empty() {
             return Vec::new();
         }
-        // A delve's chests are its own (crate::delves::chests).
-        let (delve, broken): (Vec<_>, Vec<_>) = (broken.into_iter())
-            .partition(|chest| matches!(chest.prop, crate::dungeon_runs::Prop::Delve(_)));
+        // A delve's chests are its own (crate::delves::chests), but a castle plugin's, which pays
+        // as a dungeon chest of its prefab (crate::delves::objects).
+        let plugin =
+            crate::dungeon_runs::Prop::Delve(crate::delves::devices::DeviceKind::PluginChest);
+        let (delve, broken): (Vec<_>, Vec<_>) = (broken.into_iter()).partition(|chest| {
+            matches!(chest.prop, crate::dungeon_runs::Prop::Delve(_)) && chest.prop != plugin
+        });
         let paid = self.pay_delve_chests(world, delve, now);
         let Some(instance) = self.instances.get_mut(&world) else {
             return paid;
@@ -4207,8 +4249,12 @@ impl Registry {
         let difficulty = instance.pads().and_then(|pads| pads.difficulty());
         let difficulty = difficulty.map_or(0, |difficulty| difficulty as usize);
         let chests: Vec<_> = (broken.into_iter())
-            .map(|crate::instance::Broken { by, at, prop, .. }| {
-                let prefab = content.prefabs.get(content.data.prop_prefab(prop));
+            .map(|chest| {
+                let (by, at, prop) = (chest.by, chest.at, chest.prop);
+                // A plugin chest's prefab is its device's.
+                let device = instance.sim.ents.device.get(&chest.entity);
+                let path = device.map_or(content.data.prop_prefab(prop), |device| &device.prefab);
+                let prefab = content.prefabs.get(path);
                 let loot = prefab.and_then(|prefab| prefab.loot);
                 let reach = loot.map_or(near.reach, |loot| loot.reach);
                 let looters = instance.chest_looters(by, at, (reach, near.most));
@@ -4417,6 +4463,11 @@ impl Registry {
                     let own = if Some(sharer) == killer { kills } else { 0 };
                     let gained = match fixed {
                         Some(official) => instance.sim.fixed_experience(sharer, official, own),
+                        // A delve's own amounts (crate::delves::xp).
+                        None if instance.delve.is_some() => {
+                            let (mob, prefab) = (death.mob, &death.prefab);
+                            crate::delves::xp::kill(instance, sharer, mob, prefab, zone.get(), own)
+                        }
                         None => instance.sim.kill_experience(sharer, zone, death.boss, own),
                     };
                     events.extend(gained);
@@ -5290,6 +5341,7 @@ impl Registry {
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
             events.extend(self.delve_loot_due(world, now));
+            events.extend(self.delve_coins_due(world, now));
             events.extend(self.lay_chosen(world));
             if let Some(instance) = self.instances.get_mut(&world) {
                 events.extend(crate::delves::hooks::tick(instance, now));

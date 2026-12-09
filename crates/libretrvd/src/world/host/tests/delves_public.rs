@@ -19,7 +19,6 @@ use super::super::{Join, OutboxReader, Seat, WorldHost, outbox};
 use super::{drain_frames, effect_prefab, map_patches};
 use crate::RunningServer;
 use crate::delves::Ask;
-use crate::protocol::delves::gateway::UPDATE_DEPTH;
 use crate::protocol::delves::queue::{GENERATING, QUEUED, REMOVED};
 use crate::server::Shared;
 use crate::sessions::{AccountInfo, Assignment, Session};
@@ -71,6 +70,24 @@ impl Player {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("no notice");
+    }
+
+    /// The next `OnRequestDenied` it was sent: its entity and parameters.
+    async fn denied(&mut self) -> (u64, Vec<Param>) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            for message in drain_frames(&mut self.outbox).into_iter().flatten() {
+                let Ok(event) = wire::WorldNetEvent::from_raw(&message) else {
+                    continue;
+                };
+                if event.event_name == crate::world::net_event::ON_REQUEST_DENIED {
+                    let params = crate::world::net_event::parse_params(&event.params.bytes);
+                    return (event.entity_id, params.unwrap());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no OnRequestDenied");
     }
 
     /// Whether no notice came within `wait`.
@@ -350,11 +367,15 @@ async fn the_public_queue_takes_its_group_into_one_public_delve() {
         Some(Val::Int(i64::from(rating.depth(start))))
     );
 
-    // The third player is refused, told by the key.
+    // The third player is refused, told by `OnRequestDenied (4, false)` on its own entity
+    // (`$EnterWorldFail_ClosedDelve`, FACT the client's table).
     let to = crate::travel::Destination::Delve(world);
     let refused = crate::travel::change_world(&shared, &c.session, to).await;
     assert_eq!(refused, Err(crate::protocol::WORLD_ACCESS_DENIED));
-    assert!(keyed(&c.notice().await, "$WorldPublicDelveRestriction"));
+    assert_eq!(
+        c.denied().await,
+        (c.entity, vec![Param::Int(4), Param::Uint(0)])
+    );
     server.shutdown().await;
 }
 
@@ -431,7 +452,12 @@ async fn the_public_queue_lets_go_and_refuses() {
     let session = a.id();
     let step = move |_: &mut Store, host: &mut WorldHost| {
         let params = [Param::Int64(77), Param::Int(40)];
-        host.gateway_event(session, UPDATE_DEPTH, &params, Instant::now());
+        host.gateway_event(
+            session,
+            crate::world::net_event::UPDATE_DEPTH,
+            &params,
+            Instant::now(),
+        );
     };
     hub.host.call_world(step).await.unwrap();
     assert!(keyed(

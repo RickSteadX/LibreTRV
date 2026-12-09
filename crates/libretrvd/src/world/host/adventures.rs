@@ -4,9 +4,11 @@
 //!
 //! A giver is any NPC whose prefab holds an `AdventureSourceComponent` (0x336), the install's
 //! ([`libretrv_content::tables::Activities::sources`]): a hub entry's spawn (its own 0x336 s1.0
-//! the adventure on offer, OBSERVED filled on the hub's 12 givers) or a placed object of the world
-//! (an outpost's), whose spawn carries the offer drawn from its prefab's pool ([`placed_offer`]):
-//! the client prompts only for a giver whose s1.0 names one (FACT `FUN_1405f5da0`). Its
+//! the adventure on offer, OBSERVED filled on the hub's 12 givers), a placed object of the world
+//! (an outpost's) or a delve's NPC born in its lair (the cannot-advance one, OBSERVED run 3: a
+//! `RequestAdventure` to it; its spawn held 0x336), whose spawn carries the offer drawn from its
+//! prefab's pool ([`placed_offer`], [`WorldHost::delve_giver_offer`]): the client prompts only for
+//! a giver whose s1.0 names one (FACT `FUN_1405f5da0`). Its
 //! `BeginOrQueueInteraction` stays unanswered: the client
 //! opens the dialog itself from the 0x336 and asks with `RequestAdventure (id, giver)` (OBSERVED,
 //! c1: no answer to the begin, the request 1.1 s later; FACT `FUN_1403c19b0`).
@@ -15,8 +17,12 @@
 //! `protocol::objectives`): an accept answers f6 op 1 (and f8 op 3 for one done before), a
 //! `TrackObjective` f9, a `RemoveObjective` f6 op 3; a refusal answers nothing, as the client
 //! refuses the same cases itself first (FACT `FUN_140723630`). Play moves the held adventures
-//! ([`WorldHost::adventure_event`]): a kill, a quest chest, items that reach the bag, a catch; each
-//! step is told at once (f6 op 2). At each tick ([`WorldHost::follow_adventures`]) a player's new
+//! ([`WorldHost::adventure_event`]) where the player stands (its biome; a delve's world the zone
+//! `delve`, data/adventures.yaml `zone_aliases`): a kill, a quest chest, items that reach the bag,
+//! a catch; each step is told at once (f6 op 2). A delve boss's death credits its quest
+//! (`delve_boss_<boss>`) to every player of its world, and what it meets completes in the death's
+//! frame, after the kill's experience ([`WorldHost::delve_quests_done`]; OBSERVED run 4 T115:
+//! `adv_daily_delve_bosses` there). At each tick ([`WorldHost::follow_adventures`]) a player's new
 //! day is told (f11), an adventure whose time ended goes (f6 op 3), and each one met is completed:
 //! `OnCompletedObjective`, the claim's goods, then one update of 0x23A and the claim's receipt
 //! (OBSERVED order, the hub-world golden), the record its give's mark. Its Adventurine is raised
@@ -49,10 +55,12 @@ use std::time::Instant;
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{Activities, Activity, AdventureSource};
 use libretrv_entity::{UpdateBuilder, Val};
-use libretrv_store::{AccountId, Store};
+use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
+use libretrv_world::delves::events::{DelveEvent, Part};
+use libretrv_world::delves::lair::LairPart;
 use libretrv_world::golden_thread::ThreadData;
-use libretrv_world::{EntityId, ObjectSpec, SessionId};
+use libretrv_world::{EntityId, Instance, MobView, ObjectSpec, Outgoing, SessionId, WorldEvent};
 use tracing::{debug, info, warn};
 
 use super::golden_thread::{done_count, fixed_done};
@@ -83,6 +91,49 @@ pub(super) struct EventsShown {
 /// lives.
 pub(super) fn placed_offer(source: &AdventureSource, entity: EntityId) -> Option<&str> {
     source.drawn(splitmix64(entity.0))
+}
+
+/// The prefab of the delve NPC `entity` of `instance` (the discovery and cannot-advance NPCs a
+/// lair's boss death bears, `libretrv_world::delves::lair`): a delve birth's kind is its prefab
+/// ([`libretrv_world::delves::births`]); `None` for any other mob or entity.
+pub(super) fn delve_npc(instance: &Instance, entity: EntityId) -> Option<&str> {
+    let mob = instance.mob(entity).filter(|mob| mob.delve.is_some())?;
+    Some(mob.kind.as_str())
+}
+
+/// The world zones `instance` stands its player at `biome` in, as adventures' `zonetag`s name
+/// them (data/adventures.yaml `zone_aliases`): the biome's name, and a delve's world its kind's,
+/// `delve`, which `Delve Objective` names.
+fn zones(instance: Option<&Instance>, biome: Option<&'static str>) -> Vec<&'static str> {
+    let delve = instance.is_some_and(|instance| instance.world().kind == WorldKind::Delve);
+    let kind = delve.then_some(WorldKind::Delve.as_str());
+    biome.into_iter().chain(kind).collect()
+}
+
+/// The quests the delve bosses' deaths among `events` credit: each player its controller's
+/// `QuestRewardsGranted` goes to (every player of the world, `libretrv_world::delves::lair`), with
+/// the controller, once.
+pub(super) fn delve_quests(events: &[Outgoing]) -> Vec<(SessionId, EntityId)> {
+    let mut quests = Vec::new();
+    for out in events.iter().filter(|out| is_lair_rewards(out)) {
+        if let WorldEvent::Delve(DelveEvent::Net { entity, .. }) = &out.event
+            && !quests.contains(&(out.to, *entity))
+        {
+            quests.push((out.to, *entity));
+        }
+    }
+    quests
+}
+
+/// Whether `out` is a lair's QuestRewardsGranted (D3b's `LairPart::Rewards`).
+pub(super) fn is_lair_rewards(out: &Outgoing) -> bool {
+    matches!(
+        out.event,
+        WorldEvent::Delve(DelveEvent::Net {
+            part: Part::Lair(LairPart::Rewards(_)),
+            ..
+        })
+    )
 }
 
 /// Why a request of the host's own changed nothing; the model's [`Refusal`]s are counted apart.
@@ -174,7 +225,7 @@ impl WorldHost {
 
     /// The giver `subject` names in `session`'s player's world, by its entity id: a spawn of a
     /// giver's prefab in its world's entry ([`WorldHost::entry_spawn`]; its own s1.0 the offer),
-    /// else a placed object of one (module docs); `None` for anything else.
+    /// else a placed object or a delve's NPC of one (module docs); `None` for anything else.
     pub(super) fn giver_at(&self, session: SessionId, subject: i64) -> Option<AdventureSource> {
         let book = &self.registry.content().activities;
         let id = u64::try_from(subject).ok()?;
@@ -203,8 +254,12 @@ impl WorldHost {
         let entity = EntityId(id);
         let object = instance
             .objects()
-            .find(|object| object.entity == Some(entity))?;
-        let source = book.source(&object.path)?;
+            .find(|object| object.entity == Some(entity));
+        let path = match object {
+            Some(object) => object.path.as_str(),
+            None => delve_npc(instance, entity)?,
+        };
+        let source = book.source(path)?;
         let offered = placed_offer(source, entity)?.to_owned();
         Some(AdventureSource {
             offered,
@@ -384,19 +439,25 @@ impl WorldHost {
     /// What `session`'s player did, `event`, moves its held adventures where it stands: each step
     /// told at once (module docs).
     pub(super) fn adventure_event(&mut self, session: SessionId, event: &Event<'_>) {
+        self.adventure_moved(session, event);
+    }
+
+    /// [`WorldHost::adventure_event`], the ids it moved.
+    fn adventure_moved(&mut self, session: SessionId, event: &Event<'_>) -> Vec<String> {
         let biome = self.registry.biome_of(session).map(|biome| biome.name());
+        let world = self.registry.world_of(session);
+        let zones = zones(world.and_then(|world| self.registry.instance(world)), biome);
         let book = Arc::clone(&self.registry.content().activities);
         let Some(member) = self.members.get_mut(&session) else {
-            return;
+            return Vec::new();
         };
         let own = member.entity.0;
         let Some(adventurer) = member.adventurer.as_mut() else {
-            return;
+            return Vec::new();
         };
-        let zones: Vec<&str> = biome.into_iter().collect();
         let moved = adventurer.progress(&book, event, &zones);
         if moved.is_empty() {
-            return;
+            return Vec::new();
         }
         member.adventures_moved = true;
         let count = adventurer.held.len();
@@ -416,6 +477,67 @@ impl WorldHost {
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
         }
+        moved.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The quests `quests` credit (each a player and its delve's controller, [`delve_quests`]):
+    /// the controller's tier's quest moves the player's objectives at its zone level, and each it
+    /// meets completes at once, in the boss death's frame after its kill's experience (module docs).
+    pub(super) fn delve_quests_done(
+        &mut self,
+        store: &mut Store,
+        quests: &[(SessionId, EntityId)],
+    ) {
+        for &(session, controller) in quests {
+            let world = self.registry.world_of(session);
+            let Some((name, zone)) = world.and_then(|world| self.delve_quest(world, controller))
+            else {
+                continue;
+            };
+            let quest = Event::Quest {
+                name: Some(&name),
+                zone,
+            };
+            let moved = self.adventure_moved(session, &quest);
+            if moved.is_empty() {
+                continue;
+            }
+            let book = Arc::clone(&self.registry.content().activities);
+            let metrics: Vec<i64> = (self.members.get(&session))
+                .and_then(|member| Some(member.tally.as_ref()?.values().to_vec()))
+                .unwrap_or_default();
+            let metric = |at: i64| {
+                let at = usize::try_from(at).ok();
+                at.and_then(|at| metrics.get(at).copied()).unwrap_or(0)
+            };
+            let member = self.members.get(&session);
+            let due = (member.and_then(|member| member.adventurer.as_ref()))
+                .map(|adventurer| adventurer.due(&book, metric))
+                .unwrap_or_default();
+            for id in due.iter().filter(|id| moved.contains(id)) {
+                self.complete_adventure(store, session, id);
+            }
+        }
+    }
+
+    /// The quest the delve controller `controller` of `world` runs, with its tier's zone level: its
+    /// tier's lair entry, `delve_boss_<boss>` (its 0xC0 f21; FACT the names welcome_back_delve
+    /// takes).
+    fn delve_quest(&mut self, world: WorldId, controller: EntityId) -> Option<(String, i64)> {
+        let instance = self.registry.instance(world)?;
+        let n = instance.delve_device(controller)?.0.tier;
+        let plan = self.registry.delve_mut(world)?.plans_mut().made(n)?;
+        Some((plan.lair_entry(), i64::from(plan.level)))
+    }
+
+    /// The 0x336 of the delve mob `view`'s spawn when its prefab gives adventures (the
+    /// cannot-advance NPC): its offer drawn as a placed giver's ([`placed_offer`]), framed as an
+    /// update's component for its overrides (module docs); `None` for any other.
+    pub(super) fn delve_giver_offer(&self, view: &MobView) -> Option<Vec<u8>> {
+        let book = &self.registry.content().activities;
+        let source = book.source(&view.kind).filter(|_| view.delve.is_some())?;
+        let offer = placed_offer(source, view.entity)?;
+        Some(objectives::offer_component(offer))
     }
 
     /// The items `session`'s player gained, as adventures see them: `prefab` with its tags.

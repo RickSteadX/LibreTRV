@@ -438,7 +438,9 @@ pub struct WorldConfig {
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
     /// The dungeon archive's `v2.06/blueprints/poi` folder, laid out as the game's: trvd reads
-    /// the kits of its `lair` and `shrine` folders as untrusted data, within limits. Absent, none.
+    /// the kits of its `lair` and `shrine` folders and the delve rooms of `geode/delve` (every
+    /// biome's set, data/delves/rooms.yaml) as untrusted data, within limits. Absent, none: the
+    /// delves then stand on trvd's own box rooms.
     #[serde(default)]
     pub dungeon_archive: Option<PathBuf>,
     /// The size of every ore node against the official one, 0.25 to 8
@@ -531,12 +533,13 @@ pub struct WorldConfig {
     #[serde(default)]
     pub geode_hub: Option<GeodeHubConfig>,
     /// Whether players reach the Delves: the hub's private gateways and Public Delve Queue sign
-    /// (`crate::delves`). Off, the default, until the delve build is whole; an admin's `/delve`
-    /// serves one either way.
-    #[serde(default)]
+    /// (`crate::delves`). On, the default; off, an admin's `/delve` still serves one.
+    #[serde(default = "default_delves")]
     pub delves: bool,
-    /// The delve room templates `trvcap delve-rooms` cut from a capture archive, which a delve's
-    /// ground is built of; absent, the default, a delve stands on flat ground. Checked at start.
+    /// Optional: the delve room templates `trvcap delve-rooms` cut from a capture. The delves'
+    /// rooms come from `dungeon_archive`; the cut adds only room shapes the archive lacks (none
+    /// so far: its 36 families are all archive rooms), and serves alone when there is no archive.
+    /// Checked at start.
     #[serde(default)]
     pub delve_rooms: Option<PathBuf>,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
@@ -968,6 +971,10 @@ fn default_calendar() -> bool {
 }
 
 fn default_snap_back() -> bool {
+    true
+}
+
+fn default_delves() -> bool {
     true
 }
 

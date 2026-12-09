@@ -1,11 +1,12 @@
 //! `DelveGround`: the delve's ground, grown region by region (plan §1.2; D1a geometry, D1b
 //! dressing). Region n (x from 832·n) holds one tier: a walk of 14 grid cells of 64³
-//! ([`walk`]), a room template placed on each in one of 8 orientations ([`templates`]; the owner's
-//! archive, else [`fallback`]), the exit markers ([`chevrons`]) and the cells around them
-//! ([`cells`]). A region is made once, when first asked for, from the run's seed and its number
+//! ([`walk`]), a room template placed on each in one of 8 orientations ([`templates`]; the dungeon
+//! archive's rooms in its tier's biome set ([`archive`], D1c), else [`fallback`]), the exit
+//! markers ([`chevrons`]) and the cells around them ([`cells`]). A region is made once, when first asked for, from the run's seed and its number
 //! alone, so region n is the same whatever was made before it; [`DelveGround::index`] gives what
 //! the other units need of it ([`GroundIndex`]), every cell from the placed template's anchors.
 
+pub mod archive;
 pub mod cells;
 pub mod chevrons;
 pub mod coins;
@@ -24,7 +25,7 @@ use std::sync::{Arc, OnceLock};
 use libretrv_content::kiwi::{Anchor, Cell};
 use serde::Deserialize;
 
-use self::templates::{Class, Face, Orient, Rooms, Template};
+use self::templates::{Class, Face, Orient, RoomSet, Rooms, Template};
 use self::walk::WalkRule;
 use super::DelveOrder;
 use crate::DelveKind;
@@ -204,8 +205,8 @@ pub struct DelveRun {
     pub depth: u32,
     /// Max Floors: regions 0 to `cap`.
     pub cap: u32,
-    /// Whether it is a public run (its start variant).
-    pub public: bool,
+    /// Its mode: its start variant.
+    pub mode: DelveKind,
 }
 
 impl DelveRun {
@@ -216,7 +217,7 @@ impl DelveRun {
             seed: seed as u64,
             depth: order.depth,
             cap: order.cap,
-            public: order.mode == DelveKind::Public,
+            mode: order.mode,
         }
     }
 }
@@ -275,6 +276,15 @@ impl Placement {
             data: word,
             light: 0,
         })
+    }
+
+    /// The block-entity body of its cell at the world cell `p`, when its family's carries one.
+    #[must_use]
+    pub fn body_at(&self, p: [i32; 3]) -> Option<&Arc<[u8]>> {
+        if !self.template.has_bodies() {
+            return None;
+        }
+        self.template.body(self.family(p))
     }
 
     /// Whether its region (box and margin) holds the block column (x, z).
@@ -463,14 +473,7 @@ impl DelveGround {
         let chunk = &data.chunk;
         let tier = cells::tier_of(run.depth, chunk.t_divisor, chunk.t_max);
         let word = 16 * u32::from(tier);
-        let start_name = if run.public {
-            &data.start_variant.public
-        } else {
-            &data.start_variant.private
-        };
-        let start = rooms
-            .named(start_name)
-            .or_else(|| rooms.of_class(Class::Start).next())
+        let start = (rooms.default_set().start(run.mode, &data.start_variant))
             .cloned()
             .unwrap_or_else(|| {
                 let fallback = fallback::rooms();
@@ -602,6 +605,7 @@ impl DelveGround {
     pub fn profile(&self) -> String {
         let source = match self.rooms.source() {
             templates::RoomSource::Archive => "archive",
+            templates::RoomSource::Capture => "capture",
             templates::RoomSource::Fallback => "fallback",
         };
         format!(
@@ -610,18 +614,33 @@ impl DelveGround {
         )
     }
 
-    /// The family of `class` and its orientation for the faces `faces`, drawn by weight; the
-    /// fallback's when none of its rooms fits.
-    fn choose(&self, class: Class, faces: &[Face], dice: &mut Dice) -> (Arc<Template>, Orient) {
-        let fitting = |rooms: &Rooms| -> Vec<(Arc<Template>, Vec<Orient>)> {
-            (rooms.of_class(class))
+    /// The room set of region n: its tier's biome's ([`Rooms::set_for`]), the default without
+    /// its tiers.
+    #[must_use]
+    pub fn set_of(&self, n: u32) -> &RoomSet {
+        match &self.tiers {
+            Some(tiers) => self.rooms.set_for(&tiers(n).biome),
+            None => self.rooms.default_set(),
+        }
+    }
+
+    /// The family of `class` in `set` and its orientation for the faces `faces`, drawn by weight;
+    /// the fallback's when none of its rooms fits.
+    fn choose(
+        set: &RoomSet,
+        class: Class,
+        faces: &[Face],
+        dice: &mut Dice,
+    ) -> (Arc<Template>, Orient) {
+        let fitting = |set: &RoomSet| -> Vec<(Arc<Template>, Vec<Orient>)> {
+            (set.of_class(class))
                 .map(|t| (Arc::clone(t), t.fits(faces)))
                 .filter(|(_, orients)| !orients.is_empty())
                 .collect()
         };
-        let mut options = fitting(&self.rooms);
+        let mut options = fitting(set);
         if options.is_empty() {
-            options = fitting(&fallback::rooms());
+            options = fitting(fallback::rooms().default_set());
         }
         let weights: Vec<((), f64)> = (options.iter())
             .map(|(t, _)| ((), f64::from(t.weight)))
@@ -636,7 +655,20 @@ impl DelveGround {
     fn build(&self, n: u32) -> Region {
         let data = &self.data;
         let base = hash(&[self.run.seed, u64::from(n)]);
-        let chain = walk::walk(&data.walk, &mut Dice::new(hash(&[base, 1])));
+        // The tier's biome picks its room set (D1c), and its set may walk flat.
+        let look = self.tiers.as_ref().map(|tiers| tiers(n));
+        let set = match &look {
+            Some(look) => self.rooms.set_for(&look.biome),
+            None => self.rooms.default_set(),
+        };
+        let start = (set.start(self.run.mode, &data.start_variant))
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&self.start));
+        let mut rule = data.walk.clone();
+        if let Some(down) = set.down {
+            rule.down = down;
+        }
+        let chain = walk::walk(&rule, &mut Dice::new(hash(&[base, 1])));
         let mut dice = Dice::new(hash(&[base, 2]));
         let x0 = i32::try_from(n)
             .unwrap_or(i32::MAX)
@@ -647,16 +679,13 @@ impl DelveGround {
             let (inward, out) = (chain.inward(i), chain.out(i));
             let (template, orient) = match (inward, out) {
                 (None, _) => {
-                    let fits = self.start.fits(&[Face::E]);
+                    let fits = start.fits(&[Face::E]);
                     let o = fits.get(dice.below(fits.len() as u64) as usize);
-                    (
-                        Arc::clone(&self.start),
-                        o.copied().unwrap_or(Orient::ALL[0]),
-                    )
+                    (Arc::clone(&start), o.copied().unwrap_or(Orient::ALL[0]))
                 }
-                (Some(inward), None) => self.choose(Class::Lair, &[inward], &mut dice),
+                (Some(inward), None) => Self::choose(set, Class::Lair, &[inward], &mut dice),
                 (Some(inward), Some(out)) => {
-                    self.choose(Class::of_faces(inward, out), &[inward, out], &mut dice)
+                    Self::choose(set, Class::of_faces(inward, out), &[inward, out], &mut dice)
                 }
             };
             let value = if i == 0 {
@@ -717,8 +746,7 @@ impl DelveGround {
             dressing: None,
         };
         region.index = self.index_of(&region, n);
-        if let Some(tiers) = &self.tiers {
-            let look = tiers(n);
+        if let Some(look) = look {
             let dressing = dress::dress(self, &region, n, look, hash(&[base, 9]));
             // A mob is born in cave air: none in a cell the dressing filled.
             let index = &mut region.index;

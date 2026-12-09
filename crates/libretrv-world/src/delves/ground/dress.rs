@@ -6,7 +6,9 @@
 //! region is dressed once, when it is made, from the run's seed and its number alone:
 //! 1. the kept spans of each block ([`spans`]);
 //! 2. the slots: a tag-11 cell a tag light or a particle, a tag-10 cell its still liquid, a
-//!    tag-9 cell a hanger grown down from it (the row's colours; ours the shape);
+//!    tag-9 cell a hanger grown down from it (the row's colours; ours the shape), or one of the
+//!    archive's stalactites where the biome has them (D1c), and a castle room's plugin slot one
+//!    of the archive's set pieces;
 //! 3. the liquid flowed from its sources ([`liquid`]);
 //! 4. the ores in the dirt ([`ores`]) and the row's passes;
 //! 5. the coins on span ends ([`coins`]), then the row's decor on span ends by its mount;
@@ -28,7 +30,7 @@ use super::coins::{self, Coin, CoinRow, CoinRules};
 use super::liquid::{self, FlowRules, LiquidRow, Sheet};
 use super::ores::{self, OreRow, OreRules};
 use super::spans::{self, Span, SpanRules};
-use super::templates::EDGE;
+use super::templates::{EDGE, Slot, Stamp};
 use super::{DelveGround, Dice, Mark, Region, hash};
 use crate::delves::DelveData;
 use crate::delves::plan::{PlanData, Plans, Run};
@@ -314,11 +316,26 @@ fn local([x, y, z]: [i32; 3]) -> u16 {
     (y.clamp(0, 255) as u16) << 8 | (z.rem_euclid(16) as u16) << 4 | x.rem_euclid(16) as u16
 }
 
+/// A game object a stamp stands (D1c: a castle plugin's chest, workbench or merchant): its prefab,
+/// its cell, and its quarter turns as a blueprint anchor holds them
+/// ([`libretrv_content::blueprint::anchor_object_turns`] gives its facing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroundObject {
+    /// Its prefab path.
+    pub prefab: String,
+    /// Its cell.
+    pub at: [i32; 3],
+    /// Its quarter turns.
+    pub turns: u8,
+}
+
 /// A region's dressing ([`DelveGround::dressing`]).
 #[derive(Debug)]
 pub struct Dressing {
     /// The tier it dresses.
     pub look: TierLook,
+    /// The game objects its stamps stand, for the host to place.
+    pub objects: Vec<GroundObject>,
     /// By map column origin.
     pub(crate) columns: HashMap<[i32; 2], ColumnDress>,
     /// The coins, in the order they were placed.
@@ -601,6 +618,51 @@ impl Laying<'_> {
             .then(|| Arc::from(&[0x1Eu8][..]))
     }
 
+    /// `stamp` turned `turns` quarters (the client's turn, [`crate::dungeons::turn`]), each offset
+    /// then placed by `place` (which may turn it `spin` more): its blocks over air and dirt but
+    /// never over a kind stamps keep, its carves as air, every cell's bits 27-28 turned with it (as
+    /// a kit's stamp turns them), bit 29 on the kinds `high`; its objects pushed to `objects`.
+    fn stamp(
+        &mut self,
+        stamp: &Stamp,
+        [turns, spin]: [u8; 2],
+        place: impl Fn([i32; 3]) -> [i32; 3],
+        high: &[u16],
+        objects: &mut Vec<GroundObject>,
+    ) {
+        let keeps = &DelveData::builtin().rooms.keeps;
+        let turn_bits = |word: u32, by: u8| {
+            let t = ((word >> 27) + u32::from(by)) & 3;
+            (word & !(3 << 27)) | t << 27
+        };
+        for (offset, cell, body) in &stamp.cells {
+            let p = place(crate::dungeons::turn(*offset, turns));
+            let Some(kind) = self.grid.get(p) else {
+                continue;
+            };
+            if keeps.contains(&kind) {
+                continue;
+            }
+            match cell {
+                None => self.put(p, 0, 0, None, 0),
+                Some((kind, word)) => {
+                    let mut word = turn_bits(*word, turns + spin);
+                    if high.contains(kind) {
+                        word |= 1 << 29;
+                    }
+                    self.put(p, *kind, word, body.clone(), 0);
+                }
+            }
+        }
+        for (offset, prefab, own) in &stamp.objects {
+            objects.push(GroundObject {
+                prefab: prefab.clone(),
+                at: place(crate::dungeons::turn(*offset, turns)),
+                turns: (own + turns + spin) & 3,
+            });
+        }
+    }
+
     /// A hanger of `row` grown down from the tag-9 cell `at`.
     fn hang(&mut self, at: [i32; 3], row: &BiomeRow) {
         let ornaments = &row.ornaments;
@@ -803,9 +865,34 @@ pub(crate) fn dress(
             sources.push(at);
         }
     }
+    // The biome's stalactites from the archive in place of the grown hangers, where it has them;
+    // each turned a random quarter (ours).
+    let rooms = ground.rooms();
+    let stalactites = rooms.stamps(&look.biome, Slot::Hanger);
+    let high = rooms.high_kinds(&look.biome, Slot::Hanger);
+    let mut objects = Vec::new();
     for &(tag, at) in &slots {
         if tag == 9 && lay.grid.air(at) && lay.dice.unit() < row.ornaments.fill {
-            lay.hang(at, row);
+            if stalactites.is_empty() {
+                lay.hang(at, row);
+            } else {
+                let stamp = &stalactites[lay.dice.below(stalactites.len() as u64) as usize];
+                let turns = lay.dice.below(4) as u8;
+                let place = |o: [i32; 3]| [at[0] + o[0], at[1] + o[1], at[2] + o[2]];
+                lay.stamp(stamp, [turns, 0], place, high, &mut objects);
+            }
+        }
+    }
+    // A plugin on every plugin slot of the castle rooms, turned as its anchor and its room say.
+    let plugins = rooms.stamps(&look.biome, Slot::Plugin);
+    for placement in region.placements.iter().filter(|_| !plugins.is_empty()) {
+        // The room's quarter turns in the client's sense: one of ours is three of its.
+        let room_turns = (3 * placement.orient.index()) % 4;
+        for &(slot, own) in &placement.template.plugins {
+            let stamp = &plugins[lay.dice.below(plugins.len() as u64) as usize];
+            let place =
+                |o: [i32; 3]| placement.world([slot[0] + o[0], slot[1] + o[1], slot[2] + o[2]]);
+            lay.stamp(stamp, [own, room_turns], place, &[], &mut objects);
         }
     }
     // 3. The liquid, flowed.
@@ -889,6 +976,7 @@ pub(crate) fn dress(
     }
     Dressing {
         look,
+        objects,
         columns,
         coins,
         spans: kept,
@@ -1255,7 +1343,7 @@ mod tests {
             seed,
             depth,
             cap: 0,
-            public: false,
+            mode: crate::DelveKind::Private,
         };
         let look = TierLook {
             biome: biome.to_owned(),
