@@ -7,6 +7,7 @@ chests:  # the stars and tome charge a quest chest gives, by the props row that 
   recipe:       {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
   shadow_chest: {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
   vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
+  delve_tier:   {stars: 10, charge: 2047, src: "OBSERVED +10 a delve tier, 10 of 10, a timed-out tier's too, no cap seen (plan D6c); the charge ours, a large chest's"}
 caps:    # what a group's chests give each player, in a game day from 11:00 UTC; past `stars` each chest gives `after`
   small: {stars: 42, after: 2, charge: 4094, src: "OBSERVED (na): 10 small chests gave +6 seven times, then +2 three times, ending at 48 of 50; 4 of 4 post-cap chests across goldens gave +2. The charge INFERRED, one day: the 4th small chest gave 410"}
 star_bar:  # the day's last Star Bar fill pays credits in place of the install's last tier claim (quest_star_bar_5)

@@ -159,6 +159,7 @@ mod crafting;
 mod daily_bonus;
 mod deals;
 mod deconstruct;
+pub(crate) mod delves;
 mod doublers;
 mod duel;
 mod encode;
@@ -426,6 +427,9 @@ pub(crate) struct AdventureGrounds {
     /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
     /// them no shrine stands.
     pub(crate) shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
+    /// The delves' room templates (`world.delve_rooms`); without them trvd's own
+    /// (`libretrv_world::delves::ground::fallback`).
+    pub(crate) delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
     /// The event calendar, whose live events at a world's making are in force in its zones
     /// ([`AdventureGround::with_events`]) and its dungeons' draw.
     pub(crate) calendar: Arc<Calendar>,
@@ -468,6 +472,7 @@ impl AdventureGrounds {
             arrival: None,
             marker: None,
             shrines: None,
+            delve_rooms: None,
             calendar: Arc::new(Calendar::off()),
             stream: StreamSettings::default(),
             ore_scale: None,
@@ -704,6 +709,10 @@ pub(crate) struct HostRecipe {
     pub(crate) minigames: Option<Arc<crate::world::content::Minigames>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
     pub(crate) telemetry: Arc<crate::telemetry::Telemetry>,
+    /// The Public Delve Queue's sign link, with `world.delves` ([`WorldHost::set_delve_sign`]).
+    pub(crate) delve_sign: Option<crate::delves::public::SignLink>,
+    /// The Delves' desk, which the hub's gateways reach ([`WorldHost::set_delves`]).
+    pub(crate) delves: crate::delves::DeskLink,
 }
 
 impl HostRecipe {
@@ -752,6 +761,8 @@ impl HostRecipe {
         host.set_telemetry(Arc::clone(&self.telemetry));
         host.set_clubs(Arc::clone(&self.clubs));
         host.set_club_posts(self.club_posts.clone());
+        host.set_delve_sign(self.delve_sign.clone());
+        host.set_delves(self.delves.clone());
         Ok(host)
     }
 }
@@ -1369,6 +1380,8 @@ pub(crate) struct WorldHost {
     pass: Option<BTreeMap<SessionId, Pass>>,
     /// The Shadow Tower, and where its stations' uses go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
+    /// The Delve Gateways standing in this host's hubs, and the desk ([`delves::gateway`]).
+    gateways: delves::gateway::Gateways,
     /// Where the world changes its placed portals ask for go ([`WorldHost::set_trips`]).
     trips: Option<UnboundedSender<crate::travel::Trip>>,
     /// The terraformers' picks and the map columns of their areas still to send
@@ -1459,6 +1472,8 @@ pub(crate) struct WorldHost {
     tethers: HashMap<WorldId, tether::Tethers>,
     /// The players queued at the private PvP matchmakers here (`duel`).
     private_queues: duel::Queues,
+    /// The Public Delve Queue's sign, with `world.delves` (`delves::public`).
+    delve_sign: Option<delves::public::Sign>,
     pvp_open: Arc<Mutex<Option<OpenMatch>>>,
     pvp_portal: Option<Option<String>>,
     /// The yearly events whose daily adventures the players and the hub here were last shown
@@ -1849,6 +1864,9 @@ impl WorldHost {
                         .unwrap_or_default(),
                 });
             }
+            if spec.kind == WorldKind::Delve {
+                return delves::setup(spec, &content, &adventure, &tiered.adventure.config);
+            }
             if let Some(version) = spec.club_template.filter(|_| spec.kind.is_club()) {
                 return club_setup(
                     &content,
@@ -1957,6 +1975,7 @@ impl WorldHost {
             relaying: Relaying::default(),
             pass: None,
             tower: None,
+            gateways: delves::gateway::Gateways::default(),
             trips: None,
             club_news: None,
             shouts: None,
@@ -2000,6 +2019,7 @@ impl WorldHost {
             matches: HashMap::new(),
             tethers: HashMap::new(),
             private_queues: HashMap::new(),
+            delve_sign: None,
             pvp_open: Arc::default(),
             pvp_portal: None,
             events_shown: adventures::EventsShown::default(),
@@ -2118,6 +2138,15 @@ impl WorldHost {
         };
         let origins = terrain.set().map(|set| set.entry_origins().to_vec());
         let origins = origins.unwrap_or_default();
+        // A delve's region 0 is dressed when first made (D1b, about 55 ms in a release build):
+        // the pool makes its entry columns while its players are told and moved, not this thread.
+        if terrain
+            .set()
+            .is_some_and(|set| set.beyond().delve().is_some())
+        {
+            terrain.warm(&origins);
+            return;
+        }
         terrain.make_now(&origins);
         let mut encoded = 0usize;
         for origin in origins {
@@ -2754,6 +2783,7 @@ impl WorldHost {
             .deconstruct_log(account, deconstruct::unix_ms());
         let profile = self.player_profile(store, session)?;
         let profile = profile.with_tower(self.tower_shown(store, account));
+        let profile = profile.with_delve_records(self.delve_records_shown(store, account));
         let profile = profile.with_karma(karma);
         let wallet = store.wallets().get(account).unwrap_or_else(|error| {
             warn!(%error, "a player's wallet did not read; its entry shows none");
@@ -2825,8 +2855,16 @@ impl WorldHost {
             let event = libretrv_world::adventures::Event::Interacted { prefab };
             self.adventure_event(session, &event);
         }
+        // A delve device's begin is the delve's (`delves`).
+        if self.delve_interaction(session, subject, counter) {
+            return;
+        }
         let named = u64::try_from(subject).ok().map(EntityId);
         let now = Instant::now();
+        // A Delve Gateway's group, or its owner's Ready and Rush (`delves::gateway`).
+        if named.is_some_and(|gateway| self.gateway_interaction(store, session, gateway, now)) {
+            return;
+        }
         let key = self.usable_prefab(session, subject);
         if named.is_some_and(|key| self.registry.use_key(session, key, counter, now)) {
             // A key's use at a vault moves the objectives that name the key (`adventures`).
@@ -2944,12 +2982,21 @@ impl WorldHost {
             trace!(session = %session, "an adventure giver's dialog opened");
             return;
         }
+        // The Public Delve Queue's sign: in or out, its begin left standing (`delves::public`).
+        if self.delve_sign_use(session, prefab.as_deref()) {
+            return;
+        }
         // A private PvP matchmaker queues its player (`duel`).
         if self.private_queue_use(session, subject) {
             return self.cancel_interaction(session, entity, counter);
         }
-        // The hub's PvP portal: the open match's world (`pvp`).
-        if let Some(world) = self.pvp_portal_use(session, subject)
+        // The hub's PvP portal: the open match's world (`pvp`), none for a player in a delve
+        // queue (`delves::public`).
+        let pvp = self.pvp_portal_use(session, subject);
+        if pvp.is_some() && self.delve_queued_refuses_pvp(session) {
+            return self.cancel_interaction(session, entity, counter);
+        }
+        if let Some(world) = pvp
             && self.take_trip(session, crate::travel::Destination::Pvp(world))
         {
             debug!(session = %session, "through the PvP match's portal");
@@ -3930,6 +3977,7 @@ impl WorldHost {
         self.pvp_left(session);
         self.tether_gone(session);
         self.private_queue_left(session);
+        self.delve_queue_left(session);
         let Some(mut member) = self.members.remove(&session) else {
             // One libretrv-world took in before its join stopped half-way (a panic) goes too.
             if let Ok(departure) = self.registry.leave(store, session) {
@@ -5009,6 +5057,10 @@ impl WorldHost {
         self.route(familiar, None);
         self.end_pass();
         let changed = had != Some(class);
+        // A class switch takes the player out of the Public Delve Queue (`delves::public`).
+        if changed {
+            self.delve_class_changed(session);
+        }
         let mut own = Vec::new();
         self.repick(session);
         // Its interaction goes with the class; swings the connection runs go too.
@@ -5201,6 +5253,7 @@ impl WorldHost {
         let ticked = Instant::now();
         let routed_events = events.len();
         self.route_engine(store, events, now);
+        self.tend_gateways(store, now);
         self.count_acts(store);
         self.collect_companions(store);
         self.follow_adventures(store);
@@ -5871,7 +5924,8 @@ impl WorldHost {
     /// or passed a profession tier are kept first (`crafting`), then the floors cleared
     /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
     /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), then their
-    /// hourly challenge's points ([`WorldHost::challenge_chests`]).
+    /// hourly challenge's points ([`WorldHost::challenge_chests`]) and the delves' records
+    /// ([`WorldHost::keep_delve_records`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         let broke = events.iter().filter_map(|out| match out.event {
             WorldEvent::ChestBroken { role, at, biome } => Some((out.to, role, at, biome)),
@@ -5882,10 +5936,12 @@ impl WorldHost {
             .iter()
             .filter(|out| matches!(out.event, WorldEvent::DungeonCompleted { .. }));
         let done: Vec<Outgoing> = done.cloned().collect();
+        let records = delves::records::facts(&events);
         self.route_gains(store, events);
         self.chaos_factor_rewards(store, &done);
         self.chest_rewards(store, &broke);
         self.challenge_chests(store, &broke);
+        self.keep_delve_records(store, records);
     }
 
     /// [`WorldHost::route_with_progress`] but the chests' rewards.
@@ -7408,6 +7464,11 @@ impl WorldHost {
             return;
         }
         let rotation = build::quarter_turns(orientation);
+        // A Delve Gateway stands live in its placer's lot (`delves::gateway`).
+        let gateway = (&object, build::block_pos(pos), rotation);
+        if self.place_gateway(store, world, session, gateway) {
+            return;
+        }
         match self.registry.place_held_object(
             store,
             session,

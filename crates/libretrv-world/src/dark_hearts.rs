@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use tracing::debug;
 
-use crate::dungeon_runs::{Prop, RunProp, stand};
+use crate::dungeon_runs::{Prop, RunKey, RunProp, stand};
 use crate::dungeons::PlacedDungeon;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
@@ -117,7 +117,7 @@ impl Instance {
         let (trigger, quest) = (self.sim.ids.next(), self.sim.ids.next());
         let entry = RunProp {
             prop: Prop::DarkHeart,
-            run: origin,
+            run: RunKey::Dungeon(origin),
             partner: None,
         };
         self.spawn_prop(trigger, entry, stand(at));
@@ -141,7 +141,7 @@ impl Instance {
 
     /// The Dark Heart `trigger` and its lair's origin, if one stands.
     fn heart_of(&self, trigger: EntityId) -> Option<([i32; 3], &Heart)> {
-        let origin = self.sim.ents.prop.get(&trigger)?.run;
+        let origin = self.sim.ents.prop.get(&trigger)?.run.dungeon()?;
         let heart = self.runs.runs.get(&origin)?.heart.as_ref()?;
         (heart.quest.trigger == trigger).then_some((origin, heart))
     }
@@ -235,7 +235,7 @@ impl Instance {
             let id = self.sim.ids.next();
             let entry = RunProp {
                 prop: Prop::Prism,
-                run: origin,
+                run: RunKey::Dungeon(origin),
                 partner: None,
             };
             self.spawn_prop(id, entry, stand(cell));

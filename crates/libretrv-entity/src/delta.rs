@@ -20,7 +20,7 @@ use crate::wires;
 /// the ones the official server sends and trvd sends after it. The client's writer leaves them
 /// out (FACT); whether its reader takes them is UNKNOWN (the visitor of the component reader
 /// `FUN_1408c5f30` would tell).
-const OBSERVED: [(u64, usize, u64); 7] = [
+const OBSERVED: [(u64, usize, u64); 9] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
@@ -42,6 +42,12 @@ const OBSERVED: [(u64, usize, u64); 7] = [
     // A fisher's state 0x202 to the others, 1, 2, 3 and 0 every cast (OBSERVED 9 casts on an
     // observer, s1).
     (0x202, 0, 0),
+    // An entity's 0x00 f1, FLT_MAX, in the delves' awake re-sends of devices and mobs (OBSERVED
+    // 1,511 of 2,347 re-sends of kinds 39 and 44, target/agents/notes/delves gap-2-9 section 5.1).
+    (wires::ENTITY, 0, 1),
+    // The animation player's f2 (flags 0x3), 4 on a delve checkpoint's and monolith's awake
+    // re-sends (OBSERVED, target/agents/notes/delves gap-2-9 section 5.3).
+    (0x52, 0, 2),
 ];
 
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
@@ -553,6 +559,7 @@ impl Edit {
                 items.sort_by_key(|(index, _)| *index);
                 Value::VectorDelta {
                     count: *count,
+                    reset: None,
                     element: element_tag(items.first().map(|(_, value)| value), expect, payloads),
                     entries: items
                         .into_iter()

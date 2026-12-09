@@ -49,6 +49,7 @@ impl WorldHost {
             ChestRole::QuestChest => "quest_chest",
             ChestRole::ShadowChest => "shadow_chest",
             ChestRole::Vault => "vault",
+            ChestRole::DelveTier => "delve_tier",
         };
         let world = (self.registry.world_of(session)).and_then(|world| self.label_of(world));
         if let Some(tally) = self.tally.as_mut() {

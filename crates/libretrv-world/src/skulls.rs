@@ -334,7 +334,7 @@ impl Instance {
     fn raise_totem(&mut self, origin: [i32; 3], totem: Totem) -> Totem {
         let entry = RunProp {
             prop: Prop::Skulls,
-            run: origin,
+            run: crate::dungeon_runs::RunKey::Dungeon(origin),
             partner: None,
         };
         self.spawn_prop(totem.prop, entry, stand(totem.at));
@@ -423,7 +423,10 @@ impl Instance {
 
     /// The standing totem `prop`, and its room's run.
     pub(crate) fn standing(&self, prop: EntityId) -> Option<(&Run, &Totem)> {
-        let run = self.runs.runs.get(&self.sim.ents.prop.get(&prop)?.run)?;
+        let run = self
+            .runs
+            .runs
+            .get(&self.sim.ents.prop.get(&prop)?.run.dungeon()?)?;
         Some((run, run.totems.iter().find(|totem| totem.prop == prop)?))
     }
 
@@ -521,7 +524,7 @@ impl Instance {
     pub(crate) fn skulls_struck(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.hearts_struck(now);
         for prop in std::mem::take(&mut self.sim.struck_totems) {
-            let run = self.sim.ents.prop.get(&prop).map(|entry| entry.run);
+            let run = (self.sim.ents.prop.get(&prop)).and_then(|entry| entry.run.dungeon());
             if let Some(origin) = run.filter(|&origin| self.may_start(origin, prop)) {
                 events.extend(self.wave(origin, prop, 0, now));
             } else if let Some((_, totem)) = self.standing(prop) {
@@ -923,7 +926,7 @@ impl Instance {
             let chest = self.sim.ids.next();
             let entry = RunProp {
                 prop: Prop::QuestChest,
-                run: origin,
+                run: crate::dungeon_runs::RunKey::Dungeon(origin),
                 partner: None,
             };
             self.spawn_prop(chest, entry, rewards);

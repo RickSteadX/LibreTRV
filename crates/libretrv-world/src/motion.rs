@@ -430,7 +430,8 @@ impl<'a> Blocks<'a> {
 
     /// The maximum health of the block at `pos` when the client's gates let a hit of `tool` by
     /// `hitter` damage it, else `None` (FACT, docs/research/protocol-map/mining.md section 2.2):
-    /// the tool's power, [`PROTECTED_CELL_BIT`] and the column's policy ([`guard::plot_allows`]).
+    /// the tool's power, [`PROTECTED_CELL_BIT`] and the column's policy ([`guard::plot_allows`]);
+    /// in a delve, scaled by its block tier as the client scales it (FACT, gap-1-5 §10).
     pub(crate) fn tool_max_health(
         &self,
         pos: BlockPos,
@@ -460,7 +461,12 @@ impl<'a> Blocks<'a> {
                 skips || self.open || owner == 0 || owner == hitter.0
             }
         };
-        allowed.then(|| block_kinds::max_health(cell.kind, variant))
+        let base = block_kinds::max_health(cell.kind, variant);
+        // A delve's block tier scales dirt, ore and path (crate::delves::ground).
+        let delve = (self.generator.columns())
+            .and_then(ColumnTerrain::set)
+            .and_then(|set| set.beyond().delve());
+        allowed.then(|| delve.map_or(base, |ground| ground.max_health(cell.kind, base)))
     }
 }
 

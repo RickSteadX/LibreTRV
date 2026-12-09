@@ -300,17 +300,19 @@ impl MobPrefab {
     /// The override list of `data`'s `mob` born as `view` says, with the biome tag `tag` (module
     /// docs).
     fn birth(&self, data: &Data, mob: MobId, view: &MobView, tag: &str) -> Vec<u8> {
-        self.build_birth(data, mob, view, tag).expect(FORMS)
+        self.build_birth(data, data.mob(mob), view, Some(tag))
+            .expect(FORMS)
     }
 
+    /// The override list of `mob` born as `view` says (module docs), with the biome tag `tag`;
+    /// a delve mob's without one ([`delve_birth`]).
     fn build_birth(
         &self,
         data: &Data,
-        mob: MobId,
+        mob: &Mob,
         view: &MobView,
-        tag: &str,
+        tag: Option<&str>,
     ) -> Result<Vec<u8>, BuildError> {
-        let mob = data.mob(mob);
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(view.position.to_vec()))?;
         // A birth that tells its level, a tiered mob's or a Titan's and its summons', tells its
@@ -364,14 +366,21 @@ impl MobPrefab {
         }
         let mut tags = Body::new(wires::TAGS)?;
         let added = view.tags.iter().map(|added| Val::Str(added.clone()));
-        let biome = std::iter::once(Val::Str(tag.to_owned()));
-        tags.set(1, Val::List(biome.chain(added).collect()))?;
+        let biome = tag.map(|tag| Val::Str(tag.to_owned()));
+        tags.set(1, Val::List(biome.into_iter().chain(added).collect()))?;
         let mut stats = Delta::new(wires::STATS)?;
-        let most = view.max_health;
-        let mut base = data.birth_stats().clone();
-        base.extend(view.told.iter().map(|&(stat, value)| (stat as u64, value)));
-        base.insert(MAX_HEALTH_STAT, most as f32);
-        base.insert(MOVEMENT_SPEED_STAT, view.speed);
+        let told = view.told.iter().map(|&(stat, value)| (stat as u64, value));
+        // A delve mob's names only the stats that differ from its prefab's, its health and speed
+        // among them (OBSERVED gap-2-10 §4.1: a sparse delta equal to its full-form siblings').
+        let base: BTreeMap<u64, f32> = if tag.is_some() {
+            let mut base = data.birth_stats().clone();
+            base.extend(told);
+            base.insert(MAX_HEALTH_STAT, view.max_health as f32);
+            base.insert(MOVEMENT_SPEED_STAT, view.speed);
+            base
+        } else {
+            told.collect()
+        };
         for (index, value) in base {
             stats.set_index(0, self.stats, index, Val::F32(value))?;
         }
@@ -586,6 +595,34 @@ impl MobCatalog {
     }
 }
 
+/// The override list of a delve mob's form-A `WORLD_SPAWN_ENTITY` over its own prefab `prefab`
+/// (D3a; OBSERVED gap-2-10 §4.1, a monolith pack's 0x2E {f0, f6}, 0x16, 0x56 {f10, f15, f26},
+/// 0xD4 f1, 0x0E, 0x02 {f22}, 0xDE {f1 59}, 0x76): a roster mob's birth (module docs) as its
+/// prefab stands ([`libretrv_world::delves::births::mob_of`]), but 0xD4 its own tags alone, no
+/// biome tag, and 0x0E f0 its told stats alone ([`MobView::told`], those that differ from its
+/// prefab's).
+///
+/// # Errors
+///
+/// The [`MobRefusal`] of a prefab no birth can be built over.
+pub fn delve_birth(data: &Data, prefab: &Prefab, view: &MobView) -> Result<Vec<u8>, MobRefusal> {
+    let shape = MobPrefab::of(&prefab.path, prefab)?;
+    let mob = libretrv_world::delves::births::mob_of(prefab);
+    Ok(shape.build_birth(data, &mob, view, None).expect(FORMS))
+}
+
+/// How many states the 0x76 map of a delve mob's birth over `prefab` holds ([`delve_birth`]):
+/// a `meleeBoss` brain's boss states, else a mob's.
+#[must_use]
+pub fn delve_state_count(prefab: &Prefab) -> u64 {
+    let boss = (prefab.behaviour.as_ref()).is_some_and(|brain| brain.is("meleeBoss"));
+    if boss {
+        BOSS_STATES.len() as u64
+    } else {
+        STATES.len() as u64 + 1
+    }
+}
+
 /// The view of a birth of `data`'s `mob` at `position` on `home`, facing `yaw`, its slot 0's
 /// ability of id `ability`, with its plain health ([`plain_health`]) and the data's speed, no
 /// other slot's ids and nothing added ([`MobCatalog::birth`]).
@@ -619,6 +656,7 @@ pub(crate) fn plain_view(
         ai_flags: 0,
         scale: 1.0,
         added: Vec::new(),
+        delve: None,
     }
 }
 

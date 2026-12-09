@@ -337,6 +337,12 @@ pub const SPAWNER_COMPONENT: u64 = 0x146;
 pub const FINDER_COMPONENT: u64 = 0x1B0;
 /// The blueprint model (index 37).
 pub const MODEL_COMPONENT: u64 = 0x4A;
+/// The hit gate (index 475; [`EffectDetail::Gate`]).
+pub const HIT_GATE_COMPONENT: u64 = 0x3B6;
+/// The sign text, `{0: [title keys], 1: [content keys], 2: int}` ([`Prefab::sign`]).
+pub const SIGN_COMPONENT: u64 = 0xCE;
+/// The particle effect, `{0: path, …, 8: scale}` ([`Prefab::particle`]).
+pub const PARTICLE_COMPONENT: u64 = 0x2C;
 /// The tags (index 106; FACT `FUN_1407a2390`).
 pub const TAGS_COMPONENT: u64 = 0xD4;
 
@@ -747,6 +753,11 @@ pub struct Prefab {
     pub finder: Option<Box<Finder>>,
     /// 0x4A.
     pub model: Option<Model>,
+    /// 0xCE: its sign's title and content keys, f0 and f1 (FACT, the install: the delve
+    /// deltaliths' `$prefabs_placeable_deco_delve_<x>_interactable_sign_title`).
+    pub sign: Option<Box<(Vec<String>, Vec<String>)>>,
+    /// 0x2C: its particle effect, f0, at the scale f8 (FACT, the install: a deltalith's).
+    pub particle: Option<Box<(String, f32)>>,
     /// 0x02 f22: its health (default −1, which the client takes for dead).
     pub health: Option<f64>,
     /// 0x02 f6 (default false): hostile hits can hit it, so a player's minion of it is the mobs'
@@ -768,6 +779,12 @@ pub struct Prefab {
     pub empty_table: bool,
     /// Its 0x4E's gear rule, a chest's or a mob's.
     pub loot: Option<LootSpec>,
+    /// Its 0x4E's f11, the share of a kill's experience it gives (default 1.0; the delves' XP
+    /// share, plan D0b); `None` without a 0x4E.
+    pub xp_share: Option<f32>,
+    /// Its delve device components as it sets them ([`super::DelveDefaults`]); `None` without one
+    /// (boxed, few prefabs hold one).
+    pub delve: Option<Box<super::DelveDefaults>>,
     /// 0x0C f1: its team (default 0).
     pub team: Option<i64>,
     /// 0x2A f0: its collision box, width, height and depth.
@@ -1531,6 +1548,10 @@ impl Prefab {
             spawner: first_of(SPAWNER_COMPONENT).map(|object| Box::new(Spawner::read(&object))),
             finder: first_of(FINDER_COMPONENT).map(|object| Box::new(Finder::read(&object))),
             model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
+            sign: first_of(SIGN_COMPONENT)
+                .map(|object| Box::new((strings(&object, 0), strings(&object, 1)))),
+            particle: first_of(PARTICLE_COMPONENT)
+                .map(|object| Box::new((text(&object, 0), float(&object, 8).unwrap_or(1.0)))),
             health: first_of(HEALTH).map(|object| double(&object, 22).unwrap_or(-1.0)),
             hittable: first_of(HEALTH).is_some_and(|object| boolean(&object, 6, false)),
             clamp: first_of(HEALTH).map(|object| HitClamp {
@@ -1551,6 +1572,9 @@ impl Prefab {
                 whole(&object, 0) == Some(0) && object.str(5).is_none_or(str::is_empty)
             }),
             loot: first_of(DROP_TABLE_COMPONENT).map(|object| LootSpec::read(&object)),
+            xp_share: first_of(DROP_TABLE_COMPONENT)
+                .map(|object| float(&object, 11).unwrap_or(1.0)),
+            delve: super::DelveDefaults::read(&entity).map(Box::new),
             team: first_of(TEAM).map(|object| whole(&object, 1).unwrap_or(0)),
             bounds: first_of(BOUNDS).and_then(|object| floats(&object, 0).try_into().ok()),
             rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
@@ -2520,6 +2544,14 @@ impl Effect {
             TELEPORT_EFFECT_COMPONENT => EffectDetail::Teleport {
                 swap: boolean(section(1), 7, false),
             },
+            HIT_GATE_COMPONENT => {
+                let poly = section(1).get(0).and_then(Value::as_object);
+                let numbers = poly.and_then(|poly| poly.get(1)?.as_object());
+                EffectDetail::Gate {
+                    class: poly.map(|poly| text(poly, 0)).unwrap_or_default(),
+                    value: numbers.and_then(|numbers| float(numbers, 0)).unwrap_or(0.0),
+                }
+            }
             CRIT_ON_TAGS_COMPONENT => EffectDetail::CritOnTags(CritOnTags {
                 chance: float(section(1), 0).unwrap_or(0.0),
                 dealer: strings(section(1), 1),
@@ -2656,6 +2688,7 @@ impl Effect {
             | EffectDetail::Reflect(_)
             | EffectDetail::ClaimModifier(_)
             | EffectDetail::LootModifier(_)
+            | EffectDetail::Gate { .. }
             | EffectDetail::Other => {}
         }
     }
@@ -2732,6 +2765,16 @@ impl EffectBase {
 pub enum EffectDetail {
     /// 0x110.
     Stats(StatEffect),
+    /// 0x3B6, a hit gate on its holder's combat input (FACT gap-2-7 §7.1): its own section's
+    /// `polymorphicobject` f0, its class (`ranged`, `antisolo`) and that class's f0 (the
+    /// `ranged` 5.0). What each class tests is UNKNOWN; trvd runs `ranged` alone
+    /// ([`crate::tables`] users).
+    Gate {
+        /// The class.
+        class: String,
+        /// Its f0.
+        value: f32,
+    },
     /// 0x106: its modifiers and its shield.
     Shield {
         /// Its second section, as 0x110's.
@@ -3185,8 +3228,9 @@ pub struct Absorb {
 
 /// The 0x232 (s1; FACT `FUN_1406eceb0`): each hit its holder
 /// deals that takes health heals the holder int(its damage × `health`), heal type 5, and with
-/// `once` only the first, the leech spent until it ends; without, every one. Its f5 and f6 are VFX
-/// the clients play, its f7 UNKNOWN.
+/// `once` only the first, the leech spent until it ends, or with a `cooldown` until that has run
+/// (OBSERVED, the delve mutator `player_vampirism`: once per 2 s); without, every one. Its f5 and
+/// f6 are VFX the clients play, its f7 UNKNOWN.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Leech {
     /// Field 3: the share of a hit's health damage it heals.
@@ -3201,10 +3245,10 @@ pub struct Leech {
 
 impl Leech {
     /// Whether it holds what the engine does not run (ours): energy damage, which trvd has none
-    /// of, or its base's cooldown.
+    /// of.
     #[must_use]
     pub fn unread(&self) -> bool {
-        self.energy > 0.0 || self.cooldown > 0.0
+        self.energy > 0.0
     }
 }
 
@@ -4169,10 +4213,10 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT): all but
-/// f0, f1, f2, f3, f8, f9, f10, f13, f14, f15, f17, f26, f28 and f35, f14's removal f21, run as
+/// f0, f1, f2, f3, f8, f9, f10, f11, f13, f14, f15, f17, f26, f28, f32 and f35, f14's removal f21, run as
 /// f20, and f33 and f34 as shares, and f37, a lethal hit its armor takes, which is never heard:
 /// trvd gives no player armor (FACT `FUN_1408bfb90`).
-const UNRUN_EVENTS: [u64; 7] = [11, 12, 18, 32, 36, 38, 39];
+const UNRUN_EVENTS: [u64; 5] = [12, 18, 36, 38, 39];
 
 /// A jump's start, the one phase of 0x388's s2 f0 that fires (FACT, its names `0x1413576c0`).
 pub const JUMP_STARTED: i64 = 0;
@@ -4200,6 +4244,14 @@ pub struct Trigger {
     /// Field 9: a creature hostile to its holder dies within [`NEAR_DEATH_REACH`] of it, whoever
     /// killed it (FACT `FUN_140655a20`).
     pub on_near_death: bool,
+    /// Field 32: a creature of its holder's side dies within [`NEAR_DEATH_REACH`] of it, its
+    /// holder included (FACT `FUN_140655a20`, gap-1-11 §3; OBSERVED the delve berserkers: a
+    /// player's decoy dying near one never fired it).
+    pub on_ally_death: bool,
+    /// Field 11: its holder, a creature, takes a target where it held none (INFERRED: the delve
+    /// summoners' `_onaggro` triggers spawned 0.08 s after 0x56 f8 went from 0 to a target,
+    /// gap-2-10 §3).
+    pub on_aggro: bool,
     /// Field 17: its holder kills an entity with a brain, a mob: the killing hit's dealer is the
     /// holder itself, at any distance, so a kill by its bullet, blast or damage over time but not
     /// by its minion's own swing (FACT `FUN_140655a20`, killer == +0x40 and the dead's index 0x2B;
@@ -4297,6 +4349,8 @@ impl Trigger {
             on_death: boolean(s2, 2, false),
             on_critical: boolean(s2, 13, false),
             on_near_death: boolean(s2, 9, false),
+            on_ally_death: boolean(s2, 32, false),
+            on_aggro: boolean(s2, 11, false),
             on_kill: boolean(s2, 17, false),
             on_fell: boolean(s2, 3, false),
             on_low: boolean(s2, 35, false),

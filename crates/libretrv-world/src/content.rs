@@ -1034,6 +1034,10 @@ fn world_prefabs(
         .chain(data.player_jump_effects().iter().cloned())
         // The reviver, whose 0x182 times the revive (`crate::revive`).
         .chain([crate::REVIVER.to_owned()])
+        // The delves' path creatures and bosses (`crate::delves::births`).
+        .chain(crate::delves::DelveData::builtin().plan.prefabs())
+        // The delves' chests, vault and key loot (`crate::delves::chests`).
+        .chain(crate::delves::DelveData::builtin().loot.prefabs())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))

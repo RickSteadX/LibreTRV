@@ -238,6 +238,26 @@ pub fn object_spawn(
     }
 }
 
+/// `WORLD_SPAWN_ENTITY {0: entity, 1: components, 2: prefab, 3/4/5: cell, 6: owner, 7: key}`, the
+/// asset-path form (gap-1-2 §2): `components` a bare component list over the prefab `path`'s, the
+/// cell of `at` (zeros left out), and f6 the shooter and f7 its prediction key when `shooter` is
+/// given (a spawn with 0x28 alone, gap-1-2 §4). [`object_spawn`] without the shooter.
+#[must_use]
+pub fn asset_spawn(
+    entity: u64,
+    path: &str,
+    components: Vec<u8>,
+    at: [f32; 3],
+    shooter: Option<(u64, i64)>,
+) -> RawMessage {
+    let mut spawn = object_spawn(entity, path, components, at);
+    if let Some((owner, key)) = shooter {
+        spawn.fields.push(RawField::new(6, RawValue::Varint(owner)));
+        spawn.fields.push(RawField::int(7, key));
+    }
+    spawn
+}
+
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x178 {2: scale}>}`: a player's head drawn at `scale`, its
 /// attachments' head scale (FACT that a 0x156 with s1 f6 scales a float of 0x178,
 /// `FUN_140736f10`; INFERRED that it is f2, the field the skins set and the face code copies,
@@ -1638,7 +1658,7 @@ pub fn prism_spawn(entity: u64, asset: &str, position: [f32; 3], yaw: f32) -> Ra
 }
 
 /// The lock component (FACT, `LockComponent`) and the sign.
-const LOCK: u64 = 0x172;
+pub(crate) const LOCK: u64 = 0x172;
 const SIGN_TEXT: u64 = 0xCE;
 
 /// `WORLD_SPAWN_ENTITY` of a Shadow Tower vault in form A, as boom's Everdark vault (OBSERVED: its
@@ -1687,7 +1707,7 @@ const INT64_ELEMENT: libretrv_content::binfab::Element =
 /// client reads f0 alone). f4 goes as the official server sent it, its policy's f1 alone over the
 /// prefab's `Reserved`, written here: the schema holds no class for it, so libretrv-entity could not
 /// give an empty list its int64 element tag, which the client checks (FACT).
-fn lock_body(lock: &Lock, begun: &[f64], whole: bool) -> Vec<u8> {
+pub(crate) fn lock_body(lock: &Lock, begun: &[f64], whole: bool) -> Vec<u8> {
     use libretrv_content::binfab::{Field, Object, Value, encode_field};
     let object = |number, value| {
         Value::Object(Object {

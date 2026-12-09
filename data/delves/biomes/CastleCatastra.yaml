@@ -1,0 +1,28 @@
+# CastleCatastra: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
+# sets from the install (F) or ours; every value is ours unless marked.
+src: gap-2-5 §3-4 (ours on the twin Graveyard)
+key: CastleCatastra
+dressing: placeholder
+twin: Graveyard
+colour: 0x919CA4          # ours: the memento's darkest theme colour (gap-2-5 §3)
+tint: [[0.785, 0.997], [0.858, 0.998]]   # ours: the twin's
+liquid: {still: 86, flowing: 87, bits: 0, flowed: 1030}   # ours: balefire ("Balefire Outgrowth" decor)
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.41             # ours: the twin's fill and size; the set's colours (F)
+  size: [6, 18]
+  hangers:
+    - {weight: 1.0, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # rock_white
+sources: 0.84            # tag 10: ours: the twin's
+lights:               # tag 11
+  fill: 0.73             # ours: the twin's fill; the picks gap-2-5 §4.2
+  pick:
+    - {taglight: green, weight: 1}
+    - {taglight: purple, weight: 1}
+# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+decor:
+  - {at: floor, kind: 63, plant: geode_cave_moonlitmoss, n: 13}
+  - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 13}
+  - {at: floor, kind: 34, value: 0x26, n: 15}
+  - {at: floor, kind: 34, value: 0x37, n: 15}
+coins: {coin: delve_crystal_catastrophe_small, share: 0.25}   # INFERRED its text: found in Castle Catastra; the share ours

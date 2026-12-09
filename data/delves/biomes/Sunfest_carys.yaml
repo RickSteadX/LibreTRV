@@ -1,0 +1,26 @@
+# Sunfest_carys: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
+# sets from the install (F) or ours; every value is ours unless marked.
+src: gap-2-5 §3-4 (ours on the twin Pirate)
+key: Sunfest_carys
+dressing: placeholder
+twin: Pirate
+colour: 0xB0620F          # ours: the memento's darkest theme colour (gap-2-5 §3)
+tint: [[0.778, 0.804], [0.551, 0.578]]   # ours: the twin's
+liquid: {still: 19, flowing: 65, bits: 32, flowed: 1004}   # ours: tropical water (19 with bit 5, F)
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.32             # ours: the twin's fill and size; the set's colours (F)
+  size: [8, 28]
+  hangers:
+    - {weight: 1.0, parts: [{kind: 21, colours: [0xF2CCCC, 0xC37510, 0xB0620F]}]}   # sunfest (the house group, INFERRED weak)
+sources: 0.94            # tag 10: ours: the twin's
+lights:               # tag 11
+  fill: 0.95             # ours: the twin's fill; the picks gap-2-5 §4.2
+  pick:
+    - {taglight: white_bright, weight: 1}
+# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+decor:
+  - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}
+  - {at: floor, kind: 34, value: 0x26, n: 15}
+  - {at: floor, kind: 34, value: 0x2B, n: 15}

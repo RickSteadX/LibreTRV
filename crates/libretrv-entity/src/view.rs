@@ -133,7 +133,8 @@ pub struct NamedPatch {
 /// section 3.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// Map op 1: a fresh entry at the client's defaults, then the value read into it.
+    /// Map op 1: a fresh entry at the client's defaults, then the value read into it; and a
+    /// vector's element at or past a reset (an append, [`Val::Appended`]), which is the same.
     Replace(Val),
     /// A vector's element, or map op 2: the value read into the element or entry the client
     /// holds (a missing entry is created), so it may be a partial object.
@@ -765,6 +766,40 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
                 None => return unreadable(flags),
             }
         }
+        // An append inside a changed object: the elements from its reset on, each one of them.
+        Value::VectorDelta {
+            count,
+            reset: Some(from),
+            entries,
+            ..
+        } if (*from..*count).eq(entries.iter().map(|(index, _)| *index)) => Val::Appended {
+            count: *count,
+            from: *from,
+            items: entries
+                .iter()
+                .map(|(_, item)| read(item, element, flags))
+                .collect::<Option<_>>()?,
+        },
+        // Entries made fresh (op 1 alone) or read into (op 2 alone) inside a changed object.
+        Value::IntMapDelta { entries, .. }
+            if entries
+                .iter()
+                .all(|(_, e)| matches!(e, DeltaEntry::Replace(_)))
+                || entries
+                    .iter()
+                    .all(|(_, e)| matches!(e, DeltaEntry::Update(_))) =>
+        {
+            let fresh = matches!(entries.first(), Some((_, DeltaEntry::Replace(_))));
+            let entries = entries
+                .iter()
+                .map(|(key, entry)| Some((int_key(*key), read(entry.value()?, element, flags)?)))
+                .collect::<Option<_>>()?;
+            if fresh {
+                Val::Inserted(entries)
+            } else {
+                Val::Entries(entries)
+            }
+        }
         Value::Tagged { .. }
         | Value::VectorDelta { .. }
         | Value::MapDelta { .. }
@@ -988,10 +1023,25 @@ fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Pat
     let expect = fitting(expect, value, flags);
     let element = Expect::element(expect.element);
     let (count, keyed): (u64, Vec<(u64, &DeltaEntry<'_>)>) = match value {
-        Value::VectorDelta { count, entries, .. } => {
+        Value::VectorDelta {
+            count,
+            reset,
+            entries,
+            ..
+        } => {
+            // An element at or past the reset is read into a fresh one (module docs of binfab).
+            let fresh = |index: u64| reset.is_some_and(|reset| index >= reset);
             let entries = entries
                 .iter()
-                .map(|(index, item)| Some((*index, Change::Update(read(item, element, flags)?))))
+                .map(|(index, item)| {
+                    let item = read(item, element, flags)?;
+                    let change = if fresh(*index) {
+                        Change::Replace(item)
+                    } else {
+                        Change::Update(item)
+                    };
+                    Some((*index, change))
+                })
                 .collect::<Option<_>>()?;
             return Some(Patch {
                 count: *count,

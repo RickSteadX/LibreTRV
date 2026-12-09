@@ -151,6 +151,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
     crate::clubs::logged_out(shared, &session);
     crate::friends::logged_out(shared, &session);
     crate::pvp_teams::logged_out(shared, &session);
+    crate::delves::public::logged_out(shared, &session);
 }
 
 /// A login held at a gate (`crate::signup`) until it passes ([`pass_gate`]): its claim on the

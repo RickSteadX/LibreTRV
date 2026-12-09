@@ -1,0 +1,95 @@
+# trvd's own delve rooms (D1a), carved when the owner's archive (`world.delve_rooms`) is absent: one family per
+# class, each meeting the opening contract of ground.yaml. A family is air boxes (`rooms`), openings cut from its
+# faces (`openings`, `depth` cells in), solid boxes put back (`steps`), then a lining of dirt and shell around the
+# air, path on every floor the air stands on, a dirt pedestal under each explicit tag-16 slot and the first
+# tag 14, and the anchors `picks` asks for, drawn from the carved cave. Cells are in the family's own frame,
+# 0-63 (−1 and 64 the margin).
+# Marks per value: OBSERVED (the 2026-12-08 capture, the archive of build-D1t) | ours.
+src: plan §D1a, gap-1-8 §2 and §4, gap-2-12 §1.2, gap-1-4 §2, build-D1t
+
+lining: {dirt: 4, shell: 4}      # ours, within ground.yaml's observed 3-9 and 3-7 (gap-1-4 §2)
+dirt: [1, 0x13]                  # OBSERVED the archive's fill dirt, kind 1 data 19
+shell: [26, 0x600d1c54]          # OBSERVED the shell, colour 0x0d1c54 with bits 29-30
+path: 36                         # OBSERVED
+path_shades: [[0, 719], [1, 2604], [2, 638], [3, 2143], [4, 7797], [5, 1896], [6, 549], [7, 565], [8, 9706],
+              [9, 439], [10, 424], [11, 10352], [12, 419], [13, 349], [14, 320], [15, 16027]]  # OBSERVED archive
+arch: [[29, 34], [29, 34], [29, 34], [29, 34], [30, 34], [30, 33], [31, 33]]  # OBSERVED straight_04's W face, y 28-34
+up_hole: [29, 34]                # OBSERVED the archive's U holes
+down_hole: [28, 35]              # OBSERVED the archive's D holes
+spacing: 6                       # ours: drawn anchors of one tag stand this far apart
+
+families:
+  - name: fallback_start
+    class: start
+    faces: E
+    rooms: [{min: [14, 25, 17], max: [55, 38, 46]}]           # ours: the 40×14×30 chamber, floor y 24
+    openings: [{face: E, depth: 8}]
+    # ours: two steps up to the exit's floor, y 27
+    steps: [{min: [50, 25, 26], max: [55, 25, 37]}, {min: [52, 26, 26], max: [55, 26, 37]}]
+    anchors:                                                    # OBSERVED T00 o0 (gap-2-12 §1.2)
+      - [14, 46, 27, 30]
+      - [15, 29, 25, 32]
+      - [16, 43, 28, 23]
+      - [16, 48, 30, 24]
+      - [16, 53, 32, 25]
+      - [16, 43, 27, 40]
+      - [16, 48, 29, 39]
+      - [16, 53, 31, 38]
+    picks: {9: 8, 10: 4, 11: 9}                                 # OBSERVED the start's counts (gap-2-12 §1.2)
+
+  - name: fallback_lair
+    class: lair
+    faces: W
+    rooms: [{min: [4, 7, 4], max: [58, 36, 58]}]               # ours: the bowl, floor y 6
+    openings: [{face: W, depth: 6}]
+    steps: [{min: [4, 7, 26], max: [10, 27, 37]}]              # ours: the ledge under the entrance
+    anchors:                                                    # OBSERVED T01 o0 (gap-2-12 §1.2)
+      - [14, 33, 7, 33]
+      - [14, 50, 8, 32]
+      - [15, 16, 7, 32]
+      - [16, 7, 29, 29]
+      - [16, 6, 15, 56]
+      - [16, 12, 14, 48]
+      - [16, 10, 13, 57]
+      - [16, 16, 12, 51]
+    picks: {9: 7, 10: 4, 11: 59}                                # OBSERVED the lair's counts
+
+  - name: fallback_straight
+    class: straight
+    faces: EW
+    rooms: [{min: [13, 28, 26], max: [50, 37, 37]}]            # ours: a 12-wide cave
+    openings: [{face: W, depth: 14}, {face: E, depth: 14}]
+    anchors: [[15, 31, 28, 31]]                                 # ours: the room point over the path
+    picks: {9: 5, 10: 4, 11: 7, 16: 4}                          # OBSERVED the medians of gap-2-12 §1.2
+
+  - name: fallback_turn
+    class: turn
+    faces: SW
+    rooms: [{min: [20, 28, 20], max: [43, 37, 43]}]
+    openings: [{face: W, depth: 22}, {face: S, depth: 22}]
+    anchors: [[15, 31, 28, 31]]
+    picks: {9: 5, 10: 4, 11: 7, 16: 4}
+
+  - name: fallback_down_exit
+    class: down_exit
+    faces: WD
+    rooms: [{min: [18, 28, 18], max: [45, 37, 45]}]
+    openings: [{face: W, depth: 20}, {face: D, depth: 28}]
+    anchors: [[15, 22, 28, 31]]                                 # ours: off the hole, its square on the floor
+    picks: {9: 5, 10: 4, 11: 7, 16: 4}
+
+  - name: fallback_down_entry
+    class: down_entry
+    faces: EU
+    rooms: [{min: [18, 28, 18], max: [45, 37, 45]}]
+    openings: [{face: U, depth: 26}, {face: E, depth: 20}]
+    anchors: [[15, 24, 28, 31]]
+    picks: {9: 5, 10: 4, 11: 7, 16: 4}
+
+  - name: fallback_shaft                                        # ours: the walk may go down twice (plan names 6)
+    class: shaft
+    faces: UD
+    rooms: [{min: [18, 28, 18], max: [45, 39, 45]}]
+    openings: [{face: U, depth: 24}, {face: D, depth: 28}]
+    anchors: [[15, 22, 28, 31]]
+    picks: {9: 5, 10: 4, 11: 7, 16: 3}

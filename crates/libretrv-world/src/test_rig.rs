@@ -132,6 +132,8 @@ pub(crate) fn hearing(applies: Applies) -> Trigger {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        on_ally_death: false,
+        on_aggro: false,
         on_kill: false,
         dead_tag: String::new(),
         on_fell: false,

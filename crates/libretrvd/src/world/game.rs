@@ -814,6 +814,12 @@ async fn enter(
             .player_loaded_messages(&context),
     )
     .await?;
+    // A delve's own 0x2F0, the frame after WORLD_LOCAL_PLAYER_LOADED (gap-1-9 §3).
+    let touch =
+        crate::delves::entry_touch(shared, player.instance, player.account, player.entity.0);
+    if let Some(touch) = touch {
+        conn.send(&touch).await?;
+    }
     // The local player exists now: its clubs go on the AS, its friends see where it is.
     if let Some(session) = player.shared.registry.in_world(player.account) {
         crate::clubs::entered_world(shared, &session);
@@ -1031,6 +1037,13 @@ async fn net_event(
                 && net_event::OBJECTIVE_EVENTS.contains(&asked) =>
         {
             objective_event(player, entry, &event, &name);
+            Ok(())
+        }
+        asked
+            if event.event_constant == Some(protocol::delves::gateway::QUEUE_EVENTS)
+                && protocol::delves::gateway::EVENTS.contains(&asked) =>
+        {
+            gateway_event(player, entry, &event, &name);
             Ok(())
         }
         net_event::BANISH_NPC
@@ -2203,6 +2216,21 @@ fn starter_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
             world.count_refused(&refusal);
             info!(%refusal, "a starter class pick was refused");
         }
+    });
+}
+
+/// A Delve Gateway's request (`UpdateDepth`, `OnReady`, `OnRush`; `world::host::delves::gateway`),
+/// to the world host.
+fn gateway_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "gateway request before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let asked = event.event_name.clone();
+    _ = player.instance.host.post_world(move |_, world| {
+        world.gateway_event(session, &asked, &params, std::time::Instant::now());
     });
 }
 

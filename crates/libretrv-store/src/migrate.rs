@@ -72,6 +72,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(44, "0044_codes.sql"),
     migration!(45, "0045_club_world_text_id.sql"),
     migration!(46, "0046_contest_standings.sql"),
+    migration!(47, "0047_delve_world.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -436,6 +437,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(conn.last_insert_rowid(), 3, "id 2 went with its run");
+    }
+
+    /// 0047 widens the kinds with 'delve' and keeps the likes, which would cascade on the drop.
+    #[test]
+    fn a_store_of_46_keeps_its_likes_and_takes_delve_worlds() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 46) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO accounts (glyph_account_id, created_at) VALUES ('test-glyph-0047', '2026-12-08T00:00:00Z');
+             INSERT INTO worlds (name, kind, created_at, overflow) VALUES ('zq-club', 'club', '2026-12-08T00:00:00Z', 1);
+             INSERT INTO world_likes (account_id, world_id, liked_at) VALUES (1, 1, 7);",
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let kept =
+            "SELECT (SELECT count(*) FROM world_likes), (SELECT overflow FROM worlds WHERE id = 1)";
+        let kept = conn.query_row(kept, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        assert_eq!(kept.unwrap(), (1i64, 1i64));
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('zq-delve', 'delve', '2026-12-08T00:00:00Z')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

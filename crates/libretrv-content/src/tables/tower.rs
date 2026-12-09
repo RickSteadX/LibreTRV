@@ -5,8 +5,9 @@
 //! the boss's name key}], 2: its difficulties, Normal, Hard and Ultra}`, each difficulty `{0: the
 //! flux, 1: a level, 2: [], 3: [a world tag], 4: a level, 5: a leaderboard icon, 6: a portrait}`.
 //! INFERRED: field 0 is what opening the floor costs, fields 1 and 4 are zone levels, and the
-//! world tag is the one the Titans' abilities check. The root's field 1, rewards that name
-//! Delve-era items (INFERRED a later tower's), is not read.
+//! world tag is the one the Titans' abilities check. The root's field 1 maps a delve vault's index
+//! in its week, 0 to 5, to `{0: [{0: [{0: count, 1: item}…]}, {0: []}, {0: []}]}`: the vault's fixed
+//! part, the first list's items (FACT the file; OBSERVED rows 0-2 item for item, gap-2-8 §6.1).
 
 use serde::Serialize;
 
@@ -43,6 +44,8 @@ pub struct FloorSet {
 pub struct FloorSets {
     /// The sets in key order.
     pub sets: Vec<FloorSet>,
+    /// Field 1: a delve vault's fixed part by its index in the week, each item with its count.
+    pub vaults: Vec<Vec<(String, i64)>>,
 }
 
 /// The object of a vector element or map value, of one section or the first of several.
@@ -69,6 +72,28 @@ fn level(entry: &Object<'_>) -> FloorLevel {
             .filter_map(|tag| Some(tag.as_str()?.to_owned()))
             .collect(),
     }
+}
+
+/// The root's field 1 (module docs): each index's first list, in key order.
+fn vaults(root: &Object<'_>) -> Vec<Vec<(String, i64)>> {
+    let Some(Value::Map { entries, .. }) = root.get(1) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<&(u64, Value<'_>)> = entries.iter().collect();
+    entries.sort_by_key(|(key, _)| *key);
+    let row = |value: &Value<'_>| {
+        let lists = object(value)
+            .and_then(|row| row.items(0))
+            .unwrap_or_default();
+        let first = lists.first().and_then(object);
+        let items = first.and_then(|first| first.items(0)).unwrap_or_default();
+        let item = |item: &Value<'_>| {
+            let item = object(item)?;
+            Some((item.str(1)?.to_owned(), item.get(0)?.as_zigzag()?))
+        };
+        items.iter().filter_map(item).collect()
+    };
+    entries.into_iter().map(|(_, value)| row(value)).collect()
 }
 
 impl FloorSets {
@@ -100,7 +125,10 @@ impl FloorSets {
                 }
             })
             .collect();
-        Some(Self { sets })
+        Some(Self {
+            sets,
+            vaults: doc.root().map(vaults).unwrap_or_default(),
+        })
     }
 
     /// Reads [`FLOOR_SETS_PATH`]; no set when the file does not parse.

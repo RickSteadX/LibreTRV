@@ -463,7 +463,7 @@ impl WorldHost {
             return Vec::new();
         };
         let open = !self.protection(world);
-        positions
+        let mut cells: Vec<([i32; 3], Cell)> = positions
             .iter()
             .filter_map(|&pos| {
                 let cell = instance.cell_at(build::block_pos(pos), open);
@@ -472,7 +472,12 @@ impl WorldHost {
                 }
                 cell.map(|cell| (pos, cell))
             })
-            .collect()
+            .collect();
+        // A delve's dug cells take their light from their neighbours (gap-2-12 §3).
+        if instance.delve().is_some() {
+            libretrv_world::delves::ground::cells::light_dug(instance, &mut cells);
+        }
+        cells
     }
 
     /// The block changes that show `positions` of `world` to the player of `to` as the world holds

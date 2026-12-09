@@ -1,0 +1,34 @@
+# BeeHive: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
+# sets from the install (F) or ours; every value is ours unless marked.
+src: gap-2-5 §3-4 (ours on the twin Pirate)
+key: BeeHive
+dressing: placeholder
+twin: Pirate
+colour: 0x393426          # ours: the memento's darkest theme colour (gap-2-5 §3)
+tint: [[0.778, 0.804], [0.551, 0.578]]   # ours: the twin's
+liquid: {still: 80, flowing: 81, bits: 32, flowed: 0}   # ours: honey (80 with bit 5, F) stands as data/liquids.yaml says, so it lays no flow
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.32             # ours: the twin's fill and size; the set's colours (F)
+  size: [8, 28]
+  hangers:
+    - {weight: 1.0, parts: [{kind: 56, colours: [0xE9C454, 0xDCB239], rot: 6, high: 1}, {kind: 21, colours: [0x544517, 0x604F1B]}]}   # beehive (memento colours)
+sources: 0.94            # tag 10: ours: the twin's
+lights:               # tag 11
+  fill: 0.95             # ours: the twin's fill; the picks gap-2-5 §4.2
+  pick:
+    - {taglight: yellow, weight: 1}
+    - {taglight: white_dim, weight: 1}
+# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+decor:
+  - {at: floor, kind: 63, plant: geode_cave_honeyhex, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_queentrumpets, n: 13}
+  - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 13}
+  - {at: floor, kind: 34, value: 0x48, n: 15}
+  - {at: floor, kind: 34, value: 0x49, n: 15}
+  - {at: wall, kind: 34, value: 0x4A, rot: 1, n: 15}
+  - {at: wall, kind: 34, value: 0x4B, rot: 1, n: 15}
+  - {at: wall, kind: 34, value: 0x4C, rot: 1, n: 15}
+  - {at: ceiling, kind: 34, value: 0x4D, n: 15}
+  - {at: ceiling, kind: 34, value: 0x4E, n: 15}
+  - {at: ceiling, kind: 107, prefab: block/particles/env_delve_bees, n: 30}

@@ -91,6 +91,7 @@ pub mod custom_items;
 pub mod dark_hearts;
 pub mod data;
 pub mod deconstruct;
+pub mod delves;
 pub mod drops;
 pub mod dungeon_reach;
 pub mod dungeon_runs;
@@ -200,7 +201,7 @@ pub use edits::FlushPolicy;
 pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{
-    BlockChange, Dressed, EntityId, EntityIds, GrownHit, Outgoing, PlayerView, SessionId,
+    BlockChange, Dressed, EntityId, EntityIds, GrownHit, IdRun, Outgoing, PlayerView, SessionId,
     Tombstone, WorldEvent,
 };
 pub use forge::{ForgeRefusal, UpgradeRequest};

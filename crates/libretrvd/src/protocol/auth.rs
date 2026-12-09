@@ -161,7 +161,13 @@ pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
         WorldKind::Minigame => Some(14),
         WorldKind::VaultClub => Some(15),
         WorldKind::Cornerstone | WorldKind::Tutorial => None,
+        WorldKind::Delve => u32::try_from(delve_data().world.world.wire).ok(),
     }
+}
+
+/// The delve data (data/delves/), whose world.yaml gives a delve's kind and `NM_WORLD_INFO`.
+fn delve_data() -> &'static libretrv_world::delves::DelveData {
+    libretrv_world::delves::DelveData::builtin()
 }
 
 /// The world address as one `<host>:<port>` string: S1 shows `trove-pc-live-eu-game-5.trovegame.com:37041`
@@ -180,14 +186,17 @@ pub fn world_address(host: &str, port: u16) -> String {
 /// (the Sky Realm), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
 /// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep); f7 is 10 in
 /// a coin game's world and 60 in a club's (OBSERVED, its f6 left out as for the two new clubs'
-/// worlds, 3 of the 4 club assignments).
+/// worlds, 3 of the 4 club assignments); a delve's `{4: 17, 5: 3, 7: 8}`, no f6 (OBSERVED 4 of 4,
+/// data/delves/world.yaml).
 #[must_use]
 pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
+    let (delve_f5, delve_f7) = super::delves::entry::world_info_fields(&delve_data().world);
     wire::NmWorldInfo {
         address: world_address(&info.host, info.port),
         world_id: Some(info.world_id),
         unknown_3: WORLD_INFO_FIELD_3.to_owned(),
         world_kind: world_kind_number(info.kind),
+        unknown_5: (info.kind == WorldKind::Delve).then_some(delve_f5),
         unknown_6: match info.kind {
             WorldKind::Hub | WorldKind::GeodeHub => Some(WORLD_INFO_HUB_FIELD_6),
             WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
@@ -196,6 +205,7 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         unknown_7: Some(match info.kind {
             WorldKind::Minigame => WORLD_INFO_MINIGAME_FIELD_7,
             WorldKind::Club | WorldKind::VaultClub => WORLD_INFO_CLUB_FIELD_7,
+            WorldKind::Delve => delve_f7,
             _ => WORLD_INFO_FIELD_7,
         }),
         ..wire::NmWorldInfo::default()

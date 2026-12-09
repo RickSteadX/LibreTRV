@@ -164,6 +164,11 @@ impl Instance {
         Arc::clone(&lock(&self.entry))
     }
 
+    /// The players who enter from now on get `entry` (a delve's, `crate::world::host::delves`).
+    pub(crate) fn set_entry(&self, entry: content::HubEntry) {
+        *lock(&self.entry) = Arc::new(entry);
+    }
+
     /// The world made anew (an admin's `world.regen`): `world`'s row with its new seed, whose
     /// players appear on `spawn`; the players who enter from now on get the entry made from it.
     pub(crate) fn remake(
@@ -478,9 +483,13 @@ impl WorldManager {
                     | WorldKind::Minigame
                     | WorldKind::GeodeHub
                     | WorldKind::Tutorial
+                    | WorldKind::Delve
             );
         let portal_key = match world.kind {
             WorldKind::GeodeHub => crate::protocol::GEODE_PORTAL_KEY.to_owned(),
+            // A delve's transfer names its enter key (OBSERVED `geode_delve`), whatever entry it
+            // holds before `crate::world::host::delves::install` gives it its own.
+            WorldKind::Delve => crate::world::host::delves::data().world.enter_key.clone(),
             _ => entry
                 .descriptor()
                 .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))

@@ -217,41 +217,48 @@ impl WorldHost {
     /// given to everyone each credits (module docs): its stars and their
     /// fills, its tome charge, then the hidden claims that now fit.
     pub(super) fn chest_rewards(&mut self, store: &mut Store, chests: &[BrokenChest]) {
+        for &(by, role, at, _) in chests {
+            for session in self.registry.chest_credited(by, at) {
+                self.chest_reward(store, session, role);
+            }
+        }
+    }
+
+    /// The rewards of a quest chest of `role` that credits `session`'s player, or of a delve
+    /// tier's end (`ChestRole::DelveTier`, `super::delves::records`): counted, then its stars and
+    /// their fills, its tome charge and the hidden claims that now fit.
+    pub(super) fn chest_reward(&mut self, store: &mut Store, session: SessionId, role: ChestRole) {
         let Some(ends) = self.star_day() else {
             return;
         };
         let week = self.tome_week();
         let data = RewardsData::builtin();
-        for &(by, role, at, _) in chests {
-            for session in self.registry.chest_credited(by, at) {
-                self.count_chest(session, role);
-                let bars = [self.tome_on_bar(session), self.auto_use_worn(session)];
-                let Some(member) = self.members.get(&session) else {
-                    continue;
-                };
-                // A bar that did not read gives nothing; a full one fills, if it did not, and so
-                // does a full tome or auto-use item.
-                let gained = member.star_bar.as_ref().and_then(|before| {
-                    let mut after = before.clone().on(ends, None);
-                    let tomes = member.tomes.clone().map(|tomes| tomes.on(week));
-                    let takes = |bar: &OnBar| tomes.as_ref().is_some_and(|t| bar.takes_charge(t));
-                    let charge = after.gain(role, data, bars.iter().flatten().any(takes));
-                    let (charged, fills) = tome_gain(&bars, tomes, charge);
-                    let full = after.stars >= STAR_BAR_GOAL && after.fills < STAR_BAR_FILLS;
-                    let changed = after != *before || charged != member.tomes;
-                    (changed || full || !fills.is_empty()).then_some(Gained {
-                        bar: after,
-                        tomes: charged,
-                        fills,
-                    })
-                });
-                let charges = data.chests.get(&role).is_some_and(|row| row.charge > 0);
-                let [tome, _] = &bars;
-                let nag = charges && tome.as_ref().is_some_and(|tome| tome.asleep);
-                if gained.is_some() || member.hidden || nag {
-                    self.reward_chest(store, session, gained, nag);
-                }
-            }
+        self.count_chest(session, role);
+        let bars = [self.tome_on_bar(session), self.auto_use_worn(session)];
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        // A bar that did not read gives nothing; a full one fills, if it did not, and so
+        // does a full tome or auto-use item.
+        let gained = member.star_bar.as_ref().and_then(|before| {
+            let mut after = before.clone().on(ends, None);
+            let tomes = member.tomes.clone().map(|tomes| tomes.on(week));
+            let takes = |bar: &OnBar| tomes.as_ref().is_some_and(|t| bar.takes_charge(t));
+            let charge = after.gain(role, data, bars.iter().flatten().any(takes));
+            let (charged, fills) = tome_gain(&bars, tomes, charge);
+            let full = after.stars >= STAR_BAR_GOAL && after.fills < STAR_BAR_FILLS;
+            let changed = after != *before || charged != member.tomes;
+            (changed || full || !fills.is_empty()).then_some(Gained {
+                bar: after,
+                tomes: charged,
+                fills,
+            })
+        });
+        let charges = data.chests.get(&role).is_some_and(|row| row.charge > 0);
+        let [tome, _] = &bars;
+        let nag = charges && tome.as_ref().is_some_and(|tome| tome.asleep);
+        if gained.is_some() || member.hidden || nag {
+            self.reward_chest(store, session, gained, nag);
         }
     }
 

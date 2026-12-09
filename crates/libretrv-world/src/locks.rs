@@ -18,6 +18,11 @@
 //!   world is shown by its new entity (ours).
 //! - Through, the member is told its floor's souls, which the host gives at the vault on
 //!   their first `souls_per_week` openings of the week for the floor and difficulty ([`Souls`]).
+//!
+//! A delve's Shadowy Soul Vault is such a lock (`Instance::lock_delve_vault`, D6a): its kit is the
+//! delve data's, it takes the key and shows its member through at once at the answer (OBSERVED one
+//! 0x172 update, the key out of the bag, +0.22 s), and its loot is the delve's
+//! (`crate::delves::vault`), which spawns the key loot itself.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -174,6 +179,10 @@ pub(crate) struct Vault {
     kit: VaultKit,
     members: Vec<(AccountId, EntityId)>,
     openings: Vec<Opening>,
+    /// A delve's (module docs).
+    delve: bool,
+    /// The power rank a member needs to use a key on it: a delve's zone's, 0 for none.
+    rank: i64,
 }
 
 impl Vault {
@@ -204,6 +213,9 @@ struct Opening {
 /// A member through a vault: its loot is the registry's to drop, the key taken (with the quick
 /// slots as the store keeps them, when they changed) its to note, the souls its to tell.
 pub(crate) struct Opened {
+    pub(crate) vault: EntityId,
+    /// A delve's vault's (module docs): its loot is the delve's.
+    pub(crate) delve: bool,
     pub(crate) session: SessionId,
     pub(crate) owner: EntityId,
     pub(crate) account: AccountId,
@@ -238,6 +250,38 @@ impl Instance {
             kit,
             members,
             openings,
+            delve: false,
+            rank: 0,
+        };
+        self.runs.vaults.insert(vault, held);
+    }
+
+    /// Locks the delve vault `vault`, just spawned, with `kit` for the players present (module
+    /// docs): its prefab's keys beside the kit's; a member below power rank `rank` uses no key on
+    /// it, which so stays in its bag.
+    pub(crate) fn lock_delve_vault(
+        &mut self,
+        vault: EntityId,
+        mut kit: VaultKit,
+        (prefab, rank): (&str, i64),
+    ) {
+        let content = self.content();
+        let own = content
+            .prefabs
+            .get(prefab)
+            .map(|prefab| prefab.keys.clone());
+        kit.lock.keys.splice(0..0, own.unwrap_or_default());
+        let present = self.sim.players.values();
+        let members: Vec<(AccountId, EntityId)> = present
+            .map(|player| (player.account, player.entity))
+            .collect();
+        kit.lock.reserved = members.iter().map(|&(_, member)| member).collect();
+        let held = Vault {
+            kit,
+            members,
+            openings: Vec::new(),
+            delve: true,
+            rank,
         };
         self.runs.vaults.insert(vault, held);
     }
@@ -287,6 +331,7 @@ impl Instance {
             return false;
         };
         let (key, member, at) = (&slot.item.prefab, player.entity, player.position);
+        let power = player.stats.power_rank();
         let channel = self.content().items.get(key).and_then(|def| def.channel);
         let channel = Duration::from_secs_f64(channel.unwrap_or(0.0).clamp(0.0, MAX_CHANNEL));
         let place = &self.sim.ents.place;
@@ -301,6 +346,7 @@ impl Instance {
                 .iter()
                 .any(|taken| taken.eq_ignore_ascii_case(key));
             near && takes
+                && power >= held.rank
                 && lock.reserved.contains(&member)
                 && held.openings.iter().all(|opening| opening.member != member)
         });
@@ -353,7 +399,13 @@ impl Instance {
                     lock.opening.retain(|&(opener, _)| opener != member);
                     continue;
                 };
-                if now < opening.began + opening.channel {
+                // A delve's goes through at the answer (module docs).
+                let hold = if held.delve {
+                    held.kit.answer
+                } else {
+                    opening.channel
+                };
+                if now < opening.began + hold {
                     let shown = lock.opening.iter().any(|&(opener, _)| opener == member);
                     if now >= opening.began + held.kit.answer && !shown {
                         lock.opening.push((member, opening.began));
@@ -371,6 +423,8 @@ impl Instance {
                     let quick_slots = (!taken.quick_slots.is_empty())
                         .then(|| player.inventory.quick_slots_json());
                     through.push(Opened {
+                        vault,
+                        delve: held.delve,
                         session: opening.session,
                         owner: member,
                         account: player.account,
@@ -390,7 +444,7 @@ impl Instance {
                 told.extend(self.sim.to_all(&WorldEvent::LockChanged { vault, lock }));
             }
         }
-        for opened in &through {
+        for opened in through.iter().filter(|opened| !opened.delve) {
             let item = WorldEvent::LootItemSpawned {
                 entity: self.sim.ids.next(),
                 prefab: opened.loot.clone(),

@@ -309,3 +309,21 @@ item_consumable_donation_auto_fishing_progression_coin: [{items: {item/currency/
 # boxes' drop tag): one Master Angler's Fishing Net (WIKI the weekly recipes give a net), the bound one as the box is
 # bound (ours).
 item_lootbox_weekly_fishing_net: [{items: {item/fishing/nets/all_liquids_all_pools/net_notrade: [1, 1]}}]
+# A delve path mob's (npc/delve/path/*, FACT the tag on all of them): a single Inert Geode in a share of its kills,
+# each looter its own roll. OBSERVED the share of kill frames that held one (gap-2-8 §5): 11 % at zone 1, 32 % at 7,
+# 43 % at 12, 44 % at 13; ours the zones between, linear, and 44 % past 13. The delve's chests and vault are
+# data/delves/loot.yaml's, its trophies there too.
+delveLootCommon:
+  - {zones: [0, 1], chance: 11, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [2, 2], chance: 14.5, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [3, 3], chance: 18, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [4, 4], chance: 21.5, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [5, 5], chance: 25, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [6, 6], chance: 28.5, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [7, 7], chance: 32, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [8, 8], chance: 34.2, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [9, 9], chance: 36.4, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [10, 10], chance: 38.6, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [11, 11], chance: 40.8, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [12, 12], chance: 43, items: {item/currency/delve_basic: [1, 1]}}
+  - {zones: [13, 15], chance: 44, items: {item/currency/delve_basic: [1, 1]}}

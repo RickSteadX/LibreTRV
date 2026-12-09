@@ -186,6 +186,7 @@ fn tower(rooms: usize) -> Arc<Tower> {
     });
     let sets = FloorSets {
         sets: sets.collect(),
+        ..FloorSets::default()
     };
     // A Pinnacle's or the lobby's kit keeps its own name, so that a run names its Pinnacle's zone.
     let rooted = |rooted: &Rooted| Ok(room(&rooted.kit));

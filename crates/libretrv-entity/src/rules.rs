@@ -46,9 +46,10 @@ pub struct Violation {
     pub detail: String,
 }
 
-/// The stats the client computes from a 0x0E body for world context `world_bits` (1 in the hub):
-/// all 47, or `None` when the body does not parse or has no base array.
-fn computed_stats(body: &[u8], world_bits: u32) -> Option<[f32; STATS]> {
+/// The stats the client computes from a 0x0E body for world context `world_bits` (1 in the hub)
+/// at the Delve depth `depth` (`None` outside a Delve world): all 47, or `None` when the body does
+/// not parse or has no base array.
+fn computed_stats(body: &[u8], world_bits: u32, depth: Option<i64>) -> Option<[f32; STATS]> {
     let doc = binfab::parse_sections(body);
     if !doc.is_complete() {
         return None;
@@ -90,13 +91,14 @@ fn computed_stats(body: &[u8], world_bits: u32) -> Option<[f32; STATS]> {
         let (mut floor, mut ceiling, mut set) = (f32::MIN, f32::MAX, None::<f32>);
         for m in mine {
             let stage = if m.flags & 0x40 == 0 { &mut a } else { &mut b };
+            let amount = m.amount(depth);
             match m.op {
-                0 => stage.sum += m.amount,
-                1 => stage.add += m.amount,
-                2 => set = Some(set.map_or(m.amount, |s: f32| s.min(m.amount))),
-                4 => stage.mul *= m.amount,
-                5 => floor = floor.max(m.amount),
-                6 => ceiling = ceiling.min(m.amount),
+                0 => stage.sum += amount,
+                1 => stage.add += amount,
+                2 => set = Some(set.map_or(amount, |s: f32| s.min(amount))),
+                4 => stage.mul *= amount,
+                5 => floor = floor.max(amount),
+                6 => ceiling = ceiling.min(amount),
                 _ => {}
             }
         }
@@ -132,13 +134,17 @@ impl Stage {
     }
 }
 
-/// A `ModData` (f0 stat, f1 operation, f2 amount, f3 label, f5 flags default 3, f8 an added amount).
+/// A `ModData` (f0 stat, f1 operation, f2 amount, f3 label, f5 flags default 3, f6 the depth
+/// factor, f7 1 to scale by depth, f8 an added amount).
 struct Modifier<'a> {
     stat: i64,
     op: i64,
     amount: f32,
     label: &'a [u8],
     flags: u32,
+    depth_factor: f32,
+    depth_mode: i64,
+    added: f32,
 }
 
 impl<'a> Modifier<'a> {
@@ -155,15 +161,31 @@ impl<'a> Modifier<'a> {
         Some(Self {
             stat: object.get(0).and_then(Value::as_zigzag).unwrap_or(0),
             op: object.get(1).and_then(Value::as_zigzag).unwrap_or(0),
-            // Outside a Delve world the scale is 1 (FUN_1408f27f0).
-            amount: float(2) + float(8),
+            amount: float(2),
             label: object.get(3).and_then(Value::as_bytes).unwrap_or_default(),
             flags: object
                 .get(5)
                 .and_then(Value::as_zigzag)
                 .and_then(|f| u32::try_from(f).ok())
                 .unwrap_or(3),
+            depth_factor: float(6),
+            depth_mode: object.get(7).and_then(Value::as_zigzag).unwrap_or(0),
+            added: float(8),
         })
+    }
+
+    /// What it counts at the Delve depth `depth`: f2 × the depth scale + f8, the scale 1 outside
+    /// a Delve world and for an f7 other than 1, else `(depth × f6)²` within 1e9 (`FUN_1408f27f0`;
+    /// a creature's larger bound for stat 2 is not an own player's).
+    fn amount(&self, depth: Option<i64>) -> f32 {
+        let scale = match depth.filter(|_| self.depth_mode == 1) {
+            Some(depth) => {
+                let scale = depth as f32 * self.depth_factor;
+                (scale * scale).min(CLAMP)
+            }
+            None => 1.0,
+        };
+        self.amount * scale + self.added
     }
 
     /// Whether the modifier counts in this context (alive-and-stats.md section 3.2, step 3).
@@ -195,7 +217,7 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
     // Stats and health.
     let stats = entity
         .component(0x0e)
-        .and_then(|body| computed_stats(body, HUB_CONTEXT));
+        .and_then(|body| computed_stats(body, HUB_CONTEXT, None));
     let Some(stats) = stats else {
         fail(
             "stats",
@@ -396,7 +418,8 @@ mod tests {
 
     #[test]
     fn the_recompute_follows_the_client() {
-        let max = |body: &Body| computed_stats(&body.encode(), HUB_CONTEXT).unwrap()[MAX_HEALTH];
+        let max =
+            |body: &Body| computed_stats(&body.encode(), HUB_CONTEXT, None).unwrap()[MAX_HEALTH];
         assert_eq!(max(&stats(1000.0, Vec::new())), 1000.0);
         // (base + Add) × Multiply × (1 + ΣMultiplySum)
         let mods = vec![
@@ -419,6 +442,20 @@ mod tests {
                 vec![(0, labelled(1, 500.0)), (1, labelled(3, 0.0))]
             )),
             1000.0
+        );
+        // Under Pressure's HealthRegen, f2 −1 × (depth × 4)² + 404,500 at f7 1, in a Delve world:
+        // 244,500 at depth 100, −5,100 at 160; outside one, f2 + f8.
+        let pressure = modifier(4, 1, -1.0)
+            .with(6, Val::F32(4.0))
+            .with(7, Val::Int(1))
+            .with(8, Val::F32(404_500.0));
+        let regen = |depth| {
+            let body = stats(1000.0, vec![(0, pressure.clone())]).encode();
+            computed_stats(&body, HUB_CONTEXT, depth).unwrap()[4]
+        };
+        assert_eq!(
+            [regen(Some(100)), regen(Some(160)), regen(None)],
+            [244_500.0, -5_100.0, 404_499.0]
         );
     }
 

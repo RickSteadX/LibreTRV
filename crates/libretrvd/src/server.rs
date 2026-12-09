@@ -360,6 +360,7 @@ pub struct ServerBuilder {
     hub_plaza: Option<crate::world::columns::HubPlaza>,
     sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
     spawn_shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
+    delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     backups: crate::moderation::BackupPlan,
@@ -374,6 +375,12 @@ pub struct ServerBuilder {
     pub(crate) chaos_forge_event: bool,
     /// `world.snap_back`: an impossible teleport is put back; off unless the config says so.
     pub(crate) snap_back: bool,
+    /// `world.delves`: the players reach the Delves (`crate::delves`); off unless the config says
+    /// so.
+    pub(crate) delves: bool,
+    /// The Delve Gateways served, read from the install with `world.content: install`
+    /// (`crate::delves::private`); none otherwise.
+    pub(crate) gateway_kinds: Arc<crate::delves::private::GatewayKinds>,
     contests: bool,
     world_lifetime: Option<Duration>,
     world_idle_stop: Option<Duration>,
@@ -468,6 +475,7 @@ impl ServerBuilder {
             hub_plaza: None,
             sky_marker: None,
             spawn_shrines: None,
+            delve_rooms: None,
             tower: None,
             adventure_stream: MapStreamSettings::default(),
             backups: crate::moderation::BackupPlan::default(),
@@ -479,6 +487,8 @@ impl ServerBuilder {
             shed_on_rest: false,
             chaos_forge_event: false,
             snap_back: false,
+            delves: false,
+            gateway_kinds: Arc::default(),
             contests: true,
             world_lifetime: None,
             world_idle_stop: None,
@@ -575,6 +585,11 @@ impl ServerBuilder {
         builder.shed_on_rest = config.world.shed_on_rest;
         builder.chaos_forge_event = config.world.chaos_forge_event;
         builder.snap_back = config.world.snap_back;
+        builder.delves = config.world.delves;
+        if config.world.delves && config.world.content == ContentSource::Install {
+            let kinds = crate::delves::private::GatewayKinds::from_install(&config.install.path);
+            builder.gateway_kinds = Arc::new(kinds);
+        }
         builder.contests = config.leaderboards.contests;
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
@@ -863,6 +878,18 @@ impl ServerBuilder {
         pads: Arc<libretrv_world::adventure::shrines::ShrinePads>,
     ) -> Self {
         self.spawn_shrines = Some(pads);
+        self
+    }
+
+    /// The delves' room templates (for the binary, `world.delve_rooms`'s archive,
+    /// `crate::startup::load_delves`); none by default, and the delves stand on trvd's own rooms
+    /// (`libretrv_world::delves::ground::fallback`).
+    #[must_use]
+    pub fn delve_rooms(
+        mut self,
+        rooms: Arc<libretrv_world::delves::ground::templates::Rooms>,
+    ) -> Self {
+        self.delve_rooms = Some(rooms);
         self
     }
 
@@ -1427,6 +1454,7 @@ impl ServerBuilder {
             }),
             marker: self.sky_marker.clone(),
             shrines: self.spawn_shrines.clone(),
+            delve_rooms: self.delve_rooms.clone(),
             calendar: Arc::clone(&self.calendar),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
@@ -1436,6 +1464,9 @@ impl ServerBuilder {
         };
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+        let (delve_desk, delves_asked) =
+            crate::delves::Desk::new(self.delves, Arc::clone(&self.gateway_kinds));
+        let delve_sign = delve_desk.sign_link();
         let (trips, trips_asked) = tokio::sync::mpsc::unbounded_channel();
         let (club_posts, club_posts_asked) = tokio::sync::mpsc::unbounded_channel();
         let (club_news, club_news_heard) = tokio::sync::mpsc::unbounded_channel();
@@ -1510,6 +1541,8 @@ impl ServerBuilder {
             live_events,
             minigames: minigames.clone(),
             telemetry: Arc::clone(&telemetry),
+            delve_sign,
+            delves: delve_desk.link(),
         };
         let checkpoints = db_path.clone();
         let threads = WorldThreads::new(db_path, recipe.clone());
@@ -1706,6 +1739,7 @@ impl ServerBuilder {
             catalog,
             blueprints: self.blueprints.clone(),
             tower: self.tower.clone().map(crate::tower::Desk::new),
+            delves: delve_desk,
             clubs: crate::clubs::Clubs::new(clubs),
             puppets: crate::world::puppets::Puppets::default(),
             counted: Counted::default(),
@@ -1767,6 +1801,7 @@ impl ServerBuilder {
         }
         crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
+        crate::delves::serve(&shared, delves_asked);
         crate::travel::serve_trips(&shared, trips_asked);
         crate::clubs::serve_posts(&shared, club_posts_asked);
         crate::clubs::serve_fixture_news(&shared, club_news_heard);
@@ -2044,6 +2079,8 @@ pub(crate) struct Shared {
     pub(crate) blueprints: Option<Arc<Blueprints>>,
     /// The Shadow Tower trvd serves (`crate::tower`).
     pub(crate) tower: Option<crate::tower::Desk>,
+    /// The Delves' desk (`crate::delves`).
+    pub(crate) delves: crate::delves::Desk,
     /// The clubs and their requests (`crate::clubs`).
     pub(crate) clubs: crate::clubs::Clubs,
     /// Players trvd runs itself, for tests (`crate::world::puppets`).

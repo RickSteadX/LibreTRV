@@ -1,0 +1,50 @@
+# SaurianSwamp: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T64. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
+src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+key: SaurianSwamp
+dressing: observed
+colour: 0x2E2C29          # OBSERVED the chunk colour (its varint is RGB << 8)
+tint: [[0.458, 0.534], [0.950, 0.984]]   # OBSERVED the two fields' ranges
+liquid: {still: 95, flowing: 96, bits: 0, flowed: 962}   # OBSERVED milk 95/96: 40 still, 962 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.21             # OBSERVED 18 of 87; ~46 cells a stamp
+  size: [20, 70]
+  hangers:
+    - {weight: 0.43, parts: [{kind: 21, colours: [0xDEDBD3, 0xEFECE6, 0xC4C2BC]}]}   # OBSERVED colours: dino_bones
+    - {weight: 0.31, parts: [{kind: 21, colours: [0x344338, 0x635B54, 0x5B544E, 0x6A625A]}]}   # OBSERVED colours: dino_branches
+    - {weight: 0.26, parts: [{kind: 21, colours: [0x306A2F, 0x388337]}]}   # OBSERVED colours: dino_liana
+sources: 0.8            # tag 10: OBSERVED 40 of 50
+lights:               # tag 11
+  fill: 0.74             # OBSERVED 121 of 163
+  pick:
+    - {taglight: white_dim, weight: 69}
+    - {taglight: green, weight: 52}
+# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+decor:
+  - {at: wall, kind: 34, value: 0x83, rot: 1, n: 29}
+  - {at: wall, kind: 34, value: 0x8D, rot: 1, n: 25}
+  - {at: wall, kind: 34, value: 0x8C, rot: 1, n: 23}
+  - {at: wall, kind: 34, value: 0x7E, rot: 1, n: 21}
+  - {at: wall, kind: 34, value: 0x81, rot: 1, n: 18}
+  - {at: wall, kind: 34, value: 0x82, rot: 1, n: 18}
+  - {at: wall, kind: 34, value: 0x38, rot: 1, n: 18}
+  - {at: wall, kind: 34, value: 0x7D, rot: 1, n: 13}
+  - {at: floor, kind: 34, value: 0x90, n: 14}
+  - {at: floor, kind: 34, value: 0x7F, n: 13}
+  - {at: floor, kind: 34, value: 0x8F, n: 13}
+  - {at: floor, kind: 34, value: 0x85, n: 12}
+  - {at: floor, kind: 34, value: 0x8E, n: 12}
+  - {at: floor, kind: 34, value: 0x89, n: 12}
+  - {at: floor, kind: 34, value: 0x8A, n: 8}
+  - {at: floor, kind: 34, value: 0x80, n: 6}
+  - {at: ceiling, kind: 34, value: 0x8B, n: 11}
+  - {at: ceiling, kind: 34, value: 0x84, n: 9}
+  - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 23}
+  - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 20}
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_cavekelp_green, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_queentrumpets, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_cavebirds_red, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_dreamdew, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_fireheartflower, n: 12}
+  - {at: ceiling, kind: 63, plant: geode_cave_acrobatbark, n: 12}

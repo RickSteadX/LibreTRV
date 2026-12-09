@@ -31,7 +31,7 @@
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
 //! | `UserRequestRemoveEffect (i64 effect)` | the world host ends the effect if its player may remove it ([`super::host::WorldHost::click_off`]): the end, which the others see too | the same |
 //! | `ResyncRNG (i64 seed)` | nothing: the inbox, which reseeds the player's shot generator | nothing |
-//! | `FinishPing`, `FinishTeleport` | nothing | nothing |
+//! | `FinishPing`, `FinishTeleport` | nothing; a `FinishTeleport` goes to the world host for a delve's hooks | nothing |
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -700,6 +700,9 @@ pub(super) struct Answer {
     /// foot, for the world host's conveyance form, whose way out a mount is
     /// ([`super::host::WorldHost::ride_while_blocked`]).
     pub(super) ride_blocked: Option<bool>,
+    /// `FinishTeleport`: the client stands where its teleport put it, for the world host's delve
+    /// hooks ([`super::host::WorldHost::delve_teleport_finished`]).
+    pub(super) teleported: bool,
 }
 
 impl Answer {
@@ -735,6 +738,7 @@ impl Answer {
         self.inputs.extend(other.inputs);
         self.draws.extend(other.draws);
         self.ride_blocked = other.ride_blocked.or(self.ride_blocked);
+        self.teleported |= other.teleported;
     }
 
     fn for_inbox(input: AbilityInput) -> Self {
@@ -1376,7 +1380,12 @@ impl Actions {
                 let seed = params.first()?.as_i64()? as u64;
                 Some(Answer::for_inbox(AbilityInput::Resync { seed }))
             }
-            // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
+            // FinishTeleport closes the server's TeleportTo: no answer; a delve's hooks take it.
+            net_event::FINISH_TELEPORT => Some(Answer {
+                teleported: true,
+                ..Answer::default()
+            }),
+            // FinishPing closes the server's Ping: no answer.
             _ => Some(Answer::default()),
         }
     }
@@ -2798,6 +2807,7 @@ impl Actions {
             inputs,
             draws,
             ride_blocked,
+            teleported,
         } = answer;
         if let Some((counter, path)) = swing_begin {
             // The world host knows the ability's swings and the player's attack speed
@@ -2869,6 +2879,11 @@ impl Actions {
         }
         if let Some(interaction) = interactive {
             self.post_interactive(shared, host, session, interaction);
+        }
+        if teleported {
+            post_bounded!(self, host, shared, "a teleport's end", |_, world| {
+                world.delve_teleport_finished(session);
+            });
         }
         if let Some(counter) = key_end {
             self.post_key_end(shared, host, session, counter);

@@ -15,6 +15,9 @@
 //!   and told gone when the mob leaves that player's sight ([`Sim::keep_birth`]).
 //! - A mob of the world health bar is shown to every player wherever it stands.
 //! - `mob_view_leave` 0 shows every mob to every player, as before.
+//! - A delve's world sees by the column rule instead, its devices with its mobs ([`columns`]).
+
+mod columns;
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -22,14 +25,20 @@ use std::time::Instant;
 use super::{Instance, Sim};
 use crate::ability_entities::root_of;
 use crate::data::WorldMobs;
+use crate::delves::events::DelveEvent;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+
+pub use columns::ViewData;
 
 /// Which mobs each player is shown (module docs).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sights {
-    /// The squared enter and leave radii; `None` shows every mob to every player.
+    /// The squared enter and leave radii; `None` shows every mob to every player, but in a
+    /// delve's world.
     band: Option<(f32, f32)>,
-    /// Per player, the mobs it was shown and not since told gone.
+    /// A delve's world's column view ([`columns`]): its mobs and devices by the column rule.
+    columns: Option<Box<columns::Columns>>,
+    /// Per player, the mobs (and a delve's devices) it was shown and not since told gone.
     shown: BTreeMap<SessionId, HashSet<EntityId>>,
     /// The mobs removed since the last sweep, whose removal still goes to those shown them.
     gone: HashSet<EntityId>,
@@ -53,19 +62,35 @@ impl Sights {
         }
     }
 
-    /// Whether the player of `session` is shown the mob `mob`.
+    /// A delve's world's sights: its mobs and devices by the column rule of `data` (D9, plan §1.4;
+    /// delves only, §3 Q10), the band off.
+    pub(crate) fn columns(&mut self, data: &ViewData) {
+        self.band = None;
+        self.columns = Some(Box::new(columns::Columns::new(data)));
+    }
+
+    /// Whether some players are shown some mobs alone: a band or the column view.
+    fn gated(&self) -> bool {
+        self.band.is_some() || self.columns.is_some()
+    }
+
+    /// Whether the player of `session` is shown the mob (or a delve's device) `mob`.
     pub(crate) fn sees(&self, session: SessionId, mob: EntityId) -> bool {
-        self.band.is_none() || (self.shown.get(&session)).is_some_and(|shown| shown.contains(&mob))
+        !self.gated() || (self.shown.get(&session)).is_some_and(|shown| shown.contains(&mob))
     }
 
     /// The player of `session` holds no sight: it joined or left.
     pub(crate) fn forget(&mut self, session: SessionId) {
         self.shown.remove(&session);
+        if let Some(columns) = self.columns.as_mut() {
+            columns.forget(session);
+        }
     }
 
-    /// The mob `mob` was removed: those shown it are told so, and the next sweep drops it.
+    /// The mob (or a delve's device) `mob` was removed: those shown it are told so, and the next
+    /// sweep drops it.
     pub(crate) fn removed(&mut self, mob: EntityId) {
-        if self.band.is_some() {
+        if self.gated() {
             self.gone.insert(mob);
         }
     }
@@ -119,6 +144,19 @@ pub(crate) enum Audience<'s> {
     Owner(SessionId),
 }
 
+/// The delve device an event is about when it may be one: an update of it, a net event on it, its
+/// turn or its removal.
+fn device_about(event: &WorldEvent) -> Option<EntityId> {
+    use DelveEvent as D;
+    match event {
+        WorldEvent::Delve(
+            D::DeviceUpdate { entity, .. } | D::Net { entity, .. } | D::Turn { entity, .. },
+        )
+        | WorldEvent::PropRemoved { entity, .. } => Some(*entity),
+        _ => None,
+    }
+}
+
 /// The entity an event is about when it may be a mob or what a mob's chain cast: the mob of a
 /// mob's event, the holder of an effect's, the entity of a scale's, a bullet's or a minion's.
 pub(crate) fn about(event: &WorldEvent) -> Option<EntityId> {
@@ -151,6 +189,7 @@ pub(crate) fn about(event: &WorldEvent) -> Option<EntityId> {
         E::EffectAdded { holder, .. }
         | E::EffectRefreshed { holder, .. }
         | E::EffectRemoved { holder, .. }
+        | E::EffectMarked { holder, .. }
         | E::DamageModified { holder, .. } => *holder,
         E::Scaled { entity, .. } | E::AbilityEntityGone { entity, .. } => *entity,
         E::BulletStopped { bullet, .. } | E::BulletTurned { bullet, .. } => *bullet,
@@ -181,8 +220,15 @@ impl Sim {
         self.ents.brain.contains_key(&id) || self.sights.gone.contains(&id)
     }
 
+    /// Whether `id` is a delve's device as the sights count it: one standing, or one removed
+    /// since the last sweep.
+    fn is_sighted_device(&self, id: EntityId) -> bool {
+        self.ents.device.contains_key(&id) || self.sights.gone.contains(&id)
+    }
+
     /// Who is told `event` (module docs): every player present but for an event about a mob or
-    /// what a mob's chain cast.
+    /// what a mob's chain cast, and in a delve's world about a device (an update, a net event, its
+    /// removal).
     pub(crate) fn audience(&self, event: &WorldEvent) -> Audience<'_> {
         let follower = match event {
             WorldEvent::AllySpawned(view) => Some(view.ally),
@@ -192,8 +238,11 @@ impl Sim {
         if let Some(owner) = follower.and_then(|id| self.sights.owner_of(id)) {
             return Audience::Owner(owner);
         }
-        if self.sights.band.is_none() {
+        if !self.sights.gated() {
             return Audience::All;
+        }
+        if let Some(device) = device_about(event).filter(|&id| self.is_sighted_device(id)) {
+            return Audience::Seers(device);
         }
         let Some(id) = about(event) else {
             return Audience::All;
@@ -225,7 +274,7 @@ impl Sim {
     /// shown the mob its chain is rooted at, else every player present.
     pub(crate) fn told_of_cast(&self, caster: EntityId) -> Vec<SessionId> {
         let root = root_of(&self.ents, caster);
-        if self.sights.band.is_some() && self.is_sighted_mob(root) {
+        if self.sights.gated() && self.is_sighted_mob(root) {
             self.seers(root).collect()
         } else {
             self.players.keys().copied().collect()
@@ -240,7 +289,7 @@ impl Sim {
             WorldEvent::MinionSpawned(_) => true,
             _ => false,
         };
-        if stands && self.sights.band.is_some() && self.cast_by_mob(id) {
+        if stands && self.sights.gated() && self.cast_by_mob(id) {
             self.ents.birth.insert(id, event.clone());
         }
     }
@@ -309,13 +358,25 @@ impl Sim {
         (self.ents.brain.get(&id)).is_some_and(|mind| mind.world_health)
     }
 
-    /// The mob `mob` born at `at` is shown to the players within the enter radius, or to every
-    /// player for one of the world health bar; its birth then goes to them.
+    /// The mob `mob` born at `at` is shown to the players within the enter radius (in a delve's
+    /// world, those whose view holds its column, [`columns`]), or to every player for one of the
+    /// world health bar; its birth then goes to them.
     pub(crate) fn admit_near(&mut self, mob: EntityId, at: [f32; 3]) {
+        let everywhere = self.shown_everywhere(mob);
+        if let Some(columns) = self.sights.columns.as_deref() {
+            let viewers = if everywhere {
+                self.players.keys().copied().collect()
+            } else {
+                columns.viewers(columns::column_at(at))
+            };
+            for session in viewers {
+                self.sights.admit(session, mob);
+            }
+            return;
+        }
         let Some((enter, _)) = self.sights.band else {
             return;
         };
-        let everywhere = self.shown_everywhere(mob);
         let near: Vec<SessionId> = (self.players.iter())
             .filter(|(_, player)| {
                 everywhere || flat(player.position.to_array(), at) <= f64::from(enter)
@@ -343,6 +404,11 @@ impl Instance {
     pub(crate) fn sight_at_join(&mut self, session: SessionId) {
         for told in self.sim.ents.told.values_mut() {
             told.retain(|&other| other != session);
+        }
+        if self.sim.sights.columns.is_some() {
+            let now = self.last_tick.unwrap_or_else(Instant::now);
+            self.join_columns(session, now);
+            return;
         }
         let sim = &self.sim;
         let (Some((enter, _)), Some(player)) = (sim.sights.band, sim.players.get(&session)) else {
@@ -378,6 +444,9 @@ impl Instance {
     /// shown those within the enter radius, each mob in spawn order.
     pub(crate) fn sweep_sights(&mut self, now: Instant) -> Vec<Outgoing> {
         self.sim.sights.settle_gone();
+        if self.sim.sights.columns.is_some() {
+            return self.sweep_columns(now);
+        }
         let Some((enter, leave)) = self.sim.sights.band else {
             return Vec::new();
         };

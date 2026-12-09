@@ -42,9 +42,14 @@
 //! - A held stat transmutation (0x3E6) adds untold copies ([`transmuted`],
 //!   [`StatSheet::transmute`]; FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
 //!   the effect it is told).
-//! - The context ([`context`]) is the world's bits, 1 in every trvd world (FACT,
-//!   `FUN_1408f5f70`), and bit 3 while the active class is owned (FACT, `FUN_140645890`); the bar
-//!   items carry no 0x82 modifier nor power rank key in 103-457 (FACT, the install).
+//! - The context ([`context`]) is the world's bits, 1 in every trvd world but a Delve's, whose
+//!   players take [`DELVE_CONTEXT`] ([`Registry::world_context`]; FACT, `FUN_1408f5f70`), and
+//!   bit 3 while the active class is owned (FACT, `FUN_140645890`); the bar items carry no 0x82
+//!   modifier nor power rank key in 103-457 (FACT, the install).
+//! - In a Delve world a modifier whose f7 is 1 counts f2 × the depth scale + f8, the scale
+//!   `(depth × f6)²` within its bound ([`depth_scale`]; FACT, `FUN_1408f27f0`); the depth is the
+//!   world's 0x3ac f7, which its sheet holds ([`StatSheet::set_depth`],
+//!   [`Registry::set_delve_depth`]), none elsewhere, where the scale is 1.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -159,6 +164,19 @@ pub const OWNED_CLASS: i64 = 8;
 /// The context bits of a trvd world: 1 (FACT, `FUN_1408f5f70`: no combat mode, neither a
 /// Discovery nor a Delve world).
 pub const WORLD_CONTEXT: i64 = 1;
+
+/// The context bits of a player in a Delve world: `DelvingModes`, 49 = 0x31, PVE, Discovery and
+/// Delve (FACT, `FUN_1408f5f70` for entity kind 0; the exe's stat-mode flags). A mob's birth keeps
+/// its own 0x33 (OBSERVED, 0x0E f5 102).
+pub const DELVE_CONTEXT: i64 = 0x31;
+
+/// The world type of a Delve world, whose players take [`DELVE_CONTEXT`] and whose depth scales
+/// modifiers (FACT, `FUN_1408f5f70`, `FUN_1408f27f0`: type 0x11).
+pub const DELVE_WORLD_TYPE: i64 = 17;
+
+/// The depth scale's bound for stat 2 on a creature, entity kind 44, 9.223372e18; every other
+/// is [`BOUND`] (FACT, `FUN_1408f27f0`).
+const CREATURE_HEALTH_BOUND: f32 = 9.223_372e18;
 
 /// The stats every context counts (FACT, `FUN_140873970`).
 const ACCOUNT_WIDE: [usize; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36, 38, 41];
@@ -332,6 +350,8 @@ pub struct StatSheet {
     conveyance: Vec<Modifier>,
     /// The stat ranges of its `SetStatRescaler` mode ([`StatSheet::rescale`]).
     ranges: Option<Arc<BTreeMap<usize, StatRange>>>,
+    /// Its world's Delve depth, `None` outside a Delve world ([`StatSheet::set_depth`]).
+    depth: Option<i64>,
 }
 
 impl StatSheet {
@@ -350,6 +370,7 @@ impl StatSheet {
             transmutes: BTreeMap::new(),
             conveyance: Vec::new(),
             ranges: None,
+            depth: None,
         }
     }
 
@@ -506,6 +527,24 @@ impl StatSheet {
         self.ranges = ranges;
     }
 
+    /// Sets its world's Delve depth, `None` outside a Delve world (module docs): its client reads
+    /// the depth from the world's 0x3ac f7, so nothing is told here.
+    pub fn set_depth(&mut self, depth: Option<i64>) {
+        self.depth = depth;
+    }
+
+    /// Its world's Delve depth ([`StatSheet::set_depth`]).
+    #[must_use]
+    pub fn depth(&self) -> Option<i64> {
+        self.depth
+    }
+
+    /// What `modifier` counts in its recompute: f2 × its [`depth_scale`] + f8, a player's (FACT,
+    /// `FUN_1408f35b0`).
+    fn amount(&self, modifier: &Modifier) -> f32 {
+        modifier.amount * depth_scale(modifier, self.depth, false) + modifier.added
+    }
+
     /// Sets the context mask.
     pub fn set_context(&mut self, context: i64) -> StatChange {
         if context == self.context {
@@ -540,10 +579,10 @@ impl StatSheet {
     }
 
     /// Stat `stat` as the client computes it (FACT, `FUN_1408f35b0`; docs/research/protocol-map/
-    /// alive-and-stats.md section 3.2): the base, then the modifiers that count, the first stage's
-    /// adds, factors and sums, the floor and ceiling, a set, then the second stage's. Delve's
-    /// depth scaling and field 3's providers are left out: trvd has no Delve world and sends no
-    /// provider. 0 for a stat past the array.
+    /// alive-and-stats.md section 3.2): the base, then the modifiers that count, each its f2 ×
+    /// its Delve depth scale + f8 ([`depth_scale`]), the first stage's adds, factors and sums,
+    /// the floor and ceiling, a set, then the second stage's. Field 3's providers are left out:
+    /// trvd sends none. 0 for a stat past the array.
     #[must_use]
     pub fn value(&self, stat: usize) -> f32 {
         let Some(&base) = self.base.get(stat) else {
@@ -581,7 +620,7 @@ impl StatSheet {
             if m.op != op::NULLIFY && nullified.contains(&m.label.as_str()) {
                 continue;
             }
-            let amount = T::of(m.amount + m.added);
+            let amount = T::of(self.amount(m));
             let stage = if m.flags & STAGE_B == 0 {
                 &mut a
             } else {
@@ -653,8 +692,8 @@ impl StatSheet {
         let counted = self.counting();
         let counted = counted.filter(|m| m.stat == stat && self.applies(EXPERIENCE_BOOST, m));
         let added = counted.map(|m| match m.op {
-            op::ADD => f64::from(m.amount + m.added) / 100.0,
-            op::MULTIPLY_SUM => f64::from(m.amount + m.added),
+            op::ADD => f64::from(self.amount(m)) / 100.0,
+            op::MULTIPLY_SUM => f64::from(self.amount(m)),
             _ => 0.0,
         });
         (1.0 + added.sum::<f64>()).max(1.0)
@@ -803,6 +842,42 @@ impl Running for f64 {
 #[must_use]
 pub fn context(owned: bool) -> i64 {
     WORLD_CONTEXT | if owned { OWNED_CLASS } else { 0 }
+}
+
+/// The world bits of a world of type `world_type`: [`DELVE_CONTEXT`] in a Delve world, else
+/// [`WORLD_CONTEXT`] (FACT, `FUN_1408f5f70`).
+#[must_use]
+pub fn world_bits(world_type: i64) -> i64 {
+    if world_type == DELVE_WORLD_TYPE {
+        DELVE_CONTEXT
+    } else {
+        WORLD_CONTEXT
+    }
+}
+
+/// `context` with its world bits (those [`DELVE_CONTEXT`] holds) replaced by `bits`, its other
+/// bits kept.
+#[must_use]
+pub fn in_world(context: i64, bits: i64) -> i64 {
+    (context & !DELVE_CONTEXT) | bits
+}
+
+/// The factor of `modifier`'s f2 in a recompute (FACT, `FUN_1408f27f0`): 1 but for an f7 of 1 in
+/// a Delve world of depth `depth`, where it is `(depth × f6)²` in f32, at most 1e9, or 9.223372e18
+/// for stat 2 on a `creature` (entity kind 44); never below 0, so the sign is f2's.
+#[must_use]
+pub fn depth_scale(modifier: &Modifier, depth: Option<i64>, creature: bool) -> f32 {
+    let Some(depth) = depth.filter(|_| modifier.depth_mode == 1) else {
+        return 1.0;
+    };
+    let scale = depth as f32 * modifier.depth_factor;
+    let health = usize::try_from(modifier.stat).ok() == Some(MAX_HEALTH);
+    let bound = if health && creature {
+        CREATURE_HEALTH_BOUND
+    } else {
+        BOUND
+    };
+    (scale * scale).min(bound)
 }
 
 /// `context` with [`PVP`] set in the PvP state, cleared out of it, its other bits kept.
@@ -1324,6 +1399,26 @@ impl Registry {
         })
     }
 
+    /// The world bits of a player's context in `world` ([`world_bits`] of its world type):
+    /// [`DELVE_CONTEXT`] in a Delve world, [`WORLD_CONTEXT`] elsewhere and for a world not loaded.
+    #[must_use]
+    pub fn world_context(&self, world: WorldId) -> i64 {
+        self.instance(world).map_or(WORLD_CONTEXT, |instance| {
+            world_bits(crate::converters::world_type(instance.world().kind))
+        })
+    }
+
+    /// Sets the Delve depth `depth` of every player's sheet in `world`, a Delve world's
+    /// ([`StatSheet::set_depth`]), each one's most health following stat 2; nothing elsewhere.
+    /// Its caller tells the world's 0x3ac f7 in the same tick, no later than any modifier whose
+    /// f7 is 1, as the client scales by the f7 it holds (FACT, `FUN_1408f27f0`), and calls it
+    /// again after a join, whose sheet starts with none.
+    pub fn set_delve_depth(&mut self, world: WorldId, depth: i64) {
+        if let Some(instance) = self.instance_mut(world) {
+            crate::delves::plan::set_depth(instance, depth);
+        }
+    }
+
     /// The gear table of `class`.
     fn class_gear(&self, class: ClassId) -> Option<&ClassGear> {
         let content = self.content();
@@ -1437,17 +1532,19 @@ impl Registry {
 
     /// The stats of a player joining with `base` and `bonuses` as its class `class` with the
     /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`, its class's gear
-    /// bound but for the slot types of `unbound`. Its active class counts as owned: a join takes
-    /// an owned class or the starter, and without a starter class every class is available
-    /// ([`crate::RegistryOptions::starter_class`]).
+    /// bound but for the slot types of `unbound`, in `world`, whose PvP state and world bits its
+    /// context takes ([`Registry::pvp_state`], [`Registry::world_context`]). Its active class
+    /// counts as owned: a join takes an owned class or the starter, and without a starter class
+    /// every class is available ([`crate::RegistryOptions::starter_class`]).
     pub(crate) fn joining_stats(
         &self,
         base: &[f32; STAT_COUNT],
         (bonuses, chosen): (Vec<Modifier>, Vec<Modifier>),
-        (class, subclasses, pvp): (ClassId, &BTreeMap<ClassId, ClassId>, bool),
+        (class, subclasses, world): (ClassId, &BTreeMap<ClassId, ClassId>, WorldId),
         progress: &BTreeMap<ClassId, Progress>,
         (inventory, unbound): (&Inventory, &BTreeSet<i64>),
     ) -> StatSheet {
+        let pvp = self.pvp_state(world);
         let mut sheet = StatSheet::new(*base);
         sheet.set(Source::Bonuses, bonuses);
         sheet.set(Source::Chosen, chosen);
@@ -1460,7 +1557,8 @@ impl Registry {
         if !pvp {
             sheet.set(Source::Gems, self.gem_source(class, inventory));
         }
-        sheet.set_context(pvp_context(context(true), pvp));
+        let bits = self.world_context(world);
+        sheet.set_context(pvp_context(in_world(context(true), bits), pvp));
         let armor = armor_modifiers(
             self.class_gear(class),
             &sheet,

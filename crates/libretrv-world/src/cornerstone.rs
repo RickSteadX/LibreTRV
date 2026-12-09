@@ -585,6 +585,9 @@ pub(crate) struct PlacedCornerstone {
     writes: BTreeSet<u32>,
     /// The objects standing in the lot, by the ids they are shown with.
     fixtures: BTreeMap<ObjectId, Fixture>,
+    /// Those of `fixtures` that live only while the lot is out and are never saved nor moved: the
+    /// Delve Gateways, which the lot's next load leaves out (OBSERVED, gap-1-9 §3.2).
+    live: BTreeSet<ObjectId>,
     /// Its planted cells by index in the lot's frame (crate::garden).
     garden: BTreeMap<u32, GardenEntry>,
     /// The upkeep entities its garden plants are shown with, by index.
@@ -636,6 +639,7 @@ impl PlacedCornerstone {
             hidden: BTreeSet::new(),
             writes: BTreeSet::new(),
             fixtures: fixtures.collect(),
+            live: BTreeSet::new(),
             garden: content.garden,
             upkeep,
             garden_due: i64::MIN,
@@ -709,7 +713,10 @@ impl PlacedCornerstone {
         Content {
             voxels: self.voxels,
             words: self.words,
-            fixtures: self.fixtures.into_values().collect(),
+            fixtures: (self.fixtures.into_iter())
+                .filter(|(id, _)| !self.live.contains(id))
+                .map(|(_, fixture)| fixture)
+                .collect(),
             garden: self.garden,
             settings,
             revision: self.revision,
@@ -1031,7 +1038,22 @@ impl PlacedCornerstone {
     }
 
     /// Takes the fixture `id` away.
+    /// Keeps the fixture `id` out of every save and move from now on ([`PlacedCornerstone`]'s
+    /// `live`); with `keep_item` false its item goes too, so that taking it away gives nothing.
+    /// Whether it stands here.
+    pub(crate) fn set_live(&mut self, id: ObjectId, keep_item: bool) -> bool {
+        let Some(fixture) = self.fixtures.get_mut(&id) else {
+            return false;
+        };
+        if !keep_item {
+            fixture.item = None;
+        }
+        self.live.insert(id);
+        true
+    }
+
     pub(crate) fn take_fixture(&mut self, id: ObjectId) -> Option<Fixture> {
+        self.live.remove(&id);
         let fixture = self.fixtures.remove(&id)?;
         self.unsaved = true;
         Some(fixture)
@@ -1227,7 +1249,11 @@ impl PlacedCornerstone {
     /// ([`crate::garden`]) as the fixtures column, into its slot and over this claim's own revision
     /// once it has one.
     pub(crate) fn saving(&self, blocks: &BlockCatalog) -> Result<Saving, BlobError> {
-        let fixtures = self.fixtures.values().map(|fixture| json!(fixture));
+        let kept = self
+            .fixtures
+            .iter()
+            .filter(|(id, _)| !self.live.contains(id));
+        let fixtures = kept.map(|(_, fixture)| json!(fixture));
         let elements: Vec<Value> = fixtures
             .chain(self.garden.values().map(GardenEntry::element))
             .collect();

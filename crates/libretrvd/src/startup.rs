@@ -23,6 +23,8 @@
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
 //!    hub entry's players ([`load_geode_hub`]).
+//! 10. Read the delve data and the room templates `world.delve_rooms` names, if any, else carve
+//!     trvd's own ([`load_delves`]).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content,
 //! which comes from a private capture, is described by counts only.
@@ -120,6 +122,9 @@ pub struct Prepared {
     /// The spawn pads of the adventure worlds' starting zones, `world.dungeon_archive`'s
     /// ([`load_spawn_shrines`]); `None` without it, and no shrine stands.
     pub spawn_shrines: Option<Arc<ShrinePads>>,
+    /// The delves' room templates, `world.delve_rooms`'s archive ([`load_delves`]); `None`
+    /// without it, and the delves stand on trvd's own rooms.
+    pub delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
     /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
     pub tower: Option<Arc<Tower>>,
     /// The store's rows with the file's over them, when `world.store` names one.
@@ -273,6 +278,9 @@ pub enum StartupError {
     /// The geode hub's entry or map-column file could not be used.
     #[error("world.geode_hub: {0}")]
     GeodeHub(String),
+    /// The delve data (data/delves/) or the folder `world.delve_rooms` names could not be used.
+    #[error("delves: {0}")]
+    Delves(String),
     /// The keys of `auth.mode: libre` could not be read.
     #[error("auth: {0}")]
     Auth(String),
@@ -548,7 +556,13 @@ pub(crate) fn load_world_content(
         ContentSource::Placeholder => Ok(tables::placeholder()),
         ContentSource::Install => {
             let install = install.get().map_err(|error| failed(error.to_owned()))?;
-            tables::of_install(install).map_err(|error| failed(error.to_string()))
+            let content = tables::of_install(install).map_err(|error| failed(error.to_string()))?;
+            // The delve prefabs' bytes, for their whole-prefab full form (D3b).
+            let paths = crate::protocol::delves::full::delve_paths(&content.prefabs);
+            crate::protocol::delves::full::keep(paths.iter().map(String::as_str), |path| {
+                install.read(path).ok()
+            });
+            Ok(content)
         }
     }
 }
@@ -1179,6 +1193,42 @@ pub(crate) fn load_map_columns(
         .transpose()
 }
 
+/// Step 10: the delve data (data/delves/, [`libretrv_world::delves::DelveData`]) read, and the
+/// room templates of the archive `world.delve_rooms` names (D1t's form,
+/// [`libretrv_world::delves::ground::templates::Rooms::read`]); without the key, `None` and a
+/// warning that the delves stand on trvd's own rooms (data/delves/fallback_rooms.yaml). Logged by
+/// counts only.
+///
+/// # Errors
+///
+/// [`StartupError::Delves`] for data or an archive that does not read.
+pub fn load_delves(
+    config: &Config,
+) -> Result<Option<Arc<libretrv_world::delves::ground::templates::Rooms>>, StartupError> {
+    libretrv_world::delves::DelveData::parse()
+        .map_err(|error| StartupError::Delves(error.to_string()))?;
+    let Some(path) = &config.world.delve_rooms else {
+        warn!(
+            "world.delve_rooms is not set: the delves stand on trvd's own rooms \
+             (data/delves/fallback_rooms.yaml)"
+        );
+        return Ok(None);
+    };
+    let shown = path.display();
+    if !path.exists() {
+        return Err(StartupError::Delves(format!(
+            "world.delve_rooms {shown}: not found"
+        )));
+    }
+    let rooms = libretrv_world::delves::ground::templates::Rooms::read(path)
+        .map_err(|error| StartupError::Delves(format!("world.delve_rooms {shown}: {error}")))?;
+    info!(
+        families = rooms.templates().len(),
+        "the delves' room templates loaded from world.delve_rooms"
+    );
+    Ok(Some(Arc::new(rooms)))
+}
+
 /// Step 9: the geode hub `world.geode_hub` names, if any: its entry file, with its column manifest
 /// filled from its map-column file as the hub's is, and the hub entry's players built into it
 /// ([`HubEntry::sibling`]); `None` without the key, or without `hub` (the placeholder content).
@@ -1460,6 +1510,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         }
     }
     let geode_hub = load_geode_hub(config, hub_entry.as_deref())?;
+    let delve_rooms = load_delves(config)?;
     Ok(Prepared {
         fingerprint,
         profile,
@@ -1475,6 +1526,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         hub_plaza,
         sky_marker,
         spawn_shrines,
+        delve_rooms,
         tower,
         store,
         map_columns,
@@ -1934,6 +1986,9 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
         Ok(None) => {}
         Err(error) => problem(&mut report, error.to_string()),
+    }
+    if let Err(error) = load_delves(&config) {
+        problem(&mut report, error.to_string());
     }
     if let Some(path) = &config.world.store {
         match load_store(&config) {

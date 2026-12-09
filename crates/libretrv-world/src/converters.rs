@@ -89,6 +89,9 @@ pub(crate) struct Revert {
 /// A minigame world's type in the exe's table ([`world_type`]).
 pub(crate) const MINIGAME_WORLD_TYPE: i64 = 14;
 
+/// The world type of a delve's world (FACT, the exe's world types).
+const DELVE_WORLD_TYPE: i64 = 17;
+
 /// The world type of `kind`'s worlds in the exe's table (FACT, `0x1413455C0`: 10 Hub, 11 Home,
 /// 12 Adventure, 15 Storage): a run, the tower's lobby and the Sky Realm are served as adventure
 /// worlds (`WORLD_DATA` mode 12, OBSERVED the Sky Realm's); a club's world is Home, the type the files' club rules name (FACT:
@@ -97,7 +100,8 @@ pub(crate) const MINIGAME_WORLD_TYPE: i64 = 14;
 /// Minigame, 14 (OBSERVED its `WORLD_DATA` mode); the geode hub is a Hub (OBSERVED, its
 /// `WORLD_TRANSFER` f4 10); the tutorial world is Tutorial, 0 (FACT, the same table; OBSERVED its
 /// `WORLD_DATA` mode 0). So a piñata, of "Hub and Club worlds" and Home in its 0x1DE, may be
-/// thrown in a club's world.
+/// thrown in a club's world. A delve's world is Delve, 17 (FACT, the same table; OBSERVED its
+/// `WORLD_DATA` mode).
 pub(crate) fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub | WorldKind::GeodeHub => 10,
@@ -106,6 +110,7 @@ pub(crate) fn world_type(kind: WorldKind) -> i64 {
         WorldKind::Minigame => MINIGAME_WORLD_TYPE,
         WorldKind::VaultClub => 15,
         WorldKind::Tutorial => 0,
+        WorldKind::Delve => DELVE_WORLD_TYPE,
     }
 }
 

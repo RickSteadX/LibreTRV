@@ -282,6 +282,14 @@ impl Liquids {
         self.of(kind).is_some()
     }
 
+    /// How the sheet of the liquid whose form `kind` is runs: its lowest level, whether its
+    /// flowing cells carry their level and whether it falls (a delve's flow before its columns
+    /// go out, `crate::delves::ground::liquid`).
+    pub(crate) fn sheet(&self, kind: u16) -> Option<(u8, bool, bool)> {
+        let row = self.row(self.of(kind)?);
+        Some((row.lowest(), row.levels, row.falls))
+    }
+
     /// Whether `kind` is a row's flowing kind, whose data word carries its level.
     pub(crate) fn is_flowing(&self, kind: u16) -> bool {
         self.rows.iter().any(|row| row.flowing == kind)

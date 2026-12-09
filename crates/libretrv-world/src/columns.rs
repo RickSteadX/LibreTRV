@@ -25,6 +25,7 @@ use crate::adventure::AdventureGround;
 use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::block_kinds::{self, CellClass};
+use crate::delves::ground::DelveGround;
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
 use crate::ground_pool::{GroundPool, Need};
@@ -739,7 +740,35 @@ impl ColumnData {
             origin,
             template,
             tint,
+            None,
             COLUMN_HEIGHT - 1,
+            ChunkStore::pack,
+            cell,
+        )
+    }
+
+    /// [`ColumnData::generated`] for a delve's ground (`crate::delves::ground`): each chunk's
+    /// sixteen floats and colour varint as `kept.chunk` gives them, and a chunk without a solid
+    /// cell sent with its cells when one of them is not `kept.blank` (kind and data), its cell
+    /// count at least 1 so that the client reads them (ours; a cell-less chunk shows the void's
+    /// air, data 1, where the cave's is 0).
+    ///
+    /// # Errors
+    ///
+    /// As [`ColumnData::generated`].
+    pub(crate) fn generated_kept(
+        origin: [i32; 2],
+        template: &ShellTemplate,
+        kept: &Kept<'_>,
+        cell: impl Fn(usize, usize, usize) -> Cell,
+    ) -> Result<Self, WorldError> {
+        let top = COLUMN_HEIGHT - 1;
+        Self::generate(
+            origin,
+            template,
+            None,
+            Some(kept),
+            top,
             ChunkStore::pack,
             cell,
         )
@@ -756,7 +785,7 @@ impl ColumnData {
         cell: impl Fn(usize, usize, usize) -> Cell,
     ) -> Result<Self, WorldError> {
         let unpacked = |cells: &ChunkCells| ChunkStore::Plain(Box::new(cells.clone()));
-        Self::generate(origin, template, tint, top, unpacked, cell)
+        Self::generate(origin, template, tint, None, top, unpacked, cell)
     }
 
     /// [`ColumnData::generated_below`] with each chunk's cells kept as `store` keeps them.
@@ -764,6 +793,7 @@ impl ColumnData {
         origin: [i32; 2],
         template: &ShellTemplate,
         tint: Option<&TintField>,
+        kept: Option<&Kept<'_>>,
         top: i32,
         store: impl Fn(&ChunkCells) -> ChunkStore,
         cell: impl Fn(usize, usize, usize) -> Cell,
@@ -792,9 +822,16 @@ impl ColumnData {
                 if let Some(tint) = tint {
                     set_floats(&mut fixed, &tint.chunk_floats(origin, k));
                 }
+                if let Some(parts) = kept.and_then(|kept| kept.chunk) {
+                    let (floats, colour) = parts(k);
+                    set_floats(&mut fixed, &floats);
+                    set_colour(&mut fixed, colour);
+                }
                 fixed
             };
-            if solid == 0 {
+            let shown =
+                solid > 0 || (!above && kept.is_some_and(|kept| !chunk_is(&chunk, kept.blank)));
+            if !shown {
                 chunks.push(ShellChunk {
                     version: kiwi::KIWI_VERSION,
                     fixed: tinted(template.fixed(k, false)?),
@@ -804,7 +841,7 @@ impl ColumnData {
                 cells.push(None);
             } else {
                 let mut fixed = tinted(template.fixed(k, true)?);
-                set_cell_count(&mut fixed, solid);
+                set_cell_count(&mut fixed, solid.max(1));
                 chunks.push(ShellChunk {
                     version: kiwi::KIWI_VERSION,
                     fixed,
@@ -834,6 +871,12 @@ impl ColumnData {
     /// The column's minimum corner `(x, z)`.
     pub fn origin(&self) -> [i32; 2] {
         self.origin
+    }
+
+    /// Gives the column the anchors `anchors` in place of its own (a delve's slot anchors,
+    /// `crate::delves::ground`).
+    pub(crate) fn set_anchors(&mut self, anchors: Vec<Anchor>) {
+        self.shell.anchors = anchors;
     }
 
     /// Gives chunk `k` (0 at the bottom) the records `records` (its block entities and entities,
@@ -1335,11 +1378,41 @@ fn set_floats(fixed: &mut [u8; kiwi::CHUNK_FIXED_LEN], floats: &[f32; 16]) {
     }
 }
 
+/// Writes `colour` as a chunk's colour varint, LEB128 padded to its 5 bytes.
+fn set_colour(fixed: &mut [u8; kiwi::CHUNK_FIXED_LEN], colour: u32) {
+    for (i, byte) in fixed[CHUNK_COLOUR..CHUNK_COLOUR + 5].iter_mut().enumerate() {
+        // Seven bits a byte: the conversion keeps them.
+        let bits = (colour >> (7 * i)) as u8 & 0x7F;
+        *byte = if i < 4 { bits | 0x80 } else { bits };
+    }
+}
+
+/// Whether every cell of `chunk` is `blank` by kind and data.
+fn chunk_is(chunk: &ChunkCells, blank: Cell) -> bool {
+    (chunk.kind.iter().zip(chunk.data.iter()))
+        .all(|(&kind, &data)| kind == blank.kind && data == blank.data)
+}
+
+/// What a delve's column keeps of its chunks ([`ColumnData::generated_kept`]).
+pub(crate) struct Kept<'a> {
+    /// Each chunk's sixteen floats and colour varint, by its index, when the ground gives them.
+    pub(crate) chunk: Option<&'a dyn Fn(usize) -> ([f32; 16], u32)>,
+    /// The cell a chunk without cells shows.
+    pub(crate) blank: Cell,
+}
+
 /// Writes `count` as a chunk's cell count into its fixed part.
 fn set_cell_count(fixed: &mut [u8; kiwi::CHUNK_FIXED_LEN], count: usize) {
     let count = u32::try_from(count).unwrap_or(u32::MAX);
     fixed[CELL_COUNT..CELL_COUNT + 4].copy_from_slice(&count.to_le_bytes());
 }
+
+/// Where a chunk's fixed part holds the byte after its colour varint, then the word
+/// ([`kiwi::KiwiChunk::fixed_parts`]: 16 words, the 5-byte colour, the byte, the word).
+const CHUNK_FLAG: usize = 16 * 4 + 5;
+
+/// Where a chunk's fixed part holds its colour varint, after its 16 words.
+const CHUNK_COLOUR: usize = 16 * 4;
 
 /// The fixed parts a generated column's chunks take ([`ColumnData::generated`]): per chunk
 /// height, one of a captured chunk with cells and one of a captured chunk without, the flat
@@ -1400,6 +1473,24 @@ impl ShellTemplate {
         }
     }
 
+    /// These fixed parts with the byte after the colour set to `flag` and the word after it to
+    /// `word` ([`kiwi::KiwiChunk::fixed_parts`]): a delve's chunk byte and block-tier word
+    /// (`crate::delves::ground`).
+    #[must_use]
+    pub fn stamped(&self, flag: u8, word: u32) -> Self {
+        let stamp = |fixed: &[u8; kiwi::CHUNK_FIXED_LEN]| {
+            let mut fixed = *fixed;
+            fixed[CHUNK_FLAG] = flag;
+            fixed[CHUNK_FLAG + 1..CHUNK_FLAG + 5].copy_from_slice(&word.to_le_bytes());
+            fixed
+        };
+        Self {
+            chunks: (self.chunks.iter())
+                .map(|sorts| sorts.map(|fixed| fixed.as_ref().map(stamp)))
+                .collect(),
+        }
+    }
+
     fn fixed(&self, k: usize, with_cells: bool) -> Result<[u8; kiwi::CHUNK_FIXED_LEN], WorldError> {
         self.chunks
             .get(k)
@@ -1448,6 +1539,8 @@ pub enum Beyond {
     Adventure(Arc<AdventureGround>),
     /// A run's rooms on their pads, a column per origin made on demand ([`ColumnSet::pads`]).
     Pads(Arc<Pads>),
+    /// A delve's ground, a column per origin made on demand ([`ColumnSet::delve`]).
+    Delve(Arc<DelveGround>),
 }
 
 impl fmt::Debug for Beyond {
@@ -1457,6 +1550,7 @@ impl fmt::Debug for Beyond {
             Self::Generated(generator) => f.debug_tuple("Generated").field(generator).finish(),
             Self::Adventure(ground) => f.debug_tuple("Adventure").field(ground).finish(),
             Self::Pads(pads) => f.debug_tuple("Pads").field(pads).finish(),
+            Self::Delve(ground) => f.debug_tuple("Delve").field(ground).finish(),
         }
     }
 }
@@ -1466,7 +1560,7 @@ impl Beyond {
     pub fn flat(&self) -> Option<&Arc<ColumnData>> {
         match self {
             Self::Flat(flat) => Some(flat),
-            Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) => None,
+            Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) | Self::Delve(_) => None,
         }
     }
 
@@ -1474,7 +1568,7 @@ impl Beyond {
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         match self {
             Self::Generated(generator) => Some(generator),
-            Self::Flat(_) | Self::Adventure(_) | Self::Pads(_) => None,
+            Self::Flat(_) | Self::Adventure(_) | Self::Pads(_) | Self::Delve(_) => None,
         }
     }
 
@@ -1482,7 +1576,7 @@ impl Beyond {
     pub fn adventure(&self) -> Option<&Arc<AdventureGround>> {
         match self {
             Self::Adventure(ground) => Some(ground),
-            Self::Flat(_) | Self::Generated(_) | Self::Pads(_) => None,
+            Self::Flat(_) | Self::Generated(_) | Self::Pads(_) | Self::Delve(_) => None,
         }
     }
 
@@ -1490,7 +1584,15 @@ impl Beyond {
     pub fn pads(&self) -> Option<&Arc<Pads>> {
         match self {
             Self::Pads(pads) => Some(pads),
-            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) => None,
+            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) | Self::Delve(_) => None,
+        }
+    }
+
+    /// A delve's ground, when the ground is that.
+    pub fn delve(&self) -> Option<&Arc<DelveGround>> {
+        match self {
+            Self::Delve(ground) => Some(ground),
+            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) => None,
         }
     }
 
@@ -1510,6 +1612,8 @@ enum Spot<'a> {
     Adventure(&'a AdventureGround),
     /// A run's rooms, with the set's template.
     Pads(&'a Pads, &'a ShellTemplate),
+    /// A delve's ground.
+    Delve(&'a DelveGround),
 }
 
 /// The flat column's layers as [`ColumnSet::from_entry`] takes them from a world entry's edge.
@@ -1888,6 +1992,33 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of a delve's world: none of its own, every origin `ground`'s ([`DelveGround`],
+    /// which keeps its chunks' fixed parts), `template` the set's, and the origins `entry` the
+    /// entry sends.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
+    pub fn delve(
+        ground: Arc<DelveGround>,
+        entry: impl IntoIterator<Item = [i32; 2]>,
+        template: ShellTemplate,
+    ) -> Result<Self, WorldError> {
+        let mut origins = BTreeSet::new();
+        for origin in entry {
+            check_origin(origin)?;
+            origins.insert(origin);
+        }
+        Ok(Self {
+            columns: HashMap::new(),
+            entry: origins.into_iter().collect(),
+            beyond: Beyond::Delve(ground),
+            template,
+            flat: FlatSummary::default(),
+            plaza: None,
+        })
+    }
+
     /// The columns of a world of flat ground: none of its own, `flat` at every origin, their
     /// chunks' fixed parts from `template`, and the origins `entry` the entry sends (a club's
     /// world, [`crate::club_world`]).
@@ -2044,6 +2175,7 @@ impl ColumnSet {
             (None, Beyond::Generated(generator)) => Spot::Generated(generator),
             (None, Beyond::Adventure(ground)) => Spot::Adventure(ground),
             (None, Beyond::Pads(pads)) => Spot::Pads(pads, &self.template),
+            (None, Beyond::Delve(ground)) => Spot::Delve(ground),
         }
     }
 }
@@ -2511,6 +2643,7 @@ impl ColumnTerrain {
                     Beyond::Generated(generator) => Past::Generated(generator.profile()),
                     Beyond::Adventure(ground) => Past::Generated(ground.profile()),
                     Beyond::Pads(pads) => Past::Generated(pads.profile()),
+                    Beyond::Delve(ground) => Past::Generated(ground.profile()),
                 };
                 (set.columns.len(), past)
             }
@@ -2537,9 +2670,16 @@ impl ColumnTerrain {
         // as the official one did (OBSERVED, s1's first move at the shrine's centre falling;
         // INFERRED the beam's height, `libretrv_world::adventure::shrines`). The respawn and the
         // void's rescue go to the same spawn, the recall to the hub.
+        // The column is read only for a spawn not given: a delve's region is not made here.
         let [sx, sz] = spawn_column;
-        let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
-        inner.spawn = at.unwrap_or_else(|| Position::standing_on(BlockPos::new(sx, floor, sz)));
+        let spawn = match at {
+            Some(at) => at,
+            None => {
+                let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
+                Position::standing_on(BlockPos::new(sx, floor, sz))
+            }
+        };
+        inner.spawn = spawn;
         // A room's start may lie under its roof.
         if let Source::Cells(ColumnSet {
             beyond: Beyond::Pads(pads),
@@ -2656,7 +2796,7 @@ impl ColumnTerrain {
                 }),
                 Beyond::Generated(generator) => Some(generator.ground()),
                 Beyond::Adventure(ground) => Some(ground.plateau()),
-                Beyond::Pads(_) => None,
+                Beyond::Pads(_) | Beyond::Delve(_) => None,
             },
         }
     }
@@ -2721,6 +2861,7 @@ impl ColumnTerrain {
             Spot::Generated(generator) => generator.column(origin).map(Cow::Owned),
             Spot::Adventure(ground) => ground.column(origin).map(Cow::Owned),
             Spot::Pads(pads, template) => pads.column(origin, template).map(Cow::Owned),
+            Spot::Delve(ground) => ground.column(origin).map(Cow::Owned),
         })
     }
 
@@ -2765,7 +2906,7 @@ impl ColumnTerrain {
                     edited: !baked.is_empty(),
                 }
             }
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => MemoKey {
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => MemoKey {
                 origin: Some(origin),
                 open: false,
                 edited: !baked.is_empty(),
@@ -2799,6 +2940,7 @@ impl ColumnTerrain {
                     Spot::Generated(generator) => made(generator.column(origin)?)?,
                     Spot::Adventure(ground) => made(ground.column(origin)?)?,
                     Spot::Pads(pads, template) => made(pads.column(origin, template)?)?,
+                    Spot::Delve(ground) => made(ground.column(origin)?)?,
                 }
                 .into();
                 let mut memo = self.memo();
@@ -2813,7 +2955,9 @@ impl ColumnTerrain {
         let (owner, apply_owner) = match spot {
             Spot::Column(data) if open => (None, data.captured),
             Spot::Column(data) => (data.owner, data.apply_owner),
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => (None, false),
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => {
+                (None, false)
+            }
         };
         Ok(EncodedColumn {
             x: origin[0],
@@ -2851,7 +2995,7 @@ impl ColumnTerrain {
         };
         match set.spot(origin) {
             Spot::Column(_) => true,
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => {
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => {
                 let key = MemoKey {
                     origin: Some(origin),
                     open: false,
@@ -3001,6 +3145,9 @@ impl Inner {
             Spot::Pads(pads, _) => {
                 (y < kiwi::COLUMN_HEIGHT).then(|| pads.cell(pos.x, pos.y, pos.z))
             }
+            Spot::Delve(ground) => {
+                (y < kiwi::COLUMN_HEIGHT).then(|| ground.cell(pos.x, pos.y, pos.z))
+            }
         }
     }
 
@@ -3024,7 +3171,7 @@ impl Inner {
             Some(Spot::Generated(generator)) => return generator.is_solid(x, y, z),
             // The ground's and its decorations' cells; water is no block.
             Some(Spot::Adventure(ground)) => return ground.solid(x, y, z),
-            Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_)) | None => {}
         }
         match &self.source {
             Source::Solid { columns, beyond } => {
@@ -3044,7 +3191,7 @@ impl Inner {
         match self.generated_at(x, z) {
             Some(Spot::Generated(generator)) => return Some(generator.top_solid(x, z)),
             Some(Spot::Adventure(ground)) => return Some(ground.top_solid(x, z)),
-            Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_)) | None => {}
         }
         (0..COLUMN_HEIGHT).rev().find(|&y| self.is_solid(x, y, z))
     }
@@ -4368,5 +4515,41 @@ mod tests {
         let origin = column_origin(x, z);
         let at = ((x - origin[0]) as usize, (z - origin[1]) as usize);
         assert_eq!(column.cell(at.0, (y + 5) as usize, at.1), Some(trunk));
+    }
+
+    /// A delve's column keeps a chunk of cave air (data 0) with its cells, its count 1, where
+    /// `generated` drops it as before; a column no chunk of which differs from the blank is the
+    /// same bytes either way, so other worlds' columns are as they were.
+    #[test]
+    fn a_kept_cave_chunk_leaves_other_columns_as_they_were() {
+        let shell = ShellTemplate::blank();
+        let cell = |kind: u16, data: u32| Cell {
+            kind,
+            data,
+            light: 0,
+        };
+        let cave = |_: usize, y: usize, _: usize| match y {
+            0..16 => cell(3, 0),
+            16..32 => cell(0, 0),
+            _ => cell(0, 1),
+        };
+        let blank = cell(0, 1);
+        let kept = Kept { chunk: None, blank };
+        let plain = ColumnData::generated([0, 0], &shell, None, cave).unwrap();
+        assert!(plain.has_cells(0) && !plain.has_cells(1));
+        let delve = ColumnData::generated_kept([0, 0], &shell, &kept, cave).unwrap();
+        assert!(delve.has_cells(1) && !delve.has_cells(2));
+        assert_eq!(
+            delve.to_kiwi(false, &[]).chunks[1].fixed_parts().cell_count,
+            1
+        );
+        assert_eq!(delve.cell(3, 20, 3).map(|c| c.data), Some(0));
+        let ground = |_: usize, y: usize, _: usize| if y < 40 { cell(3, 0) } else { blank };
+        let plain = ColumnData::generated([16, 0], &shell, None, ground).unwrap();
+        let delve = ColumnData::generated_kept([16, 0], &shell, &kept, ground).unwrap();
+        assert_eq!(
+            plain.encode(false, &[]).unwrap(),
+            delve.encode(false, &[]).unwrap()
+        );
     }
 }

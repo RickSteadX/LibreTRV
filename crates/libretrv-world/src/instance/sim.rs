@@ -80,6 +80,15 @@ pub(crate) struct Sim {
     /// The Cursed Skulls a player's hit struck, which start once the hit's source is done
     /// (`Instance::skulls_struck`).
     pub(crate) struck_totems: Vec<EntityId>,
+    /// The players' hits on delve devices, which wait for their hook
+    /// (`crate::delves::hooks::tick`).
+    pub(crate) device_hits: Vec<super::hits::DeviceHit>,
+    /// The players who died, and where, which wait for the delve hook
+    /// (`crate::delves::hooks::tick`).
+    pub(crate) player_deaths: Vec<(SessionId, [f32; 3])>,
+    /// A delve's world's modifier state the engine keeps: its summons waiting for their births
+    /// and its chasing mobs (`crate::delves::mods`); `None` in any other world.
+    pub(crate) delve_mods: Option<Box<crate::delves::mods::SimMods>>,
     /// The cubes of the drops ([`crate::effects`]), from their birth to their going.
     pub(crate) pickups: Vec<Pickup>,
     /// The block converters' acts the effects queued for the tick ([`crate::converters`]).
@@ -172,6 +181,9 @@ impl Sim {
             wear,
             broken: Vec::new(),
             struck_totems: Vec::new(),
+            device_hits: Vec::new(),
+            player_deaths: Vec::new(),
+            delve_mods: None,
             pickups: Vec::new(),
             converting: Vec::new(),
             wearing: Vec::new(),

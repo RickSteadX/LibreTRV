@@ -138,10 +138,14 @@ pub fn encode_value(value: &Value<'_>, out: &mut Vec<u8>) {
         }
         Value::VectorDelta {
             count,
+            reset,
             entries,
             element,
         } => {
             write_uleb(element.token(*count), out);
+            if let Some(reset) = reset {
+                write_uleb(reset << 4, out);
+            }
             for (index, item) in entries {
                 write_uleb(index_token(*index), out);
                 encode_value(item, out);
@@ -541,6 +545,7 @@ mod tests {
                         .collect();
                     Value::VectorDelta {
                         count: next + self.below(3),
+                        reset: None,
                         entries,
                         element,
                     }

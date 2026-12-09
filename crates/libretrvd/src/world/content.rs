@@ -100,8 +100,8 @@ pub use self::minigames::{
 pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
-    MinionBirth, MobCatalog, MobPrefab, MobRefusal, dressed_pieces, familiar_birth, minion_birth,
-    minion_states_wire, placed_npc_behaviour,
+    MinionBirth, MobCatalog, MobPrefab, MobRefusal, delve_birth, delve_state_count, dressed_pieces,
+    familiar_birth, minion_birth, minion_states_wire, placed_npc_behaviour,
 };
 pub use self::player::{
     AllyLook, ChaosFactorShown, ClientFlags, Collected, Favorites, MasteryShown, NameColours,

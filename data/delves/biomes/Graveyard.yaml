@@ -1,0 +1,44 @@
+# Graveyard: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T23 (T116 alike). Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
+src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+key: Graveyard
+dressing: observed
+colour: 0x561E64          # OBSERVED the chunk colour (its varint is RGB << 8)
+tint: [[0.785, 0.997], [0.858, 0.998]]   # OBSERVED the two fields' ranges
+liquid: {still: 95, flowing: 96, bits: 0, flowed: 1030}   # OBSERVED milk 95/96: 42/41 still, 1,059/1,006 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.41             # OBSERVED 39 of 96 tag-9 cells; ~12 cells a stamp
+  size: [6, 18]
+  hangers:
+    - {weight: 0.47, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # OBSERVED colours: rock_white
+    - {weight: 0.53, parts: [{kind: 55, colours: [0xADFF5C, 0xB8FF72, 0xC3FF87, 0xB4FF04, 0xD3FFA7], high: 1}, {kind: 21, colours: [0x93FF04, 0x62F804]}]}   # OBSERVED colours: slime_001, geode rock green
+sources: 0.84            # tag 10: OBSERVED 42 of 50 tag-10 cells
+lights:               # tag 11
+  fill: 0.73             # OBSERVED 118 of 161 tag-11 cells
+  pick:
+    - {taglight: purple, weight: 33}
+    - {taglight: white_dim, weight: 26}
+    - {kind: 107, prefab: block/particles/env_geode_surface_fog_01, weight: 59}
+# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+decor:
+  - {at: wall, kind: 34, value: 0x95, rot: 1, n: 62}
+  - {at: wall, kind: 34, value: 0x98, rot: 1, n: 56}
+  - {at: wall, kind: 34, value: 0x9F, rot: 1, n: 44}
+  - {at: wall, kind: 34, value: 0xA0, rot: 1, n: 23}
+  - {at: wall, kind: 34, value: 0x9E, rot: 1, n: 5}
+  - {at: floor, kind: 34, value: 0x97, n: 17}
+  - {at: floor, kind: 34, value: 0x17, n: 16}
+  - {at: floor, kind: 34, value: 0x94, n: 15}
+  - {at: floor, kind: 34, value: 0x26, n: 15}
+  - {at: floor, kind: 34, value: 0x96, n: 13}
+  - {at: floor, kind: 34, value: 0x93, n: 9}
+  - {at: ceiling, kind: 34, value: 0x92, n: 14}
+  - {at: ceiling, kind: 34, value: 0x9D, n: 14}
+  - {at: ceiling, kind: 34, value: 0x91, n: 10}
+  - {at: ceiling, kind: 34, value: 0x9C, n: 9}
+  - {at: floor, kind: 8, value: 0x1, n: 15}
+  - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 27}
+  - {at: floor, kind: 63, plant: geode_cave_buildersblossom, n: 13}
+  - {at: ceiling, kind: 107, prefab: block/particles/env_placeable_club_slime_dripping_01, n: 29}
+  - {at: ceiling, kind: 59, high: 1, prefab: block/particles/env_placeable_club_slime_dripping_01, n: 25}
+  - {at: wall, kind: 59, high: 1, stack: [deco/banner_cursed_top, deco/banner_cursed_mid, deco/banner_cursed_bot], mids: [2, 4], n: 6}

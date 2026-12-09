@@ -15,9 +15,9 @@ metrics:
   BlocksPlaced:    {feed: block_placed}
   BoxesOpened:     {feed: lockbox_opened, src: "ours: every lockbox open"}
   # One per quest chest that credits the player; a vault is not a quest.
-  QuestsCompleted: {feed: quest_chest, roles: [lair, large, quest_chest, recipe, shadow_chest], src: ours}
+  QuestsCompleted: {feed: quest_chest, roles: [lair, large, quest_chest, recipe, shadow_chest, delve_tier], src: "ours; OBSERVED +1 a delve tier"}
   DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "INFERRED: rank 1 a lair"}
-  DungeonsRank3Completed: {feed: quest_chest, roles: [large], src: "INFERRED: rank 3 a large dungeon"}
+  DungeonsRank3Completed: {feed: quest_chest, roles: [large, delve_tier], src: "INFERRED: rank 3 a large dungeon; OBSERVED +1 a delve tier (board 21002)"}
   ItemsDeconstructed: {feed: deconstructed, src: "ours: each item a Loot Collector collects"}
   ItemsComposted:  {feed: composted, src: "ours: each item a compost bin collects"}
   # The game day ends at 11:00 UTC; a streak runs while each day after the last is counted.

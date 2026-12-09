@@ -3231,3 +3231,134 @@ fn a_rescaling_max_health_mod_keeps_a_mobs_share_and_a_regen_x0_holds_its_heal()
     rig.apply(mobs[0], alice, None, "abilities/test/hold", Via::Hit, 0);
     assert_eq!(heal(&mut rig, mobs[0]), 0.0);
 }
+
+/// The Delve's engine rules (FACT `FUN_1408f27f0`, `FUN_1408f5f70`, `FUN_140705870`; OBSERVED the
+/// vampirism mutator): Under Pressure's HealthRegen scales by the depth squared, a Delve player's
+/// context is 0x31 and a hub's stays 1, a brain holder's periodic fires only in brain state 2, and
+/// a leech with a 2 s cooldown heals once per 2 s.
+#[test]
+fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2_s() {
+    use crate::stats::{
+        DELVE_CONTEXT, DELVE_WORLD_TYPE, HEALTH_REGEN, WORLD_CONTEXT, context, depth_scale,
+        in_world, pvp_context, world_bits,
+    };
+    use libretrv_content::tables::Leech;
+    // Under Pressure: HealthRegen Add, f2 −1, f6 4, f7 1, f8 404,500 (FACT, the install).
+    let pressure = Modifier {
+        depth_factor: 4.0,
+        depth_mode: 1,
+        added: 404_500.0,
+        ..modifier(
+            HEALTH_REGEN as i64,
+            op::ADD,
+            -1.0,
+            "delve_healthregen_scaling",
+        )
+    };
+    let mut sheet = StatSheet::new([0.0; crate::stats::STAT_COUNT]);
+    sheet.set(Source::Effect(1), vec![pressure]);
+    let regen = |sheet: &mut StatSheet, depth| {
+        sheet.set_depth(depth);
+        sheet.value(HEALTH_REGEN)
+    };
+    assert_eq!(regen(&mut sheet, None), 404_499.0);
+    assert_eq!(regen(&mut sheet, Some(100)), 244_500.0);
+    assert_eq!(regen(&mut sheet, Some(160)), -5_100.0);
+    // The scale is bound at 1e9, but a creature's MaxHealth at 9.22e18; f7 0 never scales.
+    let health = Modifier {
+        depth_factor: 1e6,
+        depth_mode: 1,
+        ..modifier(2, op::ADD, 1.0, "test")
+    };
+    assert_eq!(depth_scale(&health, Some(1_000), false), 1e9);
+    assert_eq!(depth_scale(&health, Some(1_000), true), 1e18);
+    let plain = Modifier {
+        depth_mode: 0,
+        ..health.clone()
+    };
+    assert_eq!(depth_scale(&plain, Some(1_000), true), 1.0);
+    // A Delve player's context: 0x31 with the owned class's bit, 57 (OBSERVED), PvP kept apart.
+    assert_eq!(world_bits(DELVE_WORLD_TYPE), DELVE_CONTEXT);
+    assert_eq!(world_bits(12), WORLD_CONTEXT);
+    assert_eq!(in_world(context(true), DELVE_CONTEXT), 57);
+    assert_eq!(
+        pvp_context(in_world(context(true), DELVE_CONTEXT), true),
+        59
+    );
+
+    const LEECH: &str = "abilities/test/dv_vampirism";
+    let leech = Leech {
+        health: 0.05,
+        energy: 0.0,
+        once: true,
+        cooldown: 2.0,
+    };
+    let vampirism = Prefab {
+        apply_cooldown: 2.0,
+        ..prefab(LEECH, 0x232, base(NEVER), EffectDetail::Leech(leech))
+    };
+    let (heal_path, timer_path) = ("abilities/test/dv_heal", "abilities/test/dv_timer");
+    let mut still = timer(timer_path, heal_path, 1.0);
+    if let Some(Component {
+        detail: EffectDetail::Periodic(periodic),
+        ..
+    }) = &mut still.effect
+    {
+        periodic.always = false;
+    }
+    let mut rig = Rig::new([vampirism, heal(heal_path, 0.1), still]);
+    // Alice's cooldowns run at the base rate, 100.
+    let mut seed = PlayerSeed::new(account(&mut rig.store, 1));
+    seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+    let (store, world) = (&mut rig.store, rig.world);
+    rig.registry.join(store, world, SessionId(1), seed).unwrap();
+    let alice = rig.registry.player(SessionId(1)).unwrap().entity;
+    // A hub player keeps context 1 and takes no depth.
+    assert_eq!(rig.registry.world_context(rig.world), WORLD_CONTEXT);
+    rig.registry.set_delve_depth(rig.world, 100);
+    let sheet = rig.registry.stats(SessionId(1)).unwrap();
+    assert_eq!((sheet.context(), sheet.depth()), (context(true), None));
+
+    // The leech fires at the first hit once its cooldown from the add ran, then 2 s on each time.
+    rig.registry.tick(rig.at(0));
+    rig.apply(alice, alice, None, LEECH, Via::Applier, 0);
+    let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
+    *vitals = Vitals::born(100.0, 1000.0).unwrap();
+    let mut fired = Vec::new();
+    for ms in (20..=6_600).step_by(20) {
+        rig.registry.tick(rig.at(ms));
+        if ms % 300 != 0 {
+            continue;
+        }
+        let now = rig.at(ms);
+        let events = rig.instance().sim.leech(alice, 100.0, now, None);
+        fired.extend(to(&events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::Healed { target, amount, .. } if *target == alice => Some((ms, *amount)),
+            _ => None,
+        }));
+    }
+    assert_eq!(fired, [(2_100, 5.0), (4_200, 5.0), (6_300, 5.0)]);
+
+    // A mob's periodic without s2.f1 fires not while it idles, then each period in its chase.
+    let mob = rig.mob(1);
+    let start = 7_000;
+    rig.apply(mob, mob, None, timer_path, Via::Applier, start);
+    let heals = |events: &[Outgoing]| {
+        let heal = prefab_key(heal_path);
+        let adds = adds_at(0, events).into_iter();
+        adds.filter(|add| add.1 == mob && add.2 == heal).count()
+    };
+    let mut idle = 0;
+    for ms in (start + 40..=start + 2_500).step_by(40) {
+        idle += heals(&rig.tick_timers(ms));
+    }
+    let mut acts = Vec::new();
+    let now = rig.at(start + 2_500);
+    let brain = &mut rig.instance().sim.ents.brain.get_mut(&mob).unwrap().ai;
+    brain.retarget(now, alice, &mut acts);
+    let mut chasing = 0;
+    for ms in (start + 2_540..=start + 5_000).step_by(40) {
+        chasing += heals(&rig.tick_timers(ms));
+    }
+    assert_eq!((idle, chasing), (0, 2));
+}

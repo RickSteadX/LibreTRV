@@ -1,0 +1,35 @@
+# Delve ratings, read by libretrv-world's delves::rating. An account has one private rating pair and one public
+# pair per class: (Rp, Rb), the path and boss ratings DelvePlayerData f3 and f4 show. A pair's score is
+# Σ = score_scale·log2(2^(Rp/score_scale) + 2^(Rb/score_scale)), worked in f32 steps; its depth is Σ/depth_unit, cut.
+# Each tier moves one rating per part: R += K·(S − E), S the part's score from its seconds and E the expected score.
+# Sources: target/agents/notes/delves gap-2-2 §1 and §4, gap-2-11 §1.5 and §2.
+# src per value: FACT | OBSERVED | WIKI | INFERRED | ours.
+
+# Both ratings of a pair nobody has rated yet: FACT, the DelvePlayerData schema's 1500.0. Σ is then 1900: private
+# max depth 38, public start depth 28.
+default: 1500.0
+# Σ's scale: OBSERVED, bit-exact in 4 of 4 (three private gateways' s15, the public run's f28.f0).
+score_scale: 400.0
+# Rating per depth: FACT, the stepper reads depths as rating·0.02 (FUN_1401413f0).
+depth_unit: 50.0
+# Added to Σ for a public start (f28.f0): OBSERVED, one solo sample, bit-exact.
+public_offset: -500.0
+# K of a private tier: OBSERVED, 25.000 ± 0.003 over 9 updates.
+k_private: 25.0
+# K of a public tier: ours. OBSERVED lower bound 45.3 (K 25 needs E above 1 in 3 of 6 updates).
+k_public: 50.0
+# E = 1/(1 + base^((depth_unit·depth + c − R)/scale)), c by part: ours, a fit to all 14 private updates within one
+# f32 ulp. The capture rules out base 2 with scale 400.
+expected: {base: 10.0, scale: 400.0, c_path: -377.94, c_boss: -437.67}
+# S of the path from its seconds t (T.f1 − T.f0): 1 up to full_s, then down 1/slope_s a second to 0.5 at knee_s, then
+# 0.5·(1 − (t − knee_s)/tail_s), never below 0. OBSERVED 10 of 10 up to 285 s; the tail is ours (zero at 615 s,
+# the f4 placeholder; gap-2-11 §2).
+path_score: {full_s: 85.0, knee_s: 285.0, slope_s: 400.0, tail_s: 330.0}
+# S of the boss from T.f3 − T.f2, the same form: OBSERVED 10 of 10; run 3's late kill at 254.323 s gave 0.09516.
+boss_score: {full_s: 2.0, knee_s: 60.0, slope_s: 116.0, tail_s: 240.0}
+# DSVC f4's offsets P (path) and B (boss), S⁻¹(E) rounded and held within these seconds: INFERRED (gap-2-11 §1.5);
+# P 85 and B 2 at E = 1 OBSERVED (run 1).
+p_clamp: [85, 615]
+b_clamp: [2, 300]
+# The DelveDepth boards' value, depth + 1 − √(t/horizon_s), t in seconds from tier start to boss death: OBSERVED 9 of 9.
+horizon_s: 10800.0

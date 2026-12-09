@@ -1,0 +1,35 @@
+# The Delve Gateways, the private depth steppers (D7): which placed items are gateways, the matchmaker's timing,
+# the world-creation throttle and the Insufficient Depth refund. One owner (D7). Each gateway's own values (min
+# depth, forced entries, tier, cap, the prefab it places and whether that shows the depth selector) are read from
+# the install's prefabs (0x3da, 0x3b4), never written here. Marks per value: FACT (exe, install, wire bytes) |
+# OBSERVED (the 2026-12-08 capture, client 103-475, runs 1-3) | INFERRED | ours.
+src: hub-flow §3-4, gap-1-9 §3, gap-2-2 §1.3, install.md §3.1
+
+# A stepped depth shows at the matchmaker's next tick: ours 500 ms (OBSERVED 491 and 547 ms after UpdateDepth).
+matchmaker_tick_ms: 500
+# Each answer's delay, [low, high] ms, OBSERVED over runs 1-3; trvd waits the middle (ours).
+replies:
+  queued: [159, 283]          # placement → `$Matchmaker_Delve_Queued`, the queued effect and own 0x7d6
+  depth_success: [180, 220]   # the stepped depth shown → `$Matchmaker_UpdateQueue_Success` (OBSERVED "about 0.2 s")
+  ready: [109, 126]           # OnReady → `$DelveMatchmaker_GetReady` and {s3 true}
+  ready_success: [166, 204]   # GetReady → `$Matchmaker_UpdateQueue_Success`
+  rush: [92, 173]             # OnRush → {s4 [], s14 true}
+  generating: [192, 297]      # OnRush → #INFO `$Delve_WorldGenerating`
+  removed: [241, 377]         # OnRush → {s8 true}, the used cell, RemovedFromQueue and ForcedQueueSuccessful
+  transfer: [2000, 2360]      # OnRush → WORLD_TRANSFER
+# The world-creation throttle, own 0x2f0 f1 (D0c's `Bucket`): OBSERVED f0 35.0 and f1 6000.0 at every hub entry.
+throttle: {cap: 35.0, period_s: 6000.0}
+# The gateways served (plan Q3's default): the items under one of `paths` (FACT the install's folders) whose 0x3da
+# forced list names `tag` when one is given (FACT `delve_matchmaker_t2` on the t2 steppers; ours the rule). The t2
+# private, biome and boss steppers, and the Stable Gateways depth_t01..t15.
+kinds:
+  - {name: t2, enabled: true, paths: [placeable/matchmaker/t2/, placeable/matchmaker/biome/], tag: delve_matchmaker_t2}
+  - {name: stable, enabled: true, paths: [placeable/matchmaker/depth_t]}
+# The sign line (0x3b4 s11) of a forced entry, by its name: OBSERVED `delve_matchmaker_t2` (3 of 3); others UNKNOWN.
+sign_lines: {delve_matchmaker_t2: $SD_Recipes_delve_t2_loottag}
+# The Insufficient Depth refund: the item stays with a placer whose private score is below the gateway's least
+# (s15 < s16; ours the trigger). FACT the keys (ui.binfab): the depth-stepper's for tier 2 (0x3da f2), else the
+# gateway's.
+refund: {t2: $SD_Recipes_delve_gateway_t2_refund, other: $SD_Recipes_delve_gateway_refund}
+# The effect a queued player wears: OBSERVED own 0x102 (3 of 3, and at the public sign).
+queued_effect: abilities/delve/player_queued

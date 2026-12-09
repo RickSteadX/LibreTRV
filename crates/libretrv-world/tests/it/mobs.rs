@@ -173,6 +173,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 ai_flags: 0,
                 scale: 1.0,
                 added: Vec::new(),
+                delve: None,
             }
         })
         .collect();

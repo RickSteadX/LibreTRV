@@ -309,6 +309,8 @@ pub struct KindState {
     pub tiers: BTreeMap<usize, Vec<EntityId>>,
     /// A trigger's (0x12C) events heard since its last fire, toward its f23 (`trigger`).
     pub heard: u32,
+    /// Whether a trigger's first activation was told (a delve's marker, [`WorldEvent::EffectMarked`]).
+    pub marked: bool,
     /// A block trigger's (0x310) last block ids, under the feet and at the body (`trigger`);
     /// `None` until its add's.
     pub blocks: Option<[u16; 2]>,
@@ -632,6 +634,18 @@ impl Sim {
         self.ents.tags.get(&holder).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `holder`'s cooldown of the path `key` runs at `now`: a player's while it has time
+    /// remaining (INFERRED for `FUN_14065c660`, module docs), a mob's until its end.
+    fn cooling(&self, holder: EntityId, key: &str, now: Instant) -> bool {
+        let mob_cooling = (self.ents.brain.get(&holder))
+            .and_then(|mind| mind.cooling.get(key))
+            .is_some_and(|until| now < *until);
+        mob_cooling
+            || self
+                .player_of(holder)
+                .is_some_and(|(_, player)| player.cooldowns().remaining(key) > 0.0)
+    }
+
     /// CanApply of the effect `prefab` (at `key`) on `holder`, a live holder, at `now` (module
     /// docs).
     fn check(
@@ -659,16 +673,7 @@ impl Sim {
         }) {
             return Err(Refusal::Immune(tag.clone()));
         }
-        // A cooldown that runs: its time remaining (INFERRED for `FUN_14065c660`, module docs), or
-        // a mob's until its end.
-        let mob_cooling = (self.ents.brain.get(&holder))
-            .and_then(|mind| mind.cooling.get(key))
-            .is_some_and(|until| now < *until);
-        if mob_cooling
-            || self
-                .player_of(holder)
-                .is_some_and(|(_, player)| player.cooldowns().remaining(key) > 0.0)
-        {
+        if self.cooling(holder, key, now) {
             return Err(Refusal::Cooldown);
         }
         if let Some(requirements) = &prefab.requirements

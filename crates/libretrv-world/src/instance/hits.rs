@@ -410,6 +410,8 @@ pub(crate) struct Landing {
 /// pass (`Registry::settle_deaths`): its kill and its loot.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MobDeath {
+    /// The mob, for the delve hook ([`crate::delves::hooks::on_mob_death`]).
+    pub(crate) mob: EntityId,
     /// Its prefab, whose 0x4E rules its gear and its reach.
     pub(crate) prefab: String,
     /// Its tags, its prefab's and its birth's, whose data/loot_tags.yaml rows it rolls.
@@ -423,6 +425,17 @@ pub(crate) struct MobDeath {
     pub(crate) boss: Option<KitClass>,
     /// A thrown piñata's: its loot is [`Sim::broken_pinatas`]', and its kill its breaker's alone.
     pub(crate) pinata: bool,
+}
+
+/// A player's hit on a delve device ([`Sim::land`]), which waits on [`Sim::device_hits`] for its
+/// hook (`crate::delves::hooks::on_prop_hit`): the device, the hit's root, the loss a hit takes
+/// (0 for a device no hit breaks) and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeviceHit {
+    pub(crate) prop: EntityId,
+    pub(crate) attacker: EntityId,
+    pub(crate) amount: f64,
+    pub(crate) at: Instant,
 }
 
 /// A dungeon chest a hit broke ([`Sim::prop_hit`]): which, whose chain broke it, when and where
@@ -664,7 +677,22 @@ impl Sim {
         if struck && !self.struck_totems.contains(&target) {
             self.struck_totems.push(target);
         }
-        let vitals = *self.ents.vitals.get(&target)?;
+        // A player's hit on a delve device standing is noted for its hook
+        // (`crate::delves::hooks::on_prop_hit`), whatever it deals.
+        let held = self.ents.vitals.get(&target).copied();
+        if self.ents.device.contains_key(&target)
+            && self.player_of(root).is_some()
+            && held.is_none_or(|vitals| vitals.alive())
+        {
+            let amount = held.and_then(|vitals| vitals.per_hit).unwrap_or(0.0);
+            (self.device_hits).push(DeviceHit {
+                prop: target,
+                attacker: root,
+                amount,
+                at: now,
+            });
+        }
+        let vitals = held?;
         let dealer = &hit.dealer;
         let mut damage = dealer.deals(&hit.damage)?;
         damage.critical_chance += self.crit_on_tags(root, target);
@@ -1280,6 +1308,7 @@ impl Sim {
             self.broken_pinatas.push((pinata, at));
         }
         self.mob_deaths.push(MobDeath {
+            mob: id,
             prefab: (self.ents.spawned.get(&id)).map_or_else(String::new, |own| own.prefab.clone()),
             tags: self.ents.tags.get(&id).cloned().unwrap_or_default(),
             at,
@@ -1309,6 +1338,8 @@ impl Sim {
         let amount = self.ents.vitals.get(&id).map_or(0.0, Vitals::now);
         let was_moving = (self.ents.brain.get(&id)).is_some_and(|mind| mind.ai.moving());
         self.mob_dies(id, Some(killer), now);
+        // Its f2 triggers hear the killing hit as a landed one's do.
+        self.hear(id, Heard::Died { killer: attacker });
         self.hear_near_death(id, now);
         let Some(mind) = self.ents.brain.get(&id) else {
             return Vec::new();
@@ -1572,10 +1603,13 @@ impl Sim {
                     raised,
                     tombstone,
                 };
+                let fell_at = player.position.to_array();
                 let death = self.players.get_mut(&session)?.death.as_mut();
                 if let (Some(death), Some(tombstone)) = (death, tombstone) {
                     death.tombstone = Some((tombstone, told.to_vec()));
                 }
+                // Noted for the delve hook (`crate::delves::hooks::on_player_death`).
+                self.player_deaths.push((session, fell_at));
                 Some(died)
             }
             Wounded::KnockedOut => Some(WorldEvent::Knockout {

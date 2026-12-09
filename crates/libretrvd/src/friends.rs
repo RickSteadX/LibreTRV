@@ -111,6 +111,7 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
         WorldKind::SkyRealm => protocol::SKY_DISPLAY.to_owned(),
         WorldKind::GeodeHub => GEODE_DISPLAY.to_owned(),
         WorldKind::Tutorial => protocol::TUTORIAL_DISPLAY.to_owned(),
+        WorldKind::Delve => crate::world::host::delves::data().world.display.clone(),
         WorldKind::Club | WorldKind::VaultClub | WorldKind::Cornerstone => {
             let book = shared.clubs.read();
             let club = book
@@ -125,7 +126,11 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
 fn restricted(kind: WorldKind) -> bool {
     matches!(
         kind,
-        WorldKind::Run | WorldKind::Minigame | WorldKind::Cornerstone | WorldKind::Tutorial
+        WorldKind::Run
+            | WorldKind::Minigame
+            | WorldKind::Cornerstone
+            | WorldKind::Tutorial
+            | WorldKind::Delve
     )
 }
 

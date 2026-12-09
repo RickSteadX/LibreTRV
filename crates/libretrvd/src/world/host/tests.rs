@@ -11048,6 +11048,8 @@ fn trigger(effect: &str, on_begin: i64, cooldown: f64) -> libretrv_content::tabl
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        on_ally_death: false,
+        on_aggro: false,
         on_kill: false,
         dead_tag: String::new(),
         on_fell: false,
@@ -25668,8 +25670,12 @@ mod clubs;
 mod codes;
 mod coin_game;
 mod collections;
+mod delve_records;
+mod delves;
+mod delves_public;
 mod fishing;
 mod forms;
+mod gateways;
 mod golden_thread;
 mod hub_dressing;
 mod new_start;
@@ -25684,3 +25690,81 @@ mod two_players;
 mod unsaved;
 mod visibility;
 mod welcome_back;
+
+/// A delve path mob goes out as its own prefab's form-A spawn (D3a; gap-2-10 §4.1): f2 the prefab
+/// path, 0xD4 f1 its delve tags alone (no hub biome tag), 0x0E f0 its told stats alone, the
+/// birth's eight components (no 0x0C: the prefab's team holds).
+#[test]
+fn a_delve_path_mob_is_sent_as_its_own_prefabs_asset_spawn() {
+    use crate::world::content::{BIRTH_COMPONENTS, CREATURE_KIND, plain_view};
+    use libretrv_content::tables::{Prefab, Prefabs};
+    use libretrv_entity::{Change, ComponentView, UpdateView, Val, wires};
+    use libretrv_world::delves::births::DelveBirth;
+    use libretrv_world::delves::types::SpawnForm;
+    let path = "npc/delve/path/zq_crab";
+    let mut content = (*tables::placeholder()).clone();
+    let prefab = Prefab {
+        path: path.to_owned(),
+        kind: CREATURE_KIND,
+        components: BIRTH_COMPONENTS.into(),
+        slots: Some(16),
+        stats: Some(vec![0.0; 47]),
+        team: Some(protocol::MOB_TEAM),
+        ..Prefab::default()
+    };
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([prefab]));
+    let f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let data = Data::builtin();
+    let mut view = plain_view(
+        data,
+        mob("hoppet"),
+        70_002,
+        [3.5, 32.0, 3.5],
+        [3, 32, 3],
+        0.5,
+    );
+    view.kind = path.to_owned();
+    view.tags = [
+        "Placebo",
+        "dark0",
+        "taggedaffixes",
+        "delveRoom5888",
+        "tier0",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    view.told = vec![(2, 4_242.0), (11, 1.0)];
+    view.delve = Some(Box::new(DelveBirth {
+        form: SpawnForm::Asset,
+        tier: 0,
+        dark: 0.0,
+        context: 51,
+        effects: Vec::new(),
+    }));
+    let event = WorldEvent::MobSpawned(view.clone());
+    let frames = f
+        .host
+        .encode(&event, SessionId(1), &Default::default(), None);
+    let spawn = &frames[0].0[0];
+    assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
+    let named = spawn
+        .field(2)
+        .unwrap()
+        .value
+        .as_bytes()
+        .map(|bytes| bytes.to_vec());
+    assert_eq!(named, Some(path.as_bytes().to_vec()));
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap();
+    let update = UpdateView::parse(run).unwrap();
+    assert_eq!(update.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
+    let tags = update.component(wires::TAGS).unwrap().field(1);
+    let tags_told = view.tags.iter().map(|tag| Val::Str(tag.clone())).collect();
+    assert_eq!(tags, Some(Val::List(tags_told)));
+    let stats = update.component(wires::STATS).unwrap();
+    let stats = ComponentView::parse_delta(wires::STATS, stats.body()).unwrap();
+    let told = [
+        (2, Change::Update(Val::F32(4_242.0))),
+        (11, Change::Update(Val::F32(1.0))),
+    ];
+    assert_eq!(stats.patch(0, 0).unwrap().entries, told);
+}

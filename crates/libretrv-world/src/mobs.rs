@@ -527,6 +527,9 @@ pub struct MobSeed {
     /// The boss modification its birth takes by name (mob_tiers.yaml's `mods`), in place of the
     /// draw an affixed birth makes ([`affixes`]); one the table lacks takes none.
     pub affix: Option<String>,
+    /// A delve birth's own ([`crate::delves::births`]): its form, Dark and spawn effects; its
+    /// `told` the stats over its prefab's own.
+    pub delve: Option<Box<crate::delves::births::DelveBirth>>,
 }
 
 /// A seed's stats without a tier, [`MobSeed::new`]'s (a player's walker's brain, a host's own
@@ -1397,6 +1400,7 @@ impl MobSeed {
             marked: false,
             scale: 1.0,
             affix: None,
+            delve: None,
         }
     }
 
@@ -1740,6 +1744,8 @@ pub struct MobView {
     /// The abilities its boss modification put in its slots past its prefab's, by slot
     /// ([`affixes`]); their ids are in `slots`.
     pub added: Vec<(u8, String)>,
+    /// [`MobSeed::delve`].
+    pub delve: Option<Box<crate::delves::births::DelveBirth>>,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the

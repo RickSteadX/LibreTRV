@@ -52,6 +52,7 @@ pub(crate) mod club_hq;
 pub(crate) mod clubs;
 pub mod config;
 pub mod content_pack;
+pub(crate) mod delves;
 pub(crate) mod friends;
 pub(crate) mod identity;
 pub(crate) mod kx;

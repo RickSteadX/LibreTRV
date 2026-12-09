@@ -147,6 +147,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(pads) = prepared.spawn_shrines {
             builder = builder.spawn_shrines(pads);
         }
+        if let Some(rooms) = prepared.delve_rooms {
+            builder = builder.delve_rooms(rooms);
+        }
         if let Some(tower) = prepared.tower {
             builder = builder.tower(tower);
         }

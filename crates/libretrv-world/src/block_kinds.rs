@@ -11,7 +11,9 @@
 //! - The terrain types keep a table by variant of a maximum health and a primal block (FACT, filled
 //!   by `FUN_1405875d0`, read by `FUN_140587550` and `0x140587580`), a skipped variant taking 100
 //!   and grey (`FUN_140587640`); the 103-457 client broke each at that maximum but dragon stone
-//!   (OBSERVED); a world tier would scale them (`FUN_140925a30`), and trvd's is 0 (INFERRED).
+//!   (OBSERVED); a world tier scales them (`FUN_140925a30`): 0 in trvd's worlds but a delve's,
+//!   whose chunk word sends it and whose ground scales dirt, ore and path to match
+//!   (`crate::delves::ground::cells::tiered_health`, FACT gap-1-5 §10).
 //! - A break's drop (`FUN_140584cd0`) is the palette's item, else its type's [`primal`];
 //!   [`NO_ITEM`] gives none (FACT, `FUN_1405AE1F0` and slot +0x128).
 //! - The resource block, kind 27 ([`RESOURCE_KIND`]), reads its value: [`resource_hardness`] and
@@ -285,9 +287,9 @@ pub fn resource_hardness(value: u32) -> u32 {
 }
 
 /// The maximum health of a resource block of value (ore model) `value` (FACT, slot +0xC8
-/// `FUN_140569120`, its jump table at `0x1405691F4`; 100 beyond value 33). A world tier would
-/// scale it as the terrain's (`FUN_140925a30`); trvd's worlds send no tier service, as the
-/// official adventure entry holds none, so nothing scales.
+/// `FUN_140569120`, its jump table at `0x1405691F4`; 100 beyond value 33). A world tier scales
+/// it as the terrain's (`FUN_140925a30`): nothing in trvd's worlds but a delve's, where the
+/// tool's hit takes the scaled maximum (`crate::motion`, `crate::delves::ground`).
 #[must_use]
 pub fn resource_max_health(value: u32) -> u32 {
     const BY_VALUE: [u32; 34] = [

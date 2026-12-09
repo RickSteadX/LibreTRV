@@ -1,0 +1,108 @@
+# The delve world (D0a): its kind, its WORLD_DATA definition, its entry state and its world change. One owner (D0a);
+# the other units keep their own files in this folder. Marks per value: FACT (exe, install, wire bytes) | OBSERVED
+# (the 2026-12-08 capture, client 103-475, runs 1-4) | INFERRED | ours.
+src: gap-1-12, gap-2-11, entry.md §1-5, gap-1-9 §3, trvd-fit §1
+
+world:
+  wire: 17                 # FACT the exe's world types (0x1413455C0); OBSERVED NM_WORLD_INFO f4, WORLD_TRANSFER f4
+  info: {f5: 3, f7: 8}     # OBSERVED NM_WORLD_INFO f5 3 (meaning UNKNOWN), f6 left out, f7 8 (4 of 4)
+  enter_key: geode_delve   # OBSERVED WORLD_TRANSFER f6 in, WORLD_DATA f10 (4 of 4)
+  display: $Delve_World    # FACT lang "Delve Cavern"; OBSERVED WORLD_DATA f7 and scenario f19
+  linger_s: 120            # ours: an empty delve ends this long after its last player left
+  region_stride: 832       # OBSERVED the tier regions along x (gap-1-4 §6)
+  spawn: [32.5, 217.001, 31.5]  # OBSERVED the join position (gap-1-4 §6)
+  respawn: [31, 217, 31]   # OBSERVED WORLD_DATA f15 and respawn_controller 0x3b8 s0 f3 (4 of 4)
+  yaw: 1.5707964           # OBSERVED WORLD_DATA f16 0x3fc90fdb (pi/2, 4 of 4)
+  exit_after_ms: [161, 226]  # OBSERVED the way out's WORLD_TRANSFER after SD_JOIN_WORLD (4 of 4)
+  cap: 77                  # FACT the sign's 0x3b4 s1.18 default and item 0x3da f3 of every gateway but t2/depths* (11)
+  members_max: 8           # FACT lang $EnterWorldFail_FullDelve "already locked to 8 players"
+  bounds_y: [0, 256]       # ours (plan §1.2)
+  bounds_z: [-784, 832]    # ours (plan §1.2): 12 cells each way of the start cell, plus the origin columns
+  bounds_x_from: -16       # ours (plan §1.2): x from here to region_stride·(cap + 1)
+
+timers:
+  path_s: 450              # OBSERVED 0x3ac f14 = W0 + 450 (4 of 4)
+  boss_s: 180              # OBSERVED f14 = blob clock + 180 at bossphase (gap-1-3, 10 of 10)
+  shutdown_s: 3600         # OBSERVED 0x3ac f13 = W0 + 3600 (4 of 4)
+  f4_placeholder_s: 615    # OBSERVED 0x3ac f4 = W0 + 615 at creation, rewritten once DPD is sent (4 of 4)
+  heartbeat_s: 1.338       # OBSERVED f4/f14 re-sent every ~1.34 s (entry.md §5.4)
+
+clock:
+  f1: 480.0                # FACT the clock's default day length; OBSERVED
+  base_hour: 12            # OBSERVED a delve starts at 12:00 (4 of 4)
+  s_per_hour: 20           # INFERRED hour = 12 + W/20 from every sample (480 s a day)
+  f4: 1.0                  # OBSERVED definition f9 f4
+
+# The 0x3ac (delve_service) fields at the world's start that no later unit sets.
+service_defaults:
+  f19: [-1, false, false, "", ""]  # OBSERVED (4 of 4)
+  f21: 12.0                # OBSERVED (4 of 4)
+  f22: 12.0                # OBSERVED (4 of 4)
+  f11: 0                   # OBSERVED at entry (4 of 4); 4 on monolith tiers later (gap-1-10)
+  f15: false               # OBSERVED (4 of 4)
+  f16: true                # OBSERVED (4 of 4)
+  f18: true                # OBSERVED (4 of 4)
+  rooms_f1: 12             # OBSERVED f17.f1 (4 of 4)
+  record: {f4: 0, f8: 0.5, f10: 0.5}  # OBSERVED DelveTierData f4, f8, f10 (4 of 4)
+
+# WORLD_DATA f28 (class_140934340) fields no order carries (gap-1-12 §2).
+creation:
+  f6: -1                   # OBSERVED in every record, meaning UNKNOWN
+  f10: 0                   # OBSERVED in every record, meaning UNKNOWN
+  private_f4: 0.5          # OBSERVED private runs 1-3 (the schema default); public is the order's share
+  score_per_depth: 50      # OBSERVED f0 = 50·depth (runs 1, 2); depth = floor(f0/50) (4 of 4)
+  types: {public: 0, private: 1}  # FACT KDelveCreationType Public 0, Private 1 (f28 f2 and 0x3ac f12)
+
+# The world definition's fields the delve writes as the official server did (entry.md §3.1, 4 of 4).
+definition:
+  f1: 19                   # OBSERVED, meaning UNKNOWN (the hub's too)
+  f13: true                # OBSERVED integer cell seeds
+  f25: 0                   # OBSERVED (the hub's -1)
+  f19: -1                  # OBSERVED
+  f24: [0, 0, 0]           # OBSERVED
+  f27_f0: 0                # OBSERVED {f0 0}
+
+scenario:
+  name: (Delve)            # OBSERVED scenario f0
+  loot_tables: [LootTable_GlobalDrops, LootTable_Geode, LootTable_Delve_Allies, LootTable_Cubits, LootTable_NPCType,
+                LootTable_GlobalHarvesting, LootTable_GlobalHoliday, LootTable_Pickups,
+                ScalingLootTableGenerationService]  # OBSERVED in this order (4 of 4)
+  ring_random: true        # OBSERVED f3
+  hex: [115.0, 115.0]      # OBSERVED f5
+  f7: [300.0, 300.0]       # OBSERVED f7
+  f9: 3                    # OBSERVED, meaning UNKNOWN
+  jitter: 1.0              # OBSERVED f12
+  f21: 2                   # OBSERVED, meaning UNKNOWN
+  f23: true                # OBSERVED
+  f29: true                # OBSERVED
+  services:                # OBSERVED f6, in this order: service name -> scenario services path
+    - [respawn_controller, respawn_delve]
+    - [delve_service, delve_test]
+    - [crystal_gear_generator, delve_crystal_gear_loot_table_generator]
+  tiers: [tier1, tier2, tier3, tier4, tier5]  # OBSERVED f24
+  zone:                    # OBSERVED the single ScenarioObjective (entry.md §3.2, 4 of 4)
+    biome: biome/geode_delve
+    placement: 2           # OBSERVED f4 2 (weighted), f3 [0, 0]
+    count: 1               # OBSERVED f19 1
+    lighting: prefabs/zonelighting/geode_delve  # FACT in the install
+    layers: [biome/gen/geode_delve]
+    colour: 0x303337ff
+    sprite: 23             # FACT KWorldMapSpriteType biome_neon
+    on_map: true
+    tags: [Delve Objective]
+    clouds: None           # OBSERVED the string "None"
+    f22: 2                 # OBSERVED, meaning UNKNOWN
+    key: adventure/geode_delve
+
+# The entry's three scenario services (entry.md §4).
+services:
+  respawn: {component: 0x3b8, rule: 2, countdown_s: 5.0, release: -1.0}  # OBSERVED s0 f0 2, s1 f1 5.0, f2 -1.0
+  delve_service: {component: 0x3ac}   # FACT index 470
+  dropped: [gmworldinventory, invasion, progression]  # OBSERVED the hub's services a delve leaves out
+
+# The own 0x2f0 at the entry (gap-1-9 §3.2, entry.md §7.2): the world-creation throttle's level and the rolling list.
+throttle_touch:
+  private_before_s: 0.23   # OBSERVED f1.f2 0.22-0.24 s before the LPL frame (runs 1-3)
+  public_before_s: 1.28    # OBSERVED 1.28 s (run 4)
+  level: 1.0               # OBSERVED f1.f3 1.0 (4 of 4)
+  list_len: 21             # OBSERVED f0, 21 world ids, the newest last

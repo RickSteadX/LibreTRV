@@ -175,12 +175,17 @@ impl Instance {
         if !self.settled() {
             return Rest::Busy;
         }
+        // A delve's delayed step wakes it (`crate::delves::later`).
+        let later = self
+            .delve
+            .as_ref()
+            .and_then(|delve| delve.later().next_at());
         let timing = self.content.data.tuning().cornerstones;
         let replies = self
             .plots
             .placed()
             .filter_map(|placed| placed.next(&timing));
-        Rest::Until(replies.map(|(at, _)| at).min())
+        Rest::Until(replies.map(|(at, _)| at).min()).until(later)
     }
 
     /// Whether an edit, a killed resident or a cornerstone waits to be written.
@@ -220,6 +225,12 @@ impl Instance {
             && self.loot.is_empty();
         let queued = sim.broken.is_empty()
             && sim.struck_totems.is_empty()
+            && sim.device_hits.is_empty()
+            && sim.player_deaths.is_empty()
+            && sim
+                .delve_mods
+                .as_ref()
+                .is_none_or(|mods| mods.summons.is_empty())
             && sim.converting.is_empty()
             && sim.wearing.is_empty()
             && sim.zone_born.is_empty()

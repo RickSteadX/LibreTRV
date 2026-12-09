@@ -75,13 +75,17 @@ pub(crate) enum PvpInviteRefusal {
     InPvp,
     #[error("the invited player is on another team, or the team is full")]
     Busy,
+    /// Either player is in a delve queue: told and counted as the Delves' refusal
+    /// (`crate::delves::public::pvp_refused`).
+    #[error("a player is in a delve queue")]
+    DelveQueued,
 }
 
 impl PvpInviteRefusal {
     /// Its `PVP_INVITE` code; none for one the client is not told of.
     fn code(self) -> Option<i32> {
         match self {
-            Self::TooSoon => None,
+            Self::TooSoon | Self::DelveQueued => None,
             Self::NotFound => Some(NOT_FOUND),
             Self::DoNotDisturb => Some(DO_NOT_DISTURB),
             Self::InPvp => Some(IN_PVP),
@@ -111,7 +115,9 @@ pub(crate) async fn invite(
         }
         Err(refusal) => {
             info!(session = session.id, %refusal, "a PvP team invite refused");
-            shared.telemetry.refused(&refusal);
+            if refusal != PvpInviteRefusal::DelveQueued {
+                shared.telemetry.refused(&refusal);
+            }
             if let Some(code) = refusal.code() {
                 session.post_line(result(session.id, code, name));
             }
@@ -139,6 +145,9 @@ async fn invited(
         (friends::reachable(shared, inviter, name).await).ok_or(PvpInviteRefusal::NotFound)?;
     if target.dnd() {
         return Err(PvpInviteRefusal::DoNotDisturb);
+    }
+    if crate::delves::public::pvp_refused(shared, inviter, Some(target.account.id)) {
+        return Err(PvpInviteRefusal::DelveQueued);
     }
     if travel::holds_match(shared, target.assignment().world).await {
         return Err(PvpInviteRefusal::InPvp);
@@ -255,7 +264,7 @@ pub(crate) async fn join_response(
     invite: Option<i64>,
     go: bool,
 ) {
-    if !go {
+    if !go || crate::delves::public::pvp_refused(shared, session.account.id, None) {
         return;
     }
     let (inviter, mates) = {

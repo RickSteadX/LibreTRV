@@ -67,6 +67,7 @@ mod cornerstones;
 mod crafting;
 mod crystal_gear;
 mod daily_bonus;
+pub mod delves;
 mod entities;
 mod events;
 pub mod garden;
@@ -159,7 +160,7 @@ pub use entities::{
     ACTIVATION_DELAY, CLASS_COMPONENT, COLLISION_MASK, DEAD_COLLISION_MASK, DEAD_HIDE_MASK,
     FISHING_STATE_COMPONENT, HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_TEAM, MobState,
     MountState, RESPAWN_COLLISION_MASK, TOMBSTONE_PREFAB, TRANSFORM_COMPONENT, ally_activation,
-    ally_pace, build_mode_update, bullet_spawn_of, cell_origin, conveyance_component,
+    ally_pace, asset_spawn, build_mode_update, bullet_spawn_of, cell_origin, conveyance_component,
     conveyance_update, death_update, entity_update, fixture_slot_update, flight_quaternion,
     head_scale_update, health_component, health_update, hide_mask_component, hide_mask_update,
     input_update, locomotion_state, mob_cast, mob_healed, mob_healing, mob_locomotion,

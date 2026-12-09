@@ -40,6 +40,9 @@ impl WorldHost {
         let Some(index) = data.modes.keys().position(|key| key == mode) else {
             return true;
         };
+        if self.delve_queued_refuses_pvp(session) {
+            return true;
+        }
         let size = data.modes[mode].capacity;
         let queue = self.private_queues.entry((world, device)).or_default();
         if let Some(at) = queue.iter().position(|queued| *queued == session) {

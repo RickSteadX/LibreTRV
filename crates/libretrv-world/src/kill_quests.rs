@@ -329,7 +329,7 @@ impl Instance {
             let chest = self.sim.ids.next();
             let entry = RunProp {
                 prop: quest.chest,
-                run: origin,
+                run: crate::dungeon_runs::RunKey::Dungeon(origin),
                 partner: None,
             };
             self.spawn_prop(chest, entry, granted);

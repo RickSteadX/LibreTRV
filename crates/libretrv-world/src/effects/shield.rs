@@ -12,9 +12,29 @@
 use std::cmp::Ordering;
 
 use libretrv_content::tables::{
-    DAMAGE_MODIFIER_COMPONENT, DamageInfo, DamageModifier, EffectDetail, REDIRECT_COMPONENT,
-    Redirect, Shield,
+    DAMAGE_MODIFIER_COMPONENT, DamageInfo, DamageModifier, EffectDetail, HIT_GATE_COMPONENT,
+    REDIRECT_COMPONENT, Redirect, Shield,
 };
+
+/// The hit gate class that turns away a hit from beyond its distance ([`gated`]).
+const RANGED_GATE: &str = "ranged";
+
+/// Whether the hit gate (0x3B6) at `path` turns `hit` away: a `ranged` gate one from an attacker
+/// farther than its f0, by the distance between their feet (INFERRED from its sign, "Distance
+/// Shielded", and its 5.0; the exe's test `FUN_1407343c0` is unread, gap-2-7 §7.1). An attacker
+/// whose place is unknown, and every other class, pass (ours).
+fn gated(content: &WorldContent, path: &str, hit: &Incoming) -> bool {
+    let found = content.prefabs.get(path);
+    let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+    let Some(EffectDetail::Gate { class, value }) = detail else {
+        return false;
+    };
+    let Some(from) = hit.from.filter(|_| class.eq_ignore_ascii_case(RANGED_GATE)) else {
+        return false;
+    };
+    let away: f32 = (0..3).map(|k| (from[k] - hit.at[k]).powi(2)).sum();
+    away > value * value
+}
 
 use super::EffectStore;
 use crate::combat::NO_DAMAGE_FACTORS;
@@ -146,6 +166,12 @@ impl EffectStore {
         };
         let mut modifiers = Vec::new();
         for effect in self.on(holder) {
+            if effect.component == HIT_GATE_COMPONENT && gated(content, &effect.prefab, hit) {
+                // The gate sits on the holder's combat input, before every modifier (FACT, its
+                // hook on 0x35; gap-2-7 §7.1).
+                shielded.amount = 0;
+                return shielded;
+            }
             if effect.component == REDIRECT_COMPONENT
                 && let Some(share) = redirect_of(content, &effect.prefab)
             {

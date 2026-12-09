@@ -1960,6 +1960,10 @@ impl Sim {
             else {
                 continue;
             };
+            // A delve's summons are delve births (`crate::delves::mods`).
+            if self.delve_summon(&request, spawn) {
+                continue;
+            }
             let Some(at) = self.at(request.holder, now) else {
                 debug!(holder = %request.holder, "a spawn at a holder that is gone; nothing spawned");
                 continue;

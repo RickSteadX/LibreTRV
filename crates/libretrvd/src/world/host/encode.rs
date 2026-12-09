@@ -31,6 +31,7 @@ use libretrv_content::tables::{
 use libretrv_entity::{Body, UpdateBuilder, Val};
 use libretrv_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use libretrv_world::allies::AllyView;
+use libretrv_world::delves::types::SpawnForm;
 use libretrv_world::mobs::sheet::MobModifier;
 use libretrv_world::stats::Source;
 use libretrv_world::tower::{Portal, TowerData};
@@ -670,6 +671,8 @@ impl WorldHost {
                         // A trading post in use carries its state after its spawn (`trade`), a
                         // store its reset (`merchants`).
                         let state = object.entity.and_then(|post| self.post_state_of(to, post));
+                        // A Delve Gateway carries its 0x3b4 (`delves::gateway`).
+                        let state = state.or_else(|| self.gateway_state_of(object.entity));
                         let reset =
                             super::merchants::placed_store_reset(&object.path, hub, object.entity);
                         spawn.map_or_else(Vec::new, |spawn| {
@@ -1611,6 +1614,7 @@ impl WorldHost {
             WorldEvent::TradePost { .. }
             | WorldEvent::TradeEnded { .. }
             | WorldEvent::EscrowPost { .. } => self.trade_frames(event, to).unwrap_or_default(),
+            WorldEvent::Delve(delve) => self.delve_frames(delve, to),
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
             // entry sends `WORLD_LOCAL_PLAYER_LOADED`).
@@ -1624,6 +1628,14 @@ impl WorldHost {
         let data = &self.registry.content().data;
         let world = self.registry.world_of(to);
         let view = world.and_then(|world| self.registry.instance(world)?.mob(mob));
+        // A delve mob's, over its own prefab (D3a).
+        if let Some(view) = view.as_ref().filter(|view| view.delve.is_some()) {
+            let prefab = self.registry.content().prefabs.get(&view.kind);
+            return prefab.map_or(
+                protocol::MOB_STATES,
+                crate::world::content::delve_state_count,
+            );
+        }
         let known = view.and_then(|view| Some((self.mobs.as_deref()?, data.find(&view.kind)?)));
         known.map_or(protocol::MOB_STATES, |(mobs, id)| mobs.state_count(id))
     }
@@ -1633,6 +1645,9 @@ impl WorldHost {
     /// cannot.
     fn mob_birth(&self, view: &MobView) -> Option<RawMessage> {
         let data = &self.registry.content().data;
+        if view.delve.is_some() {
+            return self.delve_mob_birth(view);
+        }
         let Some(id) = data.find(&view.kind) else {
             warn!("a mob of a kind the data's roster lacks; nobody is shown it");
             return None;
@@ -1654,6 +1669,41 @@ impl WorldHost {
             )),
             Err(error) => {
                 warn!(mob = mob.name, %error, "a mob's birth was not built; nobody is shown it");
+                None
+            }
+        }
+    }
+
+    /// The form-A `WORLD_SPAWN_ENTITY` of the delve mob `view` over its own prefab, `view.kind`
+    /// ([`crate::world::content::delve_birth`]; D3a); `None`, logged, for a prefab the content lacks or
+    /// no birth fits.
+    fn delve_mob_birth(&self, view: &MobView) -> Option<RawMessage> {
+        let content = self.registry.content();
+        let Some(prefab) = content.prefabs.get(&view.kind) else {
+            warn!(prefab = %view.kind, "a delve mob of a prefab the content lacks; nobody is shown it");
+            return None;
+        };
+        match crate::world::content::delve_birth(&content.data, prefab, view) {
+            // The whole-prefab full form where the capture shows it (path mobs, D3b), else the
+            // asset form.
+            Ok(overrides) => {
+                let form = view.delve.as_ref().map(|birth| birth.form);
+                let full = matches!(form, Some(SpawnForm::Full { .. } | SpawnForm::Awake { .. }));
+                let whole = full.then(|| {
+                    let mob = &protocol::delves::full::mob;
+                    mob(view.entity.0, &view.kind, &overrides, view.position)
+                });
+                whole.flatten().or_else(|| {
+                    Some(protocol::object_spawn(
+                        view.entity.0,
+                        &view.kind,
+                        overrides,
+                        view.position,
+                    ))
+                })
+            }
+            Err(error) => {
+                warn!(prefab = %view.kind, %error, "a delve mob's birth was not built; nobody is shown it");
                 None
             }
         }
@@ -2083,6 +2133,15 @@ impl WorldHost {
                 let set = told.effects.get_mut(&(holder.0, wire_map(*map).field()))?;
                 set.remove(&effect.0).then(|| size(set))
             }
+            WorldEvent::EffectMarked {
+                holder,
+                effect,
+                map,
+            } => told
+                .effects
+                .get(&(holder.0, wire_map(*map).field()))
+                .filter(|set| set.contains(&effect.0))
+                .map(size),
             WorldEvent::AbilityEntitySpawned(view) if !view.effects.is_empty() => {
                 // What its spawn holds, map by map, in place of what was told of it before.
                 told.forget(view.entity.0);
@@ -2319,6 +2378,20 @@ impl WorldHost {
                 }
                 vec![(frame, world)]
             }
+            WorldEvent::EffectMarked {
+                holder,
+                effect,
+                map,
+            } => told_size
+                .and_then(|size| {
+                    effects(
+                        *holder,
+                        *map,
+                        protocol::EffectChange::Marked(effect.0),
+                        size,
+                    )
+                })
+                .map_or_else(Vec::new, one),
             WorldEvent::EffectRemoved {
                 holder,
                 effect,

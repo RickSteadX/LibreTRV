@@ -1,0 +1,89 @@
+# A delve's chests, its Shadowy Soul Vault and its path kills' own drops (D6a), read by libretrv-world's
+# delves::{chests, vault}. One owner (D6a). A chest's gear count (0x4E f7), its looters' reach (f19) and its health are
+# its install prefab's (the values here stand in only where the install lacks the prefab); the vault's fixed part is
+# the install's prefabs/tower/floor_sets.binfab f1. A path kill's single Inert Geode is data/loot_tags.yaml's
+# delveLootCommon. Marks per value: FACT (exe, install) | OBSERVED (capture 20261208T181912Z, client 103-475, runs 1-4)
+# | WIKI | INFERRED | ours.
+src: plan.md D6a; rewards.md §1-§3; gap-2-8 §2-§9; gap-1-2 §5; gap-2-6 §4.3
+
+chests:
+  standard: gameplay/chest_delve_standard_0   # FACT the prefabs _01, _02, _03; the suffix is the band's
+  heavy: gameplay/chest_delve_lootlevel_0     # FACT, the vault tier's
+  personal: gameplay/chest_delve_personal     # FACT "Personalized Chest!"
+  bands: [50, 100]          # ours (gap-2-8 §3): _01 below depth 50, _02 below 100, _03 from 100; OBSERVED 23-25, 63-65, 114-126
+  hits: {standard: 3, heavy: 5, personal: 6}  # FACT the prefabs' MaxHealth, OBSERVED a point a hit
+  reach: {standard: 96.0, heavy: 96.0, personal: 45.0}  # FACT 0x4E f19
+  offset: [0.5, 0.0, 0.5]   # OBSERVED gap-2-6 §4.3: the chest at C = P + (0.5, 0, 0.5)
+  sharing: 8                # ours: each player within f19 rolls its own, at most 8, the breaker among them
+  # 0x62 f17, the rarity before Magic Find, by source; each row holds up to its zone level `to`.
+  rarity:
+    standard:
+      - {to: 3, rarity: {src: ours, Epic: 3, Legendary: 2}}                              # OBSERVED Epic 2 of 2 at zone 1
+      - {to: 15, rarity: {src: OBSERVED, Legendary: 21, Resplendent: 3, Shadow1: 2}}     # data/loot.yaml's 9-15 row; 27/2/3 of 32 at zones 7-13
+    heavy:
+      - {to: 3, rarity: {src: OBSERVED, Legendary: 1}}                                   # 3 of 3 at zone 1
+      - {to: 15, rarity: {src: OBSERVED, Legendary: 21, Resplendent: 3, Shadow1: 2}}
+    vault:
+      - {to: 3, rarity: {src: OBSERVED, Epic: 4, Legendary: 1}}                          # 5 pieces at zone 1
+      - {to: 15, rarity: {src: OBSERVED, Legendary: 21, Resplendent: 3, Shadow1: 2}}
+  geodes: {item: item/currency/delve_basic, least: 5, per: 10, heavy: 3}  # INFERRED 10 of 10: max(5, floor(d/10)), ×3 heavy
+  caches: {item: item/lootbox/delve_cache, per: 10}                       # INFERRED 3 of 3, heavy only: floor(d/10)
+  warpseed: {item: item/crafting/warpseed, count: 1}                      # OBSERVED 10 of 10
+  # Chance rolls in percent, standard (and personal) and heavy; kept only for a player present > `presence.least`.
+  trophy_case: {item: item/lootbox/trophy, standard: 50, heavy: 33}       # ours on OBSERVED 4 of 7, 1 of 3
+  banner: {prefix: item/crafting/delvebanner/, standard: 15, heavy: 66}   # ours on OBSERVED 1 of 7, 2 of 3; the part even
+  boss_banner: {prefix: item/recipe/equipmentappearance_banner_, chance: 10}  # ours on OBSERVED 1 of 7, its boss's
+  presence:
+    least: 0.5              # ours (plan D6a): a share above it keeps the chance rolls
+    absent: $Delve_Loot_WasntPresentForMajorityOfBossBattle  # FACT key; once per chest to each absent looter (ours)
+
+# The Personalized Chest (gap-2-8 §7, all ours but its prefab): a chance a tier in a world of the t2 stepper's tag,
+# for the placer first, then a random player; beside the boss chest, shown to its owner alone.
+personal:
+  tag: delve_matchmaker_t2  # FACT the t2 Depth Stepper's world tag
+  chance: 10                # ours (OBSERVED 0 of 7 bounds it below about 35 %)
+  offset: [2.5, 0.0, 0.5]   # ours: beside the chest at C
+
+# The vault tier's Shadowy Soul Vault and its key (rewards.md §3, gap-2-8 §6).
+vault:
+  key_loot: item/key/delvekey_01_shadow_loot  # FACT 0x172 f12 f1
+  reach: 20.0               # ours, the Shadow Tower vault's (data/shadow_tower.yaml)
+  answer_ms: 220            # OBSERVED +0.22 s: the 0x172 update, the key out of the bag
+  payout_ms: [1860, 1890]   # OBSERVED +2.08-2.11 s from the use, less the answer: every drop and the key loot
+  key_loot_yaw: 90.0        # OBSERVED
+  despawn_ms: [34, 40]      # OBSERVED: the key loot's LEAVE after its spawn
+  yaw: 180.0                # OBSERVED gap-2-6 §4.3: the storage chest and the shadowkey station
+  warpseed: 7               # OBSERVED 3 of 3
+  shadow_cache: {item: item/lootbox/shadow, from: 4, per_zone: 1.8, less: 8.6}  # ours: round(1.8 z − 8.6), OBSERVED 0/4/13 at 1/7/12
+  astral:                   # ours 66 % on OBSERVED 2 of 3, 35 and 20; the found OBSERVED (run 2)
+    item: item/currency/progression/progression_essence
+    chance: 66
+    count: [20, 35]
+    found: {particles: Particles/character_mount_star_jump_01.pkfx, sound: Play_ui_magic_find, text: $AstralEchoesDrop}
+  gearcrafting: {item: item/lootbox/gearcrafting, from: 9, count: [2, 2]}  # ours on OBSERVED 2 at zone 12, 0 at 1 and 7
+  # D3b's ring (OBSERVED gap-2-6 §4.3), for the devices D6a stands where the lair has not: a uniform angle, the radius
+  # from the ring's start by `step` until every standing device is `apart` away.
+  ring: {first: [8.0, 9.5], second: [12.5, 14.9], step: 0.5, apart: 8.0}
+
+# Crystal gear, the vault's alone (gap-2-8 §8; FACT the 0x40A rows): a band by the player's Light (INFERRED, stat 39),
+# from Crystal5 down, the first hit given; a miss adds to the rarity's karma, which at its pity (f14) makes the next
+# roll hit (INFERRED), and a hit clears it.
+crystal:
+  bands: [500, 2000]        # FACT f12: 0-499, 500-1,999, 2,000 up
+  rows:                     # Crystal1 to Crystal5: f1 by band, f3, f14
+    - {chance: [0.667, 0.667, 0.667], from: 11, pity: 1}
+    - {chance: [0.1, 0.15, 0.2], from: 12, pity: 11}
+    - {chance: [0.01, 0.015, 0.02], from: 13, pity: 33}
+    - {chance: [0.001, 0.0015, 0.002], from: 13, pity: 50}
+    - {chance: [0.0001, 0.00015, 0.00002], from: 13, pity: 750}
+
+# A path kill's and a boss's trophy (gap-2-8 §4): its prefab's `<mob>trophy` tag (FACT) gives the trophy whose name is
+# the tag's stem (`bonebladetrophy` → placeable/deco/trophy_boneblade, OBSERVED; INFERRED for the rest), or the map's.
+trophies:
+  path: 0.3                 # ours on OBSERVED 2 of 630 kills
+  boss: 5.0                 # ours, loot_tags.yaml's Titan rate (OBSERVED 0 of 10)
+  prefix: placeable/deco/trophy_  # FACT 766 items
+  map: {shadowtitan_prophet_trophy: placeable/deco/trophy_boss_prophet}  # INFERRED, the postpath f9's trophy key
+
+# The XP Coin from depth 110 (WIKI), off (OBSERVED 0 in 227 kills, 5 chests and 1 vault at 114-126).
+xp_coin: {on: false, from_depth: 110, chance: 2, item: item/consumable/xp_10000_1day}

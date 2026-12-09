@@ -1,0 +1,38 @@
+# Volcano: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T25. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
+src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+key: Volcano
+dressing: observed
+colour: 0x460000          # OBSERVED the chunk colour (its varint is RGB << 8)
+tint: [[0.275, 0.331], [0.361, 0.413]]   # OBSERVED the two fields' ranges
+liquid: {still: 67, flowing: 69, bits: 0, flowed: 1132, glow: 0x863}   # OBSERVED lava 67/69: 51 still, 1,132 flowing; light 0x8630
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.65             # OBSERVED 56 of 86; ~21 cells a stamp
+  size: [10, 32]
+  hangers:
+    - {weight: 0.62, parts: [{kind: 21, colours: [0x1D1D1D, 0x272323, 0x302B2B]}]}   # OBSERVED colours: volcanic_rock
+    - {weight: 0.38, parts: [{kind: 55, colours: [0xCB5F1B, 0xC65211, 0xC04709, 0xD06A24, 0xD5762C, 0xDA8235], high: 1}]}   # OBSERVED colours: volcanic_lava
+sources: 1.0            # tag 10: OBSERVED 51 of 51
+lights:               # tag 11
+  fill: 0.76             # OBSERVED 127 of 167
+  pick:
+    - {taglight: orange, weight: 45}
+    - {taglight: yellow, weight: 43}
+    - {taglight: red, weight: 39}
+ores: {extra: [3, 11]}   # INFERRED the biome's extra ore values (gap-1-8 §5.5)
+# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+decor:
+  - {at: wall, kind: 34, value: 0x3A, rot: 1, n: 50}
+  - {at: floor, kind: 34, value: 0x27, n: 23}
+  - {at: wall, kind: 34, value: 0xC2, rot: 1, n: 20}
+  - {at: wall, kind: 34, value: 0xBB, rot: 1, n: 15}
+  - {at: ceiling, kind: 34, value: 0xC3, n: 15}
+  - {at: wall, kind: 34, value: 0xBA, rot: 1, n: 15}
+  - {at: wall, kind: 34, value: 0xC1, rot: 1, n: 15}
+  - {at: floor, kind: 34, value: 0xC0, n: 11}
+  - {at: ceiling, kind: 34, value: 0xC4, n: 11}
+  - {at: wall, kind: 34, value: 0xBC, rot: 1, n: 10}
+  - {at: floor, kind: 34, value: 0xBF, n: 6}
+  - {at: floor, kind: 34, value: 0xBE, n: 6}
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_fireheartflower, n: 12}

@@ -57,6 +57,9 @@ pub(crate) struct Entities {
     pub(crate) parts: BTreeMap<EntityId, Parts>,
     pub(crate) session: BTreeMap<EntityId, SessionId>,
     pub(crate) prop: BTreeMap<EntityId, RunProp>,
+    /// A delve device's record beside its prop entry ([`crate::delves::devices`]): its kind,
+    /// prefab, tier and state.
+    pub(crate) device: BTreeMap<EntityId, crate::delves::devices::DelveDevice>,
     pub(crate) ally: BTreeMap<EntityId, Follow>,
     pub(crate) marker: BTreeMap<EntityId, Marked>,
     pub(crate) sided: BTreeMap<EntityId, Option<HitClamp>>,
@@ -170,6 +173,7 @@ impl Entities {
             parts,
             session,
             prop,
+            device,
             ally,
             marker,
             sided,
@@ -199,6 +203,7 @@ impl Entities {
         parts.remove(&id);
         session.remove(&id);
         prop.remove(&id);
+        device.remove(&id);
         ally.remove(&id);
         marker.remove(&id);
         sided.remove(&id);

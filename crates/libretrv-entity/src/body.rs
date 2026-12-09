@@ -52,12 +52,29 @@ pub enum Val {
         /// Index and element, in rising index order, each below `count`.
         items: Vec<(u64, Val)>,
     },
+    /// `array` and `objectarray` fields, in a delta: the elements from index `from` on, after a
+    /// reset of the vector from `from` (the token `from<<4`, 1 <= from <= count): the official
+    /// server's appends to a delve's 0x3AC f0 and f1 (OBSERVED, the delve captures; plan D0b).
+    /// [`Val::List`] is the same at 0.
+    Appended {
+        /// The vector's count after the change.
+        count: u64,
+        /// The index of the first element written, and of the reset.
+        from: u64,
+        /// The elements `from..count`, in order.
+        items: Vec<Val>,
+    },
     /// `map` fields (and `bigmap` written in the map form): int keys.
     Map(Vec<(u64, Val)>),
-    /// `map` fields inside a changed object: only the entries named, each read into the entry
-    /// the client holds, created if missing (op 2) (FACT, the map reader's ops, encoding.md
-    /// section 3.1). [`Val::Map`] there clears the map first.
+    /// `map` and `bigmap` fields inside a changed object: only the entries named, each read into
+    /// the entry the client holds, created if missing (op 2), a `bigmap`'s in the op-byte form
+    /// (FACT, the map readers' ops, encoding.md section 3.1). [`Val::Map`] there clears the map
+    /// first.
     Entries(Vec<(u64, Val)>),
+    /// `map` and `bigmap` fields inside a changed object: only the entries named, each made fresh at
+    /// the client's defaults and then read (op 1), a `bigmap`'s in the op-byte form (FACT, the map
+    /// readers' ops, encoding.md section 3.1; OBSERVED, a delve tier's 0x3AC f1 element f6).
+    Inserted(Vec<(u64, Val)>),
     /// `stringmap` fields.
     StrMap(Vec<(String, Val)>),
     /// `custom` fields: no entity.
@@ -452,9 +469,20 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
             }
             check_elements(field, items.iter().map(|(_, v)| v), at)
         }
-        (T::Map | T::Bigmap, Val::Map(entries)) | (T::Map, Val::Entries(entries)) => {
-            check_elements(field, entries.iter().map(|(_, v)| v), at)
+        (T::Array | T::Objectarray, Val::Appended { count, from, items }) => {
+            if *from == 0 || *from > *count || *from + items.len() as u64 != *count {
+                return Err(BuildError::BadElements {
+                    at: at.to_owned(),
+                    num,
+                    why: "the elements are not the vector's from the reset to its count",
+                });
+            }
+            check_elements(field, items.iter(), at)
         }
+        (
+            T::Map | T::Bigmap,
+            Val::Map(entries) | Val::Inserted(entries) | Val::Entries(entries),
+        ) => check_elements(field, entries.iter().map(|(_, v)| v), at),
         (T::Stringmap, Val::StrMap(entries)) => {
             check_elements(field, entries.iter().map(|(_, v)| v), at)
         }
@@ -615,8 +643,10 @@ fn kind_name(value: &Val) -> &'static str {
         Val::Obj(_) => "an object",
         Val::List(_) => "a list",
         Val::Elements { .. } => "elements",
+        Val::Appended { .. } => "appended elements",
         Val::Map(_) => "a map",
         Val::Entries(_) => "map entries",
+        Val::Inserted(_) => "inserted map entries",
         Val::StrMap(_) => "a string map",
         Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. } => "a pointer",
     }
@@ -643,7 +673,8 @@ impl<'v> Payloads<'v> {
                 Val::Obj(obj) => stack.extend(obj.sections.iter().flatten().map(|(_, v)| v)),
                 Val::List(items) => stack.extend(items),
                 Val::Elements { items, .. } => stack.extend(items.iter().map(|(_, v)| v)),
-                Val::Map(entries) | Val::Entries(entries) => {
+                Val::Appended { items, .. } => stack.extend(items),
+                Val::Map(entries) | Val::Entries(entries) | Val::Inserted(entries) => {
                     stack.extend(entries.iter().map(|(_, v)| v));
                 }
                 Val::StrMap(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
@@ -729,11 +760,21 @@ pub(crate) fn tree<'a>(
         },
         Val::Elements { count, items } => Value::VectorDelta {
             count: *count,
+            reset: None,
             entries: items
                 .iter()
                 .map(|(index, item)| (*index, element_tree(item, element, payloads)))
                 .collect(),
             element: element_tag(items.first().map(|(_, v)| v), expect, payloads),
+        },
+        Val::Appended { count, from, items } => Value::VectorDelta {
+            count: *count,
+            reset: Some(*from),
+            entries: (*from..)
+                .zip(items)
+                .map(|(index, item)| (index, element_tree(item, element, payloads)))
+                .collect(),
+            element: element_tag(items.first(), expect, payloads),
         },
         Val::Map(entries) => Value::Map {
             entries: entries
@@ -742,6 +783,36 @@ pub(crate) fn tree<'a>(
                 .collect(),
             element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
             header_extra: 0,
+        },
+        Val::Inserted(entries) if expect.kind == Some(FieldType::Bigmap) => Value::IntMapDelta {
+            count: entries.len() as u64,
+            entries: entries
+                .iter()
+                .map(|(key, item)| {
+                    let key = zigzag(*key as i64);
+                    (key, DeltaEntry::Replace(tree(item, element, payloads)))
+                })
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
+        },
+        Val::Inserted(entries) => Value::MapDelta {
+            count: entries.len() as u64,
+            entries: entries
+                .iter()
+                .map(|(key, item)| (*key, DeltaEntry::Replace(tree(item, element, payloads))))
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
+        },
+        Val::Entries(entries) if expect.kind == Some(FieldType::Bigmap) => Value::IntMapDelta {
+            count: entries.len() as u64,
+            entries: entries
+                .iter()
+                .map(|(key, item)| {
+                    let key = zigzag(*key as i64);
+                    (key, DeltaEntry::Update(tree(item, element, payloads)))
+                })
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
         },
         Val::Entries(entries) => Value::MapDelta {
             count: entries.len() as u64,

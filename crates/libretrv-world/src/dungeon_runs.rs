@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::data::Dungeons;
+use crate::delves::devices::DeviceKind;
 use crate::dungeon_reach::DungeonReach;
 use crate::dungeons::{DungeonCells, KitClass, PlacedDungeon, Spot};
 use crate::events::EntityId;
@@ -70,6 +71,9 @@ pub enum Prop {
     Prism,
     /// A floor's run's vault, its last room's chest ([`crate::locks`]).
     Vault,
+    /// A delve's device (plan §1.3): its kind here, its prefab, tier and state on the device store
+    /// ([`crate::delves::devices::DelveDevice`]), its prefab not biomes.yaml's.
+    Delve(crate::delves::devices::DeviceKind),
 }
 
 impl Prop {
@@ -82,20 +86,34 @@ impl Prop {
     /// Whether hits break it, at its hits: a chest, or a prism, which breaks at its first.
     #[must_use]
     pub const fn breaks(self) -> bool {
-        self.is_chest() || matches!(self, Self::Prism)
+        self.is_chest()
+            || matches!(self, Self::Prism)
+            || matches!(self, Self::Delve(kind) if kind.breaks())
+    }
+
+    /// A delve device's kind; `None` for a dungeon's prop.
+    #[must_use]
+    pub const fn delve_kind(self) -> Option<DeviceKind> {
+        match self {
+            Self::Delve(kind) => Some(kind),
+            _ => None,
+        }
     }
 
     /// Whether it is a portal, which stands until the world goes ([`PortalPlan`]).
     #[must_use]
     pub const fn is_portal(self) -> bool {
         matches!(self, Self::Completion | Self::Outside | Self::Teleporter)
+            || matches!(self, Self::Delve(DeviceKind::Portal))
     }
 
     /// Whether it is a reward its players take, a chest or a vault, which stands until taken
     /// (module docs).
     #[must_use]
     pub const fn is_reward(self) -> bool {
-        self.is_chest() || matches!(self, Self::Vault)
+        self.is_chest()
+            || matches!(self, Self::Vault)
+            || matches!(self, Self::Delve(kind) if kind.is_reward())
     }
 
     /// Whether a client drops it with its map column, so that it is shown again with the column:
@@ -108,7 +126,10 @@ impl Prop {
     /// Whether the Loot key or a hit starts its quest: a Cursed Skulls totem or a Dark Heart.
     #[must_use]
     pub const fn triggers(self) -> bool {
-        matches!(self, Self::Skulls | Self::DarkHeart)
+        matches!(
+            self,
+            Self::Skulls | Self::DarkHeart | Self::Delve(DeviceKind::Trigger2)
+        )
     }
 
     /// The biome of a dungeon's boss chest; `None` for any other prop (a Shadow Tower room's).
@@ -135,7 +156,8 @@ impl Prop {
             | Self::Teleporter
             | Self::Skulls
             | Self::DarkHeart
-            | Self::Prism => None,
+            | Self::Prism
+            | Self::Delve(_) => None,
         }
     }
 }
@@ -158,6 +180,8 @@ pub enum ChestRole {
     ShadowChest,
     /// `props.vault`.
     Vault,
+    /// A delve tier's end, its boss's death (`delves::records`): no chest, but a quest's rewards.
+    DelveTier,
 }
 
 /// Where a dungeon starts, a Shadow Tower room's exit and the admin's start: its outside spot
@@ -479,11 +503,36 @@ pub struct Gated {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RunProp {
     pub(crate) prop: Prop,
-    /// Its run, by the cell of its root's plug ([`Runs`]).
-    pub(crate) run: [i32; 3],
+    /// Its run: a dungeon's by the cell of its root's plug ([`Runs`]), a delve device's by its
+    /// tier ([`RunKey`]).
+    pub(crate) run: RunKey,
     /// Where a portal takes a player: its next one's place ([`PortalPlan`]), or a run's room's
     /// exit, in a quiet part its arrival; `None` for any other prop.
     pub(crate) partner: Option<[f32; 3]>,
+}
+
+/// What a prop belongs to (plan §1.3): a dungeon's run, by the cell of its root's plug, or a
+/// delve's tier, its region n = floor(x / 832). Dungeons sort before delve tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RunKey {
+    /// A dungeon's run (`Runs`).
+    Dungeon([i32; 3]),
+    /// A delve's tier n.
+    Delve {
+        /// The tier, from 0 at the run's start.
+        tier: u32,
+    },
+}
+
+impl RunKey {
+    /// The dungeon's root's plug cell; `None` for a delve tier.
+    #[must_use]
+    pub const fn dungeon(self) -> Option<[i32; 3]> {
+        match self {
+            Self::Dungeon(origin) => Some(origin),
+            Self::Delve { .. } => None,
+        }
+    }
 }
 
 /// The woken dungeons of a world, by the cell of their root's plug, and those cleared.

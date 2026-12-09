@@ -3,7 +3,8 @@
 //! counters as the store keeps them; any other a score per player, kept as a slot of its tally
 //! ([`Slot`]) and written with the counters. A slot holds its source's value (TRV or Geode mastery,
 //! whose sum is board 100's, a class's
-//! power rank, the week's best time on a Shadow Tower floor set, lower first), or the gains in its
+//! power rank, the week's best time on a Shadow Tower floor set, lower first, a delve kind's week's
+//! best DelveDepth), or the gains in its
 //! period (counters, weighted for a class's effort while it is active, experience, a class's
 //! Paragon levels): see [`Source`]. A composite board sums its parts at the read. When a period
 //! ends every member's slots are written and start again at 0 ([`WorldHost::roll_boards`]). A
@@ -86,6 +87,9 @@ pub(super) enum Source {
     /// A clear's seconds of a Shadow Tower floor set (by `tower/floor_sets`' order) at a
     /// difficulty.
     Tower(i64, i64),
+    /// The week's best DelveDepth value of a delve kind (0 public, 1 private, 2 challenge), as its
+    /// `DelveRecord` keeps it (`super::delves::records`).
+    DelveDepth(i64),
 }
 
 /// A score slot: its board, its `KLeaderboardResetType`, whether it holds its source's value
@@ -178,6 +182,7 @@ impl Boards {
                 (&BoardSource::Tower { set, difficulty }, ALL_TIME) => {
                     Some(Source::Tower(set, difficulty))
                 }
+                (&BoardSource::DelveDepth { kind }, ALL_TIME) => Some(Source::DelveDepth(kind)),
                 (BoardSource::ClubPowerRank, _) => {
                     boards.kept.insert(board.id, Kept::Clubs);
                     continue;

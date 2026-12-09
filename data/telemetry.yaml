@@ -191,6 +191,8 @@ answer_messages:
   WORLD_MARKET_LISTINGS: '0x0D001259'
   NET_KEEPALIVE: '0x024ECA24'
   SLASH_COMMAND_LIST: '0x0AEDCEA5'
+  WORLD_LOC_NOTIFICATION: '0x04FD14B3'
+  WORLD_TRANSFER: '0x0D1CA89F'
 
 # Requests the client waits on: the answers that close one (net-event names,
 # `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types), the answers
@@ -204,6 +206,9 @@ answer_messages:
 # goes to the asker alone (FACT, their encoders: `own`, the switcher, the shopper).
 replies:
   - {ask: Ping, answers: [Ping], late_ms: 400, src: "OBSERVED p99 179 ms (s7 5.1); late ours, x2"}
+  # A delve gateway's Ready and Rush (crate::delves, D7); an unchanged UpdateDepth is never answered (OBSERVED).
+  - {ask: OnReady, answers: [WORLD_LOC_NOTIFICATION], late_ms: 400, src: "OBSERVED 109-126 ms ($DelveMatchmaker_GetReady), n 3; late ours"}
+  - {ask: OnRush, answers: [WORLD_TRANSFER], late_ms: 5000, src: "OBSERVED 2.00-2.36 s, n 3; late ours, x2"}
   - {ask: AUTH_HANDSHAKE, answers: [AUTH_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: AUTH_LOGIN, answers: [AUTH_RESP1], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
   - {ask: WORLD_HANDSHAKE, answers: [WORLD_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
@@ -357,6 +362,16 @@ refusals:
   # a respawn in a run or a coin game.
   slash::SlashRefusal: misuse
   slash::SlashRefusal::NotAllowedHere: admission
+  # A delve's (libretrv_world::delves::Refusal, keyed by its file, delves/refusal.rs): a queue's or a
+  # world's door; a queue asked out of turn; a delve world asked again too soon; an admin's `/delve` of
+  # another account.
+  refusal::Refusal: admission
+  refusal::Refusal::UpdateQueue: misuse
+  refusal::Refusal::UpdateQueuePublic: misuse
+  refusal::Refusal::ForcedQueue: misuse
+  refusal::Refusal::CheckpointNotSet: misuse
+  refusal::Refusal::Throttled: cooldown
+  refusal::Refusal::Admin: misuse
   # A lockbox open the registry refused (its box or player not found), or one answered
   # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
   lootbox::OpenRefusal: ownership

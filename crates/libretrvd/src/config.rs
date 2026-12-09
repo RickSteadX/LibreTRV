@@ -530,6 +530,15 @@ pub struct WorldConfig {
     /// default, their joins are refused.
     #[serde(default)]
     pub geode_hub: Option<GeodeHubConfig>,
+    /// Whether players reach the Delves: the hub's private gateways and Public Delve Queue sign
+    /// (`crate::delves`). Off, the default, until the delve build is whole; an admin's `/delve`
+    /// serves one either way.
+    #[serde(default)]
+    pub delves: bool,
+    /// The delve room templates `trvcap delve-rooms` cut from a capture archive, which a delve's
+    /// ground is built of; absent, the default, a delve stands on flat ground. Checked at start.
+    #[serde(default)]
+    pub delve_rooms: Option<PathBuf>,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]

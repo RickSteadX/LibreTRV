@@ -2499,6 +2499,9 @@ impl Data {
             Prop::DarkHeart => &self.props.dark_heart,
             Prop::Prism => &self.props.prism,
             Prop::Vault => &self.props.vault,
+            // A delve device's prefab is its device record's
+            // (`crate::delves::devices::DelveDevice::prefab`), never biomes.yaml's.
+            Prop::Delve(_) => "",
         }
     }
 

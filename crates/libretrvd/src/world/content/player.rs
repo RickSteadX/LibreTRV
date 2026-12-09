@@ -146,6 +146,9 @@ pub struct PlayerProfile {
     /// Its Shadow Tower floors as the tower window reads them from its 0x272 f0
     /// (`libretrv_world::tower::Times::shown`): floor, difficulty and best seconds.
     pub tower: Vec<(usize, Difficulty, f32)>,
+    /// Its delves' week in its 0x272 f2 to f5: the vault entries and records
+    /// (`crate::protocol::delves::records::Shown`); none for the client's defaults.
+    pub delve_records: crate::protocol::delves::records::Shown,
     /// Its Loot Collector records by key, which its 0x214 holds for Buy Back
     /// (`libretrv_world::Registry::deconstruct_log`).
     pub deconstructed: Vec<(u64, DeconstructRecord)>,
@@ -458,6 +461,7 @@ impl PlayerProfile {
             launchers: Vec::new(),
             boat: EffectMappings::default(),
             tower: Vec::new(),
+            delve_records: crate::protocol::delves::records::Shown::default(),
             deconstructed: Vec::new(),
             karma: Karma::new(),
             wallet: Wallet::default(),
@@ -562,6 +566,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_tower(mut self, tower: Vec<(usize, Difficulty, f32)>) -> Self {
         self.tower = tower;
+        self
+    }
+
+    /// This profile with its delves' week `shown` (see [`PlayerProfile::delve_records`]).
+    #[must_use]
+    pub fn with_delve_records(mut self, shown: crate::protocol::delves::records::Shown) -> Self {
+        self.delve_records = shown;
         self
     }
 

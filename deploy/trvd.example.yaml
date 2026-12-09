@@ -224,6 +224,11 @@ world:
   # What a player who falls out of the world (below y 0, as off a Sky Realm island) meets.
   # `teleport`, the default: it is put back where it last stood. `off`: it falls on.
   # void_rescue: teleport
+  # The Delves: whether players reach them through the hub's gateways and queue sign. Off, the
+  # default, while they are being built; an admin's `/delve <depth> [public]` serves one either
+  # way. delve_rooms names the room templates `trvcap delve-rooms` cut; left out, flat ground.
+  # delves: false
+  # delve_rooms: /var/lib/trvd/delve-rooms
 
 leaderboards:
   # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official

@@ -21,6 +21,7 @@ mod class_gear;
 mod club_levels;
 mod converter;
 mod deconstruct;
+mod delves;
 mod effects;
 mod enums;
 mod fishing;
@@ -119,6 +120,11 @@ pub use converter::{
 pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
 };
+pub use delves::{
+    CHECKPOINT_COMPONENT, Checkpoint, DelveDefaults, ForcedEntry, GATEWAY_COMPONENT, Gateway,
+    MATCHMAKER_COMPONENT, MONOLITH_COMPONENT, Matchmaker, MonolithSign, QUEST_LINK_COMPONENT,
+    QuestLink, READY_STATION_COMPONENT, ReadyStation,
+};
 pub use effects::BRAIN_SEARCH;
 pub use effects::BodyPart;
 pub use effects::NEAR_DEATH_REACH;
@@ -139,15 +145,15 @@ pub use effects::{
     ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,
     BodyCapsule, Condition, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
     EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
-    HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT,
-    Model, NAMED_MODE, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT,
-    Periodic, PlayAnimation, Prefab, PrefabRig, Prefabs, Projectile, Pulse, RANDOM_VELOCITY,
-    RandomVelocity, Reach, Refreshes, Requirements, RigidBody, SCALE_COMPONENT,
-    SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT,
-    SPAWNER_COMPONENT, STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield,
-    SpawnPrefabs, Spawner, StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT,
-    TIMED_REMOVAL_COMPONENT, TOWN_PORTAL_COMPONENT, TRANSFORM_COMPONENT, TRIGGER_COMPONENT,
-    TextKey, Trigger, prefab_key,
+    HEAL_COMPONENT, HIT_GATE_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept,
+    InterceptEntry, MODEL_COMPONENT, Model, NAMED_MODE, PARTICLE_COMPONENT, PERIODIC_COMPONENT,
+    PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT, Periodic, PlayAnimation, Prefab,
+    PrefabRig, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach, Refreshes,
+    Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT,
+    SIGN_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
+    STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
+    TOWN_PORTAL_COMPONENT, TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};

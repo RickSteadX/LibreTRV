@@ -77,6 +77,7 @@ pub(crate) use hits::{
 };
 mod press;
 mod sight;
+pub use sight::ViewData;
 mod sim;
 pub(crate) use sim::Sim;
 mod rest;
@@ -690,6 +691,8 @@ pub struct Instance {
     pub(crate) critters: crate::critters::Critters,
     /// For a club's world, its club and building rights ([`crate::Registry::club_world`]).
     club: Option<ClubWorld>,
+    /// A delve's world's run ([`crate::delves`]); `None` in any other world.
+    pub(crate) delve: Option<Box<crate::delves::Delve>>,
     /// A club's world's garden (crate::club_garden).
     club_garden: crate::club_garden::ClubGarden,
     /// What a move below the world does ([`crate::void_rescue`]).
@@ -947,6 +950,7 @@ impl Instance {
             void_rescue: crate::void_rescue::VoidRescue::default(),
             turf,
             waders: crate::liquids::Waders::default(),
+            delve: None,
         })
     }
 
@@ -971,6 +975,16 @@ impl Instance {
     /// For a club's world, its club, as the book named it when the world loaded.
     pub fn club(&self) -> Option<crate::clubs::ClubId> {
         self.club.as_ref().map(|world| world.club)
+    }
+
+    /// A delve's world's run, `None` in any other world.
+    pub fn delve(&self) -> Option<&crate::delves::Delve> {
+        self.delve.as_deref()
+    }
+
+    /// A delve's world's run, to change.
+    pub fn delve_mut(&mut self) -> Option<&mut crate::delves::Delve> {
+        self.delve.as_deref_mut()
     }
 
     pub(crate) fn set_club(&mut self, club: Option<ClubWorld>) {
@@ -2573,6 +2587,25 @@ impl Instance {
         (object, events)
     }
 
+    /// Sets `bits` in the cell the placed object on `pos` shows, for every player present that
+    /// holds its column (the change's block is the world's, air, as [`Instance::add_object`]
+    /// sends it): a Delve Gateway's used bit ([`crate::objects::ANCHOR_USED`]). Nothing for a cell
+    /// no object shows.
+    pub(crate) fn mark_anchor(&mut self, pos: BlockPos, bits: u32) -> Vec<Outgoing> {
+        let Some(cell) = self.anchors.get_mut(&pos) else {
+            return Vec::new();
+        };
+        cell.data |= bits;
+        let shown: Vec<SessionId> = (self.sessions())
+            .filter(|&session| self.has_column(session, pos))
+            .collect();
+        let change = BlockChange {
+            pos,
+            block: Block::Air,
+        };
+        Outgoing::each(shown, &WorldEvent::BlocksChanged(vec![change])).collect()
+    }
+
     /// Gives the placed object `id` its cell back for [`Instance::object_at`], after another object
     /// placed on or taken from that cell (crate::club_heroes: a hero stands on its point's cell).
     pub(crate) fn reclaim_cell(&mut self, id: ObjectId) {
@@ -3160,6 +3193,7 @@ impl Sim {
             ai_flags: i64::from(seed.turn_word()),
             scale: seed.scale,
             added,
+            delve: seed.delve.clone(),
         };
         let birth = crate::entities::Birth::Mob {
             seed,
@@ -3505,7 +3539,7 @@ impl Instance {
             let id = self.sim.ids.next();
             let prop = crate::dungeon_runs::RunProp {
                 prop: portal.prop,
-                run: origin,
+                run: crate::dungeon_runs::RunKey::Dungeon(origin),
                 partner: Some(portal.to),
             };
             self.spawn_prop(id, prop, portal.at);
@@ -4289,10 +4323,14 @@ impl Instance {
     }
 
     /// What a player who comes is shown of the prop `id`: a chest's hits left, 0 for a portal, a
-    /// totem's quest.
+    /// totem's quest. Nothing for a delve device, which its delve's own forms show
+    /// ([`crate::delves::events::DelveEvent::Spawn`], the `first_sent` hook).
     pub(crate) fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
         let ents = &self.sim.ents;
         let (prop, place) = (ents.prop.get(&id)?, ents.place.get(&id)?);
+        if prop.prop.delve_kind().is_some() {
+            return None;
+        }
         let totem = self.standing(id).map(|(_, totem)| totem.quest);
         let heart = || self.heart_quest(id);
         Some(WorldEvent::PropSpawned {
@@ -4401,7 +4439,7 @@ impl Instance {
             let id = self.sim.ids.next();
             let entry = RunProp {
                 prop,
-                run: origin,
+                run: crate::dungeon_runs::RunKey::Dungeon(origin),
                 partner,
             };
             self.spawn_prop(id, entry, at);
@@ -4525,7 +4563,9 @@ impl Instance {
         }
         let props = self.props_by_run().into_iter();
         let props: Vec<(EntityId, _)> = (props.filter(|&(entity, prop)| {
-            prop.run == origin && !prop.prop.is_portal() && !self.unopened(entity)
+            prop.run == crate::dungeon_runs::RunKey::Dungeon(origin)
+                && !prop.prop.is_portal()
+                && !self.unopened(entity)
         }))
         .collect();
         for (entity, _) in props {
@@ -4710,8 +4750,8 @@ impl Instance {
 
     /// What the player of `session`, who comes after the births, is shown at `now` of each live
     /// mob it is shown (`sight`: those near it at its join), in spawn order
-    /// ([`Instance::shown_mob`]), each followed by its standing casts, then the props and the
-    /// world health bar's list.
+    /// ([`Instance::shown_mob`]), each followed by its standing casts, then a delve's devices it
+    /// is shown ([`Instance::shown_devices`]), the props and the world health bar's list.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         let ents = &self.sim.ents;
@@ -4722,6 +4762,7 @@ impl Instance {
             shown.extend(self.shown_casts(session, mob));
             events.extend(shown.into_iter().map(|event| Outgoing::new(session, event)));
         }
+        events.extend(self.shown_devices(session));
         events.extend(self.show_props(session));
         let listed = self.world_health_mobs();
         if !listed.is_empty() {
@@ -5493,6 +5534,8 @@ impl Sim {
         let mut hits = Vec::new();
         let mut shots = Vec::new();
         let mut fires = Vec::new();
+        // The state changes, for the delve f11 triggers (`Sim::hear_states`).
+        let mut states = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
         let steer_transforms = self.content.data.tuning().ai.transform_on_steer;
         // Where the live crowding mobs stand, the neighbours a crowding mob counts (FACT
@@ -5604,6 +5647,7 @@ impl Sim {
                             mind.sheet.follow(&mut event);
                             told.push(event);
                         }
+                        states.push((entity, state));
                         WorldEvent::MobState { mob: entity, state }
                     }
                     Act::Swing { target, slot } if slot > 0 => {
@@ -5706,6 +5750,7 @@ impl Sim {
         for fire in fires {
             events.extend(self.fallback_fire(blocks, fire, now));
         }
+        self.hear_states(states);
         // The live mobs' uses under way on the engine (`crate::ability_entities`).
         let using: Vec<EntityId> = self
             .ents

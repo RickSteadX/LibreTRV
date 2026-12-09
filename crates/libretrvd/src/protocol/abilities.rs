@@ -422,6 +422,9 @@ pub enum EffectChange<'a> {
     Refreshed(EffectRefresh<'a>),
     /// Op 3: the effect of this id removed.
     Removed(u64),
+    /// Op 2 with no component: a delve trigger's first activation, custom_raw `0100` (OBSERVED
+    /// gap-2-10 §3).
+    Marked(u64),
 }
 
 /// The changes of one of a holder's effect maps, and the map's size after them (the count of the
@@ -552,6 +555,12 @@ pub fn effects_delta(maps: &[EffectMapChange<'_>]) -> Result<Delta, BuildError> 
                     delta.patch_entry(num, refresh.id, refresh_entry(refresh)?)?
                 }
                 EffectChange::Removed(id) => delta.remove_entry(num, *id)?,
+                EffectChange::Marked(id) => {
+                    let patch = Val::Patch {
+                        changes: Vec::new(),
+                    };
+                    delta.patch_entry(num, *id, Val::Obj(Obj::new().with(0, patch)))?
+                }
             };
         }
         delta.map_count(num, map.size)?;

@@ -2458,8 +2458,12 @@ impl PlayerBuilder {
                 protocol::TITLES_COMPONENT if !profile.titles.is_empty() => {
                     entity.push_raw(wire, profile.titles.clone());
                 }
-                TOWER_COMPONENT if !profile.tower.is_empty() => {
-                    entity.push(&tower_body(&profile.tower)?);
+                TOWER_COMPONENT
+                    if !profile.tower.is_empty() || !profile.delve_records.is_empty() =>
+                {
+                    let mut body = tower_body(&profile.tower)?;
+                    profile.delve_records.put(&mut body)?;
+                    entity.push(&body);
                 }
                 protocol::FUEL_COMPONENT if !profile.fuel.is_empty() => {
                     entity.push(&protocol::fuel_body(&profile.fuel)?);

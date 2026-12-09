@@ -29,6 +29,10 @@
 //!   room; admins always ([`crate::clubs::admits`]). A blocked player is refused
 //!   `WORLD_BLOCKED`, a full world `WORLD_FULL`, anyone else `WORLD_NOT_FOUND`.
 //!
+//! - the Delves' desk (`crate::delves`): a delve's world made for its order ([`serve_delve`]), its
+//!   members taken in while it is open ([`Destination::Delve`]), the way out 161-226 ms after the
+//!   ask (OBSERVED), the world gone once its players have ([`end_idle_delves`]).
+//!
 //! [`change_world`] lets a tier's, the lobby's or the Sky Realm's join through only when the
 //! player's power rank and, from level 13, its Light reach its level's
 //! ([`libretrv_world::Registry::tier_admission`]),
@@ -115,6 +119,9 @@ pub(crate) enum Destination {
     Private { mode: u8, with: AccountId },
     /// A tutorial world with room, made when there is none ([`serve_tutorial`]).
     Tutorial,
+    /// A delve's world, for its members while it is open ([`seat_in_delve`]); the desk makes it
+    /// ([`serve_delve`], `crate::delves`).
+    Delve(WorldId),
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -250,6 +257,15 @@ pub(crate) fn serve_trips(shared: &Arc<Shared>, mut trips: UnboundedReceiver<Tri
             let Some(Trip { account, to }) = trip else {
                 break;
             };
+            // No PvP for a player in a delve queue, nor with one (`crate::delves::public`).
+            let pvp = match to {
+                Destination::Private { with, .. } => Some(Some(with)),
+                Destination::Pvp(_) => Some(None),
+                _ => None,
+            };
+            if pvp.is_some_and(|with| crate::delves::public::pvp_refused(&served, account, with)) {
+                continue;
+            }
             if let Destination::Private { mode, with } = to {
                 private_match(&served, mode, [account, with]).await;
             } else if let Some(session) = served.registry.in_world(account) {
@@ -973,6 +989,86 @@ async fn serve_stopped(shared: &Arc<Shared>, world: WorldId) -> Result<Arc<Insta
     Ok(instance)
 }
 
+/// A delve's world of `order`, of a fresh seed, served on the next free world port
+/// ([`WorldHost::serve_delve`]) with its entry ([`crate::world::host::delves::install`]), its
+/// first tier begun now; [`Destination::Delve`] takes its members there. `Err` holds the
+/// refusal's code.
+pub(crate) async fn serve_delve(
+    shared: &Arc<Shared>,
+    order: libretrv_world::delves::DelveOrder,
+) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let (seed, started_ms) = (fresh_seed(), crate::tower::now_ms());
+    let ordered = order.clone();
+    let instance = serve_made(shared, "a delve's world", move |store, host| {
+        host.serve_delve(store, &ordered, seed, started_ms)
+    })
+    .await?;
+    crate::world::host::delves::install(&shared.hub_entry, &instance, &order, seed, started_ms);
+    Ok(instance)
+}
+
+/// The delve `world` for `account`'s player on its way in: a member's while it is open, else the
+/// refusal (`libretrv_world::delves::Delve::admits`), counted, as `$WorldAccessDenied` (its own
+/// key is the gateway's answer, D7).
+async fn seat_in_delve(
+    shared: &Arc<Shared>,
+    account: AccountId,
+    world: WorldId,
+) -> Result<Arc<Instance>, i32> {
+    let instance = served(shared, world)
+        .filter(|instance| instance.world.kind == WorldKind::Delve)
+        .ok_or(protocol::WORLD_NOT_FOUND)?;
+    let seat = move |_: &mut Store, host: &mut WorldHost| host.delve_seat(world, account);
+    match instance.host.call_world(seat).await {
+        Ok(Ok(())) => Ok(instance),
+        Ok(Err(refusal)) => {
+            info!(%account, %world, %refusal, "a delve refused a player");
+            // Its key as a notice: ours until D0b's `OnRequestDenied` shows it (D8).
+            crate::delves::public::refuse(shared, account, refusal);
+            Err(protocol::WORLD_ACCESS_DENIED)
+        }
+        Err(_) => Err(protocol::WORLD_NOT_FOUND),
+    }
+}
+
+/// How long after the ask a delve's way out goes (OBSERVED 161-226 ms, data/delves/world.yaml
+/// `exit_after_ms`), drawn evenly between the two.
+fn delve_exit_after() -> Duration {
+    let [low, high] = crate::world::host::delves::data().world.exit_after_ms;
+    let span = high.saturating_sub(low).saturating_add(1);
+    Duration::from_millis(low + u64::from(fresh_seed()) % span)
+}
+
+/// Ends the delves' worlds whose players have all been gone data/delves/world.yaml's `linger_s`
+/// at the instant `now` gives ([`WorldHost::end_idle_delves`]): their rows deleted, their ports
+/// freed.
+pub(crate) async fn end_idle_delves<F>(shared: &Shared, now: F)
+where
+    F: Fn() -> Instant + Clone + Send + 'static,
+{
+    let linger = Duration::from_secs(crate::world::host::delves::data().world.linger_s);
+    let ended = {
+        // Never between a delve's making and its serving, which hold the lock (`serve_delve`).
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let delves = shared.worlds.hosts_of(|i| i.world.kind == WorldKind::Delve);
+        let ends = delves.into_iter().map(|host| {
+            let now = now.clone();
+            async move {
+                host.call_chore(move |store, host| host.end_idle_delves(store, now(), linger))
+                    .await
+                    .unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    let ended: Vec<WorldId> = ended.into_iter().flatten().collect();
+    shared.delves.ended(&ended);
+    for world in ended {
+        shared.worlds.stop(world).await;
+    }
+}
+
 /// The world `make` makes on the world host, served on the next free world port; `what` names it
 /// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
 async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
@@ -1240,7 +1336,7 @@ pub(crate) async fn end_idle_overflow(
 }
 
 /// Runs the clubs' fixture auto-pay (`crate::clubs::auto_pay`), [`end_idle_runs`],
-/// [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
+/// [`end_idle_delves`], [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
 /// [`end_idle_worlds`] and [`end_idle_overflow`] every [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
@@ -1254,6 +1350,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                 _ = check.tick() => {
                     crate::clubs::auto_pay(&watched, unix_now() * 1000).await;
                     end_idle_runs(&watched, Instant::now).await;
+                    end_idle_delves(&watched, Instant::now).await;
                     end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
@@ -1345,6 +1442,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         // Opened by its trip alone (`serve_trips`).
         Destination::Private { .. } => return Err(protocol::WORLD_NOT_FOUND),
         Destination::Tutorial => Some(serve_tutorial(shared).await?),
+        Destination::Delve(world) => Some(seat_in_delve(shared, session.account.id, world).await?),
         Destination::Club(club) => {
             crate::clubs::admits(shared, session, club)?;
             Some(serve_club(shared, club).await?)
@@ -1365,6 +1463,9 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         .map_or(libretrv_store::WorldKind::Hub, |instance| {
             instance.world.kind
         });
+    if from_kind == WorldKind::Delve {
+        tokio::time::sleep(delve_exit_after()).await;
+    }
     let transfer = protocol::world_transfer(from_kind, target.world.kind, &target.portal_key);
     let assignment = Assignment {
         world: target.world.id,
@@ -1535,6 +1636,7 @@ mod tests {
         };
         let sets = FloorSets {
             sets: data.floors.iter().map(set).collect(),
+            ..FloorSets::default()
         };
         let room = libretrv_content::dungeon::Kit::clone(&kits.list()[0]);
         Arc::new(Tower::new(data, &sets, kits, |_| Ok(room.clone())).unwrap())

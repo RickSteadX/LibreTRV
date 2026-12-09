@@ -46,7 +46,20 @@ pub enum BoardSource {
     /// `ClubPowerRank`: clubs, by their members' power ranks (board 1100; WIKI the sum of the top
     /// 50 members').
     ClubPowerRank,
-    /// Any other class: the delves'.
+    /// `DelveDepth`: the week's best tier of a delve kind (0 public, 1 private, 2 challenge), its
+    /// depth + 1 − √(seconds/10800) (OBSERVED, gap-2-2 §1.7).
+    DelveDepth { kind: i64 },
+    /// `DelveThreeTier`: the week's three tiers to a vault of a kind, the fastest (`deepest`
+    /// false) or the deepest.
+    DelveThreeTier { kind: i64, deepest: bool },
+    /// `delveclassdepth`: a kind's depth by class and `KLeaderboardDelveClassRepresentation` (0
+    /// the player is the class, 1 the class is present, 2 every player is the class).
+    DelveClassDepth {
+        kind: i64,
+        class: i64,
+        representation: i64,
+    },
+    /// Any other class.
     Other { class: String },
 }
 
@@ -81,6 +94,16 @@ impl BoardSource {
             "geodemetaexperience" => Self::GeodeMetaExperience,
             "xpallclasses" => Self::XpAllClasses,
             "clubpowerrank" => Self::ClubPowerRank,
+            "delvedepth" => Self::DelveDepth { kind: number(0) },
+            "delvethreetier" => Self::DelveThreeTier {
+                kind: number(0),
+                deepest: number(1) != 0,
+            },
+            "delveclassdepth" => Self::DelveClassDepth {
+                kind: number(0),
+                class: number(1),
+                representation: number(2),
+            },
             _ => Self::Other {
                 class: class.to_owned(),
             },

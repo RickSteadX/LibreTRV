@@ -118,12 +118,13 @@ fn mob() -> (MobSeed, MobView) {
         ai_flags: 0,
         scale: 1.0,
         added: Vec::new(),
+        delve: None,
     };
     (seed, view)
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 28] {
+fn sizes(ents: &Entities) -> [usize; 29] {
     let Entities {
         spawned,
         place,
@@ -153,6 +154,7 @@ fn sizes(ents: &Entities) -> [usize; 28] {
         hide,
         birth,
         landing,
+        device,
     } = ents;
     [
         spawned.len(),
@@ -183,6 +185,7 @@ fn sizes(ents: &Entities) -> [usize; 28] {
         hide.len(),
         birth.len(),
         landing.len(),
+        device.len(),
     ]
 }
 
@@ -230,7 +233,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     ents.session.insert(ID, SessionId(1));
     let prop = RunProp {
         prop: crate::dungeon_runs::Prop::Completion,
-        run: [0; 3],
+        run: crate::dungeon_runs::RunKey::Dungeon([0; 3]),
         partner: None,
     };
     ents.prop.insert(ID, prop);
@@ -246,7 +249,10 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     let born = crate::events::WorldEvent::MinionActivated { minion: ID };
     ents.birth.insert(ID, born);
     ents.landing.insert(ID, EntityId(77));
-    assert_eq!(sizes(&ents), [1; 28]);
+    let device = crate::delves::devices::DeviceKind::Checkpoint;
+    let device = crate::delves::devices::DelveDevice::new(device, String::new(), 0);
+    ents.device.insert(ID, device);
+    assert_eq!(sizes(&ents), [1; 29]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -258,7 +264,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             landing: Some(EntityId(77)),
         })
     );
-    assert_eq!(sizes(&ents), [0; 28]);
+    assert_eq!(sizes(&ents), [0; 29]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -271,9 +277,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 28]);
+    assert_ne!(sizes(&ents), [0; 29]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 28]);
+    assert_eq!(sizes(&ents), [0; 29]);
 }
 
 #[test]
@@ -326,7 +332,7 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
     // Its place, team, follow state, its `playerally` tag and its effects (Ally Up's size):
     // neither cast, hit nor thinking.
     let ally = [
-        0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+        0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
     ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));

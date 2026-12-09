@@ -47,7 +47,7 @@
 //! reads these forms besides the ones above:
 //!
 //! ```text
-//! vector delta = H { uleb((i<<4)|4) element }* 08                  i rising, below the count
+//! vector delta = H [uleb(k<<4)] { uleb((i<<4)|4) element }* 08     i rising, below the count
 //! map delta    = H { uleb((k<<4)|op<<1) element-unless-op-3 }* 08  op 1, 2 or 3
 //! keyed delta  = H { op key element-unless-op-3 }* 04 00           kinds 6 and 7; op 1, 2 or 3
 //! ```
@@ -60,6 +60,12 @@
 //! delta starts with (an index token, a key token of op 1 to 3 or the terminator; for kinds 6 and
 //! 7 an op 1 to 4) means a delta, anything else is the `X` of a container written whole, which
 //! reads as in a full body.
+//!
+//! A vector delta may open with the reset token `k<<4` (op 0 at index `k`, 1 <= k <= the count),
+//! which resets the elements from `k` on to their defaults before the elements that follow are
+//! read; the token after it is the index token of `k` or, for `k` the count, the terminator. The
+//! official server's appends to a delve's 0x3AC f0 and f1 take this form (OBSERVED, the delve
+//! captures; plan D0b). A whole vector's `X` is the reset at 0 (FACT, encoding.md section 3.1).
 
 use std::fmt;
 use std::ops::Range;
@@ -157,6 +163,10 @@ pub enum Value<'a> {
         /// The count after the change, from the element tag: the client resizes the vector to it,
         /// so a smaller count truncates (FACT).
         count: u64,
+        /// The reset before the elements, `k` of the token `k<<4` (1 <= k <= the count): the
+        /// elements from `k` on go back to their defaults before those named are read (module
+        /// docs); `None` for none.
+        reset: Option<u64>,
         /// Index and element, in rising index order.
         entries: Vec<(u64, Value<'a>)>,
         /// The elements' type, from the element tag.
@@ -929,7 +939,11 @@ impl<'a> Parser<'a> {
         let tag_at = self.pos;
         let (count, element) = Element::from_tag(self.uleb()?);
         if self.delta_follows(|token| is_index(token) || token == COMPOSITE_TERMINATOR) {
-            return Some(self.vector_delta(tag_at, count, element));
+            return Some(self.vector_delta(tag_at, count, element, None));
+        }
+        if let Some(reset) = self.reset_follows(count) {
+            self.uleb()?;
+            return Some(self.vector_delta(tag_at, count, element, Some(reset)));
         }
         let header_extra = self.uleb()?;
         let mut items = Vec::with_capacity(self.capacity(count));
@@ -970,9 +984,33 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A vector delta after its element tag: rising index tokens below `count`, each with its
-    /// element, up to and including the terminator.
-    fn vector_delta(&mut self, tag_at: usize, count: u64, element: Element) -> Value<'a> {
+    /// In a delta, the `k` of a vector delta's reset token `k<<4` next (module docs): 1 <= k <=
+    /// `count`, followed by the index token of `k` or, for `k` the count, the terminator.
+    fn reset_follows(&self, count: u64) -> Option<u64> {
+        if !self.delta {
+            return None;
+        }
+        let window = self.data.get(self.pos..self.end).unwrap_or_default();
+        let (token, len) = varint::read_uleb(window).ok()?;
+        let reset = token >> 4;
+        if token & 0xF != 0 || reset == 0 || reset > count {
+            return None;
+        }
+        let after = window.get(len..).unwrap_or_default();
+        let (next, _) = varint::read_uleb(after).ok()?;
+        (next == index_token(reset) || (next == COMPOSITE_TERMINATOR && reset == count))
+            .then_some(reset)
+    }
+
+    /// A vector delta after its element tag (and its reset): rising index tokens below `count`,
+    /// each with its element, up to and including the terminator.
+    fn vector_delta(
+        &mut self,
+        tag_at: usize,
+        count: u64,
+        element: Element,
+        reset: Option<u64>,
+    ) -> Value<'a> {
         let mut entries = Vec::new();
         let mut last: Option<u64> = None;
         while self.ok() {
@@ -1000,6 +1038,7 @@ impl<'a> Parser<'a> {
         }
         Value::VectorDelta {
             count,
+            reset,
             entries,
             element,
         }
@@ -1639,6 +1678,7 @@ mod tests {
             delta(&hide).get(2),
             Some(&Value::VectorDelta {
                 count: 53,
+                reset: None,
                 entries: vec![(0, Value::Varint(2))],
                 element: Element::Scalar(0),
             })
@@ -1712,6 +1752,7 @@ mod tests {
             root.get(0),
             Some(&Value::VectorDelta {
                 count: 2,
+                reset: None,
                 entries: vec![(
                     1,
                     object(vec![field(
@@ -1730,6 +1771,7 @@ mod tests {
             root.get(1),
             Some(&Value::VectorDelta {
                 count: 2,
+                reset: None,
                 entries: Vec::new(),
                 element: Element::Scalar(0),
             })

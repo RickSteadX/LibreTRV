@@ -102,9 +102,56 @@ impl EntityIds {
         self.0.load(Ordering::Relaxed) == u64::MAX
     }
 
+    /// `k` ids in a row, drawn at once: no other draw takes one between them (a delve tier's
+    /// devices and rooms, plan §1.3).
+    pub fn next_run(&self, k: u64) -> IdRun {
+        IdRun {
+            first: self.0.fetch_add(k, Ordering::Relaxed),
+            len: k,
+        }
+    }
+
     /// Moves the counter past `id`, an id the host chose, so that no later id equals it.
     pub(crate) fn skip_past(&self, id: EntityId) {
         self.0.fetch_max(id.0.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
+/// Ids in a row ([`EntityIds::next_run`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdRun {
+    first: u64,
+    len: u64,
+}
+
+impl IdRun {
+    /// Its first id.
+    #[must_use]
+    pub fn first(self) -> EntityId {
+        EntityId(self.first)
+    }
+
+    /// How many it holds.
+    #[must_use]
+    pub fn len(self) -> u64 {
+        self.len
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// Its `i`th id, from 0; `None` past its end.
+    #[must_use]
+    pub fn get(self, i: u64) -> Option<EntityId> {
+        (i < self.len).then(|| EntityId(self.first + i))
+    }
+
+    /// Its ids in order.
+    pub fn iter(self) -> impl Iterator<Item = EntityId> {
+        (self.first..self.first + self.len).map(EntityId)
     }
 }
 
@@ -1471,6 +1518,17 @@ pub enum WorldEvent {
         /// its player holder (OBSERVED 0 of 124 with a 0x102).
         patch: bool,
     },
+    /// A held trigger's first activation in a delve's world, its event heard and its cooldown
+    /// free, before its chance (OBSERVED: an empty patch of its 0x102 entry, custom_raw `0100`,
+    /// once a holder; never on an f11 trigger; gap-2-10 §3, [`crate::delves::mods`]).
+    EffectMarked {
+        /// The holder.
+        holder: EntityId,
+        /// The trigger's id.
+        effect: EntityId,
+        /// Its map.
+        map: crate::effects::EffectMap,
+    },
     /// A held effect ended: the 0x102 removal from its map.
     EffectRemoved {
         /// The holder.
@@ -1759,6 +1817,8 @@ pub enum WorldEvent {
         /// The post, `None` for none (0 on the wire).
         post: Option<EntityId>,
     },
+    /// A delve's own wire item ([`crate::delves::events`]).
+    Delve(crate::delves::events::DelveEvent),
 }
 
 /// An event for one session.

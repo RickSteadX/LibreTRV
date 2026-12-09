@@ -89,6 +89,8 @@ pub struct WorldSpec<'a> {
     /// For a club's world, its terraformed zones (`libretrv_store::Worlds::terraforms`), which its
     /// template and ground take ([`crate::terraform::zones_of`]).
     pub terraformed: &'a [libretrv_store::TerraformRow],
+    /// For a delve's world, its order ([`Registry::open_delve`]), which its ground is grown from.
+    pub delve: Option<&'a crate::delves::DelveOrder>,
 }
 
 impl<'a> WorldSpec<'a> {
@@ -104,6 +106,7 @@ impl<'a> WorldSpec<'a> {
             pads: None,
             club_template: None,
             terraformed: &[],
+            delve: None,
         }
     }
 
@@ -2524,6 +2527,73 @@ impl Registry {
         made
     }
 
+    /// Makes the world of one delve of `order` and loads it: a [`WorldKind::Delve`] named
+    /// `delve-<n>`, of `seed`, its ground the factory's for the order, its run kept on the
+    /// instance ([`Instance::delve`]) from world age `started_at`, Unix ms `started_ms`; gone with
+    /// its rows once its players have ([`Registry::end_idle_runs`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::open_run`].
+    pub fn open_delve(
+        &mut self,
+        store: &mut Store,
+        order: &crate::delves::DelveOrder,
+        seed: i64,
+        (started_at, started_ms): (f64, i64),
+    ) -> Result<WorldId, WorldError> {
+        let mut n = 1u32;
+        let name = loop {
+            let name = format!("delve-{n}");
+            if store.worlds().get_by_name(&name)?.is_none() {
+                break name;
+            }
+            n += 1;
+        };
+        let spec = WorldSpec {
+            delve: Some(order),
+            ..WorldSpec::new(&name, WorldKind::Delve, Some(seed))
+        };
+        let setup = self.factory.setup(&spec)?;
+        let actor = self.options.server;
+        let made = self
+            .create_with(store, actor, &spec, &setup)
+            .and_then(|row| {
+                let world = row.id;
+                self.open(store, row, setup, &[]).map(|()| world)
+            });
+        match made {
+            Ok(world) => {
+                if let Some(instance) = self.instances.get_mut(&world) {
+                    let delve = crate::delves::Delve::new(order.clone(), started_at, started_ms)
+                        .with_seed(seed);
+                    instance.delve = Some(Box::new(delve));
+                    instance.sim.delve_mods = Some(Box::default());
+                    // Its mobs and devices by the column view (D9, plan §1.4; delves only, §3 Q10).
+                    let view = &crate::delves::DelveData::builtin().view;
+                    instance.sim.sights.columns(view);
+                }
+                Ok(world)
+            }
+            Err(error) => {
+                if let Some(row) = store.worlds().get_by_name(&name)? {
+                    store.worlds().delete(actor, row.id)?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The delve run of `world`, none for a world that is no delve's ([`Registry::open_delve`]).
+    pub fn delve(&self, world: WorldId) -> Option<&crate::delves::Delve> {
+        self.instances.get(&world)?.delve()
+    }
+
+    /// The delve run of `world`, to change.
+    pub fn delve_mut(&mut self, world: WorldId) -> Option<&mut crate::delves::Delve> {
+        self.instances.get_mut(&world)?.delve_mut()
+    }
+
     /// Ends the worlds of `kind` (a run's or a minigame's) that have had no player for `linger`
     /// at `now`, counted from the first call that finds one empty since it was made or its last
     /// player left: each is unloaded and deleted with its rows (`libretrv_store::Worlds::delete`,
@@ -3077,7 +3147,7 @@ impl Registry {
         let mut stats = self.joining_stats(
             &base,
             (seed.bonuses, seed.chosen),
-            (class, &seed.subclasses, self.pvp_state(world)),
+            (class, &seed.subclasses, world),
             &seed.progress,
             (&inventory, &unbound),
         );
@@ -3133,7 +3203,20 @@ impl Registry {
             },
         )?;
         self.sessions.insert(session, world);
+        // A delve's depth scales its modifiers; the joining sheet starts with none (stats.rs). The
+        // depth is the current tier's, 0x3AC f7 (D2).
+        if let Some(depth) = self.delve(world).map(crate::delves::Delve::depth) {
+            self.set_delve_depth(world, depth);
+        }
         events.extend(self.follow_subclass(session, Instant::now()));
+        if let Some(instance) = self.instances.get_mut(&world) {
+            crate::delves::vault::joined(instance, store, session);
+            events.extend(crate::delves::hooks::joined(
+                instance,
+                session,
+                Instant::now(),
+            ));
+        }
         Ok(events)
     }
 
@@ -3208,11 +3291,15 @@ impl Registry {
         // sends the end before the despawn (crate::trade).
         let ends = self.leave_posts(session, Instant::now());
         self.trade_ends.extend(ends);
+        let instance = self.instances.get_mut(&world);
+        let leaving = instance
+            .map(|instance| crate::delves::hooks::leaving(instance, session, Instant::now()));
         let (mut player, mut events) = self
             .instances
             .get_mut(&world)
             .and_then(|instance| instance.remove_player(session))
             .ok_or(WorldError::UnknownSession(session))?;
+        events.splice(0..0, leaving.into_iter().flatten());
         let now = self.wall_ms(Instant::now());
         let swept = player
             .inventory
@@ -3274,8 +3361,7 @@ impl Registry {
         rotation: Rotation,
         velocity: [f32; 3],
     ) -> Result<Vec<Outgoing>, WorldError> {
-        self.located_mut(session)?
-            .move_player(session, position, rotation, velocity, None)
+        self.moved(session, (position, rotation, velocity), None)
     }
 
     /// [`Registry::move_player`] by a move that arrived at `arrived`: a throw that arrives after
@@ -3288,8 +3374,52 @@ impl Registry {
         velocity: [f32; 3],
         arrived: Instant,
     ) -> Result<Vec<Outgoing>, WorldError> {
-        self.located_mut(session)?
-            .move_player(session, position, rotation, velocity, Some(arrived))
+        self.moved(session, (position, rotation, velocity), Some(arrived))
+    }
+
+    /// The move of [`Registry::move_player`] and [`Registry::move_player_at`], then a delve's move
+    /// hooks (`crate::delves::hooks::moved`).
+    fn moved(
+        &mut self,
+        session: SessionId,
+        (position, rotation, velocity): (Position, Rotation, [f32; 3]),
+        arrived: Option<Instant>,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        let instance = self.located_mut(session)?;
+        let from = (instance.sim.players.get(&session)).map(|player| player.position.to_array());
+        let mut events = instance.move_player(session, position, rotation, velocity, arrived)?;
+        let now = arrived.unwrap_or_else(Instant::now);
+        events.extend(crate::delves::hooks::moved(instance, session, from, now));
+        Ok(events)
+    }
+
+    /// `session`'s client finished its teleport (trvd's `FinishTeleport`): a delve's hooks
+    /// (`crate::delves::hooks::teleported`); nothing in another world.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world.
+    pub fn teleport_finished(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        let instance = self.located_mut(session)?;
+        Ok(crate::delves::hooks::teleported(instance, session, now))
+    }
+
+    /// `session`'s player began an interaction with `entity`, its request `seq`, at `now`: the
+    /// delve's hook when `entity` is a delve device (`crate::delves::hooks::on_interact`); `None`
+    /// when it is none, or the session is in no world, for the world's own routes.
+    pub fn delve_interaction(
+        &mut self,
+        session: SessionId,
+        entity: EntityId,
+        seq: i64,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        let instance = self.located_mut(session).ok()?;
+        crate::delves::hooks::interacted(instance, session, entity, seq, now)
     }
 
     /// A player turned on the spot: [`Registry::move_player`] at the player's current position, for
@@ -4065,6 +4195,13 @@ impl Registry {
         if broken.is_empty() {
             return Vec::new();
         }
+        // A delve's chests are its own (crate::delves::chests).
+        let (delve, broken): (Vec<_>, Vec<_>) = (broken.into_iter())
+            .partition(|chest| matches!(chest.prop, crate::dungeon_runs::Prop::Delve(_)));
+        let paid = self.pay_delve_chests(world, delve, now);
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return paid;
+        };
         let content = Arc::clone(&self.content);
         let near = content.data.loot().near;
         let difficulty = instance.pads().and_then(|pads| pads.difficulty());
@@ -4086,7 +4223,7 @@ impl Registry {
                 (by, prop, fell, looters)
             })
             .collect();
-        let mut events = Vec::new();
+        let mut events = paid;
         for (by, prop, fell, looters) in chests {
             let at = fell.at;
             events.extend(self.drop_each(world, &fell, &looters, now, "a dungeon chest's"));
@@ -4102,7 +4239,7 @@ impl Registry {
     /// The game weekdays on at `now` for loot rolls (a bit each, Monday's the lowest): today's,
     /// every one in a Bonus Week ([`Bonuses::every_day`]); and whether the player of `session` is
     /// a Patron, whose daily rolls and Daily Bonus are the larger.
-    fn loot_days(&self, session: SessionId, now: Instant) -> (u8, bool) {
+    pub(crate) fn loot_days(&self, session: SessionId, now: Instant) -> (u8, bool) {
         let today = u8::try_from(crate::crafting::weekday(self.wall_ms(now))).unwrap_or(0);
         let days = if self.bonuses.every_day {
             0x7F
@@ -4304,6 +4441,15 @@ impl Registry {
         for (fell, looters) in drops {
             events.extend(self.drop_each(world, &fell, &looters, now, "a mob's"));
         }
+        // A delve's hook, after the kill's own events (crate::delves::hooks).
+        let delve = self.instances.get_mut(&world);
+        if let Some(instance) = delve.filter(|instance| instance.delve.is_some()) {
+            for death in &deaths {
+                let killed = crate::delves::hooks::on_mob_death;
+                events.extend(killed(instance, death.mob, death.killer, now));
+            }
+            events.extend(self.delve_kill_drops(world, &deaths, now));
+        }
         events
     }
 
@@ -4433,7 +4579,7 @@ impl Registry {
     /// `drawn`'s items dropped for the player of `owner` half a block above `at` in `world`
     /// ([`Registry::drop_loot`], its pieces Magic Find raised told as such), then its finds told
     /// to it ([`crate::WorldEvent::ItemFound`]); a failure is logged as `source`'s.
-    fn drop_drawn(
+    pub(crate) fn drop_drawn(
         &mut self,
         world: WorldId,
         owner: SessionId,
@@ -4461,6 +4607,11 @@ impl Registry {
         let found = drawn.found.into_iter().map(crate::WorldEvent::ItemFound);
         events.extend(found.map(|event| Outgoing { to: owner, event }));
         events
+    }
+
+    /// One roll of the registry's dice, a loot draw's seed (the delve's, `crate::delves::chests`).
+    pub(crate) fn loot_seed(&mut self) -> u64 {
+        self.dice.roll()
     }
 
     /// The waves' loot due in `world` since the last call ([`crate::skulls`]): each player's rolls
@@ -4537,8 +4688,14 @@ impl Registry {
                 at,
             };
             let souls = Outgoing { to: session, event };
+            let delve = opened.delve.then_some((opened.vault, opened.owner));
             self.note_inventory(opened.account, &opened.taken, opened.quick_slots);
             events.extend(self.gear_outcome(session, opened.taken, &[]));
+            // A delve's vault pays its own (crate::delves::vault).
+            if let Some((vault, owner)) = delve {
+                events.extend(self.delve_vault_opened(world, session, (vault, owner), now));
+                continue;
+            }
             let item = self.content.prefabs.get(&opened.loot);
             let tags = item.map(|item| item.tags.as_slice()).unwrap_or_default();
             // Its loot item's 0x4E f7 pieces, 7 (FACT), one without.
@@ -5132,7 +5289,11 @@ impl Registry {
             events.extend(self.land_catches(world, now));
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
+            events.extend(self.delve_loot_due(world, now));
             events.extend(self.lay_chosen(world));
+            if let Some(instance) = self.instances.get_mut(&world) {
+                events.extend(crate::delves::hooks::tick(instance, now));
+            }
         }
         events.extend(self.craft_resets(now));
         events.extend(self.craft_due(now));
@@ -6818,15 +6979,20 @@ fn zone_at(instance: &Instance, at: [f32; 3]) -> u8 {
 }
 
 /// The zone level of `at` in `instance`: a Shadow Tower run's room's floor's, at most the highest
-/// zone level as the install's floor sets may name more, else the adventure world's; `None` in
-/// any other world, whose kills count Novice's.
+/// zone level as the install's floor sets may name more, else the adventure world's, else a delve
+/// tier region's planned one; `None` in any other world, whose kills count Novice's.
 fn zone_of(instance: &Instance, at: [f32; 3]) -> Option<u8> {
     let room = instance.pads().and_then(|pads| pads.run_at(at[0]));
     let room = room.map(|room| room.level.min(ZoneLevel::MAX.get()));
     let world = instance
         .adventure_ground()
         .map(|ground| ground.world().tier.get());
-    room.or(world)
+    // A delve's: its tier region's zone level (D6a).
+    let delve = instance.delve().and_then(|delve| {
+        let plan = delve.plans.made(crate::delves::types::region_of(at[0]))?;
+        u8::try_from(plan.level.min(u32::from(ZoneLevel::MAX.get()))).ok()
+    });
+    room.or(world).or(delve)
 }
 
 #[cfg(test)]

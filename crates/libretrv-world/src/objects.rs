@@ -45,6 +45,10 @@ const ANCHOR_TURN_SHIFT: u32 = 27;
 /// The bits of [`ANCHOR_TURN_SHIFT`].
 const ANCHOR_TURN_MASK: u32 = 0b11 << ANCHOR_TURN_SHIFT;
 
+/// The cell bit of a used Delve Gateway, set beside its turns at the rush: data 0x08000000 at the
+/// placement, 0x28000000 once its delve generates (OBSERVED, hub-flow §3, 3 of 3).
+pub(crate) const ANCHOR_USED: u32 = 1 << 29;
+
 /// A placed object as the world shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ObjectView {

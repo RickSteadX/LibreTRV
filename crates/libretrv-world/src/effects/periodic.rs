@@ -3,8 +3,10 @@
 //! ([`libretrv_content::tables::Applies`]), in map f0 or through a 0x5C in f1 (OBSERVED S1). It fires
 //! one period after its add, or with s2.f2 inside its add (FACT `FUN_1407055b0`, `FUN_140705630`;
 //! inside a 0x5C list INFERRED), then at the first tick at or past each period after the tick it
-//! fired on (OBSERVED: a plant's heals 0.36 s apart at the 0.33 s period, golden C); a holder with
-//! a brain fires only with s2.f1 (ours), and one failing its own 0x1DE skips the fire (FACT).
+//! fired on (OBSERVED: a plant's heals 0.36 s apart at the 0.33 s period, golden C); without s2.f1
+//! a holder with a brain fires only in its brain state 2, its attack state (FACT; trvd: a mob's or
+//! a walking minion's chase, a turret's target), and one failing its own 0x1DE skips the fire
+//! (FACT).
 //!
 //! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`) fires at its add, or s2.f6
 //! seconds later, then on the same rule; each fire runs its finder
@@ -29,6 +31,7 @@ use crate::ability_entities::{cells, finder};
 use crate::converters::Conversion;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
+use crate::mobs::MobState;
 
 /// `seconds` as a period; `None` for one that is not finite and above 0, which never fires again
 /// (ours). Also a damage over time's step ([`super::dot`]).
@@ -155,7 +158,7 @@ impl Sim {
         let (holder, source) = (effect.holder, effect.source);
         let brain = self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
         let gated = found.and_then(|found| found.requirements.as_ref());
-        if (!periodic.always && brain)
+        if (!periodic.always && brain && !self.attacking(holder))
             || gated.is_some_and(|gate| !self.meets_all(holder, gate, now))
         {
             return;
@@ -169,6 +172,16 @@ impl Sim {
         };
         let via = Via::of(&periodic.applies);
         self.apply_step(ask, &periodic.applies.effect, via, now, depth, out);
+    }
+
+    /// Whether the brain of `holder` is in its state 2, the attack state (0x76 `meleeattack` or
+    /// `shootattack`, a turret's `shootattackimmobile`; FACT the state maps): a mob or a walking
+    /// minion chasing, a turret holding a target.
+    fn attacking(&self, holder: EntityId) -> bool {
+        match self.any_brain(holder) {
+            Some(brain) => matches!(brain.shown_state(), Some(MobState::Chase { .. })),
+            None => (self.ents.minion.get(&holder)).is_some_and(|minion| minion.target.is_some()),
+        }
     }
 
     /// The act at `now` of the held converter `id` (module docs): queued with its holder's place

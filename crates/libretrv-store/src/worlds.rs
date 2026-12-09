@@ -49,6 +49,9 @@ text_enum! {
         /// recipe version as the Sky Realm is, with no tier, shared by up to 32 players and gone
         /// once it expired and its players left, as an adventure world.
         Tutorial => "tutorial",
+        /// One run of the Delves (world kind 17 on the wire), made for its party or its public
+        /// group and gone with its rows when it ends, as a run's world ([`Worlds::delete`]).
+        Delve => "delve",
     }
 }
 
@@ -631,7 +634,7 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
+    /// Deletes `world`, a run's, a delve's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
     /// world that has expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
     /// Shadow Tower's lobby, the geode hub, a cornerstone world and a club's world are refused:
@@ -642,6 +645,7 @@ impl Worlds<'_> {
         if !matches!(
             row.kind,
             WorldKind::Run
+                | WorldKind::Delve
                 | WorldKind::Minigame
                 | WorldKind::Hub
                 | WorldKind::Adventure

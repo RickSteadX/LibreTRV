@@ -14,7 +14,7 @@
 //! |---|---|---|
 //! | `/say <text>`, `/s` | relays the text on the say channel of the player's world, as a chat line there ([`crate::chat::spread`]) | WIKI: to players within 40 blocks |
 //! | `/reply <text>`, `/r` | whispers the text to the last player who whispered to this one ([`crate::chat::reply`]) | WIKI |
-//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, then of that world text ID (`SetWorldTextId`), its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial or a cornerstone world ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
+//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, then of that world text ID (`SetWorldTextId`), its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial, a cornerstone world or a delve ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
 //! | `/clubworld <club>` | as `/joinworld` of a club's name; with none, `$PlayerCommand_Clubworld_HowTo` | the install's key, unused by the exe; ours that it is `/joinworld`'s |
 //! | `/respawn` | a dead player respawns; a living one goes to its world's spawn; in a run or a coin game `$Respawn_NotAllowed` | WIKI "forces your character to respawn"; the key is the install's, unused by the exe |
 //! | `/kick <name>` | in a Shadow Tower run, by the player who opened it: the player of that name there leaves the run for the lobby and is no longer one of its members (it enters again only while the run has room); `$SlashCommand_Kick_KickedPlayer` to the opener, `_KickedFromWorld` to the player; in a club's world, by a member whose rank holds Kick, of a player of a lower rank: the player goes to the hub (ours, `/club kick`'s rule), the same lines, else `_Error_NotOfficer` for a rank without Kick or a visitor, `_Error_InsufficientRank` for a member not below; elsewhere `_Error_Generic`, and `_Error_PlayerNotFound`, `_Error_Self`, `_Error_GM` | WIKI; the keys are the install's, unused by the exe |
@@ -24,7 +24,9 @@
 //! | `/buycoins` | refused: real money | the install's `$BuyCoinsUsage` |
 //! | `clear<tab>inventorynoconfirm` (tab `adventure`, `build`, `currency`, `geode`, `discovery` or `all`) | for an account of `admin.chat_accounts`, every stack of that inventory tab (all five with `all`) taken for good, audited `inventory.clear`; refused for any other | FACT: the client's `/clear<tab>inventory` (privilege over 999, `trvctl account privilege <account> developer`) asks `$ClearInventoryConfirm`, then runs the line `clear{0}inventorynoconfirm` (`FUN_140468000`); INFERRED that it comes as `SLASH_COMMAND`, no command of that name being registered |
 //! | `/redeem <code>` | a live redeem code (`trvctl redeem create`) the account has not redeemed puts its claim in the player's Claims window ([`crate::world::host::WorldHost::redeem_code`]); one try in data/rewards.yaml's `codes.redeem_every_ms`; the answers are ours | ours: the 475 client has no redeem path (FACT, no redeem string in the exe); WIKI the official codes were redeemed on the publisher's site and landed as claims |
+//! | `delve <depth> [public]` | for an account of `admin.chat_accounts`, a delve of that depth, private or public, made now with no stepper and the player taken in ([`crate::delves`]); refused for any other, counted as `delves::Refusal::Admin` | ours (plan D0a): the official server had no such command |
 //! | `/chaosfactor` | `$ChaosFactorFormat` with the player's Chaos Factor, the rewards earned today and those left (`crate::world::host`'s `chaos_factor`) | FACT, `$Stat_ChaosFactor_Description` names it; the exe has no command of that name |
+//! | `/delve rating <private\|public> <path> <boss> [class]` | for an account of `admin.chat_accounts`, sets its own delve rating pair, the private one or the public one of the class (wire number; the active class without one), in its delve record (`libretrv_world::delves::store`), and answers the pair's score and depth; refused for any other | ours (the delve plan's seed of the owner's captured ratings) |
 //!
 //! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
 //! client shows in its language when they are keys (INFERRED, as the quest notice; no capture
@@ -38,6 +40,9 @@ use std::sync::Arc;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage, Secret};
 use libretrv_store::WorldKind;
+use libretrv_world::DelveKind;
+use libretrv_world::delves::rating::{Pair, RatingData};
+use libretrv_world::delves::store::DelveRecord;
 use libretrv_world::inventory::ContainerKind;
 use libretrv_world::worlds::ZoneLevel;
 use tracing::{debug, info};
@@ -129,6 +134,11 @@ pub(crate) const COMMANDS: &[Row] = &[
         names: &["redeem"],
         listed: true,
         run: |ask| Box::pin(redeem(ask)),
+    },
+    Row {
+        names: &["delve"],
+        listed: false,
+        run: |ask| Box::pin(delve(ask)),
     },
     Row {
         names: &["chaosfactor"],
@@ -395,9 +405,11 @@ fn destination(shared: &Shared, id: i64) -> Result<Destination, i32> {
         WorldKind::SkyRealm => Ok(Destination::SkyRealm),
         WorldKind::GeodeHub => Ok(Destination::GeodeHub),
         WorldKind::Club | WorldKind::VaultClub => Err(protocol::WORLD_NOT_FOUND),
-        WorldKind::Run | WorldKind::Minigame | WorldKind::Tutorial | WorldKind::Cornerstone => {
-            Err(protocol::WORLD_ACCESS_DENIED)
-        }
+        WorldKind::Run
+        | WorldKind::Minigame
+        | WorldKind::Tutorial
+        | WorldKind::Cornerstone
+        | WorldKind::Delve => Err(protocol::WORLD_ACCESS_DENIED),
     }
 }
 
@@ -557,6 +569,63 @@ async fn wadd(ask: &Ask<'_>) -> Answer {
     line(&answer)
 }
 
+/// `delve`'s answer to a line it cannot read (ours).
+pub(crate) const DELVE_USAGE: &str = "Usage: /delve <depth> [public]";
+
+/// `delve`'s answer when the delve could not be made (ours).
+pub(crate) const DELVE_NOT_MADE: &str = "The delve could not be made.";
+
+/// An admin's `delve <depth> [public]` (module docs): the desk launches it and takes the player in.
+/// `delve rating …` goes to [`delve_rating`].
+async fn delve(ask: &Ask<'_>) -> Answer {
+    use libretrv_world::DelveKind;
+    use libretrv_world::delves::{DelveOrder, Refusal};
+
+    let account = ask.session.account.id;
+    if !ask.shared.chat_accounts.contains(account) {
+        ask.shared.telemetry.refused(&Refusal::Admin);
+        return line(ADMINS_ONLY);
+    }
+    let rating = ask.args.split_whitespace().next();
+    if rating.is_some_and(|word| word.eq_ignore_ascii_case("rating")) {
+        return delve_rating(ask).await;
+    }
+    let mut words = ask.args.split_whitespace();
+    let depth = words.next().and_then(|depth| depth.parse::<u32>().ok());
+    let mode = match words.next() {
+        None => Some(DelveKind::Private),
+        Some(word) if word.eq_ignore_ascii_case("public") => Some(DelveKind::Public),
+        Some(_) => None,
+    };
+    let (Some(depth), Some(mode), None) = (depth.filter(|depth| *depth > 0), mode, words.next())
+    else {
+        return line(DELVE_USAGE);
+    };
+    let data = crate::world::host::delves::data();
+    let mut order = DelveOrder::private(data, depth, vec![account]);
+    order.mode = mode;
+    order.hub = (ask.world.world.kind == WorldKind::Hub).then_some(ask.world.world.id);
+    let (done, made) = tokio::sync::oneshot::channel();
+    let launch = crate::delves::Launch {
+        order,
+        done: Some(done),
+    };
+    if !ask
+        .shared
+        .delves
+        .ask(crate::delves::Ask::Launch(Box::new(launch)))
+    {
+        return line(DELVE_NOT_MADE);
+    }
+    match made.await {
+        Ok(Ok(world)) => {
+            info!(%account, %world, depth, ?mode, "an admin's delve");
+            Vec::new()
+        }
+        _ => line(DELVE_NOT_MADE),
+    }
+}
+
 /// A GM's `clear<tab>inventorynoconfirm` (module docs): a chat admin's alone (ours, as `wadd`).
 async fn clear_inventory(ask: &Ask<'_>, kinds: &'static [ContainerKind]) -> Answer {
     let account = ask.session.account.id;
@@ -605,6 +674,84 @@ async fn redeem(ask: &Ask<'_>) -> Answer {
 
 async fn buy_coins(ask: &Ask<'_>) -> Answer {
     refused(ask.shared, SlashRefusal::RealMoney, NO_COINS)
+}
+
+/// `/delve`'s answer to a line it does not take (ours).
+const DELVE_HOW_TO: &str = "Format: /delve rating <private|public> <path> <boss> [class]";
+
+/// `/delve rating` (module docs): a chat admin's own delve rating pair, as the store keeps it.
+async fn delve_rating(ask: &Ask<'_>) -> Answer {
+    let account = ask.session.account.id;
+    if !ask.shared.chat_accounts.contains(account) {
+        return refused(ask.shared, SlashRefusal::NotAdmin, ADMINS_ONLY);
+    }
+    let Some((kind, pair, class)) = rating_seed(ask.args) else {
+        return line(DELVE_HOW_TO);
+    };
+    let host = ask.shared.host_of(account);
+    let seeded = host.call_world(move |store, host| {
+        let active = || {
+            let session = host.session_of_account(account)?;
+            let world = host.registry().world_of(session)?;
+            let view = host.registry().instance(world)?.player(session)?;
+            host.classes().wire(view.class)
+        };
+        let class = match (kind, class) {
+            (_, Some(class)) => class,
+            (DelveKind::Public, None) => active().ok_or("no active class; name one")?,
+            (_, None) => 0,
+        };
+        let mut record = DelveRecord::load(store, account).map_err(|_| "the store refused")?;
+        record.set_pair(kind, class, pair);
+        record
+            .save(store, account)
+            .map_err(|_| "the store refused")?;
+        Ok::<_, &'static str>(class)
+    });
+    let class = match seeded.await {
+        Ok(Ok(class)) => class,
+        Ok(Err(why)) => return line(&format!("Not set: {why}.")),
+        Err(_) => return line("trvd is shutting down."),
+    };
+    info!(account = %account, ?kind, class, "a delve rating seeded");
+    let data = RatingData::builtin();
+    let score = data.score(pair);
+    let (which, depth) = match kind {
+        DelveKind::Public => (
+            format!("public, class {class}"),
+            data.public_start(&[pair], 0)
+                .map_or(0, |start| data.depth(start)),
+        ),
+        _ => ("private".to_owned(), data.depth(score)),
+    };
+    line(&format!(
+        "Delve rating ({which}) set to path {}, boss {}: score {score}, depth {depth}.",
+        pair.path, pair.boss
+    ))
+}
+
+/// `/delve rating`'s arguments: the kind, the pair and the class, the class a public pair's alone.
+fn rating_seed(args: &str) -> Option<(DelveKind, Pair, Option<i64>)> {
+    let mut words = args.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("rating") {
+        return None;
+    }
+    let kind = match words.next()?.to_ascii_lowercase().as_str() {
+        "private" => DelveKind::Private,
+        "public" => DelveKind::Public,
+        _ => return None,
+    };
+    let mut rating = || {
+        words
+            .next()?
+            .parse::<f32>()
+            .ok()
+            .filter(|rating| rating.is_finite())
+    };
+    let pair = Pair::new(rating()?, rating()?);
+    let class = words.next().map(str::parse::<i64>).transpose().ok()?;
+    let fits = words.next().is_none() && (kind == DelveKind::Public || class.is_none());
+    fits.then_some((kind, pair, class))
 }
 
 #[cfg(test)]

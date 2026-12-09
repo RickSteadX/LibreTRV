@@ -4,7 +4,8 @@
 //! The registry decides every hit of the block tool as the client does (FACT,
 //! docs/research/protocol-map/mining.md sections 1 and 2; [`crate::Registry::hit_blocks`]): it
 //! takes no hit the client's gates refuse, does at most what the block has left of its kind's
-//! maximum ([`crate::block_kinds::max_health`]), and a block worn out goes; a placed object wears
+//! maximum ([`crate::block_kinds::max_health`], scaled by a delve's block tier as the client
+//! scales it, `crate::delves::ground`), and a block worn out goes; a placed object wears
 //! against `wear.object_max_health` ([`crate::Registry::hit_objects`]). A block still standing
 //! heals in steps ([`crate::WorldEvent::BlockRegrown`]): the first `wear.regrow_after_ms` after
 //! its last hit, then one every `regrow_after_ms`, each `min(damage left, max × regrow_share)`

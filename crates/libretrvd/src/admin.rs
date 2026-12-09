@@ -1031,8 +1031,10 @@ pub(crate) fn admin_kind(kind: WorldKind) -> Option<libretrv_admin::WorldKind> {
     match kind {
         WorldKind::Hub => Some(libretrv_admin::WorldKind::Hub),
         WorldKind::Adventure => Some(libretrv_admin::WorldKind::Adventure),
-        // A coin game's world is made for one game as a run's is.
-        WorldKind::Run | WorldKind::Minigame => Some(libretrv_admin::WorldKind::Run),
+        // A coin game's world is made for one game as a run's is, a delve's for one delve.
+        WorldKind::Run | WorldKind::Minigame | WorldKind::Delve => {
+            Some(libretrv_admin::WorldKind::Run)
+        }
         WorldKind::TowerLobby => Some(libretrv_admin::WorldKind::TowerLobby),
         WorldKind::Club | WorldKind::VaultClub => Some(libretrv_admin::WorldKind::Club),
         WorldKind::SkyRealm => Some(libretrv_admin::WorldKind::SkyRealm),

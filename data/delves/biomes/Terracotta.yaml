@@ -1,0 +1,36 @@
+# Terracotta: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
+# sets from the install (F) or ours; every value is ours unless marked.
+src: gap-2-5 §3-4 (ours on the twin Volcano)
+key: Terracotta
+dressing: placeholder
+twin: Volcano
+colour: 0x3F1515          # ours: the memento's darkest theme colour (gap-2-5 §3)
+tint: [[0.275, 0.331], [0.361, 0.413]]   # ours: the twin's
+liquid: {still: 19, flowing: 65, bits: 64, flowed: 1132}   # ours: forbidden water (19 with bit 6, F)
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.65             # ours: the twin's fill and size; the set's colours (F)
+  size: [10, 32]
+  hangers:
+    - {weight: 0.5, parts: [{kind: 21, colours: [0xFAB592, 0xFDB292, 0xFCC08F]}]}   # terracota_clay_chunk
+    - {weight: 0.5, parts: [{kind: 21, colours: [0xB7521D, 0xC55920, 0x773D14]}]}   # terracota_potshred
+sources: 1.0            # tag 10: ours: the twin's
+lights:               # tag 11
+  fill: 0.76             # ours: the twin's fill; the picks gap-2-5 §4.2
+  pick:
+    - {taglight: orange, weight: 1}
+    - {taglight: white_dim, weight: 1}
+# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+decor:
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_fireheartflower, n: 13}
+  - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 13}
+  - {at: floor, kind: 34, value: 0xA1, n: 15}
+  - {at: floor, kind: 34, value: 0xA2, n: 15}
+  - {at: floor, kind: 34, value: 0xA4, n: 15}
+  - {at: floor, kind: 34, value: 0xA6, n: 15}
+  - {at: wall, kind: 34, value: 0xA9, rot: 1, n: 15}
+  - {at: wall, kind: 34, value: 0xAA, rot: 1, n: 15}
+  - {at: floor, kind: 34, value: 0xAD, n: 15}
+  - {at: floor, kind: 34, value: 0xAF, n: 15}
+  - {at: wall, kind: 34, value: 0xB0, rot: 1, n: 15}

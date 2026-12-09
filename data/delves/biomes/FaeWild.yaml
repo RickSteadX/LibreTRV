@@ -1,0 +1,50 @@
+# FaeWild: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T115. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
+src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+key: FaeWild
+dressing: observed
+colour: 0x473529          # OBSERVED the chunk colour (its varint is RGB << 8)
+tint: [[0.422, 0.543], [0.946, 0.999]]   # OBSERVED the two fields' ranges
+liquid: {still: 95, flowing: 96, bits: 0, flowed: 914}   # OBSERVED milk 95/96: 42 still, 914 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
+  fill: 0.47             # OBSERVED 53 of 112; ~24 cells a stamp
+  size: [10, 38]
+  hangers:
+    - {weight: 0.3, parts: [{kind: 21, colours: [0xE52222, 0xE44949, 0x9D3DAD, 0x79361A, 0xF8BEBE], high: 2}]}   # OBSERVED colours: fae_shroom
+    - {weight: 0.12, parts: [{kind: 21, colours: [0x0C3325, 0x225622, 0x0C3F2D]}]}   # OBSERVED colours: fae_vine
+    - {weight: 0.4, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # OBSERVED colours: rock_white
+    - {weight: 0.18, parts: [{kind: 56, colours: [0x5CDCDB, 0xD14BDC], rot: 6, high: 1}]}   # OBSERVED colours: fae_glow_flower
+sources: 0.82            # tag 10: OBSERVED 42 of 51
+lights:               # tag 11
+  fill: 0.96             # OBSERVED 227 of 236
+  pick:
+    - {taglight: white_dim, weight: 227}
+ores: {extra: [16, 19, 22, 25]}   # INFERRED the biome's extra ore values (gap-1-8 §5.5)
+# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+decor:
+  - {at: wall, kind: 59, high: 1, stack: [deco/banner_fae_top, deco/banner_fae_mid, deco/banner_fae_bot], mids: [3, 6], n: 344}
+  - {at: wall, kind: 59, high: 1, stack: [deco/fae_banner_trickster_top, deco/fae_banner_trickster_mid, deco/fae_banner_trickster_bot], mids: [0, 2], n: 58}
+  - {at: wall, kind: 34, value: 0x39, rot: 1, n: 91}
+  - {at: wall, kind: 34, value: 0x38, rot: 1, n: 86}
+  - {at: wall, kind: 34, value: 0x3A, rot: 1, n: 84}
+  - {at: floor, kind: 34, value: 0x26, n: 14}
+  - {at: floor, kind: 34, value: 0x27, n: 14}
+  - {at: floor, kind: 34, value: 0x2C, n: 13}
+  - {at: floor, kind: 4, high: 2, stack: [deco/pillar_tree_bot, deco/pillar_tree_mid, deco/pillar_tree_top], mids: [2, 4], n: 27}
+  - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_01, deco/deco_fae_flowerstalk_mid_01, deco/deco_fae_flowerstalk_top_03], mids: [1, 3], n: 28}
+  - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_02, deco/deco_fae_flowerstalk_mid_02, deco/deco_fae_flowerstalk_top_04], mids: [1, 3], n: 31}
+  - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 77}
+  - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_01, n: 39}
+  - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_02, n: 52}
+  - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_03, n: 47}
+  - {at: floor, kind: 4, high: 2, prefab: deco/highlands_table_02, n: 38}
+  - {at: floor, kind: 4, value: 0x983, high: 2, glow: true, prefab: deco/highlands_lamp_01, n: 23}
+  - {at: floor, kind: 59, high: 2, prefab: deco/deco_fae_shroom_01, n: 20}
+  - {at: floor, kind: 4, high: 2, prefab: deco/fae_dustvials, n: 19}
+  - {at: floor, kind: 4, high: 1, stack: [deco/fae_lamp_bot, deco/fae_lamp_mid, deco/fae_lamp_top], mids: [1, 1], n: 18}
+  - {at: floor, kind: 4, high: 1, stack: [deco/fae_tree_bot, deco/fae_tree_top], n: 15}
+  - {at: floor, kind: 59, high: 2, prefab: deco/flower_faepink, n: 13}
+  - {at: floor, kind: 4, high: 1, stack: [deco/delve/big_mushroom_brown_bot, deco/delve/big_mushroom_brown_mid, deco/delve/big_mushroom_brown_top], mids: [1, 2], ring: true, n: 6}
+  - {at: floor, kind: 8, value: 0x1A, n: 14}
+passes:
+  - {pass: curtain, kind: 34, values: [[0xE0, 0.86], [0xE1, 0.14]], high: 1, chains: 2800, length: [1, 14]}   # OBSERVED vine chains hang from ceilings: 15,580 + 2,524 cells, ~2,040 chains; the counts ours

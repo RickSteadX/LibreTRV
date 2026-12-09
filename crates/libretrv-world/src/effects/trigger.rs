@@ -73,7 +73,7 @@ use crate::SessionId;
 use crate::abilities::Ride;
 use crate::ability_entities::root_of;
 use crate::block_kinds;
-use crate::events::{EntityId, Outgoing};
+use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::geom::Position;
 use crate::instance::{Instance, Landed, Sim};
 
@@ -93,6 +93,8 @@ pub(crate) struct Fire {
     target: EntityId,
     /// A death's: the dead holder and the trigger's prefab.
     death: Option<(EntityId, String)>,
+    /// The trigger's map, for its marker once a death ended it unseen ([`Sim::mark_trigger`]).
+    map: super::EffectMap,
 }
 
 /// An event a holder's triggers hear (module docs).
@@ -146,6 +148,10 @@ pub(crate) enum Heard<'a> {
     Saved,
     /// The mob `dead` died near it, hostile to it.
     NearDeath { dead: EntityId },
+    /// The creature `dead` died near it, of its side, or it itself (f32).
+    AllyDied { dead: EntityId },
+    /// It, a creature, took `target` where it held none (f11, [`crate::delves::mods`]).
+    Aggro { target: EntityId },
     /// Its whole energy was set, changed, to this share of its integer maximum.
     Energy(f32),
 }
@@ -205,13 +211,17 @@ impl Sim {
         let gate = match event {
             Heard::Dealt { victim, .. } => Some(victim),
             Heard::Taken { .. } | Heard::Fell { .. } => Some(holder),
-            Heard::NearDeath { dead } | Heard::Killed { dead } => Some(dead),
+            Heard::NearDeath { dead } | Heard::Killed { dead } | Heard::AllyDied { dead } => {
+                Some(dead)
+            }
             _ => None,
         };
         // What a death trigger's effect sets off on its dead player outlives the triggers too.
         let mourned =
             self.effects.mourned == Some(holder) && self.ents.session.contains_key(&holder);
-        let mourning = matches!(event, Heard::Died { .. }) || mourned;
+        // A dead holder hears its own death on f32 as on f2 (gap-2-10 §2.4).
+        let own_death = matches!(event, Heard::AllyDied { dead } if dead == holder);
+        let mourning = matches!(event, Heard::Died { .. }) || mourned || own_death;
         let by_brain = matches!(event, Heard::Taken { attacker, .. }
             if self.ents.brain.contains_key(&attacker));
         let heard: Vec<(Fire, u32)> = self
@@ -284,6 +294,8 @@ impl Sim {
                     Heard::Died { killer } => (trigger.on_death, killer),
                     Heard::Saved => (trigger.on_saved, holder),
                     Heard::NearDeath { dead } => (trigger.on_near_death, dead),
+                    Heard::AllyDied { dead } => (trigger.on_ally_death, dead),
+                    Heard::Aggro { target } => (trigger.on_aggro, target),
                     Heard::Killed { dead } => (trigger.on_kill, dead),
                     Heard::Energy(share) => {
                         let low = trigger.energy_at_most.is_some_and(|at| share <= at);
@@ -297,6 +309,7 @@ impl Sim {
                     trigger: held.id,
                     target,
                     death,
+                    map: held.map,
                 };
                 (fires && gated).then_some((fire, trigger.every))
             })
@@ -355,6 +368,44 @@ impl Sim {
                 self.hear(holder, Heard::NearDeath { dead });
             }
         }
+        self.hear_ally_death(dead, now);
+    }
+
+    /// Offers the death of the creature `dead` at `now` to each holder of an f32 trigger within
+    /// [`NEAR_DEATH_REACH`] of it of its side, living, and to `dead` itself (FACT
+    /// `FUN_140655a20`; module docs).
+    fn hear_ally_death(&mut self, dead: EntityId, now: Instant) {
+        let content = &self.content;
+        let mourns = |prefab: &str| {
+            let found = content.prefabs.get(prefab);
+            let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+            matches!(detail, Some(EffectDetail::Trigger(trigger)) if trigger.on_ally_death)
+        };
+        let holders: BTreeSet<EntityId> = (self.effects.iter())
+            .filter(|held| mourns(&held.prefab))
+            .map(|held| held.holder)
+            .collect();
+        if holders.is_empty() {
+            return;
+        }
+        let Some(fell) = self.at(dead, now) else {
+            return;
+        };
+        for holder in holders {
+            if holder == dead {
+                self.hear(holder, Heard::AllyDied { dead });
+                continue;
+            }
+            let near = self.at(holder, now).is_some_and(|at| {
+                let gap: f32 = (0..3).map(|k| (at[k] - fell[k]).powi(2)).sum();
+                gap < NEAR_DEATH_REACH * NEAR_DEATH_REACH
+            });
+            let root = root_of(&self.ents, holder);
+            let hostile = self.hostile((root, self.ents.brain.contains_key(&root)), dead);
+            if near && !hostile && self.live(holder) {
+                self.hear(holder, Heard::AllyDied { dead });
+            }
+        }
     }
 
     /// The triggers' part of the tick at `now`, before the periodic kinds: the fires queued since
@@ -399,9 +450,13 @@ impl Sim {
             let Some(effect) = content.prefabs.get(path) else {
                 continue;
             };
+            // A creature's keyed on its mind, as an effect's own (`Sim::cool`).
             let cooling = self
                 .player_of(holder)
-                .is_some_and(|(_, player)| player.cooldowns().remaining(path) > 0.0);
+                .is_some_and(|(_, player)| player.cooldowns().remaining(path) > 0.0)
+                || (self.ents.brain.get(&holder))
+                    .and_then(|mind| mind.cooling.get(path))
+                    .is_some_and(|&until| until > now);
             let target = fire.target;
             let on_dead = fire.death.is_some() && target == holder;
             let holder_counts = fire.death.is_some() || self.live(holder);
@@ -412,6 +467,10 @@ impl Sim {
             let refused_dead = killed && !self.drops_only(caster, effect);
             if cooling || !holder_counts || !(on_dead || placed) || refused_dead {
                 continue;
+            }
+            if !trigger.on_aggro {
+                let mark = self.mark_trigger(holder, fire.trigger, fire.map, fire.death.is_some());
+                landed.events.extend(mark);
             }
             if self.check(target, path, effect, now).is_err()
                 || (trigger.chance < 1.0 && f64::from(self.dice.unit()) > trigger.chance)
@@ -472,6 +531,12 @@ impl Sim {
                 landed
                     .events
                     .extend(self.cool_down(holder, path, trigger.cooldown));
+                let cools = Duration::try_from_secs_f64(trigger.cooldown).ok();
+                if let Some(cools) = cools.filter(|cools| !cools.is_zero())
+                    && let Some(mind) = self.ents.brain.get_mut(&holder)
+                {
+                    mind.cooling.insert(path.clone(), now + cools);
+                }
             }
         }
         landed
@@ -760,6 +825,58 @@ impl Sim {
             .map(|started| Outgoing::new(session, started.told(holder)))
             .into_iter()
             .collect()
+    }
+}
+
+impl Sim {
+    /// The marker of `holder`'s trigger `trigger` in `map`, at its first activation, in a delve's
+    /// world alone ([`WorldEvent::EffectMarked`], [`crate::delves::mods`]); nothing once it was
+    /// told. A death's fire marks a trigger its holder's death ended unseen (`dead`): its holder's
+    /// players still hold it, and it fires once.
+    pub(crate) fn mark_trigger(
+        &mut self,
+        holder: EntityId,
+        trigger: EntityId,
+        map: super::EffectMap,
+        dead: bool,
+    ) -> Vec<Outgoing> {
+        if self.delve_mods.is_none() {
+            return Vec::new();
+        }
+        let told = match self.effects.get_mut(trigger) {
+            Some(held) => std::mem::replace(&mut held.state.marked, true),
+            None => !dead,
+        };
+        if told {
+            return Vec::new();
+        }
+        let event = WorldEvent::EffectMarked {
+            holder,
+            effect: trigger,
+            map,
+        };
+        self.to_all(&event)
+    }
+
+    /// The mobs' state changes of a tick, `states`, in a delve's world: each that took a target
+    /// where it held none heard on its f11 triggers ([`Heard::Aggro`]; module docs).
+    pub(crate) fn hear_states(&mut self, states: Vec<(EntityId, crate::mobs::MobState)>) {
+        let Some(mods) = self.delve_mods.as_mut() else {
+            return;
+        };
+        let mut aggro = Vec::new();
+        for (mob, state) in states {
+            if let crate::mobs::MobState::Chase { target } = state {
+                if mods.chasing.insert(mob) {
+                    aggro.push((mob, target));
+                }
+            } else {
+                mods.chasing.remove(&mob);
+            }
+        }
+        for (mob, target) in aggro {
+            self.hear(mob, Heard::Aggro { target });
+        }
     }
 }
 
