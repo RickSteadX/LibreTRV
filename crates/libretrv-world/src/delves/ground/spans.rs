@@ -5,6 +5,10 @@
 //! or z from wall to wall; about 217 a block are kept (OBSERVED), both ends anchor 8. A column
 //! lists its slot anchors, then the 7/6 pairs (7 first), then the 8 pairs (the larger x or z
 //! first) (OBSERVED). The client reads no anchor: they keep the column bytes the capture's.
+//!
+//! A span lies in the cave and ends at solid cells: the void no room writes ([`VOID`]) is neither
+//! (OBSERVED: every span end of the capture's 10 tiers stands on path or dirt or under dirt, none
+//! beside void air).
 
 use std::collections::HashMap;
 
@@ -13,7 +17,7 @@ use serde::Deserialize;
 
 use super::Dice;
 use super::cells::listed;
-use super::templates::EDGE;
+use super::templates::{EDGE, Face};
 
 /// dressing.yaml `spans`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -27,6 +31,16 @@ pub struct SpanRules {
     pub side_tag: u8,
 }
 
+/// What a block's kinds hold where no room writes a cell: the void between the rooms, air to the
+/// client (data 1) but never the cave, so no span, coin or decor stands in it and none ends at it.
+pub const VOID: u16 = u16::MAX;
+
+/// Whether a cell of `kind` closes a span: neither cave air nor the void.
+#[must_use]
+pub fn solid(kind: u16) -> bool {
+    kind != 0 && kind != VOID
+}
+
 /// A kept span: its two end cells, a vertical one's top then bottom, a horizontal one's larger
 /// x or z then the smaller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,9 +51,25 @@ pub struct Span {
     pub vertical: bool,
 }
 
+impl Span {
+    /// The faces of the solid cells past its ends, in `ends`' order: a vertical span's ceiling (U)
+    /// and floor (D); a horizontal one's walls, past the larger end +x (E) or +z (S) and past the
+    /// smaller −x (W) or −z (N).
+    #[must_use]
+    pub fn walls(&self) -> [Face; 2] {
+        if self.vertical {
+            [Face::U, Face::D]
+        } else if self.ends[0][0] != self.ends[1][0] {
+            [Face::E, Face::W]
+        } else {
+            [Face::S, Face::N]
+        }
+    }
+}
+
 /// The kept spans of the block whose 64³ box starts at `origin`, its vertical ones then its
-/// horizontal ones; `cells` gives the block's cell kinds (y, z, x order; 0 air), `outside` the
-/// region's anywhere else, `dice` the draws.
+/// horizontal ones; `cells` gives the block's cell kinds (y, z, x order; 0 cave air, [`VOID`]
+/// unwritten), `outside` the region's anywhere else, `dice` the draws.
 #[must_use]
 pub fn find(
     origin: [i32; 3],
@@ -53,7 +83,7 @@ pub fn find(
     // The block's offsets: 0 to 63, exact as i32.
     let world = |x: usize, y: usize, z: usize| [ox + x as i32, oy + y as i32, oz + z as i32];
     // Past the block's face: the region's cell there, at offset -1 or 64 on one axis.
-    let shut = |[x, y, z]: [i32; 3]| outside([x, y, z]) != 0;
+    let shut = |[x, y, z]: [i32; 3]| solid(outside([x, y, z]));
     let mut vertical = Vec::new();
     for x in 0..e {
         for z in 0..e {
@@ -69,10 +99,18 @@ pub fn find(
                 }
                 let high = y;
                 y += 1;
-                // Within the block a run ends at a cell that is not air.
+                // Within the block a run ends at a cell that is not cave air: closed when solid.
                 let [wx, wy, wz] = world(x, low, z);
-                let floor = low > 0 || shut([wx, wy - 1, wz]);
-                let ceiling = high + 1 < e || shut([wx, oy + EDGE, wz]);
+                let floor = if low > 0 {
+                    solid(cells[((low - 1) * e + z) * e + x])
+                } else {
+                    shut([wx, wy - 1, wz])
+                };
+                let ceiling = if high + 1 < e {
+                    solid(cells[((high + 1) * e + z) * e + x])
+                } else {
+                    shut([wx, oy + EDGE, wz])
+                };
                 if floor && ceiling && dice.unit() < rules.keep_vertical {
                     vertical.push(Span {
                         ends: [world(x, high, z), world(x, low, z)],
@@ -124,8 +162,16 @@ pub fn find(
                             [x, y, z + by]
                         }
                     };
-                    let first = low > 0 || shut(step(cell(low), -1));
-                    let last = high + 1 < e || shut(step(cell(high), 1));
+                    let first = if low > 0 {
+                        solid(cells[index(low - 1)])
+                    } else {
+                        shut(step(cell(low), -1))
+                    };
+                    let last = if high + 1 < e {
+                        solid(cells[index(high + 1)])
+                    } else {
+                        shut(step(cell(high), 1))
+                    };
                     if first && last {
                         runs.push(Span {
                             ends: [cell(high), cell(low)],

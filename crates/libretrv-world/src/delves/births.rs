@@ -531,6 +531,8 @@ pub fn seed(
     seed.tags = tags(data, birth, &numbers);
     seed.level = (numbers.level > 0).then(|| i32::try_from(numbers.level).unwrap_or(i32::MAX));
     seed.boss = birth.role == Role::Boss;
+    // It stands where it is born (plan.yaml `birth_rise`).
+    seed.ai.birth_rise = data.birth_rise;
     if let Some(&speed) = numbers.sheet.get(&SPEED)
         && speed > 0.0
         && seed.ai.speed > 0.0
@@ -913,6 +915,8 @@ mod tests {
             Some((6_000.0, 51))
         );
         assert_eq!((mob.level, mob.max_health), (Some(12), 13e6));
+        // Both stand where they are born, never lifted out of the blocks they meet.
+        assert_eq!((boss.ai.birth_rise, mob.ai.birth_rise), (0.0, 0.0));
         let attacker = base_stats();
         let hit =
             |target: &CombatStats| damage_taken(&Dealt::flat(1_000), Some(&attacker), Some(target));

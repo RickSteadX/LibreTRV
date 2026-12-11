@@ -238,7 +238,8 @@ pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
     of_install(&Install::open(install)?)
 }
 
-/// [`from_install`] of an install already open.
+/// [`from_install`] of an install already open; the delve prefabs' files are kept for their
+/// whole-prefab full form (`protocol::delves::full::keep`, D3b).
 ///
 /// # Errors
 ///
@@ -246,9 +247,12 @@ pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
 pub fn of_install(install: &Install) -> Result<Arc<WorldContent>, WorldError> {
     // The effects the calendar puts on players, which nothing else of the world reaches.
     let calendar = crate::world::content::CalendarData::builtin().effects();
-    Ok(Arc::new(WorldContent::from_install_with(
-        install, LOCALE, calendar,
-    )?))
+    let content = WorldContent::from_install_with(install, LOCALE, calendar)?;
+    let paths = crate::protocol::delves::full::delve_paths(&content.prefabs);
+    crate::protocol::delves::full::keep(paths.iter().map(String::as_str), |path| {
+        install.read(path).ok()
+    });
+    Ok(Arc::new(content))
 }
 
 #[cfg(test)]

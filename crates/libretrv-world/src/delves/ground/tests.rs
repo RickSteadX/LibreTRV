@@ -824,3 +824,69 @@ fn the_capture_families_are_archive_rooms() {
     let (added, matched) = read.rooms.add_missing(&capture, &read.shapes);
     assert_eq!((added, matched.len()), (0, 36), "the cut adds no shape");
 }
+
+/// A room's cells and plugins under each of the 8 orientations (the owner's "decorations sometimes
+/// have incorrect rotation"): a wall model's quarter turn turns with its room, mirrored or not, so
+/// it still looks away from its wall; air keeps data 0 and a valued kind takes the placement's
+/// value; a plugin's piece faces out as its slot faces in the placed room, never mirrored.
+#[test]
+fn a_room_turns_its_wall_decor_and_plugins_with_it_under_every_orientation() {
+    let data = &super::super::DelveData::builtin().ground;
+    let mut grid = templates::Grid::new();
+    // A wall model by each side wall, looking away from it (OBSERVED: wall +x 3, −x 1, +z 2, −z 0).
+    let at = |k: usize| [10 + 8 * k as i32, 20, 30];
+    let past = |c: [i32; 3], face: Face| {
+        let [dx, _, dz] = face.step();
+        [c[0] + dx, c[1], c[2] + dz]
+    };
+    for (k, face) in Face::SIDES.into_iter().enumerate() {
+        let looks = face.opposite().dir().unwrap();
+        grid.set(at(k), Some((59, 1 << 24 | looks << 27)));
+        grid.set(past(at(k), face), Some((26, 0)));
+    }
+    grid.set([40, 20, 40], Some((0, 0)));
+    let faces = vec![Face::E, Face::W];
+    let template = grid.freeze("turns".into(), Class::Straight, faces, 1, Vec::new());
+    let template = Arc::new(template.unwrap());
+    for orient in Orient::ALL {
+        let placement = Placement {
+            template: Arc::clone(&template),
+            orient,
+            cell: [0; 3],
+            origin: [0; 3],
+            value: 2,
+            inward: None,
+            out: None,
+        };
+        for (k, face) in Face::SIDES.into_iter().enumerate() {
+            let (model, wall) = (placement.world(at(k)), placement.world(past(at(k), face)));
+            let placed = (Face::SIDES.into_iter())
+                .find(|&side| past(model, side) == wall)
+                .unwrap();
+            let cell = placement.cell_at(model, data).unwrap();
+            let want = (59, 1, placed.opposite().dir().unwrap());
+            let got = (cell.kind, cell.data >> 24 & 7, cell.data >> 27 & 3);
+            assert_eq!(
+                got, want,
+                "{orient:?}, the wall {face:?} of the family frame"
+            );
+            assert_eq!(placement.cell_at(wall, data).unwrap().data >> 27 & 3, 2);
+        }
+        let air = placement
+            .cell_at(placement.world([40, 20, 40]), data)
+            .unwrap();
+        assert_eq!((air.kind, air.data), (0, 0));
+        // A plugin's piece: its front (+z unturned, the client's turn) where its slot faces.
+        for own in 0..4 {
+            let slot = (Face::SIDES.into_iter())
+                .find(|face| face.dir() == Some(own))
+                .unwrap();
+            let front = crate::dungeons::turn([0, 0, 1], orient.yaw(own) as u8);
+            assert_eq!(
+                front,
+                orient.face(slot).step(),
+                "{orient:?}, a slot turned {own}"
+            );
+        }
+    }
+}

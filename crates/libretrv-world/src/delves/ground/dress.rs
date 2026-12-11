@@ -29,8 +29,8 @@ use serde::Deserialize;
 use super::coins::{self, Coin, CoinRow, CoinRules};
 use super::liquid::{self, FlowRules, LiquidRow, Sheet};
 use super::ores::{self, OreRow, OreRules};
-use super::spans::{self, Span, SpanRules};
-use super::templates::{EDGE, Slot, Stamp};
+use super::spans::{self, Span, SpanRules, VOID};
+use super::templates::{EDGE, Face, Slot, Stamp};
 use super::{DelveGround, Dice, Mark, Region, hash};
 use crate::delves::DelveData;
 use crate::delves::plan::{PlanData, Plans, Run};
@@ -50,6 +50,7 @@ pub struct DressingData {
     pub light: LightRules,
     pub tint_wave: f64,
     pub empty_body: Vec<u16>,
+    pub wall_rotation: u32,
 }
 
 /// dressing.yaml `taglights`: their kind, prefab stem and colour by name.
@@ -212,14 +213,16 @@ pub struct Item {
 pub enum Pass {
     /// `share` of the cells of `kind` take the data `value` (Neon's dirt value 7).
     Recolour { kind: u16, value: u32, share: f64 },
-    /// `chains` chains of `kind` hang from ceiling cells, `length` cells each at most, each cell
-    /// a value drawn by weight (FaeWild's vines, kind 34 224/225).
+    /// `chains` chains of `kind` hang down a wall, `length` cells each at most, a `ceiling` share of
+    /// them from the wall's top under the ceiling, each facing away from its wall and each cell a
+    /// value drawn by weight (FaeWild's vines, kind 34 224/225).
     Curtain {
         kind: u16,
         values: Vec<(u32, f64)>,
         high: u32,
         chains: u32,
         length: [u32; 2],
+        ceiling: f64,
     },
 }
 
@@ -406,6 +409,25 @@ impl Region {
 /// The cells per block.
 const BLOCK: usize = (EDGE * EDGE * EDGE) as usize;
 
+/// The cell past face `d` (+x, −x, +y, −y, +z, −z) of `p`.
+fn step([x, y, z]: [i32; 3], d: usize) -> [i32; 3] {
+    match d {
+        0 => [x + 1, y, z],
+        1 => [x - 1, y, z],
+        2 => [x, y + 1, z],
+        3 => [x, y - 1, z],
+        4 => [x, y, z + 1],
+        _ => [x, y, z - 1],
+    }
+}
+
+/// The quarter turn (wire bits 27-28) of a cell that faces away from its wall `wall` (OBSERVED,
+/// every wall decor of the capture's 10 tiers: a wall at +x turns it 3, at −x 1, at +z 2, at −z 0,
+/// the turn of the face it looks to, [`Face::dir`]).
+fn facing(wall: Face) -> u32 {
+    wall.opposite().dir().unwrap_or(0)
+}
+
 /// The kinds of a region's blocks, by block and cell: the rooms', the markers' and then the
 /// dressing's as it is laid.
 struct Grid {
@@ -425,9 +447,10 @@ impl Grid {
         let x0 = first.origin[0] - first.cell[0] * EDGE;
         let filler = &ground.data.filler;
         let origins: Vec<[i32; 3]> = region.placements.iter().map(|p| p.origin).collect();
+        // A cell no room writes is the void: neither the cave nor solid.
         let kinds = (origins.iter())
             .map(|o| {
-                let mut kinds = vec![0u16; BLOCK];
+                let mut kinds = vec![VOID; BLOCK];
                 for ly in 0..EDGE {
                     if o[1] + ly < filler.stone_below {
                         let at = (ly * EDGE * EDGE) as usize;
@@ -519,6 +542,58 @@ impl Grid {
         ]
     }
 
+    /// The block and index of the cell past face `d` (+x, −x, +y, −y, +z, −z) of block `b`'s cell
+    /// `i`: within the block by index, else by the grid; `None` outside the blocks.
+    fn next(&self, b: usize, i: usize, d: usize) -> Option<(usize, usize)> {
+        let e = EDGE as usize;
+        let ee = e * e;
+        let (lx, lz, ly) = (i % e, i / e % e, i / ee);
+        match d {
+            0 if lx + 1 < e => Some((b, i + 1)),
+            1 if lx > 0 => Some((b, i - 1)),
+            2 if ly + 1 < e => Some((b, i + ee)),
+            3 if ly > 0 => Some((b, i - ee)),
+            4 if lz + 1 < e => Some((b, i + e)),
+            5 if lz > 0 => Some((b, i - e)),
+            _ => self.slot(step(self.at(b, i), d)),
+        }
+    }
+
+    /// The cells of `host` within `most` face steps of an open cell (`open` of its kind), by
+    /// depth: the first list those beside an open cell, the next those beside the first, each
+    /// step through `host` alone.
+    fn depths(&self, host: u16, open: impl Fn(u16) -> bool, most: usize) -> Vec<Vec<[i32; 3]>> {
+        let mut seen: Vec<Vec<bool>> = self.kinds.iter().map(|k| vec![false; k.len()]).collect();
+        let mut ring: Vec<(usize, usize)> = Vec::new();
+        for (b, kinds) in self.kinds.iter().enumerate() {
+            for (i, &kind) in kinds.iter().enumerate() {
+                let beside = |d| (self.next(b, i, d)).is_some_and(|(c, j)| open(self.kinds[c][j]));
+                if kind == host && (0..6).any(beside) {
+                    seen[b][i] = true;
+                    ring.push((b, i));
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(most);
+        while !ring.is_empty() && out.len() < most {
+            let mut next = Vec::new();
+            for &(b, i) in &ring {
+                for d in 0..6 {
+                    if let Some((c, j)) = self.next(b, i, d)
+                        && self.kinds[c][j] == host
+                        && !seen[c][j]
+                    {
+                        seen[c][j] = true;
+                        next.push((c, j));
+                    }
+                }
+            }
+            out.push(ring.iter().map(|&(b, i)| self.at(b, i)).collect());
+            ring = next;
+        }
+        out
+    }
+
     fn get(&self, p: [i32; 3]) -> Option<u16> {
         self.slot(p).map(|(b, i)| self.kinds[b][i])
     }
@@ -560,20 +635,44 @@ struct Laying<'a> {
     cells: HashMap<[i32; 3], Mark>,
     /// Cells that give light, with their word.
     glows: Vec<([i32; 3], u16)>,
+    /// The kinds a wall is not, past air and the void: the row's liquid and the kinds light
+    /// passes (the decor's among them).
+    open: Vec<u16>,
     dice: Dice,
 }
 
 impl Laying<'_> {
-    /// The kind at `p`: its block's, else the region's rooms' or the filler's.
+    /// The kind at `p`: its block's, else the region's rooms' or the filler's ([`VOID`] where
+    /// nothing is written).
     fn kind(&self, p: [i32; 3]) -> u16 {
         self.grid.get(p).unwrap_or_else(|| {
             let filler = &self.ground.data.filler;
             match self.region.shown(p, &self.ground.data) {
                 Some(cell) => cell.kind,
                 None if p[1] < filler.stone_below => filler.stone,
-                None => 0,
+                None => VOID,
             }
         })
+    }
+
+    /// Whether the cell at `p` is solid: neither cave air nor the void.
+    fn solid(&self, p: [i32; 3]) -> bool {
+        spans::solid(self.kind(p))
+    }
+
+    /// Whether a cell of `kind` is a wall: solid, not liquid, nothing light passes (no decor).
+    fn wall(&self, kind: u16) -> bool {
+        spans::solid(kind) && !self.open.contains(&kind)
+    }
+
+    /// The faces of the walls beside `p` along x and z.
+    fn walls(&self, p: [i32; 3]) -> Vec<Face> {
+        (Face::SIDES.into_iter())
+            .filter(|face| {
+                let [dx, _, dz] = face.step();
+                self.wall(self.kind([p[0] + dx, p[1], p[2] + dz]))
+            })
+            .collect()
     }
 
     /// Random bits 27-28.
@@ -618,18 +717,19 @@ impl Laying<'_> {
             .then(|| Arc::from(&[0x1Eu8][..]))
     }
 
-    /// `stamp` turned `turns` quarters (the client's turn, [`crate::dungeons::turn`]), each offset
-    /// then placed by `place` (which may turn it `spin` more): its blocks over air and dirt but
-    /// never over a kind stamps keep, its carves as air, every cell's bits 27-28 turned with it (as
-    /// a kit's stamp turns them), bit 29 on the kinds `high`; its objects pushed to `objects`.
+    /// `stamp` turned `turns` quarters (the client's turn, [`crate::dungeons::turn`]) about the
+    /// cell `at`, never mirrored: its blocks over air, dirt and the void but never over a kind
+    /// stamps keep, its carves as air, every cell's bits 27-28 turned with it (as a kit's stamp
+    /// turns them), bit 29 on the kinds `high`; its objects pushed to `objects`, turned with it.
     fn stamp(
         &mut self,
         stamp: &Stamp,
-        [turns, spin]: [u8; 2],
-        place: impl Fn([i32; 3]) -> [i32; 3],
+        turns: u8,
+        at: [i32; 3],
         high: &[u16],
         objects: &mut Vec<GroundObject>,
     ) {
+        let place = |o: [i32; 3]| [at[0] + o[0], at[1] + o[1], at[2] + o[2]];
         let keeps = &DelveData::builtin().rooms.keeps;
         let turn_bits = |word: u32, by: u8| {
             let t = ((word >> 27) + u32::from(by)) & 3;
@@ -646,7 +746,7 @@ impl Laying<'_> {
             match cell {
                 None => self.put(p, 0, 0, None, 0),
                 Some((kind, word)) => {
-                    let mut word = turn_bits(*word, turns + spin);
+                    let mut word = turn_bits(*word, turns);
                     if high.contains(kind) {
                         word |= 1 << 29;
                     }
@@ -658,7 +758,7 @@ impl Laying<'_> {
             objects.push(GroundObject {
                 prefab: prefab.clone(),
                 at: place(crate::dungeons::turn(*offset, turns)),
-                turns: (own + turns + spin) & 3,
+                turns: (own + turns) & 3,
             });
         }
     }
@@ -692,7 +792,7 @@ impl Laying<'_> {
             // Near its slot, and held by a cell above it.
             let near = (next[0] - at[0]).abs() <= 2 && (next[2] - at[2]).abs() <= 2;
             let above = [next[0], next[1] + 1, next[2]];
-            let held = cells.contains(&above) || !self.grid.air(above);
+            let held = cells.contains(&above) || self.solid(above);
             if near && held && self.grid.air(next) && !cells.contains(&next) {
                 cells.push(next);
             }
@@ -726,9 +826,31 @@ impl Laying<'_> {
         }
     }
 
-    /// Item `item` at the span end `end` of mount `mount` (floor rises, the rest hang): `true`
-    /// when its first cell was laid.
-    fn item(&mut self, item: &Item, end: [i32; 3], mount: Mount) -> bool {
+    /// Item `item` at the span end `end` of mount `mount` (floor rises, the rest hang), `wall` the
+    /// wall past a wall end: `true` when its first cell was laid. An item against a wall (at a wall
+    /// end, or a wall model, rotation `wall_rotation`, beside one) faces away from it; a wall model
+    /// with no wall beside it stands elsewhere (OBSERVED: every rotation-1 decor of the capture
+    /// stands against a wall). One object, one turn: a stack of distinct pieces and a ring share
+    /// theirs, a pile of one piece is a pile of objects (OBSERVED, every stack). No cell of it
+    /// takes a cell of `slotted`.
+    fn item(
+        &mut self,
+        item: &Item,
+        end: [i32; 3],
+        (mount, wall): (Mount, Option<Face>),
+        slotted: &HashSet<[i32; 3]>,
+    ) -> bool {
+        let against = match wall {
+            Some(face) => Some(face),
+            None if item.rot == self.data.wall_rotation => {
+                let walls = self.walls(end);
+                if walls.is_empty() {
+                    return false;
+                }
+                Some(walls[self.dice.below(walls.len() as u64) as usize])
+            }
+            None => None,
+        };
         let step = if mount == Mount::Floor { 1 } else { -1 };
         let [low, high] = item.mids;
         let mids = low + self.dice.below(u64::from(high.saturating_sub(low)) + 1) as u32;
@@ -741,25 +863,38 @@ impl Laying<'_> {
                 .chain(rest.iter().map(|s| Some(s.as_str())))
                 .collect(),
         };
-        let mut laid = 0;
-        for (k, piece) in pieces.into_iter().enumerate() {
-            let at = [end[0], end[1] + step * k as i32, end[2]];
-            let layer: Vec<([i32; 3], Option<String>)> = if item.ring {
-                RING.iter()
-                    .map(|&(dx, dz, part)| {
-                        let p = [at[0] + dx, at[1], at[2] + dz];
-                        (p, piece.map(|stem| format!("{stem}_{part}")))
-                    })
-                    .collect()
-            } else {
-                vec![(at, piece.map(str::to_owned))]
-            };
-            if layer.iter().any(|(p, _)| !self.grid.air(*p)) {
-                break;
+        let one_object = item.stack.len() != 1;
+        let layers: Vec<Vec<([i32; 3], Option<String>)>> = (pieces.into_iter().enumerate())
+            .map(|(k, piece)| {
+                let at = [end[0], end[1] + step * k as i32, end[2]];
+                if item.ring {
+                    (RING.iter())
+                        .map(|&(dx, dz, part)| {
+                            let p = [at[0] + dx, at[1], at[2] + dz];
+                            (p, piece.map(|stem| format!("{stem}_{part}")))
+                        })
+                        .collect()
+                } else {
+                    vec![(at, piece.map(str::to_owned))]
+                }
+            })
+            .collect();
+        // A stack stands whole or not at all; a pile keeps the pieces that fit.
+        let fits = (layers.iter())
+            .take_while(|layer| {
+                (layer.iter()).all(|(p, _)| self.grid.air(*p) && !slotted.contains(p))
+            })
+            .count();
+        if one_object && fits < layers.len() {
+            return false;
+        }
+        let mut turn = against.map_or_else(|| self.dice.below(4) as u32, facing);
+        for (k, layer) in layers.into_iter().take(fits).enumerate() {
+            if k > 0 && !one_object && against.is_none() {
+                turn = self.dice.below(4) as u32;
             }
             for (p, prefab) in layer {
-                let bits = self.bits();
-                let data = item.value | item.rot << 24 | bits | item.high << 29;
+                let data = item.value | item.rot << 24 | turn << 27 | item.high << 29;
                 let body = self.body(item.kind, prefab.as_deref(), item.plant.as_deref());
                 let glow = if item.glow {
                     u16::try_from((item.value & 0xFFF) << 4).unwrap_or(0)
@@ -768,9 +903,8 @@ impl Laying<'_> {
                 };
                 self.put(p, item.kind, data, body, glow);
             }
-            laid += 1;
         }
-        laid > 0
+        fits > 0
     }
 }
 
@@ -832,6 +966,9 @@ pub(crate) fn dress(
         grid: Grid::of(ground, region),
         cells: HashMap::new(),
         glows: Vec::new(),
+        open: ([row.liquid.still, row.liquid.flowing].into_iter())
+            .chain(data.light.through.iter().copied())
+            .collect(),
         dice: Dice::new(hash(&[seed, 4])),
     };
     // 1. Spans, on the bare rooms.
@@ -878,21 +1015,19 @@ pub(crate) fn dress(
             } else {
                 let stamp = &stalactites[lay.dice.below(stalactites.len() as u64) as usize];
                 let turns = lay.dice.below(4) as u8;
-                let place = |o: [i32; 3]| [at[0] + o[0], at[1] + o[1], at[2] + o[2]];
-                lay.stamp(stamp, [turns, 0], place, high, &mut objects);
+                lay.stamp(stamp, turns, at, high, &mut objects);
             }
         }
     }
-    // A plugin on every plugin slot of the castle rooms, turned as its anchor and its room say.
+    // A plugin on every plugin slot of the castle rooms, facing as its anchor faces in the placed
+    // room (mirrored with a mirrored room), the piece itself turned, never mirrored.
     let plugins = rooms.stamps(&look.biome, Slot::Plugin);
     for placement in region.placements.iter().filter(|_| !plugins.is_empty()) {
-        // The room's quarter turns in the client's sense: one of ours is three of its.
-        let room_turns = (3 * placement.orient.index()) % 4;
         for &(slot, own) in &placement.template.plugins {
             let stamp = &plugins[lay.dice.below(plugins.len() as u64) as usize];
-            let place =
-                |o: [i32; 3]| placement.world([slot[0] + o[0], slot[1] + o[1], slot[2] + o[2]]);
-            lay.stamp(stamp, [own, room_turns], place, &[], &mut objects);
+            // A quarter turn, 0 to 3: the conversion is exact.
+            let turns = placement.orient.yaw(u32::from(own)) as u8;
+            lay.stamp(stamp, turns, placement.world(slot), &[], &mut objects);
         }
     }
     // 3. The liquid, flowed.
@@ -915,20 +1050,31 @@ pub(crate) fn dress(
     for &(p, word) in &flowed {
         lay.put(p, row.liquid.flowing, word, None, glow);
     }
-    // 4. Ores, then the row's passes.
+    // 4. Ores. A node starts in the dirt a few cells from the cave, at a depth drawn by the rule's
+    // weights (OBSERVED), and grows from there.
     let host = data.ores.host;
     let dirt = lay.grid.count(host);
     let mut dice = Dice::new(hash(&[seed, 6]));
+    let open = |kind: u16| kind == 0 || lay.open.contains(&kind);
+    let depths = lay.grid.depths(host, open, data.ores.seed_depth.len());
+    // The depths the dirt reaches, each its weight (a list per depth, none empty).
+    let weights: Vec<((), f64)> = (data.ores.seed_depth.iter().zip(&depths))
+        .map(|(&w, _)| ((), w))
+        .collect();
     let is_dirt = |p: [i32; 3]| lay.grid.get(p) == Some(host);
-    let mut draw = |dice: &mut Dice| lay.grid.draw(host, dice);
+    let grid = &lay.grid;
+    let mut draw = |dice: &mut Dice| match dice.weighted(&weights) {
+        Some(d) => {
+            let ring = &depths[d];
+            Some(ring[dice.below(ring.len() as u64) as usize])
+        }
+        None => grid.draw(host, dice),
+    };
     let ores = ores::place(
         depth, &row.ores, &data.ores, dirt, &mut draw, &is_dirt, &mut dice,
     );
     for (p, value) in ores {
         lay.put(p, data.ores.kind, value, None, 0);
-    }
-    for pass in &row.passes {
-        run_pass(&mut lay, pass);
     }
     // 5. Coins on the 13 coined blocks' spans, then the decor on every block's.
     // A slot cell left empty stays so (OBSERVED: no coin or decor on a slot).
@@ -958,6 +1104,12 @@ pub(crate) fn dress(
         );
     }
     decorate(&mut lay, row, &kept, &slotted);
+    // The row's passes last, around the coins and decor: no vine cuts a stack short or takes a
+    // coin's end (OBSERVED: FaeWild's tier carries its whole row of decor, every stack whole, among
+    // its 18,000 vine cells).
+    for pass in &row.passes {
+        run_pass(&mut lay, pass);
+    }
     // 6. Light.
     let light = light(&lay, row);
     let mut columns: HashMap<[i32; 2], ColumnDress> = HashMap::new();
@@ -1009,34 +1161,53 @@ fn run_pass(lay: &mut Laying<'_>, pass: &Pass) {
             high,
             chains,
             length,
+            ceiling,
         } => {
-            // Ceiling cells: cave air under a cell that is not.
-            let mut tops = Vec::new();
-            let ee = (EDGE * EDGE) as usize;
+            // Chain tops: cave cells against a wall, under a ceiling or not, with the walls beside
+            // each as bits of Face::SIDES (OBSERVED: FaeWild's vines hang down the walls, 2,378 of
+            // 2,393 chains, 1,752 from under a ceiling, every chain facing away from its wall).
+            let sides = [(0, Face::E), (4, Face::S), (1, Face::W), (5, Face::N)];
+            let kind_past = |lay: &Laying<'_>, b: usize, i: usize, d: usize| {
+                (lay.grid.next(b, i, d)).map_or_else(
+                    || lay.kind(step(lay.grid.at(b, i), d)),
+                    |(c, j)| lay.grid.kinds[c][j],
+                )
+            };
+            let mut tops: [Vec<([i32; 3], u8)>; 2] = Default::default();
             for (b, kinds) in lay.grid.kinds.iter().enumerate() {
                 for (i, &k) in kinds.iter().enumerate() {
                     if k != 0 {
                         continue;
                     }
-                    // The cell above: in the block by index, over its top by the ground.
-                    let above = match kinds.get(i + ee) {
-                        Some(&kind) => kind,
-                        None => {
-                            let p = lay.grid.at(b, i);
-                            lay.kind([p[0], p[1] + 1, p[2]])
+                    let mut walls = 0u8;
+                    for (bit, &(d, _)) in sides.iter().enumerate() {
+                        if lay.wall(kind_past(lay, b, i, d)) {
+                            walls |= 1 << bit;
                         }
-                    };
-                    if above != 0 {
-                        tops.push(lay.grid.at(b, i));
+                    }
+                    if walls != 0 {
+                        let under = lay.wall(kind_past(lay, b, i, 2));
+                        tops[usize::from(!under)].push((lay.grid.at(b, i), walls));
                     }
                 }
             }
             let weights: Vec<((), f64)> = values.iter().map(|&(_, w)| ((), w)).collect();
             for _ in 0..*chains {
-                if tops.is_empty() {
+                let mut pool = usize::from(lay.dice.unit() >= *ceiling);
+                if tops[pool].is_empty() {
+                    pool = 1 - pool;
+                }
+                if tops[pool].is_empty() {
                     break;
                 }
-                let top = tops.swap_remove(lay.dice.below(tops.len() as u64) as usize);
+                let pick = lay.dice.below(tops[pool].len() as u64) as usize;
+                let (top, walls) = tops[pool].swap_remove(pick);
+                let beside: Vec<Face> = (sides.iter().enumerate())
+                    .filter(|(bit, _)| walls & (1 << bit) != 0)
+                    .map(|(_, &(_, face))| face)
+                    .collect();
+                let wall = beside[lay.dice.below(beside.len() as u64) as usize];
+                let turn = facing(wall);
                 let [low, most] = *length;
                 let size = low + lay.dice.below(u64::from(most.saturating_sub(low)) + 1) as u32;
                 for k in 0..size as i32 {
@@ -1045,8 +1216,7 @@ fn run_pass(lay: &mut Laying<'_>, pass: &Pass) {
                         break;
                     }
                     let pick = lay.dice.weighted(&weights).unwrap_or(0);
-                    let bits = lay.bits();
-                    let data = values[pick].0 | bits | high << 29;
+                    let data = values[pick].0 | turn << 27 | high << 29;
                     let body = lay.body(*kind, None, None);
                     lay.put(p, *kind, data, body, 0);
                 }
@@ -1062,14 +1232,16 @@ fn decorate(
     kept: &[(Vec<Span>, Vec<Span>)],
     slotted: &HashSet<[i32; 3]>,
 ) {
-    let mut pools: [Vec<[i32; 3]>; 3] = Default::default();
+    // Floor ends, ceiling ends, and wall ends with the wall past each.
+    let mut pools: [Vec<([i32; 3], Option<Face>)>; 3] = Default::default();
     for (vertical, horizontal) in kept {
         for span in vertical {
-            pools[0].push(span.ends[1]);
-            pools[1].push(span.ends[0]);
+            pools[0].push((span.ends[1], None));
+            pools[1].push((span.ends[0], None));
         }
         for span in horizontal {
-            pools[2].extend(span.ends);
+            let ends = span.ends.into_iter().zip(span.walls());
+            pools[2].extend(ends.map(|(end, wall)| (end, Some(wall))));
         }
     }
     for pool in &mut pools {
@@ -1088,7 +1260,7 @@ fn decorate(
                 Mount::Wall => 2,
                 Mount::End => lay.dice.below(3) as usize,
             };
-            let Some(&end) = pools[k].get(next[k]) else {
+            let Some(&(end, wall)) = pools[k].get(next[k]) else {
                 if (0..3).all(|k| next[k] >= pools[k].len()) || item.at != Mount::End {
                     break;
                 }
@@ -1099,7 +1271,7 @@ fn decorate(
                 continue;
             }
             let mount = [Mount::Floor, Mount::Ceiling, Mount::Wall][k];
-            if lay.item(item, end, mount) {
+            if lay.item(item, end, (mount, wall), slotted) {
                 placed += 1;
             }
         }
@@ -1114,7 +1286,8 @@ fn light(lay: &Laying<'_>, row: &BiomeRow) -> HashMap<[i32; 2], Vec<(u16, u16)>>
     let rules = &lay.data.light;
     let mut pass = vec![false; 1 << 16];
     let kinds = [0, row.liquid.still, row.liquid.flowing];
-    for kind in kinds.into_iter().chain(rules.through.iter().copied()) {
+    // The void between the rooms is air to the client: the sky reaches down through it.
+    for kind in (kinds.into_iter().chain([VOID])).chain(rules.through.iter().copied()) {
         pass[usize::from(kind)] = true;
     }
     let through = |kind: u16| pass[usize::from(kind)];
@@ -1318,15 +1491,16 @@ fn nibble_top(word: u16) -> u16 {
 mod tests {
     //! D1b's behaviour (plan §D1b tests): each dressed biome's tier lays its own slots, liquid,
     //! colour, tint, passes and ores; the coins keep their totals, types and span ends.
-    //! `TRV_DELVE_ROOMS`, the owner's archive folder, runs them on its rooms.
+    //! `TRV_DELVE_ROOMS`, the owner's archive folder, runs them on its rooms; `TRV_DUNGEON_ARCHIVE`
+    //! measures the archive's tiers against the capture's.
 
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, LazyLock};
 
     use super::super::templates::Rooms;
-    use super::super::{DelveGround, DelveRun, fallback};
+    use super::super::{DelveGround, DelveRun, archive, fallback};
     use super::*;
-    use crate::columns::ShellTemplate;
+    use crate::columns::{ColumnData, ShellTemplate, column_origin};
 
     /// The archive's rooms when `TRV_DELVE_ROOMS` names it, else trvd's own.
     fn rooms() -> Arc<Rooms> {
@@ -1339,6 +1513,17 @@ mod tests {
 
     /// A one-tier run at `depth` of seed `seed`, its tier `biome`, a vault when `vault`.
     fn ground(biome: &str, depth: u32, vault: bool, seed: u64) -> DelveGround {
+        ground_on(rooms(), biome, depth, vault, seed)
+    }
+
+    /// [`ground`] on `rooms`.
+    fn ground_on(
+        rooms: Arc<Rooms>,
+        biome: &str,
+        depth: u32,
+        vault: bool,
+        seed: u64,
+    ) -> DelveGround {
         let run = DelveRun {
             seed,
             depth,
@@ -1350,8 +1535,135 @@ mod tests {
             level: crate::delves::births::level(depth),
             vault,
         };
-        DelveGround::new(rooms(), run, &ShellTemplate::blank())
+        DelveGround::new(rooms, run, &ShellTemplate::blank())
             .with_tiers(Arc::new(move |_| look.clone()))
+    }
+
+    /// The cells the client gets, read column by column.
+    struct Columns<'a> {
+        ground: &'a DelveGround,
+        read: HashMap<[i32; 2], ColumnData>,
+    }
+
+    impl Columns<'_> {
+        fn cell(&mut self, [x, y, z]: [i32; 3]) -> Cell {
+            let o = column_origin(x, z);
+            let column = (self.read.entry(o)).or_insert_with(|| self.ground.column(o).unwrap());
+            let at = (
+                (x - o[0]) as usize,
+                y.clamp(0, 255) as usize,
+                (z - o[1]) as usize,
+            );
+            column.cell(at.0, at.1, at.2).unwrap_or_default()
+        }
+    }
+
+    /// A tier on the archive's rooms as the client reads its columns, against the capture's tier
+    /// of its biome and depth: its ores show to the cave as many as the capture's, its plants and
+    /// stacked decor are the capture's, none of its decor stands by the void, and every wall model
+    /// faces away from a wall beside it (the owner's "barely any ore, plant and decoration" and
+    /// "decorations sometimes have incorrect rotation").
+    #[test]
+    fn archive_tiers_show_the_captures_ores_plants_and_decor() {
+        let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
+            return eprintln!("TRV_DUNGEON_ARCHIVE is not set: skipped");
+        };
+        let all = DelveData::builtin();
+        let read = archive::read(
+            std::path::Path::new(&root),
+            &all.rooms,
+            &all.ground.contract,
+        );
+        let rooms = Arc::new(read.unwrap().rooms);
+        let through = &all.dressing.light.through;
+        // The capture's tiers (OBSERVED, the first copy of each column): biome, depth, vault, ore
+        // cells, those beside a cave cell, plants (kind 63), cells of kind 59.
+        let tiers = [
+            ("Graveyard", 23, false, 906, 234, 40, 61),
+            ("Pirate", 24, false, 914, 206, 58, 78),
+            ("Volcano", 25, true, 661, 141, 25, 0),
+            ("Neon", 63, false, 755, 166, 37, 0),
+            ("SaurianSwamp", 64, false, 801, 153, 132, 0),
+            ("Candoria", 65, true, 683, 173, 23, 0),
+            ("Outrageous", 126, false, 862, 170, 142, 1162),
+            ("Neon", 114, false, 813, 177, 39, 0),
+            ("FaeWild", 115, false, 840, 164, 149, 2626),
+            ("Graveyard", 116, true, 441, 122, 45, 34),
+        ];
+        let mut sums = [[0usize; 4]; 2];
+        for (biome, depth, vault, ores, showing, plants, k59) in tiers {
+            let ground = ground_on(Arc::clone(&rooms), biome, depth, vault, 0xF0 + depth as u64);
+            let liquid = &row_of(biome).liquid;
+            let open = |c: Cell| {
+                (c.kind == 0 && c.data == 0)
+                    || (c.kind != 0 && through.contains(&c.kind))
+                    || c.kind == liquid.still
+                    || c.kind == liquid.flowing
+            };
+            let void = |c: Cell| c.kind == 0 && c.data != 0;
+            let mut cols = Columns {
+                ground: &ground,
+                read: HashMap::new(),
+            };
+            let mut ours = [0usize; 4];
+            let region = ground.region(0).unwrap();
+            for o in region.placements.iter().map(|p| p.origin) {
+                for i in 0..EDGE * EDGE * EDGE {
+                    let p = [
+                        o[0] + i % EDGE,
+                        o[1] + i / (EDGE * EDGE),
+                        o[2] + i / EDGE % EDGE,
+                    ];
+                    let c = cols.cell(p);
+                    let near: Vec<Cell> = (0..6).map(|d| cols.cell(step(p, d))).collect();
+                    match c.kind {
+                        27 => {
+                            ours[0] += 1;
+                            ours[1] += usize::from(near.iter().any(|&n| open(n)));
+                        }
+                        63 => ours[2] += 1,
+                        59 => ours[3] += 1,
+                        _ => {}
+                    }
+                    if c.kind == 0 || !through.contains(&c.kind) {
+                        continue;
+                    }
+                    assert!(
+                        !near.iter().any(|&n| void(n)),
+                        "{biome}{depth}: by the void {p:?}"
+                    );
+                    // +x, −x, +z, −z: a wall model looks away from one of the walls beside it.
+                    let walls: Vec<Face> =
+                        ([(0, Face::E), (1, Face::W), (4, Face::S), (5, Face::N)])
+                            .into_iter()
+                            .filter(|&(d, _)| !open(near[d]) && !void(near[d]))
+                            .map(|(_, face)| face)
+                            .collect();
+                    if c.data >> 24 & 7 == all.dressing.wall_rotation && !walls.is_empty() {
+                        let turn = c.data >> 27 & 3;
+                        let facing = walls.iter().any(|&wall| facing(wall) == turn);
+                        assert!(facing, "{biome}{depth}: {c:?} at {p:?}, walls {walls:?}");
+                    }
+                }
+            }
+            let capture = [ores, showing, plants, k59];
+            eprintln!(
+                "{biome}{depth}: ores, showing, plants, kind 59 {ours:?}, the capture's {capture:?}"
+            );
+            assert!(2 * ours[1] >= showing, "{biome}{depth}: {ours:?}");
+            for (k, n) in capture.into_iter().enumerate() {
+                sums[0][k] += ours[k];
+                sums[1][k] += n;
+            }
+        }
+        // Across the ten: ores showing within a quarter, about a fifth of them; the plants within
+        // 5 %; the stacked decor of kind 59 within 15 %.
+        let share = |k: usize| sums[0][k] as f64 / sums[1][k] as f64;
+        assert!((share(1) - 1.0).abs() <= 0.25, "{sums:?}");
+        let showing = sums[0][1] as f64 / sums[0][0] as f64;
+        assert!((0.15..=0.3).contains(&showing), "{sums:?}");
+        assert!((share(2) - 1.0).abs() <= 0.05, "{sums:?}");
+        assert!((share(3) - 1.0).abs() <= 0.15, "{sums:?}");
     }
 
     /// Every dressed cell of `dress`.

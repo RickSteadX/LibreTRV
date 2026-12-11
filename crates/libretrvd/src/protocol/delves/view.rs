@@ -66,9 +66,10 @@ mod tests {
         assert_eq!(&event.params.bytes[..], params.as_slice());
 
         let at = [975.5, 16.0, 31.5];
+        // No prefab for the record: the full form is its parts alone, whose 0x00 is compared.
         let record = |form| SpawnRecord {
             kind: None,
-            prefab: "placeable/deco/delve/deltalith".to_owned(),
+            prefab: String::new(),
             tier: 1,
             at,
             yaw: Some(yaw),

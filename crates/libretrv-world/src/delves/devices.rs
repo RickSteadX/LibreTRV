@@ -58,6 +58,29 @@ pub enum DeviceKind {
 }
 
 impl DeviceKind {
+    /// Every kind (a chest's two).
+    pub const ALL: [Self; 19] = [
+        Self::Controller,
+        Self::Trigger1,
+        Self::Trigger2,
+        Self::Checkpoint,
+        Self::Monolith,
+        Self::Station,
+        Self::Portal,
+        Self::Deltalith,
+        Self::Chest { heavy: false },
+        Self::Chest { heavy: true },
+        Self::ShadowChest,
+        Self::KeyLoot,
+        Self::PersonalChest,
+        Self::ShadowkeyStation,
+        Self::Armorforge,
+        Self::Deconstructor,
+        Self::CannotAdvanceSign,
+        Self::PluginStation,
+        Self::PluginChest,
+    ];
+
     /// Whether hits break it: a lair chest (3 hits standard, 5 heavy, OBSERVED gap-1-2 §5; its
     /// hits its prefab's), a plugin's chest.
     #[must_use]

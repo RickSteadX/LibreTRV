@@ -638,6 +638,30 @@ impl DelveData {
             run,
         })
     }
+
+    /// Every prefab a delve stands a device or a prop as: each kind's own, the path's checkpoint
+    /// and monolith, the station and its portal, the lair's props (its NPCs too), the chests,
+    /// the vault and its key, the castle plugins' objects, and the deltalith of every deco a tier
+    /// can name. The content reads them in (`WorldContent::from_install`) and trvd keeps their
+    /// files for the full form, which is the whole prefab (gap-1-2 §2).
+    #[must_use]
+    pub fn device_prefabs(&self) -> Vec<String> {
+        let kinds = devices::DeviceKind::ALL
+            .iter()
+            .filter_map(|kind| kind.prefab());
+        let path = [&self.path.checkpoint.prefab, &self.path.monolith.prefab];
+        let station = [&self.station.prefabs.station, &self.station.prefabs.portal];
+        let props = (self.lair.props.values()).flat_map(|row| row.npc.iter().chain(&row.prefab));
+        let mut prefabs: Vec<String> = (kinds.map(str::to_owned))
+            .chain(path.into_iter().chain(station).chain(props).cloned())
+            .chain(self.loot.prefabs())
+            .chain(self.rooms.objects.keys().cloned())
+            .chain((self.plan.every_deco()).map(|deco| self.mods.deltaliths.prefab_of(deco)))
+            .collect();
+        prefabs.sort_unstable();
+        prefabs.dedup();
+        prefabs
+    }
 }
 
 /// data/delves/world.yaml: the delve world (D0a). Its file holds each value's source.

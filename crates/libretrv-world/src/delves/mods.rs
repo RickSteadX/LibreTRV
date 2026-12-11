@@ -151,8 +151,9 @@ pub enum ModsPart {
     Transform {
         /// f0.
         at: [f32; 3],
-        /// f4.
-        scale: f32,
+        /// f4, its prefab's; `None` where the content lacks the prefab, whose own scale the
+        /// client then keeps (a default 1 doubled a half-size deltalith).
+        scale: Option<f32>,
         /// f6's turn.
         yaw: f32,
     },
@@ -783,12 +784,9 @@ fn sign(instance: &mut Instance, n: u32, deco: &str, at: [f32; 3]) -> Vec<Outgoi
         deco: deco.to_owned(),
     });
     instance.spawn_device(id, device, at, None);
+    // The full form, as every deltalith's send (OBSERVED 200 of 200, none in the asset form).
     let Some(record) = instance.device_record(id, false, false) else {
         return Vec::new();
-    };
-    let record = super::types::SpawnRecord {
-        form: SpawnForm::Asset,
-        ..record
     };
     instance.show_created(id, record)
 }
@@ -990,7 +988,7 @@ pub(crate) fn view_parts(instance: &Instance, entity: EntityId) -> Vec<Part> {
     let mut parts = vec![
         ModsPart::Transform {
             at,
-            scale: prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0),
+            scale: prefab.and_then(|prefab| prefab.scale),
             yaw: device.yaw.unwrap_or(data().deltaliths.yaw),
         },
         ModsPart::Interactable,
@@ -1737,7 +1735,7 @@ mod tests {
             [
                 ModsPart::Transform {
                     at: [43.5, 219.0, 24.5],
-                    scale: 0.5,
+                    scale: Some(0.5),
                     yaw: 180.0
                 },
                 ModsPart::Interactable,
@@ -1756,6 +1754,19 @@ mod tests {
             ]
             .map(Part::Mods)
         );
+
+        // The lair's signs go in the full form, as every deltalith's send (OBSERVED 200 of 200).
+        let out = lair_signs(instance, 0, None, [40.0, 219.0, 24.0], now);
+        let forms: Vec<SpawnForm> = (out.iter())
+            .filter_map(|out| match &out.event {
+                WorldEvent::Delve(super::super::events::DelveEvent::Spawn { record, .. }) => {
+                    Some(record.form)
+                }
+                _ => None,
+            })
+            .collect();
+        let full = |form: &SpawnForm| matches!(form, SpawnForm::Full { .. });
+        assert!(!forms.is_empty() && forms.iter().all(full), "{forms:?}");
     }
 
     fn data_rows() -> &'static ModsData {

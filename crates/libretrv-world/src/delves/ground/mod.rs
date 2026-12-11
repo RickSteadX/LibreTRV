@@ -257,7 +257,8 @@ impl Placement {
     }
 
     /// The cell it writes at the world cell `p` (light 0), its value in bits 27-28 of the kinds that
-    /// carry one; `None` where it writes nothing.
+    /// carry one, any other block's quarter turn turned with the room ([`Orient::yaw`]; air keeps
+    /// data 0); `None` where it writes nothing.
     #[must_use]
     pub fn cell_at(&self, p: [i32; 3], data: &GroundData) -> Option<Cell> {
         let o = self.origin;
@@ -268,8 +269,10 @@ impl Placement {
         let (kind, word) = self.template.cell(self.orient.unplace(local))?;
         let word = if data.cells.valued_kinds.contains(&kind) {
             (word & !(3 << 27)) | (self.value << 27)
-        } else {
+        } else if kind == 0 {
             word
+        } else {
+            (word & !(3 << 27)) | (self.orient.yaw(word >> 27) << 27)
         };
         Some(Cell {
             kind,

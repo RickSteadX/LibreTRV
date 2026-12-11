@@ -4,10 +4,13 @@
 //! - The asset form ([`SpawnForm::Asset`]), for an entity with a prefab made while a player sees
 //!   it: `WORLD_SPAWN_ENTITY` f2 the prefab, f1 a bare component list over the prefab, 0x2E first,
 //!   then the record's parts ([`crate::protocol::asset_spawn`]).
-//! - The full form ([`SpawnForm::Full`]), for the rest: f1 the whole entity, its kind byte and id,
-//!   then 0x00 when the record has one ([`CommonPart::Entity`]), 0x2E, and the other parts in order
-//!   (the prefab's order is the caller's). The column view's awake form ([`SpawnForm::Awake`]) is
-//!   the same with its 0x00's f1 FLT_MAX (D9, [`super::view::awake_entity`]).
+//! - The full form ([`SpawnForm::Full`]), for the rest: f1 the whole entity, the prefab's
+//!   components in its order with the record's 0x00 ([`CommonPart::Entity`]), 0x2E and other parts
+//!   read in (`super::full::whole`; FACT the client builds a full-form entity from these bytes
+//!   alone), without the awake fields 0x00 s0 f1 and 0x52 s0 f2 (`super::full::woken`). A prefab
+//!   trvd holds no file of goes in the asset form; an entity without a prefab is its kind byte and
+//!   id, 0x00, 0x2E and its parts in order. The column view's awake form ([`SpawnForm::Awake`])
+//!   keeps them, its 0x00's f1 FLT_MAX (D9, [`super::view::awake_entity`]).
 //!
 //! A [`Part`] is written by its group's file ([`component`]): D0b's common parts here, the others
 //! in `path`, `lair`, `station`, `mods`, `loot` and `records`.
@@ -129,46 +132,61 @@ pub fn spawn(
         .collect();
     // A record whose parts write their own 0x2E (a deltalith's, its scale) takes no other.
     let transform = (!parts.iter().any(|(wire, _)| *wire == wires::TRANSFORM)).then_some(transform);
-    match record.form {
-        SpawnForm::Asset => {
-            let mut list = UpdateBuilder::new();
-            let (own, rest): (Vec<_>, Vec<_>) = parts
-                .into_iter()
-                .partition(|(wire, _)| *wire == wires::TRANSFORM);
-            for (wire, body) in transform.into_iter().chain(own).chain(rest) {
-                list.push_raw(wire, body);
-            }
-            let list = list.bytes();
-            let shooter = shooter.map(|(owner, key)| (owner.0, key));
-            crate::protocol::asset_spawn(entity.0, &record.prefab, list, record.at, shooter)
-        }
-        SpawnForm::Full { kind } | SpawnForm::Awake { kind } => {
-            let mut parts = parts;
-            let own = parts
-                .first()
-                .is_some_and(|(wire, _)| *wire == wires::ENTITY);
-            if let Some(transform) = transform {
-                parts.insert(usize::from(own), transform);
-            }
-            // The whole prefab with the parts read in, where trvd holds its bytes (D3b); 0x33C on a
-            // kind-44 entity and on trigger #1.
-            let threat = kind == 44 || record.kind == Some(DeviceKind::Trigger1);
-            let prefab = (!record.prefab.is_empty())
-                .then(|| super::full::raw(&record.prefab))
-                .flatten();
-            let full = prefab.and_then(|prefab| {
-                super::full::whole(prefab, entity.0, &parts, threat, &super::full::raw)
-            });
-            let whole = full.unwrap_or_else(|| {
-                let mut whole = EntityBuilder::new(kind << 1, entity.0.cast_signed());
-                for (wire, body) in parts {
-                    whole.push_raw(wire, body);
-                }
-                whole.assemble()
-            });
-            super::full::spawn(entity.0, whole, record.at)
-        }
+    let (SpawnForm::Full { kind } | SpawnForm::Awake { kind }) = record.form else {
+        return asset(entity, record, transform, parts, shooter);
+    };
+    let mut full = parts.clone();
+    let own = full.first().is_some_and(|(wire, _)| *wire == wires::ENTITY);
+    if let Some(transform) = transform.clone() {
+        full.insert(usize::from(own), transform);
     }
+    // The whole prefab with the parts read in (D3b); 0x33C on a kind-44 entity and on trigger #1.
+    // A prefab whose file trvd lacks, or whose merge fails, goes in the asset form, over which the
+    // client builds the prefab: the parts alone would leave out its model and its interaction
+    // (0x50, 0x68). Only an entity without a prefab is its parts alone.
+    let threat = kind == 44 || record.kind == Some(DeviceKind::Trigger1);
+    let whole = if record.prefab.is_empty() {
+        let mut whole = EntityBuilder::new(kind << 1, entity.0.cast_signed());
+        for (wire, body) in full {
+            whole.push_raw(wire, body);
+        }
+        whole.assemble()
+    } else {
+        let raw = &super::full::raw;
+        let prefab = raw(&record.prefab);
+        let merged =
+            prefab.and_then(|prefab| super::full::whole(prefab, entity.0, &full, threat, raw));
+        let merged = match merged {
+            Some(whole) if !awake => super::full::woken(&whole),
+            merged => merged,
+        };
+        let Some(whole) = merged else {
+            return asset(entity, record, transform, parts, shooter);
+        };
+        whole
+    };
+    super::full::spawn(entity.0, whole, record.at)
+}
+
+/// The asset form of `record`: `transform` (when its parts write none), its own 0x2E, then its
+/// other parts, over its prefab; a 0x00 part is the full form's alone (the asset form names the
+/// prefab in f2).
+fn asset(
+    entity: EntityId,
+    record: &SpawnRecord,
+    transform: Option<(u64, Vec<u8>)>,
+    parts: Vec<(u64, Vec<u8>)>,
+    shooter: Option<(EntityId, i64)>,
+) -> RawMessage {
+    let mut list = UpdateBuilder::new();
+    let parts = parts.into_iter().filter(|(wire, _)| *wire != wires::ENTITY);
+    let (own, rest): (Vec<_>, Vec<_>) = parts.partition(|(wire, _)| *wire == wires::TRANSFORM);
+    for (wire, body) in transform.into_iter().chain(own).chain(rest) {
+        list.push_raw(wire, body);
+    }
+    let list = list.bytes();
+    let shooter = shooter.map(|(owner, key)| (owner.0, key));
+    crate::protocol::asset_spawn(entity.0, &record.prefab, list, record.at, shooter)
 }
 
 /// `WORLD_ENTITY_UPDATE` of `entity`'s `parts`' components, in order; `None` when none writes one.

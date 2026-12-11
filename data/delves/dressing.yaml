@@ -42,6 +42,11 @@ ores:
     - {depth: [23, 65], values: [23]}
     - {depth: [64, 100000], values: [24]}
     - {depth: [115, 100000], values: [25]}
+  # A node's or single's first cell: its depth in the dirt from the cave (1 = beside it), drawn by these weights.
+  # OBSERVED the capture's ore by depth: 21, 20, 16, 13, 10, 8, 5, 3, 1.5 cells a 10,000 dirt cells at depth 1-9,
+  # none past 10, a fifth of it showing, 59 % of nodes reaching depth 1; the 70 builders' singles (each its own
+  # first cell) at depth 1-8 as 17, 15, 16, 10, 5, 6, 0, 1. The weights ours, fitted to those on the archive's rooms.
+  seed_depth: [0.34, 0.19, 0.18, 0.12, 0.07, 0.07, 0.02, 0.01]
 
 liquid:
   falling: 16                # FACT bit 4 of a flowing cell: it falls (0x18 = 16 | 8, OBSERVED)
@@ -70,3 +75,5 @@ light:
 
 tint_wave: 3.0               # ours: the noise's wavelength in chunk corners (the capture's fields vary over ~4)
 empty_body: [8, 34, 106]     # OBSERVED these kinds carry an empty block entity body (1e)
+wall_rotation: 1             # OBSERVED a decor cell of rotation 1 (bits 24-26) stands against a wall and faces away from it
+                             # (every one in the 10 tiers); so does any decor at a wall end (bits 27-28: wall +x 3, -x 1, +z 2, -z 0)

@@ -36,7 +36,9 @@ fn build(part: &ModsPart) -> Result<(u64, Vec<u8>), String> {
         ModsPart::Transform { at, scale, yaw } => {
             let mut delta = Delta::new(wires::TRANSFORM).map_err(error)?;
             delta.set(0, Val::Floats(at.to_vec())).map_err(error)?;
-            delta.set(4, Val::F32(*scale)).map_err(error)?;
+            if let Some(scale) = scale {
+                delta.set(4, Val::F32(*scale)).map_err(error)?;
+            }
             let turn = crate::protocol::yaw_quaternion(yaw.to_radians());
             delta.set(6, Val::Floats(turn.to_vec())).map_err(error)?;
             delta

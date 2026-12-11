@@ -10,8 +10,9 @@
 //! entity), built the same way from that prefab (OBSERVED: the full form's 0x16 items are
 //! embedded kind-27 entities; no full body holds a prefab pointer, `binfab::Pointer::Other`).
 //!
-//! trvd keeps the install's bytes of the delve prefabs ([`keep`]); without them, or for a body
-//! the merge cannot read, the caller falls back to its asset or parts-only form.
+//! trvd keeps the install's bytes of the delve prefabs ([`keep`], from the install's content,
+//! `world::tables::of_install`); without them, or for a body the merge cannot read, the caller
+//! sends the asset form, over which the client builds the prefab itself.
 //!
 //! Left: the official serializer leaves out never-sent and owner-only fields (0x4E and 0x112
 //! empty, 0x02's owner fields); trvd sends them as the prefab holds them, values the client
@@ -39,26 +40,20 @@ const EMPTY: [u8; 1] = [0x1e];
 
 static PREFABS: OnceLock<HashMap<String, Bytes>> = OnceLock::new();
 
-/// The prefabs a delve sends in the full form and the abilities their mobs' slots name: the
-/// delve's creatures, its `placeable/deco/delve/` decorations, the lair's trigger and the
-/// next-tier portal (D4).
+/// The prefabs whose files trvd keeps for the full form: every prefab a delve stands a device or
+/// a prop as ([`DelveData::device_prefabs`]), and the content's delve creatures and decorations
+/// with the abilities the creatures' slots name.
 #[must_use]
 pub fn delve_paths(prefabs: &Prefabs) -> Vec<String> {
-    let mut paths = Vec::new();
+    let devices = DelveData::builtin().device_prefabs();
+    let mut paths: Vec<String> = devices.iter().map(|path| path.to_lowercase()).collect();
     for prefab in prefabs.iter() {
         let path = &prefab.path;
         if path.starts_with("npc/delve/") {
             paths.push(path.to_lowercase());
-            paths.extend(
-                prefab
-                    .brain_abilities()
-                    .iter()
-                    .map(|path| path.to_lowercase()),
-            );
-        } else if path.starts_with("placeable/deco/delve/")
-            || path == "quest_assault_trigger_delve"
-            || *path == DelveData::builtin().station.prefabs.portal
-        {
+            let abilities = prefab.brain_abilities();
+            paths.extend(abilities.iter().map(|path| path.to_lowercase()));
+        } else if path.starts_with("placeable/deco/delve/") {
             paths.push(path.to_lowercase());
         }
     }
@@ -149,6 +144,40 @@ pub fn whole<'p>(
     Some(binfab::assemble_entity(&Entity {
         kind: base.kind,
         id,
+        components,
+    }))
+}
+
+/// The whole `entity` in the woken (create) form: without the awake form's 0x00 s0 f1 and 0x52
+/// s0 f2, which a prefab holds (OBSERVED: every woken send of the checkpoint, the monoliths, the
+/// deltaliths and trigger #1 leaves them out, every awake one holds them; gap-2-9 §5.1). `None`
+/// where a body cannot be read.
+#[must_use]
+pub fn woken(entity: &[u8]) -> Option<Vec<u8>> {
+    let base = binfab::parse_entity(entity).ok()?;
+    let mut components = Vec::with_capacity(base.components.len());
+    for (wire, body) in &base.components {
+        let awake = match *wire {
+            0x00 => 1,
+            0x52 => 2,
+            _ => {
+                components.push((*wire, body.to_vec()));
+                continue;
+            }
+        };
+        let doc = binfab::parse_sections(body);
+        if !doc.is_complete() {
+            return None;
+        }
+        let mut sections = doc.sections;
+        if let Some(first) = sections.first_mut() {
+            first.fields.retain(|field| field.number != awake);
+        }
+        components.push((*wire, binfab::encode_sections(&sections)));
+    }
+    Some(binfab::assemble_entity(&Entity {
+        kind: base.kind,
+        id: base.id,
         components,
     }))
 }

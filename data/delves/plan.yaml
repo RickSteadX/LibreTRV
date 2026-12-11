@@ -425,6 +425,12 @@ boss:
 # and a thrower's attack state by its brain, FACT FUN_14074f380): its ability is its brain's first, else `ability`.
 kind: {ability: abilities/npc/basic_attack_melee, melee_state: meleeattack, shoot_state: shootattack, throw_state: throwattack}
 
+# How far a birth rises out of the blocks its body meets: none, a delve birth stands where it is born (OBSERVED all
+# path births of the 4 runs, gap-1-8 §5.1: the first position is the home cell 0x56 f15, inside its block, and that
+# cell holds decor or liquid in 15 %, the mob left in it). A zone spawn's rise (tuning.yaml `ai.birth_rise`, 64) takes
+# such a body up through the cave's rock, out of its room, where no player reaches it or it stands in another's.
+birth_rise: 0.0
+
 # Effects a prefab's birth takes in its spawn frame (OBSERVED gap-2-10 §4.1, modifiers §7: the dino prefabs; no prefab
 # names it, FACT). OBSERVED delves conn 10: in the activation of every asset birth of the four path prefabs, 7
 # dimetrodon, 8 trog_ape, 7 trog_bird and 10 trog_dino.

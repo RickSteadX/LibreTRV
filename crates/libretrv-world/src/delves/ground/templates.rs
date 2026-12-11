@@ -215,6 +215,20 @@ impl Orient {
         face
     }
 
+    /// Where it takes the quarter turn `v` (wire bits 27-28, the client's yaw) of a family-frame
+    /// cell: a facing turns with its room, mirrored first when the room mirrors. `v` faces the face
+    /// [`Face::dir`] gives it (OBSERVED: a wall decor faces away from its wall, gap-2-12 §8), so the
+    /// mirror swaps +x and −x (1 and 3) and each of our turns (E → S) takes 1 off.
+    #[must_use]
+    pub fn yaw(self, v: u32) -> u32 {
+        let v = if self.mirrors() {
+            (4 - (v & 3)) & 3
+        } else {
+            v & 3
+        };
+        (v + 3 * u32::from(self.0 % 4)) & 3
+    }
+
     /// The family-frame face it takes to the placed face `placed`.
     #[must_use]
     pub fn face_from(self, placed: Face) -> Face {

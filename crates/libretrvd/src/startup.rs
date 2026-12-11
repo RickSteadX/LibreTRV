@@ -557,13 +557,7 @@ pub(crate) fn load_world_content(
         ContentSource::Placeholder => Ok(tables::placeholder()),
         ContentSource::Install => {
             let install = install.get().map_err(|error| failed(error.to_owned()))?;
-            let content = tables::of_install(install).map_err(|error| failed(error.to_string()))?;
-            // The delve prefabs' bytes, for their whole-prefab full form (D3b).
-            let paths = crate::protocol::delves::full::delve_paths(&content.prefabs);
-            crate::protocol::delves::full::keep(paths.iter().map(String::as_str), |path| {
-                install.read(path).ok()
-            });
-            Ok(content)
+            tables::of_install(install).map_err(|error| failed(error.to_string()))
         }
     }
 }

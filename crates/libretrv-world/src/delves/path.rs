@@ -815,7 +815,13 @@ mod tests {
         let state = delve(&registry, world).service().state();
         assert_eq!(state.scalars.rooms_cleared, 1);
         assert!(!met(&mut registry, world, 0));
-        for mob in living(&registry, world, 0, 1) {
+        // A member gone without a death (an admin's despawn) leaves its room all the same.
+        let room1 = living(&registry, world, 0, 1);
+        let instance = registry.instance_mut(world).unwrap();
+        let _ = instance.sim.take_away(vec![room1[0]], now);
+        let _ = registry.tick(now);
+        assert_eq!(living(&registry, world, 0, 1), room1[1..]);
+        for &mob in &room1[1..] {
             let _ = kill(&mut registry, world, mob, now);
         }
         let state = delve(&registry, world).service().state();
@@ -834,7 +840,7 @@ mod tests {
         };
         let room0 = living(&registry, world, 1, 0);
         let room4 = living(&registry, world, 1, 4);
-        // A clone of room 4's crab gives no credit but holds its room.
+        // A clone of room 4's crab, `nokillcredit`, credits nothing and holds no room.
         let instance = registry.instance_mut(world).unwrap();
         let birth = Birth::path(&DelveData::builtin().plan, &second, 4).unwrap();
         let (clone, _) = births::spawn(
@@ -850,6 +856,7 @@ mod tests {
             .tags
             .push(super::super::rooms::NO_KILL_CREDIT.to_owned());
         super::super::rooms::join(instance, clone, 1, 4, &birth.prefab);
+        assert_eq!(living(&registry, world, 1, 4), room4);
         for mob in [room4[0], clone] {
             let _ = kill(&mut registry, world, mob, now);
         }

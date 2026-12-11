@@ -393,8 +393,9 @@ pub(crate) fn interacted(
 
 /// The delve's part of the world's tick at `now`: the device hits and player deaths noted since
 /// the last ([`on_prop_hit`], [`on_player_death`]), the dead whose gate opened back
-/// (`death::tick`), the delayed steps due (`run_due`), the
-/// heartbeat ([`on_heartbeat`]), then the 0x3AC model's flush ([`flush_service`]). Outside a
+/// (`death::tick`), the delayed steps due (`run_due`), the room members gone without a death
+/// (`rooms::gone`), the heartbeat ([`on_heartbeat`]), then the 0x3AC model's flush
+/// ([`flush_service`]). Outside a
 /// delve's world it only lets the notes go.
 pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let hits = std::mem::take(&mut instance.sim.device_hits);
@@ -418,6 +419,7 @@ pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events.extend(super::death::tick(instance, now));
     events.extend(super::mods::bear_summons(instance, now));
     events.extend(run_due(instance, now));
+    events.extend(super::rooms::gone(instance, now));
     events.extend(on_heartbeat(instance, now));
     events.extend(flush_service(instance));
     events

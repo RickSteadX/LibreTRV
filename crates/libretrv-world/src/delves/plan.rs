@@ -1148,6 +1148,7 @@ pub struct PlanData {
     pub bosses: Bosses,
     pub boss: BossNumbers,
     pub kind: KindDefaults,
+    pub birth_rise: f32,
     pub spawn_effects: Vec<SpawnEffect>,
     pub forced: ForcedRules,
 }
@@ -1169,6 +1170,31 @@ impl PlanData {
         prefabs.sort_unstable();
         prefabs.dedup();
         prefabs
+    }
+
+    /// Every deco a tier can name: its creature mods', path mods', lair mods', mutators' (each
+    /// level's and each drawn one) and the vault's.
+    pub fn every_deco(&self) -> impl Iterator<Item = &str> {
+        let creatures = self
+            .creature_mods
+            .iter()
+            .filter_map(|row| row.deco.as_deref());
+        let paths = self
+            .path_mods
+            .rows
+            .iter()
+            .filter_map(|row| row.deco.as_deref());
+        let lairs = self.lair_mods.rows.iter().map(|row| row.deco.as_str());
+        let mutators = (self.mutators.rows.iter()).flat_map(|row| {
+            let stepped = row.by_level.iter().map(|(_, deco)| deco.as_str());
+            row.decos.iter().map(String::as_str).chain(stepped)
+        });
+        let vault = std::iter::once(self.vault.deco.as_str());
+        creatures
+            .chain(paths)
+            .chain(lairs)
+            .chain(mutators)
+            .chain(vault)
     }
 
     /// The first creature mod that `fits`.

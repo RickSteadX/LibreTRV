@@ -1036,12 +1036,11 @@ fn world_prefabs(
         .chain([crate::REVIVER.to_owned()])
         // The delves' path creatures and bosses (`crate::delves::births`).
         .chain(crate::delves::DelveData::builtin().plan.prefabs())
-        // The delves' chests, vault and key loot (`crate::delves::chests`).
-        .chain(crate::delves::DelveData::builtin().loot.prefabs())
+        // Every prefab a delve stands a device or a prop as: their kinds, sizes, models and
+        // signs (`crate::delves::devices`, the deltaliths' `crate::delves::mods`).
+        .chain(crate::delves::DelveData::builtin().device_prefabs())
         // The delve coins' powerup (`crate::delves::coins`).
         .chain(crate::delves::DelveData::builtin().coins.prefabs())
-        // The castle plugins' objects (`crate::delves::objects`).
-        .chain((crate::delves::DelveData::builtin().rooms.objects.keys()).cloned())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))

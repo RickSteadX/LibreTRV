@@ -2,7 +2,9 @@
 //! depth band's set and the biome row's extras, their count a share of the dirt (0.05-0.13 %,
 //! OBSERVED), each node 1-20 cells joined by face, edge or corner (OBSERVED); then 4-12 builders'
 //! singles a tier (box, chest, vault by depth; OBSERVED). An ore cell carries no bits 27-28
-//! (OBSERVED).
+//! (OBSERVED). A node or single starts a few cells into the dirt from the cave, its depth drawn by
+//! `seed_depth` (OBSERVED: the capture's ores lie within 10 cells of the cave, a fifth of them
+//! showing, none deeper; the caller's `draw`).
 
 use std::collections::HashSet;
 
@@ -22,6 +24,7 @@ pub struct OreRules {
     pub bands: Vec<Band>,
     pub singles: [u32; 2],
     pub builders: Vec<Band>,
+    pub seed_depth: Vec<f64>,
 }
 
 /// A depth band and the ore values it holds.

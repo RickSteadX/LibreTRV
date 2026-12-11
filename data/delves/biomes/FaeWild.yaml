@@ -34,6 +34,12 @@ decor:
   - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_01, deco/deco_fae_flowerstalk_mid_01, deco/deco_fae_flowerstalk_top_03], mids: [1, 3], n: 28}
   - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_02, deco/deco_fae_flowerstalk_mid_02, deco/deco_fae_flowerstalk_top_04], mids: [1, 3], n: 31}
   - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 77}
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}   # OBSERVED the six floor plants too: 72 cells of kind 63 rotation 0 on path or dirt
+  - {at: floor, kind: 63, plant: geode_cave_fireheartflower, n: 13}
+  - {at: floor, kind: 63, plant: geode_cave_cavekelp_green, n: 12}
+  - {at: floor, kind: 63, plant: geode_cave_moonlitmoss, n: 12}
+  - {at: floor, kind: 63, plant: geode_cave_buildersblossom, n: 11}
+  - {at: floor, kind: 63, plant: geode_cave_dreamdew, n: 11}
   - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_01, n: 39}
   - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_02, n: 52}
   - {at: wall, kind: 59, rot: 1, high: 2, prefab: deco/deco_fae_amplifier_wall_03, n: 47}
@@ -47,4 +53,4 @@ decor:
   - {at: floor, kind: 4, high: 1, stack: [deco/delve/big_mushroom_brown_bot, deco/delve/big_mushroom_brown_mid, deco/delve/big_mushroom_brown_top], mids: [1, 2], ring: true, n: 6}
   - {at: floor, kind: 8, value: 0x1A, n: 14}
 passes:
-  - {pass: curtain, kind: 34, values: [[0xE0, 0.86], [0xE1, 0.14]], high: 1, chains: 2800, length: [1, 14]}   # OBSERVED vine chains hang from ceilings: 15,580 + 2,524 cells, ~2,040 chains; the counts ours
+  - {pass: curtain, kind: 34, values: [[0xE0, 0.86], [0xE1, 0.14]], high: 1, chains: 2800, length: [1, 14], ceiling: 0.74}   # OBSERVED vine chains hang down the walls: 15,580 + 2,524 cells, ~2,040 chains (2,378 of 2,393 at a wall, 1,752 under a ceiling: 0.74), each facing away from its wall; the counts ours

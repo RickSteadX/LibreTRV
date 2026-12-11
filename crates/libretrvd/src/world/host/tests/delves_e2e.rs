@@ -279,7 +279,8 @@ async fn clear_tier(shared: &Shared, account: AccountId, id: u32, n: u32) {
     until(
         shared,
         account,
-        Duration::from_secs(5),
+        // The lair region is built on the ground pool: about 1 s in a debug build, more under load.
+        Duration::from_secs(20),
         "the lair's deltaliths",
         lair_signs,
     )
@@ -291,7 +292,7 @@ async fn clear_tier(shared: &Shared, account: AccountId, id: u32, n: u32) {
             .and_then(|instance| lair::boss_of(instance, n))
             .is_some()
     };
-    until(shared, account, Duration::from_secs(5), "the boss", born).await;
+    until(shared, account, Duration::from_secs(20), "the boss", born).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     on(shared, account, move |_, host| {
         host.kill_mobs(account, 48.0, false)
