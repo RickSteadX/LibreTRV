@@ -3480,6 +3480,14 @@ pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 /// start's `FUN_1407c1db0 (0x84, 0, 1, 0x20)`).
 pub const POLYMORPH_WEAPON_HIDE: (i64, i64) = (0, 0x20);
 
+/// The slot type a polymorph whose look has nowhere to hang a banner hides, the banner's
+/// (`PVPBanner`), and the reason bit it sets, the weapon's ([`POLYMORPH_WEAPON_HIDE`]; ours): the
+/// client hangs a banner's model at its holder's `AP_flag` and, on a skeleton without that bone,
+/// leaves it at the model's origin, the feet (FACT `FUN_1407c0df0`, `FUN_14053afe0`). Every
+/// player polymorph's skeleton has `AP_flag` (FACT, the install: the Dino Tamer's, the Dracolyte's,
+/// the Lunar Lancer's), so no official start hides it (FACT `FUN_14072afc0` hides 4, 5 and 0).
+pub const POLYMORPH_BANNER_HIDE: (i64, i64) = (33, 0x20);
+
 /// The slot types whose running use leaves a polymorph past its duration to end; a use of any
 /// other holds it, as its player's mount does (FACT `FUN_14072b8d0`, `FUN_140764c10`, which
 /// flags these when the use's +0xD8 is set, INFERRED a class bar's use).
@@ -3514,6 +3522,10 @@ pub struct Polymorph {
     /// Field 18: the parts its rig and 0x178 take in place of the skin's body; set by
     /// [`Polymorph::copying`] alone.
     pub parts: Vec<super::SkinPart>,
+    /// Whether it hides its player's banner ([`POLYMORPH_BANNER_HIDE`]), its look having no
+    /// `AP_flag` to hang it at; not a field of the exe's: set by a conveyance form's load alone
+    /// (ours).
+    pub banner_hidden: bool,
     /// Not run: an empty skeleton or set, f16 (a look copied from another prefab) set, f17 (the
     /// weapon hidden too) true, or f18 (parts of its own) listed, as the install has them.
     pub unread: bool,
@@ -3541,6 +3553,7 @@ impl Polymorph {
                 .unwrap_or_default(),
             weapon_hidden: boolean(s1, 17, false),
             parts: Vec::new(),
+            banner_hidden: false,
         }
     }
 
@@ -3565,6 +3578,7 @@ impl Polymorph {
             look_of: prefab_key(look_of),
             weapon_hidden: true,
             parts: rig.parts.clone(),
+            banner_hidden: false,
             unread: false,
         })
     }
@@ -3584,7 +3598,13 @@ impl Polymorph {
             reason,
             hides: true,
         });
-        hides.chain(weapon)
+        let (slot, reason) = POLYMORPH_BANNER_HIDE;
+        let banner = self.banner_hidden.then_some(SlotHide {
+            slot,
+            reason,
+            hides: true,
+        });
+        hides.chain(weapon).chain(banner)
     }
 }
 

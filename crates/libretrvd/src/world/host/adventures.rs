@@ -15,8 +15,9 @@
 //!
 //! The requests and their answers, each one own update (OBSERVED forms, module docs of
 //! `protocol::objectives`): an accept answers f6 op 1 (and f8 op 3 for one done before), a
-//! `TrackObjective` f9, a `RemoveObjective` f6 op 3; a refusal answers nothing, as the client
-//! refuses the same cases itself first (FACT `FUN_140723630`). Play moves the held adventures
+//! `TrackObjective` f9, a `RemoveObjective` f6 op 3, a `SetHidden` f6 op 2 of the base's f1; a
+//! refusal answers nothing, as the client refuses the same cases itself first (FACT
+//! `FUN_140723630`). Play moves the held adventures
 //! ([`WorldHost::adventure_event`]) where the player stands (its biome; a delve's world the zone
 //! `delve`, data/adventures.yaml `zone_aliases`): a kill, a quest chest, items that reach the bag,
 //! a catch; each step is told at once (f6 op 2). A delve boss's death credits its quest
@@ -59,6 +60,7 @@ use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
 use libretrv_world::delves::events::{DelveEvent, Part};
 use libretrv_world::delves::lair::LairPart;
+use libretrv_world::dungeon_runs::ChestRole;
 use libretrv_world::golden_thread::ThreadData;
 use libretrv_world::{EntityId, Instance, MobView, ObjectSpec, Outgoing, SessionId, WorldEvent};
 use tracing::{debug, info, warn};
@@ -110,6 +112,23 @@ fn zones(instance: Option<&Instance>, biome: Option<&'static str>) -> Vec<&'stat
     biome.into_iter().chain(kind).collect()
 }
 
+/// The step updates of the adventures `moved` (ids with their progress) of the own entity `own`,
+/// of `count` states: a one-shot met (an interaction, a window, a world) is told by its completion
+/// alone, at the next tick (OBSERVED: no step before a golden-thread step's completion); a type
+/// without a progress field is counted by the client itself, or not at all.
+fn steps(book: &Activities, own: u64, moved: &[(String, i64)], count: usize) -> Vec<RawMessage> {
+    let kind = |id: &str| book.get(id).map_or("", |a| a.objective.kind.as_str());
+    let one_shot = |id: &str| book.get(id).is_some_and(|a| a.objective.count <= 1);
+    moved
+        .iter()
+        .filter(|(id, progress)| !(one_shot(id) && *progress >= 1))
+        .filter_map(|(id, progress)| {
+            let at = objectives::progress_field(kind(id))?;
+            Some(objectives::stepped(own, id, at, *progress, count))
+        })
+        .collect()
+}
+
 /// The quests the delve bosses' deaths among `events` credit: each player its controller's
 /// `QuestRewardsGranted` goes to (every player of the world, `libretrv_world::delves::lair`), with
 /// the controller, once.
@@ -123,6 +142,20 @@ pub(super) fn delve_quests(events: &[Outgoing]) -> Vec<(SessionId, EntityId)> {
         }
     }
     quests
+}
+
+/// A world quest that ended for a player: the player, the quest's name and the role of the chest
+/// it left.
+pub(super) type QuestEnded = (SessionId, Option<String>, Option<ChestRole>);
+
+/// The world quests that ended among `events`, each for the player it was told to (libretrv_world's
+/// `QuestCompleted`, which goes to that player alone).
+pub(super) fn quests_ended(events: &[Outgoing]) -> Vec<QuestEnded> {
+    let ended = events.iter().filter_map(|out| match &out.event {
+        WorldEvent::QuestCompleted { name, chest, .. } => Some((out.to, name.clone(), *chest)),
+        _ => None,
+    });
+    ended.collect()
 }
 
 /// Whether `out` is a lair's QuestRewardsGranted (D3b's `LairPart::Rewards`).
@@ -145,6 +178,10 @@ pub(crate) enum Refused {
     NotHeld,
     /// The record was not stored; nothing changed.
     Store,
+    /// A give-up of a thread's step, which would stall its thread: a step is held only after the
+    /// one before it completes (ours; the client asks it of any state with a definition, FACT
+    /// `FUN_1407252f0`).
+    ThreadStep,
 }
 
 /// Why an admin's adventure request was refused.
@@ -204,10 +241,11 @@ impl WorldHost {
         adventurer.expire(now);
         adventurer.forget_done();
         let given = self.threads_at_join(store, account, &mut adventurer);
+        let cycled = self.cycles_at_join(&mut adventurer, now);
         let book = Arc::clone(&self.registry.content().activities);
         let untracked = adventurer.untrack_hidden(&book, ThreadData::builtin());
         let (put, gone) = adventurer.set_gates(&self.event_gates(), now);
-        if given || untracked || !put.is_empty() || !gone.is_empty() {
+        if given || cycled || untracked || !put.is_empty() || !gone.is_empty() {
             self.keep_adventures(store, account, &adventurer);
         }
         Some(adventurer)
@@ -257,7 +295,7 @@ impl WorldHost {
             .find(|object| object.entity == Some(entity));
         let path = match object {
             Some(object) => object.path.as_str(),
-            None => delve_npc(instance, entity)?,
+            None => AdventuresData::builtin().giver_of(delve_npc(instance, entity)?),
         };
         let source = book.source(path)?;
         let offered = placed_offer(source, entity)?.to_owned();
@@ -381,8 +419,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`):
-    /// f9 the id held active, else "", told at once.
+    /// f9 the id held uncompleted and not hidden, else "" (OBSERVED, the reject), told at once.
     pub(crate) fn track_objective(&mut self, store: &mut Store, session: SessionId, id: &str) {
+        let book = Arc::clone(&self.registry.content().activities);
         let Some(member) = self.members.get_mut(&session) else {
             return;
         };
@@ -390,7 +429,8 @@ impl WorldHost {
         let Some(adventurer) = member.adventurer.as_mut() else {
             return;
         };
-        adventurer.track(id);
+        let hidden = adventurer.hidden(&book, ThreadData::builtin(), id);
+        adventurer.track(id, hidden);
         let (tracked, record) = (adventurer.tracked.clone(), adventurer.clone());
         self.keep_adventures(store, account, &record);
         self.deliver_frame(
@@ -410,6 +450,10 @@ impl WorldHost {
             return;
         };
         let was_tracked = adventurer.tracked.eq_ignore_ascii_case(id);
+        if self.registry.content().activities.thread_of(id).is_some() {
+            self.count_refused(&Refused::ThreadStep);
+            return;
+        }
         let Some(held) = adventurer.abandon(id) else {
             self.count_refused(&Refused::NotHeld);
             return;
@@ -423,6 +467,76 @@ impl WorldHost {
             member.adventurer = Some(adventurer);
         }
         self.deliver_frame(session, vec![update], Delivery::Reliable);
+    }
+
+    /// `session`'s player's `SetHidden (id, hidden)`: its held state's base f1 is `hidden` (FACT, the
+    /// authority's branch of `FUN_1407268a0`), told at once as an f6 op 2 of the base's f1
+    /// (INFERRED: the official replicates the change in its next own update) and kept with the
+    /// record, so its entries and its tracker hold it too.
+    pub(crate) fn set_objective_hidden(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        id: &str,
+        hidden: bool,
+    ) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, own) = (member.account, member.entity.0);
+        let Some(mut adventurer) = member.adventurer.clone() else {
+            self.count_refused(&Refused::NoRecord);
+            return;
+        };
+        if !adventurer.set_hidden(id, hidden) {
+            self.count_refused(&Refused::NotHeld);
+            return;
+        }
+        if !self.keep_adventures(store, account, &adventurer) {
+            self.count_refused(&Refused::Store);
+            return;
+        }
+        let key = adventurer.get(id).map_or(id, |held| held.id.as_str());
+        let update = objectives::hidden(own, key, hidden, adventurer.held.len());
+        if let Some(member) = self.members.get_mut(&session) {
+            member.adventurer = Some(adventurer);
+        }
+        self.deliver_frame(session, vec![update], Delivery::Reliable);
+    }
+
+    /// `session`'s player's client showed a tutorial popup in a step's place, the story's
+    /// (`SendTutorialStoryPopupShown`) or Bomber Royale's how-to
+    /// (`SendTutorialBomberRoyaleShown`): its `tutorialstory` or `bomberroyale` steps move (FACT,
+    /// the authority's shared slots 30 and 29 raise those objectives' events).
+    pub(crate) fn tutorial_popup_shown(&mut self, session: SessionId, story: bool) {
+        let event = if story {
+            Event::TutorialStoryShown
+        } else {
+            Event::BomberRoyaleShown
+        };
+        self.adventure_event(session, &event);
+    }
+
+    /// Items a claim, a purchase or a craft put in `session`'s player's bag (`wallet`,
+    /// `merchants`, `golden_thread`): they move its `itemacquired` objectives as loot does
+    /// (OBSERVED: the 3 dragon coins of expertise_fluxion_03's claim counted toward the next step,
+    /// expertise_fluxion_04, in the completion's own frame), or wait for the completion whose
+    /// claim gave them ([`WorldHost::complete_adventure`]).
+    pub(super) fn items_acquired(&mut self, session: SessionId, items: &[(String, u32)]) {
+        if let Some(waiting) = self.acquiring.as_mut() {
+            waiting.extend(items.iter().cloned());
+            return;
+        }
+        for (item, count) in items {
+            self.adventure_gained(session, item, *count, false);
+        }
+    }
+
+    /// The zones `session`'s player stands in ([`zones`]).
+    fn zones_at(&self, session: SessionId) -> Vec<&'static str> {
+        let biome = self.registry.biome_of(session).map(|biome| biome.name());
+        let world = self.registry.world_of(session);
+        zones(world.and_then(|world| self.registry.instance(world)), biome)
     }
 
     /// The counter `metric` of `session`'s player now; 0 without its counters.
@@ -444,9 +558,7 @@ impl WorldHost {
 
     /// [`WorldHost::adventure_event`], the ids it moved.
     fn adventure_moved(&mut self, session: SessionId, event: &Event<'_>) -> Vec<String> {
-        let biome = self.registry.biome_of(session).map(|biome| biome.name());
-        let world = self.registry.world_of(session);
-        let zones = zones(world.and_then(|world| self.registry.instance(world)), biome);
+        let zones = self.zones_at(session);
         let book = Arc::clone(&self.registry.content().activities);
         let Some(member) = self.members.get_mut(&session) else {
             return Vec::new();
@@ -460,20 +572,7 @@ impl WorldHost {
             return Vec::new();
         }
         member.adventures_moved = true;
-        let count = adventurer.held.len();
-        let kind = |id: &str| book.get(id).map_or("", |a| a.objective.kind.as_str());
-        // A one-shot met (an interaction, a window, a world) is told by its completion alone, at
-        // the next tick (OBSERVED: no step before a golden-thread step's completion); a type
-        // without a progress field is counted by the client itself, or not at all.
-        let one_shot = |id: &str| book.get(id).is_some_and(|a| a.objective.count <= 1);
-        let frame: Vec<RawMessage> = moved
-            .iter()
-            .filter(|(id, progress)| !(one_shot(id) && *progress >= 1))
-            .filter_map(|(id, progress)| {
-                let at = objectives::progress_field(kind(id))?;
-                Some(objectives::stepped(own, id, at, *progress, count))
-            })
-            .collect();
+        let frame = steps(&book, own, &moved, adventurer.held.len());
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
         }
@@ -494,29 +593,47 @@ impl WorldHost {
             else {
                 continue;
             };
-            let quest = Event::Quest {
-                name: Some(&name),
-                zone,
-            };
-            let moved = self.adventure_moved(session, &quest);
-            if moved.is_empty() {
-                continue;
-            }
-            let book = Arc::clone(&self.registry.content().activities);
-            let metrics: Vec<i64> = (self.members.get(&session))
-                .and_then(|member| Some(member.tally.as_ref()?.values().to_vec()))
-                .unwrap_or_default();
-            let metric = |at: i64| {
-                let at = usize::try_from(at).ok();
-                at.and_then(|at| metrics.get(at).copied()).unwrap_or(0)
-            };
-            let member = self.members.get(&session);
-            let due = (member.and_then(|member| member.adventurer.as_ref()))
-                .map(|adventurer| adventurer.due(&book, metric))
-                .unwrap_or_default();
-            for id in due.iter().filter(|id| moved.contains(id)) {
-                self.complete_adventure(store, session, id);
-            }
+            self.quest_done(store, session, Some(&name), zone);
+        }
+    }
+
+    /// The world quests that ended for players (each its player, name and chest's role,
+    /// [`quests_ended`]): each counted by its chest, then as a delve's: its name moves its player's
+    /// objectives at its world's zone level and each it meets completes at once (OBSERVED: in the
+    /// end's QuestRewardsGranted frame, `quest` steps g1023 c53 and na c6 x44, the 24-hour dungeons
+    /// adventure's completions chl1031 c4 fr1752 and c1101b c4 fr1587).
+    pub(super) fn world_quests_done(&mut self, store: &mut Store, ended: &[QuestEnded]) {
+        for (session, name, chest) in ended {
+            self.count_quest(*session, *chest);
+            let world = self.registry.world_of(*session);
+            let world = world.and_then(|world| self.registry.instance(world));
+            let zone = world.and_then(|world| world.world().tier);
+            self.quest_done(store, *session, name.as_deref(), zone.map_or(0, i64::from));
+        }
+    }
+
+    /// The quest `name` at the zone level `zone` ended for `session`'s player: its objectives
+    /// moved, and each it meets completed at once.
+    fn quest_done(&mut self, store: &mut Store, session: SessionId, name: Option<&str>, zone: i64) {
+        let quest = Event::Quest { name, zone };
+        let moved = self.adventure_moved(session, &quest);
+        if moved.is_empty() {
+            return;
+        }
+        let book = Arc::clone(&self.registry.content().activities);
+        let metrics: Vec<i64> = (self.members.get(&session))
+            .and_then(|member| Some(member.tally.as_ref()?.values().to_vec()))
+            .unwrap_or_default();
+        let metric = |at: i64| {
+            let at = usize::try_from(at).ok();
+            at.and_then(|at| metrics.get(at).copied()).unwrap_or(0)
+        };
+        let member = self.members.get(&session);
+        let due = (member.and_then(|member| member.adventurer.as_ref()))
+            .map(|adventurer| adventurer.due(&book, metric))
+            .unwrap_or_default();
+        for id in due.iter().filter(|id| moved.contains(id)) {
+            self.complete_adventure(store, session, id);
         }
     }
 
@@ -535,13 +652,21 @@ impl WorldHost {
     /// update's component for its overrides (module docs); `None` for any other.
     pub(super) fn delve_giver_offer(&self, view: &MobView) -> Option<Vec<u8>> {
         let book = &self.registry.content().activities;
-        let source = book.source(&view.kind).filter(|_| view.delve.is_some())?;
+        let giver = AdventuresData::builtin().giver_of(&view.kind);
+        let source = book.source(giver).filter(|_| view.delve.is_some())?;
         let offer = placed_offer(source, view.entity)?;
         Some(objectives::offer_component(offer))
     }
 
-    /// The items `session`'s player gained, as adventures see them: `prefab` with its tags.
-    pub(super) fn adventure_gained(&mut self, session: SessionId, prefab: &str, count: u32) {
+    /// The items `session`'s player gained, as adventures see them: `prefab` with its tags, loot
+    /// when `looted`.
+    pub(super) fn adventure_gained(
+        &mut self,
+        session: SessionId,
+        prefab: &str,
+        count: u32,
+        looted: bool,
+    ) {
         let content = Arc::clone(self.registry.content());
         let tags = content
             .items
@@ -552,6 +677,7 @@ impl WorldHost {
             prefab,
             count: i64::from(count),
             tags: &tags,
+            looted,
         };
         self.adventure_event(session, &event);
     }
@@ -846,6 +972,7 @@ impl WorldHost {
         let world = self.registry.world_type_of(session).unwrap_or_default();
         let mut extra = Vec::new();
         let mut pinatas = Vec::new();
+        let mut acquired = Vec::new();
         let adjust = |item: &str, count: u32| {
             if item.eq_ignore_ascii_case(&data.adventurine) {
                 return data.boosted(count, boost);
@@ -881,7 +1008,11 @@ impl WorldHost {
                 extra: &extra,
                 adhoc: &[],
             };
-            match self.give_claim_with(store, account, reward, &marks) {
+            // What the claim puts in the bag waits, to move the record held here.
+            self.acquiring = Some(Vec::new());
+            let given = self.give_claim_with(store, account, reward, &marks);
+            acquired = self.acquiring.take().unwrap_or_default();
+            match given {
                 Ok(gave) => Some(gave),
                 Err(error) => {
                     warn!(
@@ -909,6 +1040,33 @@ impl WorldHost {
         self.club_adventure_done(session, &done);
         self.step_experience(store, session, &done.id);
         self.objective_titles(store, account, &done.id);
+        // The claim's items count toward what is held after it, the next step among them, whose
+        // state then carries them (OBSERVED, module docs of `items_acquired`).
+        let zones = self.zones_at(session);
+        let mut moved = Vec::new();
+        for (item, count) in &acquired {
+            let tags = content.items.get(item).map_or(&[][..], |def| &def.tags[..]);
+            let gained = Event::Gained {
+                prefab: item,
+                count: i64::from(*count),
+                tags,
+                looted: false,
+            };
+            for (id, progress) in adventurer.progress(book, &gained, &zones) {
+                match moved
+                    .iter_mut()
+                    .find(|(of, _): &&mut (String, i64)| *of == id)
+                {
+                    Some(step) => step.1 = progress,
+                    None => moved.push((id, progress)),
+                }
+            }
+        }
+        let next = next.and_then(|held| adventurer.get(&held.id).cloned());
+        moved.retain(|(id, _)| {
+            next.as_ref()
+                .is_none_or(|held| !held.id.eq_ignore_ascii_case(id))
+        });
         // The tracked one after it, when it changed: the next step tracked with it, or none for
         // a tracked one that nothing replaces, in the same delta (OBSERVED, module docs).
         let tracked = (adventurer.tracked != tracked_before).then_some(adventurer.tracked.as_str());
@@ -941,9 +1099,10 @@ impl WorldHost {
             doubled.extend(gave.doubled);
         }
         frame.push(entity_update(own, &[run.bytes()]));
+        frame.extend(steps(book, own, &moved, adventurer.held.len()));
         if let Some(member) = self.members.get_mut(&session) {
             member.adventurer = Some(adventurer);
-            member.adventures_moved = false;
+            member.adventures_moved = !acquired.is_empty();
         }
         self.deliver_doubled(session, frame, doubled);
         self.count_adventure(session, done.category);

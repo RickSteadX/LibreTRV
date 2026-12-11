@@ -9,12 +9,12 @@
 //! | `interacted` | a `BeginOrQueueInteraction` on a world entity, by its prefab ([`WorldHost::subject_prefab`]), before whatever else answers it |
 //! | `activeUI` | `SendEventActiveUI (window)` on the own 0x23A ([`WorldHost::active_ui`]) |
 //! | `requestWorld` | the first `MovementUpdate` of a world entry, its kind (a delve's `Delve`) and zone level ([`WorldHost::world_entered`]) |
-//! | `craftingComplete`, `professionRank` | each step of a craft that made items, by its recipe, and the profession ranks it reached ([`WorldHost::crafted_objectives`]) |
+//! | `craftingComplete`, `professionRank` | each step of a craft that made items, by its recipe and its station's prefab ([`WorldHost::station_prefab`]), and the profession ranks it reached ([`WorldHost::crafted_objectives`]) |
 //! | `equipped` | an equip of gear, by the slot types it bound ([`WorldHost::equipped_objectives`]); a collectable chosen in the collections window, a style among them, by its `KCollectionType` |
 //! | `itemconsumed` | a lockbox opened or a box used, by its prefab ([`WorldHost::consumed_objectives`]) |
 //! | `mounttype` | a mount summoned (`WorldHost::ride`) |
 //! | `cornerstoneClaimed` | a plot claimed (`plots`) |
-//! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`) |
+//! | `itemacquired`, `quest`, `metric` | as adventures' (`adventures`, `tally`); a craft's results count as `itemacquired` |
 //! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
 //! | `statTotal` | the player's power rank at each change (`tally`), the one stat a step names |
 //! | `classlevel`, `mastery` | the highest class level after each level change (`WorldHost::follow_level`), the TRV mastery level at each rise (`progress`); either held at the player's standing |
@@ -28,6 +28,9 @@
 //! | `jump`, `walk` | each `BeginJumpWithId`; the blocks moved, told each [`WALK_STEP`] |
 //! | `challengeCompleted` | a level of an hourly challenge reached (`tally`) |
 //! | `mount` (a set's part) | as `mounttype` |
+//! | `tutorialstory`, `bomberroyale` | the tutorial popups' events ([`WorldHost::tutorial_popup_shown`]) |
+//! | `classprestigelevel`, `clubMembership`, `emailoptinstatus` | the highest Paragon level (`tally`), the clubs' count at a badge change, `world.email_opt_in` at the join; each held at the player's standing (no install objective uses them) |
+//! | `itemdeconstructed`, `deconstructlocked`, `quickslotmode` | the Loot Collector's take (`tally`) and lock (`deconstruct`), a `SetMode` (no install objective uses them) |
 //!
 //! The effect 0x854 (103-475, the welcome-back one) gives a thread trvd runs that names one of its
 //! steps again from its first step and lets go of another thread's held steps it names, and 0x856
@@ -56,7 +59,7 @@ use std::time::Instant;
 use libretrv_codec::RawMessage;
 use serde::Deserialize;
 
-use libretrv_content::tables::{Objective, ObjectiveChange, profession};
+use libretrv_content::tables::{Objective, ObjectiveChange, profession, recipe_item_type};
 use libretrv_store::{AccountId, Actor, Store, WorldKind};
 use libretrv_world::adventures::{Adventurer, Event};
 use libretrv_world::golden_thread::{ThreadData, ThreadStart};
@@ -182,6 +185,12 @@ pub(super) struct Standing {
     level: i64,
     /// Its TRV mastery level.
     mastery: i64,
+    /// Its highest class's Paragon level, while it is in a world.
+    prestige: i64,
+    /// The clubs it belongs to.
+    clubs: i64,
+    /// Whether it counts as opted in to the e-mails (`world.email_opt_in`).
+    email: bool,
     content: Arc<libretrv_world::WorldContent>,
 }
 
@@ -219,6 +228,9 @@ impl Standing {
             }
             "classlevel" => self.level,
             "mastery" => self.mastery,
+            "classprestigelevel" => self.prestige,
+            "clubmembership" => self.clubs,
+            "emailoptinstatus" => i64::from(self.email),
             _ => 0,
         }
     }
@@ -284,10 +296,12 @@ fn step_named(steps: &[String], name: &str) -> Option<usize> {
 /// The `requestWorld` name of a world of `kind` and the place it is (its f2); `None` for a kind no
 /// thread step or adventure names. The Shadow Tower's lobby is an adventure world's
 /// `shadowtower_lobby` (FACT, `expertise_gems_18` names it under `Adventure`); a delve's world is
-/// `Delve` (FACT, `adv_daily_delve_enterdelve`).
-fn world_name(kind: WorldKind) -> Option<(&'static str, Option<&'static str>)> {
+/// `Delve` (FACT, `adv_daily_delve_enterdelve`); the geode hub a hub's `geode_hub` (INFERRED:
+/// rundown_timer_geodianthread_06 asks for `Hub` at `geode_hub`).
+pub(super) fn world_name(kind: WorldKind) -> Option<(&'static str, Option<&'static str>)> {
     match kind {
         WorldKind::Hub => Some(("Hub", None)),
+        WorldKind::GeodeHub => Some(("Hub", Some("geode_hub"))),
         WorldKind::Adventure => Some(("Adventure", None)),
         WorldKind::TowerLobby => Some(("Adventure", Some("shadowtower_lobby"))),
         WorldKind::Delve => Some(("Delve", None)),
@@ -315,6 +329,9 @@ impl WorldHost {
             stats: Vec::new(),
             level: 0,
             mastery: i64::from(self.stored_mastery(store, account).level),
+            prestige: 0,
+            clubs: self.club_count(account),
+            email: self.email_opt_in,
             content: Arc::clone(self.registry.content()),
         }
     }
@@ -338,6 +355,9 @@ impl WorldHost {
             }),
             level: self.highest_level(session),
             mastery: member.map_or(0, |member| i64::from(member.mastery.level)),
+            prestige: self.highest_paragon(session),
+            clubs: member.map_or(0, |member| self.club_count(member.account)),
+            email: self.email_opt_in,
             content: Arc::clone(self.registry.content()),
         }
     }
@@ -400,6 +420,19 @@ impl WorldHost {
         true
     }
 
+    /// Holds in `adventurer` at its join at `now` each cyclic objective trvd holds
+    /// (data/golden_thread.yaml `cyclic`) that it was not held in this cycle, the UTC year
+    /// (INFERRED); whether it held any.
+    pub(super) fn cycles_at_join(&self, adventurer: &mut Adventurer, now: i64) -> bool {
+        let book = Arc::clone(&self.registry.content().activities);
+        let cycle = crate::world::content::year_of(now);
+        let mut held = false;
+        for id in ThreadData::builtin().cyclic_on() {
+            held |= adventurer.hold_cycle(&book, id, (cycle, now)).is_some();
+        }
+        held
+    }
+
     /// The prefab of the world entity `subject` names in `session`'s player's world: a placed
     /// object's, a delve's device's or NPC's (`libretrv_world::delves`), else a spawn's of its
     /// world's entry ([`WorldHost::entry_spawn`], [`spawn_prefab`]).
@@ -457,6 +490,20 @@ impl WorldHost {
         let progress = self.registry.player_progress(session).unwrap_or_default();
         let levels = progress.values().map(|progress| i64::from(progress.level));
         levels.max().unwrap_or(0)
+    }
+
+    /// The highest Paragon level of `session`'s player's classes; 0 out of a world.
+    fn highest_paragon(&self, session: SessionId) -> i64 {
+        let progress = self.registry.player_progress(session).unwrap_or_default();
+        let levels = progress
+            .values()
+            .map(|progress| i64::from(progress.paragon));
+        levels.max().unwrap_or(0)
+    }
+
+    /// The clubs `account` belongs to ([`WorldHost::club_badge`]).
+    fn club_count(&self, account: AccountId) -> i64 {
+        i64::try_from(self.club_badge(account).order.len()).unwrap_or(i64::MAX)
     }
 
     /// `session`'s player's class levels changed: its `classlevel` steps move to its highest.
@@ -663,18 +710,46 @@ impl WorldHost {
         }
     }
 
-    /// Grants `session`'s player the class experience of the completion of `step`
-    /// (data/golden_thread.yaml `experience`), told before the completion (module docs).
+    /// Grants `session`'s player the class experience of the completion of `step`, told before
+    /// the completion (module docs): data/golden_thread.yaml `experience`'s amount where it names
+    /// one, else data/adventures.yaml `experience`'s lair clears at the zone level the player
+    /// stands at ([`WorldHost::adventure_zone`]).
     pub(super) fn step_experience(&mut self, store: &mut Store, session: SessionId, step: &str) {
         let official = ThreadData::builtin().experience_of(step);
-        if official == 0 {
-            return;
-        }
-        let events = self.registry.grant_experience(session, f64::from(official));
+        let events = if official > 0 {
+            self.registry.grant_experience(session, f64::from(official))
+        } else {
+            let book = &self.registry.content().activities;
+            let clears = book.get(step).and_then(|activity| {
+                libretrv_world::adventures::AdventuresData::builtin().clears_of(activity)
+            });
+            let Some(clears) = clears else {
+                return;
+            };
+            let zone = self.adventure_zone(session);
+            self.registry.grant_lair_experience(session, zone, clears)
+        };
         if events.is_empty() {
             warn!(step, "a step's experience went to no player");
         }
         self.route_gains(store, events);
+    }
+
+    /// The zone level `session`'s player's adventures pay experience at: its adventure world's,
+    /// its delve's current tier's (`libretrv_world::delves::births::level`); `None` elsewhere.
+    pub(super) fn adventure_zone(
+        &self,
+        session: SessionId,
+    ) -> Option<libretrv_world::worlds::ZoneLevel> {
+        let world = self.registry.world_of(session)?;
+        let instance = self.registry.instance(world)?;
+        if let Some(tier) = instance.world().tier {
+            return Some(libretrv_world::worlds::ZoneLevel::clamped(i64::from(tier)));
+        }
+        let delve = self.registry.delve(world)?;
+        let depth = u32::try_from(delve.depth()).ok()?;
+        let level = libretrv_world::delves::births::level(depth);
+        Some(libretrv_world::worlds::ZoneLevel::clamped(i64::from(level)))
     }
 
     /// An admin's look at `account`'s golden thread, labelled `label`: its player's live record when
@@ -832,20 +907,38 @@ impl WorldHost {
     }
 
     /// The objectives `progress`, a step of `session`'s player's craft, moves: its recipe's
-    /// `craftingComplete` by the items made, and each profession whose ranks it passed, at its
-    /// rank now (module docs).
+    /// `craftingComplete` by the items made at its station's prefab, its results' `itemacquired`
+    /// (ours: the official's counts crafts, as claims; a result's count each item made), and each
+    /// profession whose ranks it passed, at its rank now (module docs).
     pub(super) fn crafted_objectives(
         &mut self,
         session: SessionId,
         progress: &libretrv_world::crafting::CraftProgress,
     ) {
         if progress.made > 0 {
+            let station = (progress.station)
+                .and_then(|station| self.station_prefab(session, station))
+                .unwrap_or_default();
             let event = Event::Crafted {
                 recipe: &progress.recipe,
-                station: "",
+                station: &station,
                 count: i64::from(progress.made),
             };
             self.adventure_event(session, &event);
+            let content = Arc::clone(self.registry.content());
+            let results = content
+                .recipes
+                .get(&progress.recipe)
+                .map(|r| &r.results[..]);
+            let items: Vec<(String, u32)> = (results.unwrap_or_default().iter())
+                .filter(|result| result.kind == recipe_item_type::PREFAB)
+                .filter(|result| !result.prefab.is_empty())
+                .filter_map(|result| {
+                    let each = u32::try_from(result.count).ok()?;
+                    Some((result.prefab.clone(), each.saturating_mul(progress.made)))
+                })
+                .collect();
+            self.items_acquired(session, &items);
         }
         let Some(skills) = progress.skills else {
             return;

@@ -159,6 +159,16 @@ impl MobSheet {
         sheet
     }
 
+    /// A newborn mob's sheet whose brain never walks, a `turret`'s or an `immobile`'s
+    /// ([`crate::mobs::Stance`]): no walking slow, as its activation holds none (OBSERVED delves
+    /// capture: 118 of 118 turrets' and 10 of 10 NPCs' activations without 0x0E).
+    #[must_use]
+    pub fn standing(ai: &Ai) -> Self {
+        let mut sheet = Self::new(ai);
+        sheet.walk(None);
+        sheet
+    }
+
     /// A newborn minion's sheet, its 0x0E as its birth tells it: the entries `born` of its spawn's
     /// f14 (`walker::mods_told`), which its birth stats hold already, so no stat reads them
     /// (no double count), and its stat 8 `speed`. A walker's slows are its mind's (`walker`).

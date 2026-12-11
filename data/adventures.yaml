@@ -27,12 +27,11 @@ zone_aliases:
   Delve Objective: delve
 
 # The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
-# moves it (ours). A type not listed is accepted and tracked but never progresses in play: tinyquestinstacompleted and
-# upgradepath (tiny quests and the Geodian's paths, which trvd does not run), and a metric with no feed in
-# data/metrics.yaml or whose feed's worlds trvd does not run (5-star dungeons, Battle Royale, tiny quests,
-# the Ring Polisher, hearts, invaders).
+# moves it (ours). A type not listed is accepted and tracked but never progresses in play (`blocked`). The types
+# no install objective uses (the exe's own, FACT: bomberroyale to quickslotmode below) read none of their own fields,
+# so their count is 1 (ours).
 progress:
-  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
+  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items (WorldHost::items_acquired), a craft's results; a completion's claim counts toward the next step, which its state carries", src: "OBSERVED: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; INFERRED loot, crafts and purchases"}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
   npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit)", src: ours}
   itemfished: {hook: "a catch", src: ours}
@@ -66,6 +65,40 @@ progress:
   walk: {hook: "the blocks moved on the ground, told each 10 (Event::Walked)", src: ours}
   challengeCompleted: {hook: "a level of an hourly challenge reached (Event::ChallengeCompleted)", src: ours}
   mount: {hook: "a mount summoned, as mounttype (Event::Mounted)", src: INFERRED}
+  bomberroyale: {hook: "SendTutorialBomberRoyaleShown on the own 0x23A (Event::BomberRoyaleShown)", src: "FACT: the authority's shared slot 29 (FUN_140726560) raises the type's event"}
+  tutorialstory: {hook: "SendTutorialStoryPopupShown on the own 0x23A (Event::TutorialStoryShown)", src: "FACT: shared slot 30 (FUN_140726650)"}
+  classprestigelevel: {hook: "the highest class's Paragon level at each change, the level held at the hold (Event::Prestige)", src: ours}
+  clubMembership: {hook: "the clubs' count at each change of the 0x188 badge, the count held at the hold (Event::Clubs)", src: ours}
+  craft: {hook: "as craftingComplete (Event::Crafted)", src: ours}
+  deconstructlocked: {hook: "a SetDeconstructLocked taken (Event::DeconstructLocked)", src: ours}
+  emailoptinstatus: {hook: "world.email_opt_in, at the join and the hold (Event::EmailOptIn)", src: "ours: trvd keeps no e-mail address"}
+  itemdeconstructed: {hook: "the Loot Collector's take, by the item's prefab and tags, the compost bin's aside (Event::Deconstructed)", src: ours}
+  quickslotmode: {hook: "each SetMode (Event::QuickSlotMode)", src: ours}
+
+# What no trvd system raises, so that the objectives asking for it never progress in play: objective types, counters
+# (data/metrics.yaml feeds none), requestWorld worlds (`<world>` or `<world> <place>`) and the quests a quest step names;
+# each with why (ours). The host's install test checks every non-event objective of the install against `progress`,
+# the feeds and these.
+blocked:
+  types:
+    upgradepath: "the Geodian's upgrade paths, of the Geode caves and Topside, which trvd does not serve"
+    tinyquestinstacompleted: "Tiny Quests are not built (owner 2026-12-11)"
+  metrics:
+    TinyQuestsCompleted: "Tiny Quests are not built (owner 2026-12-11)"
+    ReliquaryCharged: "the Geode's reliquaries are not served"
+    CommunityLeaderboardVote: "Fluxion's community vote (0x802 Vote and OnVote) is not served"
+    TotalUpgrades: "the Ring Polisher's upgrade tree (its station UPGRADE_TREE) is not served"
+    PVPBattleRoyaleDamage: "Bomber Royale is not served"
+    PVPBattleRoyaleGamesWon: "Bomber Royale is not served"
+  worlds:
+    Discovery: "the Geode caves are not served"
+    Adventure adventure2portal_flood: "the Drowned world is not served"
+    Adventure adventure2portal_shadow: "the Shores of the Everdark are not served"
+    Adventure geode_vug: "the Geode Topside's vug is not served"
+  quests:
+    quest_maxuber_fivestar_kraken: "five-star dungeons name no quest yet"
+    quest_maxuber_fivestar_colosseum: "five-star dungeons name no quest yet"
+    quest_invasion_shadow: "the Shadow invasions are not served"
 
 # The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its
 # Adventurine (FACT the claims) and those a recipe makes (the Clubit mint's, FACT the recipes), whose abilities roll 0x226
@@ -159,6 +192,29 @@ events:
       - {prefab: npc/events/2024/december_hub_quest_neon, at: [31, 83, 50], src: ours}
       - {prefab: npc/events/2024/december_hub_quest_spires, at: [41, 83, 52], src: ours}
       - {prefab: npc/events/2024/december_hub_quest_undead, at: [38, 84, 55], src: ours}
+
+# The class experience an adventure pays at its completion where data/golden_thread.yaml's `experience` names no
+# amount (trvd's world host, `golden_thread`): `clears` × its activity's field 11 lair clears at the zone level the
+# player counts, boosted, capped and slowed as a clear is (tuning.yaml `xp`), in the categories listed. The zone is its
+# adventure world's, its delve tier's, else (the hub, a club world) the highest its class level is recommended for
+# (ours). OBSERVED: aw at zone 3 (a clear 276), 552 for an auto daily (f11 1) and 2,760 for an agency adventure (f11
+# 5); aw at zone 7, 15,840 for f11 5 (a clear 1,584 there, where tuning's row is ours); na at zone 1, 1,020 for f11 5
+# (its boosted clear 102); the threads' 68 and 204 at zones 0 and 1. WIKI: the Luminopolis outposts' adventures paid
+# 10 lair clears. Left out: the club categories 2 and 3 (their f11 is club experience, club_progress) and the Geodian
+# Guild (6), whose f11 of 10 nothing observed (UNKNOWN).
+experience:
+  clears: 2.0
+  categories: [5, 8]
+
+# NPCs whose prefab holds no 0x336 that trvd makes givers of another giver prefab's adventures (trvd's world host,
+# `adventures`): the spawn carries that prefab's offer, drawn as a placed giver's, in the full form, and its accept is
+# checked against that prefab's pool. `giver_as` with no row leaves the NPC as its prefab is.
+giver_as:
+  npc/delve/discovery_caverns:
+    giver: npc/delve/adventure_caverns
+    src: "ours (quests plan Q2): the delve's own giver prefab (FACT its 0x336 pool: adv_daily_delve_memento,
+      bannercraft, opencache, useshadowkey) stood in no capture; the discovery NPC, one a tier (OBSERVED 9 of 9, no
+      0x336), stands in its place"
 
 # The day's 24-hour adventure, held at a player's first entry of each game day (from 11:00 UTC) with its crystal's
 # claim paid beside it, while the calendar runs (config world.calendar; ours) (OBSERVED, one own update after

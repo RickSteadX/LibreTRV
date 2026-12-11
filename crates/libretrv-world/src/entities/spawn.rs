@@ -14,7 +14,7 @@ use crate::ability_entities::{
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
-use crate::effects::{MOB_TEAM, PLAYER_TEAM};
+use crate::effects::PLAYER_TEAM;
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
 use crate::mobs::parts::Parts;
@@ -136,7 +136,7 @@ impl Entities {
                         self.tags.insert(id, tags);
                     }
                 }
-                self.team.insert(id, MOB_TEAM);
+                self.team.insert(id, seed.team);
                 let hurt = seed
                     .health
                     .and_then(|now| Vitals::born(now, seed.max_health));

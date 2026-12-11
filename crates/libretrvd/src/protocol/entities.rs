@@ -1433,6 +1433,31 @@ pub fn mob_state_of(entity: u64, states: u64, state: MobState) -> RawMessage {
     brain_state(entity, wires::BEHAVIOUR, states, state)
 }
 
+/// [`mob_state_of`] of a mob whose brain stands, a `turret`'s or an `immobile`'s
+/// (`libretrv_world::mobs::Stance`): its chase takes no walking slow off, as it holds none, and
+/// its idle clears 0x56, as a turret drops its target where it stands (OBSERVED delves capture:
+/// no `npcmovement` in 1,621 updates of the spitsFire turrets, 379 of them with 0x56 and 0x76).
+#[must_use]
+pub fn standing_state(entity: u64, states: u64, state: MobState) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    match state {
+        MobState::Idle => run.push(&brain(0, Some(false))).push_delta(&behaviour(
+            wires::BEHAVIOUR,
+            1,
+            &[],
+            states,
+        )),
+        MobState::Chase { target } => run.push(&brain(target, Some(true))).push_delta(&behaviour(
+            wires::BEHAVIOUR,
+            2,
+            &[2],
+            states,
+        )),
+        other => return mob_state_of(entity, states, other),
+    };
+    entity_update(entity, &[run.bytes()])
+}
+
 /// [`mob_state`] on the state component `wire`, a walking minion's brain's. A `minionMelee`'s map
 /// has no `return` (FACT): it never gives up, and idle is where it lost its target (ours), so that
 /// clears 0x56 as a give-up does.

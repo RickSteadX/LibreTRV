@@ -300,6 +300,8 @@ fn claim(instance: &mut Instance, due: &Due) -> Vec<Outgoing> {
     };
     let takers = state.takers.get(&due.cell).map_or(&[][..], Vec::as_slice);
     let body = body(&format!("{}{name}", data().prefix), takers);
+    let name = name.clone();
+    super::collect::credit(instance, &name, due.at);
     let [x, y, z] = due.cell;
     let pos = BlockPos::new(x, y, z);
     instance.set_bodies.set(pos, Arc::from(body));
@@ -506,6 +508,7 @@ mod tests {
     use libretrv_store::{Store, WorldId, WorldKind};
 
     use super::super::chests::testing::{ALICE, BOB, CAROL, entity, installed, item, put};
+    use super::super::service::SVal;
     use super::super::{DelveData, DelveOrder, hooks};
     use super::*;
     use crate::test_rig::{account, class, flat_hub, palette, registry};
@@ -779,6 +782,92 @@ mod tests {
 
     /// The install's: each coin's items are items, and the powerup's 0x1D8 holds the hookshot's
     /// fuel, the effect the capture saw it give (gap-2-3 §6.2).
+    /// The loot objective (`collect`): a tier whose path wants 5 crystals a player, its three
+    /// players each wholly present (no span yet): 15. Alice's small coin makes its f3 node 1/15,
+    /// her large one 16/15 and met, the objective with it; Bob's claim after that leaves the met
+    /// node as it was.
+    #[test]
+    fn claimed_coins_fill_the_loot_objective() {
+        use super::super::path;
+        use super::super::plan::{self, Objective};
+        let (_store, mut registry, world) = world();
+        let t0 = Instant::now();
+        registry.set_wall_clock(t0, TUESDAY_MS);
+        let (y, feet) = (32, 32.0);
+        let instance = registry.instance_mut(world).unwrap();
+        let data = &DelveData::builtin().plan;
+        let delve = instance.delve_mut().unwrap();
+        let mut made = delve.plans_mut().get(data, 0).clone();
+        made.objective = Objective::Loot {
+            key: "crystals".into(),
+            name: "$DelveRequirement_Goal_Crystals".into(),
+            per_player: 5,
+        };
+        delve.plans_mut().set(data, made.clone());
+        let state = delve.service_mut().state_mut();
+        state.requirement = Some(plan::requirement(data, &made));
+        (state.scalars.index, state.scalars.path_phase) = (0, true);
+        delve.coins.place([10, y, 10], "delve_crystal_small");
+        delve.coins.place([14, y, 10], "delve_crystal_large");
+        let node = |registry: &Registry| {
+            let state = registry
+                .instance(world)
+                .unwrap()
+                .delve()
+                .unwrap()
+                .service()
+                .state();
+            let tree = state.requirement.clone().unwrap();
+            let loot = tree
+                .children
+                .into_iter()
+                .find(|child| child.key == "loot")
+                .unwrap();
+            let field = |n: u64| {
+                loot.fields
+                    .iter()
+                    .find(|(at, _)| *at == n)
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            (field(3), field(4), field(5))
+        };
+        let met = |registry: &Registry| path::objective_met(registry.instance(world).unwrap(), 0);
+        // The tier start's node: f1 its target until the first credit or heartbeat.
+        assert_eq!(
+            node(&registry),
+            (SVal::Bool(false), SVal::Int(5), SVal::Int(0))
+        );
+        let on = |[x0, z0, x1, z1]: [f32; 4]| [[x0, feet, z0], [x1, feet, z1]];
+
+        walk(&mut registry, world, ALICE, on([8.5, 10.5, 10.5, 10.5]), t0);
+        assert_eq!(
+            node(&registry),
+            (SVal::Bool(false), SVal::Int(15), SVal::Int(1))
+        );
+        assert!(!met(&registry));
+        let t1 = t0 + Duration::from_secs(1);
+        walk(
+            &mut registry,
+            world,
+            ALICE,
+            on([12.5, 10.5, 14.5, 10.5]),
+            t1,
+        );
+        assert_eq!(
+            node(&registry),
+            (SVal::Bool(true), SVal::Int(15), SVal::Int(16))
+        );
+        assert!(met(&registry));
+        let t2 = t1 + Duration::from_secs(1);
+        walk(&mut registry, world, BOB, on([12.5, 10.5, 14.5, 10.5]), t2);
+        assert_eq!(
+            node(&registry),
+            (SVal::Bool(true), SVal::Int(15), SVal::Int(16))
+        );
+    }
+
     #[test]
     fn the_coins_items_and_powerup_are_the_installs() {
         let Some(content) = installed() else {

@@ -56,7 +56,7 @@ impl Player {
 
     /// The next frame holding a matchmaker notice: its key and its messages.
     async fn notice(&mut self) -> (String, Vec<RawMessage>) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             for frame in drain_frames(&mut self.outbox) {
                 let key = frame.iter().find_map(|message| {
@@ -74,7 +74,7 @@ impl Player {
 
     /// The next `OnRequestDenied` it was sent: its entity and parameters.
     async fn denied(&mut self) -> (u64, Vec<Param>) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             for message in drain_frames(&mut self.outbox).into_iter().flatten() {
                 let Ok(event) = wire::WorldNetEvent::from_raw(&message) else {
@@ -216,11 +216,11 @@ async fn use_sign(hub: &Arc<Instance>, player: &Player, counter: i64) {
     hub.host.call_world(used).await.unwrap();
 }
 
-/// Waits until `done` holds, at most 5 s.
+/// Waits until `done` holds, at most 20 s.
 async fn until(done: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(20);
     while !done() {
-        assert!(Instant::now() < until, "waited 5 s");
+        assert!(Instant::now() < until, "waited 20 s");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

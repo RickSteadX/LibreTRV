@@ -941,7 +941,6 @@ pub struct Dungeons {
     pub portal_reach: f32,
     pub interact_reach: f32,
     pub cells_budget: usize,
-    pub skull_waves: [usize; 2],
     pub skull_reach: i32,
 }
 

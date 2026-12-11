@@ -5274,6 +5274,24 @@ impl Registry {
         events
     }
 
+    /// `times` lair clears' class experience for `session`'s player at `zone` (an adventure's
+    /// completion, data/adventures.yaml `experience`; `Sim::lair_experience`), with a level up's
+    /// new stats; nothing for a player in no world.
+    pub fn grant_lair_experience(
+        &mut self,
+        session: SessionId,
+        zone: Option<crate::worlds::ZoneLevel>,
+        times: f64,
+    ) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let mut events = instance.sim.lair_experience(session, zone, times);
+        let restat = self.restat_level_ups(&events);
+        events.extend(restat);
+        events
+    }
+
     /// Sets `session`'s player's progress in `class` (an admin's change, trvd's `xp.grant` and
     /// `level.set`; [`crate::progress::ProgressChange`]).
     ///

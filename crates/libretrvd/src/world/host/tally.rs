@@ -865,9 +865,24 @@ impl WorldHost {
         session: SessionId,
         log: &[libretrv_world::deconstruct::RecordChange],
     ) {
+        let content = Arc::clone(self.registry.content());
         for record in log.iter().filter_map(|(_, record)| record.as_ref()) {
             let count = i64::from(record.count);
             let composted = record.kind == upgrade_station::COMPOST_DECONSTRUCTOR;
+            // The Loot Collector's take moves `itemdeconstructed` (ours: the compost bin's not).
+            if !composted {
+                let prefab = &record.item.prefab;
+                let tags = content
+                    .items
+                    .get(prefab)
+                    .map_or(&[][..], |def| &def.tags[..]);
+                let taken = libretrv_world::adventures::Event::Deconstructed {
+                    prefab,
+                    count,
+                    tags,
+                };
+                self.adventure_event(session, &taken);
+            }
             let feed = if composted {
                 Feed::Composted
             } else {
@@ -900,21 +915,23 @@ impl WorldHost {
         }
     }
 
-    /// Counts a quest chest of `role` that credited `session`'s player.
+    /// Counts a quest chest of `role` that credited `session`'s player: its use, and a delve
+    /// tier's end, which leaves no chest, on the counters too. Any other chest's quest was counted
+    /// at its end ([`WorldHost::count_quest`]).
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
-        // A vault ends no quest (data/metrics.yaml's QuestsCompleted); a chest names no quest. A
-        // delve tier's quest was credited at its boss's death, by name (`adventures`).
-        if role != ChestRole::Vault && role != ChestRole::DelveTier {
-            let world = self.registry.world_of(session);
-            let world = world.and_then(|world| self.registry.instance(world));
-            let zone = world
-                .and_then(|world| world.world().tier)
-                .map_or(0, i64::from);
-            let quest = libretrv_world::adventures::Event::Quest { name: None, zone };
-            self.adventure_event(session, &quest);
+        if role == ChestRole::DelveTier {
+            self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         }
-        self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         self.count_chest_role(session, role);
+    }
+
+    /// Counts a world quest that ended for `session`'s player by the role of the chest it left,
+    /// `chest` (libretrv_world's `QuestCompleted`; OBSERVED, QuestsCompleted moves in the end's
+    /// frame, na c6 fr1274); a vault is no quest's (data/metrics.yaml's QuestsCompleted).
+    pub(super) fn count_quest(&mut self, session: SessionId, chest: Option<ChestRole>) {
+        if let Some(role) = chest {
+            self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
+        }
     }
 
     /// Counts an upgrade of a piece of gear, not a gem, that `session`'s player made at a station.
@@ -995,6 +1012,12 @@ impl WorldHost {
             }
             tally.set_class_paragon();
         }
+        // Its `classprestigelevel` objectives read its highest class's Paragon level (ours).
+        let level = progress.values().map(|p| i64::from(p.paragon)).max();
+        let prestige = libretrv_world::adventures::Event::Prestige {
+            level: level.unwrap_or(0),
+        };
+        self.adventure_event(session, &prestige);
     }
 
     /// Counts a Shadow Tower floor of floor set `set` cleared at `difficulty` by `session`'s
@@ -1019,7 +1042,7 @@ impl WorldHost {
         for (session, act) in self.registry.take_acts() {
             match act {
                 Act::Gained(prefab, n) => {
-                    self.adventure_gained(session, &prefab, n);
+                    self.adventure_gained(session, &prefab, n, true);
                     let n = n.into();
                     self.feed(session, Feed::ItemGained, n, |c| {
                         c.item.as_ref() == Some(&prefab)

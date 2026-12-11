@@ -96,13 +96,7 @@ impl WorldHost {
             Ok(gave) => gave,
             Err(reason) => return debug!(?reason, "a PvP match's claims not paid"),
         };
-        let paid = gave.update.is_some();
+        // What reached the bag moved the adventures in the give (`WorldHost::items_acquired`).
         self.tell_gave(account, gave);
-        // What reached the bag moves the adventures, as loot does.
-        let items = keys.iter().filter_map(|key| content.claims.get(key));
-        let items: Vec<(String, u32)> = items.flat_map(|claim| claim.items.clone()).collect();
-        for (item, count) in items.into_iter().filter(|_| paid) {
-            self.adventure_gained(session, &item, count);
-        }
     }
 }

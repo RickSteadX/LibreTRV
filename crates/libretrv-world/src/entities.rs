@@ -246,6 +246,13 @@ impl Entities {
         self.team.get(&id).copied().unwrap_or(PLAYER_TEAM)
     }
 
+    /// Whether `id` is a creature on the players' side, 0x0C f1 [`PLAYER_TEAM`]: a delve's NPC
+    /// ([`crate::mobs::MobSeed::team`]; FACT its prefab's team, every `npc/delve` NPC's). No hit
+    /// lands on it and no chain counts it a foe (`Sim::landing`, `Sim::hostile`).
+    pub(crate) fn players_side(&self, id: EntityId) -> bool {
+        self.brain.contains_key(&id) && self.team.get(&id) == Some(&PLAYER_TEAM)
+    }
+
     /// Whether `id` died: it has vitals and they are no longer above 0.
     pub(crate) fn dead(&self, id: EntityId) -> bool {
         self.vitals.get(&id).is_some_and(|vitals| !vitals.alive())

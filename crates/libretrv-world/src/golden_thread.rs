@@ -66,6 +66,36 @@ pub struct ThreadData {
     pub hub_npcs: Vec<HubNpc>,
     /// The prefabs whose interaction stands unanswered.
     pub unanswered: Vec<String>,
+    /// Threads the install gives no order, run from this file's order while on.
+    #[serde(default)]
+    pub made_threads: BTreeMap<String, MadeThread>,
+    /// Objectives held once a cycle.
+    #[serde(default)]
+    pub cyclic: Vec<Cyclic>,
+}
+
+/// A row of `made_threads`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MadeThread {
+    /// Whether trvd runs it.
+    pub on: bool,
+    /// Its steps in order.
+    pub steps: Vec<String>,
+    /// Its source mark.
+    pub src: String,
+}
+
+/// A row of `cyclic`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cyclic {
+    /// The objective.
+    pub id: String,
+    /// Whether trvd holds it.
+    pub on: bool,
+    /// Its source mark.
+    pub src: String,
 }
 
 /// A row of `experience`.
@@ -111,9 +141,38 @@ impl ThreadData {
     #[must_use]
     pub fn builtin() -> &'static Self {
         static DATA: LazyLock<ThreadData> = LazyLock::new(|| {
-            serde_norway::from_str(GOLDEN_THREAD_YAML).expect("data/golden_thread.yaml")
+            let mut data: ThreadData =
+                serde_norway::from_str(GOLDEN_THREAD_YAML).expect("data/golden_thread.yaml");
+            // A made thread that is on runs as a listed one does.
+            let made = data.made_threads.iter().filter(|(_, made)| made.on);
+            let made: Vec<String> = made.map(|(name, _)| name.clone()).collect();
+            for name in made {
+                if !data.runs(&name) {
+                    data.threads.push(name);
+                }
+            }
+            data
         });
         &DATA
+    }
+
+    /// `book` with this file's made threads that are on among its threads, each whose steps the
+    /// book holds all of (`made_threads`); a thread the install orders itself keeps its order.
+    #[must_use]
+    pub fn with_made_threads(&self, mut book: Activities) -> Activities {
+        for (name, made) in &self.made_threads {
+            let known = made.steps.iter().all(|step| book.get(step).is_some());
+            if made.on && known && !book.threads.contains_key(name) {
+                book.threads.insert(name.clone(), made.steps.clone());
+            }
+        }
+        book
+    }
+
+    /// The cyclic objectives trvd holds (`cyclic`).
+    pub fn cyclic_on(&self) -> impl Iterator<Item = &str> {
+        let on = self.cyclic.iter().filter(|row| row.on);
+        on.map(|row| row.id.as_str())
     }
 
     /// The official class experience of `step`'s completion; 0 for none.
@@ -310,20 +369,49 @@ impl Adventurer {
         Some(held)
     }
 
+    /// Holds the cyclic objective `id` for `cycle` at `now` from no giver (`cyclic`): unless it was
+    /// held in that cycle already, its completion of an earlier cycle is forgotten and it is held
+    /// anew, its cycle kept (0x23A f13). The objective held; `None` when it was held in `cycle`
+    /// or the book lacks it.
+    pub fn hold_cycle(
+        &mut self,
+        book: &Activities,
+        id: &str,
+        (cycle, now): (i64, i64),
+    ) -> Option<Held> {
+        if self.cycles.get(id) == Some(&cycle) || book.get(id).is_none() {
+            return None;
+        }
+        self.completed
+            .retain(|done, _| !done.eq_ignore_ascii_case(id));
+        let held = self.hold_step(book, id, now, &|_| 0)?;
+        self.cycles.insert(id.to_owned(), cycle);
+        Some(held)
+    }
+
     /// Moves the tracker off a step of a hidden thread, which the client cannot track (FACT
     /// `FUN_1402dd740`, `FUN_140723760`): to the tracked thread's held step, else to none. Whether
     /// it moved.
     pub fn untrack_hidden(&mut self, book: &Activities, data: &ThreadData) -> bool {
-        if !data.hides(book, &self.tracked) {
+        if !self.hidden(book, data, &self.tracked) {
             return false;
         }
         let of_tracked = |id: &str| {
             let thread = book.thread_of(id).map(|(thread, _)| thread);
             thread.is_some_and(|thread| thread.eq_ignore_ascii_case(&data.tracked))
         };
-        let step = (self.held.iter()).find(|held| !held.done && of_tracked(&held.id));
+        let shown = |held: &&Held| !held.done && !self.hidden(book, data, &held.id);
+        let step = (self.held.iter()).find(|held| shown(held) && of_tracked(&held.id));
         self.tracked = step.map(|held| held.id.clone()).unwrap_or_default();
         true
+    }
+
+    /// Whether its held state `id` is hidden (base f1): as the player's `SetHidden` last set it,
+    /// else as `data` hides its thread ([`ThreadData::hides`]).
+    #[must_use]
+    pub fn hidden(&self, book: &Activities, data: &ThreadData, id: &str) -> bool {
+        let set = self.get(id).and_then(|held| held.hidden);
+        set.unwrap_or_else(|| data.hides(book, id))
     }
 
     /// The held steps `data` completes as soon as held, not yet completed.
@@ -652,6 +740,7 @@ mod tests {
             prefab: "item/crafting/bulb_sun",
             count,
             tags: &[],
+            looted: true,
         };
         assert!(act(&mut me, bulbs(2)).is_empty());
         assert_eq!(act(&mut me, bulbs(1)), [id(3)]);

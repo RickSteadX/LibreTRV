@@ -23,12 +23,18 @@
 //!   prefab's duration is set to the longer of the two cooldowns, and a shorter one starts it as
 //!   much before now, so that its end, the client's from the start it is told, is the cooldown's
 //!   end. It goes at the form's end too.
+//! - A look whose skeleton has no `AP_flag` has nowhere to hang its rider's banner, which the
+//!   client would leave at the model's origin, so its polymorph hides the banner's slot while it
+//!   holds ([`ConveyanceForms::hide_banners`],
+//!   [`libretrv_content::tables::POLYMORPH_BANNER_HIDE`]); every player polymorph's skeleton has
+//!   the bone (FACT, the install).
 //! - The host (`libretrvd`'s world host) starts and ends the form; the engine holds its effects
 //!   ([`crate::Registry::form_effects`]) and its forced cooldown
 //!   ([`crate::Registry::force_cooldown`]).
 
 use std::sync::LazyLock;
 
+use libretrv_content::granny::{GrannyFile, Skeleton};
 use libretrv_content::tables::{
     AbilityUses, EffectDetail, Modifier, Polymorph, Prefabs, ThrowPoint, ThrowPoints, prefab_key,
 };
@@ -54,6 +60,10 @@ pub const BASIC_ABILITY: usize = 17;
 
 /// The stat a form's `ground_speed` sets, MovementSpeed (FACT, the 0x0E stat list).
 pub const MOVEMENT_SPEED: i64 = 8;
+
+/// The bone a player's banner hangs at (FACT `FUN_1407c0df0`), which a form's look lacking it
+/// hides ([`ConveyanceForms::hide_banners`]).
+pub const BANNER_BONE: &str = "AP_flag";
 
 /// How far over where a form's bullet will land its marker stands: the Worldender's reticle
 /// draws 0.95 below its entity (FACT, its 0x2C f3), and the Shadow Tower's stood 1 over the floor
@@ -335,6 +345,27 @@ impl ConveyanceForms {
         }
     }
 
+    /// Each row's polymorph in `prefabs`, as [`ConveyanceForms::apply`] wrote it, hiding its
+    /// rider's banner when its look's skeleton, read from `install`, has no [`BANNER_BONE`]: the
+    /// client hangs a banner there and, without it, leaves it at the model's origin (FACT
+    /// `FUN_1407c0df0`, `FUN_14053afe0`; [`libretrv_content::tables::POLYMORPH_BANNER_HIDE`]).
+    /// A skeleton that cannot be read leaves the banner as it is, with a warning.
+    pub fn hide_banners(&self, install: &libretrv_content::Install, prefabs: &mut Prefabs) {
+        for row in &self.forms {
+            let detail = (prefabs.get_mut(&row.form.polymorph))
+                .and_then(|prefab| Some(&mut prefab.effect.as_mut()?.detail));
+            let Some(EffectDetail::Polymorph(look)) = detail else {
+                continue;
+            };
+            match has_bone(install, &look.skeleton, BANNER_BONE) {
+                Ok(holds) => look.banner_hidden = !holds,
+                Err(error) => {
+                    warn!(form = %row.key, skeleton = %look.skeleton, %error, "a conveyance form's skeleton could not be read; its banner shown");
+                }
+            }
+        }
+    }
+
     /// The prefabs the rows need loaded: each polymorph, look, no-ride, scale, bullet, marker and
     /// cooldown effect.
     pub fn roots(&self) -> impl Iterator<Item = String> + '_ {
@@ -418,6 +449,18 @@ impl ConveyanceForms {
             }
         }
     }
+}
+
+/// Whether the skeleton file `skeleton` of `install`'s models holds the bone `bone`.
+fn has_bone(
+    install: &libretrv_content::Install,
+    skeleton: &str,
+    bone: &str,
+) -> Result<bool, String> {
+    let data = (install.read(&format!("models/{skeleton}"))).map_err(|e| e.to_string())?;
+    let file = GrannyFile::parse(&data).map_err(|e| e.to_string())?;
+    let skeleton = Skeleton::read(&file).map_err(|e| e.to_string())?;
+    Ok(skeleton.bone(bone).is_some())
 }
 
 impl ConveyanceForm {

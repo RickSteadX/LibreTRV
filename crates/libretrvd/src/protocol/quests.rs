@@ -70,18 +70,26 @@ const TAG: &str = "assaultquest";
 
 const IN_SCHEMA: &str = "the quest's fields are in the component schema, of their types";
 
+/// What a room's totem's quest shows ([`quest_spawn`]): its name (0xC0 f21, OBSERVED on the
+/// official quests; [`libretrv_world::world_quests`]), its waves' mobs' prefabs and a Pinnacle's
+/// text and region.
+#[derive(Debug, Clone, Copy)]
+pub struct Assaulted<'a> {
+    /// Its name.
+    pub name: Option<&'a str>,
+    /// Its waves' mobs' prefabs.
+    pub waves: &'a [Vec<String>],
+    /// A Pinnacle's text and region.
+    pub titan: Option<&'a FloorQuest>,
+}
+
 /// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: the quest of the totem at the cell
-/// `at`, of the prefab `trigger`, with its `waves`' mobs' prefabs, not started, its parts in the
-/// official order (ours what is left out: the client's check reads none, FACT `FUN_14082d200`); a
-/// Pinnacle's region a box over its arena (OBSERVED 103-463 capture, 6 of 6).
+/// `at`, of the prefab `trigger`, as `shown`, not started, its parts in the official order (ours
+/// what is left out: the client's check reads none, FACT `FUN_14082d200`); a Pinnacle's region a
+/// box over its arena (OBSERVED 103-463 capture, 6 of 6).
 #[must_use]
-pub fn quest_spawn(
-    quest: u64,
-    trigger: &str,
-    at: [i32; 3],
-    waves: &[Vec<String>],
-    titan: Option<&FloorQuest>,
-) -> RawMessage {
+pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], shown: &Assaulted<'_>) -> RawMessage {
+    let Assaulted { name, waves, titan } = *shown;
     let own = encode_sections(&[Object {
         fields: vec![
             Field {
@@ -114,6 +122,11 @@ pub fn quest_spawn(
         }
     };
     controller.set(9, Val::Obj(region)).expect(IN_SCHEMA);
+    if let Some(name) = name {
+        controller
+            .set(21, Val::Str(name.to_owned()))
+            .expect(IN_SCHEMA);
+    }
     let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.cast_signed());
     entity
         .push_raw(0x00, own)
@@ -547,8 +560,9 @@ fn portal_kind(spot: Spot) -> i64 {
 /// quest spawns): its own 0x00, the transform at its cell, 0xC0, 0xC2, 0x0C and, but for a lesser
 /// boss's, 0x180 (its marker named once it ended), 0x266 (the dungeon's map record, OBSERVED), then
 /// 0x1A8 and, with quest portals, 0x17E. An ended quest is spawned ended, as the official server's
-/// spawn after an end (OBSERVED). Ours what is left out: 0xC0 f9 f5, f21 and f23 (its tiny quest
-/// offer, which trvd does not build), 0xC2's minions, 0xD4 and 0x1A8 f0.
+/// spawn after an end (OBSERVED). 0xC0 f21 is its name, where it has one (OBSERVED, every official
+/// quest; [`libretrv_world::world_quests`]). Ours what is left out: 0xC0 f9 f5 and f23 (its tiny
+/// quest offer, which trvd does not build), 0xC2's minions, 0xD4 and 0x1A8 f0.
 ///
 /// A spot's Cursed Skulls' quest, of the totem prefab `trigger`, holds the assault (0xEE) in place
 /// of 0xC2 and its tag (0xD4) after 0x0C (OBSERVED, all 122 skull quest spawns), ended with no
@@ -590,7 +604,8 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
         (15, Val::Str(HEART_MARKER.to_owned())),
         (16, Val::Str(HEART_MARKER.to_owned())),
     ];
-    for (num, value) in fields {
+    let name = quest.name.iter().map(|name| (21, Val::Str(name.clone())));
+    for (num, value) in fields.into_iter().chain(name) {
         controller.set(num, value).expect(IN_SCHEMA);
     }
     let objective = match &quest.objective {

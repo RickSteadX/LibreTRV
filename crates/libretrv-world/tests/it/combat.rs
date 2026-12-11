@@ -1515,3 +1515,154 @@ fn a_players_swing_is_placed_at_its_drawn_scale_and_meets_each_mobs_capsule() {
         assert_eq!(hit.collect::<Vec<_>>(), [mob], "the mob of radius {radius}");
     }
 }
+
+/// A creature on the players' side whose brain is `immobile`, a delve's NPC (FACT: every
+/// `npc/delve` NPC's prefab, team 1, `immobile`), takes no player's swing, ability or shot and no
+/// target, and never moves, turns or attacks; a `turret` stands where it is born with no target,
+/// takes Alice, turns to her and swings from where it stands, and gives up there, never
+/// stepping (FACT `FUN_14074f4a0`, `FUN_140619360`; OBSERVED delves capture).
+#[test]
+fn an_npc_on_the_players_side_is_never_fought_and_a_turret_only_turns() {
+    use libretrv_world::MobState;
+    use libretrv_world::mobs::{MobKind, Stance};
+    type Seen = Vec<(WorldEvent, Option<[f32; 3]>)>;
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    let alice = joined_entity(&t.join(1, alice), 1);
+    let mut now = Instant::now();
+    // What the events tell of `id`, with the velocity of a motion: where it heads, its turns, its
+    // states, its swings and hits.
+    let about = |event: &WorldEvent, id: EntityId| match event {
+        WorldEvent::MobMoved { mob, velocity, .. }
+        | WorldEvent::MobSteered { mob, velocity, .. }
+        | WorldEvent::MobPosition { mob, velocity, .. }
+        | WorldEvent::MobVelocity { mob, velocity } => (*mob == id).then_some(Some(*velocity)),
+        WorldEvent::MobTurned { mob, .. }
+        | WorldEvent::MobState { mob, .. }
+        | WorldEvent::MobAttack { mob, .. }
+        | WorldEvent::MobHit { mob, .. }
+        | WorldEvent::MobRemoved { mob, .. } => (*mob == id).then_some(None),
+        _ => None,
+    };
+    let run = |t: &mut Harness, now: &mut Instant, id: EntityId, secs: u32| -> Seen {
+        let mut seen = Vec::new();
+        for _ in 0..secs * 25 {
+            *now += TICK;
+            let events = to(&t.registry.tick(*now), 1);
+            let told = events
+                .iter()
+                .filter_map(|event| Some((event.clone(), about(event, id)?)));
+            seen.extend(told);
+        }
+        seen
+    };
+    // It never steps, nor is it told to.
+    let still = |seen: &Seen| {
+        let flat = |v: [f32; 3]| v[0] == 0.0 && v[2] == 0.0;
+        seen.iter().all(|(_, velocity)| velocity.is_none_or(flat))
+    };
+    let any = |seen: &Seen, what: &dyn Fn(&WorldEvent) -> bool| seen.iter().any(|(e, _)| what(e));
+    let acts = |e: &WorldEvent| {
+        matches!(
+            e,
+            WorldEvent::MobTurned { .. }
+                | WorldEvent::MobState { .. }
+                | WorldEvent::MobAttack { .. }
+                | WorldEvent::MobHit { .. }
+                | WorldEvent::MobRemoved { .. }
+        )
+    };
+    let mut npc = mob("npc", HEALTH);
+    (npc.stance, npc.team) = (Stance::Immobile, 1);
+    let born = t.registry.spawn_mobs(SessionId(1), npc, 1, now).unwrap();
+    let (npc, at) = (born.mobs[0].entity, born.mobs[0].position);
+    assert_eq!(
+        (born.mobs[0].stance, born.mobs[0].team),
+        (Stance::Immobile, 1)
+    );
+    step(&mut t, 1, [at[0] - 1.5, at[1], at[2]]);
+    let east = std::f32::consts::FRAC_PI_2;
+    let shot = Strike::Shot {
+        origin: [at[0] - 1.5, at[1] + 1.5, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    for strike in [Strike::Swing { yaw: Some(east) }, Strike::Ability, shot] {
+        let blow = flat_hit(1_000_000);
+        let struck = t
+            .registry
+            .strike(SessionId(1), strike, Some(&blow), now, &everyone);
+        let struck = struck.unwrap();
+        let told = to(&struck.events, 1);
+        assert!(
+            struck.hits == 0 && told.iter().all(|e| about(e, npc).is_none()),
+            "{told:?}"
+        );
+    }
+    let beside = run(&mut t, &mut now, npc, 10);
+    assert!(still(&beside) && !any(&beside, &acts), "{beside:?}");
+    t.registry.despawn_mobs(SessionId(1), now).unwrap();
+    // A turret whose gate reaches 4: with Alice far it neither wanders nor turns.
+    let kind = MobKind {
+        attack: libretrv_world::MobAttack::Melee,
+        bounds: libretrv_world::mobs::MOB_BOUNDS,
+        gravity: libretrv_world::mobs::MOB_GRAVITY,
+        reach: 4.0,
+        moves: Vec::new(),
+        plan: None,
+        zone_plan: None,
+        prefab: Arc::default(),
+        body: None,
+        hit: None,
+        walks: true,
+        stance: Stance::Turret,
+    };
+    let turret = mob("turret", HEALTH).with_kind(&kind);
+    assert!(!turret.walks);
+    let born = t.registry.spawn_mobs(SessionId(1), turret, 1, now).unwrap();
+    let (turret, at, yaw) = (born.mobs[0].entity, born.mobs[0].position, born.mobs[0].yaw);
+    step(&mut t, 1, [at[0] + 40.0, at[1], at[2]]);
+    let alone = run(&mut t, &mut now, turret, 6);
+    assert!(still(&alone) && !any(&alone, &acts), "{alone:?}");
+    // Behind it within its reach, it takes her, turns to her and swings, never stepping.
+    let behind = yaw + std::f32::consts::PI;
+    step(
+        &mut t,
+        1,
+        [
+            at[0] + 2.7 * behind.sin(),
+            at[1],
+            at[2] + 2.7 * behind.cos(),
+        ],
+    );
+    let near = run(&mut t, &mut now, turret, 3);
+    let chase = MobState::Chase { target: alice };
+    let turned = |e: &WorldEvent| match e {
+        WorldEvent::MobTurned { yaw, .. } | WorldEvent::MobMoved { yaw, .. } => {
+            let off = (yaw - behind).rem_euclid(std::f32::consts::TAU);
+            off.min(std::f32::consts::TAU - off) < 0.2
+        }
+        _ => false,
+    };
+    assert!(any(
+        &near,
+        &|e| matches!(e, WorldEvent::MobState { state, .. } if *state == chase)
+    ));
+    assert!(
+        any(&near, &|e| matches!(e, WorldEvent::MobAttack { .. })),
+        "{near:?}"
+    );
+    assert!(any(&near, &turned) && still(&near), "{near:?}");
+    // Beyond its reach it faces her where it stands, then gives up there: no walk home.
+    step(&mut t, 1, [at[0] - 9.0, at[1], at[2]]);
+    let far = run(&mut t, &mut now, turret, 8);
+    let told = |e: &WorldEvent| match e {
+        WorldEvent::MobState { state, .. } => Some(*state),
+        _ => None,
+    };
+    let idle = |e: &WorldEvent| told(e) == Some(MobState::Idle);
+    let gave_up = |e: &WorldEvent| told(e) == Some(MobState::GiveUp);
+    assert!(
+        any(&far, &idle) && !any(&far, &gave_up) && still(&far),
+        "{far:?}"
+    );
+}

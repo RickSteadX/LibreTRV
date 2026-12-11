@@ -190,8 +190,8 @@ pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
 pub use effects::{LOOT_MODIFIER_COMPONENT, LootModifier};
 pub use effects::{
-    POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES, POLYMORPH_WEAPON_HIDE,
-    Polymorph, StepSounds,
+    POLYMORPH_BANNER_HIDE, POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES,
+    POLYMORPH_WEAPON_HIDE, Polymorph, StepSounds,
 };
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{RANDOM_LISTENER_COMPONENT, USE_TRIGGER_COMPONENT, UseTrigger};

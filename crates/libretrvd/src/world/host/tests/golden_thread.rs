@@ -317,8 +317,9 @@ fn base_f1(body: &[u8]) -> Vec<(String, i64)> {
 /// place in the Quests window: a new player's entry shows it with base f1 = 1 beside the hub step
 /// without it, so the client draws no card for it and never tracks it (FACT `FUN_1401ac750`,
 /// `FUN_1402dd740`). Before, it went without f1 and showed as a card with no title and "OBJECTIVE
-/// COMPLETED!" over its reward. A record left tracking it (the client's pick, or that card's Show)
-/// enters tracking the golden thread's step again.
+/// COMPLETED!" over its reward. A track of it answers f9 "" (FACT `FUN_140726ba0`, not hidden), and
+/// a record left tracking it (written before that rule) enters tracking the golden thread's step
+/// again.
 #[test]
 fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
     const SHOES: &str = "golden_thread_hidden_craft_shoes";
@@ -349,6 +350,11 @@ fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
 
     f.host.track_objective(&mut f.store, SessionId(1), SHOES);
     drain(&mut to_alice);
+    let member = f.host.members.get_mut(&SessionId(1)).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    assert!(record.tracked.is_empty());
+    record.tracked = SHOES.into();
+    member.adventures_moved = true;
     f.host.leave(&mut f.store, SessionId(1));
     f.join_seat(2, alice, 43, Seat::Puppet { visible: true });
     let shown = f.host.objectives_shown(SessionId(2)).unwrap();
@@ -619,4 +625,87 @@ fn a_repeating_objective_is_available_again_the_day_after_and_a_one_shot_one_nev
     assert_eq!(holds("quest"), done);
     assert_eq!(holds("agency_endless"), done);
     assert_eq!(holds("never_done"), again);
+}
+
+/// A made thread (data/golden_thread.yaml `made_threads`, the Corruxion intro) runs as an
+/// install's: held at the join from its first step, its next step held at each completion; a
+/// cyclic objective (`cyclic`, the Celestial's) is held at the join with its cycle in 0x23A f13,
+/// stays done for the rest of its cycle and is held again in the next.
+#[test]
+fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
+    use libretrv_world::adventures::Event;
+    use libretrv_world::golden_thread::ThreadData;
+
+    const PIZZA: &str = "npc/hub/pizza_scriptable_01";
+    const CORRUXION: &str = "npc/merchant_dragonchaos";
+    const CELESTIAL: &str = "npc/chloromancer_progression_hub";
+    const CYCLIC: &str = "event_celestial_cyclic";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let step = |id: &str, kind: &str, target: &str| Activity {
+        id: id.into(),
+        category: 1,
+        objective: Objective {
+            kind: kind.into(),
+            count: 1,
+            targets: vec![target.into()],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    for activity in [
+        step("event_corruption_00", "adventurecompleted", HIGHLANDS_STEP),
+        step("event_corruption_01", "interacted", PIZZA),
+        step("event_corruption_02", "interacted", CORRUXION),
+        step(CYCLIC, "interacted", CELESTIAL),
+    ] {
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    content.activities = Arc::new(ThreadData::builtin().with_made_threads(book));
+    let (mut f, alice) = new_player_in(content);
+    // 2026-12-06 10:00 UTC.
+    let december = 1_796_551_200_000;
+    f.host.registry.set_wall_clock(Instant::now(), december);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let session = SessionId(1);
+    let holds = |f: &Fixture, id: &str| {
+        let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+        adventurer.get(id).is_some_and(|held| !held.done)
+    };
+    assert!(holds(&f, "event_corruption_00"));
+    assert!(holds(&f, CYCLIC));
+    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2026));
+    let shown = f.host.objectives_shown(session).unwrap();
+    let doc = binfab::parse_sections_delta(&shown);
+    assert!(doc.is_complete(), "{doc}");
+    assert!(doc.root().unwrap().get(13).is_some() && doc.root().unwrap().get(14).is_some());
+
+    let completed = Event::Completed {
+        id: HIGHLANDS_STEP,
+        category: 1,
+    };
+    f.host.adventure_event(session, &completed);
+    f.host.follow_adventures(&mut f.store);
+    assert!(holds(&f, "event_corruption_01"));
+    for prefab in [PIZZA, CORRUXION, CELESTIAL] {
+        f.host
+            .adventure_event(session, &Event::Interacted { prefab });
+        f.host.follow_adventures(&mut f.store);
+    }
+    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(adventurer.reached("event_corruption_02") && adventurer.reached(CYCLIC));
+
+    // The same year: still done. The next year: held again.
+    f.host.leave(&mut f.store, session);
+    let (_to_alice, _) = f.join(1, alice, 41);
+    assert!(!holds(&f, CYCLIC));
+    f.host.leave(&mut f.store, session);
+    let next_year = december + 40 * 86_400_000;
+    f.host.registry.set_wall_clock(Instant::now(), next_year);
+    let (_to_alice, _) = f.join(1, alice, 41);
+    assert!(holds(&f, CYCLIC));
+    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2027));
 }

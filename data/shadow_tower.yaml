@@ -31,22 +31,28 @@ kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdu
        shadowdungeon_riverstyx, shadowdungeon_shadowtemple, shadowdungeon_shadowtemple2, shadowdungeon_train,
        shadowdungeon_tree, shadowdungeon_underthesea, shadowdungeon_titan]
 # WIKI ST: the five "Normal floor types", the first skulls' waves: 6 mobs, then 2 mini bosses. The prefabs are
-# INFERRED from the wiki's names through their trophies' names.
+# INFERRED from the wiki's names through their trophies' names. quest: the first skulls' quest's name, its 0xC0 f21
+# (FACT the ids, the install's objectives; INFERRED which type's, by its mini boss).
 # Remnant (owner, 2026-12-08): the removed Shadow Arena's other four assaults, FACT quest ids
 # shadow_dungeon_assault_{dragon_ice, giant_shadow_boss, golem_shadow, observer_shadow}, with tower bosses
 # dragon_ice_boss (Dracolich Lord), giant_shadow, golem_shadow_boss and observer_boss. No original blueprint is left
 # to host them, so they are not floor types. They wait here until one surfaces.
 floor_types:
-  - mobs: {npc/spider_shadow: 2, npc/biped_shadow: 4}
+  - quest: shadow_dungeon_assault_shadow_knight
+    mobs: {npc/spider_shadow: 2, npc/biped_shadow: 4}
     mini_bosses: {npc/shadow_knight: 2}
-  - mobs: {npc/boot_shadow: 2, npc/crab_shadowking_shadowtower: 2, npc/crab_shadow_shadowtower: 2}
+  - quest: shadow_dungeon_assault_scissorhand_shadow
+    mobs: {npc/boot_shadow: 2, npc/crab_shadowking_shadowtower: 2, npc/crab_shadow_shadowtower: 2}
     mini_bosses: {npc/scissorhand_shadow_boss: 2}
-  - mobs: {npc/biped_shadowshroom_knight_shadowtower: 2, npc/biped_shadowshroom_wizard_shadowtower: 2,
+  - quest: shadow_dungeon_assault_shadowshroom
+    mobs: {npc/biped_shadowshroom_knight_shadowtower: 2, npc/biped_shadowshroom_wizard_shadowtower: 2,
            npc/biped_shadowshroom_rogue_shadowtower: 2}
     mini_bosses: {npc/biped_shadowshroom_king_shadowtower: 1, npc/biped_shadowshroom_queen_shadowtower: 1}  # INFERRED: blank cells
-  - mobs: {npc/wraith_shadow: 2, npc/spider_shadow: 2, npc/bee_shadowshoot: 2}
+  - quest: shadow_dungeon_assault_punchbot_shadow
+    mobs: {npc/wraith_shadow: 2, npc/spider_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/punchbot_shadow_boss: 2}
-  - mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
+  - quest: shadow_dungeon_assault_griffon_shadow
+    mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/griffon_shadow_boss: 2}
 dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
 # The vault (libretrv_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of

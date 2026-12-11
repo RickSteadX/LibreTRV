@@ -25,12 +25,14 @@
 //! [`libretrv_world::MobView::mods`]); the health with them (0x02 f22); the
 //! behaviour host's 59, the registry index of 0x76 (0xDE f1); and 0x76's states 1 `idlewander`, 2
 //! the mob's attack state ([`Mob::attack_state`]), 3 `heal` and 6 `return`, a `meleeBoss`'s 1 and
-//! 6 `idlewander` and 2 `meleeattack` (`BOSS_STATES`). A mob whose prefab
-//! holds another team than [`protocol::MOB_TEAM`] also gets 0x0C f1 the mobs' team (ours: the
-//! greybox hoppet and howlug prefabs hold the players'). The rest is the prefab's; 0x16 and 0x0E
-//! go as deltas, since whole vectors would zero the prefab's other stats and rewrite its 15 empty
-//! slots (OBSERVED). What the 0x62 override and the slot's f1 do is UNKNOWN.
-//! A zone spawn's mob gets 0x0C f0 its owner and f2 where it came from, f1 the
+//! 6 `idlewander` and 2 `meleeattack` (`BOSS_STATES`), a birth whose brain stands its class's own
+//! (`BRAIN_STATES`: a `turret`'s or an `immobile`'s, [`MobView::stance`]). A mob whose prefab holds another
+//! team than its side ([`MobView::team`], the mobs' [`protocol::MOB_TEAM`] but for a delve's NPC,
+//! which keeps its prefab's) also gets 0x0C f1 its side (ours: the greybox hoppet and howlug
+//! prefabs hold the players'; OBSERVED: no 0x0C in the delve NPCs' births). The rest is the
+//! prefab's; 0x16 and 0x0E go as deltas, since whole vectors would zero the prefab's other stats
+//! and rewrite its 15 empty slots (OBSERVED). What the 0x62 override and the slot's f1 do is
+//! UNKNOWN. A zone spawn's mob gets 0x0C f0 its owner and f2 where it came from, f1 the
 //! mobs' team only where its prefab holds another (OBSERVED 8 of 8 in hub-world: the affix spiders
 //! and bees, the robot boss's copies).
 //!
@@ -42,7 +44,9 @@
 //! encoding.md section 3), so they go through [`Delta::set_observed`]. A Pinnacle's Titan born
 //! fighting, whose birth's frame added the slow ([`protocol::mob_awoke`]), gets
 //! [`MobCatalog::fighting_activation`] at the next tick instead: the slow off and 0x76 in its
-//! attack state (OBSERVED 103-463 capture, 7 of 8 Titans).
+//! attack state (OBSERVED 103-463 capture, 7 of 8 Titans). A mob whose brain stands gets
+//! [`MobCatalog::standing_activation`], with no slow (OBSERVED delves capture: 118 of 118 turrets
+//! and 10 of 10 NPCs).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,6 +56,7 @@ use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use libretrv_world::MobView;
 use libretrv_world::data::{Data, Mob, MobId};
 pub use libretrv_world::mobs::CREATURE_KIND;
+use libretrv_world::mobs::Stance;
 
 use super::built::STAT_COUNT;
 use super::costume::ATTACHMENTS;
@@ -285,11 +290,14 @@ impl MobPrefab {
         })
     }
 
-    /// The states of its 0x76 map, by key, its attack state `attack` where it is not a
-    /// `meleeBoss` (module docs).
-    fn states<'a>(&self, attack: &'a str) -> Vec<(u64, &'a str)> {
+    /// The states of its 0x76 map, by key, its attack state `attack` where it is neither a
+    /// `meleeBoss` nor a birth whose brain stands in `stance` ([`MobView::stance`], module docs).
+    fn states<'a>(&self, attack: &'a str, stance: Stance) -> Vec<(u64, &'a str)> {
         if self.boss {
             return BOSS_STATES.to_vec();
+        }
+        if let Some(named) = standing_states(stance) {
+            return named.to_vec();
         }
         let mut named = STATES.to_vec();
         named.push((ATTACK_STATE, attack));
@@ -404,7 +412,10 @@ impl MobPrefab {
         health.set(22, Val::F64(view.health))?;
         let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
         host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
-        let states = states(wires::BEHAVIOUR, &self.states(&mob.attack_state))?;
+        let states = states(
+            wires::BEHAVIOUR,
+            &self.states(&mob.attack_state, view.stance),
+        )?;
         let mut run = UpdateBuilder::new();
         run.push(&transform)
             .push_delta(&slots)
@@ -419,22 +430,24 @@ impl MobPrefab {
             size.set(0, Val::Floats(bounds.to_vec()))?;
             run.push(&size);
         }
+        // Its side where its prefab holds another (module docs).
+        let side = (self.team != view.team).then_some(view.team);
         if let Some(owner) = view.owner {
             // A zone spawn's mob names its owner in f0, and in f2 where it came from, else its
             // owner (OBSERVED, the affix summons; the 103-463 capture, the
-            // Hydrakken's pool snakes their pool), and f1 the mobs' team only where its prefab
+            // Hydrakken's pool snakes their pool), and f1 its side only where its prefab
             // holds another; the ids' eight bytes as they are.
             let from = view.from.unwrap_or(owner);
             let mut team = Body::new(wires::TEAM)?;
             team.set(0, Val::I64(owner.0 as i64))?;
-            if self.team != protocol::MOB_TEAM {
-                team.set(1, Val::I64(protocol::MOB_TEAM))?;
+            if let Some(side) = side {
+                team.set(1, Val::I64(side))?;
             }
             team.set(2, Val::I64(from.0 as i64))?;
             run.push(&team);
-        } else if self.team != protocol::MOB_TEAM {
+        } else if let Some(side) = side {
             let mut team = Body::new(wires::TEAM)?;
-            team.set(1, Val::I64(protocol::MOB_TEAM))?;
+            team.set(1, Val::I64(side))?;
             run.push(&team);
         }
         Ok(run.bytes())
@@ -553,18 +566,28 @@ impl MobCatalog {
         Ok(self.prefab(mob)?.birth(&self.data, mob, view, tag))
     }
 
-    /// The activation update's field 1, the same for every mob: the components of
+    /// The activation update's field 1, the same for every mob that walks: the components of
     /// [`ACTIVATION_COMPONENTS`], built as the module docs say, its walking slow `data`'s.
     #[must_use]
     pub fn activation(data: &Data) -> Vec<u8> {
         let slow = Slow::On(data.tuning().ai.walk_slow);
-        build_activation(slow, wires::BEHAVIOUR, None).expect(FORMS)
+        build_activation(slow, false, wires::BEHAVIOUR, None).expect(FORMS)
     }
 
     /// The activation update's field 1 of a mob born fighting (module docs).
     #[must_use]
     pub fn fighting_activation() -> Vec<u8> {
-        build_activation(Slow::Off, wires::BEHAVIOUR, None).expect(FORMS)
+        build_activation(Slow::Off, true, wires::BEHAVIOUR, None).expect(FORMS)
+    }
+
+    /// The activation update's field 1 of a mob whose brain stands, a `turret`'s or an
+    /// `immobile`'s ([`Stance`]), born `fighting` or not, carrying `effects` where given
+    /// ([`MobCatalog::activation_with`]): its parts without 0x0E, as it holds no walking slow
+    /// (OBSERVED delves capture: 0x58, 0x26 and 0x76 in 118 of 118 spitsFire turrets'
+    /// activations, a 0x102 after the 0x26 in 8 of them, and in Pell's 9 of 9).
+    #[must_use]
+    pub fn standing_activation(fighting: bool, effects: Option<&Delta>) -> Vec<u8> {
+        build_activation(Slow::Untouched, fighting, wires::BEHAVIOUR, effects).expect(FORMS)
     }
 
     /// [`MobCatalog::activation`], or [`MobCatalog::fighting_activation`], carrying `effects`,
@@ -579,26 +602,22 @@ impl MobCatalog {
         } else {
             Slow::On(data.tuning().ai.walk_slow)
         };
-        build_activation(slow, wires::BEHAVIOUR, Some(effects)).expect(FORMS)
+        build_activation(slow, fighting, wires::BEHAVIOUR, Some(effects)).expect(FORMS)
     }
 
     /// A minion's activation update's field 1: the mobs' without 0x0E (OBSERVED, 12 of 12 plants
     /// in the chloromancer golden).
     #[must_use]
     pub fn minion_activation() -> Vec<u8> {
-        build_activation(Slow::Untouched, wires::BEHAVIOUR, None).expect(FORMS)
+        build_activation(Slow::Untouched, false, wires::BEHAVIOUR, None).expect(FORMS)
     }
 
-    /// How many states the 0x76 map of `mob`'s birth holds (module docs); a mob that cannot be
-    /// born has an ordinary mob's.
+    /// How many states the 0x76 map of `mob`'s birth in `stance` holds (module docs); a mob that
+    /// cannot be born has an ordinary mob's.
     #[must_use]
-    pub fn state_count(&self, mob: MobId) -> u64 {
-        let boss = self.prefab(mob).is_ok_and(|prefab| prefab.boss);
-        if boss {
-            BOSS_STATES.len() as u64
-        } else {
-            STATES.len() as u64 + 1
-        }
+    pub fn state_count(&self, mob: MobId, stance: Stance) -> u64 {
+        let held = self.mobs.get(&mob).and_then(|prefab| prefab.as_ref().ok());
+        held.map_or(STATES.len() + 1, |prefab| prefab.states("", stance).len()) as u64
     }
 
     /// A walking minion's activation update's field 1: a mob's, on the state component of the
@@ -606,7 +625,7 @@ impl MobCatalog {
     #[must_use]
     pub fn walker_activation(data: &Data, brain: &str) -> Vec<u8> {
         let slow = Slow::On(data.tuning().ai.walk_slow);
-        build_activation(slow, minion_states_wire(brain), None).expect(FORMS)
+        build_activation(slow, false, minion_states_wire(brain), None).expect(FORMS)
     }
 }
 
@@ -626,15 +645,18 @@ pub fn delve_birth(data: &Data, prefab: &Prefab, view: &MobView) -> Result<Vec<u
     Ok(shape.build_birth(data, &mob, view, None).expect(FORMS))
 }
 
-/// How many states the 0x76 map of a delve mob's birth over `prefab` holds ([`delve_birth`]):
-/// a `meleeBoss` brain's boss states, else a mob's.
+/// How many states the 0x76 map of a delve mob's birth over `prefab` in `stance` holds
+/// ([`delve_birth`]): a `meleeBoss` brain's boss states, a brain's that stands its own, else a
+/// mob's.
 #[must_use]
-pub fn delve_state_count(prefab: &Prefab) -> u64 {
-    let boss = (prefab.behaviour.as_ref()).is_some_and(|brain| brain.is("meleeBoss"));
-    if boss {
-        BOSS_STATES.len() as u64
-    } else {
-        STATES.len() as u64 + 1
+pub fn delve_state_count(prefab: &Prefab, stance: Stance) -> u64 {
+    let brain = prefab.behaviour.as_ref();
+    let boss = brain.is_some_and(|brain| brain.is("meleeBoss"));
+    let standing = standing_states(stance);
+    match standing {
+        _ if boss => BOSS_STATES.len() as u64,
+        Some(named) => named.len() as u64,
+        None => STATES.len() as u64 + 1,
     }
 }
 
@@ -672,6 +694,8 @@ pub(crate) fn plain_view(
         scale: 1.0,
         added: Vec::new(),
         delve: None,
+        team: protocol::MOB_TEAM,
+        stance: Stance::Walks,
     }
 }
 
@@ -780,6 +804,17 @@ const BRAIN_STATES: [(&str, u64, StatesNamed); 7] = [
         ],
     ),
 ];
+
+/// The states of a brain that stands, `stance`'s class's row of [`BRAIN_STATES`] (both on 0x76);
+/// `None` for one that walks.
+fn standing_states(stance: Stance) -> Option<StatesNamed> {
+    let class = match stance {
+        Stance::Turret => "turret",
+        Stance::Immobile => "immobile",
+        Stance::Walks => return None,
+    };
+    brain_states(class).map(|(_, named)| named)
+}
 
 /// The row of [`BRAIN_STATES`] of the class `brain`.
 fn brain_states(brain: &str) -> Option<(u64, StatesNamed)> {
@@ -1064,10 +1099,11 @@ enum Slow {
 }
 
 /// A mob's activation (module docs), with `slow`, its state on the component `states`: its attack
-/// state for one born fighting, else idle. An ally's is these parts without 0x76
+/// state for one born `fighting`, else idle. An ally's is these parts without 0x76
 /// (`protocol::ally_activation`), which must stay with them.
 fn build_activation(
     slow: Slow,
+    fighting: bool,
     states: u64,
     effects: Option<&Delta>,
 ) -> Result<Vec<u8>, BuildError> {
@@ -1079,7 +1115,7 @@ fn build_activation(
     ground.set(1, Val::Int(GROUND_F1))?;
     let mut behaviour = Delta::new(states)?;
     // As the locomotion state: the state's key, in every state change of a mob too.
-    let state = if slow == Slow::Off { FIGHTING } else { IDLE };
+    let state = if fighting { FIGHTING } else { IDLE };
     behaviour.set_observed(0, 0, Val::Int(state))?;
     let mut run = UpdateBuilder::new();
     run.push_delta(&locomotion).push(&ground);
@@ -1729,6 +1765,155 @@ mod tests {
         ));
     }
 
+    /// A delve NPC, an `immobile` brain on the players' side, is born as Pell was: its brain's
+    /// `idleimmobile` and `emote` and no 0x0C; a turret with its own two states, a spitsFire one
+    /// owned and on the mobs' team (OBSERVED delves capture: Pell's 9 of 9 births, the turrets'
+    /// 100 of 100). Both are activated and told their states with no walking slow (OBSERVED: 0x58,
+    /// 0x26 and 0x76 in 118 of 118 turrets' activations, no `npcmovement` in their 1,621 updates).
+    /// With `TRV_INSTALL`, the install's Pell and turrets are born so too.
+    #[test]
+    fn a_delve_npc_and_a_turret_are_born_and_told_as_their_brains_stand() {
+        let data = Data::builtin();
+        let made_up = |class: &str, team: i64| Prefab {
+            path: format!("npc/delve/zq_{class}_{team}"),
+            kind: CREATURE_KIND,
+            components: [&BIRTH_COMPONENTS[..7], &[wires::TEAM]].concat(),
+            slots: Some(16),
+            stats: Some(vec![0.0; 47]),
+            team: Some(team),
+            behaviour: Some(Behaviour {
+                class: class.into(),
+                ..Behaviour::DEFAULT
+            }),
+            ..Prefab::default()
+        };
+        let view_of = |prefab: &Prefab, team: i64, owner: Option<u64>| {
+            let mut view = plain_view(data, mob("fae"), 70_001, [6.5, 30.0, 3.5], [6, 30, 3], 0.5);
+            (view.team, view.stance) = (team, Stance::of(prefab.behaviour.as_ref()));
+            view.owner = owner.map(libretrv_world::EntityId);
+            view
+        };
+        // Its components, its 0x0C's fields and its states' names by key.
+        type Born = (Vec<u64>, Option<Vec<(u64, Val)>>, Vec<(u64, String)>);
+        let born = |prefab: &Prefab, view: &MobView| -> Born {
+            let birth = delve_birth(data, prefab, view).unwrap();
+            let run = UpdateView::parse(&birth).unwrap();
+            let team = run.component(wires::TEAM).map(|team| {
+                let fields = team.fields(0);
+                fields
+                    .iter()
+                    .map(|&f| (f, team.field(f).unwrap()))
+                    .collect()
+            });
+            let states = run
+                .component(wires::BEHAVIOUR)
+                .unwrap()
+                .patch(1, 0)
+                .unwrap()
+                .entries;
+            let names = states.iter().filter_map(|(key, change)| match change {
+                Change::Replace(Val::Obj(state)) | Change::Update(Val::Obj(state)) => {
+                    match state.get(0, 0) {
+                        Some(Val::Str(name)) => Some((*key, name.clone())),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+            (run.wires().collect(), team, names.collect())
+        };
+        let named = |states: &[(u64, &str)]| -> Vec<(u64, String)> {
+            states
+                .iter()
+                .map(|&(key, name)| (key, name.to_owned()))
+                .collect()
+        };
+        let npc_states = named(&[(1, "idleimmobile"), (8, "emote")]);
+        let turret_states = named(&[(1, "idleimmobilehostile"), (2, "shootattackimmobile")]);
+        // Pell's components, in its births' order (OBSERVED 9 of 9).
+        let pell_wires = [0x2e, 0x16, 0x56, 0xd4, 0x0e, 0x02, 0xde, 0x76];
+        let check = |npc: &Prefab, owned: &Prefab, path: &Prefab| {
+            let (wires, team, states) = born(npc, &view_of(npc, 1, None));
+            assert_eq!(
+                (&wires[..], team, &states),
+                (&pell_wires[..], None, &npc_states)
+            );
+            assert_eq!(delve_state_count(npc, Stance::Immobile), 2);
+            let (wires, team, states) = born(owned, &view_of(owned, 2, Some(70_100)));
+            let owner = Val::I64(70_100);
+            let sided = vec![(0, owner.clone()), (1, Val::I64(2)), (2, owner)];
+            assert_eq!(wires.last(), Some(&wires::TEAM));
+            assert_eq!((team, &states), (Some(sided), &turret_states));
+            let (wires, team, states) = born(path, &view_of(path, 2, None));
+            assert_eq!(
+                (&wires[..], team, &states),
+                (&pell_wires[..], None, &turret_states)
+            );
+            let counts = [owned, path].map(|turret| delve_state_count(turret, Stance::Turret));
+            assert_eq!(counts, [2, 2]);
+        };
+        let (npc, owned, path) = (
+            made_up("immobile", 1),
+            made_up("turret", 0),
+            made_up("turret", 2),
+        );
+        check(&npc, &owned, &path);
+        // A walking brain on the players' side keeps the old rule: the mobs' team over its own.
+        let walker = made_up("meleeBasic", 1);
+        let (_, team, _) = born(&walker, &view_of(&walker, 2, None));
+        assert_eq!(team, Some(vec![(1, Val::I64(2))]));
+
+        // Activated and told with no walking slow; a mob that walks keeps its own.
+        let parts = |update: &[u8]| {
+            UpdateView::parse(update)
+                .unwrap()
+                .wires()
+                .collect::<Vec<_>>()
+        };
+        let standing = MobCatalog::standing_activation(false, None);
+        assert_eq!(parts(&standing), [0x58, 0x26, 0x76]);
+        let state = UpdateView::parse(&standing).unwrap();
+        assert_eq!(
+            state.component(wires::BEHAVIOUR).unwrap().get(0, 0),
+            Some(Val::Int(1))
+        );
+        assert_eq!(parts(&MobCatalog::activation(data)), ACTIVATION_COMPONENTS);
+        let told = |message: libretrv_codec::RawMessage| {
+            parts(message.field(1).unwrap().value.as_bytes().unwrap())
+        };
+        let chase = protocol::MobState::Chase { target: 4242 };
+        assert_eq!(
+            told(protocol::standing_state(70_001, 2, chase)),
+            [0x56, 0x76]
+        );
+        assert_eq!(
+            told(protocol::mob_state_of(70_001, 4, chase)),
+            [0x56, 0x0e, 0x76]
+        );
+        let idle = protocol::standing_state(70_001, 2, protocol::MobState::Idle);
+        let idle = UpdateView::parse(idle.field(1).unwrap().value.as_bytes().unwrap()).unwrap();
+        let ai = idle.component(wires::AI).unwrap();
+        assert_eq!(
+            (ai.field(8), ai.field(18)),
+            (Some(Val::I64(0)), Some(Val::Bool(false)))
+        );
+
+        // The install's: Pell, the spitsFire turret and a path blastflower.
+        let Some(install) = install() else { return };
+        let read = |key: &str| {
+            let bytes = install.read(&format!("prefabs/{key}.binfab")).unwrap();
+            Prefab::read(key, &bytes).unwrap()
+        };
+        let pell = read("npc/delve/discovery_caverns");
+        assert_eq!(
+            (pell.team, Stance::of(pell.behaviour.as_ref())),
+            (Some(1), Stance::Immobile)
+        );
+        let spits = read("abilities/delve/mutators/spawnturret_onaggro_npc_turret");
+        let flower = read("npc/delve/path/blastflower_greencave");
+        check(&pell, &spits, &flower);
+    }
+
     /// The install `TRV_INSTALL` names (a 103-457 one), if it is set and there.
     fn install() -> Option<Install> {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
@@ -1761,6 +1946,22 @@ mod tests {
             .map(|(mob, refusal)| format!("{}: {refusal}", mob.name))
             .collect();
         assert!(refused.is_empty(), "{refused:?}");
+        // A roster birth's stance (`Stance::roster`): the turrets stand; no `immobile` brain does,
+        // the greybox hoppet's included, as a roster birth is told the mob states.
+        let hoppet = content.prefabs.get("npc/hoppet_greybox").unwrap();
+        assert_eq!(Stance::of(hoppet.behaviour.as_ref()), Stance::Immobile);
+        let standing: Vec<(&str, Stance)> = (content.mob_kinds.iter())
+            .filter(|(_, kind)| !kind.stance.walks())
+            .map(|(&id, kind)| (content.data.mob(id).name.as_str(), kind.stance))
+            .collect();
+        let pods =
+            ["", "_a", "_b", "_c", "_d", "_e", "_f", "_g", "_h"].map(|s| format!("bobble_pod{s}"));
+        let turrets =
+            ["blastflower_ashen", "lobber_radiant_airmine", "moon_pistol"].map(String::from);
+        let turrets: Vec<(&str, Stance)> = (turrets.iter().chain(&pods))
+            .map(|name| (name.as_str(), Stance::Turret))
+            .collect();
+        assert_eq!(standing, turrets);
         // The tower's Titans, and the mobs their chains bear.
         let titans = libretrv_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<&str> = titans.map(|floor| floor.titan.as_str()).collect();
@@ -1789,9 +1990,9 @@ mod tests {
                 mob.name
             );
             // Its body, reach and attack, its kind's: the defaults' (a meleeBasic's reach its f1,
-            // the constructor's 2, and a mob's fall -29 in every prefab but `own`'s), the
-            // firefly's from afar; a Titan's own (meleeBoss, a box of its own) and its minions'
-            // aside.
+            // the constructor's 2, a turret's its gate's, and a mob's fall -29 in every prefab but
+            // `own`'s), the firefly's from afar; a Titan's own (meleeBoss, a box of its own) and
+            // its minions' aside.
             let kind = &content.mob_kinds[&id];
             let attack = mob.shot.as_ref().map_or(MobAttack::Melee, |shot| {
                 let basic = ShooterBasic::FIREFLY;
@@ -1810,6 +2011,27 @@ mod tests {
             if !titan && (reach, gravity) != (Behaviour::DEFAULT.reach, MOB_GRAVITY) {
                 own.push((mob.name.as_str(), reach, gravity));
             }
+            // A turret's reach, its first ability's gate's from where it stands (`MobKind::of`).
+            let gate = || {
+                let first = prefab?.sequences.first()?.abilities.first()?;
+                let first = content.prefabs.get(first)?;
+                let shape = first.brain_shape.as_ref().map(|gate| gate.shape.extent());
+                let finder = || {
+                    first
+                        .gate_finder
+                        .as_deref()?
+                        .shape
+                        .as_ref()
+                        .map(|s| s.extent())
+                };
+                shape.or_else(finder)
+            };
+            let turret = brain.is_some_and(|brain| brain.is("turret"));
+            let reach = if turret {
+                gate().unwrap_or(reach)
+            } else {
+                reach
+            };
             let body = (MOB_BOUNDS, gravity, reach, attack);
             if !titans.contains(&libretrv_content::tables::prefab_key(&mob.prefab).as_str()) {
                 assert_eq!(

@@ -165,7 +165,7 @@ fn leave(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<Outgoing> 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashSet, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -177,10 +177,12 @@ mod tests {
     use crate::columns::{ColumnSet, ColumnTerrain, ShellTemplate};
     use crate::combat::Strike;
     use crate::delves::DelveOrder;
+    use crate::delves::births::{self, Birth};
     use crate::delves::ground::templates::Rooms;
     use crate::delves::ground::{DelveGround, DelveRun, GroundIndex, archive, dress};
     use crate::delves::plan::{self, Run};
-    use crate::events::SessionId;
+    use crate::delves::types::SpawnForm;
+    use crate::events::{SessionId, WorldEvent};
     use crate::motion::Terrain;
     use crate::test_rig::{account, flat_hub, registry};
     use crate::{PlayerSeed, Position, Registry, WorldContent, WorldFactory, WorldSpec};
@@ -427,6 +429,294 @@ mod tests {
             }
         }
         faults.dedup();
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// A delve's dressing plants break for the item of their name (the owner's "geode plants don't
+    /// drop resources"; data/loot_tags.yaml's geode cave rows; `TRV_INSTALL`'s plants and items,
+    /// skipped without): every plant a biome places has its tag's row of items the install
+    /// holds, but the itemless honeyhex, and one of a tier's broken by alice gives her its item.
+    #[test]
+    fn dressing_plants_break_for_the_item_of_their_name() {
+        let Some(install) = std::env::var_os("TRV_INSTALL") else {
+            return eprintln!("TRV_INSTALL is not set: skipped");
+        };
+        let install = libretrv_content::Install::open(install).unwrap();
+        let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
+        let tags = crate::loot_tags::LootTags::builtin();
+        let data = DelveData::builtin();
+        let placed: BTreeSet<&str> = (data.biomes.iter())
+            .flat_map(|row| row.decor.iter().filter_map(|item| item.plant.as_deref()))
+            .collect();
+        for plant in placed {
+            let row = content.plants.plant(&format!("plant/{plant}")).unwrap();
+            let rolls = tags.rolls(&row.tag);
+            if plant == "geode_cave_honeyhex" {
+                assert!(rolls.is_empty(), "{plant}");
+                continue;
+            }
+            let items: Vec<&String> = rolls.iter().flat_map(|roll| roll.items.keys()).collect();
+            assert!(!items.is_empty(), "{plant}: {} has no row", row.tag);
+            for item in items {
+                assert!(content.items.get(item).is_some(), "{plant}: {item}");
+            }
+        }
+
+        let rooms = crate::delves::ground::fallback::rooms();
+        let (_store, mut registry, world) = world(&content, &rooms, 1, 23);
+        let instance = registry.instance(world).unwrap();
+        let ground = (instance.column_terrain().and_then(ColumnTerrain::set))
+            .and_then(|set| set.beyond().delve())
+            .unwrap();
+        let index = ground.index(0).unwrap();
+        let boxes = (index.blocks.iter().map(|block| block.bounds))
+            .chain([index.start.block.bounds, index.lair.block.bounds]);
+        let (at, plant) = boxes
+            .flat_map(|(lo, hi)| {
+                (lo[0]..=hi[0]).flat_map(move |x| {
+                    (lo[1]..=hi[1]).flat_map(move |y| (lo[2]..=hi[2]).map(move |z| [x, y, z]))
+                })
+            })
+            .find_map(|[x, y, z]| Some(([x, y, z], ground.plant_at(x, y, z)?)))
+            .expect("a dressing plant in tier 0");
+        let item = format!(
+            "item/crafting/{}",
+            plant.trim_start_matches("plant/geode_cave_")
+        );
+        let players = &mut registry.instance_mut(world).unwrap().sim.players;
+        let feet = Position::new(at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 1.5);
+        players.get_mut(&ALICE).unwrap().position = feet;
+        let tool = crate::wear::BlockTool {
+            power: 300,
+            damage: 100_000,
+            damage_type: 3,
+        };
+        let pos = crate::BlockPos::new(at[0], at[1], at[2]);
+        let broken = registry
+            .break_block(ALICE, pos, tool, Instant::now())
+            .unwrap();
+        let given: u32 = (broken.events.iter())
+            .filter_map(|out| match &out.event {
+                crate::WorldEvent::LootSpawned(cube) | crate::WorldEvent::LootCollected(cube)
+                    if cube.prefab == item =>
+                {
+                    Some(cube.count)
+                }
+                _ => None,
+            })
+            .sum();
+        assert!((1..=2).contains(&given), "{plant} gave {given} of {item}");
+    }
+
+    /// The ticks of each mob's last second: the pace it meant and where it stood.
+    type Seconds = BTreeMap<EntityId, VecDeque<(f32, [f32; 3])>>;
+
+    /// What [`ran_into_rock`] counted over a walk: of all mobs' ticks, of their ticks on their
+    /// way home, and of one boss's.
+    #[derive(Debug, Default)]
+    struct Rock {
+        ticks: usize,
+        stuck: usize,
+        home_ticks: usize,
+        home_stuck: usize,
+    }
+
+    /// The mobs of `world` that ran into the rock at this tick, each counted in `rock` (`boss`'s
+    /// apart, in `boss_rock`): those that over their last second meant to walk a block or more
+    /// and came less than a quarter of the way, as a block stops a mob's course but not the pace
+    /// its client shows.
+    fn ran_into_rock(
+        registry: &Registry,
+        world: WorldId,
+        now: Instant,
+        seconds: &mut Seconds,
+        rock: &mut Rock,
+        boss: Option<(EntityId, &mut Rock)>,
+    ) {
+        let sim = &registry.instance(world).unwrap().sim;
+        let mut boss = boss;
+        for (&id, mind) in &sim.ents.brain {
+            if sim.ents.dead(id) {
+                continue;
+            }
+            let (home, pace) = mind.ai.course();
+            let second = seconds.entry(id).or_default();
+            second.push_back((pace, mind.ai.position(now)));
+            if second.len() > 25 {
+                second.pop_front();
+            }
+            let meant: f32 = second.iter().map(|(pace, _)| pace * 0.04).sum();
+            let came = crate::mobs::distance(second[0].1, second[second.len() - 1].1);
+            let stuck = second.len() == 25 && meant >= 1.0 && came < 0.25 * meant;
+            let rock = match &mut boss {
+                Some((boss, rock)) if *boss == id => &mut **rock,
+                _ => &mut *rock,
+            };
+            rock.ticks += 1;
+            rock.stuck += usize::from(stuck);
+            rock.home_ticks += usize::from(home);
+            rock.home_stuck += usize::from(home && stuck);
+        }
+    }
+
+    /// A walk over tier `index`'s cave from its start through each room point to its lair's
+    /// respawn, as the player walks it: its points, room point by room point.
+    fn walk(registry: &mut Registry, world: WorldId, index: &GroundIndex) -> Vec<Vec<[f32; 3]>> {
+        let (_, blocks) = registry.instance_mut(world).unwrap().sim_and_blocks();
+        let mut cells = blocks.class_reader();
+        let query = crate::walks::Query {
+            limit: 2_000_000,
+            up: 2,
+            down: 64,
+            clearance: 2,
+        };
+        let stops: Vec<[i32; 3]> = (index.blocks.iter().map(|block| block.room_point))
+            .chain([index.lair.respawn])
+            .collect();
+        let mut from = crate::walks::dropped(&mut cells, index.start.block.room_point);
+        let point = |[x, y, z]: [i32; 3]| [x as f32 + 0.5, y as f32, z as f32 + 0.5];
+        let mut legs = Vec::new();
+        for to in stops {
+            let to = crate::walks::dropped(&mut cells, to);
+            let path = crate::walks::walk(&mut cells, from, to, query).path;
+            legs.push(
+                path.unwrap_or_else(|| vec![from, to])
+                    .into_iter()
+                    .map(point)
+                    .collect(),
+            );
+            from = to;
+        }
+        legs
+    }
+
+    /// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, with `TRV_INSTALL`'s prefabs; skipped
+    /// without), on the first tier of three runs: walked through as a player walks them, the
+    /// player standing 8 s at each room point, mobs walk home round the rock, not into it, as a
+    /// stuck second (told a pace, came under a quarter of it) on fewer than 1 in 20 of their ticks
+    /// home (103-475: "mobs de-aggro and keep walking into a wall"); and in the first run's lair
+    /// each delve boss, fought by a player who keeps 3 blocks off it, backs off round the rock
+    /// and lands its hits from afar (103-475: "I spawned Flakbeard and it just kept running into a
+    /// wall").
+    #[test]
+    fn delve_mobs_walk_round_the_rock() {
+        let (Some(root), Some(install)) = (
+            std::env::var_os("TRV_DUNGEON_ARCHIVE"),
+            std::env::var_os("TRV_INSTALL"),
+        ) else {
+            eprintln!("TRV_DUNGEON_ARCHIVE or TRV_INSTALL is not set: skipped");
+            return;
+        };
+        let data = DelveData::builtin();
+        let install = libretrv_content::Install::open(install).unwrap();
+        let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
+        let read = archive::read(Path::new(&root), &data.rooms, &data.ground.contract).unwrap();
+        let rooms = Arc::new(read.rooms);
+        let tick = Duration::from_millis(40);
+        let mut rock = Rock::default();
+        let mut faults = Vec::new();
+        for (seed, depth, bosses) in [(2, 63, true), (3, 114, false), (9, 116, false)] {
+            let (_store, mut registry, world) = world(&content, &rooms, seed, depth);
+            let mut now = Instant::now();
+            let _ = registry.delve_tier_start(world, 0, now);
+            let instance = registry.instance(world).unwrap();
+            let set = instance.column_terrain().and_then(ColumnTerrain::set);
+            let index = set
+                .and_then(|set| set.beyond().delve()?.index(0))
+                .unwrap()
+                .clone();
+            let mut seconds = Seconds::new();
+            let place = |registry: &mut Registry, at: [f32; 3], velocity: [f32; 3]| {
+                let sim = &mut registry.instance_mut(world).unwrap().sim;
+                let player = sim.players.get_mut(&ALICE).unwrap();
+                (player.position, player.velocity) = (Position::new(at[0], at[1], at[2]), velocity);
+            };
+            for leg in walk(&mut registry, world, &index) {
+                let mut at = leg[0];
+                for &next in &leg[1..] {
+                    while crate::mobs::distance_3d(at, next) > 0.22 {
+                        let way = [0, 1, 2].map(|k| next[k] - at[k]);
+                        let length = crate::mobs::distance_3d(at, next);
+                        at = [0, 1, 2].map(|k| at[k] + way[k] / length * 0.22);
+                        place(&mut registry, at, way.map(|v| v / length * 5.5));
+                        now += tick;
+                        let _ = registry.tick(now);
+                        ran_into_rock(&registry, world, now, &mut seconds, &mut rock, None);
+                    }
+                }
+                place(&mut registry, at, [0.0; 3]);
+                for _ in 0..200 {
+                    now += tick;
+                    let _ = registry.tick(now);
+                    ran_into_rock(&registry, world, now, &mut seconds, &mut rock, None);
+                }
+            }
+            // Each boss born at its lair's middle P, a player standing 7 blocks off P towards the
+            // lair's respawn for 10 s, then for 20 s walking up to 3 blocks off it.
+            let p = index.lair.p.map(|v| v as f32);
+            let p = [p[0] + 0.5, p[1], p[2] + 0.5];
+            let respawn = index.lair.respawn.map(|v| v as f32 + 0.5);
+            let (dx, dz) = (respawn[0] - p[0], respawn[2] - p[2]);
+            let length = dx.hypot(dz);
+            let stand = [p[0] + 7.0 * dx / length, p[1], p[2] + 7.0 * dz / length];
+            for row in data.plan.bosses.rows.iter().filter(|_| bosses) {
+                let instance = registry.instance_mut(world).unwrap();
+                let _ = instance.despawn_mobs(now);
+                let mut tier = plan::plan_of(instance, 0).unwrap();
+                (tier.boss_prefab, tier.boss_mods) = (row.1.clone(), Vec::new());
+                let birth = Birth::boss(&data.plan, &tier);
+                let (boss, _) = births::spawn(instance, &birth, p, 0.0, SpawnForm::Asset, now);
+                let (mut boss_rock, mut far_hurts) = (Rock::default(), 0);
+                let mut at = stand;
+                for t in 0..750 {
+                    let Some(here) = registry.instance(world).unwrap().sim.at(boss, now) else {
+                        break;
+                    };
+                    let (dx, dz) = (here[0] - at[0], here[2] - at[2]);
+                    let length = dx.hypot(dz);
+                    let velocity = if t >= 250 && length > 3.0 {
+                        let step = (length - 3.0).min(0.22);
+                        at = [
+                            at[0] + dx / length * step,
+                            here[1],
+                            at[2] + dz / length * step,
+                        ];
+                        [dx / length * 5.5, 0.0, dz / length * 5.5]
+                    } else {
+                        [0.0; 3]
+                    };
+                    place(&mut registry, at, velocity);
+                    now += tick;
+                    let events = registry.tick(now);
+                    // Its hits from beyond a plain swing's reach (tuning `ai.hit_reach`).
+                    let hurt = |out: &&crate::Outgoing| {
+                        out.to == ALICE && matches!(out.event, WorldEvent::PlayerHurt { .. })
+                    };
+                    if length > 4.0 {
+                        far_hurts += events.iter().filter(hurt).count();
+                    }
+                    let ours = Some((boss, &mut boss_rock));
+                    ran_into_rock(&registry, world, now, &mut seconds, &mut rock, ours);
+                }
+                println!(
+                    "seed {seed} {}: {boss_rock:?}, {far_hurts} far hurts",
+                    row.1
+                );
+                if boss_rock.stuck > 50 {
+                    faults.push(format!(
+                        "seed {seed} {}: into the rock {boss_rock:?}",
+                        row.1
+                    ));
+                }
+                if row.1 == "dragon_pirate" && far_hurts == 0 {
+                    faults.push(format!("seed {seed} {}: no hit from afar", row.1));
+                }
+            }
+        }
+        println!("{rock:?}");
+        if rock.home_stuck * 20 > rock.home_ticks {
+            faults.push(format!("into the rock on the way home: {rock:?}"));
+        }
         assert!(faults.is_empty(), "{faults:#?}");
     }
 }

@@ -107,9 +107,49 @@ auto_complete:
   - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
   - {step: expertise_gems_43, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
   - {step: expertise_gems_44, src: "ours: a Class Gem Key, used at the Everdark's vault"}
-  # Welcome Back's two steps trvd cannot move: no tiny quests, PvP only by an admin's match.
+  # Welcome Back's two steps trvd cannot move: no tiny quests (owner 2026-12-11), and PvP only in a match an admin
+  # opens or at a placed Private 1v1 matchmaker (data/minigames.yaml), which trvd's store does not sell.
   - {step: welcome_back_pvp, src: "ours: Finish a PVP Game"}
   - {step: welcome_back_tinyquest, src: "ours: Complete 3 Tiny Quests"}
+  # Expertise steps whose counter no trvd system feeds (data/adventures.yaml `blocked`); held, their threads would
+  # stall before the steps after them, which trvd moves.
+  - {step: expertise_fluxion_03, src: "ours: Vote on an Offering (counter 131): Fluxion's community vote is not served"}
+  - {step: expertise_prestige_upgradering, src: "ours: Polish a Ring (counter 120): the Ring Polisher is not served"}
+
+# Threads the install gives no order (no prefabs/meta/goldenthread file names their steps), run from the order here
+# while `on` (owner default 1, 2026-12-11: the Corruxion intro and the Trials of Luxion quests served as non-event
+# threads, always on; ours). One that is on runs as a `threads` one: an account lacking it holds its first step at
+# its next join and its next step at each completion. A step that needs a world trvd does not run stays held.
+made_threads:
+  event_corruption:
+    on: true
+    steps: [event_corruption_00, event_corruption_01, event_corruption_02]
+    src: "OBSERVED: the older account held all three done (0x23A f8) at its October, November and December entries;
+      INFERRED the order, the ids' numbers. 00 waits for golden_thread_22_quest, 01 is the hub's Pizza, 02 Corruxion,
+      who stands on the calendar's visits (data/events.yaml), so it waits for one"
+  luxion_lands:
+    on: true
+    steps: [luxion_lands_prereq, luxion_lands_interact_access_bench, luxion_lands_craft_access,
+      luxion_lands_use_portal, luxion_lands_interact_questgiver, luxion_lands_complete_trials,
+      luxion_lands_acquire_soul, luxion_lands_deconstruct_soul, luxion_lands_interact_merchant,
+      luxion_lands_interact_forge, luxion_lands_craft_favor, luxion_lands_craft_donation, luxion_lands_open_lootbox,
+      luxion_lands_complete_11, luxion_lands_complete_12, luxion_lands_complete_13, luxion_lands_complete_14,
+      luxion_lands_complete_15]
+    src: "OBSERVED: luxion_lands_prereq done and luxion_lands_interact_access_bench held at every entry of the older
+      account (October to December); the hub's markers (0x7EE) put the access bench's steps and the merchant's in the
+      hub. INFERRED the rest of the order from the steps' types: into the Trials (portal, ring givers, the trials'
+      tokens), then the souls, the forge, favors, donations and the box, then the five rings' tokens. From
+      use_portal on, the steps wait for the Trials of Luxion world, which trvd does not run"
+
+# Objectives held once a cycle: held at a join while not held in this cycle, the cycle the UTC year, its completion of
+# an earlier cycle forgotten (0x23A f13 `{id: {0: cycle}}`, f14 the cycle; trvd's world host, `golden_thread`).
+# `on: false` leaves one out.
+cyclic:
+  - id: event_celestial_cyclic
+    on: true
+    src: "OBSERVED: held at every entry of the older account (October to December), f13 {event_celestial_cyclic:
+      {0: 2026}} and f14 2026 (INFERRED the cycle, the year); FACT an interacted on npc/chloromancer_progression_hub,
+      the Celestial, its claim cyclic_event_celestial (9,999 Flux)"
 
 # The world entities whose interaction the official server left unanswered, beside every `scriptable`
 # NPC (the Qubesly, the hub's pizza): a step that names one completes from the begin, and trvd cancels

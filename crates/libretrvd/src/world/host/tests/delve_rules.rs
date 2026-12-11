@@ -9,7 +9,9 @@ use libretrv_content::tables::{
 use libretrv_world::abilities::AbilityInput;
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::delves::{DelveData, DelveOrder};
-use libretrv_world::{Block, BlockPos, ItemStack, PROTECTED_CELL_BIT, Position, Rotation};
+use libretrv_world::{
+    Block, BlockPos, DelveKind, ItemStack, PROTECTED_CELL_BIT, Position, Rotation,
+};
 
 use super::*;
 use crate::world::actions::{Actions, Answer};
@@ -23,6 +25,8 @@ const BLUE: &str = "placeable/block/color/zq_rules_blue";
 const STONE: &str = "placeable/block/textured/zq_rules_stone";
 /// The Depth Charge (FACT, gap-1-5 §2).
 const BOMB: &str = "item/delve/bomb";
+/// The Blooming Delevant, a delve-usable mount (its 0x68 f4, FACT).
+const DELEVANT: &str = "collections/mount/mammoth_geode_red";
 
 /// The install's Depth Charge and the prefabs its throw reaches, read from their files: its 0x72
 /// bullet, and the explosion that bullet's 0x146 spawns on its contact. `None` without
@@ -81,7 +85,13 @@ fn content(bomb: Option<&(AbilityUse, Vec<Prefab>)>) -> Arc<libretrv_world::Worl
         stackable: true,
         ..ItemDef::new(BLUE)
     };
-    content.items = ItemCatalog::from_items(vec![mount, blue]).into();
+    let delevant = ItemDef {
+        components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+        conveyance_kinds: vec![0],
+        delve_usable: true,
+        ..ItemDef::new(DELEVANT)
+    };
+    content.items = ItemCatalog::from_items(vec![mount, delevant, blue]).into();
     if let Some((bomb, prefabs)) = bomb {
         let prefabs = content
             .prefabs
@@ -139,13 +149,42 @@ impl Client {
 
     /// The begin of [`MOUNT`], its counter `counter`.
     fn begin_mount(&mut self, f: &mut Fixture, counter: i64) -> Answer {
+        self.begin(f, counter, MOUNT)
+    }
+
+    /// The begin of the conveyance `path`, its counter `counter`.
+    fn begin(&mut self, f: &mut Fixture, counter: i64, path: &str) -> Answer {
         let params = [
             Param::Int64(7_000),
             Param::Int64(counter),
-            Param::text(MOUNT.as_bytes().to_vec()),
+            Param::text(path.as_bytes().to_vec()),
         ];
         self.send(f, net_event::BEGIN_OR_QUEUE_INTERACTION, &params)
     }
+}
+
+/// The synthetic players, the Blooming Delevant among the mounts.
+fn delevant_entry() -> Arc<HubEntry> {
+    use crate::world::content::{
+        COLLECTION_KINDS, EMBLEM_KIND, Equippable, PlayerBuilder, SYNTHETIC_MARK,
+    };
+    let collections = COLLECTION_KINDS.iter().map(|kind| {
+        let made_up = |n| match kind.kind {
+            EMBLEM_KIND => format!("{}/{SYNTHETIC_MARK}_effect_{n}", kind.dir),
+            _ => format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir),
+        };
+        let mut paths: Vec<String> = (1..=2).map(made_up).collect();
+        if kind.kind == 2 {
+            paths.push(DELEVANT.into());
+        }
+        let slot_type = Some(kind.slot_type);
+        paths
+            .into_iter()
+            .map(|path| Equippable { path, slot_type })
+            .collect()
+    });
+    let players = PlayerBuilder::synthetic().with_collections(collections.collect());
+    Arc::new(HubEntry::synthetic_with(players, None).unwrap())
 }
 
 /// Where `session`'s player stands.
@@ -459,6 +498,74 @@ fn a_delve_bars_mounts_and_placing_keeps_digging_and_brings_the_ally_and_the_bom
 /// (its f0 map, then its f1), 0x0E and 0x76 (OBSERVED delves conn 10: a monolith pack mob's
 /// mutator in f0 and its `viking_dino_delve_chancetoapply` in f1); a mob of no delve birth, as
 /// every other world's, keeps its adds and its activation apart.
+/// fx2-world's delve-usable rides (0x68 f4; data/delves/rules.yaml) in a private delve: Bob joins with the
+/// Blooming Delevant on his bar, and his 0xA2 f6 and his inbox bar Cart and Boat alone; his
+/// Delevant's begin stands and its `SetClientMounted` rides. Alice joins on a made-up mount,
+/// barred; choosing the Delevant there lifts her mount bar, told once to her client, and the
+/// made-up mount chosen again puts it back. A public delve lets no usable ride through.
+#[test]
+fn a_delve_usable_mount_on_the_bar_rides_in_a_private_delve_alone() {
+    const BARRED: u8 = 0b1011;
+    const PASSED: u8 = 0b1010;
+    let mut f = Fixture::start_with_content(None, delevant_entry(), None, FIRST_ID, content(None));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let made_up = format!(
+        "collections/mount/{}_1",
+        crate::world::content::SYNTHETIC_MARK
+    );
+    for account in [alice, bob] {
+        f.collect(account, &[(2, DELEVANT.to_owned()), (2, made_up.clone())]);
+    }
+    let chosen = serde_json::json!({ "2": DELEVANT });
+    let extras = [(COLLECTIONS_KEY, &chosen)];
+    f.store.profile().set_extras(bob, &extras).unwrap();
+    let order = DelveOrder::private(&DelveData::builtin().world, 23, vec![alice, bob]);
+    let hub = f.hub;
+    let world = f
+        .host
+        .serve_delve(&mut f.store, &order, 7, 1_000)
+        .unwrap()
+        .world
+        .id;
+    f.hub = world;
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.hub = hub;
+    assert!(drain(&mut to_alice).contains(&protocol::no_ride_update(41, BARRED)));
+    assert!(drain(&mut to_bob).contains(&protocol::no_ride_update(42, PASSED)));
+    assert_eq!(f.host.inbox(SessionId(2)).unwrap().barred_rides(), PASSED);
+    let mut b = Client::new(&f, 2);
+    assert!(!b.begin(&mut f, 5, DELEVANT).others.is_empty());
+    assert!(!drain(&mut to_bob).contains(&protocol::cancel_interaction(42, 5)));
+    let rode = b.mounted(&mut f, 1, 12);
+    assert!(!rode.others.is_empty() && rode.riding.is_some());
+
+    let bars = |messages: &[RawMessage], barred| {
+        let bar = protocol::no_ride_update(41, barred);
+        messages.iter().filter(|message| **message == bar).count()
+    };
+    f.host
+        .equip(&mut f.store, SessionId(1), 2, DELEVANT)
+        .unwrap();
+    assert_eq!(bars(&drain(&mut to_alice), PASSED), 1);
+    assert_eq!(f.host.inbox(SessionId(1)).unwrap().barred_rides(), PASSED);
+    f.host
+        .equip(&mut f.store, SessionId(1), 2, &made_up)
+        .unwrap();
+    assert_eq!(bars(&drain(&mut to_alice), BARRED), 1);
+    assert_eq!(f.host.inbox(SessionId(1)).unwrap().barred_rides(), BARRED);
+
+    let (rules, items) = (
+        crate::world::host::delves::rules::data(),
+        &f.host.registry.content().items,
+    );
+    let passed = |mode, on_bar: &[(&str, usize)]| rules.passed(mode, on_bar, items);
+    assert_eq!(passed(DelveKind::Private, &[(DELEVANT, 12)]), 1);
+    assert_eq!(passed(DelveKind::Challenge, &[(DELEVANT, 12)]), 1);
+    assert_eq!(passed(DelveKind::Public, &[(DELEVANT, 12)]), 0);
+    assert_eq!(passed(DelveKind::Private, &[(MOUNT, 12)]), 0);
+}
+
 #[test]
 fn an_asset_delve_births_adds_ride_in_its_activation() {
     use libretrv_world::delves::births::DelveBirth;

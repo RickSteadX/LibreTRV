@@ -11,7 +11,7 @@ use libretrv_content::tables::{
     SkinPart, Spawner, StatEffect, StepSounds, prefab_key,
 };
 use libretrv_entity::wires::TRANSFORM;
-use libretrv_entity::{Change, ComponentView, UpdateView, Val};
+use libretrv_entity::{Change, ComponentView, EntityView, UpdateView, Val};
 use libretrv_world::EntityId;
 use libretrv_world::conveyance_forms::ConveyanceForms;
 
@@ -44,6 +44,15 @@ const FORM_SPEED: f32 = 65.0;
 /// The throw's speed and gravity, the row's.
 const SPEED: f32 = 29.0;
 const GRAVITY: f32 = -20.0;
+/// A bomb of the bag: a thrower its client predicts, which the engine runs, as the 99 bombs' is.
+const BAG_BOMB: &str = "item/zq/bomb";
+/// The shell any made-up thrower throws ([`zq_thrower`]).
+const SHELL: &str = "abilities/zq/wearing_bullet";
+/// The id of the mount's item that its begin names.
+const MOUNT_ITEM: u64 = 9_001;
+/// The banner's slot type (`PVPBanner`) and the reason the form hides it by
+/// (`libretrv_content::tables::POLYMORPH_BANNER_HIDE`).
+const BANNER: (u64, i64) = (33, 0x20);
 
 /// The made-up row: the synthetic builder's first mount, the Dreadnought's numbers and marker, its
 /// steps silent.
@@ -180,7 +189,7 @@ fn form_kit() -> (Fixture, OutboxReader, OutboxReader) {
     let class = probe.host.engine_class_key(SessionId(1)).unwrap();
     let mut content = (*tables::placeholder()).clone();
     let held = content.prefabs.iter().cloned();
-    content.prefabs = Prefabs::from_prefabs(held.chain(prefabs()));
+    content.prefabs = Prefabs::from_prefabs(held.chain(prefabs()).chain([wearing_bullet()]));
     let basic_use = AbilityUse {
         slot_type: Some(17),
         ..engine_cast(&basic)
@@ -189,7 +198,13 @@ fn form_kit() -> (Fixture, OutboxReader, OutboxReader) {
         slot_type: Some(3),
         ..engine_cast(ABILITY2)
     };
-    content.abilities = AbilityUses::from_uses([basic_use, ability2_use, zq_thrower(THROW, true)])
+    let uses = [
+        basic_use,
+        ability2_use,
+        zq_thrower(THROW, true),
+        zq_thrower(BAG_BOMB, true),
+    ];
+    content.abilities = AbilityUses::from_uses(uses)
         .with_class(&class, [basic.as_str(), ABILITY2])
         .with_readiness(&content.prefabs);
     let ground = Modifier {
@@ -212,9 +227,22 @@ fn form_kit() -> (Fixture, OutboxReader, OutboxReader) {
         name_key: MOUNT_NAME.to_owned(),
         ..ItemDef::new(&format!("collections/mount/{SYNTHETIC_MARK}_1"))
     };
-    content.items = ItemCatalog::from_items(vec![mount]).into();
+    let bomb = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(BAG_BOMB)
+    };
+    content.items = ItemCatalog::from_items(vec![mount, bomb]).into();
     let forms = ConveyanceForms::parse(&row()).unwrap();
     forms.apply(&mut content.abilities, &mut content.prefabs);
+    // The titan's skeleton has no AP_flag, as the Dreadnought's has none (its load reads it,
+    // `ConveyanceForms::hide_banners`, checked over the install).
+    let polymorph = (content.prefabs.get_mut(POLYMORPH))
+        .and_then(|prefab| Some(&mut prefab.effect.as_mut()?.detail));
+    let Some(EffectDetail::Polymorph(form)) = polymorph else {
+        panic!("no polymorph");
+    };
+    form.banner_hidden = true;
     let feet = libretrv_content::tables::ThrowPoint {
         rest: [0.0; 3],
         release: [0.0; 3],
@@ -966,4 +994,205 @@ fn the_form_moves_at_its_row_s_ground_speed_until_it_ends() {
         "{added:?} {removed:?}"
     );
     assert_eq!(speed(&f), on_foot);
+}
+
+/// A press of the mount key as the real client sends it in one frame (OBSERVED, R0 rig run
+/// 2026-12-03; `riding`'s `Rider::press`): the begin of the form's mount by `counter`, the
+/// weapon's hide and `SetClientMounted (state, 12)`. What the game actions relay to the others.
+fn press(client: &mut PickerClient, f: &mut Fixture, counter: i64, state: u64) -> Vec<RawMessage> {
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_1");
+    let begin = [
+        Param::Int64(MOUNT_ITEM as i64),
+        Param::Int64(counter),
+        Param::text(mount.into_bytes()),
+    ];
+    let hide = [Param::Int(0), Param::Uint(state), Param::Int(1)];
+    let mounted = [Param::Uint(state), Param::Int(12)];
+    let mut relays = Vec::new();
+    for (event, params) in [
+        (net_event::BEGIN_OR_QUEUE_INTERACTION, &begin[..]),
+        (net_event::HIDE_EQUIPMENT_SLOT, &hide[..]),
+        (net_event::SET_CLIENT_MOUNTED, &mounted[..]),
+    ] {
+        let others = client.answer(f, event, params).others;
+        relays.extend(others.into_iter().flat_map(|(frame, _)| frame));
+    }
+    relays
+}
+
+/// Her client's tick taking her off the mount by the no-ride, and its word `SetClientMounted (0)`
+/// (FACT `FUN_140771e20`, `FUN_140771220`): what the game actions relay to the others.
+fn taken_off(client: &mut PickerClient, f: &mut Fixture) -> Vec<RawMessage> {
+    let off = [Param::Uint(0), Param::Int(12)];
+    let others = client.answer(f, net_event::SET_CLIENT_MOUNTED, &off).others;
+    others.into_iter().flat_map(|(frame, _)| frame).collect()
+}
+
+/// Alice's whole entity as the first whole player data of hers in `told` shows her.
+fn shown_alice(told: &[RawMessage]) -> Vec<u8> {
+    let of_alice =
+        |m: &&RawMessage| reading::parse_player_full_data(m).is_some_and(|p| p.entity == 41);
+    shown_blob(told.iter().find(of_alice).expect("Alice shown"))
+}
+
+/// What a copy of `entity` shows: 0xA2 f0 and f2, whether it is mounted and on what kind, its
+/// banner slot's hide flags (0x84 f2) and its rig's skeleton (0x50 f0).
+fn copy_of(entity: &EntityView<'_>) -> (Option<Val>, Option<Val>, Option<Val>, Option<Val>) {
+    let ride = entity.component(0xA2).unwrap();
+    let flags = match entity.component(0x84).unwrap().field(2) {
+        Some(Val::List(flags)) => flags.get(BANNER.0 as usize).cloned(),
+        other => panic!("the hide flags: {other:?}"),
+    };
+    let rig = entity.component(0x50).unwrap().field(0);
+    (ride.field(0), ride.field(2), flags, rig)
+}
+
+/// What everyone sees of the form (the owner's report: the others saw her form ridden on a small
+/// mecha, and she saw her banner where the head had been). A copy's 0xA2 f0 is set at its spawn
+/// alone and toggled at each relayed begin of the mount (FACT `FUN_1404ec3a0`, `FUN_140773730`),
+/// so no begin of the form's mount is relayed, at its mount nor at its way out, nor a ride: Bob,
+/// there at the mount, and Carol, who comes in the form, see her on foot in the form all along.
+/// The Dreadnought has no `AP_flag` to hang her banner at (FACT `FUN_1407c0df0`), so the banner's
+/// slot is hidden for her and the others while the form holds, in Carol's spawn too, and shown
+/// again at its end.
+#[test]
+fn everyone_sees_the_form_on_foot_without_its_mount_or_banner() {
+    let (mut f, mut to_alice, mut to_bob) = form_kit();
+    let mut client = PickerClient::new(&f);
+    let mut relays = press(&mut client, &mut f, 1, 1);
+    assert!(f.host.members[&SessionId(1)].shape.is_some());
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let hidden = protocol::slot_hide_update(41, BANNER.0, BANNER.1);
+    assert!(told.contains(&hidden) && seen.contains(&hidden));
+    assert_eq!(
+        look(&seen).1,
+        Some(Val::Str(TITAN_SKELETON.to_owned())),
+        "Bob sees the form"
+    );
+
+    // Carol comes before her client's tick takes her off the mount.
+    let carol = f.account("Carol");
+    let (mut to_carol, direct) = f.join(3, carol, 43);
+    relays.extend(taken_off(&mut client, &mut f));
+    let blob = shown_alice(&direct);
+    let shown = EntityView::parse(&blob).unwrap();
+    let on_foot = (Some(Val::Bool(false)), Some(Val::Int(protocol::ON_FOOT)));
+    let formed = Some(Val::Str(TITAN_SKELETON.to_owned()));
+    assert_eq!(
+        copy_of(&shown),
+        (
+            on_foot.0.clone(),
+            on_foot.1.clone(),
+            Some(Val::Int(BANNER.1)),
+            formed
+        )
+    );
+    drain(&mut to_carol);
+
+    // The way out: the mount key while the no-ride holds, and her client's word.
+    relays.extend(press(&mut client, &mut f, 2, 1));
+    relays.extend(taken_off(&mut client, &mut f));
+    assert!(f.host.members[&SessionId(1)].shape.is_none());
+    let begun = protocol::begin_interaction(41, MOUNT_ITEM as i64);
+    assert!(!relays.contains(&begun), "a toggle of the copies");
+    let kinds: Vec<Option<Val>> = deltas(&relays, 41, 0xa2)
+        .iter()
+        .map(|body| ComponentView::parse_delta(0xa2, body).unwrap().field(2))
+        .collect();
+    assert!(!kinds.is_empty());
+    assert!(kinds.iter().all(|kind| *kind == on_foot.1), "{kinds:?}");
+    let shown = protocol::slot_hide_update(41, BANNER.0, 0);
+    for told in [&mut to_alice, &mut to_bob, &mut to_carol] {
+        assert!(drain(told).contains(&shown));
+    }
+}
+
+/// A throw other than the form's (the owner's bomb, which softlocked the form): its client's use
+/// would wait for a key of the throw's animations that the Dreadnought never plays (FACT
+/// `FUN_1407aa970`), holding the nuke and the mount key behind it, so its begin is cancelled to
+/// Alice at once and its throw throws nothing; the nuke throws right after. Off the form the
+/// bomb's begin is not refused.
+#[test]
+fn a_bomb_in_the_form_is_refused_and_the_nuke_still_throws() {
+    let mut kit = mounted();
+    let (base, ms) = (kit.client.base, Duration::from_millis);
+    // Two bombs in her bag.
+    let alice = kit.f.host.members[&SessionId(1)].account;
+    let stack = [libretrv_world::ItemStack::new(BAG_BOMB, 2)];
+    (kit.f.host)
+        .grant_items(
+            &mut kit.f.store,
+            Actor::server(),
+            "test",
+            alice,
+            &stack,
+            "test",
+        )
+        .unwrap();
+    let held = kit.f.host.registry.inventory(SessionId(1)).unwrap();
+    let (.., slot) = (held.items())
+        .find(|(.., slot)| slot.item.prefab == prefab_key(BAG_BOMB))
+        .unwrap();
+    let bomb = slot.item.id.0;
+    drain(&mut kit.to_alice);
+    let begin_bomb = |kit: &mut Mounted, counter: i64, late: u64| {
+        let f = &mut kit.f;
+        f.host.think(&mut f.store, base + ms(late));
+        kit.client.late = ms(late);
+        kit.client.begin(f, bomb, counter, BAG_BOMB);
+        drain(&mut kit.to_alice)
+    };
+    let told = begin_bomb(&mut kit, 1, 61_000);
+    assert!(told.contains(&protocol::cancel_interaction(41, 1)));
+    let aim = [Param::Vec3f([1.0, 0.0, 0.0])];
+    (kit.client).rpc(&mut kit.f, "SetAimDirectionAndFire", 57, bomb, 1, &aim);
+    kit.f.host.think(&mut kit.f.store, base + ms(61_040));
+    assert!(spawned(&drain(&mut kit.to_alice), SHELL).is_empty());
+    kit.fire(2, 61_100);
+    assert_eq!(spawned(&kit.told, BULLET).len(), 1, "the nuke");
+    assert!(kit.told.contains(&protocol::cancel_interaction(41, 2)));
+    kit.mount(0);
+    kit.mount(1);
+    kit.mount(0);
+    assert!(kit.f.host.members[&SessionId(1)].shape.is_none());
+    let told = begin_bomb(&mut kit, 3, 62_000);
+    assert!(!told.contains(&protocol::cancel_interaction(41, 3)));
+}
+
+/// A world change or a queue in the form drops her from the world whole, so the form ends there
+/// and is not carried: shown back as her class on foot, banner and all, she mounts the form's
+/// mount again and the form starts again, its throw on her bar.
+#[test]
+fn a_world_change_ends_the_form_and_its_mount_starts_it_again() {
+    let mut kit = mounted();
+    let account = kit.f.host.members[&SessionId(1)].account;
+    kit.f.host.leave(&mut kit.f.store, SessionId(1));
+    drain(&mut kit.to_bob);
+    let (mut to_alice, _) = kit.f.join(1, account, 41);
+    assert!(kit.f.host.members[&SessionId(1)].shape.is_none());
+    let instance = kit.f.host.registry().instance(kit.f.hub).unwrap();
+    let held: Vec<String> = (instance.effects().on(EntityId(41)))
+        .map(|effect| effect.prefab.clone())
+        .collect();
+    assert!(
+        !held.contains(&prefab_key(POLYMORPH)) && !held.contains(&prefab_key(NO_RIDE)),
+        "{held:?}"
+    );
+    let blob = shown_alice(&drain(&mut kit.to_bob));
+    let (mounted, kind, banner, rig) = copy_of(&EntityView::parse(&blob).unwrap());
+    assert_eq!(
+        (mounted, kind, banner),
+        (
+            Some(Val::Bool(false)),
+            Some(Val::Int(protocol::ON_FOOT)),
+            Some(Val::Int(0))
+        )
+    );
+    assert_ne!(rig, Some(Val::Str(TITAN_SKELETON.to_owned())));
+    drain(&mut to_alice);
+    let mut client = PickerClient::new(&kit.f);
+    let mount = [Param::Uint(1), Param::Int(12)];
+    client.answer(&mut kit.f, net_event::SET_CLIENT_MOUNTED, &mount);
+    assert!(kit.f.host.members[&SessionId(1)].shape.is_some());
+    assert!(bar_item(&drain(&mut to_alice), THROW).is_some());
 }

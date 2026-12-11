@@ -2,6 +2,11 @@
 //! catalog the override the entry cut gave it; a class bought paying its badge.
 
 use super::*;
+use crate::world::content::{
+    Catalog, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_ITEM_LIMIT_EXPANSION,
+    GRANT_PLAYER_CLASS, GRANT_RECIPE, PlayerBuilder, PurchaseRefusal, StoreData,
+    granted_collectable,
+};
 use libretrv_content::tables::{ItemCatalog, ItemDef};
 use libretrv_entity::{Body, Obj, Val};
 use libretrv_world::inventory::ContainerKind;
@@ -995,4 +1000,359 @@ fn a_mana_maximizer_raises_the_wild_mana_carry_limit() {
             .count_of(MAXIMIZER),
         1
     );
+}
+
+/// A host on the install's content (`TRV_INSTALL`), its players trvd's own, selling
+/// data/store.yaml's products; `None` without the install.
+fn install_store() -> Option<(Fixture, Arc<Catalog>, PlayerBuilder)> {
+    let root = std::path::PathBuf::from(std::env::var_os("TRV_INSTALL")?);
+    let content = tables::from_install(&root).expect("the content loads");
+    let install = libretrv_content::Install::open(&root).unwrap();
+    let stats = BaseStats::of(Data::builtin());
+    let players = PlayerBuilder::load(&install, stats)
+        .unwrap()
+        .with_world(&content);
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let world = Arc::clone(f.host.registry().content());
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), &world, &players).unwrap();
+    let catalog = Arc::new(catalog);
+    f.host.set_catalog(Arc::clone(&catalog));
+    Some((f, catalog, players))
+}
+
+/// How many of `prefab` the player of `session` holds, its path's case ignored.
+fn held(f: &Fixture, session: SessionId, prefab: &str) -> u64 {
+    let bag = f.host.registry().inventory(session).unwrap();
+    let slots = bag.items().map(|(.., slot)| slot);
+    let slots = slots.filter(|slot| slot.item.prefab.eq_ignore_ascii_case(prefab));
+    slots.map(|slot| u64::from(slot.count)).sum()
+}
+
+/// The id of the first `prefab` the player of `session` holds.
+fn item_id(f: &Fixture, session: SessionId, prefab: &str) -> i64 {
+    let bag = f.host.registry().inventory(session).unwrap();
+    let found = bag.items().find(|(.., slot)| slot.item.prefab == prefab);
+    i64::try_from(found.unwrap().2.item.id.0).unwrap()
+}
+
+/// Whether an update of `wire` among `messages` names `key`, its case ignored: told the client.
+fn told(messages: &[RawMessage], wire: u64, key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let updates = messages.iter();
+    let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+    let mut bodies = updates.flat_map(update_components);
+    bodies.any(|(each, body)| {
+        let body = body.to_ascii_lowercase();
+        each == wire && body.windows(key.len()).any(|at| at == key.as_bytes())
+    })
+}
+
+/// Whether `account` has earned the collectable a grant of `kind` and `target` gives.
+fn earned(
+    f: &mut Fixture,
+    players: &PlayerBuilder,
+    account: AccountId,
+    kind: i64,
+    target: &str,
+) -> bool {
+    let Some((kind, key)) = granted_collectable(players, kind, target) else {
+        return false;
+    };
+    let collected = f.host.stored_collected(&mut f.store, account);
+    players.earned_of(&collected, kind, key)
+}
+
+/// Every product of data/store.yaml passes the install's load check, and an admin's grant of
+/// each to a new account gives every entry it lists: its items in the bag, its class owned, its
+/// recipes known and its collectables earned (the owner's report of 2026-12-11: a pack must give
+/// all it lists). Install-gated.
+#[test]
+fn every_store_product_gives_every_entry_it_lists() {
+    let Some((mut f, catalog, players)) = install_store() else {
+        return eprintln!("TRV_INSTALL is not set: skipped");
+    };
+    let ids = StoreData::builtin()
+        .products()
+        .into_iter()
+        .map(|product| product.id);
+    let ids: Vec<String> = ids.collect();
+    let left_out: Vec<&String> = ids
+        .iter()
+        .filter(|id| catalog.product(id).is_none())
+        .collect();
+    assert!(left_out.is_empty(), "left out at load: {left_out:?}");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let counted = |kind: &i64| matches!(*kind, GRANT_EXPANSION | GRANT_ITEM_LIMIT_EXPANSION);
+    let mut missing = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        let product = catalog.product(id).unwrap().clone();
+        let account = f.account(&format!("Buyer{n}"));
+        let session = SessionId(1_000 + n as u64);
+        let (mut to, _) = f.join(session.0, account, 5_000 + n as u64);
+        drain(&mut to);
+        match f
+            .host
+            .grant_product(&mut f.store, account, &product, Cost::Admin(admin))
+        {
+            Ok(_) => {}
+            // The synthetic entry's bags are at their largest, and it holds no carry limits.
+            Err(PurchaseRefusal::AlreadyOwn) if product.grants.iter().all(|g| counted(&g.0)) => {
+                f.host.leave(&mut f.store, session);
+                continue;
+            }
+            Err(refusal) => {
+                missing.push(format!("{id}: refused {refusal:?}"));
+                f.host.leave(&mut f.store, session);
+                continue;
+            }
+        }
+        let owned = f.store.profile().owned_classes(account).unwrap();
+        let known = f.host.stored_recipes(&mut f.store, account);
+        for (kind, target, count) in &product.grants {
+            let given = match *kind {
+                GRANT_ITEM => held(&f, session, target) >= u64::from(*count),
+                GRANT_RECIPE => {
+                    let recipe = f.host.registry().content().recipes.get(target).unwrap();
+                    !recipe.needs_unlock || known.contains(&recipe.id)
+                }
+                GRANT_PLAYER_CLASS => owned.contains(&target.to_ascii_lowercase()),
+                GRANT_EXPANSION | GRANT_AUCTION_SLOT | GRANT_ITEM_LIMIT_EXPANSION => true,
+                _ => earned(&mut f, &players, account, *kind, target),
+            };
+            if !given {
+                missing.push(format!("{id}: {kind} {target}"));
+            }
+        }
+        f.host.leave(&mut f.store, session);
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+/// The Amperium Dragon Pack bought for credits gives its Golden Dragon Egg, told in the
+/// purchase's bag change, as the official pack did (its entitlement an Item grant); the egg used
+/// unlocks Rhom-10, told in the collections (0x1BC), the egg gone. The Dragon Weekly Deal's Golden Dragon Effigy used unlocks one of its
+/// dragons the same way, and a pack of each other kind of unlock tells each collectable it gives.
+/// Install-gated.
+#[test]
+fn a_dragon_pack_s_dragon_and_each_kind_of_unlock_reach_the_client() {
+    use crate::world::shop::Bought;
+    use libretrv_content::tables::collection_type::MOUNT;
+    use libretrv_store::Currency;
+    const EGG: &str = "item/mount/dragon_amperium";
+    const RHOM: &str = "collections/mount/dragon_amperium";
+    const EFFIGY: &str = "item/unlocker/dragon";
+    const GRANT_MOUNT: i64 = 3;
+    let Some((mut f, catalog, players)) = install_store() else {
+        return eprintln!("TRV_INSTALL is not set: skipped");
+    };
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    f.store
+        .wallets()
+        .grant(admin, alice, Currency::Credits, 10_000)
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+
+    let pack = (&b"TROVE_AMPERIUM_DRAGON_PACK"[..], &b"TWC"[..]);
+    let bought = f.host.buy(&mut f.store, session, pack, Instant::now());
+    let Ok((
+        _,
+        Bought::Paid {
+            update: Some(update),
+            ..
+        },
+    )) = bought
+    else {
+        panic!("not bought: {bought:?}");
+    };
+    assert!(told(&[update], 0x196, EGG), "the egg in the bag's change");
+    drain(&mut to_alice);
+    assert!(
+        !earned(&mut f, &players, alice, GRANT_MOUNT, RHOM),
+        "the egg is the dragon's"
+    );
+    let egg = item_id(&f, session, EGG);
+    f.host.consume_item(&mut f.store, session, egg);
+    assert!(told(&drain(&mut to_alice), 0x1bc, RHOM));
+    assert!(earned(&mut f, &players, alice, GRANT_MOUNT, RHOM));
+    assert_eq!(held(&f, session, EGG), 0);
+
+    let deal = catalog.product("DEAL_WEEKLY_DRAGON_7500").unwrap().clone();
+    f.host
+        .grant_product(&mut f.store, alice, &deal, Cost::Admin(admin))
+        .unwrap();
+    drain(&mut to_alice);
+    let dragons = f
+        .host
+        .registry()
+        .content()
+        .items
+        .get(EFFIGY)
+        .unwrap()
+        .unlocks
+        .clone();
+    let lacked: Vec<&str> = (dragons.iter())
+        .filter(|dragon| dragon.kind == MOUNT)
+        .filter(|dragon| !earned(&mut f, &players, alice, GRANT_MOUNT, &dragon.key))
+        .map(|dragon| dragon.key.as_str())
+        .collect();
+    let effigy = item_id(&f, session, EFFIGY);
+    f.host.consume_item(&mut f.store, session, effigy);
+    let drained = drain(&mut to_alice);
+    let drawn: Vec<&&str> = (lacked.iter())
+        .filter(|key| earned(&mut f, &players, alice, GRANT_MOUNT, key))
+        .collect();
+    assert_eq!(drawn.len(), 1, "one dragon of the effigy's");
+    assert!(told(&drained, 0x1bc, drawn[0]));
+
+    let mut kinds = BTreeSet::from([GRANT_MOUNT]);
+    for id in [
+        "TROVE_SOLARION_FLARE_PACK",
+        "TROVE_MUMMY_SCARAB_OCT_22_PACK",
+        "TROVE_STEAM_PUBLISHER_PACK",
+        "FLASK_VIAL_AUTO",
+        "FLASK_EFFECT_PHYSICALDAMAGE",
+        "BOMBER_ROYALE_STYLES_PACK",
+    ] {
+        let product = catalog.product(id).unwrap().clone();
+        f.host
+            .grant_product(&mut f.store, alice, &product, Cost::Admin(admin))
+            .unwrap();
+        let drained = drain(&mut to_alice);
+        for (kind, target, _) in &product.grants {
+            let Some((_, key)) = granted_collectable(&players, *kind, target) else {
+                continue;
+            };
+            assert!(
+                earned(&mut f, &players, alice, *kind, target),
+                "{id}: {target}"
+            );
+            assert!(told(&drained, 0x1bc, key), "{id}: {key} told");
+            kinds.insert(*kind);
+        }
+    }
+    assert!(
+        f.store
+            .profile()
+            .owned_classes(alice)
+            .unwrap()
+            .contains(&"solarion".to_owned())
+    );
+    // Ally, mount, style, costume, magrider, flask, wings, tome, boat, sail, emblem and secondary
+    // skin: every kind of unlock data/store.yaml sells (its one recipe every player knows).
+    assert_eq!(
+        kinds,
+        BTreeSet::from([2, 3, 7, 8, 10, 11, 12, 13, 14, 15, 18, 28])
+    );
+}
+
+/// The Master's Good Karma crystals (data/merchants.yaml, the hub entry's offers): one behind a
+/// `PersonalObjective` sells only once the player completed that objective, once a day by its
+/// key; another of the same requirement stays refused for a player without it.
+#[test]
+fn a_good_karma_crystal_sells_once_its_objective_is_done() {
+    use libretrv_entity::{EntityBuilder, ObjectBuilder, POLYMORPHIC};
+
+    const MASTER: &str = "npc/hub/martialarts_master";
+    const CRYSTAL: &str = "item/consumable/martialarts/dailies/daily_fishfood";
+    const STEP: &str = "expertise_martialarts_13";
+    let master = 900_031_u64;
+    let requirement = || {
+        let mut node = ObjectBuilder::new("personalobjective").unwrap();
+        (node.set_in(
+            0,
+            0,
+            Val::Str("$adv_good_karma_expertise_failureLoc".into()),
+        ))
+        .and_then(|node| node.set_in(1, 0, Val::Str(STEP.into())))
+        .and_then(|node| node.set_in(1, 1, Val::Str(String::new())))
+        .and_then(|node| node.set_in(1, 2, Val::Int(0)))
+        .and_then(|node| node.set_in(1, 3, Val::Bool(false)))
+        .unwrap();
+        let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
+        (holder.set(0, Val::Str("PersonalObjective".into())))
+            .and_then(|holder| holder.set(1, node.into_val()))
+            .unwrap();
+        holder.into_val()
+    };
+    let offer = Obj::new()
+        .with(0, Val::Str(CRYSTAL.into()))
+        .with(1, Val::Int(1))
+        .with(2, Val::Str(FLUX.into()))
+        .with(3, Val::Int(10_000))
+        .with(6, Val::Str("master_daily_limit".into()))
+        .with(10, Val::Int(1))
+        .with(
+            11,
+            Val::Str("master_daily_limit-2026-10-22-DailyReset".into()),
+        )
+        .with(17, requirement());
+    let limit = Val::Obj(Obj::new().with(0, Val::Int(1)));
+    let catalog = Obj::new()
+        .with(0, Val::List(vec![Val::Obj(offer)]))
+        .with(
+            1,
+            Val::StrMap(vec![(
+                "master_daily_limit-2026-10-22-DailyReset".into(),
+                limit,
+            )]),
+        )
+        .with(4, Val::Int(-1));
+    let mut store = Body::new(0x218).unwrap();
+    store
+        .set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))
+        .unwrap();
+    let mut own = Body::new(0x00).unwrap();
+    own.set_in(0, 0, Val::Str(MASTER.into())).unwrap();
+    let mut entity = EntityBuilder::new(0x58, i64::try_from(master).unwrap());
+    entity.push(&own).push(&store);
+    let spawn = wire::WorldSpawnEntity {
+        entity_id: Some(master),
+        entity: entity.assemble().into(),
+        ..wire::WorldSpawnEntity::default()
+    };
+    let entry = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(CRYSTAL, "Items"), item(FLUX, "Currency")]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let flux = libretrv_store::ItemRow {
+        container: ContainerKind::Currency.index(),
+        slot: 0,
+        prefab: FLUX.into(),
+        count: 30_000,
+        data: None,
+    };
+    f.store.items().write(alice, &[flux], &[]).unwrap();
+    let alice_s = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    f.host
+        .world_interaction(&mut f.store, alice_s, i64::try_from(master).unwrap(), 1);
+    drain(&mut to_alice);
+    let mut buy = |f: &mut Fixture, at| {
+        f.host.purchase(&mut f.store, alice_s, 0, at);
+        let frames = drain_frames(&mut to_alice);
+        frames.last().and_then(|frame| frame.last().cloned())
+    };
+    let answer = |at, ok| Some(protocol::purchase_completed(41, at, ok));
+
+    assert_eq!(buy(&mut f, 0), answer(0, false));
+    let wall = f.host.registry.wall_ms(Instant::now());
+    let member = f.host.members.get_mut(&alice_s).unwrap();
+    let adventurer = member.adventurer.get_or_insert_with(Default::default);
+    adventurer.completed.insert(STEP.into(), wall);
+    assert_eq!(buy(&mut f, 0), answer(0, true));
+    assert_eq!(buy(&mut f, 0), answer(0, false));
+    let bag = f.host.registry().inventory(alice_s).unwrap();
+    assert_eq!(bag.count_of(CRYSTAL), 1);
 }

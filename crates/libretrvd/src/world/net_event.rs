@@ -1165,7 +1165,8 @@ pub(crate) const TRACK_OBJECTIVE: &str = "TrackObjective";
 /// An objective given up ("Remove Adventure"), `(string id, string)` (FACT, `FUN_1407252f0`: two
 /// strings; the second UNKNOWN).
 pub(crate) const REMOVE_OBJECTIVE: &str = "RemoveObjective";
-/// The tracker's Show/Hide, `(string, bool)` (FACT); trvd keeps no flag and answers nothing.
+/// A state's hidden flag, `(string id, bool)` (FACT, the sender `FUN_1407268a0`, reached through a
+/// vtable alone: its UI UNKNOWN); the authority sets the state's base f1.
 pub(crate) const SET_HIDDEN: &str = "SetHidden";
 /// An objective done, `(string id)` on the own 0x23A (FACT, the client's reader `FUN_140724f90`;
 /// OBSERVED first in its frame).
@@ -1195,6 +1196,17 @@ pub(crate) fn adventure_request(params: &[Param]) -> Option<(String, i64)> {
             String::from_utf8(id.as_text()?.to_vec()).ok()?,
             giver.as_i64()?,
         )),
+        _ => None,
+    }
+}
+
+/// The id and flag of a [`SET_HIDDEN`]; `None` in another layout.
+#[must_use]
+pub(crate) fn hidden_request(params: &[Param]) -> Option<(String, bool)> {
+    match params {
+        [id, Param::Uint(flag @ (0 | 1))] => {
+            Some((String::from_utf8(id.as_text()?.to_vec()).ok()?, *flag == 1))
+        }
         _ => None,
     }
 }
@@ -1849,9 +1861,11 @@ pub const PVP_STATE_COMPONENT_ID: u32 = component(RESET_PARTICLES);
 pub const SET_TRIGGERED_BY_INDEX: &str = "SetTriggeredByIndex";
 /// Field 4 of [`SET_TRIGGERED_BY_INDEX`]: 255, the tutorial component 0x1FE (OBSERVED na).
 pub const TUTORIAL_COMPONENT_ID: u32 = 255;
-/// The story popup was shown, `()` on the own 0x23A (OBSERVED na 1; nothing answered).
+/// The story popup of a `tutorialstory` step was shown, `()` on the own 0x23A (OBSERVED na 1,
+/// with no such step held: nothing answered): it moves the step (`host`'s `adventures`).
 pub const SEND_TUTORIAL_STORY_POPUP_SHOWN: &str = "SendTutorialStoryPopupShown";
-/// The Bomber Royale how-to was shown, `()` on the own 0x23A (FACT, its sender `0x1403c23d0`).
+/// A `bomberroyale` step shown without the Bomber Royale how-to, `()` on the own 0x23A (FACT, its
+/// sender `0x1403c23d0`, from the tick `FUN_1403c28e0`): it moves the step.
 pub const SEND_TUTORIAL_BOMBER_ROYALE_SHOWN: &str = "SendTutorialBomberRoyaleShown";
 /// A flagged achievement, `SetFlaggedAchievement (int n)`: bit `n` of the entity's s1 f22, an
 /// owner-only int64 (FACT, `FUN_1408d0a70`); no component (FACT, the schema set).

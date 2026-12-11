@@ -962,7 +962,8 @@ impl Sim {
 
     /// Whether what the chain rooted at `root`, a mob's when `mob`, casts hurts `target`:
     /// by the sides of the chains' roots, players by a PvP match's teams ([`Sim::rivals`]; ours), one
-    /// chain's own entities friends (FACT `FUN_140784200`).
+    /// chain's own entities friends (FACT `FUN_140784200`), a creature on the players' side no
+    /// one's foe ([`crate::entities::Entities::players_side`]).
     pub(crate) fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
@@ -980,7 +981,8 @@ impl Sim {
         match (mob, self.ents.brain.contains_key(&target)) {
             (true, true) => false,
             (false, false) => self.rivals(root, target),
-            _ => true,
+            (false, true) => !self.ents.players_side(target),
+            (true, false) => true,
         }
     }
 

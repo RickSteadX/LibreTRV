@@ -2728,13 +2728,12 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     // and its waves, not started (s1 f1 left at the client's -1).
     let [mob, boss] = ["npc/zq_mob", "npc/zq_boss"].map(String::from);
     let waves = [vec![mob; 2], vec![boss]];
-    let quest = quest_spawn(
-        quest_id,
-        "quest_assault_trigger",
-        [-1752, 134, 341],
-        &waves,
-        None,
-    );
+    let shown = super::Assaulted {
+        name: Some("quest_assault_zq"),
+        waves: &waves,
+        titan: None,
+    };
+    let quest = quest_spawn(quest_id, "quest_assault_trigger", [-1752, 134, 341], &shown);
     let quest = round_trip(&quest);
     let fields: Vec<u32> = quest.fields.iter().map(|f| f.num).collect();
     assert_eq!(fields, [0, 1, 3, 4, 5], "no prefab");
@@ -2749,6 +2748,9 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         .map(libretrv_entity::ComponentView::wire)
         .collect();
     assert_eq!(wires, [0x00, 0x2e, 0xc0, 0xee, 0x0c, 0xd4]);
+    // Its name in 0xC0 f21, as the official quests carry theirs.
+    let name = entity.component(0xc0).unwrap().get(0, 21);
+    assert_eq!(name, Some(Val::Str("quest_assault_zq".into())));
     let assault = entity.component(0xee).unwrap();
     let trigger = Some(Val::Str("quest_assault_trigger".into()));
     assert_eq!((assault.get(0, 0), assault.get(1, 1)), (trigger, None));
@@ -2847,12 +2849,16 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     use libretrv_world::skulls::Stage;
 
     let (totem, quest, cell) = (90_004u64, 90_005u64, [-1752, 134, 341]);
+    let unnamed = |titan| super::Assaulted {
+        name: None,
+        waves: &[],
+        titan,
+    };
     let spawn = round_trip(&quest_spawn(
         quest,
         "quest_assault_trigger",
         cell,
-        &[],
-        None,
+        &unnamed(None),
     ));
     let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
     let entity = libretrv_entity::EntityView::parse(blob).unwrap();
@@ -2870,8 +2876,7 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
         quest,
         "quest_assault_trigger",
         cell,
-        &[],
-        Some(&titan),
+        &unnamed(Some(&titan)),
     ));
     let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
     let entity = libretrv_entity::EntityView::parse(blob).unwrap();

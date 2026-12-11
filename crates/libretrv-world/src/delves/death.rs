@@ -222,6 +222,8 @@ mod tests {
                 block: block(None, [40, 32, 600]),
                 checkpoint: None,
                 slots: Vec::new(),
+                creature_signs: Vec::new(),
+                other_signs: Vec::new(),
             },
             blocks: (ROOMS.iter().enumerate())
                 .map(|(k, &point)| block(Some(23 * 256 + k as u32), point))

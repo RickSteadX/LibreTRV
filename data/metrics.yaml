@@ -14,7 +14,8 @@ metrics:
   BlocksDestroyed: {feed: block_broken, src: ours}
   BlocksPlaced:    {feed: block_placed}
   BoxesOpened:     {feed: lockbox_opened, src: "ours: every lockbox open"}
-  # One per quest chest that credits the player; a vault is not a quest.
+  # One per quest that ended for the player, at its end, by the role of the chest it left (OBSERVED: na c6 fr1274, in the
+  # end's QuestRewardsGranted frame); a vault is not a quest's; a delve tier's end, which leaves none, as its role.
   QuestsCompleted: {feed: quest_chest, roles: [lair, large, quest_chest, recipe, shadow_chest, delve_tier], src: "ours; OBSERVED +1 a delve tier"}
   DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "INFERRED: rank 1 a lair"}
   DungeonsRank3Completed: {feed: quest_chest, roles: [large, delve_tier], src: "INFERRED: rank 3 a large dungeon; OBSERVED +1 a delve tier (board 21002)"}

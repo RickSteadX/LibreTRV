@@ -1494,6 +1494,10 @@ impl Player {
                 item,
                 path,
             } => self.rpc_arrived(scene, counter, ItemRpc::Retier { item, path }),
+            AbilityInput::Other { counter, path, .. } if self.unthrowable(scene, &path) => {
+                debug!(session = %scene.owner, "a throw in a conveyance form other than its own; cancelled");
+                scene.refuse(self.entity, (counter, &path), CancelTo::Owner);
+            }
             AbilityInput::Other {
                 counter,
                 path,
@@ -1534,6 +1538,11 @@ impl Player {
     /// A begin as trvd hands it: under its ability's own path when the engine runs it, else an
     /// Other (module docs).
     fn begin_input(&mut self, scene: &mut Scene<'_>, mut begin: Begin) {
+        if self.unthrowable(scene, &begin.path) {
+            debug!(session = %scene.owner, "a throw in a conveyance form other than its own; cancelled");
+            scene.refuse(self.entity, (begin.counter, &begin.path), CancelTo::Owner);
+            return;
+        }
         let abilities = scene.abilities;
         // A thrown creature the engine cannot run runs as a piñata, its chain unread, or is
         // cancelled.
@@ -1570,6 +1579,18 @@ impl Player {
                 self.other(scene, begin.counter, item, slot_type);
             }
         }
+    }
+
+    /// Whether `path` is a throw (a 0x72, a 0x2F8 too) other than a conveyance form's own while the
+    /// player holds one: its client's use would wait for a key of the throw's animations, which
+    /// no form's look plays, and hold every use behind it (FACT `FUN_1407aa970` ends it at that
+    /// key or at a stop, `FUN_1408cd070` queues the rest), so it is refused at its begin
+    /// (`crate::conveyance_forms`).
+    fn unthrowable(&self, scene: &Scene<'_>, path: &str) -> bool {
+        let throws = |ability: &AbilityUse| matches!(ability.kind, UseKind::Thrower(_));
+        !self.form.0.is_empty()
+            && !scene.forms.has_throw(path)
+            && scene.abilities.get(path).is_some_and(throws)
     }
 
     /// A begin arrives (FACT `FUN_1408cd070`, module docs).

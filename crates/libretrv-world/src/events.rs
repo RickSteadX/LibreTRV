@@ -402,6 +402,8 @@ pub enum WorldEvent {
         quest: EntityId,
         /// Its totem's spot.
         at: [i32; 3],
+        /// Its name, its 0xC0 f21 ([`crate::world_quests`]).
+        name: Option<String>,
         /// Its waves' mobs' prefabs.
         waves: Vec<Vec<String>>,
         /// A Pinnacle's: its floor's text and region size (shadow_tower.yaml's `quest`).
@@ -439,12 +441,19 @@ pub enum WorldEvent {
         change: libretrv_content::tables::ObjectiveChange,
     },
     /// A quest the recipient took part in ended for it: a dungeon's clear for each player standing
-    /// in it, a Dark Heart's end for each player it credits ([`crate::dungeon_runs`]), before the
-    /// experience it pays. The client is told it in its chat (OBSERVED: `$Quest_Complete` in the
-    /// frame of each of 10 lair clears; a Dark Heart's INFERRED alike).
+    /// in it, a lesser boss's or a Shadow Tower room's quest's end for each player in its dungeon
+    /// or room ([`crate::skulls`]), a Dark Heart's end for each player it credits
+    /// ([`crate::dungeon_runs`]), before the experience it pays. The client is told it in its chat
+    /// (OBSERVED: `$Quest_Complete` in the frame of each of 10 lair clears and 6 Titans' ends; a
+    /// Dark Heart's INFERRED alike); the host credits its `quest` objectives and counters
+    /// (OBSERVED: they move in the end's frame, `libretrvd`'s `world_quests_done`).
     QuestCompleted {
         /// The recipient's player entity.
         player: EntityId,
+        /// The quest's name, its 0xC0 f21 ([`crate::world_quests`]); `None` for one unnamed.
+        name: Option<String>,
+        /// The role of the chest its end left, which the counters go by; `None` for none.
+        chest: Option<crate::dungeon_runs::ChestRole>,
     },
     /// A dungeon the recipient stood in was cleared, a lair too (OBSERVED aw 1) but not a run's
     /// room, after its [`WorldEvent::QuestCompleted`] and experience: nothing goes on the wire

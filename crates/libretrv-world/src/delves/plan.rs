@@ -147,6 +147,15 @@ pub enum Objective {
         /// Its `$DelvePathCreature_` key.
         label: String,
     },
+    /// Collect `per_player` of the goal `key` a player ([`super::collect`]).
+    Loot {
+        /// The goal's accomplishment key.
+        key: String,
+        /// Its shown name (a `$DelveRequirement_Goal_` key).
+        name: String,
+        /// How many a player.
+        per_player: i64,
+    },
 }
 
 impl Objective {
@@ -156,6 +165,7 @@ impl Objective {
             Self::Checkpoints(_) => 1,
             Self::Monoliths => 2,
             Self::KillMiniBoss { .. } => 3,
+            Self::Loot { .. } => 4,
         }
     }
 }
@@ -296,12 +306,20 @@ impl TierPlan {
             .sum()
     }
 
-    /// Its lair's spawn-row name, `delve_boss_<boss prefab, '/' → '_'>` (OBSERVED
-    /// `delve_boss_generic_plasmagreen_boss`, `delve_boss_prophet`).
+    /// Its lair's spawn-row name and its quest's, `delve_boss_<boss row>` (OBSERVED
+    /// `delve_boss_generic_plasmagreen_boss`, `delve_boss_prophet`; FACT plan.yaml's rows are the
+    /// gateways' names, and the objectives name the Depths kraken and Catastrophe Fiona so, not by
+    /// their prefabs).
     #[must_use]
     pub fn lair_entry(&self) -> String {
-        format!("delve_boss_{}", self.boss_prefab.replace('/', "_"))
+        lair_entry(&self.boss)
     }
+}
+
+/// The lair entry of the boss row `boss` ([`TierPlan::lair_entry`]).
+#[must_use]
+pub fn lair_entry(boss: &str) -> String {
+    format!("delve_boss_{boss}")
 }
 
 /// A run's plans made so far, which [`Plans::get`] adds to in order.
@@ -571,19 +589,24 @@ fn choose_objective(
     }
     let mut last = earlier.iter().rev().map(|plan| plan.objective.kind());
     let (previous, before) = (last.next(), last.next());
-    let weights: Vec<f64> = (0..3u8)
-        .map(|kind| {
+    // The loot objective (kind 4) joins the draw only with a weight (plan.yaml `objectives.loot`).
+    let loot = data.objectives.loot.weight;
+    let kinds = [0u8, 1, 2].into_iter().chain((loot > 0.0).then_some(4));
+    let kinds: Vec<u8> = kinds.collect();
+    let weights: Vec<f64> = (kinds.iter())
+        .map(|&kind| {
+            let base = if kind == 4 { loot } else { 1.0 };
             if Some(kind) == previous {
                 0.0
             } else if before.is_some() && Some(kind) != before {
-                data.objectives.prefer_unused
+                base * data.objectives.prefer_unused
             } else {
-                1.0
+                base
             }
         })
         .collect();
     draw.weighted(&weights)
-        .and_then(|i| u8::try_from(i).ok())
+        .and_then(|i| kinds.get(i).copied())
         .unwrap_or(0)
 }
 
@@ -768,6 +791,14 @@ fn objective_of(
             rules.checkpoints.rooms
         }),
         2 => Objective::Monoliths,
+        4 => {
+            let goal = rules.loot.goals.first();
+            Objective::Loot {
+                key: goal.map(|goal| goal.key.clone()).unwrap_or_default(),
+                name: goal.map(|goal| goal.name.clone()).unwrap_or_default(),
+                per_player: goal.map_or(1, |goal| goal.per_player),
+            }
+        }
         _ => {
             let mini = types.iter().find(|kind| kind.mini_boss);
             Objective::KillMiniBoss {
@@ -1018,6 +1049,11 @@ pub fn requirement(data: &PlanData, plan: &TierPlan) -> Requirement {
                 (1, SVal::Str(label.clone())),
             ],
         ),
+        Objective::Loot {
+            key,
+            name,
+            per_player,
+        } => super::collect::leaf(key, name, *per_player, (false, *per_player, 0)),
     };
     let crowd = Requirement::crowd(rules.crowd.fraction, rules.crowd.radius);
     Requirement::set_all(vec![x, crowd])
@@ -1380,6 +1416,28 @@ pub struct Objectives {
     pub checkpoints: Checkpoints,
     pub monoliths: Monoliths,
     pub crowd: Crowd,
+    #[serde(default)]
+    pub loot: Loot,
+}
+
+/// `objectives.loot`: the loot objective's draw weight and goals.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Loot {
+    pub weight: f64,
+    pub goals: Vec<LootGoal>,
+}
+
+/// A goal of the loot objective.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct LootGoal {
+    pub key: String,
+    pub name: String,
+    pub per_player: i64,
+    pub items: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

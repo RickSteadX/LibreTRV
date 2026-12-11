@@ -269,6 +269,48 @@ harvestingfern: [{items: {item/crafting/gl_ashen_fern: [1, 1]}}]
 harvestingmeteorfragment: [{items: {item/crafting/meteor_fragment: [1, 1]}}]
 harvestingpowercell: [{items: {item/crafting/gl_irradiant_powercell: [1, 1]}}]
 harvestingdevice: [{items: {item/crafting/gl_ashen_device: [1, 1]}}]
+# The delves' geode cave plants, kind 63, the dressing's plant/geode_cave_<name> (FACT, prefabs/blocks/plants f5: its
+# tag harvesting<name>). OBSERVED, the delve capture's 46 breaks: the item of the plant's name (item/crafting/<name>), a
+# cube of one at the break, a second cube of one in 10 of 45, none once. Breaks seen: builders blossom 6, cavebirds red
+# 10, cavekelp green 3, cogwine 10, dreamdew 4, fireheart flower 2, moonlit moss 5, sunsap 4, wallflowers 2. Acrobat
+# bark, day drop and queen trumpets were never broken: the same rule with the item of their name (FACT, the install's
+# items), INFERRED. Honeyhex has no item (FACT: no item/crafting/honeyhex, no name key), so it has no row.
+harvestingacrobatbark:
+  - {items: {item/crafting/acrobatbark: [1, 1]}}
+  - {chance: 22, items: {item/crafting/acrobatbark: [1, 1]}}
+harvestingbuildersblossom:
+  - {items: {item/crafting/buildersblossom: [1, 1]}}
+  - {chance: 22, items: {item/crafting/buildersblossom: [1, 1]}}
+harvestingcavebirdsred:
+  - {items: {item/crafting/cavebirds_red: [1, 1]}}
+  - {chance: 22, items: {item/crafting/cavebirds_red: [1, 1]}}
+harvestingcavekelpgreen:
+  - {items: {item/crafting/cavekelp_green: [1, 1]}}
+  - {chance: 22, items: {item/crafting/cavekelp_green: [1, 1]}}
+harvestingcogwine:
+  - {items: {item/crafting/cogwine: [1, 1]}}
+  - {chance: 22, items: {item/crafting/cogwine: [1, 1]}}
+harvestingdaydrop:
+  - {items: {item/crafting/daydrop: [1, 1]}}
+  - {chance: 22, items: {item/crafting/daydrop: [1, 1]}}
+harvestingdreamdew:
+  - {items: {item/crafting/dreamdew: [1, 1]}}
+  - {chance: 22, items: {item/crafting/dreamdew: [1, 1]}}
+harvestingfireheartflower:
+  - {items: {item/crafting/fireheartflower: [1, 1]}}
+  - {chance: 22, items: {item/crafting/fireheartflower: [1, 1]}}
+harvestingmoonlitmoss:
+  - {items: {item/crafting/moonlitmoss: [1, 1]}}
+  - {chance: 22, items: {item/crafting/moonlitmoss: [1, 1]}}
+harvestingqueentrumpets:
+  - {items: {item/crafting/queentrumpets: [1, 1]}}
+  - {chance: 22, items: {item/crafting/queentrumpets: [1, 1]}}
+harvestingsunsap:
+  - {items: {item/crafting/sunsap: [1, 1]}}
+  - {chance: 22, items: {item/crafting/sunsap: [1, 1]}}
+harvestingwallflowers:
+  - {items: {item/crafting/wallflowers: [1, 1]}}
+  - {chance: 22, items: {item/crafting/wallflowers: [1, 1]}}
 # The plants whose tag is commondrop (FACT: the wisps, flowers, cacti, the sunshrine): Glim, the small plants' one rate
 # (OBSERVED 66 of 183 small plants, 36 %; the commondrop plants themselves 1 of 3 of 7).
 commondrop: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]

@@ -257,12 +257,13 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount, ClientDetectionTouch,
   ClientVirtualKeypress,
   # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone (OBSERVED), no
-  # event; the tracker's Show/Hide by nothing (ours).
+  # event; a SetHidden by it too (ours: f6 op 2, the base's f1).
   RequestAdventure, TrackObjective, RemoveObjective, SetHidden,
   # The favourites are answered on the own 0x114, a specific world by the world change (`likes`, `travel`).
   AddToFavorites, RemoveFromFavorites, RequestSpecificWorld,
-  # The tutorial popups shown (FACT: empty handlers; OBSERVED na: no answer), a special animation (relayed to
-  # the others alone, FACT), the client's flags (answered by their own update, not an event).
+  # The tutorial popups shown (FACT: the authority's handlers raise the tutorialstory and bomberroyale objectives,
+  # whose steps' own 0x23A changes are the answer; OBSERVED na: no answer with none held), a special animation
+  # (relayed to the others alone, FACT), the client's flags (answered by their own update, not an event).
   SendTutorialStoryPopupShown, SendTutorialBomberRoyaleShown, StartSpecial, SetTriggeredByIndex,
   SetFlaggedAchievement, SetWeaponsVisible,
   # The real-money store events trvd refuses with no answer (crates/libretrvd/src/world/shop.rs).
@@ -421,7 +422,7 @@ refusals:
   merchants::Refusal::OverLimit: ownership
   # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done today, an active
   # limit, already held, the day's cap; one of no definition or that its giver does not offer; a give-up of one not
-  # held, or a record that did not read or store (the host's `adventures`).
+  # held, or a record that did not read or store, a give-up of a thread's step (the host's `adventures`).
   adventures::Refusal: admission
   adventures::Refusal::Unknown: data_miss
   adventures::Refusal::NotOffered: misuse
@@ -431,6 +432,7 @@ refusals:
   adventures::Refused: admission
   adventures::Refused::NotHeld: misuse
   adventures::Refused::NoRecord: data_miss
+  adventures::Refused::ThreadStep: misuse
   # An admin's adventures.grant or adventures.complete: a player in no world, an id of nothing, one not held.
   adventures::AdventureAdminRefusal: misuse
   adventures::AdventureAdminRefusal::NotInWorld: admission

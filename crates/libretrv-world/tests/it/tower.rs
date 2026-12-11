@@ -11,7 +11,7 @@ use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::dungeon::{KitLimits, load_kits, load_rooted};
 use libretrv_content::tables::FloorSets;
 use libretrv_store::{TowerArrival, WorldId};
-use libretrv_world::dungeon_runs::{Prop, stand};
+use libretrv_world::dungeon_runs::{ChestRole, Prop, stand};
 use libretrv_world::dungeons::{FilePieces, KitClass, Kits, Spot};
 use libretrv_world::mobs::{MobRole, MobView, TierStats};
 use libretrv_world::pads::Pads;
@@ -1135,14 +1135,17 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         quests.collect::<Vec<_>>()
     };
     let data = TowerData::builtin();
-    let shown = |quest, at, waves| WorldEvent::QuestShown {
+    // Each quest named: the first skulls' by their floor type, the Dream Monster's not.
+    let shown = |quest, at, name: Option<&String>, waves| WorldEvent::QuestShown {
         quest,
         at,
+        name: name.cloned(),
         waves,
         titan: None,
     };
     let quest_waves = data.floor_types[0].waves().to_vec();
-    let first_shown = shown(first_quest, cells[0], quest_waves);
+    let quest_name = Some(&data.floor_types[0].quest);
+    let first_shown = shown(first_quest, cells[0], quest_name, quest_waves);
     assert_eq!(quests(&woke, 1), std::slice::from_ref(&first_shown));
     let woke = props(&woke);
     let own = |quest| woke.iter().all(|&(entity, ..)| entity != quest);
@@ -1258,11 +1261,26 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     });
     let went = (born(&looked), ended);
     assert_eq!(went, (Vec::new(), 1), "the totem goes, its quest stays");
-    let dream = shown(last_quest, cells[1], vec![vec![data.dream_monster.clone()]]);
+    let dream = shown(
+        last_quest,
+        cells[1],
+        None,
+        vec![vec![data.dream_monster.clone()]],
+    );
     let both = change(first_quest, quest, killed(1, 2, vec![0, 1]));
     let granted = Some(granted_at[0]);
     let ended = change(first_quest, quest, Stage::Ended { granted });
     assert_eq!(quests(&looked, 1), [both, ended, dream.clone()]);
+    // Its end credits it to her, in the room, by its name and its chest's role.
+    let credited = |events: &[Outgoing]| {
+        let done = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::QuestCompleted { name, chest, .. } => Some((name, chest)),
+            _ => None,
+        });
+        done.collect::<Vec<_>>()
+    };
+    let quest_done = (quest_name.cloned(), Some(ChestRole::QuestChest));
+    assert_eq!(credited(&looked), [quest_done]);
     // Carol, who comes now, is shown the first quest ended and the second's.
     registry.join(store, world, SessionId(3), back).unwrap();
     let carols = registry.show_mobs(SessionId(3), now).unwrap();
@@ -1287,6 +1305,8 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         chest.collect::<Vec<_>>()[0],
         (Prop::ShadowChest, granted_at[1])
     );
+    // The room's clear ends the Dream Monster's quest, unnamed.
+    assert_eq!(credited(&cleared), [(None, Some(ChestRole::ShadowChest))]);
 }
 
 /// A room's first skulls leave a dungeon chest at their rewards (the install's MaxHealth, FACT),

@@ -86,6 +86,7 @@ roster:
   # The open ground's and the dungeons' mobs, FACT prefabs: OBSERVED aw where the comment names the biome they were seen in
   # (open ground: its spawn layers' births; dungeon: its lairs' residents).
   - {name: mushroom, prefab: npc/biped_mushroom}               # OBSERVED: S1's and aw's highlands
+  - {name: mushroom_cave, prefab: npc/biped_mushroom_cave, attack_state: throwattack}  # OBSERVED goldens: an assault's wave; FACT throwerBasic
   - {name: skeleton, prefab: npc/biped_skeleton_bare}          # OBSERVED: S1's and aw's highlands and undead
   - {name: ladybug, prefab: npc/beetle_ladybug}                # ours
   - {name: bee, prefab: npc/bee}                               # OBSERVED aw: highlands
@@ -146,6 +147,7 @@ roster:
   - {name: giant_terracotta, prefab: npc/giant_terracotta}              # OBSERVED aw: spires world boss (FACT tag worldboss)
   - {name: spider_robot, prefab: npc/spider_robot}                      # OBSERVED aw: neon city
   - {name: robot, prefab: npc/biped_robot}                              # OBSERVED aw: neon city
+  - {name: shadow_armored, prefab: npc/biped_shadow_armored_01}        # OBSERVED aw: a neon city assault's wave
   - {name: bee_cyberdrone, prefab: npc/bee_cyberdrone}                  # OBSERVED aw: neon city
   - {name: bee_taseroid, prefab: npc/bee_taseroid}                      # OBSERVED aw: neon city
   - {name: robot_cannon_biped, prefab: npc/robot_cannon_biped, attack_state: shootattack}  # OBSERVED aw: neon city; FACT shooterBasic
@@ -210,6 +212,7 @@ roster:
   - {name: bee_waspider, prefab: npc/bee_waspider}                      # OBSERVED aw: frontier
   - {name: cactusman, prefab: npc/biped_cactusman}                      # OBSERVED aw: frontier
   - {name: iguana_gila, prefab: npc/iguana_gila}                        # OBSERVED aw: frontier
+  - {name: iguana_green, prefab: npc/iguana_green}                      # WIKI Emerald Iguana, a Cursed Skulls wave (world_quests.yaml); FACT the prefab
   - {name: steambot, prefab: npc/biped_steambot}                        # OBSERVED aw: frontier dungeon
   - {name: miner_foreman, prefab: npc/biped_miner_foreman}              # OBSERVED aw: frontier dungeon
   - {name: wraith_strangler, prefab: npc/wraith_strangler}              # OBSERVED aw: tundra

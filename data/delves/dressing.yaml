@@ -51,6 +51,10 @@ ores:
 liquid:
   falling: 16                # FACT bit 4 of a flowing cell: it falls (0x18 = 16 | 8, OBSERVED)
   full: 8                    # FACT the highest flowing level
+  covered: 16                # FACT bit 4 of a still cell: a liquid lies on it (OBSERVED Pirate 24, its source under a fall 0x30)
+  # The most cells one source lays flowing to rest. Ours: a guard over the capture's largest pool, 62 flowing cells a
+  # source (OBSERVED, 10 tiers: the official pools are sunk into the floor and full), which only trvd's own rooms reach.
+  most: 64
 
 taglights:
   kind: 105                  # FACT every taglight prefab is kind 105

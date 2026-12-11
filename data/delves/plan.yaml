@@ -125,6 +125,15 @@ objectives:
   checkpoints: {rooms: 5, high_from: 12, high_rooms: 2}  # OBSERVED 5 at zones 1 and 7, 2 at 12 (driver UNKNOWN)
   monoliths: {count: 4, rooms: [2, 5, 8, 11]}            # OBSERVED T24 T64: rooms 2/5/8/11, one type each
   crowd: {fraction: 0.25, radius: 30.0}                  # OBSERVED every path tier
+  # The loot objective, "Collect {0}: {1}/{2}" (FACT its class DelveLoot and fields, gap-2-11 §5; its key `loot`
+  # INFERRED). Never OBSERVED in the 4 runs' path tiers, so `weight` 0 keeps it out of the draw; ours its goals: each
+  # coin a player claims in the tier credits its goal's `items` (their counts, delves/coins.yaml), and the goal wants
+  # per_player × max(1, the players' presence) of them.
+  loot:
+    weight: 0.0
+    goals:
+      - {key: crystals, name: "$DelveRequirement_Goal_Crystals", per_player: 15,
+         items: [item/crafting/crystal, item/currency/delve_crystal_catastrophe]}
 
 # Path mods (ours on gap-1-7 §7.3): P by zone level (0 to 3: 0; 4-11: 0.33; 12+: 0.75), then a weighted draw. id is the
 # $DelvePathMod_ suffix (FACT lang); `mob_tag` goes on every path mob (OBSERVED flaskRefiller only); `marker` is how the

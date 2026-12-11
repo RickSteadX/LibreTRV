@@ -78,7 +78,6 @@ dungeons:
   portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
   interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; ours: about a loot cube's 7 (the Loot key); FACT their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
-  skull_waves: [3, 4]         # an adventure dungeon's Cursed Skulls' waves, their mobs (libretrv_world::skulls); OBSERVED aw and na: 3 then 4 in 110 of the 122 skull quests, 3 then 3 in 11, 2 then 3 in 1
   skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem; ours, as shadow_tower.yaml's wave_reach
 
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.

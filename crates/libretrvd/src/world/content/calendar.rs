@@ -1006,7 +1006,7 @@ fn week_start(now: i64, from: i64) -> i64 {
 }
 
 /// The year of the day of `at`, Unix ms.
-fn year_of(at: i64) -> i64 {
+pub(crate) fn year_of(at: i64) -> i64 {
     civil_from_days(at.div_euclid(DAY)).0
 }
 

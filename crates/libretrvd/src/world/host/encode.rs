@@ -431,7 +431,7 @@ impl WorldHost {
     /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it, where the world holds no block (a station's stays as the client holds it); then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects |
     /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`libretrv_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
-    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]); an asset-form delve birth's carries the adds of its batch ([`WorldHost::activation_with_adds`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture; the delves capture) |
+    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]; one whose brain stands [`MobCatalog::standing_activation`]); an asset-form delve birth's carries the adds of its batch ([`WorldHost::activation_with_adds`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture; the delves capture) |
     /// | `MobAwoke` | `WORLD_ENTITY_UPDATE` of 0x56 f6, f8 and f18, with a target the walking slow and 0x76's attack state ([`protocol::mob_awoke`]) | world, reliable | OBSERVED (the 103-463 capture, 8 of 8 Titans) |
     /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) when that changed for the recipient ([`Told`]), and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1), the locomotion update at starts and stops alone (the aw capture); the states FACT and OBSERVED (`mob_locomotion`) |
     /// | `MobSteered` | as `MobMoved`, without the transform: the mob's next timed `MobPosition` carries it | world, reliable | OBSERVED (the aw capture of 2026-11-26: 525 of 16,034 mob `SetVelocity` frames held a transform) |
@@ -444,7 +444,7 @@ impl WorldHost {
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor or a leashed Titan's 0x56 f12, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics and at a Titan's leash INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
-    /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_of`], [`MobCatalog::state_count`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
+    /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_of`], [`MobCatalog::state_count`]; one whose brain stands [`protocol::standing_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a mob's first use of a slot with the 0x16 touch of its item after it, in one frame ([`protocol::slot_touch`]), a minion's without | world, reliable | OBSERVED (s8-mob-attacks sections 2.1 and 2.2; the chloromancer golden, 6 of 6 plants that fired; the 103-463 capture, 93 of 93 first uses) |
     /// | `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPC (exe 103-457); OBSERVED 103-463 capture, 4 of 4 jumps, and no `SetPositionTarget` at the begin |
     /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound, none under `silentcooldown` (INFERRED) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture, and its shields' spawn's, 9 of 9) |
@@ -795,7 +795,9 @@ impl WorldHost {
                 .mob_birth(view)
                 .map_or_else(Vec::new, |birth| one(birth, world)),
             WorldEvent::MobActivated { mob, fighting } => {
-                let activation = if *fighting {
+                let activation = if self.stands(to, *mob) {
+                    MobCatalog::standing_activation(*fighting, None)
+                } else if *fighting {
                     MobCatalog::fighting_activation()
                 } else {
                     MobCatalog::activation(data)
@@ -885,7 +887,12 @@ impl WorldHost {
             WorldEvent::MobState { mob, state } => {
                 let state = wire_state(*state, data.tuning().ai.walk_slow);
                 let states = self.state_count(to, *mob);
-                one(protocol::mob_state_of(mob.0, states, state), world)
+                let told = if self.stands(to, *mob) {
+                    protocol::standing_state(mob.0, states, state)
+                } else {
+                    protocol::mob_state_of(mob.0, states, state)
+                };
+                one(told, world)
             }
             WorldEvent::MobAttack {
                 mob, slot, touch, ..
@@ -1088,12 +1095,17 @@ impl WorldHost {
             WorldEvent::QuestShown {
                 quest,
                 at,
+                name,
                 waves,
                 titan,
             } => {
                 let trigger = data.prop_prefab(libretrv_world::dungeon_runs::Prop::Skulls);
-                let spawn = protocol::quest_spawn(quest.0, trigger, *at, waves, titan.as_ref());
-                one(spawn, world)
+                let shown = protocol::Assaulted {
+                    name: name.as_deref(),
+                    waves,
+                    titan: titan.as_ref(),
+                };
+                one(protocol::quest_spawn(quest.0, trigger, *at, &shown), world)
             }
             WorldEvent::QuestChanged {
                 quest,
@@ -1125,7 +1137,7 @@ impl WorldHost {
                 .dungeon_cells(to, hexes)
                 .map(|message| one(message, world))
                 .unwrap_or_default(),
-            WorldEvent::QuestCompleted { player } if own(*player) => {
+            WorldEvent::QuestCompleted { player, .. } if own(*player) => {
                 one(protocol::world_line(protocol::QUEST_COMPLETE_LINE), world)
             }
             WorldEvent::MagicFindTriggered { player } if own(*player) => {
@@ -1379,7 +1391,7 @@ impl WorldHost {
                 } else {
                     self.registry
                         .world_of(to)
-                        .map_or(0, |at| self.barred_rides(at))
+                        .map_or(0, |at| self.rides_barred_for(to, at))
                 };
                 one(protocol::no_ride_update(player.0, barred), world)
             }
@@ -1627,6 +1639,15 @@ impl WorldHost {
         }
     }
 
+    /// Whether the mob `mob` of `to`'s world has a brain that stands, a `turret`'s or an
+    /// `immobile`'s ([`libretrv_world::MobView::stance`]): its activation and its states carry no
+    /// walking slow ([`MobCatalog::standing_activation`], [`protocol::standing_state`]).
+    fn stands(&self, to: SessionId, mob: EntityId) -> bool {
+        let world = self.registry.world_of(to);
+        let view = world.and_then(|world| self.registry.instance(world)?.mob(mob));
+        view.is_some_and(|view| !view.stance.walks())
+    }
+
     /// How many states the 0x76 map of the mob `mob` of `to`'s world holds, its birth's
     /// ([`MobCatalog::state_count`]); an ordinary mob's where that is not known.
     fn state_count(&self, to: SessionId, mob: EntityId) -> u64 {
@@ -1636,13 +1657,17 @@ impl WorldHost {
         // A delve mob's, over its own prefab (D3a).
         if let Some(view) = view.as_ref().filter(|view| view.delve.is_some()) {
             let prefab = self.registry.content().prefabs.get(&view.kind);
-            return prefab.map_or(
-                protocol::MOB_STATES,
-                crate::world::content::delve_state_count,
-            );
+            return prefab.map_or(protocol::MOB_STATES, |prefab| {
+                crate::world::content::delve_state_count(prefab, view.stance)
+            });
         }
-        let known = view.and_then(|view| Some((self.mobs.as_deref()?, data.find(&view.kind)?)));
-        known.map_or(protocol::MOB_STATES, |(mobs, id)| mobs.state_count(id))
+        let known = view.and_then(|view| {
+            let mobs = self.mobs.as_deref()?;
+            Some((mobs, data.find(&view.kind)?, view.stance))
+        });
+        known.map_or(protocol::MOB_STATES, |(mobs, id, stance)| {
+            mobs.state_count(id, stance)
+        })
     }
 
     /// The form-A `WORLD_SPAWN_ENTITY` of the mob `view` ([`protocol::object_spawn`]), its
@@ -1692,9 +1717,15 @@ impl WorldHost {
             // The whole-prefab full form where the capture shows it (path mobs, D3b), else the
             // asset form; a giver's offer in its 0x336 (`adventures`).
             Ok(mut overrides) => {
-                overrides.extend(self.delve_giver_offer(view).unwrap_or_default());
+                let offer = self.delve_giver_offer(view);
+                // A giver of another prefab's adventures (data/adventures.yaml `giver_as`) holds a
+                // 0x336 its prefab lacks: its whole entity carries it.
+                let data = libretrv_world::adventures::AdventuresData::builtin();
+                let borrowed = offer.is_some() && data.giver_of(&view.kind) != view.kind;
+                overrides.extend(offer.unwrap_or_default());
                 let form = view.delve.as_ref().map(|birth| birth.form);
-                let full = matches!(form, Some(SpawnForm::Full { .. } | SpawnForm::Awake { .. }));
+                let full = borrowed
+                    || matches!(form, Some(SpawnForm::Full { .. } | SpawnForm::Awake { .. }));
                 let whole = full.then(|| {
                     let mob = &protocol::delves::full::mob;
                     mob(view.entity.0, &view.kind, &overrides, view.position)
@@ -2808,7 +2839,11 @@ impl WorldHost {
             .inspect_err(|error| error!(%error, "a birth's adds could not ride its activation"))
             .ok()?;
         let data = &self.registry.content().data;
-        let activation = MobCatalog::activation_with(data, fighting, &delta);
+        let activation = if self.stands(to, mob) {
+            MobCatalog::standing_activation(fighting, Some(&delta))
+        } else {
+            MobCatalog::activation_with(data, fighting, &delta)
+        };
         Some(protocol::object_activation(mob.0, activation))
     }
 

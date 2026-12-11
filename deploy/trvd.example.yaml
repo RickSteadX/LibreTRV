@@ -59,6 +59,9 @@ world:
   # the chat admins; a far teleport with no teleport, respawn or interaction before it is also put
   # back once. Off, nothing is put back.
   # snap_back: false
+  # Whether every player counts as opted in to the e-mails, which an emailoptinstatus objective
+  # asks for; trvd keeps no e-mail address.
+  # email_opt_in: false
   # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
   # player must reach it, including the client on this host, so use the LAN or WireGuard address
   # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com

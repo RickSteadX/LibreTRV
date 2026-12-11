@@ -49,6 +49,8 @@ pub struct AdventuresData {
     pub zone_aliases: BTreeMap<String, String>,
     /// The objective types trvd moves, with their hook.
     pub progress: BTreeMap<String, ProgressRow>,
+    /// What no trvd system raises, so that the objectives asking for it never progress in play.
+    pub blocked: Blocked,
     /// The auto-use items of the claims and the recipes, by prefab, with the pick trvd rolls for
     /// each.
     pub bonus: BTreeMap<String, Bonus>,
@@ -56,6 +58,32 @@ pub struct AdventuresData {
     pub events: BTreeMap<String, EventAdventures>,
     /// The day's 24-hour adventure and its crystal's claim, by weekday, Monday first.
     pub login_crystal: Vec<LoginCrystal>,
+    /// The class experience an adventure pays at its completion.
+    pub experience: ExperienceRule,
+    /// NPCs made givers of another prefab's adventures, by their prefab.
+    #[serde(default)]
+    pub giver_as: BTreeMap<String, GiverAs>,
+}
+
+/// A row of `giver_as`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GiverAs {
+    /// The giver prefab whose adventures it gives.
+    pub giver: String,
+    /// Its source mark.
+    pub src: String,
+}
+
+/// `experience`: an adventure's class experience, `clears` × its field 11 lair clears, in
+/// `categories`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperienceRule {
+    /// The lair clears one point of field 11 pays.
+    pub clears: f64,
+    /// The categories it pays in.
+    pub categories: Vec<i64>,
 }
 
 /// A row of `events`: a yearly event's daily givers and the gates their visibility asks for.
@@ -79,6 +107,20 @@ pub struct EventGiver {
     pub at: [i32; 3],
     /// Its source mark.
     pub src: String,
+}
+
+/// `blocked`: each thing an objective may ask for that no trvd system raises, with why.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blocked {
+    /// Objective types, ASCII case folded.
+    pub types: BTreeMap<String, String>,
+    /// Counters, by their `PlayerMetric` names.
+    pub metrics: BTreeMap<String, String>,
+    /// `requestWorld` worlds, `<world>` for any place of it or `<world> <place>`.
+    pub worlds: BTreeMap<String, String>,
+    /// The quests a `quest` step names that nothing credits.
+    pub quests: BTreeMap<String, String>,
 }
 
 /// A row of `login_crystal`.
@@ -155,6 +197,24 @@ impl AdventuresData {
             serde_norway::from_str(ADVENTURES_YAML).expect("data/adventures.yaml")
         });
         &DATA
+    }
+
+    /// The lair clears `activity`'s completion pays as class experience (`experience`); `None` in a
+    /// category it does not pay in, or for no field 11.
+    #[must_use]
+    pub fn clears_of(&self, activity: &Activity) -> Option<f64> {
+        let rule = &self.experience;
+        let paid = rule.categories.contains(&activity.category) && activity.experience > 0.0;
+        paid.then(|| rule.clears * f64::from(activity.experience))
+    }
+
+    /// The giver prefab whose 0x336 the NPC `prefab` gives adventures by (`giver_as`): another's
+    /// where a row names one (ASCII case ignored), else its own.
+    #[must_use]
+    pub fn giver_of<'a>(&'a self, prefab: &'a str) -> &'a str {
+        let mut rows = self.giver_as.iter();
+        let row = rows.find(|(of, _)| of.eq_ignore_ascii_case(prefab));
+        row.map_or(prefab, |(_, row)| row.giver.as_str())
     }
 
     /// The Adventurine `count` pays with AdventurineGainBoost `boost`.
@@ -254,6 +314,9 @@ pub struct Held {
     /// The club whose world a club adventure was taken in, which its completion raises
     /// (`crate::clubs` module `xp`); 0 for none (ours, kept with the record).
     pub club: i64,
+    /// Its base f1 as the player's `SetHidden` last set it (FACT, the authority's branch of
+    /// `FUN_1407268a0` writes the state's f1); `None` for its definition's ([`Adventurer::hidden`]).
+    pub hidden: Option<bool>,
 }
 
 /// A player's adventures: those it holds, its completions, the one tracked and the day's counts.
@@ -278,6 +341,9 @@ pub struct Adventurer {
     /// When the game day whose login crystal it was given ends, Unix ms
     /// ([`Adventurer::login_crystal`]).
     pub crystal_day: i64,
+    /// The cyclic objectives it was held, each with the cycle it was held in (f13;
+    /// [`Adventurer::hold_cycle`]).
+    pub cycles: BTreeMap<String, i64>,
 }
 
 /// Why an accept was refused; [`Refusal::code`] the client's.
@@ -340,7 +406,9 @@ pub enum Event<'a> {
         /// The world's zone level; 0 for a world of none.
         zone: i64,
     },
-    /// Items of a drop or a credit reached its bag.
+    /// Items reached its bag: `itemacquired` takes loot, a claim, a purchase and a craft's
+    /// results (OBSERVED, a claim's: module docs of libretrvd's `adventures`), `itemLooted` loot
+    /// alone (ours).
     Gained {
         /// The item.
         prefab: &'a str,
@@ -348,6 +416,8 @@ pub enum Event<'a> {
         count: i64,
         /// The item's tags.
         tags: &'a [String],
+        /// Whether it was loot: a drop or a chest's.
+        looted: bool,
     },
     /// It landed a catch.
     Fished {
@@ -486,6 +556,42 @@ pub enum Event<'a> {
     },
     /// It reached a level of an hourly challenge: `challengeCompleted`.
     ChallengeCompleted,
+    /// Its client showed a `bomberroyale` step without the Bomber Royale how-to and said so,
+    /// `SendTutorialBomberRoyaleShown`: `bomberroyale` (FACT: the authority's handler, shared slot
+    /// 29 `FUN_140726560`, raises the type's objective event through `FUN_140725660`).
+    BomberRoyaleShown,
+    /// Its client showed the tutorial's story popup, `SendTutorialStoryPopupShown`: `tutorialstory`
+    /// (FACT: shared slot 30 `FUN_140726650`, as slot 29).
+    TutorialStoryShown,
+    /// Its highest Paragon level is now this: `classprestigelevel`, at its level or above.
+    Prestige {
+        /// The level.
+        level: i64,
+    },
+    /// The clubs it belongs to are now this many: `clubMembership`, at its count or above.
+    Clubs {
+        /// How many.
+        count: i64,
+    },
+    /// Its e-mail opt-in, trvd's `world.email_opt_in` (ours: no account holds an address):
+    /// `emailoptinstatus`, met while opted in.
+    EmailOptIn {
+        /// Whether it is opted in.
+        opted: bool,
+    },
+    /// The Loot Collector took items of this prefab and these tags: `itemdeconstructed`.
+    Deconstructed {
+        /// The item.
+        prefab: &'a str,
+        /// How many.
+        count: i64,
+        /// Its tags.
+        tags: &'a [String],
+    },
+    /// It locked or unlocked an item for the Loot Collector: `deconstructlocked`.
+    DeconstructLocked,
+    /// It switched its quick-slot mode (`SetMode`): `quickslotmode`.
+    QuickSlotMode,
 }
 
 /// The target an `adventurecompleted` names for any objective of its categories (FACT, the
@@ -499,7 +605,15 @@ fn named_ids(objective: &Objective) -> impl Iterator<Item = &String> {
 }
 
 /// The types whose progress is a standing reached, not a count added.
-pub(crate) const REACHED: [&str; 4] = ["professionrank", "stattotal", "classlevel", "mastery"];
+pub(crate) const REACHED: [&str; 7] = [
+    "professionrank",
+    "stattotal",
+    "classlevel",
+    "mastery",
+    "classprestigelevel",
+    "clubmembership",
+    "emailoptinstatus",
+];
 
 /// What [`Adventurer::complete`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,11 +678,21 @@ fn advanced(
             i64::from(named && high)
         }
         (
-            "itemacquired" | "itemlooted",
+            "itemacquired",
             Event::Gained {
                 prefab,
                 count,
                 tags,
+                ..
+            },
+        )
+        | (
+            "itemlooted",
+            Event::Gained {
+                prefab,
+                count,
+                tags,
+                looted: true,
             },
         ) if takes(objective, prefab, tags) => *count,
         ("itemfished", Event::Fished { prefab, tags }) => i64::from(takes(objective, prefab, tags)),
@@ -614,9 +738,32 @@ fn advanced(
         ("stattotal", Event::StatTotal { stat, total }) => {
             return (objective.stats.contains(stat) && *total > progress).then_some(*total);
         }
-        ("classlevel", Event::ClassLevel { level }) | ("mastery", Event::Mastery { level }) => {
+        ("classlevel", Event::ClassLevel { level })
+        | ("mastery", Event::Mastery { level })
+        | ("classprestigelevel", Event::Prestige { level })
+        | ("clubmembership", Event::Clubs { count: level }) => {
             return (*level > progress).then_some(*level);
         }
+        ("emailoptinstatus", Event::EmailOptIn { opted }) => {
+            return (*opted && progress < 1).then_some(1);
+        }
+        (
+            "itemdeconstructed",
+            Event::Deconstructed {
+                prefab,
+                count,
+                tags,
+            },
+        ) if takes(objective, prefab, tags) => *count,
+        // The exe's `craft`, which no install objective uses: as `craftingComplete` (ours).
+        (
+            "craft",
+            Event::Crafted {
+                recipe,
+                station,
+                count,
+            },
+        ) if either(&objective.recipes, recipe) && either(&objective.targets, station) => *count,
         ("itemupgrade", Event::Upgraded { kind, .. }) => {
             i64::from(objective.upgrades.is_empty() || objective.upgrades.contains(kind))
         }
@@ -636,7 +783,11 @@ fn advanced(
         | ("subclassequipped", Event::Subclass)
         | ("tomelevel", Event::TomeCharged)
         | ("jump", Event::Jumped)
-        | ("challengecompleted", Event::ChallengeCompleted) => 1,
+        | ("challengecompleted", Event::ChallengeCompleted)
+        | ("bomberroyale", Event::BomberRoyaleShown)
+        | ("tutorialstory", Event::TutorialStoryShown)
+        | ("deconstructlocked", Event::DeconstructLocked)
+        | ("quickslotmode", Event::QuickSlotMode) => 1,
         _ => 0,
     };
     (added > 0).then(|| progress.saturating_add(added))
@@ -844,11 +995,13 @@ impl Adventurer {
         (put, gone)
     }
 
-    /// `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`): the tracked one is
-    /// `id` when it holds it active, else none. Whether it changed.
-    pub fn track(&mut self, id: &str) -> bool {
+    /// `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`: f9 the id of a state
+    /// that is active, not completed and not hidden, else ""; OBSERVED the reject's ""): the
+    /// tracked one is `id` when it holds it uncompleted and it is not `hidden`, else none. Whether
+    /// it changed.
+    pub fn track(&mut self, id: &str, hidden: bool) -> bool {
         let tracked = match self.get(id) {
-            Some(held) if !held.done => held.id.clone(),
+            Some(held) if !held.done && !hidden => held.id.clone(),
             _ => String::new(),
         };
         let changed = tracked != self.tracked;
@@ -856,7 +1009,17 @@ impl Adventurer {
         changed
     }
 
-    /// `RemoveObjective (id)`: it gives up the active adventure `id`, untracked with it.
+    /// `SetHidden (id, hidden)`: its held state `id`, completed or not, is `hidden` (base f1;
+    /// FACT `FUN_1407268a0`, which changes nothing else, the tracked one aside). Whether it holds
+    /// `id`.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
+        let held = self.get_mut(id);
+        held.map(|held| held.hidden = Some(hidden)).is_some()
+    }
+
+    /// `RemoveObjective (id, "PlayerRemoved")`, the YES of the Adventures window's Remove (FACT
+    /// `FUN_1401ae3a0`): it gives up the active adventure `id`, untracked with it (ours: no capture
+    /// holds one).
     pub fn abandon(&mut self, id: &str) -> Option<Held> {
         let at = self
             .held
@@ -1133,7 +1296,7 @@ mod tests {
         assert_eq!((held.ends, again), (Some(NOON + 64_800_000), false));
         assert_eq!(take(&mut me, "thlan", NOON), Err(Refusal::GeodianLimit));
         assert_eq!(take(&mut me, "gabbro", NOON), Err(Refusal::Active));
-        assert!(me.track("gabbro"));
+        assert!(me.track("gabbro", false));
 
         let critter = ["cavecritter".to_owned()];
         let other = ["robot".to_owned()];
@@ -1248,5 +1411,62 @@ mod tests {
         assert!(me.completed.contains_key("event_feb2026_08"));
         let cat = "prefabs/npc/hub/october2025_cat_daily_book";
         assert_eq!(data.event_of_giver(cat), Some("october"));
+    }
+
+    /// The exe's own types, which no install objective uses, move by their events alone: the
+    /// popups, the Loot Collector's lock and a quick-slot switch one each, its take by its count,
+    /// a reached type to its standing; loot moves `itemLooted` and `itemacquired`, a claim's items
+    /// `itemacquired` alone.
+    #[test]
+    fn the_exes_own_types_move_by_their_events_alone() {
+        let mut book = Activities::default();
+        for a in [
+            activity("story", 1, "tutorialstory", 1, &[]),
+            activity("royale", 1, "bomberroyale", 1, &[]),
+            activity("lock", 1, "deconstructlocked", 1, &[]),
+            activity("mode", 1, "quickslotmode", 2, &[]),
+            activity("salvage", 1, "itemdeconstructed", 5, &["gear"]),
+            activity("prestige", 1, "classprestigelevel", 3, &[]),
+            activity("clubs", 1, "clubMembership", 2, &[]),
+            activity("email", 1, "emailoptinstatus", 1, &[]),
+            activity("looted", 1, "itemLooted", 9, &[]),
+            activity("acquired", 1, "itemacquired", 9, &[]),
+        ] {
+            book.by_id.insert(a.id.clone(), a);
+        }
+        let mut me = Adventurer::new(NOON);
+        for activity in book.by_id.values() {
+            me.hold(activity, 0, NOON, 0);
+        }
+        let mut moved = |event: Event<'_>| {
+            let moved = me.progress(&book, &event, &[]).into_iter();
+            let mut moved: Vec<String> = moved.map(|(id, n)| format!("{id} {n}")).collect();
+            moved.sort();
+            moved
+        };
+        assert_eq!(moved(Event::TutorialStoryShown), ["story 1"]);
+        assert_eq!(moved(Event::BomberRoyaleShown), ["royale 1"]);
+        assert_eq!(moved(Event::DeconstructLocked), ["lock 1"]);
+        assert_eq!(moved(Event::QuickSlotMode), ["mode 1"]);
+        let gear = ["gear".to_owned()];
+        let taken = Event::Deconstructed {
+            prefab: "item/sword",
+            count: 3,
+            tags: &gear,
+        };
+        assert_eq!(moved(taken), ["salvage 3"]);
+        assert_eq!(moved(Event::Prestige { level: 2 }), ["prestige 2"]);
+        assert!(moved(Event::Prestige { level: 1 }).is_empty());
+        assert_eq!(moved(Event::Clubs { count: 1 }), ["clubs 1"]);
+        assert!(moved(Event::EmailOptIn { opted: false }).is_empty());
+        assert_eq!(moved(Event::EmailOptIn { opted: true }), ["email 1"]);
+        let gained = |looted| Event::Gained {
+            prefab: "item/coin",
+            count: 4,
+            tags: &[],
+            looted,
+        };
+        assert_eq!(moved(gained(false)), ["acquired 4"]);
+        assert_eq!(moved(gained(true)), ["acquired 8", "looted 4"]);
     }
 }

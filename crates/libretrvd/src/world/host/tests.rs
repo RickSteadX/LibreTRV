@@ -1500,6 +1500,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
         WorldEvent::QuestShown {
             quest,
             at: cell,
+            name: None,
             waves: waves.clone(),
             titan: None,
         },
@@ -1518,7 +1519,16 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
     let expected = [
         vec![spawn(chest, Prop::ShadowChest, 3, None)],
         vec![spawn(totem, Prop::Skulls, 0, Some(quest.0))],
-        vec![protocol::quest_spawn(quest.0, skulls, cell, &waves, None)],
+        vec![protocol::quest_spawn(
+            quest.0,
+            skulls,
+            cell,
+            &protocol::Assaulted {
+                name: None,
+                waves: &waves,
+                titan: None,
+            },
+        )],
         protocol::quest_change(quest.0, totem.0, &running, Some(209)),
     ];
     let world = Via::World(Delivery::Reliable);
@@ -25717,6 +25727,7 @@ mod two_players;
 mod unsaved;
 mod visibility;
 mod welcome_back;
+mod world_quests;
 
 /// A delve path mob goes out as its own prefab's form-A spawn (D3a; gap-2-10 §4.1): f2 the prefab
 /// path, 0xD4 f1 its delve tags alone (no hub biome tag), 0x0E f0 its told stats alone, the

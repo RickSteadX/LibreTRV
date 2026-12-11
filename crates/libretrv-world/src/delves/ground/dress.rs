@@ -1032,23 +1032,22 @@ pub(crate) fn dress(
     }
     // 3. The liquid, flowed.
     let liquids = crate::data::Data::builtin().liquids();
-    let sheet = liquids.sheet(row.liquid.still).map_or(
-        Sheet {
-            lowest: 1,
-            levels: true,
-            falls: true,
-        },
-        |(lowest, levels, falls)| Sheet {
-            lowest,
-            levels,
-            falls,
-        },
-    );
+    let sheet = liquids.sheet(row.liquid.still).unwrap_or(Sheet {
+        lowest: 1,
+        levels: true,
+        falls: true,
+        stands: 0,
+    });
     let open = |p: [i32; 3]| lay.grid.air(p);
     let flowed = liquid::flow(&sources, &row.liquid, sheet, &data.liquid, &open);
     let glow = u16::try_from(row.liquid.glow << 4).unwrap_or(0);
-    for &(p, word) in &flowed {
-        lay.put(p, row.liquid.flowing, word, None, glow);
+    for &(p, kind, word) in &flowed.cells {
+        lay.put(p, kind, word, None, glow);
+    }
+    for p in &flowed.covered {
+        if let Some((cell, _)) = lay.cells.get_mut(p) {
+            cell.data |= data.liquid.covered;
+        }
     }
     // 4. Ores. A node starts in the dirt a few cells from the cave, at a depth drawn by the rule's
     // weights (OBSERVED), and grows from there.
@@ -1132,7 +1131,7 @@ pub(crate) fn dress(
         columns,
         coins,
         spans: kept,
-        flowed: flowed.len(),
+        flowed: flowed.cells.len(),
         colour: row.colour,
         tint: row.tint,
         seed: hash(&[seed, 8]),
@@ -1560,11 +1559,12 @@ mod tests {
 
     /// A tier on the archive's rooms as the client reads its columns, against the capture's tier
     /// of its biome and depth: its ores show to the cave as many as the capture's, its plants and
-    /// stacked decor are the capture's, none of its decor stands by the void, and every wall model
-    /// faces away from a wall beside it (the owner's "barely any ore, plant and decoration" and
-    /// "decorations sometimes have incorrect rotation").
+    /// stacked decor are the capture's, none of its decor stands by the void, every wall model
+    /// faces away from a wall beside it, and its liquid pools hold the capture's flowing cells and
+    /// are full (the owner's "barely any ore, plant and decoration", "decorations sometimes have
+    /// incorrect rotation" and "liquid pools are not filled with full blocks").
     #[test]
-    fn archive_tiers_show_the_captures_ores_plants_and_decor() {
+    fn archive_tiers_show_the_captures_ores_plants_decor_and_pools() {
         let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
             return eprintln!("TRV_DUNGEON_ARCHIVE is not set: skipped");
         };
@@ -1577,21 +1577,25 @@ mod tests {
         let rooms = Arc::new(read.unwrap().rooms);
         let through = &all.dressing.light.through;
         // The capture's tiers (OBSERVED, the first copy of each column): biome, depth, vault, ore
-        // cells, those beside a cave cell, plants (kind 63), cells of kind 59.
+        // cells, those beside a cave cell, plants (kind 63), cells of kind 59, flowing cells.
         let tiers = [
-            ("Graveyard", 23, false, 906, 234, 40, 61),
-            ("Pirate", 24, false, 914, 206, 58, 78),
-            ("Volcano", 25, true, 661, 141, 25, 0),
-            ("Neon", 63, false, 755, 166, 37, 0),
-            ("SaurianSwamp", 64, false, 801, 153, 132, 0),
-            ("Candoria", 65, true, 683, 173, 23, 0),
-            ("Outrageous", 126, false, 862, 170, 142, 1162),
-            ("Neon", 114, false, 813, 177, 39, 0),
-            ("FaeWild", 115, false, 840, 164, 149, 2626),
-            ("Graveyard", 116, true, 441, 122, 45, 34),
+            ("Graveyard", 23, false, 906, 234, 40, 61, 1059),
+            ("Pirate", 24, false, 914, 206, 58, 78, 1004),
+            ("Volcano", 25, true, 661, 141, 25, 0, 1132),
+            ("Neon", 63, false, 755, 166, 37, 0, 1040),
+            ("SaurianSwamp", 64, false, 801, 153, 132, 0, 962),
+            ("Candoria", 65, true, 683, 173, 23, 0, 860),
+            ("Outrageous", 126, false, 862, 170, 142, 1162, 919),
+            ("Neon", 114, false, 813, 177, 39, 0, 1012),
+            ("FaeWild", 115, false, 840, 164, 149, 2626, 914),
+            ("Graveyard", 116, true, 441, 122, 45, 34, 1006),
         ];
-        let mut sums = [[0usize; 4]; 2];
-        for (biome, depth, vault, ores, showing, plants, k59) in tiers {
+        let mut sums = [[0usize; 5]; 2];
+        // Sheet cells (flowing, not falling) and those of level 2 or more beside dry cave air at
+        // their height while on a floor: a pool not filled (OBSERVED 12 of 9,705; Pirate 24 laid
+        // 151 of 1,004 when the flow stopped at a budget).
+        let mut sheet = [0usize; 2];
+        for (biome, depth, vault, ores, showing, plants, k59, flowing) in tiers {
             let ground = ground_on(Arc::clone(&rooms), biome, depth, vault, 0xF0 + depth as u64);
             let liquid = &row_of(biome).liquid;
             let open = |c: Cell| {
@@ -1605,7 +1609,7 @@ mod tests {
                 ground: &ground,
                 read: HashMap::new(),
             };
-            let mut ours = [0usize; 4];
+            let mut ours = [0usize; 5];
             let region = ground.region(0).unwrap();
             for o in region.placements.iter().map(|p| p.origin) {
                 for i in 0..EDGE * EDGE * EDGE {
@@ -1623,7 +1627,15 @@ mod tests {
                         }
                         63 => ours[2] += 1,
                         59 => ours[3] += 1,
+                        kind if kind == liquid.flowing => ours[4] += 1,
                         _ => {}
+                    }
+                    if c.kind == liquid.flowing && c.data & 0x10 == 0 {
+                        let cave = |n: Cell| n.kind == 0 && n.data == 0;
+                        let wet = |n: Cell| n.kind == liquid.still || n.kind == liquid.flowing;
+                        let dry = [0, 1, 4, 5].iter().any(|&d| cave(near[d]));
+                        sheet[0] += 1;
+                        sheet[1] += usize::from(dry && !wet(near[3]) && c.data & 0xF >= 2);
                     }
                     if c.kind == 0 || !through.contains(&c.kind) {
                         continue;
@@ -1646,10 +1658,12 @@ mod tests {
                     }
                 }
             }
-            let capture = [ores, showing, plants, k59];
+            let capture = [ores, showing, plants, k59, flowing];
             eprintln!(
-                "{biome}{depth}: ores, showing, plants, kind 59 {ours:?}, the capture's {capture:?}"
+                "{biome}{depth}: ores, showing, plants, kind 59, flowing {ours:?}, the capture's {capture:?}"
             );
+            let share = ours[4] as f64 / flowing as f64;
+            assert!((0.7..=1.3).contains(&share), "{biome}{depth}: {ours:?}");
             assert!(2 * ours[1] >= showing, "{biome}{depth}: {ours:?}");
             for (k, n) in capture.into_iter().enumerate() {
                 sums[0][k] += ours[k];
@@ -1664,6 +1678,9 @@ mod tests {
         assert!((0.15..=0.3).contains(&showing), "{sums:?}");
         assert!((share(2) - 1.0).abs() <= 0.05, "{sums:?}");
         assert!((share(3) - 1.0).abs() <= 0.15, "{sums:?}");
+        // The pools flowed to rest: their flowing cells within 10 % of the capture's, and full.
+        assert!((share(4) - 1.0).abs() <= 0.1, "{sums:?}");
+        assert!(sheet[1] * 200 <= sheet[0], "{sheet:?}");
     }
 
     /// Every dressed cell of `dress`.
@@ -1749,12 +1766,19 @@ mod tests {
             if biome == "Pirate" {
                 assert!(wet.iter().all(|c| c.data & 32 == 32));
             }
-            let want = f64::from(row.liquid.flowed);
+            // On the capture's rooms, whose pools are sunk, the flow to rest lays the capture's
+            // count within 15 %; trvd's own rooms sink none, so there each source stops at the guard.
             let laid = dress.flowed as f64;
-            assert!(
-                (laid - want).abs() <= 0.15 * want,
-                "{biome}: {laid} of {want}"
-            );
+            if std::env::var_os("TRV_DELVE_ROOMS").is_some() {
+                let want = f64::from(row.liquid.flowed);
+                assert!(
+                    (laid - want).abs() <= 0.15 * want,
+                    "{biome}: {laid} of {want}"
+                );
+            } else {
+                let sources = wet.iter().filter(|c| c.kind == row.liquid.still).count();
+                assert!(dress.flowed > 0 && dress.flowed <= sources * data.liquid.most);
+            }
             // The colour and the tint in every chunk of a block's column.
             let [x, _, z] = region.placements[1].origin;
             let column = ground.column(crate::columns::column_origin(x, z)).unwrap();

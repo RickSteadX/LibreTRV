@@ -786,10 +786,11 @@ fn a_large_dungeons_lesser_boss_leaves_a_lair_chest_at_its_quests_end() {
 }
 
 /// A lair whose boss spot drew Cursed Skulls stands their totem in place of its boss, naming its
-/// spot's quest, an assault: the Loot key starts the waves, the next comes once a wave's mobs are
-/// dead, and the last one's end ends the quest as the boss's death would: the totem goes, the lair
-/// chest stands at the quest's rewards point (its cell + (0.5, 0, −0.5)), then the quest's end, and
-/// the lair is cleared.
+/// spot's quest, a named assault of data/world_quests.yaml with its waves: the Loot key starts the
+/// waves, the next comes once a wave's mobs are dead, and the last one's end ends the quest as the
+/// boss's death would: the totem goes, the lair chest stands at the quest's rewards point (its
+/// cell + (0.5, 0, −0.5)), then the quest's end, and the lair is cleared, the quest credited by
+/// its name to the player in it.
 #[test]
 fn a_lairs_cursed_skulls_start_on_the_loot_key_and_their_last_wave_ends_the_quest_with_its_chest() {
     use libretrv_world::data::{Data, SkullShares};
@@ -844,7 +845,16 @@ fn a_lairs_cursed_skulls_start_on_the_loot_key_and_their_last_wave_ends_the_ques
     let Objective::Skulls(waves) = &shown.objective else {
         panic!("an assault: {shown:?}");
     };
-    assert_eq!(waves.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+    let assaults = libretrv_world::world_quests::WorldQuests::builtin()
+        .assaults
+        .values();
+    let mut assaults = assaults.flatten();
+    let named = assaults.find(|assault| assault.quest.is_some() && assault.quest == shown.name);
+    assert_eq!(
+        named.map(|assault| assault.mobs()).as_ref(),
+        Some(waves),
+        "{shown:?}"
+    );
     // The Loot key starts the first wave; each wave's mobs killed bring the next.
     let mut now = start + Duration::from_millis(1_100);
     let mut told = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
@@ -892,6 +902,12 @@ fn a_lairs_cursed_skulls_start_on_the_loot_key_and_their_last_wave_ends_the_ques
         gone < chest && chest < ended,
         "the totem, the chest, the quest's end"
     );
+    let credited = told.iter().filter_map(|event| match event {
+        WorldEvent::QuestCompleted { name, chest, .. } => Some((name.clone(), *chest)),
+        _ => None,
+    });
+    let lair = Some(libretrv_world::dungeon_runs::ChestRole::Lair);
+    assert_eq!(credited.collect::<Vec<_>>(), [(shown.name.clone(), lair)]);
     let instance = t.registry.instance(world).unwrap();
     assert!(instance.dungeon_cleared(dungeon.origin));
 }
@@ -1031,7 +1047,6 @@ fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
         returns: false,
         from_end: false,
         roster: false,
-        still: false,
         throws: None,
         shoots: None,
         phases: None,
@@ -1056,6 +1071,7 @@ fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
             body: None,
             hit: None,
             walks: true,
+            stance: libretrv_world::mobs::Stance::Walks,
         };
         content.mob_kinds.insert(kind, mob);
     }
@@ -1538,6 +1554,7 @@ fn without_open_ground(mut content: libretrv_world::WorldContent) -> libretrv_wo
         body: None,
         hit: None,
         walks: true,
+        stance: libretrv_world::mobs::Stance::Walks,
     };
     content.mob_kinds.insert(titan, kind);
     content
@@ -1562,6 +1579,7 @@ fn chasers_only(mut content: libretrv_world::WorldContent) -> libretrv_world::Wo
             body: None,
             hit: None,
             walks: true,
+            stance: libretrv_world::mobs::Stance::Walks,
         };
         content.mob_kinds.insert(mob, kind);
     }

@@ -128,6 +128,8 @@ pub struct PathState {
     pub(crate) mobs: BTreeMap<EntityId, super::rooms::Member>,
     /// Each player's presence tracker.
     pub(crate) presence: BTreeMap<SessionId, super::presence::Tracker>,
+    /// Each tier's loot objective tally, T.f7's counts ([`super::collect`]).
+    pub(crate) collected: BTreeMap<u32, super::collect::Tally>,
 }
 
 /// One tier's path.
@@ -294,6 +296,7 @@ pub fn objective_met(instance: &Instance, n: u32) -> bool {
         Objective::KillMiniBoss { prefab, .. } => {
             rows().any(|row| &row.prefab == prefab && row.killed > 0)
         }
+        Objective::Loot { .. } => (delve.path.collected.get(&n)).is_some_and(|tally| tally.done),
     }
 }
 
@@ -329,7 +332,9 @@ pub fn heartbeat(instance: &mut Instance, now: Instant) -> bool {
         .filter(|scalars| scalars.path_phase)
         .map(|s| s.index)
     {
-        super::crowd::sample(instance, u32::try_from(n).unwrap_or(0), now);
+        let n = u32::try_from(n).unwrap_or(0);
+        super::crowd::sample(instance, n, now);
+        super::collect::refresh(instance, n, now);
     }
     true
 }
@@ -647,6 +652,8 @@ mod tests {
                 block: block(-1),
                 checkpoint: Some([x0 + 46, Y, 20]),
                 slots: Vec::new(),
+                creature_signs: Vec::new(),
+                other_signs: Vec::new(),
             },
             blocks: (0..12).map(block).collect(),
             lair: LairIndex {

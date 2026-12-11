@@ -5,6 +5,9 @@
 # as it is.
 # Any mount key in the form ends it on foot (its client mounts, trvd bars it off again and the form ends when it
 # says it is on foot), and so do death, a world change, logout and a class switch.
+# Everyone sees the form on foot, never its mount. A look whose skeleton has no AP_flag hides the rider's banner
+# while the form holds (the client would leave it at the model's origin), and a throw other than the row's, which
+# the form's look could never finish, is refused at its begin.
 # Tags: FACT (install or exe), OBSERVED (captures), INFERRED, ours.
 #
 # Per row:

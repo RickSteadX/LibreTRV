@@ -171,6 +171,7 @@ pub mod walks;
 pub mod wear;
 pub mod welcome_back;
 pub mod words;
+pub mod world_quests;
 pub mod worldgen;
 pub mod worlds;
 pub mod zone_effects;

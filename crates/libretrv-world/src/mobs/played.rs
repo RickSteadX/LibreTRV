@@ -773,14 +773,39 @@ impl Sim {
     }
 
     /// Asks the chase walk of each brain of `ids` whose path is due at `now`
-    /// ([`crate::mobs::Brain::route_due`]), a mob's or a walker's, and gives it its path; one
-    /// whose walk waits keeps its last.
+    /// ([`crate::mobs::Brain::route_due`]), a mob's or a walker's, and gives it its path, its walk
+    /// home on its way back ([`crate::mobs::Brain::home_due`]), and its back-off's next spot
+    /// ([`crate::mobs::Brain::flee_due`]); one whose walk waits keeps its last.
     pub(crate) fn route(&mut self, blocks: &Blocks, ids: &[EntityId], now: Instant) {
         for &id in ids {
             let Some(brain) = self.any_brain(id) else {
                 continue;
             };
             let from = brain.position(now);
+            if let Some(ask) = brain.flee_due() {
+                let mut cells = blocks.class_reader();
+                let spot = walks::flee_spot(&mut cells, ask.from, ask.away, ask.radius, ask.first);
+                if let Some(brain) = self.any_brain_mut(id) {
+                    brain.fled(now, spot);
+                }
+                continue;
+            }
+            if let Some(home) = brain.home_due(now) {
+                let mut cells = blocks.class_reader();
+                let (from, to) = (walks::cell(from), walks::cell(home));
+                let walked = if from == to {
+                    Some(Some(Vec::new()))
+                } else {
+                    let query = Query::chase(true);
+                    (self.walks.walk(id, &mut cells, from, to, query)).map(|walked| walked.path)
+                };
+                if let Some(cells) = walked
+                    && let Some(brain) = self.any_brain_mut(id)
+                {
+                    brain.route_home(now, cells);
+                }
+                continue;
+            }
             let at = brain.chased(now).and_then(|target| self.at(target, now));
             let Some(at) = at.filter(|&at| brain.route_due(now, at)) else {
                 continue;

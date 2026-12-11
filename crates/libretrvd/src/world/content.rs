@@ -52,6 +52,7 @@ pub use self::built::{
 };
 #[cfg(test)]
 pub(crate) use self::calendar::tests as calendar_testing;
+pub(crate) use self::calendar::year_of;
 pub use self::calendar::{Bonus, Calendar, CalendarData, Occurrence, Shown, Today, Welcome};
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};

@@ -13,6 +13,7 @@ pub mod births;
 pub mod checkpoint;
 pub mod chests;
 pub mod coins;
+pub mod collect;
 pub mod crowd;
 pub mod death;
 pub mod devices;

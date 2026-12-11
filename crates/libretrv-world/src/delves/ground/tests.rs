@@ -212,6 +212,16 @@ fn check_region(ground: &DelveGround, n: u32) -> BTreeSet<Face> {
     assert!(lair.deltaliths.iter().all(|d| d[1] < trophy[1]));
     assert!(index.start.checkpoint.is_some());
     assert_eq!(index.start.slots.len(), 6);
+    // The owner's "deltaliths at spawn placed 1 block above the ground": every start sign place
+    // is air on the floor, as the lair's A-D are.
+    let start = &index.start;
+    let signs = (start.creature_signs.iter().map(|&(cell, _)| cell))
+        .chain(start.other_signs.clone())
+        .chain(lair.deltaliths.clone());
+    for [x, y, z] in signs {
+        assert_eq!(shown([x, y, z]).kind, 0, "a sign place");
+        assert!(shown([x, y - 1, z]).is_solid(), "its floor");
+    }
     // Its players arrive on the start's floor.
     let x0 = i32::try_from(n).unwrap() * 832;
     for [x, y, z] in [[x0 + 32, 217, 31], [x0 + 31, 217, 31]] {
@@ -219,6 +229,31 @@ fn check_region(ground: &DelveGround, n: u32) -> BTreeSet<Face> {
         assert!(shown([x, y - 1, z]).is_solid(), "the arrival's floor");
     }
     seen
+}
+
+/// Region `n`'s start sign places in the start's family frame, sorted: the creatures', the
+/// others'.
+fn sign_places(ground: &DelveGround, n: u32) -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
+    let placement = &ground.region(n).unwrap().placements[0];
+    let start = &ground.index(n).unwrap().start;
+    let mut creatures: Vec<[i32; 3]> = (start.creature_signs.iter())
+        .map(|&(cell, _)| placement.family(cell))
+        .collect();
+    let mut others: Vec<[i32; 3]> = (start.other_signs.iter())
+        .map(|&cell| placement.family(cell))
+        .collect();
+    creatures.sort_unstable();
+    others.sort_unstable();
+    (creatures, others)
+}
+
+/// mods.yaml's T00 places (the capture's), sorted: the creatures', the others'.
+fn t00_places() -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
+    let rule = &super::super::DelveData::builtin().mods.deltaliths;
+    let (mut creatures, mut others) = (rule.entry_creature.clone(), rule.entry_other.clone());
+    creatures.sort_unstable();
+    others.sort_unstable();
+    (creatures, others)
 }
 
 #[test]
@@ -598,6 +633,20 @@ fn the_archive_rooms_keep_the_captured_layout() {
             };
             assert_eq!(&index.start.block.family, want);
             families.extend(index.blocks.iter().map(|b| b.family.clone()));
+            // The deltaliths' places where the capture's stood, in the start's frame (OBSERVED
+            // gap-1-8 §4.1: T00 as mods.yaml's places, the S15 variant's in its placed frame):
+            // the creatures' one out from their trophy's wall and one down, on the floor.
+            let (creatures, others) = sign_places(&ground, n);
+            let (t00, t00_others) = t00_places();
+            if public {
+                assert_eq!(
+                    creatures,
+                    [[42, 25, 25], [43, 26, 38], [47, 27, 26], [48, 28, 37]]
+                );
+                assert_eq!(others, [[51, 30, 26], [53, 31, 37]]);
+            } else {
+                assert_eq!((creatures, others), (t00, t00_others));
+            }
         }
     }
     assert_eq!(exits.len(), 5, "{exits:?}");
@@ -709,6 +758,21 @@ fn the_dungeon_archive_rooms_make_every_biome_set() {
             let index = ground.index(n).unwrap();
             assert_eq!(&index.start.block.family, want);
             families.extend(index.blocks.iter().map(|b| b.family.clone()));
+            // The deltaliths' places where the capture's stood (as above).
+            let (creatures, others) = sign_places(&ground, n);
+            let (t00, t00_others) = t00_places();
+            match mode {
+                // The blueprint's own frame: the capture placed the variant o6, z → 63 − z.
+                DelveKind::Public => {
+                    assert_eq!(
+                        creatures,
+                        [[42, 25, 38], [43, 26, 25], [47, 27, 37], [48, 28, 26]]
+                    );
+                    assert_eq!(others, [[51, 30, 37], [53, 31, 26]]);
+                }
+                DelveKind::Private => assert_eq!((creatures, others), (t00, t00_others)),
+                DelveKind::Challenge => {}
+            }
         }
     }
     assert!(families.len() >= 15, "{} families drawn", families.len());

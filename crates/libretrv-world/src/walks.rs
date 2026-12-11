@@ -110,6 +110,45 @@ pub fn walk(cells: &mut impl WalkCells, from: [i32; 3], to: [i32; 3], query: Que
     Walked { path, pops }
 }
 
+/// The points a back-off tries ([`flee_spot`]; FACT `FUN_140704e10`).
+pub const FLEE_TRIES: usize = 8;
+
+/// Where a brain at `from` that backs off along the heading `away` goes (FACT `FUN_14080a4e0`, by
+/// [`Query::chase`]'s rules): of [`FLEE_TRIES`] points `radius` from it at its height, their
+/// headings evenly over the half turn round `away` from its left on, the `first` tried first,
+/// the first whose snapped cell a straight cell walk from its own reaches and is not its own; the
+/// middle of that cell's foot.
+#[must_use]
+pub fn flee_spot(
+    cells: &mut impl WalkCells,
+    from: [f32; 3],
+    away: f32,
+    radius: f32,
+    first: usize,
+) -> Option<[f32; 3]> {
+    if radius.is_nan() || radius < 1.0 {
+        return None;
+    }
+    let start = cell(from);
+    let mut rules = Rules {
+        cells,
+        query: Query::chase(true),
+        pops: 0,
+    };
+    let step = std::f32::consts::PI / FLEE_TRIES as f32;
+    (0..FLEE_TRIES).find_map(|k| {
+        let heading = away - std::f32::consts::FRAC_PI_2 + ((k + first) % FLEE_TRIES) as f32 * step;
+        let to = [
+            from[0] + heading.sin() * radius,
+            from[1],
+            from[2] + heading.cos() * radius,
+        ];
+        let goal = rules.snap(cell(to))?;
+        let reached = goal != start && rules.straight(start, goal);
+        reached.then(|| [goal[0] as f32 + 0.5, goal[1] as f32, goal[2] as f32 + 0.5])
+    })
+}
+
 /// The four moves on the ground plane, in the exe's order.
 const MOVES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 

@@ -339,6 +339,27 @@ impl WorldHost {
     }
 }
 
+impl WorldHost {
+    /// The prefab of the station `subject` in `session`'s player's world, found as
+    /// [`WorldHost::station_at`] finds it, `prefabs/` and `.binfab` left out, as the objectives'
+    /// targets name it (`placeable/crafting/donation/luminopolis_interactive`).
+    pub(super) fn station_prefab(&self, session: SessionId, subject: EntityId) -> Option<String> {
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let object = instance.objects().find(|o| o.entity == Some(subject));
+        let prefab = match object {
+            Some(object) => object.path.clone(),
+            None => match self.hosted_device(session, i64::try_from(subject.0).ok()?) {
+                Some((prefab, _)) => prefab,
+                None => crate::world::content::spawn_prefab(self.entry_spawn(session, subject.0)?)?,
+            },
+        };
+        let prefab = prefab
+            .trim_start_matches("prefabs/")
+            .trim_end_matches(".binfab");
+        Some(prefab.to_owned())
+    }
+}
+
 /// The station a spawn of the hub entry is, and where it stands (module docs): a spawn with a path
 /// (form A) is its prefab over a bare component list, one without (form B) a whole entity.
 fn entry_station(

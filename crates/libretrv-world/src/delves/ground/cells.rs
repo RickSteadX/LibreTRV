@@ -294,6 +294,22 @@ pub(super) fn cell(ground: &DelveGround, p: [i32; 3]) -> Cell {
     }
 }
 
+/// The block-entity body the column at `p`'s cell carries, as [`column`] lays it: a marker's,
+/// else the dressing's, else that of the last placement writing the cell; `None` for a cell with
+/// none, the filler's among them.
+pub(super) fn body(ground: &DelveGround, p: [i32; 3]) -> Option<std::sync::Arc<[u8]>> {
+    let region = ground.region_at(p[0])?;
+    let marked = region.marks.get(&p).and_then(|(_, body)| body.clone());
+    let dressed = || region.dressing.as_ref()?.cell(p)?.1.clone();
+    let written = || {
+        let placements = region.placements.iter().rev();
+        let mut writing =
+            placements.filter(|placement| placement.cell_at(p, &ground.data).is_some());
+        writing.next()?.body_at(p).cloned()
+    };
+    marked.or_else(dressed).or_else(written)
+}
+
 /// `anchor` as a column lists it: its tag zigzag-coded (gap-2-12 §1.1).
 pub(super) fn listed(tag: u8, pos: [i32; 3]) -> Anchor {
     Anchor {

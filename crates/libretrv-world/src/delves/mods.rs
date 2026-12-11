@@ -13,7 +13,9 @@
 //! - Summons: a spawn under `summons_under` that bears creatures or a clone is a delve birth
 //!   (`SimMods::summons`, born by `bear_summons` in the tick): the asset form, at its place
 //!   (RandomVelocity thrown, RandomInRadius at a distance), its owner the holder, its f14 effects
-//!   on it in its frame, a clone its holder's birth ([`super::births::Birth::clone_of`]).
+//!   on it in its frame, a clone its holder's birth ([`super::births::Birth::clone_of`]); its
+//!   activation a moment later, in an update of its own (OBSERVED: 100 of 100 turrets' and 172 of
+//!   172 chickens' asset births, 39 ms on at the median, their births' effects told before it).
 //! - Tier mutators ([`mutator_on`], [`mutator_off`]): on every player at the tier's start, tier
 //!   0's one frame later; off at its boss's death. Terror and Thirsty put their stat modifiers
 //!   alone, the Nullify dropped (OBSERVED: no effect, no op 3 on the wire); vampirism its effect,
@@ -405,6 +407,8 @@ fn summon(instance: &mut Instance, request: &SpawnRequest, now: Instant) -> Vec<
         let (entity, told) = births::spawn_as(instance, &birth, form, &summoned, now);
         events.extend(told);
         events.extend(cap(instance, entity, &birth.prefab, now));
+        let activates = now + crate::dungeon_runs::ACTIVATE_AFTER;
+        instance.runs.activations.push((activates, entity, false));
     }
     events
 }
@@ -808,23 +812,30 @@ fn entry_decos(plan: &TierPlan) -> (Vec<String>, Vec<String>) {
     (creatures, others)
 }
 
-/// `count` places among `slots`: one each while they last, else the first take a pair at x ∓ 1.
-fn places(slots: &[[f32; 3]], count: usize) -> Vec<[f32; 3]> {
+/// `count` places among `slots`: one each while they last, else the first take a pair, a step
+/// along its slot's wall to each side.
+fn places(slots: &[SignPlace], count: usize) -> Vec<[f32; 3]> {
     let pairs = count.saturating_sub(slots.len()).min(slots.len());
     let mut places = Vec::new();
-    for (k, &[x, y, z]) in slots.iter().enumerate() {
+    for (k, &(at, along)) in slots.iter().enumerate() {
         if k < pairs {
-            places.extend([[x - 1.0, y, z], [x + 1.0, y, z]]);
+            places.extend([-1.0, 1.0].map(|side| [0, 1, 2].map(|i| at[i] + side * along[i])));
         } else {
-            places.push([x, y, z]);
+            places.push(at);
         }
     }
     places.truncate(count);
     places
 }
 
+/// A deltalith's place and the step along its wall to a pair's places beside it.
+pub type SignPlace = ([f32; 3], [f32; 3]);
+
 /// A start room's sign places from its ground: the creatures' and the others'.
-pub type EntrySlots<'a> = (&'a [[f32; 3]], &'a [[f32; 3]]);
+pub type EntrySlots<'a> = (&'a [SignPlace], &'a [SignPlace]);
+
+/// The step along a wall at ±z (the start room's walls in its o0 frame).
+const ALONG_X: [f32; 3] = [1.0, 0.0, 0.0];
 
 /// Tier `n`'s start-room deltaliths made at `now` (module docs), at `slots` when the ground gives
 /// them (its creature places, then its other places), else mods.yaml's template o0 places: their
@@ -841,15 +852,16 @@ pub fn entry_signs(
         return Vec::new();
     };
     let (creatures, others) = entry_decos(&plan);
-    let local = |cells: &[[i32; 3]]| -> Vec<[f32; 3]> {
+    let local = |cells: &[[i32; 3]]| -> Vec<SignPlace> {
         let x0 = super::types::REGION_WIDTH * n as f32;
         (cells.iter())
             .map(|&[x, y, z]| {
-                [
+                let at = [
                     x0 + x as f32 + 0.5,
                     (y + rule.entry_y) as f32,
                     z as f32 + 0.5,
-                ]
+                ];
+                (at, ALONG_X)
             })
             .collect()
     };
@@ -875,21 +887,28 @@ pub fn entry_signs(
         .collect()
 }
 
-/// Tier `n`'s start-room deltaliths at `now` on the ground's start slots (D10): its tag-16 cells
-/// along the path (by x, as mods.yaml's template o0 places run: creatures nearest the arrival),
-/// the first as many as mods.yaml's creature places the creatures', the rest the others' (ours),
-/// each sign at its cell's centre on its floor. Nothing without the ground's index (a hand-built
-/// tier).
+/// Tier `n`'s start-room deltaliths at `now` on the ground's start places (D10;
+/// `StartIndex::creature_signs` and `other_signs`, OBSERVED): the creatures' in front of their
+/// trophies on the floor, the others' on the floor's tag-16 cells (by x, then z: the first at the
+/// lower z, ours), each sign at its cell's centre on its floor. A start with no trophy slot gives
+/// the creatures the floor's places too. Nothing without the ground's index (a hand-built tier).
 pub fn ground_entry_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let Some(index) = super::timers::ground_index(instance, n) else {
         return Vec::new();
     };
-    let mut cells = index.start.slots.clone();
-    cells.sort_by_key(|&[x, _, z]| (x, z));
-    let places: Vec<[f32; 3]> = cells.iter().map(|&cell| centre(cell)).collect();
-    let split = data().deltaliths.entry_creature.len().min(places.len());
-    let (first, second) = places.split_at(split);
-    entry_signs(instance, n, Some((first, second)), now)
+    let mut creatures: Vec<SignPlace> = (index.start.creature_signs.iter())
+        .map(|&(cell, along)| (centre(cell), along.map(|v| v as f32)))
+        .collect();
+    let mut others: Vec<SignPlace> = (index.start.other_signs.iter())
+        .map(|&cell| (centre(cell), ALONG_X))
+        .collect();
+    let by_xz = |a: &SignPlace, b: &SignPlace| (a.0[0], a.0[2]).partial_cmp(&(b.0[0], b.0[2]));
+    creatures.sort_by(|a, b| by_xz(a, b).unwrap_or(std::cmp::Ordering::Equal));
+    others.sort_by(|a, b| by_xz(a, b).unwrap_or(std::cmp::Ordering::Equal));
+    if creatures.is_empty() {
+        creatures.clone_from(&others);
+    }
+    entry_signs(instance, n, Some((&creatures, &others)), now)
 }
 
 /// Tier `n`'s lair deltaliths at `now` on the ground's lair slots A-D (D10: when the lair's
@@ -1658,7 +1677,7 @@ mod tests {
         assert!(held(instance, boss).contains(&STUN.to_owned()));
 
         // Entry signs: one per creature type and mod pair, a shared mod again; then mutator,
-        // loot tag and path mod. Past the places, pairs at x ∓ 1.
+        // loot tag and path mod. Past the places, pairs along their wall.
         let mut entry = plan.clone();
         let mut kind = entry.types[0].clone();
         kind.mods = vec![
@@ -1675,10 +1694,18 @@ mod tests {
         let (creatures, others) = entry_decos(&entry);
         assert_eq!(creatures, ["berserker", "buffondeath", "berserker"]);
         assert_eq!(others, ["vampirism", "lootlevel", "flaskrefiller"]);
-        let slots = [[1.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        let slots = [
+            ([1.0, 0.0, 0.0], ALONG_X),
+            ([5.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ];
         assert_eq!(
             places(&slots, 3),
             [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [5.0, 0.0, 0.0]]
+        );
+        assert_eq!(
+            places(&slots, 4)[2..],
+            [[5.0, 0.0, -1.0], [5.0, 0.0, 1.0]],
+            "a pair along its wall"
         );
 
         // Lair signs: mutator, loot tag, lair mod, the boss's mods but the placebo; past four the

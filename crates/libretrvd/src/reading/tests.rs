@@ -371,6 +371,13 @@ fn parsers_accept_the_official_delta_forms() {
     assert!(UpdateView::parse(&activation).is_ok());
     let activated = round_trip(&object_activation(70_000, activation));
     assert_eq!(parse_object_activation(&activated), Some((70_000, 60)));
+    // One whose brain stands, without the slow.
+    let standing = crate::world::content::MobCatalog::standing_activation(false, None);
+    let standing = round_trip(&object_activation(70_001, standing));
+    assert_eq!(
+        parse_object_activation(&standing).map(|read| read.0),
+        Some(70_001)
+    );
 
     // None reads another's form: not the activation, a motion flip, the AI state changes,
     // nor a transform as an activation.

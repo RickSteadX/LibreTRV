@@ -177,6 +177,8 @@ pub struct CraftProgress {
     pub all_time: Option<AllTime>,
     /// How it ended, once it has.
     pub end: Option<CraftEnd>,
+    /// The entity of the station it runs at; `None` for none.
+    pub station: Option<EntityId>,
 }
 
 /// A recipe's entry in a player's all-time history after a step made items
@@ -862,6 +864,7 @@ impl Registry {
             tiers,
             all_time,
             end,
+            station,
         };
         if end.is_some() {
             crafting.batch = None;

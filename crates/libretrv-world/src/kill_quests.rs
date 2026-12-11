@@ -36,6 +36,10 @@
 //! skull quests: the components, 0xC0 and the tag of the kill quests of their role, 0xEE in place
 //! of 0xC2), and it ends at its last wave's end as the boss's death would end it.
 //!
+//! A quest is named as the official one is, its 0xC0 f21 ([`crate::world_quests`]): a kill quest
+//! by its boss's prefab, a spot's skulls by the assault they run; its end credits it to the
+//! players in its dungeon ([`WorldEvent::QuestCompleted`]).
+//!
 //! Ours: a cleared dungeon's boss quest and a lesser boss's ended quest stand ended, their boss not
 //! born again at a later waking (a lesser boss's end is its spot's quest's end, `Runs::ended`).
 
@@ -72,6 +76,8 @@ pub struct KillQuest {
     pub quest: EntityId,
     /// Whose it is.
     pub role: QuestRole,
+    /// Its name, its 0xC0 f21; `None` for one no capture names.
+    pub name: Option<String>,
     /// Its boss's spot: the quest's cell.
     pub at: [i32; 3],
     /// Its box, its lowest and highest cells (module docs).
@@ -122,6 +128,10 @@ pub(crate) struct Kill {
     pub(crate) target: Option<EntityId>,
 }
 
+/// A dungeon's boss quest's end ([`Instance::end_boss_quest`]): its name, where its rewards are
+/// granted, and its end told.
+pub(crate) type BossEnd = (Option<String>, [f32; 3], Vec<Outgoing>);
+
 /// What stands at a woken dungeon's quest spot, which its quest names.
 pub(crate) struct Quarry {
     pub(crate) at: [i32; 3],
@@ -132,8 +142,8 @@ pub(crate) struct Quarry {
 pub(crate) enum Foe {
     /// A boss of its kind, and the mob born there.
     Boss(MobId, Option<EntityId>),
-    /// Cursed Skulls, their waves' mobs' prefabs ([`crate::skulls`]).
-    Skulls(Vec<Vec<String>>),
+    /// Cursed Skulls ([`crate::skulls`]): the assault's name and its waves' mobs' prefabs.
+    Skulls(Option<String>, Vec<Vec<String>>),
 }
 
 impl Quarry {
@@ -141,7 +151,7 @@ impl Quarry {
     fn born(&self) -> Option<EntityId> {
         match self.foe {
             Foe::Boss(_, born) => born,
-            Foe::Skulls(_) => None,
+            Foe::Skulls(..) => None,
         }
     }
 }
@@ -215,20 +225,20 @@ impl Instance {
             QuestRole::Lair | QuestRole::Boss => None,
         };
         let target = quarry.born();
-        let objective = match quarry.foe {
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let (objective, quest_name) = match quarry.foe {
             Foe::Boss(kind, born) => {
                 let boss = self.content().data.mob(kind).prefab.clone();
                 let name = self.content().mob_name(kind, role == QuestRole::Boss);
-                Objective::Kill {
-                    boss,
-                    name,
-                    born: born.is_some(),
-                }
+                let quest = quests.kill_name(&boss).map(str::to_owned);
+                let born = born.is_some();
+                (Objective::Kill { boss, name, born }, quest)
             }
-            Foe::Skulls(waves) => Objective::Skulls(waves),
+            Foe::Skulls(name, waves) => (Objective::Skulls(waves), name),
         };
         let quest = KillQuest {
             quest: self.sim.ids.next(),
+            name: quest_name,
             role,
             at: quarry.at,
             region: region.unwrap_or_else(|| dungeon.bounds()),
@@ -271,10 +281,10 @@ impl Instance {
         shown.collect()
     }
 
-    /// The boss quest of the dungeon at `origin` ended with its clear: where its chest stands, and
-    /// its end to tell its column's holders, after the chest; `None` for a dungeon with no such
-    /// quest.
-    pub(crate) fn end_boss_quest(&mut self, origin: [i32; 3]) -> Option<([f32; 3], Vec<Outgoing>)> {
+    /// The boss quest of the dungeon at `origin` ended with its clear: its name, where its chest
+    /// stands, and its end to tell its column's holders, after the chest; `None` for a dungeon with
+    /// no such quest.
+    pub(crate) fn end_boss_quest(&mut self, origin: [i32; 3]) -> Option<BossEnd> {
         let kills = self.runs.quests.get_mut(&origin)?;
         let boss = |kill: &&mut Kill| kill.quest.role != QuestRole::Lesser;
         let kill = kills.iter_mut().find(boss)?;
@@ -289,7 +299,7 @@ impl Instance {
                 granted,
             },
         );
-        Some((granted, told))
+        Some((quest.name, granted, told))
     }
 
     /// The lesser bosses of the dungeon woken at `origin` that fell since its last look, and its
@@ -341,14 +351,8 @@ impl Instance {
                 granted,
             };
             events.extend(self.kill_told(&quest, &ended));
-            for session in self.players_in_dungeons(&[origin]) {
-                if let Some(player) = self.sim.players.get(&session).map(|p| p.entity) {
-                    events.push(Outgoing::new(
-                        session,
-                        WorldEvent::QuestCompleted { player },
-                    ));
-                }
-            }
+            let chest = quest.chest.chest_role();
+            events.extend(self.quest_completed(origin, quest.name.as_deref(), chest));
         }
         events
     }

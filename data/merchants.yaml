@@ -56,6 +56,12 @@ served:
     reason: The Neon Punch Club's banners, chair and tables for Flux; its first offer, a karma recipe, is refused
   - prefab: npc/hub/merchant_martialarts_deco_2
     reason: The Neon Punch Club's chains, platform and poles for Flux
+  - prefab: npc/hub/martialarts_master
+    reason: "The Neon Punch Club's master, the Good Karma crystals for 10,000 Flux each, 1 a day (the one source of
+      item/consumable/martialarts/dailies/*, OBSERVED both entries): the day's daily (its f5 `daily_delve_bosses_0N`,
+      Monday 01: walk, critters, ice ore, build, fire ore, fish food, Nitro Glitterine) and the weeds daily, behind
+      expertise_martialarts 10, 13 or 14 or the matching Overtasked Disciple gathering; the four one-offs (1 ever) at
+      Profession 5 rank 2 (Fae King), 3 (snowman, pirate) and 4 (Pinzo)"
   - prefab: npc/hub/merchant_gearcrafting
     reason: "The gearcrafting merchant, for Flux: the eight molds and the bench; the Pureforge bench for tempered
       elemental blocks; the daily elemental blocks. Its keys from its NPC_STORE_GEARCRAFTING book, for credits or

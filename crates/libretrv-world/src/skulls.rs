@@ -28,10 +28,15 @@
 //! seed of its own, at its biome's share (biomes.yaml `dungeons.skulls`). Its totem names the
 //! spot's quest, an assault quest in the form of its boss's ([`crate::kill_quests`]): it goes with
 //! its map column, the wave with it, and it ends as the boss's would, its chest at its rewards and
-//! a boss spot's the dungeon's clear (OBSERVED, the 3 ends seen). Its waves, two of 3 and 4 mobs (OBSERVED 110 of 122; tuning.yaml
-//! `dungeons.skull_waves`), are its biome's dungeon mobs, each drawn with a seed of its spot (ours:
-//! the captures' waves held 1 to 3 kinds). A wipe is as a room's, among the players within the
-//! dungeons' `wake_reach` of it (ours).
+//! a boss spot's the dungeon's clear (OBSERVED, the 3 ends seen). The quest is one of its biome's
+//! named assaults, drawn with a seed of its spot ([`crate::world_quests`]; OBSERVED, each official
+//! skull quest ran its own fixed two waves); a biome with none holds no skulls. A wipe is as a
+//! room's, among the players within the dungeons' `wake_reach` of it (ours).
+//!
+//! Each quest's end credits it to the players it ran for ([`WorldEvent::QuestCompleted`]): a
+//! room's tag 3 at its end, to the players in its room, by its floor type's name; a boss spot's
+//! with its room's clear (`Instance::clear_if_won`), a Pinnacle's by its floor set's name
+//! (INFERRED: `$Quest_Complete` at each of the 6 Titans' ends of the stboss capture).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -40,7 +45,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use crate::content::WorldContent;
-use crate::dungeon_runs::{Prop, Run, RunProp, stand};
+use crate::dungeon_runs::{ChestRole, Prop, Run, RunProp, stand};
 use crate::dungeons::{KitClass, PlacedDungeon, Spot};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
@@ -51,9 +56,9 @@ use crate::pads::RoomRun;
 use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
 use crate::worlds::Biome;
 
-/// The salts of an adventure dungeon spot's draws of its skulls and of its waves' mobs (ours).
+/// The salts of an adventure dungeon spot's draws of its skulls and of their quest (ours).
 const SKULLS_DRAW: u64 = 0x5c11;
-const SKULL_MOB_DRAW: u64 = 0x3a0b_0000;
+const SKULL_QUEST_DRAW: u64 = 0x3a0b_0000;
 
 /// How long after a Pinnacle's dead player was taken to its room's arrival it lives again
 /// (module docs; OBSERVED 103-463 capture: 0.08 and 0.12 s).
@@ -91,6 +96,10 @@ pub struct Skulls {
     pub wipe_after: Duration,
     /// A Pinnacle's quest's text and region.
     pub titan_quest: Option<FloorQuest>,
+    /// A tag 3's quest's name, its 0xC0 f21 ([`crate::world_quests`]).
+    pub quest_name: Option<String>,
+    /// The tag 4's quest's name.
+    pub boss_name: Option<String>,
 }
 
 impl Skulls {
@@ -105,7 +114,7 @@ impl Skulls {
             loot: loot.to_vec(),
             titan,
         };
-        let mut titan_quest = None;
+        let (mut titan_quest, mut quest_name, mut boss_name) = (None, None, None);
         let (quest, boss) = match kind {
             RoomKind::Pinnacle(floor) => {
                 let row = floor.checked_sub(1).and_then(|at| tower.floors.get(at));
@@ -113,6 +122,7 @@ impl Skulls {
                     return Self::default();
                 };
                 titan_quest = Some(row.quest.clone());
+                boss_name = Some(row.set.clone());
                 let titan = wave(vec![row.titan.clone()], MobRole::Boss, &[], Some(floor));
                 (Vec::new(), vec![titan])
             }
@@ -120,6 +130,7 @@ impl Skulls {
                 let Some(kind) = kind.floor_type(tower) else {
                     return Self::default();
                 };
+                quest_name = Some(kind.quest.clone());
                 let [mobs, mini_bosses] = kind.waves();
                 let quest = vec![
                     wave(mobs, MobRole::Wave, &[], None),
@@ -140,21 +151,36 @@ impl Skulls {
             stand_in: tower.dream_monster.clone(),
             wipe_after: Duration::try_from_secs_f32(tower.wipe_after).unwrap_or_default(),
             titan_quest,
+            quest_name,
+            boss_name,
         }
     }
 
-    /// An adventure dungeon spot's Cursed Skulls (module docs): its `waves`, at a quest spot or a
-    /// boss spot alike, their mobs within `reach` of its totem, its rewards at its quest's
-    /// ([`crate::kill_quests::REWARDS`]).
+    /// An adventure dungeon spot's Cursed Skulls (module docs): the quest `name` of `waves`, at a
+    /// quest spot or a boss spot alike, their mobs within `reach` of its totem, its rewards at its
+    /// quest's ([`crate::kill_quests::REWARDS`]).
     #[must_use]
-    pub fn of_spot(waves: Vec<Wave>, reach: i32) -> Self {
+    pub fn of_spot(name: Option<String>, waves: Vec<Wave>, reach: i32) -> Self {
         Self {
             quest: waves.clone(),
             boss: waves,
             reach,
             rewards: crate::kill_quests::REWARDS,
+            quest_name: name.clone(),
+            boss_name: name,
             ..Self::default()
         }
+    }
+
+    /// The name of a tag 4's quest at `boss`, else a tag 3's.
+    #[must_use]
+    pub fn name(&self, boss: bool) -> Option<&str> {
+        if boss {
+            &self.boss_name
+        } else {
+            &self.quest_name
+        }
+        .as_deref()
     }
 
     /// Its waves' mobs, as its quest names them.
@@ -342,9 +368,9 @@ impl Instance {
     }
 
     /// The spots of the adventure dungeon `dungeon` of `biome` that hold Cursed Skulls in place of
-    /// a boss (module docs), with their waves: a lair's boss spot `boss` at the biome's `lair`
-    /// share, a large dungeon's lesser spots `lesser` at its `lesser` share, each by its own draw;
-    /// none for a biome with no dungeon mobs.
+    /// a boss (module docs), with their quest: a lair's boss spot `boss` at the biome's `lair`
+    /// share, a large dungeon's lesser spots `lesser` at its `lesser` share, each by its own draw
+    /// and drawing its quest among the biome's assaults; none for a biome with no assault.
     pub(crate) fn skull_spots(
         &self,
         dungeon: &PlacedDungeon,
@@ -363,26 +389,23 @@ impl Instance {
                 .collect(),
             _ => Vec::new(),
         };
-        let mobs = &data.biome(biome).dungeon_mobs;
-        let tuning = data.tuning().dungeons;
-        let waves = |at: [i32; 3]| -> Option<Vec<Wave>> {
-            let wave = |(index, &count): (usize, &usize)| -> Option<Wave> {
-                let salt = |mob: usize| SKULL_MOB_DRAW + ((index as u64) << 8) + mob as u64;
-                let kinds = (0..count).map(|mob| mobs.pick(draw(at, salt(mob))));
-                let mobs = kinds.map(|kind| Some(data.mob(kind?).prefab.clone()));
-                Some(Wave {
-                    mobs: mobs.collect::<Option<_>>()?,
-                    role: MobRole::Wave,
-                    loot: Vec::new(),
-                    titan: None,
-                })
+        let assaults = crate::world_quests::WorldQuests::builtin().assaults(biome);
+        let reach = data.tuning().dungeons.skull_reach;
+        let skulls = |at: [i32; 3]| {
+            let at_most = assaults.len().saturating_sub(1);
+            let pick = (draw(at, SKULL_QUEST_DRAW) * assaults.len() as f64) as usize;
+            let assault = assaults.get(pick.min(at_most))?;
+            let wave = |mobs| Wave {
+                mobs,
+                role: MobRole::Wave,
+                loot: Vec::new(),
+                titan: None,
             };
-            tuning.skull_waves.iter().enumerate().map(wave).collect()
+            let waves = assault.mobs().into_iter().map(wave).collect();
+            let name = assault.quest.clone();
+            Some((at, Arc::new(Skulls::of_spot(name, waves, reach))))
         };
-        let spots = spots.into_iter().filter_map(|at| Some((at, waves(at)?)));
-        spots
-            .map(|(at, waves)| (at, Arc::new(Skulls::of_spot(waves, tuning.skull_reach))))
-            .collect()
+        spots.into_iter().filter_map(skulls).collect()
     }
 
     /// The totems of the adventure dungeon woken at `origin` at its skull `spots`, its boss spot
@@ -457,6 +480,7 @@ impl Instance {
         let mut shown = vec![WorldEvent::QuestShown {
             quest: totem.quest,
             at: totem.at,
+            name: totem.skulls.name(totem.boss).map(str::to_owned),
             waves: totem.skulls.mobs(totem.boss),
             titan: totem.skulls.titan_quest.clone().filter(|_| totem.boss),
         }];
@@ -871,7 +895,11 @@ impl Instance {
 
     /// The players in the run `run`: a room's in its room, an adventure dungeon's within the
     /// dungeons' `wake_reach` of it (module docs).
-    fn players_in_run(&self, run: &Run, pads: Option<&crate::pads::Pads>) -> Vec<SessionId> {
+    pub(crate) fn players_in_run(
+        &self,
+        run: &Run,
+        pads: Option<&crate::pads::Pads>,
+    ) -> Vec<SessionId> {
         let reach = self.content().data.tuning().dungeons.wake_reach;
         let inside = |player: &crate::instance::Player| match (run.room, pads) {
             (Some(room), Some(pads)) => pads.room_at(player.position.x) == Some(room),
@@ -887,9 +915,9 @@ impl Instance {
 
     /// The quest of the totem `prop` of the run woken at `origin` has ended, its rewards at
     /// `rewards` (module docs): its totem goes. A room's quest stays, a tag 3's chest comes there,
-    /// and a boss spot's totem that may start now shows its own, to every player present; an
-    /// adventure dungeon's spot has ended, its quest's end and its chest the boss's would bring
-    /// ([`crate::kill_quests`]).
+    /// and a boss spot's totem that may start now shows its own, to every player present, then a
+    /// tag 3's credit to the players in the room; an adventure dungeon's spot has ended, its
+    /// quest's end, chest and credit the boss's would bring ([`crate::kill_quests`]).
     fn end_quest(&mut self, origin: [i32; 3], prop: EntityId, rewards: [f32; 3]) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get_mut(&origin) else {
             return Vec::new();
@@ -935,7 +963,40 @@ impl Instance {
         }
         told.push(removed);
         told.extend(freed.into_iter().flat_map(|prop| self.quest_shown(prop)));
-        told.iter().flat_map(|event| self.to_all(event)).collect()
+        let mut events: Vec<Outgoing> = told.iter().flat_map(|event| self.to_all(event)).collect();
+        if !totem.boss {
+            let (name, chest) = (totem.skulls.name(false), Some(ChestRole::QuestChest));
+            events.extend(self.quest_completed(origin, name, chest));
+        }
+        events
+    }
+
+    /// A quest of the run woken at `origin` ended (module docs): its end credited, `$Quest_Complete`
+    /// told, to each player in the run, with its `name` and the role of the chest it left
+    /// ([`WorldEvent::QuestCompleted`]): a room's players in its room, an adventure dungeon's in it.
+    pub(crate) fn quest_completed(
+        &self,
+        origin: [i32; 3],
+        name: Option<&str>,
+        chest: Option<ChestRole>,
+    ) -> Vec<Outgoing> {
+        let Some(run) = self.runs.runs.get(&origin) else {
+            return Vec::new();
+        };
+        let players = match run.room {
+            Some(_) => self.players_in_run(run, self.pads().map(|pads| &**pads)),
+            None => self.players_in_dungeons(&[origin]),
+        };
+        let players = players.into_iter().filter_map(|session| {
+            let player = self.sim.players.get(&session)?.entity;
+            let done = WorldEvent::QuestCompleted {
+                player,
+                name: name.map(str::to_owned),
+                chest,
+            };
+            Some(Outgoing::new(session, done))
+        });
+        players.collect()
     }
 
     /// The waves' loot due since the last call (module docs).

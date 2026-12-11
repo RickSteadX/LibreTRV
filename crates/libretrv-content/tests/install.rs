@@ -938,12 +938,14 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
     assert_eq!(light.map(|m| m.amount).sum::<f32>(), 140.0);
 }
 
-/// A mount moves on the ground and wings glide, each with its speed per kind (0xA0 s1 f5, f6).
+/// A mount moves on the ground and wings glide, each with its speed per kind (0xA0 s1 f5, f6);
+/// the delve rides the item texts and the Trove wiki name are delve usable (0x68 f4), a store
+/// mount not.
 #[test]
 fn conveyances_carry_their_movement_speeds() {
     let install = require_install!();
     let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).expect(path);
-    let item = |path| tables::item_def(path, &read(path)).unwrap();
+    let item = |path: &str| tables::item_def(path, &read(path)).unwrap();
     let speeds = |def: &tables::ItemDef| -> Vec<(i64, i64, f32, String)> {
         let kinds = def.movement.iter();
         let each = kinds.flat_map(|kind| kind.modifiers.iter().map(move |m| (kind.kind, m)));
@@ -960,6 +962,21 @@ fn conveyances_carry_their_movement_speeds() {
         (2, 26, 100.0, "glide_movespeed".into()),
     ];
     assert_eq!(speeds(&wings), glide);
+    let delve = [
+        "mount/mammoth_geode_green",
+        "mount/mammoth_geode_red",
+        "mount/mammoth_geode_undertow",
+        "mount/butterfly_geode",
+        "mount/warhorse_pegasus_moon",
+        "mount/rocket_pistol",
+        "mount/carpet_moon",
+        "mount/ufo_pinata",
+        "wings/crystal_white",
+    ];
+    for ride in delve {
+        assert!(item(&format!("collections/{ride}")).delve_usable, "{ride}");
+    }
+    assert!(!raptor.delve_usable && !wings.delve_usable);
 }
 
 /// Gardening's tables read, the cans and the waterer and harvester mounts'

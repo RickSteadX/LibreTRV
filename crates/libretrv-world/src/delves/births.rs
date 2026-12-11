@@ -21,6 +21,7 @@ use super::types::SpawnForm;
 use crate::combat::{CombatStats, INCOMING_DAMAGE};
 use crate::content::WorldContent;
 use crate::data::{Data, MobTiers};
+use crate::effects::PLAYER_TEAM;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Instance;
 use crate::mobs::{MobKind, MobRole, MobSeed, TierStats, base_stats};
@@ -492,7 +493,10 @@ pub fn kind(content: &WorldContent, prefab: &Prefab) -> MobKind {
 
 /// The seed of `birth` spawned in `form`, of `kind` where its prefab is known: its numbers on its
 /// sheet over its prefab's own stats, those that differ told (its 0x0E f0), its tags, its level
-/// (past 15 too), and its [`DelveBirth`].
+/// (past 15 too), its side, and its [`DelveBirth`]. A prefab on the players' side, an NPC's,
+/// keeps it (FACT: the 15 `npc/delve` creatures of team 1 are its NPCs, every one `immobile` and
+/// `noaggro`; OBSERVED: Pell's and the cannot-advance NPC's births carry no 0x0C); any other is on
+/// the mobs' (MobSeed::team).
 #[must_use]
 pub fn seed(
     content: &WorldContent,
@@ -531,6 +535,9 @@ pub fn seed(
     seed.tags = tags(data, birth, &numbers);
     seed.level = (numbers.level > 0).then(|| i32::try_from(numbers.level).unwrap_or(i32::MAX));
     seed.boss = birth.role == Role::Boss;
+    if prefab.and_then(|prefab| prefab.team) == Some(PLAYER_TEAM) {
+        seed.team = PLAYER_TEAM;
+    }
     // It stands where it is born (plan.yaml `birth_rise`).
     seed.ai.birth_rise = data.birth_rise;
     if let Some(&speed) = numbers.sheet.get(&SPEED)
@@ -917,6 +924,25 @@ mod tests {
         assert_eq!((mob.level, mob.max_health), (Some(12), 13e6));
         // Both stand where they are born, never lifted out of the blocks they meet.
         assert_eq!((boss.ai.birth_rise, mob.ai.birth_rise), (0.0, 0.0));
+        // An NPC keeps its prefab's side, the players', and its brain's stance; a path mob is on
+        // the mobs' side.
+        let npc = Prefab {
+            team: Some(PLAYER_TEAM),
+            behaviour: Some(libretrv_content::tables::Behaviour {
+                class: "immobile".into(),
+                ..libretrv_content::tables::Behaviour::DEFAULT
+            }),
+            ..prefab("npc/delve/discovery_caverns", &["noaggro"])
+        };
+        let made = kind(&content, &npc);
+        let npc_birth = birth(&npc.path, Role::Npc, 114, &[]);
+        let npc = seed(&content, Some(&made), &npc_birth, SpawnForm::Asset);
+        let side = (npc.team, npc.stance, npc.walks);
+        assert_eq!(side, (PLAYER_TEAM, crate::mobs::Stance::Immobile, false));
+        assert_eq!(
+            (mob.team, mob.stance),
+            (crate::effects::MOB_TEAM, crate::mobs::Stance::Walks)
+        );
         let attacker = base_stats();
         let hit =
             |target: &CombatStats| damage_taken(&Dealt::flat(1_000), Some(&attacker), Some(target));

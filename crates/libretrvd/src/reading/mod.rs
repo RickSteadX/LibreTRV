@@ -634,7 +634,9 @@ pub fn parse_object_spawn(message: &RawMessage) -> Option<ShownObject> {
 }
 
 /// Reads an [`object_activation`](crate::protocol::object_activation) message (for test clients):
-/// the entity and the activation's length; `None` for an update of other components.
+/// the entity and the activation's length, a walking mob's with its slow (0x0E), one whose brain
+/// stands without it ([`MobCatalog::standing_activation`](crate::world::content::MobCatalog));
+/// `None` for an update of other components.
 #[must_use]
 pub fn parse_object_activation(message: &RawMessage) -> Option<(u64, usize)> {
     const ACTIVATION: [u64; 4] = [
@@ -643,9 +645,11 @@ pub fn parse_object_activation(message: &RawMessage) -> Option<(u64, usize)> {
         wires::STATS,
         wires::BEHAVIOUR,
     ];
+    const STANDING: [u64; 3] = [wires::LOCOMOTION, wires::GROUND, wires::BEHAVIOUR];
     let (entity, update) = read_entity_update(message)?;
     let length = message.field(1)?.value.as_bytes()?.len();
-    update.wires().eq(ACTIVATION).then_some((entity, length))
+    let wires: Vec<u64> = update.wires().collect();
+    (wires == ACTIVATION || wires == STANDING).then_some((entity, length))
 }
 
 /// Reads an [`object_despawn`](crate::protocol::object_despawn) message (for test clients): its

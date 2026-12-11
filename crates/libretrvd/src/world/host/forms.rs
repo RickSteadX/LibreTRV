@@ -36,6 +36,16 @@
 //!   in trvd. A mount key then mounts and says so: the bar goes back on, its tick takes the client
 //!   off, and at its word the form ends. Each bar goes in the outbox after what came before it,
 //!   so the client meets every bar before its lift.
+//! - **What the others see**: the form on foot, never its ride. A conveyance's relayed begin
+//!   toggles a copy's mounted 0xA2 f0, which a copy's update leaves alone (FACT `FUN_140773730`,
+//!   `FUN_1404ec3a0`), and a mounted copy draws its mount with the form at its saddle, so a form
+//!   mount's begin and `SetClientMounted (1)`, and any conveyance's begin while the no-ride holds
+//!   (the way out), are told to the rider alone (`crate::world::actions`); a newcomer's copy is
+//!   spawned on foot. Its banner, which the client hangs at `AP_flag`, is hidden while the form
+//!   holds when its look has none
+//!   (`libretrv_world::conveyance_forms::ConveyanceForms::hide_banners`). A throw other than the
+//!   form's, whose use its client would never finish, is refused at its begin
+//!   (`libretrv_world::abilities`).
 //! - **The end** ([`WorldHost::end_form`]): its effects end, the look, the bar and the speed go
 //!   back, and the throw's cooldown completes, its effect gone; its no-ride's end lifts the bar.
 //!   A mount ends it as above, and so do a death (its effects end), a class switch (before the
@@ -73,6 +83,8 @@ impl WorldHost {
             return;
         }
         member.shape = Some(row.key.clone());
+        // A newcomer is shown the form on foot, as the others are told it (module docs).
+        member.mount = protocol::MountState::ON_FOOT;
         let now = Instant::now();
         let form = &row.form;
         let scale = form.scale.iter().map(|scale| scale.prefab.clone());
@@ -147,7 +159,7 @@ impl WorldHost {
             return;
         } else {
             let world = self.registry.world_of(session);
-            world.map_or(0, |at| self.barred_rides(at))
+            world.map_or(0, |at| self.rides_barred_for(session, at))
         };
         let bar = protocol::no_ride_update(player, barred);
         self.deliver_frame(session, vec![bar], Delivery::Reliable);

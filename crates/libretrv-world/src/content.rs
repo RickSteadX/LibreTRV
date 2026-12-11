@@ -626,7 +626,7 @@ impl WorldContent {
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .chain(crate::custom_items::CustomItems::builtin().english_names(&catalog))
             .collect();
-        let shown = Shown::load(install, &language, &catalog)?;
+        let shown = Shown::load(install, &language)?;
         let gem_tiers = GemTiers::load(install)?;
         let (gem_dusts, gem_insurance) = (GemDusts::load(install)?, GemInsurance::load(install)?);
         let gem_slots = GemSlots::load(install)?;
@@ -646,6 +646,7 @@ impl WorldContent {
             .chain(forms.roots());
         let (mut abilities, mut prefabs) = AbilityUses::load(install, &catalog, roots)?;
         forms.apply(&mut abilities, &mut prefabs);
+        forms.hide_banners(install, &mut prefabs);
         crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
         // What a wear leaves off of a flask the engine runs by its use alone
         // (`Instance::put_on_worn`).
@@ -677,13 +678,16 @@ impl WorldContent {
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
         // And the mobs their chains bear, which swing and play by their brains, the players'
-        // turrets that throw their own, and the roster's mobs, which swing by their files.
+        // turrets that throw their own, and the roster's mobs and the delves' path creatures and
+        // bosses, which swing by their files (`crate::delves::births`).
         let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
         let turrets = (prefabs.iter()).filter(|p| prefabs.turret_throw(p).is_some());
         let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
+        let delve = crate::delves::DelveData::builtin().plan.prefabs();
         let swung: Vec<&str> = (titans.iter().copied())
             .chain(borne.chain(turrets).map(|creature| creature.path.as_str()))
             .chain(roster)
+            .chain(delve.iter().map(String::as_str))
             .collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
         let channels = ClassChannels::load(install, &abilities, &prefabs)?;
@@ -818,7 +822,10 @@ impl WorldContent {
                 install,
                 crate::trade::TRADING_POST,
             )?),
-            activities: Arc::new(Activities::load(install)?),
+            activities: Arc::new(
+                crate::golden_thread::ThreadData::builtin()
+                    .with_made_threads(Activities::load(install)?),
+            ),
             npc_brains: Arc::new(NpcBrains::load(install)?),
             npc_stores: Arc::new(NpcStores::load(install)?),
             forms: forms.clone(),
@@ -902,9 +909,10 @@ pub const MOB_DROPS: [&str; 9] = [
     "radiantgianttrophy",
 ];
 
-/// The texts and images a store product may show (trvd's store): the
-/// language table's keys of the store's products (`$StoreProduct_`) and of the items, and the
-/// install's paths under `ui/`, each in small letters, as both are looked up with case ignored.
+/// The texts and images a store product may show (trvd's store): every key of the language
+/// table (a product names its own `$StoreProduct_` keys, an item's, a collectable's or a
+/// costume's, as the Cranny's costumes name `$prefabs_skins_`), and the install's paths under
+/// `ui/`, each in small letters, as both are looked up with case ignored.
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     texts: BTreeSet<String>,
@@ -912,25 +920,16 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Reads them from `install`, its language table `language` and the items of `catalog`.
+    /// Reads them from `install` and its language table `language`.
     ///
     /// # Errors
     ///
     /// [`WorldError`] when the install's listing fails.
-    pub fn load(
-        install: &Install,
-        language: &LanguageTable,
-        catalog: &ItemCatalog,
-    ) -> Result<Self, WorldError> {
-        let products = language.iter().map(|(key, _)| key.to_ascii_lowercase());
-        let products = products.filter(|key| key.starts_with("$storeproduct_"));
-        let items = catalog.items.iter();
-        let items = items.flat_map(|item| [&item.name_key, &item.description_key]);
-        let items = items.filter(|key| language.get(key).is_some());
+    pub fn load(install: &Install, language: &LanguageTable) -> Result<Self, WorldError> {
         let images = install.entries("ui/**")?;
         Ok(Self {
-            texts: products
-                .chain(items.map(|key| key.to_ascii_lowercase()))
+            texts: (language.iter())
+                .map(|(key, _)| key.to_ascii_lowercase())
                 .collect(),
             images: images
                 .map(|entry| entry.path().to_ascii_lowercase())

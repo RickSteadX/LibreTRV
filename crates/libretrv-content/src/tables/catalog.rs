@@ -20,6 +20,7 @@
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
 //! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories, 5 the conveyance kinds it moves as, 6 its movement modifiers per kind | `riding_abilities`, [`MountAccessory`], `conveyance_kinds`, [`MountMovement`] |
+//! | 0x68 item core | 4 delve usable | `delve_usable` |
 //! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
@@ -540,6 +541,9 @@ pub struct ExperienceCoin {
 /// them name a title of the service), with no answer of its own ([`TitleItem::answered`]).
 pub const TITLE_ITEM_COMPONENT: u64 = 0x812;
 
+/// The item core 0x68 (registry index 52): field 4 is [`ItemDef::delve_usable`].
+const ITEM_CORE_COMPONENT: u64 = 0x68;
+
 /// Where the title items lie ([`TITLE_ITEM_COMPONENT`]).
 const TITLE_ITEMS: &str = "item/consumable/titles/";
 
@@ -681,6 +685,12 @@ pub struct ItemDef {
     /// 0xA0 section 1 field 5: the conveyance kinds it moves as (`[0]` on a mount, `[2]` on
     /// wings; FACT `FUN_140771060` reads it).
     pub conveyance_kinds: Vec<i64>,
+    /// 0x68 field 4: delve usable, a ride a private or challenge delve lets through (FACT: the
+    /// equipment's check `FUN_1407c1f50` reads the item core's flag, the collections window then
+    /// adds `$DelveUsable_Identifier`, and the Delve Usable upgrade sets it, `FUN_1407c0770`;
+    /// 103-459: 94 mount and wings prefabs, the Delevants, the Balelight Flier and the Abyssal
+    /// Paragon Wings, whose texts say "Usable in Private and Challenge Delves", among them).
+    pub delve_usable: bool,
     /// 0xA0 section 1 field 6: its movement modifiers, per conveyance kind.
     pub movement: Vec<MountMovement>,
     /// 0xD4 fields 0 and 1: its tags (a hull's `galleon` or `clipper`).
@@ -758,9 +768,10 @@ pub struct ItemDef {
     pub title_item: Option<TitleItem>,
     /// 0x1F0: a broadcast item, a phone.
     pub broadcast: Option<BroadcastItem>,
-    /// 0x336: an adventure crystal's adventure, which its use accepts at once and takes the item
-    /// (FACT `FUN_1405f6130`: the authority's begin on an item holding 0x336 and 0x62 f23 accepts
-    /// its offer and destroys it).
+    /// 0x336: an adventure crystal's adventure, which its use accepts and takes the item (FACT
+    /// `FUN_1405f6130`: the local player's begin on an item holding 0x336 requests its offer with
+    /// the item's id whatever its 0x62 f23, the branch that destroys it tests f23; INFERRED the
+    /// f23-clear fishing and Good Karma crystals are taken too, each sold 1 a day).
     pub adventure: Option<AdventureSource>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
@@ -794,6 +805,7 @@ impl ItemDef {
             riding_abilities: Vec::new(),
             accessories: Vec::new(),
             conveyance_kinds: Vec::new(),
+            delve_usable: false,
             movement: Vec::new(),
             tags: Vec::new(),
             use_effects: Vec::new(),
@@ -919,6 +931,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             .iter()
             .filter_map(Value::as_zigzag)
             .collect(),
+        delve_usable: component(&entity, ITEM_CORE_COMPONENT, |o| int(o, 4))
+            .flatten()
+            .is_some_and(|usable| usable != 0),
         movement: conveyance
             .as_ref()
             .map(|conveyance| {
@@ -1099,18 +1114,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         broadcast: second(BROADCAST_COMPONENT).map(|phone| BroadcastItem::read(&phone)),
         adventure: sections(ADVENTURE_SOURCE_COMPONENT)
             .map(|doc| AdventureSource::read(&doc.sections))
-            .filter(|source| !source.pool.is_empty() && consumes_its_offer(&entity)),
+            .filter(|source| !source.pool.is_empty()),
         ..identity
     })
-}
-
-/// Whether an item's use takes its 0x336 offer: its 0x62 f23 (FACT `FUN_1405f6130` tests it,
-/// `+0x488`, through the visitor `0x1407693f0`; true on every adventure crystal of 103-457).
-fn consumes_its_offer(entity: &binfab::Entity<&[u8]>) -> bool {
-    component(entity, IDENTITY_COMPONENT, |o| {
-        int(o, 23).is_some_and(|v| v != 0)
-    })
-    .unwrap_or(false)
 }
 
 /// Reads the first section of a component the entity carries (an empty one when its body has
@@ -1528,7 +1534,8 @@ mod tests {
     fn reads_a_conveyances_accessories() {
         // Section 1, field 3: its rider's ability; field 4: a sail slot with no prefab, no slot
         // it stands in for and no kind, then a gun that works in flight; field 5 the kinds it
-        // moves as and field 6 its movement modifiers per kind. Its tag in 0xD4.
+        // moves as and field 6 its movement modifiers per kind. Its tag in 0xD4; delve usable
+        // by 0x68 field 4.
         use crate::tables::effects::tests::strings_of;
         let sail = obj(vec![int(0, 26), string(1, "zq_ap")]);
         let gun = obj(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
@@ -1542,7 +1549,9 @@ mod tests {
         let conveyance = encode_sections(&[Object::default(), Object { fields }]);
         let mut components = vec![(IDENTITY_COMPONENT, identity()), (0xa0, conveyance)];
         components.push((TAGS_COMPONENT, body(vec![strings_of(0, &["zqhull"])])));
+        components.push((ITEM_CORE_COMPONENT, body(vec![int(2, 1), int(4, 1)])));
         let boat = item_def("collections/boat/zq", &prefab(components)).expect("an item");
+        assert!(boat.delve_usable);
         assert_eq!(boat.riding_abilities, ["zq/rider"]);
         assert_eq!(boat.tags, ["zqhull"]);
         let [sail, gun] = &boat.accessories[..] else {

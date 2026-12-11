@@ -119,6 +119,8 @@ fn mob() -> (MobSeed, MobView) {
         scale: 1.0,
         added: Vec::new(),
         delve: None,
+        team: seed.team,
+        stance: seed.stance,
     };
     (seed, view)
 }

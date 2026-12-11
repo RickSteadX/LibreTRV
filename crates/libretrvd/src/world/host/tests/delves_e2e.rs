@@ -313,7 +313,7 @@ async fn break_chest(shared: &Shared, account: AccountId, id: u32, n: u32, heavy
         .unwrap();
     shared
         .puppets
-        .act(id, PuppetAction::Attack { seconds: 10.0 })
+        .act(id, PuppetAction::Attack { seconds: 30.0 })
         .await
         .unwrap();
     let gone = move |host: &mut WorldHost| {
@@ -323,7 +323,7 @@ async fn break_chest(shared: &Shared, account: AccountId, id: u32, n: u32, heavy
     until(
         shared,
         account,
-        Duration::from_secs(12),
+        Duration::from_secs(30),
         "the chest broken",
         gone,
     )

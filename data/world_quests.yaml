@@ -1,0 +1,141 @@
+# The named world quests of trvd's worlds (libretrv_world::world_quests): which quest a spot's Cursed Skulls run, what a
+# dungeon boss's quest is called, and the named quests trvd does not produce yet, each with what it waits for. A quest's
+# name is its 0xC0 f21 and what a `quest` objective's targets name (FACT, the install's objectives; OBSERVED, f21 on 821
+# quest spawns). The official server credits a quest at its end, in the QuestRewardsGranted frame, to each player its
+# `$Quest_Complete` goes to (OBSERVED: g1023 c53, na c6 x44, the 24-hour dungeons adventure's completions chl1031 c4 and
+# c1101b c4, QuestsCompleted at na c6 fr1274).
+src: "FACT the names (the install's objectives); OBSERVED the waves and forms (goldens: names in clear; aw: masked names, told by length and mobs); WIKI the Cursed Skulls page (2018) for rows no capture holds; INFERRED a quest's biome, by its mobs' (mobs.yaml)"
+# An adventure dungeon's Cursed Skulls (libretrv_world::skulls): a spot that holds skulls draws one quest of its biome,
+# with a seed of its own (ours: the draw; OBSERVED, a biome's skulls ran only its own quests). Each quest's two waves,
+# their mobs under npc/ and how many of each (OBSERVED: 3 then 4 in 110 of the 122 skull quests). A biome with no row
+# draws `same_as`'s, and one with neither holds no skulls, its spot keeping its boss.
+assaults:
+  highlands:
+    - {quest: quest_assault_bees, waves: [{bee: 2, bee_firefly: 1}, {bee: 3, bee_firefly: 1}]}   # OBSERVED goldens
+    - {quest: quest_assault_gloomwings, waves: [{bat_gloomwing: 2, bat_shearwing: 1}, {bat_gloomwing: 2, bat_shearwing: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_mushrooms, waves: [{biped_mushroom: 2, biped_mushroom_cave: 1}, {biped_mushroom: 3, biped_mushroom_cave: 1}]}   # OBSERVED goldens
+    - {quest: quest_assault_beetles, waves: [{beetle_cave: 1, beetle_golden: 1, beetle_scarab: 1}, {beetle_cave: 1, beetle_golden: 1, beetle_scarab: 2}]}   # WIKI Cursed Skulls
+  tundra:
+    - {quest: quest_assault_wights, waves: [{biped_wight: 2, biped_wight_king: 1}, {biped_wight: 2, biped_wight_caster: 1, biped_wight_king: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_icebeetles, waves: [{beetle_icebeetle: 2, spider_crystal: 1}, {beetle_icebeetle: 2, spider_crystal: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_yetis, waves: [{biped_yeti: 2, pitchplant_tenterror: 1}, {biped_yeti: 2, pitchplant_tenterror: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_frostfae, waves: [{fae_frostfae_fcaster: 1, fae_frostfae_fwarrior: 1, fae_frostfae_mwarrior: 1}, {fae_frostfae_fcaster: 1, fae_frostfae_fwarrior: 1, fae_frostfae_mwarrior: 2}]}   # OBSERVED aw
+  undead:
+    - {quest: quest_assault_skeletons, waves: [{biped_skeleton_bare: 2, biped_skeleton_knight: 1}, {biped_skeleton_knight: 2, biped_skeleton_viking: 1, biped_skeleton_viking_king: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_skeletons_02, waves: [{biped_skeleton_bare: 2, biped_skeleton_noble: 1}, {biped_skeleton_bare: 1, biped_skeleton_knight: 2, biped_skeleton_noble: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_wraiths, waves: [{wraith: 3}, {wraith: 2, wraith_boneblade: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_wights, waves: [{biped_wight: 2, biped_wight_king: 1}, {biped_wight: 2, biped_wight_caster: 1, biped_wight_king: 1}]}   # OBSERVED aw (the tundra's); WIKI the Cursed Vale's too
+  frontier:
+    - {quest: quest_assault_crabs, waves: [{crab_desert: 3}, {crab_desert: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_waspiders, waves: [{bee_waspider: 3}, {bee_waspider: 4}]}   # WIKI Cursed Skulls
+    - {quest: quest_assault_iguanas, waves: [{iguana_gila: 2, iguana_green: 1}, {iguana_gila: 2, iguana_green: 2}]}   # WIKI Cursed Skulls
+  fae:
+    - {quest: quest_assault_pitcher_plants, waves: [{pitcher_plant: 3}, {pitcher_plant: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_wildfae, waves: [{fae_wildfae_fwarrior: 2, fae_wildfae_mrogue: 1}, {fae_wildfae_fcaster: 1, fae_wildfae_fwarrior: 1, fae_wildfae_mrogue: 1, fae_wildfae_mwarrior: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_darkfae, waves: [{fae_darkfae_frogue: 1, fae_darkfae_mwarrior: 2}, {fae_darkfae_frogue: 1, fae_darkfae_fwarrior: 1, fae_darkfae_mcaster: 1, fae_darkfae_mwarrior: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_spiders, waves: [{spider_brown: 2, spider_fae: 1}, {spider_brown: 2, spider_fae: 2}]}   # WIKI Cursed Skulls
+  candy:
+    - {quest: quest_assault_lollipop, waves: [{biped_candy_lollipop_blue: 1, biped_candy_lollipop_red: 2}, {biped_candy_lollipop_blue: 2, biped_candy_lollipop_red: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_candyinsects, waves: [{bat_candy: 2, beetle_candy: 1}, {bat_candy: 1, beetle_candy: 2, caterpillar_candy_large: 1}]}   # OBSERVED goldens
+    - {quest: quest_assault_muffinmen, waves: [{biped_candy_ginger_man: 1, biped_candy_muffin_man: 2}, {biped_candy_ginger_cultist: 1, biped_candy_ginger_man: 1, biped_candy_muffin_man: 2}]}   # WIKI Cursed Skulls
+  dragon:
+    - {quest: quest_assault_lavamen, waves: [{biped_lavaman: 2, biped_skeleton_drak_lava: 1}, {biped_lavaman: 2, biped_skeleton_drak_lava: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_firebugs, waves: [{beetle_firebug: 3}, {beetle_firebug: 2, crab_lava: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_stingdrakes, waves: [{bat_dragonwhelp: 1, bee_stingdrake: 2}, {bat_dragonwhelp: 2, bee_stingdrake: 2}]}   # OBSERVED aw
+  dino:
+    - {quest: quest_assault_trog_ape, waves: [{trog_ape: 3}, {dimetrodon_basic: 2, trog_ape: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_dimetrodon, waves: [{dimetrodon_basic: 3}, {dimetrodon_basic: 2, trog_ape: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_trog_dino, waves: [{trog_dino: 3}, {triceratops_basic: 2, trog_dino: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_trog_frog, waves: [{trog_frog: 3}, {iguana_sarcosuchus: 2, trog_frog: 2}]}   # WIKI Cursed Skulls
+    - {quest: quest_assault_trog_bird, waves: [{trog_bird: 3}, {quetzalcoatlus_basic: 2, trog_bird: 2}]}   # WIKI Cursed Skulls
+    - {quest: quest_assault_beetle_sabretooth, waves: [{beetle_sabretooth: 3}, {beetle_sabretooth: 4}]}   # WIKI Cursed Skulls
+  giantlands:
+    - {quest: quest_gl_assault_irradiant, waves: [{giantlands/airfish_radiant: 2, giantlands/golem_radiant: 1}, {giantlands/boot_radiant: 2, giantlands/golem_radiant: 1}]}   # OBSERVED aw
+    - {quest: quest_gl_assault_ashen, waves: [{giantlands/caterpillar_ashen_large: 3}, {giantlands/beetle_ashen: 2, giantlands/crab_ashen: 2}]}   # OBSERVED aw
+  pirate:
+    - {quest: quest_assault_pirates, waves: [{biped_pirate_melee: 3}, {biped_pirate_cannoneer: 2, biped_pirate_melee: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_pirates_undead, waves: [{biped_pirate_undead_melee: 3}, {biped_pirate_undead_cannoneer: 2, biped_pirate_undead_melee: 2}]}   # OBSERVED aw
+    - {quest: quest_assault_sharkmen, waves: [{biped_tail_shark_basic: 2, biped_tail_shark_caster: 1}, {biped_tail_shark_basic: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_islecrabs, waves: [{crab_blue: 1, crab_coralshell: 2}, {crab_blue: 2, crab_coralshell: 2}]}   # OBSERVED aw
+  spires:
+    - {quest: quest_assault_terracotta, waves: [{biped_terracotta: 3}, {biped_terracotta: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_beetles_jade, waves: [{beetle_jade: 3}, {beetle_jade: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_soulthief, waves: [{soulthief_jade: 3}, {soulthief_jade: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_fox, waves: [{foxspirit_smoky: 3}, {foxspirit_smoky: 4}]}   # OBSERVED aw
+  neoncity:
+    - {quest: quest_assault_cannonbots, waves: [{robot_cannon_biped: 1, robot_cannon_flying: 1}, {robot_cannon_biped: 2, robot_cannon_flying: 1}]}   # OBSERVED aw
+    - {quest: quest_assault_cyberdrones, waves: [{bee_cyberdrone: 2, bee_taseroid: 1}, {bee_cyberdrone: 2, bee_taseroid: 2}]}   # OBSERVED goldens
+    - {quest: quest_assault_robomen, waves: [{bee_taseroid: 2, biped_robot: 1}, {bee_taseroid: 2, biped_robot: 2}]}   # OBSERVED goldens
+    - {quest: quest_assault_spider_amperium, waves: [{spider_amperium: 3}, {spider_amperium: 4}]}   # OBSERVED aw
+    - {quest: quest_assault_punchbot_amperium, waves: [{punchbot_amperium: 3}, {punchbot_amperium: 4}]}   # OBSERVED aw
+    - {quest: ~, waves: [{biped_shadow_armored_01: 4}, {shadow_knight: 2}]}   # OBSERVED aw; the name UNKNOWN (27 characters, none of the objectives')
+same_as: {peaceful: highlands, sea: pirate}   # ours: the Peaceful Hills' dungeons are the highlands', the sea's the isles'
+# A dungeon boss's kill quest's name by its boss's prefab (OBSERVED goldens: 0xC0 f21 beside 0xC2 f0, 20 quests; not a
+# rule of the prefab's name). A boss with no row sends no name.
+kills:
+  npc/beetle_golden: quest_kill_beetle_golden
+  npc/beetle_jade_boss: quest_kill_beetles_jade
+  npc/bee_waspider: quest_kill_bee_waspider_noadds
+  npc/biped_cactusking: quest_kill_biped_cactusking
+  npc/biped_mushroom_boss: quest_kill_biped_mushroom_dungeon
+  npc/biped_mushroom_cave_boss: quest_kill_biped_mushroom_cave
+  npc/biped_pirate_captain: quest_kill_pirate_captain
+  npc/biped_robot_boss: quest_kill_biped_robot_dungeon
+  npc/biped_steambot_overseer: quest_kill_biped_steambot_overseer
+  npc/giantlands/golem_radiant: quest_gl_kill_irradiant_golem
+  npc/pitchplant_candy: quest_kill_pitchplant_candy
+  npc/punchbot_boss: quest_kill_punchbot
+  npc/punchbot_saloonbot_boss: quest_kill_punchbot_saloonbot
+  npc/robot_cannon_biped: quest_kill_robot_cannon_biped
+  npc/robot_cannon_flying: quest_kill_robot_cannon_flying
+  npc/shadow_knight: quest_kill_biped_knight_shadow
+# The quest names the install's objectives filter on that trvd does not produce, by what each waits for. Every other
+# such name is produced: the assaults above, the delves' bosses (delves/plan.yaml `bosses`, delve_boss_<row>) and the
+# Shadow Tower's room assaults and Titans (shadow_tower.yaml `floor_types` `quest`, `floors` `set`); the install's test
+# (libretrvd's world_quests) holds the two lists to the install.
+blocked:
+  - waits: "a capture of a swarm's fight: 18 swarm spawns (0x2AC) in aw and c1101b, none fought, no update of one in any capture, and its s1 f13 read 12 on a swarm of 10, so its kill count is unknown. OBSERVED forms: quest_swarm_bats bat_brown 10 (4 at once), quest_swarm_lavaskeletons biped_skeleton_drak 30 (10), quest_swarm_sharkmen biped_tail_shark_basic 30 (10), quest_gl_swarm_foxspirit_irradiant giantlands/foxspirit_radiantfish 30 (10), quest_gl_swarm_caterpillar_ashen giantlands/caterpillar_ashen_large 30 (10)"
+    names: [quest_swarm_bats, quest_swarm_crabwarrior, quest_swarm_cyberdrones, quest_swarm_icespiders, quest_swarm_ladybugs,
+            quest_swarm_lavamen, quest_swarm_lavaskeletons, quest_swarm_pirates_undead_melee, quest_swarm_robomen,
+            quest_swarm_robospiders, quest_swarm_sharkmen, quest_swarm_skeleton_vikings, quest_swarm_wights, quest_swarm_wraiths,
+            quest_swarm_yetis, quest_gl_swarm_caterpillar_ashen, quest_gl_swarm_foxspirit_irradiant]
+  - waits: "an assault's waves: no capture or wiki row gives them"
+    names: [quest_assault, quest_assault_bats, quest_assault_crabwarrior, quest_assault_foxspirit_shadowfish, quest_assault_rams,
+            quest_assault_robospiders, quest_assault_robots, quest_assaut_bee_amperiumdrone]
+  - waits: "a five-star run: no capture holds one, and its waves are the server's"
+    names: [quest_assault_crabwarrior_5star, quest_assault_foxspirit_shadowfish_5star, quest_swarm_crabwarrior_5star,
+            quest_gl_5star_sub_assault_irradiant, quest_gl_5star_sub_swarm_foxspirit_irradiant]
+  - waits: "the Depths, which trvd does not serve"
+    names: [quest_maxuber_fivestar_colosseum, quest_maxuber_fivestar_kraken, delve_boss_biped_tail_depths_air,
+            delve_boss_clam_depths_fire, delve_boss_crab_depths_water, delve_boss_golem_depths_water,
+            delve_boss_jellyfish_depths_fire, delve_boss_manta_depths_air]
+  - waits: "Geode Topside, which trvd does not serve"
+    names: [geode_worldboss_jellyfish, geode_worldboss_lobster, geode_worldboss_manta]
+  - waits: "an invasion's world and fight: the one invasion quest seen (0x2DC, c1101b c8) stood in a world not yet told and was never fought; golden_thread.yaml auto-completes its Everdark Colosseum step"
+    names: [quest_invasion_shadow]
+  - waits: "the Unity Shrine's crowd quest (0xC4): 13 spawns seen, none fought"
+    names: [quest_crowd3]
+  - waits: "the removed Shadow Arena: no blueprint is left of it"
+    names: [shadow_arena_assault_candy, shadow_arena_assault_darkfae, shadow_arena_assault_fire, shadow_arena_assault_forest,
+            shadow_arena_assault_frozen, shadow_arena_assault_robots, shadow_arena_assault_shadow_01,
+            shadow_arena_assault_shadow_02, shadow_arena_assault_shadow_03, shadow_arena_assault_undead,
+            shadow_arena_assault_wildfae, shadow_dungeon_assault_dragon_ice, shadow_dungeon_assault_giant_shadow_boss,
+            shadow_dungeon_assault_golem_shadow, shadow_dungeon_assault_observer_shadow]
+  - waits: "a delve boss row: delves/plan.yaml has none for these, and which delve brings them is UNKNOWN"
+    names: [delve_boss_boot_pinzo, delve_boss_castle_catastrophe_generic, delve_boss_moon, delve_boss_triceratops_carys,
+            delve_boss_triceratops_panatea, delve_boss_triceratops_tysorion]
+  - waits: "its event: an event's quest, which trvd does not run"
+    names: [quest_assault_pumpkins, quest_bunfest_kill_golem_bunfest, quest_bunfest_kill_golem_eggman,
+            quest_event_kill_giant_wolf_alpha, quest_event_kill_nautilus_event_sunshadow,
+            quest_event_kill_punchbot_shadow_boss, quest_event_kill_scissorhand_shadow_boss, quest_kill_spider_pumpkin,
+            quest_oct2021_kill_mimic_pumpkin, quest_oct2023_assault_headless, quest_shadowseve_assault_skeletons,
+            quest_shadowseve_assault_skeletons_02, quest_shadowseve_assault_wights, quest_shadowseve_assault_wraiths,
+            quest_shadowseve_swarm_skeleton_vikings, quest_shadowseve_swarm_wraiths,
+            quest_snowfest_assault_yeti, quest_snowfest_kill_dragon, quest_snowfest_kill_snowbot,
+            quest_snowfest_kill_yeti_dungeon, quest_spawn_bunfest_eggs, quest_sunfest_kill_punchbot_cake_sprinkles,
+            sunfest_boss, delve_boss_giant_bunsmasher, delve_boss_giant_chuckp,
+            delve_boss_giant_wolf_alpha, delve_boss_golem_bunfest, delve_boss_golem_eggman, delve_boss_nautilus_eggman,
+            delve_boss_shadowseve_phoenix_owl, delve_boss_shadowseve_quetzalcoatlus_crow, delve_boss_shadowseve_werewolf,
+            delve_boss_shadowseve_wolves, delve_boss_trex_eggman, delve_boss_turkeytopia, delve_boss_turkeytopia_corn_man]
+  - waits: "nothing: a test quest"
+    names: [quest_invasion_test]

@@ -676,6 +676,8 @@ pub(crate) struct HostRecipe {
     pub(crate) chaos_forge_event: bool,
     /// `world.snap_back` (`motion`).
     pub(crate) snap_back: bool,
+    /// `world.email_opt_in` (`adventures`).
+    pub(crate) email_opt_in: bool,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
@@ -739,6 +741,7 @@ impl HostRecipe {
         host.shed_on_rest = self.shed_on_rest;
         host.set_chaos_forge_event(self.chaos_forge_event);
         host.snap_back = self.snap_back;
+        host.email_opt_in = self.email_opt_in;
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
         host.set_contests(store, self.contests.clone());
@@ -1430,6 +1433,12 @@ pub(crate) struct WorldHost {
     /// Whether an impossible teleport is put back (`world.snap_back`, `motion`); off in the
     /// host's tests.
     snap_back: bool,
+    /// Whether every player counts as opted in to the e-mails (`world.email_opt_in`), which its
+    /// `emailoptinstatus` objectives read (`adventures`).
+    pub(crate) email_opt_in: bool,
+    /// The items the claims of a completion under way put in its player's bag, which it counts
+    /// toward the record it holds itself ([`WorldHost::items_acquired`]); `None` outside one.
+    acquiring: Option<Vec<(String, u32)>>,
     rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
     prunes_boards: bool,
     /// The contests it lists and pays and since when they pay, `None` while they are off
@@ -2021,6 +2030,8 @@ impl WorldHost {
             boards_end: None,
             shed_on_rest: false,
             snap_back: false,
+            email_opt_in: false,
+            acquiring: None,
             rankings: HashMap::new(),
             prunes_boards: false,
             contests: None,
@@ -2540,6 +2551,9 @@ impl WorldHost {
             .filter_map(|(class, p)| Some((self.classes.wire(class)?, p)))
             .collect();
         self.count_paragon(join.session, &progress, true);
+        let opted = self.email_opt_in;
+        let email = libretrv_world::adventures::Event::EmailOptIn { opted };
+        self.adventure_event(join.session, &email);
         // The boards of stored values start from them.
         self.score(join.session, boards::Source::Mastery, mastery.total as f64);
         let geode = geode_mastery.total as f64;
@@ -2548,7 +2562,7 @@ impl WorldHost {
         // A delve's seat of its DelvePlayerData, before the next flush tells it (`delves::run`),
         // and its rides barred (`delves::rules`).
         self.delve_seat_record(store, join.session, join.world);
-        self.delve_rules_joined(join.session, join.world);
+        self.delve_rules_joined(store, join.session, join.world);
         // The spawn, built after the join, shows them; the badges and contests are checked at the
         // next think, after the entry (`badges`, `contests`).
         let contests = self.contests.is_some();
@@ -3245,7 +3259,7 @@ impl WorldHost {
     }
 
     /// `account`'s 0x188 changed to `badge` (`crate::clubs`): its own client gets every field, the
-    /// players who see it f0 and f1.
+    /// players who see it f0 and f1, and its `clubMembership` objectives move to its clubs' count.
     pub(crate) fn club_badge_changed(
         &mut self,
         account: AccountId,
@@ -3267,6 +3281,8 @@ impl WorldHost {
         self.deliver_frame(session, vec![own], Delivery::Reliable);
         let others = protocol::delta_update(entity, &others);
         self.deliver_to_mates(session, &[others], Delivery::Reliable);
+        let count = i64::try_from(badge.order.len()).unwrap_or(i64::MAX);
+        self.adventure_event(session, &libretrv_world::adventures::Event::Clubs { count });
     }
 
     /// Counts a refusal the host made, by its type and variant, for the telemetry. A new
@@ -5574,8 +5590,15 @@ impl WorldHost {
             {
                 *counter = 0;
             }
-            if matches!(input, AbilityInput::Jumped) {
-                self.adventure_event(session, &libretrv_world::adventures::Event::Jumped);
+            match input {
+                AbilityInput::Jumped => {
+                    self.adventure_event(session, &libretrv_world::adventures::Event::Jumped);
+                }
+                AbilityInput::Mode(_) => {
+                    let event = libretrv_world::adventures::Event::QuickSlotMode;
+                    self.adventure_event(session, &event);
+                }
+                _ => {}
             }
             let events = self.registry.ability_input(session, input, at);
             self.route_engine(store, events, at);
@@ -5974,8 +5997,9 @@ impl WorldHost {
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
     /// or passed a profession tier are kept first (`crafting`), then the floors cleared
     /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
-    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), then their
-    /// hourly challenge's points ([`WorldHost::challenge_chests`]), the delves' records
+    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), the world
+    /// quests that ended ([`WorldHost::world_quests_done`]), then the chests' hourly challenge's
+    /// points ([`WorldHost::challenge_chests`]), the delves' records
     /// ([`WorldHost::keep_delve_records`]) and their bosses' quests
     /// ([`WorldHost::delve_quests_done`]), then their lairs' QuestRewardsGranted.
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
@@ -5989,6 +6013,7 @@ impl WorldHost {
             .filter(|out| matches!(out.event, WorldEvent::DungeonCompleted { .. }));
         let done: Vec<Outgoing> = done.cloned().collect();
         let records = delves::records::facts(&events);
+        let ended = adventures::quests_ended(&events);
         let quests = adventures::delve_quests(&events);
         // A lair's QuestRewardsGranted goes after the kill's experience and what its quest
         // completes (OBSERVED delves conn 18: GrantExperience, the adventure's GrantExperience,
@@ -5999,6 +6024,7 @@ impl WorldHost {
         self.route_gains(store, events);
         self.chaos_factor_rewards(store, &done);
         self.chest_rewards(store, &broke);
+        self.world_quests_done(store, &ended);
         self.challenge_chests(store, &broke);
         self.keep_delve_records(store, records);
         self.delve_quests_done(store, &quests);
@@ -6291,6 +6317,12 @@ impl WorldHost {
         self.regrant(store, session);
         self.rewear(session);
         self.sync_ally(store, session);
+        // A conveyance chosen in a delve's world: its own ride bar (`delves::rules`).
+        let slot = content::COLLECTION_KINDS.iter().find(|k| k.kind == kind);
+        let slot = slot.and_then(|k| i64::try_from(k.slot_type).ok());
+        if slot.and_then(protocol::conveyance_kind).is_some() {
+            self.delve_rides_rechosen(store, session);
+        }
         debug!(account = %account, kind, "a collectable chosen");
         Ok(())
     }

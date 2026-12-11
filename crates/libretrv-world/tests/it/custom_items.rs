@@ -91,6 +91,8 @@ fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
         "{} parts",
         form.parts.len()
     );
+    // Its skeleton has no AP_flag to hang the rider's banner at, so the form hides the banner.
+    assert!(form.banner_hidden);
     // Its steps make no sound; its jumps and landings are the titan's own.
     let titan = "fts_hg_mob_boss_dreadnought".to_owned();
     let sounds = (&form.sounds.steps, &form.sounds.jump, &form.sounds.land);
@@ -122,6 +124,9 @@ fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
     );
     assert_eq!(numbers, (29.0, -20.0, 60.0, 1.0, 0.0));
     assert!(!shot.predicted && !shot.consumes && shot.charges == 1);
+    // The bag's bomb is a 0x72 of its own, which the form refuses (`abilities`).
+    let bomb = content.abilities.get("item/bomb").map(|u| &u.kind);
+    assert!(matches!(bomb, Some(UseKind::Thrower(_))));
     // The Dreadnought's rig has no VFX_spawn: the throw leaves from its feet.
     let feet = content.throw_points.look(&row.form.look_of);
     assert_eq!(feet.map(|point| point.rest), Some([0.0; 3]));

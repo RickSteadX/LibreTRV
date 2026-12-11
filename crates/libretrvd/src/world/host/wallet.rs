@@ -237,7 +237,15 @@ impl WorldHost {
                     let id = content.classes.by_key(&class).map(|class| class.id);
                     weapons.extend(id.and_then(|id| self.starter_weapon(id)));
                 }
-                _ => given.extend(granted_collectable(players, *kind, target)),
+                // A recipe the account knows, a class it owns: nothing more to give.
+                GRANT_RECIPE | GRANT_PLAYER_CLASS => {}
+                _ => match granted_collectable(players, *kind, target) {
+                    Some(found) => given.push(found),
+                    // The load check leaves such a product out (`Catalog::load`); never silent.
+                    None => {
+                        warn!(product = %product.id, kind = *kind, %target, "a store grant trvd cannot give, left out")
+                    }
+                },
             }
         }
         // The collectables it gives the account has not earned, kept as rows in its commit.
@@ -327,6 +335,13 @@ impl WorldHost {
         });
         let mut claims = claims.to_vec();
         claims.extend(receipt.as_ref().map(ClaimWrite::Add));
+        // A claim's and a purchase's items move the adventures once given (`items_acquired`).
+        let acquired: Vec<(String, u32)> = if claim || matches!(cost, Cost::Paid(..)) {
+            let items = items.iter();
+            items.map(|(&item, &n)| (item.to_owned(), n)).collect()
+        } else {
+            Vec::new()
+        };
         let stacks: Vec<ItemStack> = items
             .into_iter()
             .map(|(p, n)| ItemStack::new(p, n))
@@ -449,6 +464,7 @@ impl WorldHost {
                 .inspect_err(|error| error!(%error, "a purchase's entitlements did not settle"))
                 .ok()
         });
+        self.items_acquired(session, &acquired);
         Ok(Given {
             online: true,
             update: build(&wallet, receipt.as_ref()).filter(|_| !told),

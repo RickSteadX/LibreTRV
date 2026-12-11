@@ -128,7 +128,7 @@ impl WorldHost {
     }
 
     /// `SetDeconstructLocked` of `session`'s player: `item` locked or unlocked
-    /// ([`libretrv_world::Registry::set_lock`]).
+    /// ([`libretrv_world::Registry::set_lock`]), which moves its `deconstructlocked` objectives.
     pub(crate) fn set_lock(
         &mut self,
         session: SessionId,
@@ -137,6 +137,8 @@ impl WorldHost {
     ) -> Result<(), InventoryError> {
         let events = self.registry.set_lock(session, item, locked)?;
         self.route(events, None);
+        let event = libretrv_world::adventures::Event::DeconstructLocked;
+        self.adventure_event(session, &event);
         Ok(())
     }
 

@@ -745,8 +745,9 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   another (OBSERVED, aw and na: 19 lair layouts and 6 lesser pieces seen several times held both), so each spot
   draws once, with a seed of its cell, at its biome's share: 77 of 294 lair quests and 44 of 99 lesser ones in all,
   a biome its own where it held 10 or more (Spires 15 of 22 lairs, Giantlands 18 of 22 lesser spots); never a recipe
-  lair's or a large dungeon's boss (0 of 45 each). Its two waves, 3 then 4 mobs (110 of 122), are its biome's
-  `dungeon_mobs`, each drawn with a seed of its spot (ours).
+  lair's or a large dungeon's boss (0 of 45 each). It runs one named assault of its biome, drawn with a seed of its
+  spot (data/world_quests.yaml: the official quests' fixed two waves, 3 then 4 mobs in 110 of 122); a biome with
+  none holds no skulls.
 - A dungeon's portals are a plan of its layout (`libretrv_world::dungeon_runs::PortalPlan`), the exe's rules (FACT,
   103-457: `FUN_1407e32a0`, `FUN_14093d310`; tags by `KBlockTag`, 7 Teleporter, 8 QuestTeleporter, 11
   QuestTeleporterOutside). Its teleporters (`portal_dungeonbasic`) stand on every tag 7, none when it has fewer than

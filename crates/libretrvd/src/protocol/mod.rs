@@ -175,7 +175,8 @@ pub(crate) use entities::{
     WINGS_KIND, WINGS_SLOT, alive_update, ally_spawn, conveyance_body, conveyance_kind,
     death_save_update, facing_update, liquid_update, minion_target, mob_awoke, mob_position,
     mob_state_of, placed_object_spawn_with, predicted_spawn_of, prism_spawn, prop_spawn,
-    respawn_gate_held, respawn_gate_reset, scale_update, slot_hide_update, tombstone_spawn,
+    respawn_gate_held, respawn_gate_reset, scale_update, slot_hide_update, standing_state,
+    tombstone_spawn,
 };
 pub(crate) use entities::{Size, size_update};
 pub(crate) use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
@@ -246,8 +247,9 @@ pub(crate) use progression::{
     refresh_progression,
 };
 pub use quests::{
-    ASSAULT_SHAPE, HEART_QUEST_SHAPE, QUEST_COMPLETE_LINE, WORLD_QUESTS, heart_change, heart_spawn,
-    kill_end, kill_shape, kill_spawn, prism_lifetime, quest_change, quest_spawn, world_quests_done,
+    ASSAULT_SHAPE, Assaulted, HEART_QUEST_SHAPE, QUEST_COMPLETE_LINE, WORLD_QUESTS, heart_change,
+    heart_spawn, kill_end, kill_shape, kill_spawn, prism_lifetime, quest_change, quest_spawn,
+    world_quests_done,
 };
 pub(crate) use social::{
     DENIED_LIGHT, DENIED_NOT_FOUND, DENIED_POWER_RANK, DENIED_RESTRICTED, FRIEND_ALREADY,

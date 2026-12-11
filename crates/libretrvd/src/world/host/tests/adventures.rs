@@ -1444,10 +1444,17 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
         count: 3,
         ..Objective::default()
     };
+    const CACHE: &str = "adv_daily_delve_opencache";
+    let cache = Objective {
+        count: 1,
+        targets: named(&["item/lootbox/delve_cache"]),
+        ..Objective::default()
+    };
     for activity in [
         adventure(BOSSES, "quest", bosses),
         adventure(FIND, "interacted", find),
         adventure(WELCOME, "quest", welcome),
+        adventure(CACHE, "interacted", cache),
     ] {
         book.by_id.insert(activity.id.clone(), activity);
     }
@@ -1457,6 +1464,14 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
         ..AdventureSource::default()
     };
     book.sources.insert(CANNOT.into(), pool);
+    // The delve's own giver, whose adventures the discovery NPC gives (`giver_as`).
+    let cave = AdventureSource {
+        pool: vec![(CACHE.into(), 1.0)],
+        ..AdventureSource::default()
+    };
+    let giver = AdventuresData::builtin().giver_of(DISCOVERY);
+    assert_eq!(giver, "npc/delve/adventure_caverns");
+    book.sources.insert(giver.into(), cave);
     content.activities = Arc::new(book);
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
     let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
@@ -1517,6 +1532,34 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
     let record = f.host.members[&session].adventurer.as_ref().unwrap();
     assert!(record.reached(FIND));
 
+    // The discovery NPC offers the delve giver's adventure, sent whole, and its request is taken.
+    let data = &f.host.registry.content().data;
+    let mut seed = libretrv_world::MobSeed::new(DISCOVERY, data, 100.0);
+    seed.walks = false;
+    seed.delve = Some(Box::new(DelveBirth {
+        form: SpawnForm::Asset,
+        tier: 0,
+        dark: 0.0,
+        context: 0,
+        effects: Vec::new(),
+    }));
+    let born = f.host.registry.spawn_mobs(session, seed, 1, Instant::now());
+    let discovery = born.unwrap().mobs.remove(0);
+    let offer = f
+        .host
+        .delve_giver_offer(&discovery)
+        .expect("a giver's offer");
+    assert_eq!(offer, protocol::objectives::offer_component(CACHE));
+    let subject = i64::try_from(discovery.entity.0).unwrap();
+    drain(&mut to_alice);
+    f.host
+        .request_adventure(&mut f.store, session, CACHE, subject);
+    let accepted = objective_entries(&drain(&mut to_alice));
+    assert!(
+        accepted.iter().any(|(key, ..)| key == CACHE),
+        "{accepted:?}"
+    );
+
     // Three boss deaths, each with its kill's experience in the same engine pass.
     for id in [BOSSES, WELCOME] {
         let taken = f
@@ -1574,4 +1617,501 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
     }
     let record = f.host.members[&session].adventurer.as_ref().unwrap();
     assert!(record.reached(BOSSES) && record.reached(WELCOME));
+}
+
+/// The base f1 an op-2 entry of `id` among `frames`' 0x23A deltas sets, when one does.
+fn hidden_set(frames: &[RawMessage], id: &str) -> Option<i64> {
+    use libretrv_content::binfab::{self, DeltaEntry, Value};
+    for body in deltas(frames, 41, protocol::objectives::OBJECTIVES_COMPONENT) {
+        let doc = binfab::parse_sections_delta(&body);
+        let Some(Value::StringMapDelta { entries, .. }) = doc.root().unwrap().get(6) else {
+            continue;
+        };
+        for (key, entry) in entries {
+            let (DeltaEntry::Update(Value::Sections(sections)), true) =
+                (entry, *key == id.as_bytes())
+            else {
+                continue;
+            };
+            let base = sections.first().and_then(|section| section.get(1));
+            let Some(Value::Object(base)) = base else {
+                continue;
+            };
+            return base.get(1).and_then(Value::as_zigzag);
+        }
+    }
+    None
+}
+
+/// The tracked id among `frames`' 0x23A deltas' f9s.
+fn tracked_told(frames: &[RawMessage]) -> Vec<String> {
+    use libretrv_content::binfab::{self, Value};
+    let bodies = deltas(frames, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    let tracked =
+        bodies.iter().filter_map(
+            |body| match binfab::parse_sections_delta(body).root()?.get(9) {
+                Some(Value::Bytes(id)) => Some(String::from_utf8_lossy(id).into_owned()),
+                _ => None,
+            },
+        );
+    tracked.collect()
+}
+
+/// `SetHidden` sets the held state's base f1 (f6 op 2), kept with the record; a hidden step's
+/// `TrackObjective` gets f9 "" as a done one's does (OBSERVED the reject), shown again it is
+/// tracked; a give-up answers f6 op 3 with f9 "" for the tracked one, and a thread's step is not
+/// given up.
+#[test]
+fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
+    const STEP: &str = "a_thread_step";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let step = Activity {
+        id: STEP.into(),
+        category: 1,
+        ..Activity::default()
+    };
+    book.by_id.insert(STEP.into(), step);
+    book.threads
+        .insert("expertise_test".into(), vec![STEP.into()]);
+    content.activities = Arc::new(book);
+    let giver = 900_010_u64;
+    let (mut f, mut to_alice) = pebble_host(giver, content);
+    let session = SessionId(1);
+    let subject = i64::try_from(giver).unwrap();
+    f.host.request_adventure(&mut f.store, session, ID, subject);
+    drain(&mut to_alice);
+
+    f.host.set_objective_hidden(&mut f.store, session, ID, true);
+    assert_eq!(hidden_set(&drain(&mut to_alice), ID), Some(1));
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert_eq!(record.get(ID).unwrap().hidden, Some(true));
+    f.host.track_objective(&mut f.store, session, ID);
+    assert_eq!(tracked_told(&drain(&mut to_alice)), [""]);
+    f.host
+        .set_objective_hidden(&mut f.store, session, ID, false);
+    assert_eq!(hidden_set(&drain(&mut to_alice), ID), Some(0));
+    f.host.track_objective(&mut f.store, session, ID);
+    assert_eq!(tracked_told(&drain(&mut to_alice)), [ID]);
+    // Nothing answers a SetHidden of a state not held.
+    f.host
+        .set_objective_hidden(&mut f.store, session, OTHER, true);
+    assert!(drain(&mut to_alice).is_empty());
+
+    f.host.remove_objective(&mut f.store, session, ID);
+    let told = drain(&mut to_alice);
+    assert!(objective_entries(&told).contains(&(ID.to_owned(), 3, Vec::new())));
+    assert_eq!(tracked_told(&told), [""]);
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.get(ID).is_none() && record.tracked.is_empty());
+
+    // A thread's step stays: its thread holds the next only after it completes.
+    let member = f.host.members.get_mut(&session).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    record.held.push(libretrv_world::adventures::Held {
+        id: STEP.into(),
+        category: 1,
+        ..libretrv_world::adventures::Held::default()
+    });
+    f.host.remove_objective(&mut f.store, session, STEP);
+    assert!(drain(&mut to_alice).is_empty());
+    assert!(
+        f.host.members[&session]
+            .adventurer
+            .as_ref()
+            .unwrap()
+            .get(STEP)
+            .is_some()
+    );
+}
+
+/// The tick inside a session: a game day's end tells f11 whole, every count 0, and an adventure
+/// past its seconds goes as f6 op 3, f9 "" with it when it was tracked (ours: no capture holds
+/// either in a session).
+#[test]
+fn the_tick_starts_a_new_day_and_takes_away_an_ended_adventure() {
+    use libretrv_content::binfab::{self, Value};
+    let giver = 900_010_u64;
+    let (mut f, mut to_alice) = pebble_host(giver, content());
+    let session = SessionId(1);
+    let subject = i64::try_from(giver).unwrap();
+    f.host.request_adventure(&mut f.store, session, ID, subject);
+    f.host.track_objective(&mut f.store, session, ID);
+    drain(&mut to_alice);
+    let member = f.host.members.get_mut(&session).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    record.held[0].ends = Some(1);
+    (record.day_ends, record.today[6]) = (1, 4);
+
+    f.host.follow_adventures(&mut f.store);
+    let told = drain(&mut to_alice);
+    assert!(objective_entries(&told).contains(&(ID.to_owned(), 3, Vec::new())));
+    assert_eq!(tracked_told(&told), [""]);
+    let bodies = deltas(&told, 41, protocol::objectives::OBJECTIVES_COMPONENT);
+    let counts = bodies.iter().find_map(|body| {
+        let doc = binfab::parse_sections_delta(body);
+        let Some(Value::VectorDelta { entries, .. }) = doc.root()?.get(11) else {
+            return None;
+        };
+        Some(
+            entries
+                .iter()
+                .map(|(_, n)| n.as_zigzag())
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(counts, Some(vec![Some(0); 12]));
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.held.is_empty() && record.day_ends > 1);
+}
+
+/// The tutorial popups' events move their steps (FACT, the authority's shared slots 30 and 29):
+/// the story's popup its `tutorialstory` step alone, which the tick completes.
+#[test]
+fn a_tutorial_popup_moves_its_step() {
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    for (id, kind) in [("story", "tutorialstory"), ("royale", "bomberroyale")] {
+        let activity = Activity {
+            id: id.into(),
+            category: 1,
+            objective: Objective {
+                kind: kind.into(),
+                count: 1,
+                ..Objective::default()
+            },
+            ..Activity::default()
+        };
+        book.by_id.insert(id.into(), activity);
+    }
+    content.activities = Arc::new(book);
+    let (mut f, mut to_alice) = pebble_host(900_010, content);
+    let session = SessionId(1);
+    let member = f.host.members.get_mut(&session).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    for id in ["story", "royale"] {
+        record.held.push(libretrv_world::adventures::Held {
+            id: id.into(),
+            category: 1,
+            ..libretrv_world::adventures::Held::default()
+        });
+    }
+    f.host.tutorial_popup_shown(session, true);
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(names(&frames[0])[0], "OnCompletedObjective");
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.reached("story") && !record.reached("royale"));
+    f.host.tutorial_popup_shown(session, false);
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert_eq!(record.get("royale").unwrap().progress, 1);
+}
+
+/// A craft's step moves a `craftingComplete` that names stations by its station's prefab, here a
+/// hub entry's spawn (form B, its own 0x0 f0), and none made away from it.
+#[test]
+fn a_craft_at_a_named_station_moves_its_step() {
+    use libretrv_world::crafting::CraftProgress;
+    const DONATE: &str = "adv_donate_at_the_aide";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let activity = Activity {
+        id: DONATE.into(),
+        category: 5,
+        duration: 64_800.0,
+        objective: Objective {
+            kind: "craftingComplete".into(),
+            count: 2,
+            targets: vec![GIVER.into()],
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(DONATE.into(), activity);
+    content.activities = Arc::new(book);
+    let giver = 900_010_u64;
+    let (mut f, mut to_alice) = pebble_host(giver, content);
+    let session = SessionId(1);
+    f.host
+        .accept_adventure(&mut f.store, session, DONATE, (0, true))
+        .unwrap();
+    drain(&mut to_alice);
+    let progress = |station| CraftProgress {
+        recipe: "recipe_donation".into(),
+        made: 1,
+        count: 1,
+        done: 1,
+        skills: None,
+        histories: std::collections::BTreeMap::new(),
+        tiers: Vec::new(),
+        all_time: None,
+        end: None,
+        station,
+    };
+    let held = |f: &Fixture| {
+        let record = f.host.members[&session].adventurer.as_ref().unwrap();
+        record.get(DONATE).unwrap().progress
+    };
+    f.host.crafted_objectives(session, &progress(None));
+    assert_eq!(held(&f), 0);
+    f.host
+        .crafted_objectives(session, &progress(Some(libretrv_world::EntityId(giver))));
+    assert_eq!(held(&f), 1);
+    assert_eq!(
+        objective_entries(&drain(&mut to_alice)),
+        [(DONATE.into(), 2, vec![(2, 1)])]
+    );
+}
+
+/// A completion's claim counts toward the step its thread holds after it, whose op 1 in the
+/// completion's own update carries the progress (OBSERVED g1021 c18: expertise_fluxion_04 held at
+/// 3 of 10 dragon coins as expertise_fluxion_03 completed, its claim 3 dragon coins); fluxion 03,
+/// whose counter nothing feeds, completes as soon as held (data/golden_thread.yaml).
+#[test]
+fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
+    const COIN: &str = "item/crafting/dragoncoin";
+    const VOTE: &str = "expertise_fluxion_03";
+    const COINS: &str = "expertise_fluxion_04";
+    const PAYS: &str = "fluxion_expertise_thread_dragoncoin";
+    let content = content();
+    let mut items: Vec<ItemDef> = content.items.under("").cloned().collect();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(COIN)
+    });
+    let mut content = content.with_items(ItemCatalog::from_items(items));
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let pays = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(COIN.into(), 3)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([(PAYS.to_owned(), pays)]);
+    let mut book = Activities::clone(&content.activities);
+    let step = |id: &str, objective| Activity {
+        id: id.into(),
+        name: format!("{id}_name"),
+        category: 1,
+        claim: PAYS.into(),
+        duration: -1.0,
+        objective,
+        ..Activity::default()
+    };
+    let vote = Objective {
+        kind: "metric".into(),
+        metric: Some(131),
+        count: 1,
+        ..Objective::default()
+    };
+    let coins = Objective {
+        kind: "itemacquired".into(),
+        count: 10,
+        targets: vec![COIN.into()],
+        ..Objective::default()
+    };
+    for activity in [step(VOTE, vote), step(COINS, coins)] {
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    book.threads
+        .insert("expertise_fluxion".into(), vec![VOTE.into(), COINS.into()]);
+    content.activities = Arc::new(book);
+    let (mut f, mut to_alice) = pebble_host(900_010, content);
+    let session = SessionId(1);
+    let member = f.host.members.get_mut(&session).unwrap();
+    let record = member.adventurer.as_mut().unwrap();
+    record.threads.insert("expertise_fluxion".into());
+    record.held.push(libretrv_world::adventures::Held {
+        id: VOTE.into(),
+        category: 1,
+        ..libretrv_world::adventures::Held::default()
+    });
+
+    f.host.follow_adventures(&mut f.store);
+    let frames = drain_frames(&mut to_alice);
+    let done = frames
+        .iter()
+        .find(|frame| names(frame).first().map(String::as_str) == Some("OnCompletedObjective"))
+        .expect("the completion's frame");
+    let entries = objective_entries(done);
+    assert!(
+        entries.contains(&(COINS.to_owned(), 1, vec![(2, 3)])),
+        "{entries:?}"
+    );
+    let inventory = f.host.registry().inventory(session).unwrap();
+    assert_eq!(inventory.crafting_count(COIN), 3);
+    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    assert!(record.reached(VOTE));
+    assert_eq!(record.get(COINS).unwrap().progress, 3);
+}
+
+/// With the install `TRV_INSTALL` names: every non-event objective of the install (each step of a
+/// thread and each adventure of a non-event file, its set's parts too; Crystallogy, which the
+/// client refuses, and the test file left out) asks for what trvd moves or what data/adventures.yaml
+/// `blocked` lists: its type a `progress` hook, its counter fed (data/metrics.yaml), its
+/// `requestWorld` a world trvd names, a `quest` step one quest a delve's lair credits
+/// (`delve_boss_<boss>`); and each blocker is still asked for.
+#[test]
+fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
+    use libretrv_content::tables::PLAYER_METRICS;
+    use libretrv_store::WorldKind;
+    use libretrv_world::adventures::AdventuresData;
+    use std::collections::BTreeSet;
+    const NON_EVENT_FILES: [&str; 15] = [
+        "adventurecrystal_auto",
+        "adventures",
+        "bomberroyale_daily_adventures",
+        "depths_threads",
+        "fishing_adventures",
+        "geode_npc_adventures",
+        "geodian_phase2_thread",
+        "geodian_thread",
+        "good_karma_non_repeatable",
+        "good_karma_repeatable",
+        "hidden_badge_thread",
+        "luxion_lands",
+        "npc_adventures",
+        "pvp_daily_adventures",
+        "tinyquests",
+    ];
+    let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no TRV install at {}: skipped", root.display());
+        return;
+    }
+    let content = tables::from_install(&root).expect("the content loads");
+    let book = &content.activities;
+    let data = AdventuresData::builtin();
+    let blocked = &data.blocked;
+    let folded = |keys: &mut dyn Iterator<Item = &String>| -> BTreeSet<String> {
+        keys.map(|key| key.to_ascii_lowercase()).collect()
+    };
+    let hooks = folded(&mut data.progress.keys());
+    let blocked_types = folded(&mut blocked.types.keys());
+    let blocks_world = |world: &str, place: Option<&str>| {
+        let keys = std::iter::once(world.to_owned()).chain(place.map(|p| format!("{world} {p}")));
+        keys.into_iter()
+            .any(|key| (blocked.worlds.keys()).any(|of| of.eq_ignore_ascii_case(&key)))
+    };
+    let named: Vec<(&str, Option<&str>)> = (WorldKind::ALL.iter())
+        .filter_map(|kind| super::super::golden_thread::world_name(*kind))
+        .collect();
+    let non_event = |activity: &&Activity| {
+        let file = activity.file.as_str();
+        book.thread_of(&activity.id).is_some()
+            || NON_EVENT_FILES.contains(&file)
+            || (file.starts_with("expertise_") && file != "expertise_test")
+    };
+    let (mut gaps, mut asked, mut checked) = (BTreeSet::new(), BTreeSet::new(), 0);
+    for activity in book.by_id.values().filter(non_event) {
+        checked += 1;
+        let objective = &activity.objective;
+        let parts = std::iter::once(objective).chain(objective.any.iter().map(|(_, part)| part));
+        for part in parts {
+            let (id, kind) = (&activity.id, part.kind_folded());
+            asked.insert(kind.clone());
+            if !hooks.contains(&kind) && !blocked_types.contains(&kind) {
+                gaps.insert(format!("{id}: type {kind}"));
+            }
+            if let Some(metric) = part.metric.and_then(|at| usize::try_from(at).ok()) {
+                let name = PLAYER_METRICS.get(metric).copied().unwrap_or_default();
+                asked.insert(name.to_owned());
+                if !super::super::tally::fed(metric) && !blocked.metrics.contains_key(name) {
+                    gaps.insert(format!("{id}: counter {metric} {name}"));
+                }
+            }
+            if kind == "requestworld" {
+                let (world, place) = (
+                    part.world.as_deref().unwrap_or_default(),
+                    part.place.as_deref(),
+                );
+                asked.insert(world.to_owned());
+                asked.extend(place.map(|place| format!("{world} {place}")));
+                let served = named.iter().any(|(kind, at)| {
+                    kind.eq_ignore_ascii_case(world)
+                        && place
+                            .is_none_or(|place| at.is_some_and(|at| at.eq_ignore_ascii_case(place)))
+                });
+                if !served && !blocks_world(world, place) {
+                    gaps.insert(format!("{id}: world {world} {place:?}"));
+                }
+            }
+            if kind == "quest" && !part.targets.is_empty() {
+                asked.extend(part.targets.iter().cloned());
+                let credited = |quest: &String| {
+                    quest.starts_with("delve_boss_") && !blocked.quests.contains_key(quest)
+                };
+                let all_blocked = part.targets.iter().all(|q| blocked.quests.contains_key(q));
+                if !part.targets.iter().any(credited) && !all_blocked {
+                    gaps.insert(format!("{id}: quests {:?}", part.targets));
+                }
+            }
+        }
+    }
+    assert!(checked > 400, "only {checked} non-event objectives");
+    assert!(gaps.is_empty(), "{gaps:#?}");
+    let keys = (blocked.types.keys().map(|k| k.to_ascii_lowercase()))
+        .chain(blocked.metrics.keys().cloned())
+        .chain(blocked.worlds.keys().cloned())
+        .chain(blocked.quests.keys().cloned());
+    let stale: Vec<String> = keys.filter(|key| !asked.contains(key)).collect();
+    assert!(stale.is_empty(), "blockers nothing asks for: {stale:?}");
+}
+
+/// An agency adventure's completion pays class experience by data/adventures.yaml `experience`:
+/// 2 × its field 11 lair clears at the zone the player counts, here the hub's (a level 1 class's
+/// Novice: tuning.yaml `xp.lair[0]`), slowed by `xp.slowdown`; a club adventure (category 2), whose
+/// field 11 is club experience, pays none.
+#[test]
+fn an_agency_adventure_pays_lair_clears_of_class_experience() {
+    const AGENCY: &str = "adventure_highlands_any_dungeons_01";
+    const CLUB: &str = "adv_club_any_dungeons_01";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    for (id, category) in [(AGENCY, 5), (CLUB, 2)] {
+        let activity = Activity {
+            id: id.into(),
+            category,
+            experience: 5.0,
+            objective: Objective {
+                kind: "quest".into(),
+                count: 1,
+                ..Objective::default()
+            },
+            ..Activity::default()
+        };
+        book.by_id.insert(activity.id.clone(), activity);
+    }
+    book.active_limits.clear();
+    content.activities = Arc::new(book);
+    let (mut f, mut to_alice) = pebble_host(900_012, content);
+    let session = SessionId(1);
+    let alice = f.host.members[&session].account;
+    let xp = |f: &Fixture| {
+        let progress = f.host.registry().player_progress(session).unwrap();
+        progress.values().map(|class| class.total()).sum::<u64>()
+    };
+    let tuning = libretrv_world::data::Data::builtin().tuning().xp;
+    let official = 2.0 * 5.0 * f64::from(tuning.lair[0]);
+    let paid = u64::from(tuning.slowed(official));
+    assert!(paid > 0);
+    for (id, gained) in [(AGENCY, paid), (CLUB, 0)] {
+        let before = xp(&f);
+        f.host
+            .accept_adventure(&mut f.store, session, id, (0, true))
+            .unwrap();
+        f.host
+            .finish_adventure(&mut f.store, libretrv_store::Actor::server(), alice, id)
+            .unwrap();
+        assert_eq!(xp(&f) - before, gained, "{id}");
+    }
+    drain(&mut to_alice);
 }

@@ -1251,13 +1251,16 @@ async fn net_event(
         | net_event::SEND_TUTORIAL_BOMBER_ROYALE_SHOWN
             if event.event_constant == Some(net_event::OBJECTIVES_COMPONENT_ID) =>
         {
-            // The authority's handlers are empty stubs (FACT `FUN_1405ec38c`, `FUN_1402159b8`),
-            // and the own 0x23A kept its fields across the event (OBSERVED na): logged alone.
-            note_event(
-                entry,
-                &name,
-                "a tutorial popup shown, answered by nothing, as officially",
-            );
+            // The authority's handlers, shared slots 30 and 29 (FACT `FUN_140726650`,
+            // `FUN_140726560`; the thunk `FUN_1402159b8` reaches slot 29), raise the
+            // `tutorialstory` and `bomberroyale` objectives' events; with none held the own 0x23A
+            // keeps its fields (OBSERVED na). Nothing else answers.
+            if entry.joined {
+                let story = event.event_name == net_event::SEND_TUTORIAL_STORY_POPUP_SHOWN;
+                let session = player.session;
+                _ = (player.instance.host)
+                    .post_world(move |_, world| world.tutorial_popup_shown(session, story));
+            }
             Ok(())
         }
         net_event::RESET_UPGRADE_SLOT
@@ -2235,10 +2238,6 @@ fn head_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEven
         .post_world(move |store, world| world.head_edit(store, session, edit));
 }
 
-/// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
-/// world host without holding this connection (`host`'s `adventures` module): an accept, a track
-/// and a give-up are answered there, a window's opening moves the objectives of that window
-/// (`host`'s `golden_thread`); `SetHidden` keeps nothing.
 /// The tutorial's starter class pick (`crate::world::host`'s `starter` module): posted to the
 /// world in order, so that the pick's `SetClass` after it finds the class owned.
 fn starter_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
@@ -2284,6 +2283,10 @@ fn gateway_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
     });
 }
 
+/// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
+/// world host without holding this connection (`host`'s `adventures` module): an accept, a track,
+/// a give-up and a `SetHidden` are answered there, a window's opening moves the objectives of that
+/// window (`host`'s `golden_thread`).
 fn objective_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -2336,7 +2339,16 @@ fn objective_event(
                 }
             });
         }
-        _ => note_event(entry, name, "the tracker's Show/Hide; nothing answers it"),
+        net_event::SET_HIDDEN => {
+            let Some((id, hidden)) = net_event::hidden_request(&params) else {
+                note_event(entry, name, "a SetHidden in another layout; ignored");
+                return;
+            };
+            _ = host.post_world(move |store, world| {
+                world.set_objective_hidden(store, session, &id, hidden);
+            });
+        }
+        _ => note_event(entry, name, "an objective request trvd does not serve"),
     }
 }
 

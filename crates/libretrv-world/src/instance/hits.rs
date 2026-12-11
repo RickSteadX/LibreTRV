@@ -645,9 +645,9 @@ impl Sim {
     /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
     /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
     /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's or in a PvP world
-    /// another player's, or on a creature
-    /// minion, by itself), or a hit its dealer deals nothing of; each lands nothing, f16 and spawns
-    /// included. A Cursed Skulls totem, which has none, is noted as struck by a player's chain
+    /// another player's, or on a creature minion, by itself), a creature on the players' side, or
+    /// a hit its dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed
+    /// Skulls totem, which has none, is noted as struck by a player's chain
     /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals, and its dealer's the
     /// death of a mob.
     pub(crate) fn land(
@@ -691,6 +691,11 @@ impl Sim {
                 amount,
                 at: now,
             });
+        }
+        // A creature on the players' side, a delve's NPC, takes no one's hit (FACT its prefab's
+        // 0x0C f1 1 and 0x02 f6 0, Pell's; [`crate::entities::Entities::players_side`]).
+        if self.ents.players_side(target) {
+            return None;
         }
         let vitals = held?;
         let dealer = &hit.dealer;
@@ -1656,6 +1661,26 @@ impl Sim {
         } else {
             1.0
         };
+        let capped = xp.level_cap && xp.cap_clears;
+        self.experience(session, (&xp.lair, capped), zone, times, 0)
+    }
+
+    /// `times` lair clears' experience for the player of `session` at `zone`, counted, capped,
+    /// boosted and slowed as a clear's ([`Sim::clear_experience`]); at the highest zone its class
+    /// level is recommended for where `zone` is none (an adventure's completion in a hub or a
+    /// club world, ours).
+    pub(crate) fn lair_experience(
+        &mut self,
+        session: SessionId,
+        zone: Option<ZoneLevel>,
+        times: f64,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.players.get(&session) else {
+            return Vec::new();
+        };
+        let level = (player.progress.get(&player.class)).map_or(1, |class| class.level);
+        let zone = zone.unwrap_or_else(|| ZoneLevel::highest_for_class(level));
+        let xp = self.content.data.tuning().xp;
         let capped = xp.level_cap && xp.cap_clears;
         self.experience(session, (&xp.lair, capped), zone, times, 0)
     }

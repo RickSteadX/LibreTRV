@@ -384,6 +384,11 @@ pub struct WorldConfig {
     /// told to the chat admins. On by default (ours, owner decision 1: log-only checks, no kicks).
     #[serde(default = "default_snap_back")]
     pub snap_back: bool,
+    /// Whether every player counts as opted in to the e-mails, which an `emailoptinstatus`
+    /// objective asks for (ours: trvd holds no e-mail address; no install objective uses the type).
+    /// Off by default.
+    #[serde(default)]
+    pub email_opt_in: bool,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
     pub public_world_address: String,
     /// Where the block palette and the class table come from. trvd builds its players from the

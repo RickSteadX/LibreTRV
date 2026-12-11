@@ -174,6 +174,8 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 scale: 1.0,
                 added: Vec::new(),
                 delve: None,
+                team: 2,
+                stance: libretrv_world::mobs::Stance::Walks,
             }
         })
         .collect();
@@ -636,6 +638,10 @@ fn put(t: &mut Harness, session: u64, [x, y, z]: [f32; 3], way: [f32; 3]) {
 }
 
 /// Alice `away` from `centre` at the bearing `angle`, running round it at `speed`.
+/// How far off the way straight from its target a back-off sets out at most: the half turn its
+/// spots lie on (FACT `FUN_14080a4e0`), plus a cell middle's snap 4 or more blocks out.
+const HALF_TURN_AWAY: f32 = std::f32::consts::FRAC_PI_2 + 0.2;
+
 fn round(t: &mut Harness, [x, y, z]: [f32; 3], away: f32, angle: f32, speed: f32) {
     let at = [x + away * angle.sin(), y, z + away * angle.cos()];
     put(t, 1, at, [speed * angle.cos(), 0.0, -speed * angle.sin()]);
@@ -2381,8 +2387,8 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
     );
 }
 
-/// A Dreadnought backs off from Alice inside its 0xDE f0 facing its way and
-/// turns back at its stop; a `norotate` Spike Walker keeps its birth yaw.
+/// A Dreadnought backs off from Alice inside its 0xDE f0, to a spot on the half turn away from
+/// her, facing its way, and turns back at its stop; a `norotate` Spike Walker keeps its birth yaw.
 #[test]
 fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
     use libretrv_world::mobs::{angle_between, yaw_to};
@@ -2447,13 +2453,13 @@ fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
     let back = dreadnought.speed * 0.1 * share.and_then(|p| p.back_pace).unwrap();
     assert!((vx.hypot(vz) - back).abs() < 1e-3, "{vx} {vz} {back}");
     assert!(
-        vx * (her[0] - from[0]) + vz * (her[2] - from[2]) < 0.0,
+        angle_between(vx.atan2(vz), yaw_to(her, from)) < HALF_TURN_AWAY,
         "away from her"
     );
-    // Its back to her a tick before it sets off, and to her again as it stops.
+    // Its way turned to a tick before it sets off, and to her again as it stops.
     let its_way = turn.is_none() && turned + TICK == set_off && yaw == way;
     assert!(
-        its_way && angle_between(way, yaw_to(her, from)) < 1e-3,
+        its_way && angle_between(way, yaw_to(her, from)) < HALF_TURN_AWAY,
         "{course:?}"
     );
     let stops = course[backs..]
@@ -3009,7 +3015,8 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
     assert!(all().any(|(.., e)| matches!(e, WorldEvent::PlayerHurt { victim, attacker, kind: libretrv_world::HitKind::Mob, amount, .. }
         if *victim == alice && *attacker == eye && *amount == 2.0 * 12.0 * 600.0)));
     // Standing until she goes 25 off, it chases her at its speed × 1.5; it takes Bob 10 s after
-    // its aggro and backs off from him, its back to him, at 0.4 of that.
+    // its aggro and backs off from him at 0.4 of that, facing its way on the half turn away from
+    // him.
     let moves = |from: f32, to: f32| {
         all().filter_map(move |(s, p, e)| match *e {
             WorldEvent::MobMoved {
@@ -3035,12 +3042,12 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
     let taken = all().find(|(.., e)| matches!(e, WorldEvent::MobState { mob, state: MobState::Chase { target } } if *mob == eye && *target == bob));
     assert!(taken.is_some_and(|(s, ..)| (10.0..10.9).contains(&s)));
     let (at, [_, him, _], yaw, v) = moves(10.0, 16.0).find(|(.., v)| *v != [0.0; 3]).unwrap();
-    let away = v[0] * (him[0] - at[0]) + v[2] * (him[2] - at[2]) < 0.0;
-    assert!(paced(v, 0.4 * speed) && angle_between(yaw, yaw_to(him, at)) < 1e-3 && away);
+    let away = angle_between(v[0].atan2(v[2]), yaw_to(him, at)) < HALF_TURN_AWAY;
+    assert!(paced(v, 0.4 * speed) && angle_between(yaw, yaw_to(him, at)) < HALF_TURN_AWAY && away);
     // It uses nothing while it backs off (FACT `FUN_14061afc0`): from its first move away from him
-    // to its next move of another kind, more than one use's 2 s.
+    // to its next move towards him, more than one use's 2 s; it stands between its legs.
     let backs = |(at, [_, him, _], _, v): &([f32; 3], [[f32; 3]; 3], f32, [f32; 3])| {
-        *v != [0.0; 3] && v[0] * (him[0] - at[0]) + v[2] * (him[2] - at[2]) < 0.0
+        *v == [0.0; 3] || angle_between(v[0].atan2(v[2]), yaw_to(*him, *at)) < HALF_TURN_AWAY
     };
     let told = all().filter_map(|(s, p, e)| match *e {
         WorldEvent::MobMoved {
@@ -3053,10 +3060,13 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
         _ => None,
     });
     let told: Vec<_> = told.collect();
-    let from = told.iter().position(|(_, m)| backs(m)).unwrap();
+    let from = told
+        .iter()
+        .position(|(_, m)| m.3 != [0.0; 3] && backs(m))
+        .unwrap();
     let to = (told[from..].iter())
         .find(|(_, m)| !backs(m))
-        .map_or(16.0, |(s, _)| *s);
+        .map_or(16.0, |(s, _)| s.min(16.0));
     let backing = all().filter(|(s, ..)| (told[from].0..to).contains(s));
     assert!(
         to - told[from].0 > 2.0 && !backing.into_iter().any(|(.., e)| used(e)),
@@ -3915,7 +3925,6 @@ fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
         returns: false,
         from_end: false,
         roster: false,
-        still: false,
         phases: None,
         wander: Some(Wander { sight, pace }),
     };
@@ -3932,6 +3941,7 @@ fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
         body: None,
         hit: None,
         walks: true,
+        stance: libretrv_world::mobs::Stance::Walks,
     };
     let mut seed = seed.with_kind(&kind);
     seed.boss = true;
@@ -4202,13 +4212,13 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
         let paced = m.2 == [0.0; 3] || pace(m.2, walk) || (away > 12.0 && pace(m.2, speed));
         (8.0..=12.2).contains(&away) && paced
     }));
-    // It takes Bob 10 s after its aggro; at its next pick it backs away from him (within its steer
-    // angle) at its walk, and stands 8 off him once he stays.
+    // It takes Bob 10 s after its aggro; at its next pick it backs away from him (on the half turn
+    // away from him) at its walk, and stands 8 off him once he stays.
     let aggro = taken(shadow).next().unwrap().0;
     let (by, ..) = *taken(shadow).find(|c| c.2 == bob).unwrap();
     assert!((10.0..12.2).contains(&(by - aggro)), "{by}");
     let backs = |m: &&(f32, [f32; 3], [f32; 3], [f32; 3], [f32; 3])| {
-        m.2 != [0.0; 3] && off_by(m.2, m.4, m.1) < 0.2
+        m.2 != [0.0; 3] && off_by(m.2, m.4, m.1) < HALF_TURN_AWAY
     };
     let away: Vec<_> = moves(by, 14.0).filter(backs).collect();
     let walks = away.iter().all(|m| pace(m.2, walk));

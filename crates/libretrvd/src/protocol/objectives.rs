@@ -122,7 +122,8 @@ fn time_field(number: u64, ms: i64, out: &mut Vec<u8>) {
 }
 
 /// A held adventure's state as an op-1 element or a whole map's: its type, the base and the own
-/// section (module docs), as `definition` says.
+/// section (module docs), as `definition` says; hidden as its record's `SetHidden` last set it,
+/// else as the definition is.
 #[must_use]
 pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
     let Definition { kind, own, hidden } = definition;
@@ -130,7 +131,7 @@ pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
     string_field(0, kind, &mut out);
     uleb(Element::Composite(2).token(1), &mut out);
     string_field(0, &held.id, &mut out);
-    if hidden {
+    if held.hidden.unwrap_or(hidden) {
         int_field(1, 1, &mut out);
     }
     if held.done {
@@ -270,8 +271,27 @@ pub fn body(
         uleb(zigzag(*count), &mut out);
     }
     out.push(0x08);
+    cycles(&adventurer.cycles, &mut out);
     out.push(END);
     out
+}
+
+/// f13, each cyclic objective's `{0: cycle}`, and f14, the latest cycle (OBSERVED: f13
+/// `{event_celestial_cyclic: {0: 2026}}` and f14 2026 at every December entry); nothing for none.
+fn cycles(cycles: &std::collections::BTreeMap<String, i64>, out: &mut Vec<u8>) {
+    let Some(&latest) = cycles.values().max() else {
+        return;
+    };
+    let entries: Vec<(&str, Vec<u8>)> = (cycles.iter())
+        .map(|(id, &cycle)| {
+            let mut element = Vec::new();
+            int_field(0, cycle, &mut element);
+            element.push(END);
+            (id.as_str(), element)
+        })
+        .collect();
+    map_whole(13, &entries, out);
+    int_field(14, latest, out);
 }
 
 /// A 0x23A delta's update of the own entity `own`.
@@ -337,6 +357,24 @@ pub fn stepped(own: u64, id: &str, at: u64, progress: i64, held_count: usize) ->
         6,
         held_count,
         &[(OP_PATCH, id, patch(&[], &field))],
+        &mut out,
+    );
+    out.push(END);
+    update(own, out)
+}
+
+/// The own update of a `SetHidden (id, hidden)` (INFERRED form: the authority sets the state's
+/// base f1, FACT `FUN_1407268a0`, which replicates as a step does): f6 op 2, the base's f1 at
+/// `hidden`, of `held_count` states.
+#[must_use]
+pub fn hidden(own: u64, id: &str, hidden: bool, held_count: usize) -> RawMessage {
+    let mut base = Vec::new();
+    int_field(1, i64::from(hidden), &mut base);
+    let mut out = Vec::new();
+    map_delta(
+        6,
+        held_count,
+        &[(OP_PATCH, id, patch(&base, &[]))],
         &mut out,
     );
     out.push(END);

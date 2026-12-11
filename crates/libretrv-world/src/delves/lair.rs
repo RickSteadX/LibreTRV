@@ -1565,6 +1565,8 @@ pub(crate) mod tests {
                 },
                 checkpoint: None,
                 slots: Vec::new(),
+                creature_signs: Vec::new(),
+                other_signs: Vec::new(),
             },
             blocks: Vec::new(),
             lair: LairIndex {

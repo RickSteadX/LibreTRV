@@ -55,12 +55,13 @@
 //! | `NPCStoreOffer` f10 | the reset kind (+0x278), as FACT `FUN_140758d60` numbers them: 1 daily, 2 weekly, 3 monthly, 4 season, 5 never, 6 hourly, 7 three-hourly, 8 six-hourly |
 //! | `NPCStoreOffer` f6, f11 | the key its count and limit go by: f6 (+0x4D8) with f10 0, else f11 (+0x520) (FACT `FUN_1406fdb70`), f11 `<f6>-<year>-<month>-<day>-<kind>Reset` of the next reset's date, unpadded ([`reset_key`]) |
 //! | `NPCStoreOffer` f16 | collectables `{0: kind, 1: key}` the offer needs held: Cranny's and Granny's last of a set lists the set's other five, its price 0 (INFERRED: the S1 book's f18 on the same products) |
-//! | `NPCStoreOffer` f17 | a requirement (`none` on the Celestial's; `personalobjective` of `expertise_mysticism_08` on the deco merchants' Mana Maximizers) |
+//! | `NPCStoreOffer` f17 | a requirement (`none` on the Celestial's; `personalobjective` of `expertise_mysticism_08` on the deco merchants' Mana Maximizers; the Master's Good Karma crystals: objectives, `Profession` 5 ranks 2 to 4, `setany`) |
 //!
 //! `Purchase (catalog, offer)` is checked as the authority does (`FUN_1406ff3a0`): an open store
-//! of that merchant, the offer there, a plain one (f4 false, f9 empty, f15 0, f17
-//! `none`, `setnone` or a `personalobjective` the player completed, a known f10, its catalog's
-//! f4 -1: ours, the others refused and logged),
+//! of that merchant, the offer there, a plain one (f4 false, f9 empty, f15 0, f17 of the kinds
+//! trvd tests and met by the player (`none`, the sets, `personalobjective`, `profession`;
+//! `libretrv_world::requirements`), a known f10, its catalog's f4 -1: ours, the others refused
+//! and logged),
 //! its f5 event live now (the schedule trvd sends, `live_events`: the Radiant merchant's
 //! seasonal offers by `seasonal_<season>_empty`, the turtle trader's day, Cranny's month), every
 //! collectable of its f16 held, the count of its key below its limit, the
@@ -90,7 +91,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use libretrv_content::tables::{Material, RecipeItem, Requirement};
+use libretrv_content::tables::{Material, Param, RecipeItem, Requirement};
 use libretrv_entity::{Delta, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
 use libretrv_store::Store;
 use libretrv_world::{EntityId, ItemStack, SessionId};
@@ -464,7 +465,7 @@ impl HubStores {
 }
 
 /// An offer of a catalog (module docs).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Offer {
     item: String,
     count: i64,
@@ -477,12 +478,13 @@ struct Offer {
     /// The live event it is sold under (f5); none when empty.
     event: String,
     /// Whether it is a plain item for its price: f4 false, f9 empty, f15 0, a known reset kind
-    /// and no requirement but `none`, `setnone` or a [`Offer::objective`].
+    /// and a requirement trvd tests ([`Offer::requires`]).
     plain: bool,
-    /// The objective its `personalobjective` requirement names, which the player must have
-    /// completed (the deco merchants' Mana Maximizers: `expertise_mysticism_08`, FACT the hub
-    /// entry; `libretrv_world::requirements`).
-    objective: Option<String>,
+    /// Its f17 requirement, which the player must meet (`libretrv_world::requirements`), when it
+    /// is one of [`TESTED`]'s kinds: the deco merchants' Mana Maximizers' `personalobjective` of
+    /// `expertise_mysticism_08`, the Master's Good Karma crystals' objectives, `Profession` ranks
+    /// and `setany` (FACT the hub entry); `None` for `none`.
+    requires: Option<Requirement>,
     /// The collectables a player must hold for it to sell (f16, `{0: KCollectionType, 1: key}`):
     /// Cranny's and Granny's last of a set, free once the set's other five are held (INFERRED).
     needs: Vec<(i64, String)>,
@@ -496,7 +498,7 @@ struct Offer {
 }
 
 /// A catalog of a merchant's 0x218 (module docs).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Catalog {
     offers: Vec<Offer>,
     limits: BTreeMap<String, i64>,
@@ -585,25 +587,21 @@ fn offer_of(offer: &Val) -> Option<Offer> {
         Some(Val::Str(text)) => text.is_empty(),
         Some(_) => false,
     };
-    let requirement = match offer.get(0, 17) {
-        Some(Val::Obj(requirement)) => match requirement.get(0, 0) {
-            Some(Val::Str(kind)) => kind.as_str(),
-            _ => "",
-        },
-        None => "none",
-        Some(_) => "",
-    };
-    let objective = match offer.get(0, 17) {
-        Some(Val::Obj(held)) if requirement.eq_ignore_ascii_case("personalobjective") => {
-            personal_objective(held)
+    let requires = match offer.get(0, 17) {
+        None => Some(None),
+        Some(Val::Obj(held)) => {
+            requirement_of(held).map(|node| (node.kind != "none").then_some(node))
         }
-        _ => None,
+        Some(_) => None,
     };
+    let tested = requires
+        .as_ref()
+        .is_some_and(|node| node.as_ref().is_none_or(tests));
+    let requires = requires.flatten();
     let reset = int(offer, 10).unwrap_or(0);
     let elsewhere = matches!(offer.get(0, 4), Some(Val::Bool(true) | Val::Int(1)));
     let known = reset == 0 || reset == NEVER || Reset::of(reset).is_some();
-    // `setnone` holds no requirement (OBSERVED on Granny's offers; INFERRED none).
-    let sold = known && (matches!(requirement, "none" | "setnone") || objective.is_some());
+    let sold = known && tested;
     let needs = match offer.get(0, 16) {
         Some(Val::List(needs)) => needs.iter().filter_map(collectable_of).collect(),
         _ => Vec::new(),
@@ -627,30 +625,67 @@ fn offer_of(offer: &Val) -> Option<Offer> {
         },
         key: key.to_owned(),
         plain: rest_plain && !elsewhere,
-        objective,
+        requires,
         needs,
         product,
         fixture,
     })
 }
 
-/// The objective a `personalobjective` requirement `held` names, its own f0, when it tests the
-/// objective's completion alone: its f2 and f3 at 0, as a requirement tests it
-/// (`libretrv_world::requirements`); `None` for any other. The holder reads as one section: the
-/// type's name (f0), its base object (f1, the failure text), then its own fields (OBSERVED, the
-/// hub entry's deco offers: `{0: "expertise_mysticism_08", 1: "", 2: 0, 3: 0}`).
-fn personal_objective(held: &Obj) -> Option<String> {
+/// The requirement kinds an offer may ask and still sell, which trvd tests as the client does
+/// (`libretrv_world::requirements`): `setnone` holds with no children (OBSERVED on Granny's offers;
+/// INFERRED none); any other kind (the stance recipes' `HasCollection`) is refused (ours).
+const TESTED: [&str; 6] = [
+    "none",
+    "setnone",
+    "setany",
+    "setall",
+    "personalobjective",
+    "profession",
+];
+
+/// Whether every node of `node` is of a [`TESTED`] kind.
+fn tests(node: &Requirement) -> bool {
+    TESTED.contains(&node.kind.as_str()) && node.children.iter().all(tests)
+}
+
+/// The requirement a polymorphic f17 `held` holds, its kind lower-cased (`None` for one with no
+/// kind). The holder reads as one section: the type's name (f0), its base object (f1, the failure
+/// text), then its own fields; a set's f0 lists its children, each held the same way (OBSERVED, the
+/// hub entry: the deco offers' `{0: "expertise_mysticism_08", 1: "", 2: 0, 3: 0}`, the Master's
+/// `Profession {0: 5, 1: 2.0, 2: 0.0, 3: 0}` and `setany [PersonalObjective ...]`).
+fn requirement_of(held: &Obj) -> Option<Requirement> {
     let fields = held.fields(0);
+    let kind = match fields.first() {
+        Some((0, Val::Str(kind))) => kind.to_ascii_lowercase(),
+        _ => return None,
+    };
     let base = fields
         .iter()
-        .position(|(num, value)| *num == 1 && matches!(value, Val::Obj(_)))?;
-    let own = &fields[base + 1..];
-    let field = |num| own.iter().find(|(n, _)| *n == num).map(|(_, value)| value);
-    let zero = |num| matches!(field(num), None | Some(Val::Int(0)));
-    match field(0) {
-        Some(Val::Str(id)) if !id.is_empty() && zero(2) && zero(3) => Some(id.clone()),
-        _ => None,
+        .position(|(num, value)| *num == 1 && matches!(value, Val::Obj(_)))
+        .map_or(fields.len(), |base| base + 1);
+    let mut node = Requirement {
+        kind,
+        ..Requirement::default()
+    };
+    for (num, value) in &fields[base..] {
+        let param = match value {
+            Val::Int(value) => Param::Int(*value),
+            Val::F32(value) => Param::Float(*value),
+            Val::Str(text) => Param::Text(text.clone()),
+            Val::List(children) if node.kind.starts_with("set") => {
+                let children = children.iter().filter_map(|child| match child {
+                    Val::Obj(child) => requirement_of(child),
+                    _ => None,
+                });
+                node.children.extend(children);
+                continue;
+            }
+            _ => continue,
+        };
+        node.fields.push((*num, param));
     }
+    Some(node)
 }
 
 /// A collectable of an offer's f16, `{0: kind, 1: key, ..}`.
@@ -686,7 +721,7 @@ enum Refusal {
     NotOn,
     /// The player lacks a collectable it needs (f16).
     Lacks,
-    /// The player has not completed the objective its requirement names (f17).
+    /// The player does not meet its requirement (f17).
     NotDone,
     /// The item would take the player past its carry limit
     /// (`libretrv_world::item_limits`).
@@ -781,6 +816,20 @@ impl WorldHost {
             );
         }
         meets
+    }
+
+    /// Whether `session`'s player meets an offer's requirement `node` at `wall`, Unix ms, as every
+    /// gate tests it (`golden_thread::player_tests`); false out of a world.
+    fn meets_offer(&self, session: SessionId, node: &Requirement, wall: i64) -> bool {
+        let Some(member) = self.members.get(&session) else {
+            return false;
+        };
+        let content = std::sync::Arc::clone(self.registry.content());
+        let (completed, tagged, host) = super::golden_thread::player_tests(member, &content, wall);
+        let lacks = |_: &RecipeItem| None::<bool>;
+        let tests = (&lacks as _, &completed as _, &tagged as _);
+        let node = std::slice::from_ref(node);
+        (self.registry).meets_with(session, node, tests, (member.mastery.level, &host))
     }
 
     /// The store `subject` names in `session`'s player's world, by its entity id, when trvd
@@ -900,6 +949,7 @@ impl WorldHost {
         frame.push(protocol::purchase_completed(own, at, true));
         self.deliver_frame(session, frame, Delivery::Reliable);
         self.end_pass();
+        self.items_acquired(session, &[(offer.item.clone(), count)]);
     }
 
     /// The offer `at` of catalog `catalog` that `session`'s player may buy now, its key its
@@ -941,10 +991,9 @@ impl WorldHost {
         if !self.holds_all(session, &offer.needs) {
             return Err(Refusal::Lacks);
         }
-        let member = self.members.get(&session);
-        let done =
-            |id: &str| member.is_some_and(|member| super::golden_thread::completed(member, id));
-        if offer.objective.as_deref().is_some_and(|id| !done(id)) {
+        if let Some(node) = &offer.requires
+            && !self.meets_offer(session, node, now)
+        {
             return Err(Refusal::NotDone);
         }
         let key = period_key(&offer.own, offer.reset, now);
@@ -1360,6 +1409,38 @@ mod tests {
         assert_eq!(kinds.len(), 5, "{kinds:?}");
     }
 
+    /// Every fishing and Good Karma adventure crystal of the install (an item with an adventure
+    /// under `item/consumable/fishingdailies/` or `item/consumable/martialarts/dailies/`: the
+    /// census's 15 fishing dailies and 12 Good Karma crystals) is a plain offer of a merchant
+    /// trvd serves in the hub entry: Freshwater Fran's and the Master's, the official sources.
+    #[test]
+    fn every_daily_crystal_is_sold_by_a_served_merchant() {
+        const CRYSTALS: [&str; 2] = [
+            "item/consumable/fishingdailies/",
+            "item/consumable/martialarts/dailies/",
+        ];
+        let Some((root, entry)) = install_and_entry() else {
+            return;
+        };
+        let content = crate::world::tables::from_install(&root).expect("the content loads");
+        let crystals: BTreeSet<String> = (content.items.items.iter())
+            .filter(|item| item.adventure.is_some())
+            .map(|item| item.path.to_ascii_lowercase())
+            .filter(|path| CRYSTALS.iter().any(|prefix| path.starts_with(prefix)))
+            .collect();
+        assert_eq!(crystals.len(), 27, "{crystals:?}");
+        let sold: BTreeSet<String> = (entry.spawn_burst())
+            .filter_map(catalogs_of)
+            .filter(|(prefab, _)| served(prefab.trim_start_matches('!')).is_some())
+            .flat_map(|(_, catalogs)| catalogs)
+            .flat_map(|catalog| catalog.offers)
+            .filter(|offer| offer.plain)
+            .map(|offer| offer.item.to_ascii_lowercase())
+            .collect();
+        let unsold: Vec<&String> = crystals.difference(&sold).collect();
+        assert!(unsold.is_empty(), "no served merchant sells {unsold:?}");
+    }
+
     /// Every merchant data/merchants.yaml serves stands in the hub entry with a catalog of f4 -1
     /// whose first offer trvd sells gives an item the install holds or a collectable trvd grants:
     /// a plain one for an item it holds, or one for a wallet currency whose product
@@ -1497,7 +1578,11 @@ mod tests {
                 .flat_map(|catalog| &catalog.offers);
             let mut maximizers = offers.filter(|offer| offer.item.contains("mana_expansion"));
             let gated = maximizers.next().filter(|offer| offer.plain);
-            let objective = gated.and_then(|offer| offer.objective.as_deref());
+            let node = gated.and_then(|offer| offer.requires.as_ref());
+            let objective = node.and_then(|node| match node.param(0) {
+                Some(Param::Text(id)) if node.kind == "personalobjective" => Some(id.as_str()),
+                _ => None,
+            });
             assert_eq!(objective, Some("expertise_mysticism_08"), "{prefab}");
         }
     }

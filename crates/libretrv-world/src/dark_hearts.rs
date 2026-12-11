@@ -308,10 +308,13 @@ impl Instance {
         let mut events = Vec::new();
         for session in credited {
             if let Some(player) = self.sim.players.get(&session).map(|player| player.entity) {
-                events.push(Outgoing::new(
-                    session,
-                    WorldEvent::QuestCompleted { player },
-                ));
+                // No name: no capture names a Dark Heart's quest in clear, and no objective does.
+                let done = WorldEvent::QuestCompleted {
+                    player,
+                    name: None,
+                    chest: None,
+                };
+                events.push(Outgoing::new(session, done));
             }
             events.extend(self.sim.quest_experience(session, tuning.experience));
         }

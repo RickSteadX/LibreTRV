@@ -2796,14 +2796,21 @@ impl Instance {
         Some((pos, tag.clone(), plant.plant.path.clone(), events))
     }
 
-    /// The loot tag of the generated plant at `pos` whose cell no edit changed: a harvest layer's
-    /// resource plant or a prop's (crate::adventure::harvest), which its break gives
-    /// (`prefabs/blocks/plants` f5).
+    /// The loot tag of the generated plant at `pos` whose cell no edit changed, which its break
+    /// gives (`prefabs/blocks/plants` f5): an adventure's harvest layer's resource plant or a
+    /// prop's (crate::adventure::harvest), or a delve's dressing plant or a room's
+    /// ([`crate::delves::ground::DelveGround::plant_at`]).
     pub(crate) fn generated_plant_tag(&self, pos: BlockPos) -> Option<String> {
         if self.edits.get(pos).is_some() {
             return None;
         }
-        let plant = self.adventure_ground()?.plant_at(pos.x, pos.y, pos.z)?;
+        let plant = match self.adventure_ground() {
+            Some(ground) => ground.plant_at(pos.x, pos.y, pos.z),
+            None => (self.generator.columns())
+                .and_then(ColumnTerrain::set)
+                .and_then(|set| set.beyond().delve())
+                .and_then(|ground| ground.plant_at(pos.x, pos.y, pos.z)),
+        }?;
         let tag = &self.content.plants.plant(&plant)?.tag;
         (!tag.is_empty()).then(|| tag.clone())
     }
@@ -3194,6 +3201,8 @@ impl Sim {
             scale: seed.scale,
             added,
             delve: seed.delve.clone(),
+            team: seed.team,
+            stance: seed.stance,
         };
         let birth = crate::entities::Birth::Mob {
             seed,
@@ -3688,7 +3697,7 @@ impl Instance {
         };
         let skulls_at = |at: [i32; 3]| {
             let spot = skull_spots.iter().find(|(spot, _)| *spot == at);
-            spot.map(|(_, skulls)| skulls.mobs(false))
+            spot.map(|(_, skulls)| (skulls.name(false).map(str::to_owned), skulls.mobs(false)))
         };
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
         // The boss and the lesser bosses each spot draws, which their quests name
@@ -3786,9 +3795,10 @@ impl Instance {
             use crate::kill_quests::{Foe, Quarry};
             let born = |at: [i32; 3]| elites.iter().find(|(spot, _)| *spot == at).map(|e| e.1);
             let skulls = |at: [i32; 3]| {
+                let (name, waves) = skulls_at(at)?;
                 Some(Quarry {
                     at,
-                    foe: Foe::Skulls(skulls_at(at)?),
+                    foe: Foe::Skulls(name, waves),
                 })
             };
             let boss = roster
@@ -4421,10 +4431,17 @@ impl Instance {
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
-        let fell = quest_end.as_ref().map_or(fell, |(granted, _)| *granted);
+        let fell = quest_end.as_ref().map_or(fell, |(_, granted, _)| *granted);
         let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
         let kit = run.dungeon.kit.name.clone();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
+        // The quest its clear ends, which credits its players (crate::world_quests): an adventure
+        // dungeon's boss quest's, a room's boss spot's.
+        let quest = match room_run {
+            Some(room_run) => room_run.skulls.name(true).map(str::to_owned),
+            None => quest_end.as_ref().and_then(|(name, ..)| name.clone()),
+        };
+        let chest = run.chest.chest_role();
         let mut props = vec![(run.chest, fell, None)];
         if let Some(room_run) = room_run {
             // A run's room: the portals of its clear (crate::pads::RoomRun::portals).
@@ -4458,7 +4475,7 @@ impl Instance {
                 events.extend(shown.iter().flat_map(|event| self.to_all(event)));
             }
         }
-        if let Some((_, ended)) = quest_end {
+        if let Some((_, _, ended)) = quest_end {
             events.extend(ended);
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
@@ -4475,10 +4492,12 @@ impl Instance {
                 else {
                     continue;
                 };
-                events.push(Outgoing::new(
-                    session,
-                    WorldEvent::QuestCompleted { player },
-                ));
+                let done = WorldEvent::QuestCompleted {
+                    player,
+                    name: quest.clone(),
+                    chest,
+                };
+                events.push(Outgoing::new(session, done));
                 events.extend(self.sim.clear_experience(session, zone, class));
                 let done = WorldEvent::DungeonCompleted { player };
                 events.push(Outgoing::new(session, done));
@@ -4511,6 +4530,11 @@ impl Instance {
                 }
                 events.push(out);
             }
+        }
+        // A room's boss spot's quest is credited with its clear, after the floor's (OBSERVED
+        // stboss: `OnFloorSetCompleted`, then `$Quest_Complete`).
+        if room.is_some() {
+            events.extend(self.quest_completed(origin, quest.as_deref(), chest));
         }
         events
     }
@@ -4922,12 +4946,12 @@ impl Instance {
             },
             other => other,
         };
-        // The live mobs and where they stand, in id order.
+        // The live mobs and where they stand, in id order; none on the players' side.
         let ents = &self.sim.ents;
         let mobs: Vec<(EntityId, [f32; 3])> = ents
             .brain
             .iter()
-            .filter(|&(&id, _)| !ents.dead(id))
+            .filter(|&(&id, _)| !ents.dead(id) && !ents.players_side(id))
             .map(|(&id, mind)| (id, mind.ai.position(now)))
             .collect();
         // Those near, for the log: where a strike was aimed from and what stood by.

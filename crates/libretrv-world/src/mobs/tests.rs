@@ -74,6 +74,7 @@ fn a_level_13_boss_carries_its_roles_dark() {
         plan: None,
         zone_plan: None,
         walks: true,
+        stance: Stance::Walks,
         moves: Vec::new(),
     };
     let dark = crate::combat::DARK;
@@ -95,6 +96,7 @@ fn a_level_13_boss_carries_its_roles_dark() {
 }
 use super::*;
 use crate::test_rig::ground_speed;
+use crate::walks::{WalkCells, flee_spot};
 
 fn ai() -> &'static Ai {
     &Data::builtin().tuning().ai
@@ -207,7 +209,8 @@ fn run(
 }
 
 /// [`Brain::think`] at `now`, offered the nearest of `players` it looks for, as `Sim` offers the
-/// first valid one, and its shot's gate open, as `Sim` finds it over open ground.
+/// first valid one, its back-off's next spot over `terrain`, as `Sim::route` finds it, and its
+/// shot's gate open, as `Sim` finds it over open ground.
 fn think(
     brain: &mut Brain,
     now: Instant,
@@ -218,8 +221,31 @@ fn think(
         let pick = brain.candidates(now, radius, players).first().copied();
         brain.offer(now, pick);
     }
+    if let Some(ask) = brain.flee_due() {
+        let spot = flee_spot(
+            &mut Cells(terrain),
+            ask.from,
+            ask.away,
+            ask.radius,
+            ask.first,
+        );
+        brain.fled(now, spot);
+    }
     brain.sight(now, true);
     brain.think(now, players, terrain)
+}
+
+/// A test terrain's cells as a walk reads them: its solid ones walk-solid.
+struct Cells<'t, T>(&'t T);
+
+impl<T: Terrain> WalkCells for Cells<'_, T> {
+    fn walk_solid(&mut self, at: [i32; 3]) -> Option<bool> {
+        Some(self.0.solid(at))
+    }
+
+    fn refuses_walk(&mut self, _: [i32; 3]) -> bool {
+        false
+    }
 }
 
 /// [`run`] over `terrain`.
@@ -686,9 +712,14 @@ fn a_near_target_is_backed_away_from_now_and_then() {
         let seed = seed().with_attack(MobAttack::Ranged(firefly_attack()));
         let mut brain = Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, 0.5], 0.0, &seed, start);
         let acts = run(&mut brain, start + ai().wake, 1.0, &[(PLAYER, player)]);
-        // Its first move, which it makes looking at the player: backing away, it looks behind
-        // it, which the client shows as walking backwards facing the player.
+        // Its first move, which it makes looking at the player: backing away, told its walking
+        // slow negated, it heads for a spot on the half turn away from the player.
+        let mut backs = false;
         let first = acts.iter().find_map(|(_, act)| match act {
+            Act::Pace { slow, .. } => {
+                backs = slow.is_some_and(|slow| slow < 0.0);
+                None
+            }
             Act::Move {
                 yaw,
                 look,
@@ -698,8 +729,11 @@ fn a_near_target_is_backed_away_from_now_and_then() {
             _ => None,
         });
         match first {
-            Some((yaw, look, velocity)) if velocity[0] < 0.0 && velocity[2].abs() < 1e-3 => {
-                assert!((angle_between(yaw, look) - std::f32::consts::PI).abs() < 1e-3);
+            Some((yaw, look, velocity)) if backs => {
+                let towards = std::f32::consts::FRAC_PI_2;
+                assert!(angle_between(look, towards) < 1e-3, "looks at the player");
+                assert!(angle_between(yaw, towards) >= std::f32::consts::FRAC_PI_2 - 0.2);
+                assert!(velocity[0] <= 0.1, "away: {velocity:?}");
                 backed += 1;
             }
             _ => other += 1,
@@ -716,8 +750,8 @@ fn a_near_target_is_backed_away_from_now_and_then() {
 fn a_backing_firefly_faces_its_target_while_it_shoots() {
     // A firefly sure to back off (shooterBasic f3 at 1) from a player 4 blocks away: it heads
     // away facing its way, told at locomotion 6 (it looks behind it), so the client turns its
-    // model half round to the player (FACT `FUN_140778750`), and its walking slow is told
-    // negated, as the official server's ×−0.4 (FACT `FUN_14077af10` mode 4; OBSERVED aw).
+    // model round to the player (FACT `FUN_140778750`), and its walking slow is told negated, as
+    // the official server's ×−0.4 (FACT `FUN_14077af10` mode 4; OBSERVED aw).
     let start = Instant::now();
     let ranged = Ranged {
         back_away: 1.0,
@@ -741,10 +775,10 @@ fn a_backing_firefly_faces_its_target_while_it_shoots() {
             Act::Swing { .. } if told.is_some() => {
                 let (at, yaw, look, velocity) = told.unwrap();
                 let bearing = (player[0] - at[0]).atan2(player[2] - at[2]);
-                // Its model, turned half round from its facing, faces the player.
-                assert!(angle_between(yaw + std::f32::consts::PI, bearing) < 0.05);
+                // It heads for a spot on the half turn away from the player, looking at it.
+                assert!(angle_between(yaw, bearing) >= std::f32::consts::FRAC_PI_2 - 0.2);
                 assert!(angle_between(look, bearing) < 0.05);
-                assert!(velocity[0] < 0.0, "away from the player: {velocity:?}");
+                assert!(velocity[0] <= 0.1, "away from the player: {velocity:?}");
                 assert_eq!(slow, Some(-ranged.walk_slow));
                 shots += 1;
             }
@@ -752,6 +786,37 @@ fn a_backing_firefly_faces_its_target_while_it_shoots() {
         }
     }
     assert!(shots >= 1, "{acts:?}");
+}
+
+/// A mob that backs off with a wall at its back heads for a spot it can walk to, along the
+/// wall, and never into it (FACT `FUN_14080a4e0`: a straight cell walk to each spot it tries).
+#[test]
+fn a_backing_mob_against_a_wall_walks_along_it_not_into_it() {
+    let start = Instant::now();
+    let ranged = Ranged {
+        back_away: 1.0,
+        ..firefly_attack()
+    };
+    let seed = seed().with_attack(MobAttack::Ranged(ranged));
+    let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed, start - ai().wake);
+    let wall = (-12..=12).flat_map(|z| (85..=87).map(move |y| [-1, y, z]));
+    let ground = Ground {
+        top: 85,
+        blocks: wall.collect(),
+    };
+    let player = [4.5, 85.0, 0.5];
+    let mut moved = 0;
+    for step in 1..=75 {
+        let now = start + TICK * step;
+        for act in think(&mut brain, now, &[(PLAYER, player)], &ground) {
+            if let Act::Move { velocity, .. } = act {
+                assert!(velocity[0] > -0.1, "into the wall: {velocity:?}");
+                moved += usize::from(ground_speed(velocity) > 0.0);
+            }
+        }
+        assert!(brain.held.is_none(), "held at {:?}", brain.position(now));
+    }
+    assert!(moved > 0, "it backed off");
 }
 
 /// A thrower's back-off lasts 2 s at most while its target stays near,
@@ -923,6 +988,7 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         plan: None,
         zone_plan: None,
         walks: true,
+        stance: Stance::Walks,
         moves: vec![
             mv(0, 5, 2.0, 3.0, 320, false, 1.0),
             mv(1, 1, 3.5, 4.5, 900, false, 2.0),
@@ -971,7 +1037,6 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
         returns: false,
         from_end: false,
         roster: false,
-        still: false,
         phases: None,
         wander: Some(Wander {
             sight: 10.0,
@@ -990,6 +1055,7 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
         body: None,
         hit: None,
         walks: true,
+        stance: Stance::Walks,
     };
     let mut seed = MobSeed::new("titan", Data::builtin(), HEALTH).with_kind(&kind);
     let mut stats: [f32; crate::stats::STAT_COUNT] = std::array::from_fn(|s| seed.stats.stat(s));

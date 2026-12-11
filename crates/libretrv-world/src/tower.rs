@@ -60,11 +60,13 @@ impl Difficulty {
     pub const ALL: [Self; 3] = [Self::Normal, Self::Hard, Self::Ultra];
 }
 
-/// A floor type: the first skulls' waves, each prefab with its count.
+/// A floor type: its first skulls' quest's name (0xC0 f21, [`crate::world_quests`]) and waves,
+/// each prefab with its count.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorType {
+    pub quest: String,
     pub mobs: BTreeMap<String, u8>,
     pub mini_bosses: BTreeMap<String, u8>,
 }

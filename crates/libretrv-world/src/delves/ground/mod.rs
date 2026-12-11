@@ -401,6 +401,13 @@ pub struct StartIndex {
     pub checkpoint: Option<[i32; 3]>,
     /// The deltalith and trophy slots, its tag-16 anchors (gap-1-8 §4.1).
     pub slots: Vec<[i32; 3]>,
+    /// The creature deltaliths' places, one a trophy slot (a tag-16 cell on a wall, nothing
+    /// under it): the cell one out from its wall, down to the floor, and the step along the wall
+    /// to a pair's places. OBSERVED: all 4 runs' 39 creature deltaliths in front of a trophy, one
+    /// cell out and one down, a pair beside each other along the wall.
+    pub creature_signs: Vec<([i32; 3], [i32; 3])>,
+    /// The other deltaliths' places: the tag-16 cells on the floor (OBSERVED: all 4 runs' 15).
+    pub other_signs: Vec<[i32; 3]>,
 }
 
 /// The lair block's slots (gap-2-12 §1.2, gap-1-8 §4.2).
@@ -594,6 +601,19 @@ impl DelveGround {
         cells::cell(self, [x, y, z])
     }
 
+    /// The plant prefab the cell at `(x, y, z)` is, by the body its column carries
+    /// ([`crate::adventure::decorations::body_prefab`]): a dressing's resource plant
+    /// (`plant/geode_cave_*`, kind 63) or a room's; `None` for any other cell. Its break gives
+    /// that plant's loot tag (`prefabs/blocks/plants` f5).
+    #[must_use]
+    pub fn plant_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
+        if i64::from(self.cell(x, y, z).kind) != crate::garden::RESOURCE_PLANT_KIND {
+            return None;
+        }
+        let body = cells::body(self, [x, y, z])?;
+        crate::adventure::decorations::body_prefab(&body).map(str::to_owned)
+    }
+
     /// The map column at `origin`.
     ///
     /// # Errors
@@ -734,6 +754,8 @@ impl DelveGround {
                     block: placeholder(),
                     checkpoint: None,
                     slots: Vec::new(),
+                    creature_signs: Vec::new(),
+                    other_signs: Vec::new(),
                 },
                 blocks: Vec::new(),
                 lair: LairIndex {
@@ -785,6 +807,29 @@ impl DelveGround {
             (region.shown([x, y - 1, z], &self.data)).is_some_and(|cell| cell.is_solid())
         };
         let p = objects.iter().find(grounded).or(objects.first()).copied();
+        // The start's sign places (StartIndex docs): a tag-16 cell on the floor is one; a trophy
+        // slot's is the cell out from its one wall, down to the floor.
+        let solid = |p: [i32; 3]| (region.shown(p, &self.data)).is_some_and(|cell| cell.is_solid());
+        let (mut creature_signs, mut other_signs) = (Vec::new(), Vec::new());
+        for [x, y, z] in tagged(&start, 16) {
+            if solid([x, y - 1, z]) {
+                other_signs.push([x, y, z]);
+                continue;
+            }
+            let walls = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+            let mut walls = walls
+                .into_iter()
+                .filter(|[dx, dz]| solid([x + dx, y, z + dz]));
+            let (Some([dx, dz]), None) = (walls.next(), walls.next()) else {
+                continue;
+            };
+            let mut at = [x - dx, y, z - dz];
+            let floor = y - templates::EDGE;
+            while at[1] > floor && !solid([at[0], at[1] - 1, at[2]]) {
+                at[1] -= 1;
+            }
+            creature_signs.push((at, [dz.abs(), 0, dx.abs()]));
+        }
         let floating = objects.iter().find(|q| Some(**q) != p).copied();
         let mut props = tagged(&lair, 16);
         props.sort_by_key(|q| std::cmp::Reverse(q[1]));
@@ -797,6 +842,8 @@ impl DelveGround {
             start: StartIndex {
                 checkpoint: tagged(&start, 14).first().copied(),
                 slots: tagged(&start, 16),
+                creature_signs,
+                other_signs,
                 block: start,
             },
             blocks: (1..count - 1).map(block).collect(),

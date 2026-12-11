@@ -265,6 +265,9 @@ pub(crate) struct EngineAbilities {
     /// which the engine begins and the game connection swings, kept apart from `runs`
     /// ([`Actions::melee_begin`]).
     swings: BTreeSet<String>,
+    /// The mounts of the conveyance forms (`libretrv_world::conveyance_forms`), whose ride the
+    /// others never see ([`Actions::begin_interaction`]).
+    form_mounts: BTreeSet<String>,
 }
 
 impl EngineAbilities {
@@ -351,11 +354,12 @@ impl EngineAbilities {
             launchers,
             pickers,
             swings,
+            form_mounts: BTreeSet::new(),
         }
     }
 
     /// These abilities with the throws of `forms` (`libretrv_world::conveyance_forms`), each run
-    /// on the engine when engine-ready in `abilities`.
+    /// on the engine when engine-ready in `abilities`, and their mounts.
     #[must_use]
     pub(crate) fn with_forms(
         mut self,
@@ -365,6 +369,8 @@ impl EngineAbilities {
         for path in forms.throws().filter(|path| abilities.engine_ready(path)) {
             self.runs.entry(path.to_owned()).or_insert(ShotHit::Full);
         }
+        let mounts = forms.forms.iter().map(|row| prefab_key(&row.mount));
+        self.form_mounts.extend(mounts);
         self
     }
 
@@ -422,6 +428,11 @@ impl EngineAbilities {
     /// Whether the item at `path`, as a begin names it, is a launcher a conveyance attaches.
     fn launches(&self, path: &[u8]) -> bool {
         names_one_of(&self.launchers, path)
+    }
+
+    /// Whether the item at `path`, as a begin names it, is a conveyance form's mount.
+    fn form_mount(&self, path: &[u8]) -> bool {
+        names_one_of(&self.form_mounts, path)
     }
 }
 
@@ -1194,6 +1205,9 @@ pub(super) struct Actions {
     /// The inbox the world host marks while a held no-ride blocks the player's rides, and with
     /// the kinds its world bars ([`Inbox::barred_rides`]).
     rides: Option<Inbox>,
+    /// Whether the last conveyance begun is a conveyance form's mount, until its
+    /// `SetClientMounted`: a ride the others are not told ([`Actions::set_client_mounted`]).
+    form_ride: bool,
 }
 
 /// What an interaction holds, for its block RPCs (`crate::world::build`) and the inbox.
@@ -1508,7 +1522,8 @@ impl Actions {
     /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
     /// conveyance of `slot`, the wings' a glide from foot (OBSERVED 2 of 2 with its
     /// `EnableWingsMovement`; FACT `FUN_140260b30`); reason 1 of the hide mask follows (OBSERVED:
-    /// the client sends `HideEquipmentSlot (0, 2, 1)` with every mount).
+    /// the client sends `HideEquipmentSlot (0, 2, 1)` with every mount). The mount of a
+    /// conveyance form begun last is told to the player alone.
     fn set_client_mounted(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let [state, slot, ..] = params else {
             return None;
@@ -1540,7 +1555,14 @@ impl Actions {
         self.before_glide = wings.then_some(Ride::ON_FOOT);
         self.mounted = state != 0;
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, state != 0);
-        answer.extend(self.ride_on(entity, ride));
+        // A conveyance form's mount is told to its player alone: its no-ride, at once, takes the
+        // client off, which the others then hear as on foot ([`Actions::unseat`]).
+        let unseen = std::mem::take(&mut self.form_ride) && state != 0 && !wings;
+        let mut ridden = self.ride_on(entity, ride);
+        if unseen {
+            ridden.others.clear();
+        }
+        answer.extend(ridden);
         Some(answer)
     }
 
@@ -1570,6 +1592,7 @@ impl Actions {
     /// While a no-ride holds, or the kind is barred, `SetClientMounted` and `EnableWingsMovement`:
     /// the player stays on foot, told to its own client alone.
     fn stay_on_foot(&mut self, entity: u64) -> Answer {
+        self.form_ride = false;
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
         let mut answer = self.ride_on(entity, Ride::ON_FOOT);
         answer.others.clear();
@@ -1755,7 +1778,8 @@ impl Actions {
         }
         // A conveyance's begin toggles the others' copies of the rider's mount state (FACT
         // `FUN_140773730`), so a lost one would leave them showing the opposite from then on.
-        let delivery = if context.engine.conveys(path) {
+        let conveys = context.engine.conveys(path);
+        let delivery = if conveys {
             Delivery::Reliable
         } else {
             Delivery::Lossy
@@ -1765,7 +1789,16 @@ impl Actions {
         // on foot, `stay_on_foot`), so the toggle would stay with them.
         let barred = self.rides.as_ref().map_or(0, Inbox::world_barred);
         let item = text.and_then(|path| context.items.get(path));
-        let mut answer = if item.is_some_and(|item| rides_barred(item, barred)) {
+        // Nor is a conveyance form's mount, whose rider stands in the form on foot
+        // (`host::forms`), nor any conveyance while a held no-ride keeps it on foot (the form's
+        // way out among them): the toggle would seat its form on the mount for the others.
+        let form = context.engine.form_mount(path);
+        let blocked = self.rides.as_ref().map_or(0, Inbox::barred_rides);
+        let unseen = form || (conveys && blocked == libretrv_world::minigame::ALL_RIDES);
+        if conveys {
+            self.form_ride = form;
+        }
+        let mut answer = if unseen || item.is_some_and(|item| rides_barred(item, barred)) {
             Answer::default()
         } else {
             Answer::for_others(vec![protocol::begin_interaction(entity, subject)], delivery)

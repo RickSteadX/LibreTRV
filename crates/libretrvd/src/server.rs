@@ -375,6 +375,8 @@ pub struct ServerBuilder {
     pub(crate) chaos_forge_event: bool,
     /// `world.snap_back`: an impossible teleport is put back; off unless the config says so.
     pub(crate) snap_back: bool,
+    /// `world.email_opt_in`: every player counts as opted in to the e-mails.
+    pub(crate) email_opt_in: bool,
     /// `world.delves`: the players reach the Delves (`crate::delves`); the config's default on, a
     /// builder's off unless set.
     pub(crate) delves: bool,
@@ -487,6 +489,7 @@ impl ServerBuilder {
             shed_on_rest: false,
             chaos_forge_event: false,
             snap_back: false,
+            email_opt_in: false,
             delves: false,
             gateway_kinds: Arc::default(),
             contests: true,
@@ -585,6 +588,7 @@ impl ServerBuilder {
         builder.shed_on_rest = config.world.shed_on_rest;
         builder.chaos_forge_event = config.world.chaos_forge_event;
         builder.snap_back = config.world.snap_back;
+        builder.email_opt_in = config.world.email_opt_in;
         builder.delves = config.world.delves;
         if config.world.delves && config.world.content == ContentSource::Install {
             let kinds = crate::delves::private::GatewayKinds::from_install(&config.install.path);
@@ -1209,6 +1213,7 @@ impl ServerBuilder {
         let shed_on_rest = self.shed_on_rest;
         let chaos_forge_event = self.chaos_forge_event;
         let snap_back = self.snap_back;
+        let email_opt_in = self.email_opt_in;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into libretrv-world's model of them, which every column trvd sends comes from, and
@@ -1523,6 +1528,7 @@ impl ServerBuilder {
             shed_on_rest,
             chaos_forge_event,
             snap_back,
+            email_opt_in,
             contests,
             admins,
             catalog: host_catalog,
