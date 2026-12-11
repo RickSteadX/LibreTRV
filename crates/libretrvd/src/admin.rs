@@ -2484,6 +2484,20 @@ impl Backend {
                     })
                 })
             }
+            Request::RestedSet(params) => {
+                let id = self.account_id(params.account).await?;
+                let minutes = params.minutes;
+                account_report!(self, id, |store, host, account| {
+                    let shown = host.set_rested(store, actor, id, minutes)?;
+                    Ok(libretrv_admin::results::RestedReport {
+                        account,
+                        online: shown.online,
+                        minutes: shown.left_ms as f64 / 60_000.0,
+                        percent: shown.percent,
+                        paused: shown.paused,
+                    })
+                })
+            }
             // The hold is one cell every host shares: set on the store thread's host, each world
             // thread's next tick tells it (`crate::world::host::challenges`).
             Request::ChallengeShow => {

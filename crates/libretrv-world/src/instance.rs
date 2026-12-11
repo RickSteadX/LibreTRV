@@ -326,6 +326,9 @@ pub(crate) struct Player {
     /// The calendar's effects it wears, the season's and the event's
     /// ([`crate::Registry::put_on_calendar`]): put on again at its respawn.
     pub(crate) calendar: Vec<String>,
+    /// The effect showing its rested pool and the pool's end ([`crate::Registry::show_rested`]):
+    /// none at its join, put on again at its respawn.
+    pub(crate) rested: Option<(String, Instant)>,
     /// The bait it holds ([`crate::baits`]): none at its join, until the host puts back what it
     /// kept.
     pub(crate) bait: Option<crate::baits::HeldBait>,
@@ -1694,6 +1697,7 @@ impl Instance {
             held: crate::progression::Held::default(),
             boosts: BTreeMap::new(),
             calendar: Vec::new(),
+            rested: None,
             bait: None,
             cast: None,
             angler_cooling: BTreeMap::new(),
@@ -5348,9 +5352,9 @@ impl Instance {
     }
 
     /// The dead player of `session` lives again at `spawn`, with its most health, and every player
-    /// present is told; then the effects of the items it wears, its boosts and its bait go on again
-    /// at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`, `Instance::put_on_bait`),
-    /// since its death ended them. Without `spawn` it is a Pinnacle's raise, where it stands
+    /// present is told; then the effects of the items it wears, its boosts, its bait and its rested
+    /// pool go on again at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`,
+    /// `Instance::put_on_bait`, `Instance::put_on_rested`), since its death ended them. Without `spawn` it is a Pinnacle's raise, where it stands
     /// ([`crate::skulls`]). Nothing for one that lives or is gone.
     pub(crate) fn live_again(
         &mut self,
@@ -5406,6 +5410,7 @@ impl Instance {
         events.extend(self.put_on_boosts(session, now));
         events.extend(self.put_on_bait(session, now));
         events.extend(self.put_on_calendar(session, now));
+        events.extend(self.put_on_rested(session, now));
         events.extend(self.rewear_zone(session, now));
         events
     }

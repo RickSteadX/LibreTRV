@@ -149,6 +149,7 @@ pub mod progression;
 pub mod provisional;
 mod registry;
 mod requirements;
+pub mod rested;
 mod revive;
 pub mod skulls;
 pub mod sockets;

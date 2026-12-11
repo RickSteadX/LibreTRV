@@ -76,6 +76,13 @@ pub(crate) fn preferred_type(content: &WorldContent, class: ClassId) -> Preferre
         .map_or(PreferredType::Unknown, PreferredType::Of)
 }
 
+/// The tuning.yaml `xp` row a grant reads ([`Sim::experience`]).
+#[derive(Clone, Copy)]
+enum Row {
+    Kill,
+    Lair,
+}
+
 /// Which rules a hit's damage follows (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HitPath {
@@ -1636,13 +1643,14 @@ impl Sim {
         boss: Option<KitClass>,
         kills: u32,
     ) -> Vec<Outgoing> {
-        let xp = self.content.data.tuning().xp;
+        let xp = &self.content.data.tuning().xp;
         let times = match boss {
             Some(KitClass::Large) => xp.boss.dungeon,
             Some(_) => xp.boss.lair,
             None => 1.0,
         };
-        self.experience(session, (&xp.kill, xp.level_cap), zone, times, kills)
+        let capped = xp.level_cap;
+        self.experience(session, (Row::Kill, capped), zone, times, kills)
     }
 
     /// The experience of clearing a lair or a dungeon of `class` at `zone` for the player of
@@ -1655,14 +1663,14 @@ impl Sim {
         zone: ZoneLevel,
         class: KitClass,
     ) -> Vec<Outgoing> {
-        let xp = self.content.data.tuning().xp;
+        let xp = &self.content.data.tuning().xp;
         let times = if class == KitClass::Large {
             xp.dungeon_factor
         } else {
             1.0
         };
         let capped = xp.level_cap && xp.cap_clears;
-        self.experience(session, (&xp.lair, capped), zone, times, 0)
+        self.experience(session, (Row::Lair, capped), zone, times, 0)
     }
 
     /// `times` lair clears' experience for the player of `session` at `zone`, counted, capped,
@@ -1680,9 +1688,9 @@ impl Sim {
         };
         let level = (player.progress.get(&player.class)).map_or(1, |class| class.level);
         let zone = zone.unwrap_or_else(|| ZoneLevel::highest_for_class(level));
-        let xp = self.content.data.tuning().xp;
+        let xp = &self.content.data.tuning().xp;
         let capped = xp.level_cap && xp.cap_clears;
-        self.experience(session, (&xp.lair, capped), zone, times, 0)
+        self.experience(session, (Row::Lair, capped), zone, times, 0)
     }
 
     /// The experience of a quest's end for the player of `session`: `official`
@@ -1715,14 +1723,15 @@ impl Sim {
     }
 
     /// `times` the amount of `row` at the zone level the player of `session` counts at `zone`
-    /// ([`Xp::counted`], at most its active class's while `capped`), times its ExperienceBoost
-    /// modifiers' factor ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]):
-    /// its grant of `kills`, told to every player present; nothing when it is not here, or for
-    /// none of either.
+    /// ([`Xp::counted`], at most its active class's while `capped`), times the difficulty pay of
+    /// `zone` over that level ([`crate::data::Above::factor`]) and its ExperienceBoost modifiers'
+    /// factor ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]): its grant
+    /// of `kills`, told to every player present; nothing when it is not here, or for none of
+    /// either.
     fn experience(
         &mut self,
         session: SessionId,
-        (row, capped): (&[u32; 16], bool),
+        (row, capped): (Row, bool),
         zone: ZoneLevel,
         times: f64,
         kills: u32,
@@ -1735,10 +1744,15 @@ impl Sim {
             .get(&player.class)
             .copied()
             .unwrap_or_default();
-        let counted = Xp::counted(zone, class.level, capped);
-        let official = f64::from(row[usize::from(counted.get())]) * times;
-        let amount =
-            (self.content.data.tuning().xp).slowed(official * self.experience_factor(player));
+        let (data, counted) = (&self.content.data, Xp::counted(zone, class.level, capped));
+        let xp = &data.tuning().xp;
+        let row = match row {
+            Row::Kill => &xp.kill,
+            Row::Lair => &xp.lair,
+        };
+        let above = xp.above.factor(zone, counted, data.mob_tiers());
+        let official = f64::from(row[usize::from(counted.get())]) * times * above;
+        let amount = xp.slowed(official * self.experience_factor(player));
         if amount == 0 && kills == 0 {
             return Vec::new();
         }

@@ -5696,7 +5696,7 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     let entry = Arc::new(entry::hub(players, None));
     let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-    let xp = libretrv_world::data::Data::builtin().tuning().xp;
+    let xp = &libretrv_world::data::Data::builtin().tuning().xp;
     let kill = xp.slowed(f64::from(xp.kill[0]));
     let (_, _) = f.join(1, alice, 41);
     let wire = f
@@ -25719,6 +25719,7 @@ mod new_start;
 mod paragon;
 mod prefs;
 mod progression;
+mod rested;
 mod riding;
 mod store;
 mod titles;

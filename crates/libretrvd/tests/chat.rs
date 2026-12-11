@@ -1294,7 +1294,7 @@ async fn a_kill_grants_experience_that_the_next_entry_keeps() {
         ADMIN_ACCOUNT as u64
     );
     // A Novice kill's experience, slowed (data/tuning.yaml's xp).
-    let xp = Data::builtin().tuning().xp;
+    let xp = &Data::builtin().tuning().xp;
     let kill = i64::from(xp.slowed(f64::from(xp.kill[0])));
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     let (granted, update) = kill_a_fae(&mut admin).await;

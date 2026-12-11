@@ -216,7 +216,9 @@ pub(crate) use inventory::{
     item_expansions_update, karma_body, lockbox_update, quick_slots_body, service_inventory,
     slot_list, stored_item_update,
 };
-pub use inventory::{ITEM_EXPANSIONS, KARMA, Restyle, custom_item_notices, empty_slot};
+pub use inventory::{
+    ITEM_EXPANSIONS, KARMA, Restyle, custom_item_notices, empty_slot, localized_notice,
+};
 pub use loot::{LOOT_KIND_BYTE, MAGIC_FIND_LINE, QUEUED_TEXT, magic_find_line, queued_text};
 pub(crate) use loot::{loot_cube_collected, loot_cube_spawn};
 pub use mapdata::{

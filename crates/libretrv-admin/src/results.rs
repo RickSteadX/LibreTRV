@@ -1232,6 +1232,21 @@ pub struct TomeReport {
     pub cooling: Vec<String>,
 }
 
+/// Result of `rested.set`: an account's rested pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestedReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, and was shown it at once.
+    pub online: bool,
+    /// The minutes its pool holds: its player's in a world now, else what its next login finds.
+    pub minutes: f64,
+    /// The Experience Gain it pays now in a world of no paused kind, in percent.
+    pub percent: f32,
+    /// Whether its player is in a world that pauses it (a hub, a cornerstone, a club world).
+    pub paused: bool,
+}
+
 /// Result of `garden.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GardenReport {

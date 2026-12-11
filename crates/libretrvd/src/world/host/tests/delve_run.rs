@@ -32,6 +32,11 @@ fn a_delve_join_seats_its_row_and_the_run_keeps_its_pair_and_tells_progress_once
     let hosted = f.host.serve_delve(&mut f.store, &order, 7, 1_000);
     let world = hosted.unwrap().world.id;
     f.hub = world;
+    // Her rested pool spent, so that the grants below stay within her level.
+    let spent = f
+        .host
+        .set_rested(&mut f.store, Actor::server(), alice, Some(0));
+    spent.unwrap();
     let (mut to_alice, _) = f.join(1, alice, 41);
 
     // The seat.

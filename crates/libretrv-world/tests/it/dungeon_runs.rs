@@ -3216,23 +3216,30 @@ fn a_tuesday_kill_rolls_the_days_table_and_an_events_rows() {
 }
 
 /// Experience by tier in a zone level 12 world, with Alice's class at level 22, which counts zone
-/// level 8, the highest it is recommended for, and Bob's and Carol's at 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
+/// level 8, the highest it is recommended for, with its difficulty pay, and Bob's and Carol's at
+/// 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
 /// player near its own grant; a lair's boss pays the three its kill, and its clear pays Alice and
 /// Bob, who stand in the lair, and not Carol 20 blocks outside it. Uncapped clears pay Alice
-/// zone 12's, and at a slowdown of 1 the amounts are the file's rows.
+/// zone 12's, with no difficulty pay, and at a slowdown of 1 the amounts are the file's rows.
 #[test]
 fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_cleared_lair() {
     use libretrv_world::data::{Data, Xp};
     use libretrv_world::{abilities::AbilityInput, ability_entities::ShotHit};
     let data = Data::builtin();
-    let xp = tuning().xp;
+    let xp = tuning().xp.clone();
     let (eight, zone) = (ZoneLevel::new(8).unwrap(), ZoneLevel::new(12).unwrap());
     assert_eq!(ZoneLevel::highest_for_class(22), eight);
     assert!(ZoneLevel::highest_for_class(30) >= zone);
     assert!(xp.kill[8] < xp.kill[12] && xp.lair[8] < xp.lair[12]);
-    // What `row` pays at `at`, `times` over, slowed by `xp`.
+    // Alice's step from zone level 8 is the most difficulty pays.
+    assert_eq!(
+        xp.above.factor(zone, eight, data.mob_tiers()),
+        xp.above.most
+    );
+    // What `row` pays at `at` in the zone level 12 world, `times` over, slowed by `xp`.
     let pay = |xp: &Xp, row: [u32; 16], at: ZoneLevel, times: f64| {
-        xp.slowed(f64::from(row[usize::from(at.get())]) * times)
+        let above = xp.above.factor(zone, at, data.mob_tiers());
+        xp.slowed(f64::from(row[usize::from(at.get())]) * times * above)
     };
     // 1. Alice's bullet kills a mob after she went 60 blocks off, past loot.yaml's near.reach,
     // with Bob 20 blocks from it and Carol far off.
@@ -3271,14 +3278,14 @@ fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_c
     // 2. The lair, at the file's pace, with uncapped clears and at a slowdown of 1.
     let uncapped = Xp {
         cap_clears: false,
-        ..xp
+        ..xp.clone()
     };
     let official = Xp {
         slowdown: 1.0,
-        ..xp
+        ..xp.clone()
     };
-    for paced in [xp, uncapped, official] {
-        let with = Arc::new(Data::clone(data).with_xp(paced).unwrap());
+    for paced in [xp.clone(), uncapped, official] {
+        let with = Arc::new(Data::clone(data).with_xp(paced.clone()).unwrap());
         let (mut t, [alice, bob, carol]) = xp_world(with);
         let placed = [(1, 1.5, 0.0), (2, 0.0, 2.5), (3, 0.0, 20.0)];
         let (struck, after) = lair_cleared(&mut t, &placed, now);
@@ -3294,26 +3301,101 @@ fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_c
         assert_eq!(grants(&after, bob), [clear(zone)], "{paced:?}");
         assert!(grants(&after, carol).is_empty(), "{after:?}");
         if paced.slowdown == 1.0 {
-            assert_eq!(grants(&after, alice), [(xp.lair[8], 0)]);
+            let tripled = (f64::from(xp.lair[8]) * xp.above.most).round() as u32;
+            assert_eq!(grants(&after, alice), [(tripled, 0)]);
         }
     }
 }
 
-/// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`, its
-/// lairs' bosses all bosses (no Cursed Skulls), and Alice, Bob and Carol in it, every class of
-/// Alice's at level 22 and of the others' at 30.
+/// Difficulty pay (tuning.yaml `xp.above`): a kill of a class at level 20, whose zone is Uber 4, in
+/// an Uber 6 world pays its Uber 4 kill times √(450,000 ÷ 93,000), the ordinary mobs' health
+/// there and at Uber 4; Bob's class at 25, whose zone is above the world's, its kill at ×1.
+#[test]
+fn a_kill_above_the_class_zone_pays_the_square_root_of_the_mob_health_step() {
+    use libretrv_world::data::Data;
+    let (data, xp) = (Data::builtin(), &tuning().xp);
+    let (uber_4, uber_6) = (ZoneLevel::new(7).unwrap(), ZoneLevel::new(9).unwrap());
+    assert_eq!(ZoneLevel::highest_for_class(20), uber_4);
+    assert!(ZoneLevel::highest_for_class(25) > uber_6);
+    let healths = (data.mob_tier(uber_4).health, data.mob_tier(uber_6).health);
+    assert_eq!(healths, (93_000.0, 450_000.0));
+    let (mut t, [alice, bob, carol]) = xp_world_at(Arc::clone(data), uber_6, [20, 25, 20]);
+    let now = Instant::now();
+    t.registry.tick(now);
+    let spawned = t.registry.spawn_mobs(SessionId(1), mob("fae", 1.0), 1, now);
+    let at = spawned.unwrap().mobs[0].position;
+    for (session, x) in [(1, -1.0), (2, 1.0), (3, 200.0)] {
+        put(&mut t, session, [at[0] + x, at[1], at[2]]);
+    }
+    let mut told = t
+        .registry
+        .kill_mobs(SessionId(1), 4.0, false, now)
+        .unwrap()
+        .events;
+    for ms in (40..=400).step_by(40) {
+        told.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    let stepped = f64::from(xp.kill[7]) * (450_000.0_f64 / 93_000.0).sqrt();
+    assert_eq!(grants(&told, alice), [(xp.slowed(stepped), 1)]);
+    assert_eq!(grants(&told, bob), [(xp.slowed(f64::from(xp.kill[9])), 0)]);
+    assert!(grants(&told, carol).is_empty(), "{told:?}");
+}
+
+/// Difficulty pay looks at most `tiers` (3) zone levels up and pays at most `most` (3): an
+/// adventure's completion of two lair clears four levels above a class 27's zone, Uber 8, pays
+/// its Uber 8 clears times √(Uber 11's health ÷ Uber 8's), not Uber 12's, and four above a class
+/// 22's, Uber 5, ×3.
+#[test]
+fn an_adventure_four_tiers_up_pays_the_third_tiers_step_held_to_the_most() {
+    use libretrv_world::data::Data;
+    let (data, xp) = (Data::builtin(), &tuning().xp);
+    let level = |level| ZoneLevel::new(level).unwrap();
+    let (uber_5, uber_8) = (level(8), level(11));
+    assert_eq!(ZoneLevel::highest_for_class(27), uber_8);
+    assert_eq!(ZoneLevel::highest_for_class(22), uber_5);
+    let (mut t, [alice, bob, _]) = xp_world_at(Arc::clone(data), level(12), [27, 22, 30]);
+    let health = |at| data.mob_tier(level(at)).health;
+    let third = (health(14) / health(11)).sqrt();
+    assert!(third < xp.above.most && (health(15) / health(11)).sqrt() > xp.above.most);
+    let told = t
+        .registry
+        .grant_lair_experience(SessionId(1), Some(level(15)), 2.0);
+    let paid = f64::from(xp.lair[11]) * 2.0 * third;
+    assert_eq!(grants(&told, alice), [(xp.slowed(paid), 0)]);
+    let told = t
+        .registry
+        .grant_lair_experience(SessionId(2), Some(level(12)), 2.0);
+    let paid = f64::from(xp.lair[8]) * 2.0 * xp.above.most;
+    assert_eq!(grants(&told, bob), [(xp.slowed(paid), 0)]);
+}
+
+/// A zone level 12 world of the made-up lairs ([`xp_world_at`]), every class of Alice's at level
+/// 22 and of Bob's and Carol's at 30.
 fn xp_world(data: Arc<libretrv_world::data::Data>) -> (Harness, [EntityId; 3]) {
+    xp_world_at(data, ZoneLevel::new(12).unwrap(), [22, 30, 30])
+}
+
+/// A world of zone level `zone` of the made-up lairs, with [`content_for_shots`]' shooters and
+/// `data`, its lairs' bosses all bosses (no Cursed Skulls), and Alice, Bob and Carol in it, every
+/// class of each at its level of `levels`.
+fn xp_world_at(
+    data: Arc<libretrv_world::data::Data>,
+    zone: ZoneLevel,
+    levels: [u32; 3],
+) -> (Harness, [EntityId; 3]) {
     use libretrv_world::data::{Data, SkullShares};
     let mut content = Arc::unwrap_or_clone(content_for_shots(1.0, 3.0));
     content.data = Arc::new(Data::clone(&data).with_skulls(SkullShares::NONE));
     let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
-    let zone = ZoneLevel::new(12).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
     let classes: Vec<_> = (t.registry.content().classes.iter())
         .map(|class| class.id)
         .collect();
     let mut players = [EntityId(0); 3];
-    for (session, name, level) in [(1, "Alice", 22), (2, "Bob", 30), (3, "Carol", 30)] {
+    let named = [(1, "Alice"), (2, "Bob"), (3, "Carol")]
+        .into_iter()
+        .zip(levels);
+    for ((session, name), level) in named {
         let progress = classes
             .iter()
             .map(|&class| (class, libretrv_world::Progress::at(level, 0)));

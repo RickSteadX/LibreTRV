@@ -28,6 +28,7 @@
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`]), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (trvd: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
+//! | [`Source::Rested`] | `rested` | the rested pool's step, an ExperienceBoost Add ([`Granted::Rested`], [`crate::rested`]) | ours |
 //! | [`Source::ClubFixtures`] | each fixture effect's own (`armor1fixturemods`) | the 0x110 mods of the primary club's active fixtures' tiers, outside world types 10, 12 and 17 ([`Granted::ClubFixtures`], [`crate::club_fixtures`]) | the effects' 0x110 (FACT inst); INFERRED that the server adds them, as gear's |
 //! | [`Source::Form`] | the mount's own (`ground_movespeed`) | the ground movement modifiers of the mount whose conveyance form its player holds ([`Granted::Form`], [`conveyance_modifiers`] of kind 0), as a ride would give them | ours: no conveyance holds the form's client on a mount, so nothing gives them there (the official dinomount's form gives its speed by an effect's 0x110 mods, `dinomount_effect_stats`, FACT inst) |
 //! | [`Source::Progression`] | the upgrade's own (`fishing_tree_acceleration`) | the `stats` of the player's held progression upgrades ([`crate::progression::worn_stats`]), put on with their wear | ours: the official server's sheet unseen (the Depths of the Angler's stats 19 and 20, FACT the install) |
@@ -246,6 +247,8 @@ pub enum Source {
     Patron,
     /// The day's Daily Bonus stat rows; the host gives them ([`Granted::DailyBonus`]).
     DailyBonus,
+    /// The rested pool's step ([`crate::rested`]); the host gives it ([`Granted::Rested`]).
+    Rested,
     /// The buffs of the player's primary club's active fixtures; the host gives them
     /// ([`Granted::ClubFixtures`], [`crate::club_fixtures::buffs_of`]).
     ClubFixtures,
@@ -289,6 +292,7 @@ impl Source {
             | Self::Armor
             | Self::Patron
             | Self::DailyBonus
+            | Self::Rested
             | Self::ClubFixtures
             | Self::Progression
             | Self::Form => true,
@@ -1139,6 +1143,8 @@ pub enum Granted {
     Patron,
     /// The day's Daily Bonus ([`Source::DailyBonus`]).
     DailyBonus,
+    /// The rested pool's step ([`Source::Rested`]).
+    Rested,
     /// The primary club's fixture buffs ([`Source::ClubFixtures`]).
     ClubFixtures,
     /// The speed of a conveyance form's mount while the form holds ([`Source::Form`]).
@@ -1152,6 +1158,7 @@ impl Granted {
             Self::Chosen => Source::Chosen,
             Self::Patron => Source::Patron,
             Self::DailyBonus => Source::DailyBonus,
+            Self::Rested => Source::Rested,
             Self::ClubFixtures => Source::ClubFixtures,
             Self::Form => Source::Form,
         }

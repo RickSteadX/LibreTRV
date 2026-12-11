@@ -615,6 +615,8 @@ const TABS = {
       note: 'Shows the Star Bar on today; a value sets it. A new day starts it anew, as at 11:00 UTC. A New Player day 1 to 7 waits to be opened; 0 starts the seven anew.' }),
     card({ title: 'Tome bars', method: 'tome.set', fields: [account(), { name: 'charge', type: 'int', optional: true }, { name: 'auto', label: 'auto-use charge', type: 'int', optional: true }, { name: 'clear', label: 'wake sleeping tomes', type: 'bool' }],
       note: 'Shows the tome bars in this week; a value sets it.' }),
+    card({ title: 'Rested pool', method: 'rested.set', fields: [account(), { name: 'minutes', type: 'int', optional: true }],
+      note: 'Shows the rested pool: its minutes, its step\'s Experience Gain and whether the player\'s world pauses it; minutes set it, at most its full size.' }),
     card({ title: 'Clubs', method: 'club.list', note: 'Every live club: its members, invites and world.' }),
     card({ title: 'Club', method: 'club.show', fields: [{ name: 'club', placeholder: 'id or name' }], note: 'Members by account and rank (1 Invited to 8 Master), and each rank\'s permission ids.' }),
     card({ title: 'Disband a club', method: 'club.disband', fields: [{ name: 'club', placeholder: 'id or name' }],

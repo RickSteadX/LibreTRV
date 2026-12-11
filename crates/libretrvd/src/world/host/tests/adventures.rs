@@ -2099,7 +2099,7 @@ fn an_agency_adventure_pays_lair_clears_of_class_experience() {
         let progress = f.host.registry().player_progress(session).unwrap();
         progress.values().map(|class| class.total()).sum::<u64>()
     };
-    let tuning = libretrv_world::data::Data::builtin().tuning().xp;
+    let tuning = &libretrv_world::data::Data::builtin().tuning().xp;
     let official = 2.0 * 5.0 * f64::from(tuning.lair[0]);
     let paid = u64::from(tuning.slowed(official));
     assert!(paid > 0);

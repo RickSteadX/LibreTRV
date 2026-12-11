@@ -282,16 +282,22 @@ pub(crate) fn whole_item(
 #[must_use]
 pub fn custom_item_notices(items: &ItemCatalog) -> Vec<RawMessage> {
     let custom = libretrv_world::custom_items::CustomItems::builtin();
-    let notice = |(locale, key, text): (&str, &str, &str)| {
-        super::wire::WorldLocalizedNotice {
-            locale: locale.to_owned(),
-            key: key.to_owned(),
-            text: text.to_owned(),
-            unknown_fields: Vec::new(),
-        }
-        .to_raw()
-    };
+    let notice = |(locale, key, text)| localized_notice(locale, key, text);
     custom.notices(items).map(notice).collect()
+}
+
+/// `WORLD_LOCALIZED_NOTICE {locale, key, text}`: the client takes `text` into its string table as
+/// `key` when `locale` is its own (FACT `FUN_1407f74d0`), as [`custom_item_notices`]' and the
+/// rested pool's texts (`libretrv_world::rested`).
+#[must_use]
+pub fn localized_notice(locale: &str, key: &str, text: &str) -> RawMessage {
+    super::wire::WorldLocalizedNotice {
+        locale: locale.to_owned(),
+        key: key.to_owned(),
+        text: text.to_owned(),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
 }
 
 /// The item's Loot Collector lock, 0x62 field 22 (FACT: the getter `FUN_140768f60`; a value the

@@ -233,6 +233,9 @@ pub enum Command {
     /// Show or set a player's tome bars.
     #[command(subcommand)]
     Tome(TomeCommand),
+    /// Show or set a player's rested pool, its burst of Experience Gain (xp.rested).
+    #[command(subcommand)]
+    Rested(RestedCommand),
     /// Show, start or stop the hourly challenge.
     #[command(subcommand)]
     Challenge(ChallengeCommand),
@@ -1020,6 +1023,26 @@ pub enum TomeCommand {
         /// Wake every tome asleep until the week's turn.
         #[arg(long)]
         clear: bool,
+    },
+}
+
+/// `rested` verbs.
+#[derive(Debug, Subcommand)]
+pub enum RestedCommand {
+    /// A player's rested pool: its minutes, its step's Experience Gain and whether its world
+    /// pauses it.
+    Show {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Set a player's rested pool to `minutes` (at most its full size), shown at once in a world.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Its minutes, 0 to 1,440 (held to the pool's size, 60 as shipped).
+        minutes: u32,
     },
 }
 

@@ -74,7 +74,8 @@ pub use request::{
     GardenAgeParams,
 };
 pub use request::{
-    DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, TOME_CHARGE_MAX, TomeSetParams,
+    DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, RESTED_MINUTES_MAX,
+    RestedSetParams, TOME_CHARGE_MAX, TomeSetParams,
 };
 pub use request::{
     DeniedListParams, DenyParams, NOTE_TEXT_MAX, NoteParams, PlayerCommandParams, UndenyParams,

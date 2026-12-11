@@ -1019,7 +1019,7 @@ impl MagicFind {
 /// Experience (tuning.yaml's `xp`): `kill` and `lair` hold one amount
 /// for each zone level.
 #[allow(missing_docs)] // tuning.yaml's keys
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Xp {
     pub slowdown: f64,
@@ -1029,6 +1029,36 @@ pub struct Xp {
     pub boss: BossKills,
     pub level_cap: bool,
     pub cap_clears: bool,
+    pub above: Above,
+    pub rested: crate::rested::Rested,
+}
+
+/// Difficulty pay (tuning.yaml's `xp.above`, ours): a grant counted at a zone level below its
+/// world's, as a capped kill's or clear's, is multiplied by (the ordinary mob's health at the
+/// world's level ÷ at the counted one) ^ `exponent` (mob_tiers.yaml), the world's level taken at
+/// most `tiers` above the counted one, the factor at most `most`.
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Above {
+    pub exponent: f64,
+    pub tiers: u8,
+    pub most: f64,
+}
+
+impl Above {
+    /// The factor of a grant in a world of zone level `zone` counted at `counted`, by `tiers`'
+    /// healths; 1 where `counted` is `zone` or above.
+    #[must_use]
+    pub fn factor(&self, zone: ZoneLevel, counted: ZoneLevel, tiers: &MobTiers) -> f64 {
+        if zone <= counted {
+            return 1.0;
+        }
+        let top = zone.get().min(counted.get().saturating_add(self.tiers));
+        let top = ZoneLevel::new(top).unwrap_or(zone);
+        let ratio = tiers.level(top).health / tiers.level(counted).health;
+        ratio.powf(self.exponent).clamp(1.0, self.most)
+    }
 }
 
 /// What a boss's death pays, in kills (tuning.yaml's `xp.boss`).
@@ -2350,6 +2380,19 @@ impl Data {
             let what = "tuning.yaml: mastery.slowdown is under 1";
             return Err(DataError(what.to_owned()));
         }
+        // Difficulty pay never takes from a grant, nor looks past the highest zone level.
+        let above = &tuning.xp.above;
+        if !(above.exponent.is_finite() && above.exponent >= 0.0)
+            || !(above.most.is_finite() && above.most >= 1.0)
+            || above.tiers > ZoneLevel::MAX.get()
+        {
+            let what =
+                "tuning.yaml: xp.above has an exponent under 0, a most under 1 or tiers past 15";
+            return Err(DataError(what.to_owned()));
+        }
+        if let Some(fault) = tuning.xp.rested.fault() {
+            return Err(DataError(format!("tuning.yaml: xp.rested: {fault}")));
+        }
         let gear = &self.loot.gear;
         let stars = [
             ("crafted_stars", gear.crafted_stars),
@@ -3126,6 +3169,16 @@ mod tests {
         let fast = TUNING_YAML.replacen("slowdown: 1 ", "slowdown: 0.5 ", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &fast, TRAPS_YAML).unwrap_err();
         assert_eq!(refused.0, "tuning.yaml: mastery.slowdown is under 1");
+        // Difficulty pay that would take from a grant, a rested step past 10,000 %.
+        let less = TUNING_YAML.replacen("most: 3.0}", "most: 0.5}", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &less, TRAPS_YAML).unwrap_err();
+        assert!(refused.0.starts_with("tuning.yaml: xp.above"), "{refused}");
+        let more = TUNING_YAML.replacen("steps: [200,", "steps: [20000,", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &more, TRAPS_YAML).unwrap_err();
+        assert_eq!(
+            refused.0,
+            "tuning.yaml: xp.rested: a step is not from 0 to 10000"
+        );
         let over = BIOMES_YAML.replacen("recipe: 0.21", "recipe: 1.21", 1);
         let refused = Data::parse(MOBS_YAML, &over, TUNING_YAML, TRAPS_YAML).unwrap_err();
         assert_eq!(

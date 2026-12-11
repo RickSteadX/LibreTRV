@@ -310,6 +310,9 @@ pub struct PlayerSeed {
     /// Modifiers of the day's Daily Bonus ([`crate::stats::Source::DailyBonus`]). None by
     /// [`PlayerSeed::new`].
     pub daily_bonus: Vec<Modifier>,
+    /// The modifier of its rested pool's step ([`crate::stats::Source::Rested`]). None by
+    /// [`PlayerSeed::new`].
+    pub rested: Vec<Modifier>,
     /// The buffs of the primary club's fixtures ([`crate::stats::Source::ClubFixtures`]). None by
     /// [`PlayerSeed::new`].
     pub club_fixtures: Vec<Modifier>,
@@ -379,6 +382,7 @@ impl PlayerSeed {
             chosen: Vec::new(),
             patron: Vec::new(),
             daily_bonus: Vec::new(),
+            rested: Vec::new(),
             club_fixtures: Vec::new(),
             mastery: 0,
             geode_mastery: 0,
@@ -477,6 +481,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_daily_bonus(mut self, daily_bonus: Vec<Modifier>) -> Self {
         self.daily_bonus = daily_bonus;
+        self
+    }
+
+    /// This seed with `rested` (see [`PlayerSeed::rested`]).
+    #[must_use]
+    pub fn with_rested(mut self, rested: Vec<Modifier>) -> Self {
+        self.rested = rested;
         self
     }
 
@@ -3162,6 +3173,7 @@ impl Registry {
         }
         stats.set(crate::stats::Source::Patron, seed.patron);
         stats.set(crate::stats::Source::DailyBonus, seed.daily_bonus);
+        stats.set(crate::stats::Source::Rested, seed.rested);
         stats.set(crate::stats::Source::ClubFixtures, seed.club_fixtures);
         // The gems' Gem Gain from the whole sheet; the own entity carries it (no patch).
         let block = self.class_block(class);

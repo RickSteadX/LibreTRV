@@ -39,7 +39,7 @@ use libretrv_admin::{
 use libretrv_admin::{
     AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
     ClaimsGrantParams, ClubParams, CraftingSkillParams, DailySetParams, GardenAgeParams,
-    GoldenThreadParams, MetricsSetParams, TomeSetParams,
+    GoldenThreadParams, MetricsSetParams, RestedSetParams, TomeSetParams,
 };
 use libretrv_admin::{CurrencyName, PvpOpenParams, StoreGrantParams, WalletGrantParams};
 use libretrv_admin::{ListingStateName, MarketCancelParams, MarketListParams};
@@ -55,9 +55,9 @@ use cli::{
     CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
     GoldenThreadCommand, ImportCommand, IncludeArg, InviteCommand, ItemCommand, LevelCommand,
     ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, MobCommand, ModCommand,
-    MuteChannelArg, OnOff, PuppetCommand, PvpCommand, RedeemCommand, ServerCommand, SignupArg,
-    StoreCommand, TelemetryCommand, TitlesCommand, TomeCommand, TradeCommand, WalletCommand,
-    WorldCommand, XpCommand,
+    MuteChannelArg, OnOff, PuppetCommand, PvpCommand, RedeemCommand, RestedCommand, ServerCommand,
+    SignupArg, StoreCommand, TelemetryCommand, TitlesCommand, TomeCommand, TradeCommand,
+    WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -1168,6 +1168,16 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             auto,
             clear,
         }),
+        Command::Rested(RestedCommand::Show { account }) => Request::RestedSet(RestedSetParams {
+            account,
+            minutes: None,
+        }),
+        Command::Rested(RestedCommand::Set { account, minutes }) => {
+            Request::RestedSet(RestedSetParams {
+                account,
+                minutes: Some(minutes),
+            })
+        }
         Command::Challenge(ChallengeCommand::Show) => Request::ChallengeShow,
         Command::Challenge(ChallengeCommand::Start { key, minutes }) => {
             Request::ChallengeStart(ChallengeStartParams { key, minutes })
@@ -1736,6 +1746,7 @@ fn print_result(
         | Request::BoardsClear(_)
         | Request::DailySet(_)
         | Request::TomeSet(_)
+        | Request::RestedSet(_)
         | Request::ChallengeShow
         | Request::ChallengeStart(_)
         | Request::ChallengeStop

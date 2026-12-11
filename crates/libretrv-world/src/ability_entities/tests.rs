@@ -2458,7 +2458,7 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
     let mut rig = Rig::new(vec![shooter(60.0, 1.0)], vec![bullet(0.25, "")]);
     let class = rig.registry.content().classes.iter().next().unwrap().id;
     // Alice's class is a Novice kill short of level 4 (120), and the mob dies of a hit.
-    let xp = Data::builtin().tuning().xp;
+    let xp = &Data::builtin().tuning().xp;
     let kill = xp.slowed(f64::from(xp.kill[0]));
     let alice = rig.join_seeded(1, |seed| {
         seed.with_progress([(class, Progress::at(3, 120 - kill))].into_iter().collect())

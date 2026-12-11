@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(value(&fields, 3), Some(SVal::F32(5880.5615)));
         assert_eq!(value(&fields, 14), Some(SVal::Int(1)));
         assert_eq!(rated(&events, ALICE), [Pair::new(5880.5615, 5968.936)]);
-        let xp_data = instance.content().data.tuning().xp;
+        let xp_data = instance.content().data.tuning().xp.clone();
         let end = xp_data.slowed(0.03 * 2_907_000.0);
         assert_eq!(gained(&events, alice), [end]);
         assert_eq!(gained(&events, bob), [end]);

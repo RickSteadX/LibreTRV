@@ -156,7 +156,9 @@ loot:
 # Experience (libretrv_world::progress). A kill pays its zone level's `kill` to the killer
 # and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
 # level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that. Each grant is the player's
-# own: times its experience boosts, divided by `slowdown`, rounded, at least 1.
+# own: times its experience boosts, divided by `slowdown`, rounded, at least 1. The 3x stays the regular rate and
+# `above` and `rested` were added (owner 2026-12-11: leveling too sluggish, harder dungeons repulsive, a tame pace
+# with bursts in short sessions; target/agents/notes/progression/xp-revamp.md option R).
 xp:
   slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
   kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0 to 3 (aw) and 5
@@ -168,6 +170,26 @@ xp:
   level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED)
   cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
                         # false is the OBSERVED uncapped quest experience
+  # Difficulty pay (libretrv_world::data::Above, ours): a capped kill, clear or adventure in a world above the
+  # class's zone pays x (mob_tiers.yaml health there / at the class's zone) ^ exponent, the world taken at most
+  # `tiers` zones up, at most `most`. Gear that fits a tier clears its lair in at most 2 times the recommended
+  # tier's time (2.25 a dungeon), so a square root makes each reachable harder tier pay more per hour, never less
+  # (the note's table 3.2: 1.00 to 1.9 at classes 5 to 25); `tiers` and `most` stop a new class leveling on Uber 9.
+  above: {exponent: 0.5, tiers: 3, most: 3.0}
+  # The rested pool (libretrv_world::rested, ours): per account, a burst of Experience Gain at the start of play
+  # that steps down to the regular rate. It holds steps x step_minutes of play (60 minutes), drains only in a world
+  # of no `paused` kind, refills refill_per_hour minutes for each hour away (full after 12 h, two sessions a day
+  # both start full), not while online; a new account starts full. Its step adds to every other Experience Gain
+  # (Patron, potions, XP Day) on every grant but coins and admin grants. It shows as `effect`, unused outside
+  # Snowfest (FACT, the install), renamed by `name` and `description` ({percent} the step's).
+  rested:
+    steps: [200, 167, 133, 100, 67, 33]   # +% Experience Gain, x3 down to x1.33 in even steps, mean +117 %; ours
+    step_minutes: 10                      # ours: six stat updates a session
+    refill_per_hour: 5                    # minutes back for each hour away; ours
+    paused: [hub, geode_hub, tower_lobby, cornerstone, club, vault_club, minigame]   # worlds that pay no play XP; ours
+    effect: effects/event/xmas_club_donation_buff_exp   # FACT: a 0x110 of 7,200 s, the green present icon, stat 21 MultiplySum 0.015
+    name: {en: "Rested"}
+    description: {en: "Bonus experience from time away: +{percent}% Experience Gain now, stepping down every 10 minutes to the regular rate."}
 
 # TRV mastery: a grant of play pays the files' points (meta.binfab's source points
 # times the collectable's multiplier), divided by `slowdown`, rounded, at least 1. An admin's `mastery.grant` is

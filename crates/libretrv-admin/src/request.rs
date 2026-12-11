@@ -96,6 +96,9 @@ pub const LOGIN_DAY_MAX: u32 = 7;
 /// The charge `tome.set` takes at most: the largest tome's fill (FACT, the Nekonomicon's 0x284).
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
+/// The minutes `rested.set` takes at most (ours); trvd holds a pool to its full size.
+pub const RESTED_MINUTES_MAX: u32 = 1_440;
+
 /// The minutes a `challenge.start` run lasts at most: two hours (ours); trvd refuses more.
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
@@ -106,7 +109,7 @@ pub const PVP_KILLS_MAX: u32 = 500;
 pub const PVP_MINUTES_MAX: u32 = 60;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 144] = [
+pub const METHODS: [&str; 145] = [
     "status",
     "server.metrics",
     "server.net",
@@ -178,6 +181,7 @@ pub const METHODS: [&str; 144] = [
     "boards.clear",
     "daily.set",
     "tome.set",
+    "rested.set",
     "challenge.show",
     "challenge.start",
     "challenge.stop",
@@ -615,6 +619,11 @@ pub enum Request {
     /// [`TomeReport`](crate::results::TomeReport).
     #[serde(rename = "tome.set")]
     TomeSet(TomeSetParams),
+    /// `rested.set`: an account's rested pool, its minutes set, shown at once to a player in a
+    /// world; with nothing to set, only shown; returns
+    /// [`RestedReport`](crate::results::RestedReport).
+    #[serde(rename = "rested.set")]
+    RestedSet(RestedSetParams),
     /// `challenge.show`: the hourly challenge's runs now, the next scheduled start and the
     /// rotation; returns [`ChallengeReport`](crate::results::ChallengeReport).
     #[serde(rename = "challenge.show")]
@@ -2113,6 +2122,17 @@ pub struct TomeSetParams {
     pub clear: bool,
 }
 
+/// Parameters of `rested.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestedSetParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The minutes its pool holds, 0 to [`RESTED_MINUTES_MAX`], at most its full size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
 /// Parameters of `adventures.grant` and `adventures.complete`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2893,6 +2913,7 @@ impl Request {
             Self::BoardsClear(_) => "boards.clear",
             Self::DailySet(_) => "daily.set",
             Self::TomeSet(_) => "tome.set",
+            Self::RestedSet(_) => "rested.set",
             Self::ChallengeShow => "challenge.show",
             Self::ChallengeStart(_) => "challenge.start",
             Self::ChallengeStop => "challenge.stop",
@@ -3075,6 +3096,7 @@ impl Request {
             | Self::BoardsClear(_)
             | Self::DailySet(_)
             | Self::TomeSet(_)
+            | Self::RestedSet(_)
             | Self::ChallengeStart(_)
             | Self::ChallengeStop
             | Self::PvpOpen(_)
@@ -3428,6 +3450,11 @@ impl Request {
             {
                 Err(InvalidValue::new(format!(
                     "a charge goes to {TOME_CHARGE_MAX}"
+                )))
+            }
+            Self::RestedSet(params) if params.minutes.is_some_and(|n| n > RESTED_MINUTES_MAX) => {
+                Err(InvalidValue::new(format!(
+                    "minutes go to {RESTED_MINUTES_MAX}"
                 )))
             }
             Self::CollectionGrant(params) | Self::CollectionRemove(params)
@@ -4260,6 +4287,13 @@ mod tests {
                 }),
                 json!({"method": "tome.set", "params": {"account": 3, "charge": 19_500}}),
             ),
+            (
+                Request::RestedSet(RestedSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    minutes: Some(30),
+                }),
+                json!({"method": "rested.set", "params": {"account": 3, "minutes": 30}}),
+            ),
             (Request::ChallengeShow, json!({"method": "challenge.show"})),
             (
                 Request::ChallengeStart(ChallengeStartParams {
@@ -4802,6 +4836,7 @@ mod tests {
             "boards.clear",
             "daily.set",
             "tome.set",
+            "rested.set",
             "challenge.start",
             "challenge.stop",
             "pvp.open",

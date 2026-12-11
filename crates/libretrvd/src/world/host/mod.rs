@@ -188,6 +188,7 @@ mod pvp;
 mod referrals;
 pub(crate) use pvp::{MatchSetup, OpenMatch, PvpRefusal};
 mod renames;
+mod rested;
 mod star_bar;
 mod starter;
 mod subclass;
@@ -1174,6 +1175,8 @@ struct Member {
     star_bar: Option<star_bar::StarBar>,
     /// The weekday its Daily Bonus is of (`daily_bonus`).
     bonus_day: i64,
+    /// Its account's rested pool (`rested`).
+    rested: rested::Pool,
     /// Its tome bars, as the store keeps them (`tomes::TOMES_KEY`), in this week; `None` when the
     /// stored ones did not read, its chests then charging nothing.
     tomes: Option<protocol::Tomes>,
@@ -2376,6 +2379,9 @@ impl WorldHost {
         self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
         let bonus_day = self.bonus_day();
+        let login = join.started.map(lootbox::login_ms);
+        let at = (join.account, join.world);
+        let (rested, rested_stats) = self.rested_at_join(store, at, login, Instant::now());
         let club_buffs = self.club_buffs_for(join.account, join.world);
         let club_worn = self.club_worn_for(join.account, join.world);
         let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
@@ -2388,6 +2394,7 @@ impl WorldHost {
             .with_privilege(privilege)
             .with_patron(self.patron_stats(patron.is_some()))
             .with_daily_bonus(self.daily_bonus_stats(bonus_day, patron.is_some()))
+            .with_rested(rested_stats)
             .with_club_fixtures(club_buffs.clone())
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
@@ -2453,7 +2460,7 @@ impl WorldHost {
                 streamed: 0,
                 held_back: 0,
                 seat: join.seat,
-                login: join.started.map(lootbox::login_ms),
+                login,
                 told_yaw: None,
                 told_velocity: None,
                 transform_at: None,
@@ -2510,6 +2517,7 @@ impl WorldHost {
                 chaos_factor,
                 star_bar,
                 bonus_day,
+                rested,
                 tomes,
                 challenger,
                 adventurer,
@@ -2586,6 +2594,7 @@ impl WorldHost {
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
+        direct.extend(self.show_rested_at_join(join.session, now));
         // The season's and the events' effects (`calendar`).
         direct.extend(self.calendar_effects(join.session, now));
         // Its zone's player effects (`libretrv_world::zone_effects`).
@@ -4035,6 +4044,7 @@ impl WorldHost {
         self.route(ended, None);
         self.keep_boosts(store, session, Instant::now());
         self.keep_bait(store, session, Instant::now());
+        self.keep_rested(store, session, Instant::now());
         self.keep_flask(store, session);
         self.minigame_left(session);
         self.pvp_left(session);
@@ -5281,7 +5291,8 @@ impl WorldHost {
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
     /// ([`Registry::open_next_portals`]), the Patrons that ended end
-    /// ([`WorldHost::expire_patrons`]), the Marketplace slots of a listing that ended are told
+    /// ([`WorldHost::expire_patrons`]), the rested pools drain ([`WorldHost::follow_rested`]), the
+    /// Marketplace slots of a listing that ended are told
     /// again ([`WorldHost::follow_listings`]), the Star Bars whose day ended start anew
     /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs
     /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
@@ -5325,6 +5336,7 @@ impl WorldHost {
         self.pay_badges(store);
         self.pay_contests(store, now);
         self.expire_patrons(store, now);
+        self.follow_rested(store, now);
         self.follow_listings(store, now);
         self.follow_calendar(now);
         self.invade(now);
