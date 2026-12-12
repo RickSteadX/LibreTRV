@@ -93,6 +93,7 @@ pub(crate) fn setup(
         config,
         generator: Box::new(adventure.pooled(terrain)),
         initial_objects: Vec::new(),
+        geode: None,
     })
 }
 
@@ -372,8 +373,16 @@ impl WorldHost {
             Some(world) if self.registry.delve(world).is_some() => Destination::Delve(world),
             Some(world) => Destination::World(world),
             None => {
-                let hub = here.and_then(|here| self.registry.delve(here)?.order().hub);
-                hub.map_or(Destination::Hub, Destination::World)
+                let kind = here
+                    .and_then(|here| self.registry.instance(here))
+                    .map(|i| i.kind());
+                let cave = kind.map(crate::world::host::geode::exits::death_target);
+                if let Some(crate::world::host::geode::Route::Handled(out)) = cave {
+                    out
+                } else {
+                    let hub = here.and_then(|here| self.registry.delve(here)?.order().hub);
+                    hub.map_or(Destination::Hub, Destination::World)
+                }
             }
         };
         if !self.take_trip(to, destination) {

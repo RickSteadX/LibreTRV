@@ -413,18 +413,17 @@ impl Instance {
     /// births' places before any), and their standing casts: what its join's
     /// [`Instance::show_mobs`] then shows it. It was told of no cast before, though its session
     /// was here once.
-    pub(crate) fn sight_at_join(&mut self, session: SessionId) {
+    pub(crate) fn sight_at_join(&mut self, session: SessionId) -> Vec<Outgoing> {
         for told in self.sim.ents.told.values_mut() {
             told.retain(|&other| other != session);
         }
         if self.sim.sights.columns.is_some() {
             let now = self.last_tick.unwrap_or_else(Instant::now);
-            self.join_columns(session, now);
-            return;
+            return self.join_columns(session, now);
         }
         let sim = &self.sim;
         let (Some((enter, _)), Some(player)) = (sim.sights.band, sim.players.get(&session)) else {
-            return;
+            return Vec::new();
         };
         let feet = player.position.to_array();
         let near: Vec<EntityId> = (sim.ents.brain.iter())
@@ -441,6 +440,7 @@ impl Instance {
             self.sim.sights.admit(session, mob);
             self.sim.tell_casts(session, mob);
         }
+        Vec::new()
     }
 
     /// The standing casts of the mob `mob` that the player of `session` is told of, as it is

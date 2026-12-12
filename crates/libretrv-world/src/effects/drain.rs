@@ -3,10 +3,13 @@
 //! nothing, with f5 when its holder's whole energy is under 1 (a holder not a player's has none,
 //! INFERRED); else, unless its holder is tagged [`NO_DRAIN`], a minion or a body loses f2 + f7 ×
 //! its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its
-//! whole most energy, set into debt and told to it ([`crate::energy`]). Readiness keeps a health
-//! drain off any other holder ([`libretrv_content::tables::Drain::takes_health`]), but a heal's (f2
-//! and f7 neither above 0), which any holder takes as a heal by the drain's caster ([`Sim::heal`];
-//! ours that it is told as one).
+//! whole most energy, set into debt and told to it ([`crate::energy`]). An explorer player
+//! ([`crate::geode::explorer`]) loses f2 + f7 × its most G.A.S. too, the battery's tier drains
+//! (FACT the install's `cave_damage_*`): queued for the cave's tick, which takes it and tells it
+//! ([`crate::geode::drain`]). Readiness keeps a health drain off any other holder
+//! ([`libretrv_content::tables::Drain::takes_health`]), but a heal's (f2 and f7 neither above 0),
+//! which any holder takes as a heal by the drain's caster ([`Sim::heal`]; ours that it is told as
+//! one).
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +44,8 @@ impl Sim {
         // A holder with vitals that is no player and no mob: a minion or a body.
         let most = self.ents.vitals.get(&holder).map(|vitals| vitals.max);
         let body = session.is_none() && !self.ents.brain.contains_key(&holder);
+        let player = session.and_then(|session| self.players.get(&session));
+        let explores = player.is_some_and(|player| player.explorer.is_some());
         if drain.heals() {
             let heal = HealingParameters {
                 health_share: -drain.health_share,
@@ -50,6 +55,8 @@ impl Sim {
             events.extend(self.heal(holder, caster, &heal, now));
         } else if let Some(most) = most.filter(|_| body) {
             events.extend(self.drain_minion(holder, drain.taken(most), now));
+        } else if let Some(most) = most.filter(|_| drain.takes_health() && explores) {
+            self.effects.drained.push((holder, drain.taken(most)));
         }
         if let (Some(session), Some(whole)) = (session, whole)
             && let Some(player) = self

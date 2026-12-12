@@ -1395,12 +1395,21 @@ pub enum WorldEvent {
         rarity: i64,
     },
     /// A player's energy was set to a new whole number ([`crate::energy`]): `SetCombatEnergyLocal
-    /// (int)` to its owner (FACT `FUN_1408c2030`, mode 1).
+    /// (int)` to its owner (FACT `FUN_1408c2030`, mode 1), or `SetNChargeLocal (int)` while its
+    /// energy is N-Charge (hotbar mode 3, [`crate::energy::EnergyStats::routed`]).
     EnergySet {
         /// The player entity.
         player: EntityId,
         /// Its energy now, the whole number.
         energy: i32,
+    },
+    /// A player's N-Charge was set to a new whole number by a cave's own change
+    /// ([`crate::geode::ncharge`]): `SetNChargeLocal (int)` to its owner (FACT `FUN_1408c2470`).
+    NChargeSet {
+        /// The player entity.
+        player: EntityId,
+        /// Its N-Charge now, the whole number.
+        ncharge: i32,
     },
     /// A heal with s1.f8 forgot a player's last death save (`Sim::rearm_save`): its 0x02 f11 at
     /// −10, to its owner (FACT `FUN_1408c1be0`; OBSERVED hub-world, after each of 7 automatic
@@ -1844,6 +1853,16 @@ pub enum WorldEvent {
     },
     /// A delve's own wire item ([`crate::delves::events`]).
     Delve(crate::delves::events::DelveEvent),
+    /// A cave explorer's own wire item ([`crate::geode::explorer`], G2a).
+    Explorer(crate::geode::explorer::ExplorerEvent),
+    /// A cave claim's own update, for trvd's tome bars ([`crate::geode::gather`], G5).
+    Gather(crate::geode::gather::GatherEvent),
+    /// A cave hazard's own wire item: a blastflower's trigger, a cloud's energy loss, a flower's
+    /// health ([`crate::geode::flowers::HazardEvent`]).
+    Hazard(crate::geode::flowers::HazardEvent),
+    /// A suit loadout's own update: a rebind's answer, a Space Expander's slot
+    /// ([`crate::geode::loadout`], G8a).
+    Loadout(crate::geode::loadout::LoadoutEvent),
 }
 
 /// An event for one session.

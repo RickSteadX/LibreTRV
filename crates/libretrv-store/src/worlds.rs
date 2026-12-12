@@ -52,6 +52,10 @@ text_enum! {
         /// One run of the Delves (world kind 17 on the wire), made for its party or its public
         /// group and gone with its rows when it ends, as a run's world ([`Worlds::delete`]).
         Delve => "delve",
+        /// One instance of a Geode cave (world kind 16 on the wire), its letter in its name
+        /// (`geode_cave_<x>-<n>`), made when a cave portal finds none to join and gone with its rows
+        /// once it ends empty, as a delve's world ([`Worlds::delete`]).
+        GeodeCave => "geode_cave",
     }
 }
 
@@ -634,7 +638,7 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's, a delve's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
+    /// Deletes `world`, a run's, a delve's, a geode cave's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
     /// world that has expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
     /// Shadow Tower's lobby, the geode hub, a cornerstone world and a club's world are refused:
@@ -646,6 +650,7 @@ impl Worlds<'_> {
             row.kind,
             WorldKind::Run
                 | WorldKind::Delve
+                | WorldKind::GeodeCave
                 | WorldKind::Minigame
                 | WorldKind::Hub
                 | WorldKind::Adventure

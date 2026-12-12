@@ -963,6 +963,13 @@ async fn net_event(
             return Ok(());
         }
     };
+    // A cave's calls and the geode owners' events go to their owners first (`host::geode`).
+    if entry.joined
+        && let Some(call) = geode_call(player, &event)
+        && geode_event(player, call).await
+    {
+        return Ok(());
+    }
     if let Some(consumed) = consumed_item(&event) {
         consume_event(player, entry, consumed, &name).await;
         return Ok(());
@@ -1263,6 +1270,7 @@ async fn net_event(
             }
             Ok(())
         }
+        net_event::RESET_UPGRADE_SLOT if foreign_reset(&event, player.entity) => Ok(()),
         net_event::RESET_UPGRADE_SLOT
             if entry.joined
                 && event.event_constant == Some(net_event::UPGRADE_SLOT_COMPONENT_ID) =>
@@ -1641,7 +1649,15 @@ async fn actions_due(
         teleported(player, to);
     }
     if entry.actions.take_recall() {
-        to_hub(player, "the recall").await;
+        let world = &player.instance.world;
+        match host::geode::exits::recall_target(world.kind, player.account, world.id) {
+            host::geode::Route::Handled(destination) => {
+                info!(account = %player.account, "the recall to a cave's destination");
+                let _ =
+                    crate::travel::change_world(player.shared, &player.login, destination).await;
+            }
+            host::geode::Route::NotHandled => to_hub(player, "the recall").await,
+        }
     }
     if let Some(target) = entry.actions.take_revive() {
         let session = player.session;
@@ -1735,7 +1751,8 @@ async fn movement(
             trace!("the world host is gone; the load not told");
         }
     }
-    if let Some(answer) = entry.actions.landed(player.entity.0, update.velocity) {
+    let cave = player.instance.world.kind == libretrv_store::WorldKind::GeodeCave;
+    if let Some(answer) = entry.actions.landed(player.entity.0, update.velocity, cave) {
         let own = entry
             .actions
             .carry_out(
@@ -2608,6 +2625,16 @@ async fn forge_event(
     }
     let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
     let Some(request) = upgrade_item(name, &params) else {
+        // A module's or a companion's upgrade at a hub station (`host::upgrades`).
+        if let Some(request) = module_upgrade(name, &params) {
+            let upgrade = store.call_world(move |store, world| {
+                let now = std::time::Instant::now();
+                host::upgrades::module_upgrade(world, store, session, &request, now)
+            });
+            if matches!(upgrade.await, Ok(host::geode::Route::Handled(()))) {
+                return;
+            }
+        }
         note_event(entry, name, "a forge event in another layout; ignored");
         return;
     };
@@ -2705,6 +2732,80 @@ fn upgrade_item(name: &str, params: &[net_event::Param]) -> Option<host::Upgrade
         booster: text_param(booster)?,
         arg: arg.as_i64()?,
     })
+}
+
+/// The request of a station's `UpgradeItem (int slot, int container, string node, i64 station)`,
+/// a module's or a companion's (modules-suit §8, [`host::upgrades`]).
+fn module_upgrade(
+    name: &str,
+    params: &[net_event::Param],
+) -> Option<host::upgrades::ModuleUpgrade> {
+    let [slot, container, node, station] = params else {
+        return None;
+    };
+    (name == net_event::UPGRADE_ITEM).then_some(())?;
+    Some(host::upgrades::ModuleUpgrade {
+        slot: slot.as_i64()?,
+        container: container.as_i64()?,
+        node: text_param(node)?,
+        station: station.as_i64()?,
+    })
+}
+
+/// What of `event` a geode owner may take ([`host::geode::Call`]): in a cave, an item RPC on one
+/// of the cave's components; anywhere, one of the events `host::geode` routes.
+fn geode_call(player: &Player<'_>, event: &wire::WorldNetEvent) -> Option<host::geode::Call> {
+    let in_cave = player.instance.world.kind == libretrv_store::WorldKind::GeodeCave;
+    if event.event_name == net_event::RECEIVE_ITEM_RPC_FROM_CLIENT {
+        if !in_cave {
+            return None;
+        }
+        let params = net_event::parse_params(&event.params.bytes).ok()?;
+        let [item, rpc, component, _, payload, ..] = params.as_slice() else {
+            return None;
+        };
+        let component = u32::try_from(component.as_i64()?).ok()?;
+        if !host::geode::routes_rpc(component) {
+            return None;
+        }
+        let payload = payload.as_text()?;
+        let values = net_event::parse_params(payload.strip_suffix(&[0x00]).unwrap_or(payload));
+        return Some(host::geode::Call {
+            name: String::from_utf8_lossy(rpc.as_text()?).into_owned(),
+            component: Some(component),
+            item: Some(item.as_i64()?),
+            params: values.ok()?,
+            in_cave,
+        });
+    }
+    if !host::geode::routes_event(&event.event_name) {
+        return None;
+    }
+    if foreign_reset(event, player.entity) {
+        return None;
+    }
+    Some(host::geode::Call {
+        name: event.event_name.clone(),
+        component: event.event_constant,
+        item: None,
+        params: net_event::parse_params(&event.params.bytes).ok()?,
+        in_cave,
+    })
+}
+
+/// Whether `event` is a `ResetUpgradeSlot` naming another entity than `own`, which a client sends
+/// while it sees that player's upgrade slot set (OBSERVED modules-suit §8): never answered, the
+/// own slot's alone being cleared (`host::upgrades`).
+pub(super) fn foreign_reset(event: &wire::WorldNetEvent, own: EntityId) -> bool {
+    event.event_name == net_event::RESET_UPGRADE_SLOT && event.entity_id != own.0
+}
+
+/// `call` to its geode owner, on the world host: whether one served it.
+async fn geode_event(player: &Player<'_>, call: host::geode::Call) -> bool {
+    let session = player.session;
+    let routed = (player.instance.host)
+        .call_world(move |store, world| world.geode_call(store, session, &call));
+    matches!(routed.await, Ok(host::geode::Route::Handled(())))
 }
 
 /// A cornerstone slot event ([`net_event::slot_event`]), carried out by the world host.

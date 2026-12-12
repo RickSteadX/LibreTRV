@@ -23,7 +23,7 @@ use super::claims::Gave;
 use super::wallet::GiveError;
 use super::{Delivery, WorldHost, wallet};
 use crate::protocol::{self, Tomes};
-use crate::world::content::{PlayerProfile, PurchaseRefusal};
+use crate::world::content::{Claiming, PlayerProfile, PurchaseRefusal};
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's tome bars.
 pub(super) const TOMES_KEY: &str = "tomes";
@@ -212,6 +212,63 @@ impl WorldHost {
         let def = content.items.get(path)?.tome.clone()?;
         content.claims.get(&def.reward)?;
         Some(def)
+    }
+
+    /// `charge` of tome charge from a cave claim of `session`'s player (G5, `geode::gather`): to
+    /// the tome on its bar unless it sleeps, which costs the charge and tells `TomeXPNag`; a full
+    /// tome pays its claim (`ApplyLootEffects (false)` first), the charge past its cap kept.
+    /// Returns the frame's messages before the claim's own update and the deltas that update
+    /// carries (0x66, then the fill's 0x2E8).
+    pub(super) fn cave_tome(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        charge: u32,
+    ) -> (Vec<RawMessage>, Vec<libretrv_entity::Delta>) {
+        let (mut before, mut deltas) = (Vec::new(), Vec::new());
+        let Some(member) = self.members.get(&session) else {
+            return (before, deltas);
+        };
+        let (account, own) = (member.account, member.entity.0);
+        let Some(mut tomes) = member.tomes.clone().map(|tomes| tomes.on(self.tome_week())) else {
+            return (before, deltas);
+        };
+        let Some(bar) = self.tome_on_bar(session).filter(|_| charge > 0) else {
+            return (before, deltas);
+        };
+        if bar.asleep {
+            before.push(protocol::tome_nag(own));
+            return (before, deltas);
+        }
+        bar.add(&mut tomes, charge);
+        let mut claims = None;
+        match bar.filled(&tomes) {
+            Some(fill) => {
+                let mark = serde_json::to_value(&fill.after).unwrap_or_default();
+                let marks = [(TOMES_KEY, &mark)];
+                let keys = [fill.claim];
+                match self.give_claim(store, account, &keys, Claiming::Items, &marks) {
+                    Ok(gave) => {
+                        before.push(protocol::tome_filled(own, false));
+                        before.extend(gave.update);
+                        claims = gave.added;
+                        tomes = fill.after;
+                    }
+                    Err(error) => warn!(?error, "a cave's tome fill not given; it waits"),
+                }
+            }
+            None => {
+                let value = serde_json::to_value(&tomes).unwrap_or_default();
+                let stored = store.profile().set_extras(account, &[(TOMES_KEY, &value)]);
+                if let Err(error) = stored {
+                    warn!(%error, "a player's tome bars not stored");
+                    return (before, deltas);
+                }
+            }
+        }
+        deltas.extend(self.keep_tomes(session, tomes));
+        deltas.extend(claims);
+        (before, deltas)
     }
 
     /// Keeps `tomes` as `session`'s player's and returns the 0x66 delta of what changed.

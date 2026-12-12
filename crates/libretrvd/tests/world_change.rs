@@ -611,9 +611,17 @@ const GEODE_GROUND: usize = 40;
 /// The entity id of the made-up geode hub's hub portal.
 const GEODE_PORTAL: u64 = 6_000_001;
 
+/// The entity ids of the geode hub's three cave portals, type 22 (OBSERVED: the official hub's,
+/// in its Mining Facility; plan G0).
+const CAVE_PORTALS: [u64; 3] = [54, 60, 117];
+
+/// The cave portals' type (plan G1, `DISCOVERY_PORTAL`).
+const CAVE_PORTAL: i64 = 22;
+
 /// A made-up geode hub, as `world.geode_hub` loads one: an entry of ground columns at
 /// [`GEODE_GROUND`] around the origin, with its hub portal, a whole (form-B) spawn whose placed
-/// object data names the hub (type 4, hub -1), built with `hub`'s players.
+/// object data names the hub (type 4, hub -1), and its three cave portals (type 22), built with
+/// `hub`'s players.
 fn made_up_geode_hub(dir: &std::path::Path, hub: &libretrvd::HubEntry) -> libretrvd::GeodeHub {
     use libretrv_content::tables::{HUB_PORTAL, PLACED_OBJECT_COMPONENT};
     use libretrv_entity::{Body, EntityBuilder, Val};
@@ -624,18 +632,23 @@ fn made_up_geode_hub(dir: &std::path::Path, hub: &libretrvd::HubEntry) -> libret
         .flat_map(|x| [-32, -16, 0, 16].map(|z| (x, z)))
         .map(|(x, z)| libretrvd::protocol::map_column(x, z, blob.clone(), None, true))
         .collect();
-    let mut placed = Body::new(PLACED_OBJECT_COMPONENT).unwrap();
-    placed.set_in(1, 0, Val::Int(HUB_PORTAL)).unwrap();
-    placed.set_in(1, 28, Val::Int(-1)).unwrap();
-    let mut portal = EntityBuilder::new(0x4E, i64::try_from(GEODE_PORTAL).unwrap());
-    portal.push(&placed);
-    let spawn = wire::WorldSpawnEntity {
-        entity_id: Some(GEODE_PORTAL),
-        entity: portal.assemble().into(),
-        ..Default::default()
+    let portal = |id: u64, kind: i64| {
+        let mut placed = Body::new(PLACED_OBJECT_COMPONENT).unwrap();
+        placed.set_in(1, 0, Val::Int(kind)).unwrap();
+        placed.set_in(1, 28, Val::Int(-1)).unwrap();
+        let mut portal = EntityBuilder::new(0x4E, i64::try_from(id).unwrap());
+        portal.push(&placed);
+        let spawn = wire::WorldSpawnEntity {
+            entity_id: Some(id),
+            entity: portal.assemble().into(),
+            ..Default::default()
+        };
+        spawn.to_raw()
     };
+    let mut spawns = vec![portal(GEODE_PORTAL, HUB_PORTAL)];
+    spawns.extend(CAVE_PORTALS.map(|id| portal(id, CAVE_PORTAL)));
     let path = dir.join("geode.world-shared.jsonl");
-    write_shared_entry_spawns(&path, &columns, &[spawn.to_raw()]);
+    write_shared_entry_spawns(&path, &columns, &spawns);
     let captured = libretrvd::world::content::CapturedEntryContent::load(&path).unwrap();
     libretrvd::GeodeHub {
         entry: Arc::new(hub.sibling(&captured).unwrap()),
@@ -715,10 +728,93 @@ async fn the_atlas_geode_item_takes_a_player_to_the_geode_hub_trvd_serves_and_it
     );
     loaded(&mut player).await;
 
+    // Its cave portals are cancelled, world.geode_caves being off (on, they lead into the caves:
+    // the test below).
+    for (counter, id) in (2..).zip(CAVE_PORTALS) {
+        player
+            .begin_interaction(i64::try_from(id).unwrap(), counter, "")
+            .await
+            .unwrap();
+        let cancel = |event: &Event| matches!(event, Event::NetEvent { name: Some(name), .. } if name == "CancelInteractionRPC");
+        assert!(player.wait_for_event(CHANGE, cancel).await.is_ok(), "{id}");
+    }
+
     // Its captured hub portal takes the player back to the hub.
     let portal = i64::try_from(GEODE_PORTAL).unwrap();
     player.begin_interaction(portal, 1, "").await.unwrap();
     follow_change(&mut player, 10, 10, "").await;
     assert_eq!(player.world_id(), hub);
     player.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_geode_hub_cave_portal_takes_a_player_into_its_cave_once_caves_are_on() {
+    let glyph = 900_000_000_000_807;
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = |event: &Event| matches!(event, Event::NetEvent { name: Some(name), .. } if name == "CancelInteractionRPC");
+    let portal = i64::try_from(CAVE_PORTALS[0]).unwrap();
+    for kits in [None, Some(Arc::default())] {
+        let archive = kits.is_some();
+        let hub = synthetic_entry();
+        let harness = Harness::start_with(Options {
+            content: Some(Arc::clone(&hub)),
+            geode_hub: Some(made_up_geode_hub(dir.path(), &hub)),
+            geode_caves: true,
+            cave_kits: kits,
+            ..Options::default()
+        })
+        .await;
+        harness.allow_and_skip(glyph, "Geodian").await;
+        let mut player = login(&harness, glyph).await;
+        player.join_geode_hub().await.unwrap();
+        follow_geode(&mut player).await;
+        player.begin_interaction(portal, 2, "").await.unwrap();
+        if !archive {
+            // No archive: refused at the portal (NoArchive), no transfer.
+            assert!(player.wait_for_event(CHANGE, cancel).await.is_ok());
+            player.close().await;
+            continue;
+        }
+        // Into cave a: WORLD_TRANSFER {1: 1, 2: 1, 3: 10, 4: 16, 6: geode_cave_a}, a kind-16 world.
+        let transfer = player
+            .wait_for_event(CHANGE, |event| matches!(event, Event::WorldTransfer { .. }))
+            .await
+            .unwrap();
+        let expected = Event::WorldTransfer {
+            from_kind: Some(10),
+            to_kind: Some(16),
+            hub: Some(libretrvd::protocol::TRANSFER_GEODE_HUB),
+            portal_key: "geode_cave_a".to_owned(),
+        };
+        assert_eq!(transfer, expected);
+        let changed = player
+            .wait_for_event(CHANGE, |event| matches!(event, Event::WorldChanged { .. }))
+            .await
+            .unwrap();
+        assert!(matches!(
+            changed,
+            Event::WorldChanged {
+                world_kind: Some(16),
+                ..
+            }
+        ));
+        player.login().await.unwrap();
+        assert_eq!(player.world_kind(), Some(16));
+        let at = player.own_position().unwrap();
+        assert!(
+            (at.x - 32.5).abs() < 0.01 && (at.z - 31.5).abs() < 0.01,
+            "{at:?}"
+        );
+        player.close().await;
+    }
+}
+
+/// Follows a join of the geode hub through its transfer and login.
+async fn follow_geode(player: &mut Session) {
+    let transfer = |event: &Event| matches!(event, Event::WorldTransfer { .. });
+    player.wait_for_event(CHANGE, transfer).await.unwrap();
+    let changed = |event: &Event| matches!(event, Event::WorldChanged { .. });
+    player.wait_for_event(CHANGE, changed).await.unwrap();
+    player.login().await.unwrap();
+    loaded(player).await;
 }

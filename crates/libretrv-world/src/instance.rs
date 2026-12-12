@@ -192,6 +192,8 @@ pub struct InstanceSetup {
     /// Objects of the server, outside the guard, placed when the world loads holding no placed
     /// object (at its first load, after a reset) and placed anew by a reset of the loaded world.
     pub initial_objects: Vec<crate::objects::ObjectSpec>,
+    /// A cave's world's cave ([`crate::geode`]), which the instance keeps; `None` for any other.
+    pub geode: Option<Box<crate::geode::Cave>>,
 }
 
 impl fmt::Debug for InstanceSetup {
@@ -201,6 +203,7 @@ impl fmt::Debug for InstanceSetup {
             .field("generator", &self.generator.profile_id())
             .field("initial_protection", &self.initial_protection)
             .field("initial_objects", &self.initial_objects.len())
+            .field("geode", &self.geode.as_ref().map(|cave| cave.letter))
             .finish()
     }
 }
@@ -374,6 +377,9 @@ pub(crate) struct Player {
     pub(crate) footing: crate::void_rescue::Footing,
     /// The zone whose player effects it wears ([`crate::zone_effects`]): none at its join.
     pub(crate) zone_worn: crate::zone_effects::Worn,
+    /// Its explorer state in a world of `explorer.yaml worlds` ([`crate::geode::explorer`]):
+    /// none at its join, until the cave's join hook makes it one.
+    pub(crate) explorer: Option<crate::geode::explorer::Explorer>,
 }
 
 impl Player {
@@ -423,9 +429,17 @@ impl Player {
         energy
     }
 
-    /// The stats its energy follows, stats 3 and 5 of its sheet, which the energy's sets take.
+    /// The stats its energy follows, which the energy's sets take: stats 3 and 5 of its sheet,
+    /// or N-Charge's 42 and 43 in its hotbar's mode 3 while it explores
+    /// ([`EnergyStats::routed`]).
     pub(crate) fn energy_stats(&self) -> EnergyStats {
-        EnergyStats::of(&self.stats)
+        EnergyStats::routed(&self.stats, self.mode)
+    }
+
+    /// Its energy and N-Charge as they stand, for a look that changes nothing
+    /// ([`crate::geode::ncharge::current`]).
+    pub(crate) fn energy_held(&self) -> &Energy {
+        &self.energy
     }
 
     /// Its cooldowns ([`crate::cooldowns`]), which an effect's CanApply reads too
@@ -696,6 +710,8 @@ pub struct Instance {
     club: Option<ClubWorld>,
     /// A delve's world's run ([`crate::delves`]); `None` in any other world.
     pub(crate) delve: Option<Box<crate::delves::Delve>>,
+    /// A cave's world's cave ([`crate::geode`]); `None` in any other world.
+    pub(crate) geode: Option<Box<crate::geode::Cave>>,
     /// A club's world's garden (crate::club_garden).
     club_garden: crate::club_garden::ClubGarden,
     /// What a move below the world does ([`crate::void_rescue`]).
@@ -954,6 +970,7 @@ impl Instance {
             turf,
             waders: crate::liquids::Waders::default(),
             delve: None,
+            geode: None,
         })
     }
 
@@ -988,6 +1005,16 @@ impl Instance {
     /// A delve's world's run, to change.
     pub fn delve_mut(&mut self) -> Option<&mut crate::delves::Delve> {
         self.delve.as_deref_mut()
+    }
+
+    /// A cave's world's cave, `None` in any other world.
+    pub fn geode(&self) -> Option<&crate::geode::Cave> {
+        self.geode.as_deref()
+    }
+
+    /// A cave's world's cave, to change.
+    pub fn geode_mut(&mut self) -> Option<&mut crate::geode::Cave> {
+        self.geode.as_deref_mut()
     }
 
     pub(crate) fn set_club(&mut self, club: Option<ClubWorld>) {
@@ -1335,7 +1362,9 @@ impl Instance {
             bodies.retain(|&(at, _)| at != index);
             bodies.push((index, Arc::clone(body)));
         }
-        let encoded = terrain.encode_column_with(origin, open, baked, &bodies);
+        // A cave's restores to come (crate::geode::clouds, crate::converters).
+        let scheduled = self.scheduled_in(origin);
+        let encoded = terrain.encode_column_with(origin, open, baked, (&bodies, &scheduled));
         Some(encoded.map(|mut column| {
             if let Some(plot) = lot {
                 (column.owner, column.apply_owner) = (Some(plot.id.0), true);
@@ -1715,6 +1744,7 @@ impl Instance {
             landing: Vec::new(),
             footing: crate::void_rescue::Footing::default(),
             zone_worn: crate::zone_effects::Worn::default(),
+            explorer: None,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1756,7 +1786,7 @@ impl Instance {
         );
         let (account, at) = (player.account, player.position.to_array());
         self.sim.add_player(session, player, vitals);
-        self.sight_at_join(session);
+        events.extend(self.sight_at_join(session));
         self.rejoin_vaults(session);
         events.extend(self.explore(session, account, at, true));
         if arrival.columns && self.keeps_views() {

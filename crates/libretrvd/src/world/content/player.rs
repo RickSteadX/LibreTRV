@@ -64,6 +64,9 @@ pub struct PlayerProfile {
     /// Its stats, as libretrv-world keeps them (`libretrv_world::Registry::stats`); `None` gives the
     /// builder's base stats with no modifier.
     pub stats: Option<StatSheet>,
+    /// Its own entity's explorer parts in a cave (`libretrv_world::geode::explorer::own_parts`;
+    /// `crate::world::host::geode::explorer::dress`); `None` elsewhere.
+    pub explorer: Option<libretrv_world::geode::explorer::OwnParts>,
     /// The slot types whose class inventory piece it unbound (`libretrv_world::Registry::unequip`),
     /// which its equipment leaves unbound.
     pub unbound: BTreeSet<i64>,
@@ -433,6 +436,7 @@ impl PlayerProfile {
             emblems: Default::default(),
             inventory: Inventory::new(),
             stats: None,
+            explorer: None,
             unbound: BTreeSet::new(),
             styles: BTreeMap::new(),
             ally_looks: BTreeMap::new(),
@@ -893,6 +897,16 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_stats(mut self, stats: Option<StatSheet>) -> Self {
         self.stats = stats;
+        self
+    }
+
+    /// This profile with `explorer`'s parts (see [`PlayerProfile::explorer`]).
+    #[must_use]
+    pub fn with_explorer(
+        mut self,
+        explorer: Option<libretrv_world::geode::explorer::OwnParts>,
+    ) -> Self {
+        self.explorer = explorer;
         self
     }
 

@@ -547,6 +547,10 @@ pub struct WorldConfig {
     /// Checked at start.
     #[serde(default)]
     pub delve_rooms: Option<PathBuf>,
+    /// Whether the geode hub's cave portals open caves (`crate::world::host::geode`): off, the
+    /// default, while the caves are built; their kits come from `dungeon_archive`.
+    #[serde(default)]
+    pub geode_caves: bool,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]

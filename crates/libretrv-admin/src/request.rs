@@ -3286,10 +3286,11 @@ impl Request {
                         | WorldKind::SkyRealm
                         | WorldKind::GeodeHub
                         | WorldKind::Tutorial
+                        | WorldKind::GeodeCave
                 ) =>
             {
                 Err(InvalidValue::new(
-                    "run, tower_lobby, club, sky_realm, geode_hub and tutorial worlds are trvd's own",
+                    "run, tower_lobby, club, sky_realm, geode_hub, tutorial and geode_cave worlds are trvd's own",
                 ))
             }
             Self::WorldCreate(params) => match (&params.name, params.tier) {

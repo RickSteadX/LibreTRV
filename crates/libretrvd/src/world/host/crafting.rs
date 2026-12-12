@@ -42,13 +42,17 @@ use crate::world::content::EventSchedule;
 pub(crate) const CRAFTING_KEY: &str = "crafting";
 
 /// The forges whose windows trvd serves, besides the [`DECONSTRUCTORS`]: the Forge, Chaos Forge,
-/// Enchanted Forge and Gem Forge. Any other upgrade station's interaction stays cancelled (ours:
-/// the Ring Polisher's, Companion and Module Forges' operations are other systems).
-const FORGES: [i64; 4] = [
+/// Enchanted Forge and Gem Forge, and the geode hub's Companion Trainer and Module Forge, whose
+/// upgrades are `super::upgrades`' (OBSERVED: the Module Forge's interaction got no answer). Any
+/// other upgrade station's interaction stays cancelled (ours: the Ring Polisher's operations are
+/// another system).
+const FORGES: [i64; 6] = [
     upgrade_station::FORGE,
     upgrade_station::CHAOS_FORGE,
     upgrade_station::ADVANCED_FORGE,
     upgrade_station::GEM_FORGE,
+    upgrade_station::COMPANION_FORGE,
+    upgrade_station::MODULE_UPGRADER,
 ];
 
 /// The stations whose window is the Loot Collector's: the Loot Collector, the Forever Home Finder

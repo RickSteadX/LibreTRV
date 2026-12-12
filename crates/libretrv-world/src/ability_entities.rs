@@ -2720,6 +2720,16 @@ impl Sim {
         let Some(at_spawn) = &prefab.at_spawn else {
             return (Vec::new(), Vec::new());
         };
+        // A prefab whose world's owner runs its effects at spawn (a cave's trap cloud,
+        // crate::geode::clouds): noted for it, nothing applied.
+        let held = &self.effects.held_births;
+        if held
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case(&prefab.path))
+        {
+            self.effects.born_held.push(id);
+            return (Vec::new(), Vec::new());
+        }
         // Its id + 1 (OBSERVED, the lava converter's, the note's section 3.6), drawn with its own.
         let source = spare_of(id);
         let mut events = Vec::new();

@@ -146,7 +146,8 @@ pub struct WorldInfo {
 /// Radiant Ruins capture's 12), 11 Home for a club's world and
 /// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; OBSERVED, the
 /// 2026-12-05 capture's club worlds), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`), 10 for
-/// the geode hub (OBSERVED, its `WORLD_TRANSFER` f4); `None`, and the field left out, for the
+/// the geode hub (OBSERVED, its `WORLD_TRANSFER` f4), 16 for a geode cave (OBSERVED, the 2026-12-12
+/// capture's cave transfers); `None`, and the field left out, for the
 /// cornerstone kind, which no player enters, and for the tutorial world, kind 0, which the client
 /// reads from the field's absence (OBSERVED: the `$Tutorial` assignment had no f4 and the transfer
 /// out of it no f3; FACT 0 Tutorial in the exe's world types).
@@ -162,6 +163,8 @@ pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
         WorldKind::VaultClub => Some(15),
         WorldKind::Cornerstone | WorldKind::Tutorial => None,
         WorldKind::Delve => u32::try_from(delve_data().world.world.wire).ok(),
+        // A geode cave is Discovery, 16 (FACT the exe's world types; OBSERVED f4 16).
+        WorldKind::GeodeCave => Some(16),
     }
 }
 
@@ -187,7 +190,8 @@ pub fn world_address(host: &str, port: u16) -> String {
 /// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep); f7 is 10 in
 /// a coin game's world and 60 in a club's (OBSERVED, its f6 left out as for the two new clubs'
 /// worlds, 3 of the 4 club assignments); a delve's `{4: 17, 5: 3, 7: 8}`, no f6 (OBSERVED 4 of 4,
-/// data/delves/world.yaml).
+/// data/delves/world.yaml); a cave's `{4: 16, 5: 3, 7: 32}`, no f6 (OBSERVED six of six,
+/// data/geode/world.yaml).
 #[must_use]
 pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
     let (delve_f5, delve_f7) = super::delves::entry::world_info_fields(&delve_data().world);
@@ -196,7 +200,11 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         world_id: Some(info.world_id),
         unknown_3: WORLD_INFO_FIELD_3.to_owned(),
         world_kind: world_kind_number(info.kind),
-        unknown_5: (info.kind == WorldKind::Delve).then_some(delve_f5),
+        unknown_5: match info.kind {
+            WorldKind::Delve => Some(delve_f5),
+            WorldKind::GeodeCave => Some(cave_info().f5),
+            _ => None,
+        },
         unknown_6: match info.kind {
             WorldKind::Hub | WorldKind::GeodeHub => Some(WORLD_INFO_HUB_FIELD_6),
             WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
@@ -206,10 +214,18 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
             WorldKind::Minigame => WORLD_INFO_MINIGAME_FIELD_7,
             WorldKind::Club | WorldKind::VaultClub => WORLD_INFO_CLUB_FIELD_7,
             WorldKind::Delve => delve_f7,
+            WorldKind::GeodeCave => cave_info().f7,
             _ => WORLD_INFO_FIELD_7,
         }),
         ..wire::NmWorldInfo::default()
     }
+}
+
+/// A cave's `NM_WORLD_INFO` f5 and f7 (data/geode/world.yaml `wire.info`).
+fn cave_info() -> libretrv_world::geode::visits::Info {
+    libretrv_world::geode::visits::WorldData::builtin()
+        .wire
+        .info
 }
 
 /// A `NET_NM {0: connection, 1: inner body, 2: inner type}` envelope.

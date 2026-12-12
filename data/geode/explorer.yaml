@@ -1,0 +1,55 @@
+# The explorer (plan §2 G2a), read by libretrv-world's geode::explorer. One owner (G2a). A player in a world of
+# `worlds` explores: G.A.S. (stat 36) is its health, its own entity carries the parts below, SetMode 3 is answered
+# and kept, and its death is the cave's. Marks per value: FACT (exe, install, wire bytes) | OBSERVED (the 2026-12
+# cave captures, six visits) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied.
+src: plan.md G2a; exe.md §2.1-§2.3, §3.1; entry.md §7.1-§7.6; modules-suit §1, §4, §5; gap-1-3 §2, §5; hub-flow §5
+
+worlds: [16]          # ours (owner question 2, default): the caves' type; FACT exe.md §2.1 lets 3 in 17 too
+
+# The base array's G.A.S., N-Charge and N-Charge regen, where tuning.yaml's base_stats have none.
+base:                 # OBSERVED 0x0E f0 in the hub and all six caves
+  36: 900.0           # MaxExploration
+  42: 100.0           # MaxNCharge
+  43: 80.0            # NChargeRegen
+
+# The 'discoverymod' rows of FUN_140670220 (FACT exe.md §2.2), keys 147 and 148 on the official server (OBSERVED
+# six of six; f4 there is the own entity id, not built). Others' rows: 149 ArmorMods (G8a), 150-151 the
+# companion's (G8b), 152-153 nchargeupgrademods (G8a), 156 the boost (G2b).
+rows:
+  - {stat: 4, op: 2, value: 0.0, label: discoverymod, f5: 19}    # FACT HealthRegen Set 0: no G.A.S. regen
+  - {stat: 9, op: 1, value: -1.0, label: discoverymod, f5: 19}   # FACT Jump Add -1
+
+# The own entity's parts before WorldLocalPlayerLoaded (OBSERVED six of six, entry.md §7.1).
+parts:
+  energy: 100.0       # OBSERVED 0x02 f5 (the hub's 114.0)
+  death_save_off: 8   # FACT 0x02 f12 bit 8 in type 16 (exe.md §2.2); OBSERVED 8, the hub 0
+  fall_check: 0       # FACT 0x22 f2 mask 2 cleared in type 16; OBSERVED 0, the hub 2
+  conveyance: [4, 4, 4, 4]   # FACT 0xA2 f6 bit 4 in type 16 (FUN_1407710e0); OBSERVED
+  # FACT 0x14 f7: the slots FUN_140670a60 locks (class abilities, flask, pet, flask effects); OBSERVED one class.
+  locked_slots: [1, 2, 3, 7, 11, 15, 17, 18, 19, 23, 28, 30, 31, 34, 39, 51, 52]
+  loadout: {on: true, f4: false, slots: 1}   # OBSERVED 0x35C {f0 true, f4 false, f5 1}; slots G8a's later
+  tier: [1, -1]       # OBSERVED 0x37C {f0 1, f1 -1} at entry; G2b moves it
+
+# The fixed module slot types 40-49 of 0x84 f0 (FACT exe.md §2.2 step 1; every module's 0x82 f0 is its type): each
+# binds the global slot of the item whose 0x82 is that type, in its container (OBSERVED critics 14, 44).
+fixed_types:
+  from_discovery: [40, 41, 45, 47]   # DiscoveryInventory 0x374, global base 1900
+  from_equipped: [46, 48]            # EquippedModuleInventory 0x3AA, global base 2100
+  from_loadout: [42, 43, 44, 49]     # loadout::bindings (G8a), -1 until it chooses
+
+# SetMode (FACT exe.md §2.1: 3 cannot be left in a cave). The answer is one own update, no event: 0x50 removes
+# 0, 1 and 2, 0x84 f2[0] the hide mask, 0x5E f1 the mode.
+setmode:
+  mode: 3
+  answer_ms: 66       # OBSERVED 66-164 ms after the request (71, 164, 66, 69, 98, 67): the earliest
+  attachments: [0, 1, 2]   # OBSERVED 0x50 f1 removals
+  hide: 64            # OBSERVED 0x84 f2[0] (HideEquipmentSlot(0, 2, 64))
+
+publish_ms: 1050      # OBSERVED own 0x02 f21/f22 about every 1.05 s, only on a change (critic 10)
+
+# The death (gap-1-3 §5, hub-flow §5): the drain kind's frame and the next, the hit kind's one frame.
+death:
+  drain_kind: 4       # OBSERVED DamageReceived (0, 0, 0, 4) of the lethal drain tick
+  next_frame_ms: 38   # OBSERVED +38-41 ms: own 0x84 f2[0] 64 -> 80 and 0x0A f11 48
+  hide: 16            # OBSERVED the dead bit of 0x84 f2[0] (80 = 64 | 16)
+  collision: 48       # OBSERVED 0x0A f11 of the dead

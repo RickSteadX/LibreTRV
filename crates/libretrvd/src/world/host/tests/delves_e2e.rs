@@ -13,6 +13,11 @@
 //! Install-gated: `TRV_INSTALL=<a 103-457 install> TRV_PRIVATE_ENTRY=<a captured hub's shared
 //! entry> cargo test -p libretrvd --lib delves_e2e` (the hub's ground and lots are the entry's);
 //! without them they print that they skipped.
+//!
+//! The worlds run on their own clock, so every step waits on what the world did, never on the
+//! wall clock: a request goes once the one before it was answered, mobs die in the job that finds
+//! them born (a puppet left among them dies on a loaded machine, and its respawn takes it off its
+//! step), and a wait fails only after [`PATIENCE`] of the host's thinks.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,8 +26,10 @@ use std::time::{Duration, Instant};
 use libretrv_admin::PuppetAction;
 use libretrv_frame::FramingKeys;
 use libretrv_store::{AccountId, Actor, Store, WorldId, WorldKind};
-use libretrv_world::delves::devices::DeviceKind;
+use libretrv_world::delves::devices::{DeviceKind, DeviceState};
+use libretrv_world::delves::events::Part;
 use libretrv_world::delves::rating::Pair;
+use libretrv_world::delves::station::{self, StationPart};
 use libretrv_world::delves::store::DelveRecord;
 use libretrv_world::delves::{lair, path};
 use libretrv_world::{ColumnTerrain, DelveKind, EntityId, ItemStack, SessionId};
@@ -30,7 +37,9 @@ use libretrv_world::{ColumnTerrain, DelveKind, EntityId, ItemStack, SessionId};
 use super::super::{BuildRequest, WorldHost};
 use crate::RunningServer;
 use crate::delves::Ask;
+use crate::protocol::delves::gateway::GatewayFields;
 use crate::server::Shared;
+use crate::store_actor::WorldHandle;
 use crate::travel::Destination;
 use crate::world::Instance;
 use crate::world::net_event::{self, Param};
@@ -41,6 +50,9 @@ const KEY: &str = "item/key/delvekey_01";
 const SIGN: u64 = 900_201;
 /// Run 2's private pair (gap-2-2): depths 23 to 126.
 const RATED: Pair = Pair::new(5880.5615, 5955.0957);
+/// The most of the host's thinks a wait lasts: a minute of an idle machine's, one every 40 ms. A
+/// loaded machine thinks less often, so a wait stretches with the worlds it waits on.
+const PATIENCE: u64 = 1_500;
 
 /// The install and the captured hub's entry, or `None` (the run skipped) without them.
 fn install() -> Option<(PathBuf, PathBuf)> {
@@ -129,29 +141,39 @@ async fn on<T: Send + 'static>(
     instance.host.call_world(f).await.unwrap()
 }
 
-/// Waits until `done` holds for `account`'s world host, at most `limit`.
+/// The host's thinks so far: the worlds' clock. The test's trvd keeps its store in memory, so
+/// every world runs on its store thread, in one host.
+async fn thinks(shared: &Shared) -> u64 {
+    let host = WorldHandle::from(shared.store.clone());
+    let count = host.call_world(|_, host| host.think_phases().worlds.count);
+    count.await.unwrap()
+}
+
+/// Waits until `done` holds, at most [`PATIENCE`] thinks.
+async fn wait(shared: &Shared, what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let first = thinks(shared).await;
+    while !done().await {
+        let spent = thinks(shared).await - first;
+        assert!(spent < PATIENCE, "waited {spent} thinks for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until `done` holds for `account`'s world host ([`wait`]).
 async fn until(
     shared: &Shared,
     account: AccountId,
-    limit: Duration,
     what: &str,
     done: impl Fn(&mut WorldHost) -> bool + Clone + Send + 'static,
 ) {
-    let deadline = Instant::now() + limit;
-    loop {
-        let done = done.clone();
-        let held = match world_of(shared, account) {
-            Some(instance) => {
-                (instance.host.call_world(move |_, host| done(host)).await).unwrap_or(false)
-            }
-            None => false,
+    let held = async || {
+        let Some(instance) = world_of(shared, account) else {
+            return false;
         };
-        if held {
-            return;
-        }
-        assert!(Instant::now() < deadline, "waited {limit:?} for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        let done = done.clone();
+        (instance.host.call_world(move |_, host| done(host)).await).unwrap_or(false)
+    };
+    wait(shared, what, held).await;
 }
 
 /// Puppet `id` stands at `at`.
@@ -161,17 +183,44 @@ async fn teleport(shared: &Shared, id: u32, at: [f32; 3]) {
     shared.puppets.act(id, action).await.unwrap();
 }
 
-/// The delve `account` is in: its world and tier `n`'s ground's room points, its lair's P and
-/// its respawn; `None` outside a delve or past the ground.
-fn ground(host: &WorldHost, world: WorldId, n: u32) -> Option<(Vec<[f32; 3]>, [f32; 3])> {
+/// A block's box, both corners inside.
+type Bounds = ([i32; 3], [i32; 3]);
+
+/// Tier `n`'s ground in the delve `world`.
+struct Ground {
+    /// Its room points.
+    rooms: Vec<[f32; 3]>,
+    /// Its lair's P.
+    p: [f32; 3],
+    /// Its start's box and its lair's.
+    start: Bounds,
+    lair: Bounds,
+}
+
+/// Tier `n`'s ground in the delve `world`; `None` outside a delve or past the ground.
+fn ground(host: &WorldHost, world: WorldId, n: u32) -> Option<Ground> {
     let instance = host.registry.instance(world)?;
     let set = instance.column_terrain().and_then(ColumnTerrain::set)?;
-    let index = set.beyond().delve()?.index(n)?.clone();
+    let index = set.beyond().delve()?.index(n)?;
     let rooms = (index.blocks.iter())
         .map(|block| block.room_point.map(|v| v as f32 + 0.5))
         .collect();
     let p = index.lair.p.map(|v| v as f32);
-    Some((rooms, [p[0] + 0.5, p[1], p[2] + 0.5]))
+    Some(Ground {
+        rooms,
+        p: [p[0] + 0.5, p[1], p[2] + 0.5],
+        start: index.start.block.bounds,
+        lair: index.lair.block.bounds,
+    })
+}
+
+/// Tier `n`'s deltaliths standing in `bounds`: its start's or its lair's, whichever streams in
+/// first.
+fn signs_in(host: &WorldHost, world: WorldId, n: u32, (low, high): Bounds) -> usize {
+    let inside =
+        |at: [f32; 3]| (0..3).all(|k| (low[k]..=high[k]).contains(&(at[k].floor() as i32)));
+    let signs = devices(host, world, n, DeviceKind::Deltalith);
+    signs.into_iter().filter(|&(_, at)| inside(at)).count()
 }
 
 /// The devices of `kind` of tier `n` standing in `world`, and where.
@@ -199,14 +248,7 @@ async fn device(
 ) -> (EntityId, [f32; 3]) {
     let world = world_of(shared, account).unwrap().world.id;
     let found = move |host: &mut WorldHost| !devices(host, world, n, kind).is_empty();
-    until(
-        shared,
-        account,
-        Duration::from_secs(20),
-        &format!("{kind:?}"),
-        found,
-    )
-    .await;
+    until(shared, account, &format!("{kind:?}"), found).await;
     on(shared, account, move |_, host| {
         devices(host, world, n, kind)[0]
     })
@@ -233,101 +275,98 @@ fn beside(at: [f32; 3]) -> [f32; 3] {
 async fn clear_tier(shared: &Shared, account: AccountId, id: u32, n: u32) {
     let session = session_of(id);
     let world = world_of(shared, account).unwrap().world.id;
-    let (rooms, p) = on(shared, account, move |_, host| ground(host, world, n))
+    let tier = on(shared, account, move |_, host| ground(host, world, n))
         .await
         .expect("the tier's ground");
     let met = move |_: &mut Store, host: &mut WorldHost| {
         let instance = host.registry.instance(world);
         instance.is_some_and(|instance| path::objective_met(instance, n))
     };
-    let entry = device(shared, account, n, DeviceKind::Deltalith).await;
-    let signs = move |host: &mut WorldHost| devices(host, world, n, DeviceKind::Deltalith).len();
-    let at_entry = on(shared, account, move |_, host| signs(host)).await;
-    assert!(at_entry > 0, "{entry:?}");
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let start = tier.start;
+    let signs = move |host: &mut WorldHost| signs_in(host, world, n, start) > 0;
+    until(shared, account, "the start room's deltaliths", signs).await;
+    let kill = move |_: &mut Store, host: &mut WorldHost| host.kill_mobs(account, 64.0, false);
     // Each pass: every room visited, its mobs killed; then every monolith woken and its pack
-    // killed.
-    while !on(shared, account, met).await {
+    // killed in the job that finds it born.
+    let pass = async || {
         let monoliths = on(shared, account, move |_, host| {
             devices(host, world, n, DeviceKind::Monolith)
         })
         .await;
-        let rooms = rooms.iter().map(|&room| (room, None));
+        let rooms = tier.rooms.iter().map(|&room| (room, None));
         let monoliths = (monoliths.into_iter()).map(|(monolith, at)| (beside(at), Some(monolith)));
         for (at, monolith) in rooms.chain(monoliths) {
             teleport(shared, id, at).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            if let Some(monolith) = monolith {
-                interact(shared, account, session, monolith).await;
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            match monolith {
+                None => {
+                    on(shared, account, kill).await.unwrap();
+                }
+                Some(monolith) => {
+                    interact(shared, account, session, monolith).await;
+                    let killed = move |host: &mut WorldHost| {
+                        woken(host, world, monolith) && host.kill_mobs(account, 64.0, false).is_ok()
+                    };
+                    until(shared, account, "a monolith's pack", killed).await;
+                }
             }
-            let killed = on(shared, account, move |_, host| {
-                host.kill_mobs(account, 64.0, false)
-            });
-            killed.await.unwrap();
-            tokio::time::sleep(Duration::from_millis(200)).await;
             if on(shared, account, met).await {
-                break;
+                return true;
             }
         }
-        assert!(Instant::now() < deadline, "tier {n}'s X not met");
-    }
-    // The crowd at the skull pile, then trigger #2's Loot.
-    teleport(shared, id, beside(p)).await;
-    let second = device(shared, account, n, DeviceKind::Trigger2).await.0;
-    let lair_signs = move |host: &mut WorldHost| signs(host) > at_entry;
-    until(
-        shared,
-        account,
-        // The lair region is built on the ground pool: about 1 s in a debug build, more under load.
-        Duration::from_secs(20),
-        "the lair's deltaliths",
-        lair_signs,
-    )
-    .await;
-    interact(shared, account, session, second).await;
-    let born = move |host: &mut WorldHost| {
-        let instance = host.registry.instance(world);
-        instance
-            .and_then(|instance| lair::boss_of(instance, n))
-            .is_some()
+        false
     };
-    until(shared, account, Duration::from_secs(20), "the boss", born).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    on(shared, account, move |_, host| {
-        host.kill_mobs(account, 48.0, false)
-    })
-    .await
-    .unwrap();
+    wait(shared, &format!("tier {n}'s X"), pass).await;
+    // The crowd at the skull pile, then trigger #2's Loot.
+    teleport(shared, id, beside(tier.p)).await;
+    let second = device(shared, account, n, DeviceKind::Trigger2).await.0;
+    let lair = tier.lair;
+    let signs = move |host: &mut WorldHost| signs_in(host, world, n, lair) > 0;
+    until(shared, account, "the lair's deltaliths", signs).await;
+    interact(shared, account, session, second).await;
+    let killed = move |host: &mut WorldHost| {
+        let instance = host.registry.instance(world);
+        let Some(boss) = instance.and_then(|instance| lair::boss_of(instance, n)) else {
+            return false;
+        };
+        let killed = host.kill_mobs(account, 48.0, false);
+        killed.is_ok_and(|(_, killed)| killed.iter().any(|mob| mob.entity == boss))
+    };
+    until(shared, account, "the boss killed", killed).await;
 }
 
-/// The tier-`n` chest broken by `id`'s swings.
+/// Whether the monolith `monolith` of `world` woke: its pack born.
+fn woken(host: &WorldHost, world: WorldId, monolith: EntityId) -> bool {
+    let instance = host.registry.instance(world);
+    let device = instance.and_then(|instance| instance.delve_device(monolith));
+    device.is_some_and(
+        |(device, _)| matches!(&device.state, DeviceState::Monolith(state) if state.done),
+    )
+}
+
+/// The tier-`n` chest broken by `id`'s swings, from in front of it: again whenever the puppet
+/// stopped swinging first (its 30 s ran out, or it was knocked off).
 async fn break_chest(shared: &Shared, account: AccountId, id: u32, n: u32, heavy: bool) {
     let world = world_of(shared, account).unwrap().world.id;
     let (chest, at) = device(shared, account, n, DeviceKind::Chest { heavy }).await;
-    teleport(shared, id, [at[0], at[1], at[2] - 1.5]).await;
-    shared
-        .puppets
-        .act(id, PuppetAction::Face { yaw_degrees: 0.0 })
-        .await
-        .unwrap();
-    shared
-        .puppets
-        .act(id, PuppetAction::Attack { seconds: 30.0 })
-        .await
-        .unwrap();
-    let gone = move |host: &mut WorldHost| {
+    let gone = move |_: &mut Store, host: &mut WorldHost| {
         let instance = host.registry.instance(world);
         instance.is_some_and(|instance| instance.delve_device(chest).is_none())
     };
-    until(
-        shared,
-        account,
-        Duration::from_secs(30),
-        "the chest broken",
-        gone,
-    )
-    .await;
+    let swung = async || {
+        if on(shared, account, gone).await {
+            return true;
+        }
+        let mode = shared.puppets.report(id).await.unwrap().mode;
+        if !matches!(mode.as_str(), "attacking" | "dead") {
+            teleport(shared, id, [at[0], at[1], at[2] - 1.5]).await;
+            let face = PuppetAction::Face { yaw_degrees: 0.0 };
+            shared.puppets.act(id, face).await.unwrap();
+            let attack = PuppetAction::Attack { seconds: 30.0 };
+            shared.puppets.act(id, attack).await.unwrap();
+        }
+        false
+    };
+    wait(shared, "the chest broken", swung).await;
     shared.puppets.act(id, PuppetAction::Stop).await.unwrap();
 }
 
@@ -362,42 +401,41 @@ async fn lair_stations(
     }
 }
 
-/// The station of tier `n` used, its summoning done, and `id` through the portal into tier
-/// `n + 1`.
+/// The station of tier `n` used once ready, its summoning done, and `id` through the portal into
+/// tier `n + 1`.
 async fn next_tier(shared: &Shared, account: AccountId, id: u32, n: u32) {
     let session = session_of(id);
+    let world = world_of(shared, account).unwrap().world.id;
     let (station, at) = device(shared, account, n, DeviceKind::Station).await;
     teleport(shared, id, beside(at)).await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // A use counts once a tick made it ready, its destination the next tier's record's.
+    let ready = move |host: &mut WorldHost| {
+        let instance = host.registry.instance(world);
+        let parts = instance.map(|instance| station::view_parts(instance, station));
+        parts.unwrap_or_default().iter().any(|part| {
+            matches!(part, Part::Station(StationPart::Station(view)) if view.destination.is_some())
+        })
+    };
+    until(shared, account, "the station ready", ready).await;
     interact(shared, account, session, station).await;
     let (portal, _) = device(shared, account, n, DeviceKind::Portal).await;
     interact(shared, account, session, portal).await;
-    let world = world_of(shared, account).unwrap().world.id;
     let x0 = 832.0 * (n + 1) as f32;
     let arrived = move |host: &mut WorldHost| {
         let player = (host.registry.instance(world)).and_then(|instance| instance.player(session));
         player.is_some_and(|player| player.position.x >= x0 && player.position.x < x0 + 832.0)
     };
-    until(
-        shared,
-        account,
-        Duration::from_secs(5),
-        "the next tier",
-        arrived,
-    )
-    .await;
+    until(shared, account, "the next tier", arrived).await;
 }
 
 /// The metric `name`'s value of `account`'s player.
-async fn metric(shared: &Shared, account: AccountId, name: &'static str) -> i64 {
+fn metric(host: &WorldHost, account: AccountId, name: &'static str) -> i64 {
     let index = libretrv_content::tables::player_metric(name).unwrap() as usize;
-    on(shared, account, move |_, host| {
-        let session = host.session_of_account(account)?;
+    let tally = host.session_of_account(account).and_then(|session| {
         let tally = host.members.get(&session)?.tally.as_ref()?;
         Some(tally.values()[index])
-    })
-    .await
-    .unwrap_or(0)
+    });
+    tally.unwrap_or(0)
 }
 
 /// The private run (module docs).
@@ -439,14 +477,7 @@ async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home(
         let mut plots = instance.into_iter().flat_map(|instance| instance.plots());
         plots.any(|view| view.id == plot.0 && view.state == libretrv_world::PlotState::Ready)
     };
-    until(
-        &shared,
-        alice,
-        Duration::from_secs(30),
-        "the cornerstone ready",
-        ready,
-    )
-    .await;
+    until(&shared, alice, "the cornerstone ready", ready).await;
 
     // The stepper on the lot's floor, Ready and Rush at 23: the puppet goes in.
     let floor = plot.1.floor;
@@ -472,7 +503,7 @@ async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home(
         [cell[0] as f32 + 0.5, cell[1] as f32, cell[2] as f32 - 2.5],
     )
     .await;
-    let gateway = on(&shared, alice, move |store, host| {
+    let stepper = on(&shared, alice, move |store, host| {
         let request = BuildRequest::PlaceObject {
             pos: cell,
             item: STEPPER.as_bytes().to_vec().into(),
@@ -490,27 +521,33 @@ async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home(
     })
     .await
     .expect("the stepper stands");
-    let gateway = Param::Int64(i64::try_from(gateway.0).unwrap());
-    for event in [
-        net_event::UPDATE_DEPTH,
-        net_event::ON_READY,
-        net_event::ON_RUSH,
-    ] {
+    // Each event once the one before it was answered: the depth stepped, then Ready.
+    let gateway = Param::Int64(i64::try_from(stepper.0).unwrap());
+    type Answered = fn(&GatewayFields) -> bool;
+    let steps: [(_, &str, Answered); 2] = [
+        (net_event::UPDATE_DEPTH, "the depth", |fields| {
+            fields.depth == 23
+        }),
+        (net_event::ON_READY, "Ready", |fields| fields.ready),
+    ];
+    for (event, what, answer) in steps {
         let params = [gateway.clone(), Param::Int(23)];
         on(&shared, alice, move |_, host| {
             host.gateway_event(session, event, &params, Instant::now());
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        let answered = move |host: &mut WorldHost| host.gateway_fields(stepper).is_some_and(answer);
+        until(&shared, alice, what, answered).await;
     }
-    let in_delve = |shared: &Shared| {
-        world_of(shared, alice).is_some_and(|instance| instance.world.kind == WorldKind::Delve)
+    let params = [gateway, Param::Int(23)];
+    on(&shared, alice, move |_, host| {
+        host.gateway_event(session, net_event::ON_RUSH, &params, Instant::now());
+    })
+    .await;
+    let in_delve = async || {
+        world_of(&shared, alice).is_some_and(|instance| instance.world.kind == WorldKind::Delve)
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !in_delve(&shared) {
-        assert!(Instant::now() < deadline, "never went in");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait(&shared, "the delve", in_delve).await;
     let delve = world_of(&shared, alice).unwrap().world.id;
 
     // Tiers 0 and 1: cleared, the chest broken, through the portal.
@@ -546,19 +583,14 @@ async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home(
             .map(|bag| bag.count_of(KEY));
         held == Some(0)
     };
-    until(
-        &shared,
-        alice,
-        Duration::from_secs(5),
-        "the key used",
-        spent,
-    )
-    .await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    until(&shared, alice, "the key used", spent).await;
 
     // The floors counted; then home.
-    assert!(metric(&shared, alice, "PrivateDelvesCompleted").await >= 3);
-    assert!(metric(&shared, alice, "DeepestPrivateDelve").await >= 25);
+    let counted = move |host: &mut WorldHost| {
+        metric(host, alice, "PrivateDelvesCompleted") >= 3
+            && metric(host, alice, "DeepestPrivateDelve") >= 25
+    };
+    until(&shared, alice, "the floors counted", counted).await;
     crate::travel::move_puppet(&shared, id, alice, Destination::Hub).await;
     let home = world_of(&shared, alice).unwrap();
     assert_eq!(home.world.kind, WorldKind::Hub);
@@ -588,50 +620,35 @@ async fn two_puppets_launch_into_one_public_delve_and_one_comes_back_at_the_clea
             .iter()
             .all(|&account| shared.delves.queued(account).is_some())
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !queued(&shared) {
-        assert!(Instant::now() < deadline, "not queued");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait(&shared, "both queued", async || queued(&shared)).await;
     let now = Instant::now() + Duration::from_secs(91);
     assert!(shared.delves.ask(Ask::PublicTick { now }));
-    let deadline = Instant::now() + Duration::from_secs(30);
     let delve_of = |account| {
         world_of(&shared, account)
             .filter(|instance| instance.world.kind == WorldKind::Delve)
             .map(|instance| instance.world.id)
     };
-    while delve_of(alice).is_none() || delve_of(bob).is_none() {
-        assert!(Instant::now() < deadline, "not launched");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let launched = async || delve_of(alice).is_some() && delve_of(bob).is_some();
+    wait(&shared, "the launch", launched).await;
     let world = delve_of(alice).unwrap();
     assert_eq!(delve_of(bob), Some(world));
     let mode = shared.delves.mode_of(world);
     assert_eq!(mode, Some(DelveKind::Public));
 
     // Room 0 cleared; alice dies in room 1 and comes back at room 0.
-    let (rooms, _) = on(&shared, alice, move |_, host| ground(host, world, 0))
+    let rooms = on(&shared, alice, move |_, host| ground(host, world, 0))
         .await
-        .unwrap();
+        .unwrap()
+        .rooms;
     teleport(&shared, a, rooms[0]).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let cleared = move |host: &mut WorldHost| {
         let _ = host.kill_mobs(alice, 48.0, false);
         let instance = host.registry.instance(world).unwrap();
         let state = instance.delve().unwrap().service().state();
         state.scalars.rooms_cleared >= 1
     };
-    until(
-        &shared,
-        alice,
-        Duration::from_secs(20),
-        "room 0 cleared",
-        cleared,
-    )
-    .await;
+    until(&shared, alice, "room 0 cleared", cleared).await;
     teleport(&shared, a, rooms[1]).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     on(&shared, alice, move |_, host| {
         let died = host
             .registry
@@ -657,13 +674,6 @@ async fn two_puppets_launch_into_one_public_delve_and_one_comes_back_at_the_clea
             .map(|player| player.position);
         alive && at.is_some_and(|at| (at.x - room[0]).abs() < 24.0 && (at.z - room[2]).abs() < 24.0)
     };
-    until(
-        &shared,
-        alice,
-        Duration::from_secs(30),
-        "alice back at room 0",
-        back,
-    )
-    .await;
+    until(&shared, alice, "alice back at room 0", back).await;
     server.shutdown().await;
 }

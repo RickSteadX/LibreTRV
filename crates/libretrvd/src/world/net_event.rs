@@ -250,6 +250,9 @@ pub(crate) const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
 /// The authority's energy of a player, `(int energy)`, to its owner on the health component
 /// (FACT, the sender `FUN_1408c2030`; OBSERVED, docs/research/abilities-icemage.md section 3.4).
 pub(crate) const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
+/// The authority's N-Charge of an explorer, `(int ncharge)`, to its owner on the health component
+/// (FACT, the sender `FUN_1408c2470`, exe.md §3.1; OBSERVED in the 2026-12 cave captures).
+pub(crate) const SET_NCHARGE_LOCAL: &str = "SetNChargeLocal";
 /// A fuel pool's change, `(uint type, f32 old, f32 new)`, to every client (FACT, the sender
 /// `FUN_1406dc030`; OBSERVED 758 of 758 in the goldens).
 pub(crate) const ON_FUEL_CHANGED: &str = "OnFuelChanged";
@@ -2024,6 +2027,7 @@ mod tests {
                 SET_COMBAT_ENERGY_LOCAL,
                 crate::protocol::HEALTH_COMPONENT_ID,
             ),
+            (SET_NCHARGE_LOCAL, crate::protocol::HEALTH_COMPONENT_ID),
             (SET_HIT_INVINCIBILITY, crate::protocol::HEALTH_COMPONENT_ID),
             (CANCEL_FISHING, crate::protocol::FISHING_COMPONENT_ID),
             (SPAWNED_LURE, crate::protocol::FISHING_COMPONENT_ID),

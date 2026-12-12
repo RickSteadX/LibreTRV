@@ -73,6 +73,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(45, "0045_club_world_text_id.sql"),
     migration!(46, "0046_contest_standings.sql"),
     migration!(47, "0047_delve_world.sql"),
+    migration!(48, "0048_geode_cave.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -465,6 +466,38 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// 0048 widens the kinds with 'geode_cave' and keeps the worlds, their likes and the id mark.
+    #[test]
+    fn a_store_of_47_keeps_its_worlds_likes_and_sequence_and_takes_geode_caves() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 47) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO accounts (glyph_account_id, created_at) VALUES ('test-glyph-0048', '2026-12-12T00:00:00Z');
+             INSERT INTO worlds (name, kind, created_at, overflow) VALUES ('zq-club', 'club', '2026-12-12T00:00:00Z', 1);
+             INSERT INTO worlds (name, kind, created_at) VALUES ('zq-delve', 'delve', '2026-12-12T00:00:00Z');
+             INSERT INTO worlds (name, kind, created_at) VALUES ('zq-run', 'run', '2026-12-12T00:00:00Z');
+             DELETE FROM worlds WHERE name = 'zq-run';
+             INSERT INTO world_likes (account_id, world_id, liked_at) VALUES (1, 1, 7);",
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let kept = "SELECT (SELECT count(*) FROM worlds), (SELECT count(*) FROM world_likes),
+                           (SELECT overflow FROM worlds WHERE id = 1)";
+        let kept = conn.query_row(kept, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        assert_eq!(kept.unwrap(), (2i64, 1i64, 1i64));
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('geode_cave_a-1', 'geode_cave', '2026-12-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 4, "id 3 went with its run");
     }
 
     #[test]

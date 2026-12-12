@@ -32,8 +32,9 @@
 //! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`),
 //! each class name in any case (28 other transformers write `blocktype` or `Blocktype`, FACT the
 //! install; INFERRED that the exe's factory ignores case). Not one that lets in kind 179, which the
-//! exe judges by an inner kind trvd does not keep, nor with what the engine does not run: a cap
-//! (the Shape's f3), f4, f5 false, f6 true.
+//! exe judges by an inner kind trvd does not keep, nor with what the engine does not run: f4, f5
+//! false, f6 true. The Shape's f3, above 0, caps an act at its first cells in (y, x, z) order
+//! (OBSERVED the caves' pathpainter and critter milk, gap-2-8; [`BlockTransformer::cap`]).
 //!
 //! Its `Transformer` mode ([`PutBlock::Kind`]; FACT 457 `FUN_140627750`, its fields 0x30 apart from
 //! +0x68) is the same act with a block kind in f0 (`DAT_1413cff30`'s type of it): the cell gets
@@ -133,6 +134,9 @@ pub struct BlockTransformer {
     pub flags: [u32; 2],
     /// f3: the seconds before a cell goes back; `None`, negative, for good.
     pub lasts: Option<f32>,
+    /// The Shape's f3: the most cells one act puts, its first in (y, x, z) order; `None` for no
+    /// cap (0, or a `groundpath`).
+    pub cap: Option<u32>,
     /// The action's f2: how often it acts again while held, in seconds.
     pub period: f32,
     /// The action's f3: the world types it refuses.
@@ -354,6 +358,7 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
         }
         _ => return None,
     };
+    let mut cap = None;
     let cells = if path {
         let count = |number| u32::try_from(whole_of(own(number))?).ok();
         let ground = std::mem::take(&mut kinds[0]);
@@ -366,7 +371,9 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
             ground,
         }
     } else {
-        if whole_of(own(3))? != 0 {
+        let most = whole_of(own(3))?;
+        cap = u32::try_from(most).ok().filter(|&most| most > 0);
+        if most < 0 {
             return None;
         }
         let [x, y, z] = own(1)?.as_items()? else {
@@ -392,6 +399,7 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
         spare_holder,
         flags: [flag(1)?, flag(2)?],
         lasts: (lasts >= 0.0).then_some(lasts),
+        cap,
         period: float(tail, 2)?,
         refused: wholes(tail, 3),
         allowed: wholes(tail, 5),
@@ -438,6 +446,7 @@ mod tests {
             spare_holder: true,
             flags: [2, 0],
             lasts: Some(2.0),
+            cap: None,
             period,
             refused: vec![11, 17],
             allowed: Vec::new(),
@@ -456,6 +465,7 @@ mod tests {
             spare_holder: true,
             flags: [0, 0],
             lasts: None,
+            cap: None,
             period,
             refused,
             allowed: vec![11],

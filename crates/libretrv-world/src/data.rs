@@ -1267,7 +1267,7 @@ impl Aimed {
 }
 
 /// One of an aimed row's entries (traps.yaml): the cell values it is for, its `prefab`, its
-/// `gravity` (0 a straight shot) and its `period`.
+/// `gravity` (0 a straight shot), its `period` and its `speed` over the row's.
 #[allow(missing_docs)] // traps.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1277,6 +1277,16 @@ pub struct AimedShot {
     pub gravity: f32,
     #[serde(rename = "period_ms", deserialize_with = "millis")]
     pub period: Duration,
+    #[serde(default)]
+    pub speed: Option<f32>,
+}
+
+impl AimedShot {
+    /// Its speed: its own, else its row's `aimed`.
+    #[must_use]
+    pub fn speed_in(&self, aimed: &Aimed) -> f32 {
+        self.speed.unwrap_or(aimed.speed)
+    }
 }
 
 /// A falling row's drop (traps.yaml): with a player in its cell's box grown `side` in x and z and
@@ -1575,6 +1585,9 @@ pub struct BlockLoot {
     pub ores: BTreeMap<String, Vec<crate::loot_tags::Roll>>,
     /// Every broken ore's rolls beside its model's.
     pub any_ore: Vec<crate::loot_tags::Roll>,
+    /// The item an ore value gives where its model's name names none ([`crate::drops::of_ore`]).
+    #[serde(default)]
+    pub ore_items: BTreeMap<u32, String>,
 }
 
 impl BlockLoot {

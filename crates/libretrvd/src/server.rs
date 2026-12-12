@@ -361,6 +361,8 @@ pub struct ServerBuilder {
     sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
     spawn_shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
     delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
+    cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
+    geode_caves: bool,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     backups: crate::moderation::BackupPlan,
@@ -478,6 +480,8 @@ impl ServerBuilder {
             sky_marker: None,
             spawn_shrines: None,
             delve_rooms: None,
+            cave_kits: None,
+            geode_caves: false,
             tower: None,
             adventure_stream: MapStreamSettings::default(),
             backups: crate::moderation::BackupPlan::default(),
@@ -894,6 +898,22 @@ impl ServerBuilder {
         rooms: Arc<libretrv_world::delves::ground::templates::Rooms>,
     ) -> Self {
         self.delve_rooms = Some(rooms);
+        self
+    }
+
+    /// The caves' kits (for the binary, the dungeon archive's, `crate::startup::load_cave_kits`);
+    /// none by default, and a cave stands on its ground's own (`libretrv_world::geode::ground`).
+    #[must_use]
+    pub fn cave_kits(mut self, kits: Arc<libretrv_world::geode::ground::CaveKits>) -> Self {
+        self.cave_kits = Some(kits);
+        self
+    }
+
+    /// `world.geode_caves`: the geode hub's cave portals lead into the caves
+    /// (`crate::world::host::geode::travel`); off by default, the portals cancelled.
+    #[must_use]
+    pub fn geode_caves(mut self, on: bool) -> Self {
+        self.geode_caves = on;
         self
     }
 
@@ -1460,6 +1480,8 @@ impl ServerBuilder {
             marker: self.sky_marker.clone(),
             shrines: self.spawn_shrines.clone(),
             delve_rooms: self.delve_rooms.clone(),
+            cave_kits: self.cave_kits.clone(),
+            geode_caves: self.geode_caves,
             calendar: Arc::clone(&self.calendar),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
@@ -1752,6 +1774,7 @@ impl ServerBuilder {
             telemetry,
             hub_entry: entry,
             geode_entry: geode.map(|geode| geode.entry),
+            caves: crate::world::host::geode::travel::CaveBook::default(),
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
             shutdown,
@@ -2101,6 +2124,8 @@ pub(crate) struct Shared {
     /// What a player entering the geode hub gets, when trvd serves it (`world.geode_hub`,
     /// `crate::travel`).
     pub(crate) geode_entry: Option<Arc<HubEntry>>,
+    /// trvd's cave worlds beside their instances (`crate::world::host::geode::travel`).
+    pub(crate) caves: crate::world::host::geode::travel::CaveBook,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) tracker: TaskTracker,
     pub(crate) shutdown: CancellationToken,

@@ -393,19 +393,32 @@ fn lab(rgb: [f32; 3]) -> [f32; 3] {
     [y * 1.16 - 0.16, (x - y) * 5.0, (y - z) * 2.0]
 }
 
-/// What breaking the ore whose cell is `cell` gives (module docs): its model's item of `items`
-/// or a soul's; nothing for any other block.
+/// What breaking the ore whose cell is `cell` gives (module docs): loot.yaml's `blocks.ore_items`
+/// item of its value (`ore_items`; the Geode builders' boxes), else its model's item of `items`,
+/// `item/crafting/ore_<model>` or else `item/crafting/<model>` (the Geode ores, values 11 to 22:
+/// a gleamstone cell gives `item/crafting/gleamstone`, OBSERVED gap-1-7 §2), or a soul's; nothing
+/// for any other block.
 #[must_use]
-pub fn of_ore(cell: Cell, items: &ItemCatalog) -> Vec<ItemStack> {
+pub fn of_ore(
+    cell: Cell,
+    items: &ItemCatalog,
+    ore_items: &std::collections::BTreeMap<u32, String>,
+) -> Vec<ItemStack> {
     if cell.kind != ORE_KIND {
         return Vec::new();
     }
-    let item = match block_kinds::variant(cell.data) {
+    let value = block_kinds::variant(cell.data);
+    let item = match value {
         SOMBER_SOUL => Some(SOMBER_SOUL_ITEM.to_owned()),
         GOLDEN_SOUL => Some(GOLDEN_SOUL_ITEM.to_owned()),
-        value => ore_name(value)
-            .map(|name| format!("item/crafting/ore_{name}"))
-            .filter(|item| items.get(item).is_some()),
+        value => ore_items.get(&value).cloned().or_else(|| {
+            let name = ore_name(value)?;
+            let names = [
+                format!("item/crafting/ore_{name}"),
+                format!("item/crafting/{name}"),
+            ];
+            names.into_iter().find(|item| items.get(item).is_some())
+        }),
     };
     item.map(|item| vec![ItemStack::new(item, 1)])
         .unwrap_or_default()
@@ -425,7 +438,7 @@ pub fn of_break(
     seed: impl FnOnce() -> u64,
 ) -> Vec<ItemStack> {
     let blocks = &content.data.loot().blocks;
-    let mut items = of_ore(cell, &content.items);
+    let mut items = of_ore(cell, &content.items, &blocks.ore_items);
     let source = if cell.kind == ORE_KIND {
         crate::loot_tags::Source::Ore
     } else {
@@ -489,7 +502,11 @@ mod tests {
         ];
         let items = ores
             .map(|ore| libretrv_content::tables::ItemDef::new(&format!("item/crafting/ore_{ore}")));
-        super::of_ore(cell, &ItemCatalog::from_items(items.to_vec()))
+        super::of_ore(
+            cell,
+            &ItemCatalog::from_items(items.to_vec()),
+            &std::collections::BTreeMap::new(),
+        )
     }
 
     fn cell(kind: u16, data: u32) -> Cell {

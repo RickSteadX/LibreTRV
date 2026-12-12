@@ -571,6 +571,7 @@ fn run_with(pads: Pads, content: Arc<libretrv_world::WorldContent>) -> (Harness,
             generator: Box::new(generator),
             initial_protection: Vec::new(),
             initial_objects: Vec::new(),
+            geode: None,
         })
     });
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);

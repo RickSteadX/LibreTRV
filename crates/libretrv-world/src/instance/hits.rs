@@ -348,6 +348,16 @@ impl Vitals {
         })
     }
 
+    /// An explorer's G.A.S. at `now` of the most `max` (`crate::geode::explorer`: its loss, its
+    /// death and its rescale, which no hit's floor of 1 bounds), `now` within 0 and `max`. A `max`
+    /// not finite and above 0 changes nothing.
+    pub(crate) fn set_gas(&mut self, now: f64, max: f64) {
+        if max.is_finite() && max > 0.0 {
+            self.max = max;
+            self.now = now.clamp(0.0, max);
+        }
+    }
+
     /// Raises `now` by `amount` up to its most, only while it lives: a heal. What it gained.
     pub(crate) fn restore(&mut self, amount: f64) -> f64 {
         let before = self.now;
@@ -1529,7 +1539,8 @@ impl Sim {
                 // A held death-save block is the exe's 0x02 f12 bit 4 (FACT `FUN_14066f780`).
                 let blocked = (self.effects.on(player.entity))
                     .any(|held| held.component == SAVE_BLOCK_COMPONENT);
-                let due = due && !saveless && !blocked;
+                // So is an explorer's 0x02 f12 (crate::geode::explorer).
+                let due = due && !saveless && !blocked && player.explorer.is_none();
                 due.then(|| {
                     vitals.now = PLAYER_LEAST;
                     player.last_save = Some(now);
@@ -1543,7 +1554,8 @@ impl Sim {
             return Some((before, after, wounded));
         }
         player.last_save = None;
-        if !deaths {
+        // An explorer's death is the cave's, whose G.A.S. no knockout refills.
+        if !deaths && player.explorer.is_none() {
             vitals.now = vitals.max;
             return Some((before, 1.0, Wounded::KnockedOut));
         }
@@ -1589,7 +1601,8 @@ impl Sim {
     /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
     /// its death, which leaves a tombstone where it fell that `told` are told of (none for a
     /// Pinnacle's dead, whom the server raises, or in a minigame; ours), or its knockout to the
-    /// spawn ([`Sim::comeback`]).
+    /// spawn ([`Sim::comeback`]). A cave's death whose hook handles it tells nothing here: it is
+    /// noted, and the cave's tick answers it (`crate::geode::hooks::on_tick`).
     fn fell(
         &mut self,
         wounded: Wounded,
@@ -1601,6 +1614,14 @@ impl Sim {
         match wounded {
             Wounded::Hurt | Wounded::Saved => None,
             Wounded::Killed => {
+                let fell_at = player.position.to_array();
+                // A cave's death is its own: no tombstone, no respawn (crate::geode::hooks).
+                let cave = crate::geode::hooks::on_player_death(self, session, fell_at);
+                if cave == crate::geode::hooks::DeathHandling::Handled {
+                    self.player_deaths.push((session, fell_at));
+                    return None;
+                }
+                let player = self.players.get(&session)?;
                 let raised = self.in_pinnacle(player.position);
                 let stone = !raised && self.world_type != MINIGAME_WORLD_TYPE;
                 let tombstone = stone.then(|| Tombstone {
@@ -1615,7 +1636,6 @@ impl Sim {
                     raised,
                     tombstone,
                 };
-                let fell_at = player.position.to_array();
                 let death = self.players.get_mut(&session)?.death.as_mut();
                 if let (Some(death), Some(tombstone)) = (death, tombstone) {
                     death.tombstone = Some((tombstone, told.to_vec()));
@@ -1875,9 +1895,13 @@ impl Sim {
         let stats = player.energy_stats();
         let energy = player.energy(now);
         let whole = energy.integer();
-        let left = i64::from(whole)
-            .saturating_sub(amount)
-            .max(i64::from(whole.min(0)));
+        // A hit's loss stops at 0, or where a debt already stood; N-Charge's goes on into debt down
+        // to the set's −75 (FACT `FUN_1408c2470`, the int path a cloud's f19 takes, ncharge-fuel §6).
+        let floor = match stats.pool {
+            crate::energy::Pool::NCharge => i64::from(crate::energy::MIN_ENERGY),
+            crate::energy::Pool::Energy => i64::from(whole.min(0)),
+        };
+        let left = i64::from(whole).saturating_sub(amount).max(floor);
         let Some(energy) = energy.set(i32::try_from(left).unwrap_or(0), stats) else {
             return Vec::new();
         };

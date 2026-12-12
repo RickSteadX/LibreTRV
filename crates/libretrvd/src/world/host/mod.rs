@@ -168,6 +168,7 @@ mod flask;
 mod forge;
 mod forms;
 mod garden;
+pub(crate) mod geode;
 mod golden_thread;
 mod likes;
 mod linked_portals;
@@ -195,11 +196,13 @@ mod subclass;
 mod tally;
 pub(crate) mod terraform;
 mod tether;
+pub(crate) mod timed_loot;
 mod titles;
 mod tomes;
 mod trade;
 mod unlocks;
 mod unsaved;
+pub(crate) mod upgrades;
 mod usage;
 mod visibility;
 mod wallet;
@@ -431,6 +434,11 @@ pub(crate) struct AdventureGrounds {
     /// The delves' room templates (`world.delve_rooms`); without them trvd's own
     /// (`libretrv_world::delves::ground::fallback`).
     pub(crate) delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
+    /// The caves' kits (`world.dungeon_archive`, with `world.geode_caves` on); without them a
+    /// cave stands on its ground's own (`libretrv_world::geode::ground`).
+    pub(crate) cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
+    /// `world.geode_caves`: the geode hub's cave portals lead in (`geode::travel`).
+    pub(crate) geode_caves: bool,
     /// The event calendar, whose live events at a world's making are in force in its zones
     /// ([`AdventureGround::with_events`]) and its dungeons' draw.
     pub(crate) calendar: Arc<Calendar>,
@@ -474,6 +482,8 @@ impl AdventureGrounds {
             marker: None,
             shrines: None,
             delve_rooms: None,
+            cave_kits: None,
+            geode_caves: false,
             calendar: Arc::new(Calendar::off()),
             stream: StreamSettings::default(),
             ore_scale: None,
@@ -566,6 +576,7 @@ fn geode_setup(
             label: format!("the {}", WorldKind::GeodeHub),
         }],
         initial_objects: Vec::new(),
+        geode: None,
     }
 }
 
@@ -650,6 +661,7 @@ fn club_setup(
         generator: Box::new(adventure.pooled(terrain)),
         initial_protection,
         initial_objects,
+        geode: None,
     })
 }
 
@@ -1358,6 +1370,13 @@ pub(crate) struct WorldHost {
     /// The geode hub (`world.geode_hub`): its entry, whose spawns its players see, and its
     /// columns' block-entity updates.
     geode: Option<GeodeGround>,
+    /// The caves' doors (`geode::travel`): `world.geode_caves`, and whether the caves' kits were
+    /// read.
+    caves: geode::travel::Doors,
+    /// The hub stations' upgrades under way (`upgrades`, G9a).
+    upgrades: upgrades::Upgrades,
+    /// Each player's Egg Incubator and Reliquary Revealer (`timed_loot`, G9b).
+    timed_loot: timed_loot::TimedLootHost,
     /// The block tool of every player, as libretrv-world decides its hits with it
     /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
     /// ([`build::hit_damage`]), the same for all, since every player trvd builds has trvd's
@@ -1866,6 +1885,10 @@ impl WorldHost {
         // its template's ground, streamed alike ([`club_setup`]).
         let content = Arc::clone(&world_content);
         let geode = adventure.geode.clone();
+        let caves = geode::travel::Doors {
+            on: adventure.geode_caves,
+            archive: adventure.cave_kits.is_some(),
+        };
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
             if let Some(geode) = adventure
                 .geode
@@ -1897,10 +1920,14 @@ impl WorldHost {
                     initial_objects: lobby
                         .map(|tower| tower.lobby_objects().to_vec())
                         .unwrap_or_default(),
+                    geode: None,
                 });
             }
             if spec.kind == WorldKind::Delve {
                 return delves::setup(spec, &content, &adventure, &tiered.adventure.config);
+            }
+            if spec.kind == WorldKind::GeodeCave {
+                return geode::world::setup(spec, &content, &adventure, &tiered.adventure.config);
             }
             if let Some(version) = spec.club_template.filter(|_| spec.kind.is_club()) {
                 return club_setup(
@@ -1945,6 +1972,7 @@ impl WorldHost {
                 generator: Box::new(terrain),
                 initial_protection: tiered.adventure.initial_protection.clone(),
                 initial_objects,
+                geode: None,
             })
         });
         let options = RegistryOptions {
@@ -1995,6 +2023,9 @@ impl WorldHost {
             hub_columns: map.is_some(),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
             geode,
+            caves,
+            upgrades: upgrades::Upgrades::default(),
+            timed_loot: timed_loot::TimedLootHost::default(),
             no_block_entities: BlockEntities::default(),
             tool: BlockTool {
                 power: build::BLOCK_TOOL_POWER,
@@ -2752,6 +2783,7 @@ impl WorldHost {
                         .unwrap_or_default(),
                 )
                 .with_stats(self.registry.stats(session).cloned())
+                .with_explorer(self.explorer_parts(session))
                 .with_crafting(self.registry.crafting(session).cloned().unwrap_or_default())
                 .with_unbound(
                     self.registry
@@ -3069,6 +3101,13 @@ impl WorldHost {
         if let Some(to) = self.club_hq_portal(session, subject)
             && self.take_trip(session, to)
         {
+            return;
+        }
+        // A cave portal of the geode hub (`geode::travel`): its trip, or cancelled.
+        if let geode::Route::Handled(went) = geode::travel::portal_begin(self, session, subject) {
+            if !went {
+                self.cancel_interaction(session, entity, counter);
+            }
             return;
         }
         // A placed portal trvd serves the world of: the world change, which ends the interaction
@@ -4028,11 +4067,15 @@ impl WorldHost {
         if !self.members.contains_key(&session) {
             return Vec::new();
         }
+        // The geode hub's entry spawns, a cave's Pell (`geode::travel`).
+        let burst = geode::travel::drop_burst(self, session);
         let Ok(events) = self.registry.depart(session, Instant::now()) else {
             return Vec::new();
         };
         let frame = self.route(events, Some(session));
-        frame.into_iter().filter_map(Direct::build).collect()
+        let mut gone: Vec<RawMessage> = frame.into_iter().filter_map(Direct::build).collect();
+        gone.extend(burst);
+        gone
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as libretrv-world does
@@ -5347,6 +5390,8 @@ impl WorldHost {
         self.follow_minigames(store, now);
         self.follow_matches(store, now);
         self.follow_club_hq(store, now);
+        upgrades::follow(self, store, now);
+        timed_loot::follow(self, store, now);
         let decayed = self.registry.decay(now);
         // A food used up by its clock is worn no more.
         let changed: BTreeSet<SessionId> = decayed.iter().map(|out| out.to).collect();
@@ -5797,6 +5842,9 @@ impl WorldHost {
         let (vaults, events): (Vec<Outgoing>, Vec<Outgoing>) = events
             .into_iter()
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::VaultOpened { .. }));
+        let (claims, events): (Vec<Outgoing>, Vec<Outgoing>) = events
+            .into_iter()
+            .partition(|outgoing| matches!(outgoing.event, WorldEvent::Gather(_)));
         // Its client cancels a swing the engine cancelled, so no end need come.
         for outgoing in &events {
             if let WorldEvent::InteractionCancelled {
@@ -5847,6 +5895,7 @@ impl WorldHost {
             self.take_worn(world, session, &worn, now);
         }
         self.give_souls(store, vaults, now);
+        geode::gather::claimed(self, store, claims);
         self.end_pass();
     }
 
@@ -7124,6 +7173,18 @@ impl WorldHost {
         };
         // A delve's world takes no placement (`delves::rules`).
         if self.delve_place_refused(world, session, &request) {
+            return;
+        }
+        // A cave's block destruction is its gathering's (`geode::gather`).
+        if let BuildRequest::Destroy { pos } = request
+            && self
+                .registry
+                .instance(world)
+                .map(|instance| instance.kind())
+                == Some(WorldKind::GeodeCave)
+            && geode::gather::confirm(self, store, (world, session), pos, now)
+                == geode::Route::Handled(())
+        {
             return;
         }
         let Some(account) = self.members.get(&session).map(|member| member.account) else {

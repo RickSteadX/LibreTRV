@@ -150,6 +150,10 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(rooms) = prepared.delve_rooms {
             builder = builder.delve_rooms(rooms);
         }
+        builder = builder.geode_caves(config.world.geode_caves);
+        if let Some(kits) = prepared.cave_kits {
+            builder = builder.cave_kits(kits);
+        }
         if let Some(tower) = prepared.tower {
             builder = builder.tower(tower);
         }

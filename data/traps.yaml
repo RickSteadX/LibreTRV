@@ -54,18 +54,27 @@ kinds:
         prefab: abilities/environment/trap_aimed_bomb_projectile
         gravity: 0            # straight at where its target will be (FUN_1408860d0)
         period_ms: 4000
+      # The geode wall turrets: the exe's table says 12000 and speed 10; the caves' server shoots every 15 s at 7.0
+      # (OBSERVED gap-2-3, every cave turret shot of the 2026-12 captures), which these rows take.
       - values: [6]           # geode_aimed_flat_turret_wallpurple
         prefab: abilities/environment/geode_trap_aimed_bomb_projectile_green
         gravity: 0
-        period_ms: 12000
-      - values: [7, 9, 10, 11, 12, 13, 14]  # 7 geode_aimed_flat_turret_wallgreen; 9 to 14 no block of the 459 dump
+        period_ms: 15000
+        speed: 7.0
+      - values: [7]           # geode_aimed_flat_turret_wallgreen
+        prefab: abilities/environment/geode_trap_aimed_bomb_projectile
+        gravity: 0
+        period_ms: 15000
+        speed: 7.0
+      - values: [9, 10, 11, 12, 13, 14]  # no block of the 459 dump; the exe's table, as 7's was
         prefab: abilities/environment/geode_trap_aimed_bomb_projectile
         gravity: 0
         period_ms: 12000
       - values: [8]           # geode_aimed_flat_turret_wallorange
         prefab: abilities/environment/geode_trap_aimed_bomb_projectile_blue
         gravity: 0
-        period_ms: 12000
+        period_ms: 15000
+        speed: 7.0
       - values: [15]          # aimed_turret_spider_green
         prefab: abilities/environment/web_turret_spider_green_projectile
         gravity: 0

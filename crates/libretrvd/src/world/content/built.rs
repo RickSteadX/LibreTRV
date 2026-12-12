@@ -54,6 +54,7 @@ use super::look::{self, GearLooks, Look, Part};
 use super::{Collected, MasteryShown, OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
+use crate::world::host::geode::explorer;
 use crate::world::tables::{PLACEHOLDER_BLOCKS, PLACEHOLDER_OBJECTS};
 
 /// The components of an own player, in the official server's order, each with its section count
@@ -2347,6 +2348,13 @@ impl PlayerBuilder {
             .collect();
         let mut entity = EntityBuilder::new(PLAYER_KIND, id);
         for (wire, sections) in OWN_COMPONENTS {
+            // A cave explorer's parts over the builder's (G2a, 0x35C and the rest).
+            if let Some(parts) = &profile.explorer
+                && let Some(body) = explorer::dress(parts, wire, &mut by_class, health)?
+            {
+                entity.push(&body);
+                continue;
+            }
             if let Some(body) = by_class.remove(&wire) {
                 entity.push(&body);
                 continue;

@@ -373,6 +373,23 @@ refusals:
   refusal::Refusal::CheckpointNotSet: misuse
   refusal::Refusal::Throttled: cooldown
   refusal::Refusal::Admin: misuse
+  # A cave's (libretrv_world::geode::Refusal, geode/refusal.rs, under the same key as the delve's type
+  # row): a cave's door, a call from outside a cave, the suit's slots, the stations' upgrades, the timers.
+  refusal::Refusal::NotInCave: misuse
+  refusal::Refusal::CaveFull: admission
+  refusal::Refusal::CaveThrottled: cooldown
+  refusal::Refusal::CaveInvite: admission
+  refusal::Refusal::NoArchive: data_miss
+  refusal::Refusal::SlotFixed: misuse
+  refusal::Refusal::SlotLocked: ownership
+  refusal::Refusal::NotModule: misuse
+  refusal::Refusal::UpgradeNotNext: misuse
+  refusal::Refusal::UpgradeCost: cost
+  refusal::Refusal::TimerSlotBusy: misuse
+  refusal::Refusal::TimerNotReady: cooldown
+  refusal::Refusal::NotUnlocker: misuse
+  refusal::Refusal::NoInfluencer: cost
+  refusal::Refusal::NotReducible: misuse
   # A lockbox open the registry refused (its box or player not found), or one answered
   # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
   lootbox::OpenRefusal: ownership

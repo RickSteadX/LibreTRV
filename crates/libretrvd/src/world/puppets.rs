@@ -1114,6 +1114,7 @@ impl Routing {
             engine: &self.engine,
             component: None,
             catalog: None,
+            kind: libretrv_store::WorldKind::Hub,
         };
         self.actions.on_event(&context, name, params)
     }

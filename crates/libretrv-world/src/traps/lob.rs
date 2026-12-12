@@ -64,18 +64,29 @@ pub(crate) fn lobs(
 /// The velocity at `speed` from `from` straight at a target aimed at `aim` and moving at
 /// `velocity`, where it will be when the shot gets there: the time t > 0 at which
 /// |aim − from + v t| = s t, or at `aim` when it outruns the shot (FACT `FUN_1408860d0`, a flat
-/// aimed trap's shot); `None` with `from` at `aim`.
+/// aimed trap's shot); in a cave (`closing`) a target faster than the shot is met too while it
+/// closes in, the earlier root (OBSERVED on the cave turrets, gap-2-3); `None` with `from` at
+/// `aim`.
 pub(crate) fn lead(
     from: [f32; 3],
     aim: [f32; 3],
     velocity: [f32; 3],
-    speed: f32,
+    (speed, closing): (f32, bool),
 ) -> Option<[f32; 3]> {
     let d = [0, 1, 2].map(|k| aim[k] - from[k]);
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (a, b) = (speed * speed - dot(velocity, velocity), dot(d, velocity));
     let t = if a > 0.0 {
         (b + (b * b + a * dot(d, d)).sqrt()) / a
+    } else if !closing {
+        0.0
+    } else if a < 0.0 {
+        // Two roots of one sign: this the earlier when they are ≥ 0.
+        let disc = b * b + a * dot(d, d);
+        let t = (b + disc.max(0.0).sqrt()) / a;
+        if disc >= 0.0 && t >= 0.0 { t } else { 0.0 }
+    } else if b < 0.0 {
+        -dot(d, d) / (2.0 * b)
     } else {
         0.0
     };

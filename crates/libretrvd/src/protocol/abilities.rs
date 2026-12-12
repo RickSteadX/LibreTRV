@@ -191,6 +191,19 @@ pub fn set_combat_energy_local(own: u64, energy: i64) -> RawMessage {
     )
 }
 
+/// `SetNChargeLocal {0: own, 1: (int ncharge), 4: 1}`: an explorer's N-Charge, the integer the
+/// authority holds after each change (FACT, `FUN_1408c2470` sends only when it changes; exe.md
+/// §3.1).
+#[must_use]
+pub fn set_ncharge_local(own: u64, ncharge: i64) -> RawMessage {
+    action_event(
+        own,
+        net_event::SET_NCHARGE_LOCAL,
+        &[Param::Int(ncharge)],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
 /// One cooldown as 0x112 f2's entry holds it (FACT, the entry's reader `FUN_14065d3e0` against
 /// the writes of `FUN_14065ca10`; note section 3.5).
 #[derive(Debug, Clone, Copy, PartialEq)]

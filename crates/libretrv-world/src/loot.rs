@@ -166,10 +166,14 @@ type Noticed = (String, u32, bool);
 pub(crate) struct LootClock {
     /// Each cube in flight: when it goes, and where it is.
     flying: Vec<(Instant, EntityId, Position)>,
-    /// Per player: when its first unnoticed item came, and the items, in the order they came.
-    unnoticed: BTreeMap<SessionId, (Instant, Vec<Noticed>)>,
+    /// Per player: when its first unnoticed item came, and the items, in the order they came,
+    /// each with its prefab path.
+    unnoticed: BTreeMap<SessionId, (Instant, Vec<(String, Noticed)>)>,
     /// The cubes waiting for their owners, oldest first.
     waiting: Vec<Waiting>,
+    /// A cave's toast ([`LootClock::toast_every`]): a notice this long after its first item,
+    /// its items in prefab path order; tuning.yaml's `notice_after_ms` and their order when `None`.
+    toast: Option<Duration>,
 }
 
 impl LootClock {
@@ -191,20 +195,27 @@ impl LootClock {
         flying.chain(waiting)
     }
 
-    /// `count` of the item whose notice entry is `entry` ([`notice_entry`]) reached `session`'s
-    /// player at `now`, for its notice.
+    /// `count` of the item of `prefab` whose notice entry is `entry` ([`notice_entry`]) reached
+    /// `session`'s player at `now`, for its notice.
     pub(crate) fn notice(
         &mut self,
         session: SessionId,
         (name_key, block): (String, bool),
-        count: u32,
+        (prefab, count): (&str, u32),
         now: Instant,
     ) {
         let (_, items) = self.unnoticed.entry(session).or_insert((now, Vec::new()));
-        match items.iter_mut().find(|(key, ..)| *key == name_key) {
-            Some((_, held, _)) => *held = held.saturating_add(count),
-            None => items.push((name_key, count, block)),
+        match items.iter_mut().find(|(_, (key, ..))| *key == name_key) {
+            Some((_, (_, held, _))) => *held = held.saturating_add(count),
+            None => items.push((prefab.to_owned(), (name_key, count, block))),
         }
+    }
+
+    /// Its notices from now on a cave's toast (G5, `crate::geode::gather`): each `period` after
+    /// its first item, its items in prefab path order (OBSERVED gap-1-10 §5: `OnQueuedText`
+    /// about every 2.02 s, its entries sorted by path).
+    pub(crate) fn toast_every(&mut self, period: Duration) {
+        self.toast = Some(period);
     }
 
     /// `waiting` waits for its owner; the oldest waiting cube goes beyond [`MAX_WAITING`],
@@ -277,14 +288,19 @@ impl LootClock {
         }
         self.unnoticed
             .retain(|session, _| present.contains(session));
+        let after = self.toast.unwrap_or(loot.notice_after);
         let ready: Vec<SessionId> = self
             .unnoticed
             .iter()
-            .filter(|(_, (since, _))| now.saturating_duration_since(*since) >= loot.notice_after)
+            .filter(|(_, (since, _))| now.saturating_duration_since(*since) >= after)
             .map(|(session, _)| *session)
             .collect();
         for session in ready {
-            if let Some((_, items)) = self.unnoticed.remove(&session) {
+            if let Some((_, mut items)) = self.unnoticed.remove(&session) {
+                if self.toast.is_some() {
+                    items.sort_by(|(a, _), (b, _)| a.cmp(b));
+                }
+                let items: Vec<Noticed> = items.into_iter().map(|(_, item)| item).collect();
                 for chunk in items.chunks(loot.notice_items) {
                     let event = WorldEvent::LootNoticed {
                         items: chunk.to_vec(),
@@ -602,9 +618,8 @@ impl Registry {
             if at.is_none() {
                 for stack in &outcome.given {
                     let entry = notice_entry(&content.items, &stack.prefab, &stack.data);
-                    instance
-                        .loot_clock()
-                        .notice(session, entry, stack.count, now);
+                    let counted = (stack.prefab.as_str(), stack.count);
+                    instance.loot_clock().notice(session, entry, counted, now);
                 }
             }
             for cube in &outcome.cubes {
@@ -613,7 +628,7 @@ impl Registry {
                 instance.loot_clock().notice(
                     session,
                     notice_entry(&content.items, &cube.prefab, &cube.data),
-                    cube.count,
+                    (&cube.prefab, cube.count),
                     now,
                 );
                 let told = instance.to_all(&WorldEvent::LootCollected(cube.clone()));
@@ -732,7 +747,7 @@ impl Registry {
                 instance.loot_clock().notice(
                     session,
                     notice_entry(&content.items, &cube.prefab, &cube.data),
-                    cube.count,
+                    (&cube.prefab, cube.count),
                     now,
                 );
                 let told = instance.to_all(&WorldEvent::LootPickedUp {

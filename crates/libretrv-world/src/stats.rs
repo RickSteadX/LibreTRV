@@ -93,6 +93,10 @@ pub const MAX_HEALTH: usize = 2;
 /// The maximum energy's stat, `MaxEnergy` (FACT, the stat names of `FUN_140873600`).
 pub const MAX_ENERGY: usize = 3;
 
+/// The G.A.S. battery's stat, `MaxExploration`: the maximum health of an explorer, an entity with
+/// 0x35C in a Discovery world (FACT `FUN_1408c0ff0`; [`StatSheet::explore`]).
+pub const MAX_EXPLORATION: usize = 36;
+
 /// The health's regeneration stat, `HealthRegen` (FACT, the stat names of `FUN_140873600`).
 pub const HEALTH_REGEN: usize = 4;
 
@@ -174,6 +178,14 @@ pub const DELVE_CONTEXT: i64 = 0x31;
 /// The world type of a Delve world, whose players take [`DELVE_CONTEXT`] and whose depth scales
 /// modifiers (FACT, `FUN_1408f5f70`, `FUN_1408f27f0`: type 0x11).
 pub const DELVE_WORLD_TYPE: i64 = 17;
+
+/// The context bits of a player in a Discovery world, a geode cave: 0x10, Discovery alone, no PvE
+/// bit (FACT, `FUN_1408f5f70`; OBSERVED 0x0E f5 24 = 0x10 + [`OWNED_CLASS`] in all six caves).
+pub const DISCOVERY_CONTEXT: i64 = 0x10;
+
+/// The world type of a Discovery world, a geode cave, whose players take [`DISCOVERY_CONTEXT`]
+/// (FACT, the exe's world types: 16).
+pub const DISCOVERY_WORLD_TYPE: i64 = 16;
 
 /// The depth scale's bound for stat 2 on a creature, entity kind 44, 9.223372e18; every other
 /// is [`BOUND`] (FACT, `FUN_1408f27f0`).
@@ -264,6 +276,13 @@ pub enum Source {
     /// the cancel (FACT `FUN_14079f120`, note section 4.2; [`crate::abilities`]); a thrower's slow
     /// the same way, until its throw.
     Cast(u64),
+    /// The explorer's own rows, `discoverymod`, while its player explores a Discovery world
+    /// ([`crate::geode::explorer`]).
+    Explorer,
+    /// The `stats` of the upgrades of the suit modules its player has bound
+    /// ([`crate::geode::loadout`]): each node's rows its own, as each came under a source of its
+    /// own (OBSERVED 152 and 153, `nchargeupgrademods`), so never merged.
+    Modules,
     /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`]),
     /// each with a source entity (the effect, or the holder), so never merged
     /// ([`Source::merges`]). Its changes go out as [`crate::WorldEvent::EffectStatsChanged`],
@@ -295,8 +314,9 @@ impl Source {
             | Self::Rested
             | Self::ClubFixtures
             | Self::Progression
-            | Self::Form => true,
-            Self::Cast(_) | Self::Effect(_) => false,
+            | Self::Form
+            | Self::Explorer => true,
+            Self::Cast(_) | Self::Effect(_) | Self::Modules => false,
         }
     }
 }
@@ -356,6 +376,9 @@ pub struct StatSheet {
     ranges: Option<Arc<BTreeMap<usize, StatRange>>>,
     /// Its world's Delve depth, `None` outside a Delve world ([`StatSheet::set_depth`]).
     depth: Option<i64>,
+    /// The stat of its maximum health: [`MAX_HEALTH`], or [`MAX_EXPLORATION`] while it explores
+    /// ([`StatSheet::explore`]).
+    health_stat: usize,
 }
 
 impl StatSheet {
@@ -375,7 +398,42 @@ impl StatSheet {
             conveyance: Vec::new(),
             ranges: None,
             depth: None,
+            health_stat: MAX_HEALTH,
         }
+    }
+
+    /// Makes it an explorer's (`on`), whose maximum health is the G.A.S. battery, stat
+    /// [`MAX_EXPLORATION`], or a player's again, stat [`MAX_HEALTH`] (FACT `FUN_1408c0ff0`: stat 36
+    /// for an entity with 0x35C in a type-16 world; [`crate::geode::explorer`]). Nothing is told:
+    /// its own entity's 0x35C says it.
+    pub fn explore(&mut self, on: bool) {
+        self.health_stat = if on { MAX_EXPLORATION } else { MAX_HEALTH };
+    }
+
+    /// Whether it is an explorer's ([`StatSheet::explore`]).
+    #[must_use]
+    pub fn explorer(&self) -> bool {
+        self.health_stat == MAX_EXPLORATION
+    }
+
+    /// Sets stat `stat` of its base array to `value` (an explorer's G.A.S. and N-Charge bases,
+    /// `data/geode/explorer.yaml`); a stat past the array changes nothing.
+    pub fn set_base(&mut self, stat: usize, value: f32) {
+        if let Some(base) = self.base.get_mut(stat) {
+            *base = value;
+        }
+    }
+
+    /// Stat `stat` as [`StatSheet::value`] gives it without the modifiers of `keys`: what a change
+    /// that added them read between its removals and its additions (the explorer's rescale,
+    /// [`crate::geode::explorer`]).
+    #[must_use]
+    pub fn value_without(&self, stat: usize, keys: &[u64]) -> f32 {
+        let mut before = self.clone();
+        for key in keys {
+            before.modifiers.remove(key);
+        }
+        before.value(stat)
     }
 
     /// The base array.
@@ -407,6 +465,48 @@ impl StatSheet {
         let held = self.sources.get(&source).into_iter().flatten();
         let held: Vec<&Modifier> = held.filter_map(|key| self.modifiers.get(key)).collect();
         held.len() == modifiers.len() && held.iter().zip(&modifiers).all(|(a, b)| *a == b)
+    }
+
+    /// `source`'s modifiers told again, as the class armor's refresh re-adds them at every suit
+    /// rebind (FACT `FUN_140647fc0`; [`crate::geode::loadout`]): with `fresh`, under new keys from
+    /// one above the highest held, the old ones removed (OBSERVED 149 deleted, 157 added at a
+    /// visit's first choice); else under their own keys again (OBSERVED op 1 on 157 at the later
+    /// ones). Nothing for a source that holds none.
+    #[must_use]
+    pub fn renew(&mut self, source: Source, fresh: bool) -> StatChange {
+        let Some(keys) = self.sources.get(&source).cloned() else {
+            return self.unchanged();
+        };
+        if !fresh {
+            let held = keys
+                .iter()
+                .filter_map(|key| Some((*key, self.modifiers.get(key)?.clone())));
+            return StatChange {
+                added: held.collect(),
+                size: self.modifiers.len(),
+                ..StatChange::default()
+            };
+        }
+        let mut next = self.modifiers.keys().next_back().map_or(0, |last| last + 1);
+        let mut added = Vec::with_capacity(keys.len());
+        for key in &keys {
+            if let Some(modifier) = self.modifiers.remove(key) {
+                added.push((next, modifier));
+                next += 1;
+            }
+        }
+        for (key, modifier) in &added {
+            self.modifiers.insert(*key, modifier.clone());
+        }
+        self.next_key = self.next_key.max(next);
+        self.sources
+            .insert(source, added.iter().map(|(key, _)| *key).collect());
+        StatChange {
+            removed: keys,
+            added,
+            context: None,
+            size: self.modifiers.len(),
+        }
     }
 
     /// Replaces `source`'s modifiers with `modifiers`, merged as the authority's adder merges them
@@ -674,10 +774,11 @@ impl StatSheet {
         self.integer(POWER_RANK)
     }
 
-    /// The maximum health, stat [`MAX_HEALTH`].
+    /// The maximum health: stat [`MAX_HEALTH`], an explorer's stat [`MAX_EXPLORATION`]
+    /// ([`StatSheet::explore`]).
     #[must_use]
     pub fn max_health(&self) -> f64 {
-        f64::from(self.value(MAX_HEALTH))
+        f64::from(self.value(self.health_stat))
     }
 
     /// The maximum energy, stat [`MAX_ENERGY`].
@@ -848,14 +949,14 @@ pub fn context(owned: bool) -> i64 {
     WORLD_CONTEXT | if owned { OWNED_CLASS } else { 0 }
 }
 
-/// The world bits of a world of type `world_type`: [`DELVE_CONTEXT`] in a Delve world, else
-/// [`WORLD_CONTEXT`] (FACT, `FUN_1408f5f70`).
+/// The world bits of a world of type `world_type`: [`DELVE_CONTEXT`] in a Delve world,
+/// [`DISCOVERY_CONTEXT`] in a Discovery world, else [`WORLD_CONTEXT`] (FACT, `FUN_1408f5f70`).
 #[must_use]
 pub fn world_bits(world_type: i64) -> i64 {
-    if world_type == DELVE_WORLD_TYPE {
-        DELVE_CONTEXT
-    } else {
-        WORLD_CONTEXT
+    match world_type {
+        DELVE_WORLD_TYPE => DELVE_CONTEXT,
+        DISCOVERY_WORLD_TYPE => DISCOVERY_CONTEXT,
+        _ => WORLD_CONTEXT,
     }
 }
 
@@ -992,7 +1093,9 @@ pub fn item_modifiers(
     let stats = match data {
         ItemData::Gear(gear) => gear.stats.as_slice(),
         ItemData::Gem(gem) => gem.stats.as_slice(),
-        ItemData::Plain | ItemData::Fish(_) => prefab_stats.unwrap_or_default(),
+        ItemData::Plain | ItemData::Fish(_) | ItemData::Reliquary(_) | ItemData::Upgraded(_) => {
+            prefab_stats.unwrap_or_default()
+        }
     };
     let mut modifiers: Vec<Modifier> = stats
         .iter()
@@ -1754,6 +1857,8 @@ impl Registry {
         let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
             return Vec::new();
         };
+        // An explorer's G.A.S. and N-Charge follow their maximums (crate::geode::explorer).
+        let explorer = crate::geode::explorer::before_restat(instance, session);
         let (change, power_rank, gains) = self.restat_change_with(session, what, given);
         let others = sessions
             .iter()
@@ -1761,9 +1866,16 @@ impl Registry {
             .filter(|&to| to != session)
             .collect();
         let mut events = crate::moves::inventory_events(session, entity, gains, others);
+        let rescaled = match (explorer, self.located_mut(session)) {
+            (Some(before), Ok(instance)) => {
+                crate::geode::explorer::restated(instance, session, before, &change, Instant::now())
+            }
+            _ => Vec::new(),
+        };
         if !change.is_empty() {
             events.extend(stats_events(sessions, session, entity, change, power_rank));
         }
+        events.extend(rescaled);
         events.extend(self.follow_subclass(session, Instant::now()));
         events
     }

@@ -109,7 +109,8 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
             .to_owned(),
         WorldKind::TowerLobby | WorldKind::Run => protocol::TOWER_DISPLAY.to_owned(),
         WorldKind::SkyRealm => protocol::SKY_DISPLAY.to_owned(),
-        WorldKind::GeodeHub => GEODE_DISPLAY.to_owned(),
+        // A cave shows as the geode hub until G1 names it (ours, placeholder).
+        WorldKind::GeodeHub | WorldKind::GeodeCave => GEODE_DISPLAY.to_owned(),
         WorldKind::Tutorial => protocol::TUTORIAL_DISPLAY.to_owned(),
         WorldKind::Delve => crate::world::host::delves::data().world.display.clone(),
         WorldKind::Club | WorldKind::VaultClub | WorldKind::Cornerstone => {
@@ -131,6 +132,7 @@ fn restricted(kind: WorldKind) -> bool {
             | WorldKind::Cornerstone
             | WorldKind::Tutorial
             | WorldKind::Delve
+            | WorldKind::GeodeCave
     )
 }
 
@@ -691,7 +693,13 @@ pub(crate) enum JoinRefusal {
     NotInvited,
     #[error("the world is full")]
     Full,
+    #[error("a cave is entered by its portal alone")]
+    Cave,
 }
+
+/// `OnRequestDenied` f0 of a join or an invite into a cave: `$EnterWorldFail_DiscoveryWorld`,
+/// `$WorldInviteFail_DiscoveryWorld` (FACT, gap-2-6; the client has no other check).
+const DENIED_CAVE: i64 = 6;
 
 /// What a refused invite or join answers: on the world connection (the 0x2F0 event), or on the AS.
 pub(crate) enum Answer {
@@ -710,7 +718,12 @@ fn refused(
     invite: bool,
 ) -> Answer {
     info!(session = session.id, %refusal, invite, "a world invite or join refused");
-    shared.telemetry.refused(&refusal);
+    match refusal {
+        JoinRefusal::Cave => {
+            (shared.telemetry).refused(&libretrv_world::geode::Refusal::CaveInvite)
+        }
+        refusal => shared.telemetry.refused(&refusal),
+    }
     let denied = |reason| Answer::World(vec![protocol::request_denied(entity, reason, invite)]);
     let result = |code, seconds| {
         session.post_line(protocol::world_join_result(session.id, code, seconds));
@@ -727,6 +740,7 @@ fn refused(
             result(protocol::JOIN_COOLDOWN, seconds)
         }
         JoinRefusal::Restricted => denied(protocol::DENIED_RESTRICTED),
+        JoinRefusal::Cave => denied(DENIED_CAVE),
         JoinRefusal::Tutorial => result(protocol::JOIN_TUTORIAL, 0),
         JoinRefusal::NotFound => denied(protocol::DENIED_NOT_FOUND),
         JoinRefusal::DoNotDisturb => result(protocol::JOIN_DND, 0),
@@ -785,6 +799,9 @@ pub(crate) async fn invite(
         return refused(shared, session, entity, JoinRefusal::TooSoon, true);
     }
     lock(&session.social).next_invite = Some(now + crate::chat_spam::invite_gap());
+    if instance.world.kind == WorldKind::GeodeCave {
+        return refused(shared, session, entity, JoinRefusal::Cave, true);
+    }
     if restricted(instance.world.kind) {
         return refused(shared, session, entity, JoinRefusal::Restricted, true);
     }
@@ -855,6 +872,9 @@ pub(crate) async fn join(
     match instance.world.kind {
         WorldKind::Tutorial => {
             return refused(shared, session, entity, JoinRefusal::Tutorial, false);
+        }
+        WorldKind::GeodeCave => {
+            return refused(shared, session, entity, JoinRefusal::Cave, false);
         }
         kind if restricted(kind) => {
             return refused(shared, session, entity, JoinRefusal::Restricted, false);

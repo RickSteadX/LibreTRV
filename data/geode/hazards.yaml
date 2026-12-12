@@ -1,0 +1,47 @@
+# The Geode caves (plan §1.3), G6's file: blastflowers, wall turrets, their clouds, Cave Milk on flowers and the
+# temporary blocks' restores. One owner (G6); read by libretrv-world's geode::flowers, turrets and clouds. Marks
+# per value: FACT (exe, install, wire bytes) | OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED |
+# ours. Prefab facts are named, never copied: the aggro (0x56 f6), the gate (the explode ability's finder), the
+# fuse (0x138 duration, interval, share), the blast (0xB2 shape, offset, power, share) and the cloud (0x142 life,
+# 0x140 pulse shape, the damage effect's f32 and f19) are read from the prefabs named here.
+src: plan.md G6; gap-2-10 §1-§3; gap-1-8 §1-§2; gap-2-3; gap-1-3 §2; ncharge-fuel §6, §8; gap-2-8; gap-2-4 §5
+
+flower:
+  health: 1100          # OBSERVED 812 births; the cave prefabs' 0x0E [2] says 10000
+  repick_ms: 5150       # OBSERVED 103 re-picks: the target cleared and set again while it holds
+  gate_ms: 250          # OBSERVED the trigger lands on a 0.25 s grid from the aggro (gap-2-10 §2)
+  gate_box_half: 0.215  # trvd PLAYER_BOUNDS x and z (FACT 0x2A)
+  ability: abilities/npc/discovery/blastflower_explode   # FACT the flowers' slot 0; its 0x11E finder is the gate
+  fuse: abilities/npc/discovery/blastflower_kill_self    # FACT the 0x138 the trigger adds: 10 s, a tick each 0.5 s
+  publish_ms: 1050      # OBSERVED the flower's 0x02 f22 about every 1.05 s while its health changes
+  # FACT each colour's 0x140 → spawner → spawn → explosion chain ends in another colour's explosion (gap-2-10 §1)
+  explosions:
+    npc/discovery/blastflower_purplecave: abilities/npc/discovery/blastflower_effect_green_explosion
+    npc/discovery/blastflower_greencave: abilities/npc/discovery/blastflower_effect_orange_explosion
+    npc/discovery/blastflower_orangecave: abilities/npc/discovery/blastflower_effect_blue_explosion
+  explosion_ms: 50      # OBSERVED the explosion goes 0.050-0.083 s after its birth (ours the tick after)
+  milk_vfx: abilities/environment/milk_vfx   # OBSERVED a flower born in milk holds it from its birth
+  milk_kinds: [95, 96, 97]   # FACT liquids.yaml milk's still, flowing and source kinds
+  blast_fit: {amount: 130, falloff: 5.3, src: "OBSERVED gap-1-8 block-damage fit: floor(amount × (1 − d / falloff)), d from the foot to the cell's centre"}
+
+cloud:
+  # FACT the three turret projectiles' 0x146 spawners
+  prefabs:
+    - abilities/environment/geode_trap_aimed_cloud_area
+    - abilities/environment/geode_trap_aimed_cloud_area_blue
+    - abilities/environment/geode_trap_aimed_cloud_area_green
+  damage: abilities/environment/geode_trap_aimed_cloud_damage   # FACT the pulse's effect: f32 flat 2, f19 energy 6
+  tick_ms: 527          # OBSERVED; the prefab's 0.5 s, INFERRED quantised to the ~40.7 ms server tick
+  shown_ms: 200         # OBSERVED a player's 0x102 add of the damage effect goes 0.2 s later
+  hit_kind: 1           # OBSERVED DamageReceived (0, 0, self, 1) of a cloud tick (gap-1-3 §2)
+  energy_floor: -75     # OBSERVED SetCombatEnergyLocal runs −6, −12, … −72, −75 (ncharge-fuel §8); FACT the clamp
+
+turret:
+  drop_after_ms: 5000   # OBSERVED a due look is dropped about 5 s after its column leaves every view
+  mask: 22              # OBSERVED 0xAE f6 of every cave turret shot (gap-2-3); traps.yaml's shared mask is 11
+  muzzle_hit: {power: 500, amount: 1000, src: "OBSERVED MAPDATA_BLOCK_DAMAGE {cell, min(1000, left), 500, true}, actor 0, then the cell's BLOCK_CHANGE to air (gap-2-3)"}
+
+restores:
+  # OBSERVED the caves' column blobs list their pending restores (gap-2-4 §5) and the converters put their cells in
+  # (y, x, z) order (gap-2-8); ours that only the caves' world type, 16, does either
+  world_types: [16]

@@ -729,6 +729,12 @@ fn integer(value: &Value<'_>) -> Option<i64> {
     }
 }
 
+/// The block part of the `DamageParameters` `object` ([`block_attack`]): the omni tool's
+/// (`super::omni`).
+pub(super) fn block_attack_of(object: &Object<'_>) -> Option<BlockAttack> {
+    block_attack(damage_info(object))
+}
+
 /// The block part of a hit (module docs); `None` without a power, or for one below 0.
 fn block_attack(hit: DamageInfo) -> Option<BlockAttack> {
     Some(BlockAttack {

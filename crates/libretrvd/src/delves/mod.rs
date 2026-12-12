@@ -248,6 +248,10 @@ pub(crate) fn entry_touch(
     own: u64,
     throttle: Option<(i64, f32)>,
 ) -> Option<RawMessage> {
+    // A cave's own update instead (`crate::world::host::geode::entry::touch`).
+    if instance.world.kind == libretrv_store::WorldKind::GeodeCave {
+        return Some(cave_touch(shared, instance, account, own));
+    }
     let mode = shared.delves.mode_of(instance.world.id)?;
     let data = crate::world::host::delves::data();
     let len = data.throttle_touch.list_len;
@@ -256,6 +260,28 @@ pub(crate) fn entry_touch(
     Some(crate::world::host::delves::touch(
         own, mode, &worlds, now, throttle,
     ))
+}
+
+/// A cave's own update of the frame after `WORLD_LOCAL_PLAYER_LOADED`: 0x36, with the 0x2F0 of
+/// the made worlds for the account the cave was made for, f2 0.21-0.24 s before now
+/// (`crate::world::host::geode::entry::touch`).
+fn cave_touch(
+    shared: &Shared,
+    instance: &crate::world::Instance,
+    account: AccountId,
+    own: u64,
+) -> RawMessage {
+    use crate::world::host::geode::entry;
+    let made = shared.caves.take_touch(instance.world.id, account);
+    let made = made.as_ref().map(|(worlds, level)| {
+        let [low, high] = entry::data().transfer.touch_before_s;
+        let span = ((high - low) * 1000.0).max(0.0) as u64;
+        let before = (low * 1000.0) as i64
+            + i64::try_from(libretrv_world::geode::visits::within([0, span], own)).unwrap_or(0);
+        let at = crate::protocol::filetime(crate::tower::now_ms() - before);
+        (worlds.as_slice(), at, *level)
+    });
+    entry::touch(own, made)
 }
 
 /// Answers `asks` one at a time until trvd shuts down. Without `world.delves` the players' asks

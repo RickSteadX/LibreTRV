@@ -1040,6 +1040,7 @@ pub(crate) fn admin_kind(kind: WorldKind) -> Option<libretrv_admin::WorldKind> {
         WorldKind::SkyRealm => Some(libretrv_admin::WorldKind::SkyRealm),
         WorldKind::GeodeHub => Some(libretrv_admin::WorldKind::GeodeHub),
         WorldKind::Tutorial => Some(libretrv_admin::WorldKind::Tutorial),
+        WorldKind::GeodeCave => Some(libretrv_admin::WorldKind::GeodeCave),
         // libretrv-admin has no cornerstone kind yet, and trvd never creates such worlds.
         WorldKind::Cornerstone => None,
     }
@@ -1056,6 +1057,7 @@ fn store_kind(kind: libretrv_admin::WorldKind) -> WorldKind {
         libretrv_admin::WorldKind::SkyRealm => WorldKind::SkyRealm,
         libretrv_admin::WorldKind::GeodeHub => WorldKind::GeodeHub,
         libretrv_admin::WorldKind::Tutorial => WorldKind::Tutorial,
+        libretrv_admin::WorldKind::GeodeCave => WorldKind::GeodeCave,
     }
 }
 

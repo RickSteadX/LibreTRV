@@ -278,6 +278,8 @@ pub const SLOT_HIDE_COMPONENT: u64 = 0x298;
 pub const POLYMORPH_COMPONENT: u64 = 0x1AA;
 /// The drain (index 303; FACT `FUN_140674200`): [`Drain`].
 pub const DRAIN_COMPONENT: u64 = 0x25E;
+/// The tier manager (index 447; FACT exe.md §3.2 `FUN_1407ca680`): [`TierManager`].
+pub const TIER_MANAGER_COMPONENT: u64 = 0x37E;
 /// The hit override (index 315; FACT `FUN_140734b00`, `FUN_1406f51d0`):
 /// [`HitOverride`].
 pub const HIT_OVERRIDE_COMPONENT: u64 = 0x276;
@@ -879,6 +881,10 @@ pub struct Prefab {
     /// Every `abilities/` path its file names anywhere, folded, in file order: a byte harvest,
     /// which finds what an ability's use spawns or applies too ([`super::BlockAttacks::of`]).
     pub names: Vec<String>,
+    /// 0x12A s0: the effects its wearer holds while it is equipped (f0) and whether the wearer
+    /// casts them (f1; FACT `FUN_1406cf620`), the Geode battery's among them; boxed, as few prefabs
+    /// hold one. [`Prefab::reaches`] does not follow it.
+    pub item_effects: Option<Box<super::ItemEffects>>,
 }
 
 /// The requirements 0x1DE (FACT `FUN_1407354b0`): conditions tested against an actor, all of
@@ -1670,6 +1676,12 @@ impl Prefab {
                 })
                 .unwrap_or_default(),
             names,
+            item_effects: first_of(super::AUGMENT_COMPONENT).map(|s0| {
+                Box::new(super::ItemEffects {
+                    effects: paths(&s0, 0),
+                    casts: boolean(&s0, 1, false),
+                })
+            }),
         })
     }
 
@@ -2365,6 +2377,7 @@ impl Effect {
             PLAYER_KEYS_COMPONENT => EffectDetail::Keys(TextKey::read_list(section(1))),
             POLYMORPH_COMPONENT => EffectDetail::Polymorph(Polymorph::read(section(1))),
             DRAIN_COMPONENT => EffectDetail::Drain(Drain::read(section(1))),
+            TIER_MANAGER_COMPONENT => EffectDetail::TierManager(TierManager::read(section(1))),
             HIT_OVERRIDE_COMPONENT => EffectDetail::HitOverride(Box::new(HitOverride {
                 slot_type: whole(section(1), 3).unwrap_or(-1),
                 hit: (section(1).get(0).and_then(Value::as_object))
@@ -2633,6 +2646,9 @@ impl Effect {
                         .map(String::as_str),
                 );
             }
+            EffectDetail::TierManager(manager) => {
+                out.extend(manager.tiers.iter().flatten().map(String::as_str));
+            }
             EffectDetail::Drop(drop) => out.push(&drop.item),
             EffectDetail::Random(random) | EffectDetail::RandomListener(random) => {
                 out.extend(random.entries.iter().map(|(path, _)| path.as_str()));
@@ -2879,6 +2895,8 @@ pub enum EffectDetail {
     Polymorph(Polymorph),
     /// 0x25E.
     Drain(Drain),
+    /// 0x37E.
+    TierManager(TierManager),
     /// 0x226: one of its entries, by weight.
     Random(RandomEffect),
     /// 0x2A6: the effect of one of its entries, each a [`UseTrigger`], by weight, applied once as
@@ -3734,6 +3752,50 @@ pub struct FuelTiers {
     pub holds_begins: bool,
     /// Field 5 (default true): its end takes off what its tiers put on.
     pub ends_tiers: bool,
+}
+
+/// The 0x37E (s1; FACT exe.md §3.2, `FUN_1407ca680`, `FUN_1407cb120`): a list of effects for each
+/// tier of its holder's own 0x37C f0, by index. At its activation and at each change of that tier
+/// from old to new, each tier `i` it lists goes on or comes off: a lower one (f2 0) holds only the
+/// current tier's (`i == new` on, else off where `i < new`, or `i ≤ old`), an upper one (f2 1)
+/// every tier up to the current (`i ≤ new` on where `i > old`, `i > new` off where `i ≤ old`). Its
+/// f0, the zone effects (ZoneEffectInfo), and f3 are not read: the battery's managers hold f0
+/// empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TierManager {
+    /// Field 1: each tier's effects ([`prefab_key`]), each entry's f0, by tier from 0.
+    pub tiers: Vec<Vec<String>>,
+    /// Field 2: the upper kind, cumulative.
+    pub cumulative: bool,
+}
+
+impl TierManager {
+    fn read(s1: &Object<'_>) -> Self {
+        Self {
+            tiers: objects(s1, 1).map(|tier| paths(tier, 0)).collect(),
+            cumulative: boolean(s1, 2, false),
+        }
+    }
+
+    /// Whether tier `index` goes on at a change from `old` to `new` (the type's docs).
+    #[must_use]
+    pub fn puts_on(&self, index: i64, (old, new): (i64, i64)) -> bool {
+        if self.cumulative {
+            index <= new && index > old
+        } else {
+            index == new
+        }
+    }
+
+    /// Whether tier `index` comes off at a change from `old` to `new`.
+    #[must_use]
+    pub fn takes_off(&self, index: i64, (old, new): (i64, i64)) -> bool {
+        if index > new {
+            index <= old
+        } else {
+            !self.cumulative && index < new
+        }
+    }
 }
 
 /// The 0x20E (FACT `FUN_1406e0480`, `FUN_1406e01a0`): on its
@@ -6706,5 +6768,121 @@ pub(super) mod tests {
         let pve = read("abilities/solarion/solar_wings_end_effect").unwrap();
         assert_eq!((pve.duration, pve.world_check), (4.0, false));
         assert_eq!((pvp.duration, pvp.world_check), (1.5, true));
+    }
+
+    /// The G.A.S. battery's chain as the host's G2b test mirrors it (FACT, the 475 files): its
+    /// 0x12A list, the lower 0x37E with one list a tier, the upper cumulative, and the tier-3
+    /// upgrade's block list.
+    #[test]
+    fn the_battery_chain_reads_its_managers_and_an_upgrades_blocks() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = crate::Install::open(root).unwrap();
+        let battery = |name: &str| format!("abilities/discovery/battery/{name}");
+        let read = |path: &str| {
+            let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            Prefab::read(path, &data).unwrap()
+        };
+        let detail = |path: &str| read(path).effect.unwrap().detail;
+        let worn = read("abilities/discovery/battery").item_effects.unwrap();
+        assert_eq!(worn.effects, [battery("battery_debuff_delay")]);
+        let manager = |name: &str| match detail(&battery(name)) {
+            EffectDetail::TierManager(manager) => manager,
+            other => panic!("{name}: {other:?}"),
+        };
+        let (lower, upper) = (
+            manager("battery_lower_debuff_manager"),
+            manager("battery_upper_debuff_manager"),
+        );
+        assert_eq!((lower.cumulative, upper.cumulative), (false, true));
+        assert_eq!((lower.tiers.len(), upper.tiers.len()), (6, 6));
+        assert_eq!(
+            lower.tiers[1],
+            [1, 2].map(|n| battery(&format!("cave_damage_tier1_25_percent_{n}")))
+        );
+        assert_eq!(upper.tiers[1], [battery("cave_damage_50_percent")]);
+        assert_eq!(upper.tiers[4], [battery("cave_damage_tier4")]);
+        let EffectDetail::Intercept(upgrade) = detail(&battery("intercept_debuff_tier3")) else {
+            panic!("not an intercept");
+        };
+        let blocked = [
+            "cave_damage_tier2",
+            "cave_damage_tier1_25_percent_1",
+            "cave_damage_tier3",
+        ];
+        assert_eq!(upgrade.mode, 1);
+        assert_eq!(upgrade.entries.len(), 1);
+        assert_eq!(upgrade.entries[0].intercepts, blocked.map(battery));
+        let EffectDetail::Drain(tier4) = detail(&battery("cave_damage_tier4")) else {
+            panic!("not a drain");
+        };
+        assert_eq!((tier4.period, tier4.health), (1.0, 14));
+    }
+
+    /// The Geode hazards as the host's G6 tests mirror them (FACT, the 475 files): the flower's
+    /// aggro, its explode ability's finder gate, the fuse, the explosion, a turret's shot, its
+    /// cloud and the cloud's damage; the cave pathpainter's converter caps one cell.
+    #[test]
+    fn the_geode_hazards_read_as_the_g6_tests_mirror_them() {
+        let Some(root) = std::env::var_os("TRV_INSTALL") else {
+            return;
+        };
+        let install = crate::Install::open(root).unwrap();
+        let read = |path: &str| {
+            let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            Prefab::read(path, &data).unwrap()
+        };
+        let dot = |path: &str| match read(path)
+            .effect
+            .map(|effect| (effect.base.duration, effect.detail))
+        {
+            Some((duration, EffectDetail::Damage(dot))) => (duration, dot),
+            other => panic!("{path}: {other:?}"),
+        };
+        let flower = read("npc/discovery/blastflower_purplecave");
+        assert_eq!((flower.search, flower.team), (Some(14.0), Some(2)));
+        let explode = read("abilities/npc/discovery/blastflower_explode");
+        let gate = explode.gate_finder.unwrap();
+        assert_eq!(gate.shape, Some(MeleeShape::Sphere { radius: 4.0 }));
+        let (life, fuse) = dot("abilities/npc/discovery/blastflower_kill_self");
+        assert_eq!(
+            (life, fuse.interval, fuse.tick.hit.health_share),
+            (10.0, 0.5, 0.166_666_7)
+        );
+        let blast = read("abilities/npc/discovery/blastflower_effect_green_explosion");
+        let blast = blast.explosion.unwrap();
+        assert_eq!(blast.shape, Some(MeleeShape::Sphere { radius: 4.0 }));
+        assert_eq!(blast.offset, [0.0, 1.3, 0.0]);
+        let hit = blast.hit.hit;
+        assert_eq!(
+            (hit.power, hit.health_share, hit.block_damage),
+            (Some(500), 0.25, 130)
+        );
+        let cloud = "abilities/environment/geode_trap_aimed_cloud_area_green";
+        let shot = read("abilities/environment/geode_trap_aimed_bomb_projectile_green");
+        let flight = shot.projectile.unwrap();
+        assert_eq!((flight.mask, flight.group), (1039, 64));
+        assert_eq!(shot.spawner.unwrap().prefab, cloud);
+        let area = read(cloud);
+        assert_eq!(area.lifetime, Some(6.0));
+        let inline = area.at_spawn.unwrap().inline.remove(0).prefab.unwrap();
+        let Some(EffectDetail::Pulse(pulse)) = inline.effect.map(|effect| effect.detail) else {
+            panic!("no pulse");
+        };
+        assert_eq!(pulse.shape, Some(MeleeShape::Sphere { radius: 3.0 }));
+        assert_eq!(
+            pulse.applies.effect,
+            "abilities/environment/geode_trap_aimed_cloud_damage"
+        );
+        let (_, damage) = dot("abilities/environment/geode_trap_aimed_cloud_damage");
+        assert_eq!((damage.start.hit.flat, damage.start.hit.energy), (2, 6));
+        let paint = read("abilities/discovery/pathpainter/paint_blocks_effect_0")
+            .effect
+            .unwrap();
+        let EffectDetail::Convert(paint) = paint.detail else {
+            panic!("not a converter");
+        };
+        assert_eq!(paint.cap, Some(1));
     }
 }

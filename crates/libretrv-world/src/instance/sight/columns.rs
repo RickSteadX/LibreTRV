@@ -338,12 +338,16 @@ impl Instance {
         let index = self.sim.column_index(now);
         let mut events = Vec::new();
         for &session in sessions {
+            let before = (self.sim.sights.columns.as_deref())
+                .and_then(|columns| columns.centre.get(&session).copied());
             let Some(found) = self.sim.find(session, &index, arrival, now) else {
                 continue;
             };
+            events.extend(self.view_moved(session, before, now));
             for (id, woke) in found.awake {
                 events.extend(self.view_send(session, id, true, woke, now));
                 events.extend(self.first_send(id, session));
+                events.extend(crate::geode::hooks::first_send(self, id, session));
                 events.extend(self.woke_send(id, session, woke, now));
             }
             for id in found.leaving {
@@ -354,14 +358,51 @@ impl Instance {
         events
     }
 
+    /// The columns that came into `session`'s view, and those that left it, as its centre moved
+    /// from `before` at `now`: a cave's `on_column_view` of each (`crate::geode::hooks`); nothing
+    /// in another world.
+    fn view_moved(
+        &mut self,
+        session: SessionId,
+        before: Option<Column>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(columns) = self.sim.sights.columns.as_deref() else {
+            return Vec::new();
+        };
+        let after = columns.centre.get(&session).copied();
+        if self.geode.is_none() || after.is_none() || before == after {
+            return Vec::new();
+        }
+        let seen = |centre: Option<Column>| -> BTreeSet<Column> {
+            let offsets =
+                centre.map(|centre| columns.offsets.iter().map(move |&o| shifted(centre, o)));
+            offsets.into_iter().flatten().collect()
+        };
+        let (old, new) = (seen(before), seen(after));
+        // A column's origin, its minimum block corner; columns in a world are far inside i32.
+        let origin = |&(x, z): &Column| [(x * 16) as i32, (z * 16) as i32];
+        let entered: Vec<[i32; 2]> = new.difference(&old).map(origin).collect();
+        let left: Vec<[i32; 2]> = old.difference(&new).map(origin).collect();
+        let mut events = crate::geode::hooks::columns_viewed(self, session, &entered, true, now);
+        events.extend(crate::geode::hooks::columns_viewed(
+            self, session, &left, false, now,
+        ));
+        events
+    }
+
     /// The join of `session`'s player at `now` (`Instance::sight_at_join`): its pass, its arrival
     /// column awake, those it is shown now admitted alone for the host's `show_mobs` to send
-    /// ([`Instance::shown_devices`]), their devices' `first_sent` and `woken_sent` at the next tick.
-    pub(super) fn join_columns(&mut self, session: SessionId, now: Instant) {
+    /// ([`Instance::shown_devices`]), their devices' `first_sent` and `woken_sent` at the next tick;
+    /// in a cave the columns of its first view entered (`view_moved`).
+    pub(super) fn join_columns(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let index = self.sim.column_index(now);
+        let before = (self.sim.sights.columns.as_deref())
+            .and_then(|columns| columns.centre.get(&session).copied());
         let Some(found) = self.sim.find(session, &index, true, now) else {
-            return;
+            return Vec::new();
         };
+        let events = self.view_moved(session, before, now);
         for (id, woke) in found.awake {
             self.sim.sights.admit(session, id);
             if self.sim.ents.brain.contains_key(&id) {
@@ -371,6 +412,7 @@ impl Instance {
             }
         }
         self.stamp(&[session], now);
+        events
     }
 
     /// The columns the players of `sessions` see stamped awake at `now`; those asleep forgotten.
@@ -557,6 +599,7 @@ impl Instance {
         });
         let mut parts = vec![entity];
         parts.extend(hooks::view_parts(self, id, awake, woke));
+        parts.extend(crate::geode::hooks::parts(self, id, awake, woke));
         Some(SpawnRecord {
             kind: Some(device.kind),
             prefab: device.prefab.clone(),
@@ -635,6 +678,7 @@ impl Instance {
         if let Some(delve) = self.delve.as_mut() {
             delve.sent.retain(|&(sent, _)| sent != id);
         }
+        crate::geode::hooks::forget(self, id);
         let gone = WorldEvent::PropRemoved {
             entity: id,
             position,

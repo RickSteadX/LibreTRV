@@ -1,0 +1,133 @@
+# The Geode caves (plan §1.3), G9b's file: slots, unlocker list paths, egg odds, reliquary contents, store key.
+# One owner (G9b); read by libretrv-world's geode::timed_loot. Marks per value: FACT (exe, install, wire bytes) |
+# OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied: each
+# item's hours, entry, influenced entry and influencer are its own 0x364 or 0x386 section 0, the Accelerite's hours and
+# tags its 0x37A, read at load. The server's loot tables (geode/LootTable_GeodeEgg, geode/LootTable_Reliquary) are not
+# in the install (owner question 8): the wiki's odds where it has them, else ours, below.
+src: plan.md §2 G9b; companions-eggs §7; reliquary-guild §2-§4; answers q8, q9
+
+slots: {count: 3, unlocked: 1, src: "FACT the schema (0x366 and 0x38C: f0 three slots, f1 default 1); OBSERVED every entry"}
+unlockers:
+  egg: prefabs/incubator_unlockers_egg.binfab
+  reliquary: prefabs/incubator_unlockers_reliquary.binfab
+  src: "FACT the install's lists, read at load (geode_slot_unlocker and its _notrade)"
+hours_scale: 1.0          # ours (owner question 9): the official real hours; an admin's value below 1 shortens every timer and Accelerite
+store_key: geode_timed_loot   # profile_meta.extra: {incubator: {unlocked, slots: [{item, data, influenced, start}]}, revealer: …}
+
+eggs:
+  prefix: item/companion/
+  families: [cragglepod, froleek, gleemur, hoppet, howlug, jelotl, qubrik, zepperay]
+  odds:                   # percents of common, uncommon and rare
+    bronze: [84.97, 13.99, 1.04]
+    bronze_lodestar: [74.98, 23.02, 2.0]
+    silver: [0, 85, 15]
+    gold: [0, 0, 100]
+    tutorial: [100, 0, 0]
+  src: "WIKI (trovesaurus) the bronze odds with and without a Lodestar and the gold egg's 8 rares; ours the silver's 85/15; INFERRED the bronze egg's 24 companions are the 8 families', no heckbug"
+  hatch:
+    common_companion_egg: {odds: bronze}
+    common_companion_egg_influenced: {odds: bronze_lodestar}
+    uncommon_companion_egg: {odds: silver}
+    rare_companion_egg: {odds: gold}
+    common_companion_egg_family_cragglepod: {odds: bronze, family: cragglepod, src: "WIKI a tame egg hatches its own family; INFERRED the bronze odds"}
+    common_companion_egg_family_cragglepod_influenced: {odds: bronze_lodestar, family: cragglepod}
+    common_companion_egg_family_froleek: {odds: bronze, family: froleek}
+    common_companion_egg_family_froleek_influenced: {odds: bronze_lodestar, family: froleek}
+    common_companion_egg_family_gleemur: {odds: bronze, family: gleemur}
+    common_companion_egg_family_gleemur_influenced: {odds: bronze_lodestar, family: gleemur}
+    common_companion_egg_family_hoppet: {odds: bronze, family: hoppet}
+    common_companion_egg_family_hoppet_influenced: {odds: bronze_lodestar, family: hoppet}
+    common_companion_egg_family_howlug: {odds: bronze, family: howlug}
+    common_companion_egg_family_howlug_influenced: {odds: bronze_lodestar, family: howlug}
+    common_companion_egg_family_jelotl: {odds: bronze, family: jelotl}
+    common_companion_egg_family_jelotl_influenced: {odds: bronze_lodestar, family: jelotl}
+    common_companion_egg_family_qubrik: {odds: bronze, family: qubrik}
+    common_companion_egg_family_qubrik_influenced: {odds: bronze_lodestar, family: qubrik}
+    common_companion_egg_family_zepperay: {odds: bronze, family: zepperay}
+    common_companion_egg_family_zepperay_influenced: {odds: bronze_lodestar, family: zepperay}
+    event_heckbug: {odds: bronze, family: heckbug, src: "INFERRED the heckbug family; ours the bronze odds"}
+    event_heckbug_influenced: {odds: bronze_lodestar, family: heckbug}
+    event_heckbug_cave_a: {odds: bronze, companions: [heckbug_zepperay_common, heckbug_cragglepod_uncommon, heckbug_hoppet_rare],
+      src: "INFERRED by elimination (the Mystical Heckbug Egg); ours the bronze odds"}
+    event_heckbug_cave_a_influenced: {odds: bronze_lodestar, companions: [heckbug_zepperay_common, heckbug_cragglepod_uncommon, heckbug_hoppet_rare]}
+    event_heckbug_cave_c: {odds: bronze, companions: [heckbug_jelotl_common, heckbug_gleemur_uncommon, heckbug_qubrik_rare],
+      src: "INFERRED by elimination (the Heckbug-Hybrid Egg); ours the bronze odds"}
+    event_heckbug_cave_c_influenced: {odds: bronze_lodestar, companions: [heckbug_jelotl_common, heckbug_gleemur_uncommon, heckbug_qubrik_rare]}
+    geode_tutorial: {odds: tutorial, family: howlug, src: "FACT lang: the Howlug Egg (from Gabbro)"}
+
+# Each draw is its own roll at its chance (100 when left out), then one pick by weight w (1 when left out), n its
+# count [lo, hi] by step. The caves' own resources are their cave_*.yaml tiers' (T1 moonstone, blazine, geminite,
+# dreamdew, sunsap, cavekelp_green; T2-3 acrobatbark, cavebirds_red, cogwine, quirkstone, sparkzite, chronozine).
+reliquaries:
+  reliquary_merchant_common:      # Glowing Reliquary
+    src: "WIKI Day Drop 35/45 and a rare Metamatter 1; ours the 5 %"
+    draws:
+      - {one_of: [{item: item/crafting/daydrop, n: [35, 45], step: 10}]}
+      - {chance: 5, one_of: [{item: item/crafting/metamatter}]}
+  reliquary_merchant_common_lodestar:
+    src: "FACT lang: a T1 cave-specific resource, more chance of multiple Metamatter; ours the kinds even, counts and chance"
+    draws:
+      - one_of:
+          - {item: item/crafting/moonstone, n: [35, 45], step: 10}
+          - {item: item/crafting/blazine, n: [35, 45], step: 10}
+          - {item: item/crafting/geminite, n: [35, 45], step: 10}
+          - {item: item/crafting/dreamdew, n: [35, 45], step: 10}
+          - {item: item/crafting/sunsap, n: [35, 45], step: 10}
+          - {item: item/crafting/cavekelp_green, n: [35, 45], step: 10}
+      - {chance: 15, one_of: [{item: item/crafting/metamatter, n: [1, 2]}]}
+  reliquary_merchant_uncommon:    # Shimmering Reliquary
+    src: "WIKI Moonlit Moss 40/45 or Builderite 90/120/150, a rare chance of multiple Metamatter; ours the even split, 5 % and 2-3"
+    draws:
+      - one_of:
+          - {item: item/crafting/moonlitmoss, n: [40, 45], step: 5}
+          - {item: item/crafting/builderite, n: [90, 150], step: 30}
+      - {chance: 5, one_of: [{item: item/crafting/metamatter, n: [2, 3]}]}
+  reliquary_merchant_uncommon_lodestar:
+    src: "FACT lang: a T2-3 cave-specific resource, more chance of multiple Metamatter; ours the kinds even, counts and chance"
+    draws:
+      - one_of:
+          - {item: item/crafting/acrobatbark, n: [40, 45], step: 5}
+          - {item: item/crafting/cavebirds_red, n: [40, 45], step: 5}
+          - {item: item/crafting/cogwine, n: [40, 45], step: 5}
+          - {item: item/crafting/quirkstone, n: [90, 150], step: 30}
+          - {item: item/crafting/sparkzite, n: [90, 150], step: 30}
+          - {item: item/crafting/chronozine, n: [90, 150], step: 30}
+      - {chance: 15, one_of: [{item: item/crafting/metamatter, n: [2, 3]}]}
+  reliquary_merchant_rare:        # Luminous Reliquary
+    src: "WIKI Wallflowers 30/40/45 or Ancient Gears 105-150 by 15, Metamatter 8/10/12 at an uncommon chance; ours the split, 25 % and steps"
+    draws:
+      - one_of:
+          - {item: item/crafting/wallflowers, n: [30, 45], step: 5}
+          - {item: item/crafting/ancientgears, n: [105, 150], step: 15}
+      - {chance: 25, one_of: [{item: item/crafting/metamatter, n: [8, 12], step: 2}]}
+  reliquary_merchant_rare_lodestar:
+    src: "WIKI Metamatter 3/4/5, FACT lang 100 %; ours the resource kept"
+    draws:
+      - one_of:
+          - {item: item/crafting/wallflowers, n: [30, 45], step: 5}
+          - {item: item/crafting/ancientgears, n: [105, 150], step: 15}
+      - {one_of: [{item: item/crafting/metamatter, n: [3, 5]}]}
+  reliquary_mastery_common: {src: "WIKI Metamatter 3", draws: [{one_of: [{item: item/crafting/metamatter, n: [3, 3]}]}]}
+  reliquary_mastery_common_lodestar: {src: "WIKI Metamatter 5", draws: [{one_of: [{item: item/crafting/metamatter, n: [5, 5]}]}]}
+  # The Adventure and Lucky (superior) reliquaries: "Gives Metamatter. With Lodestar: Increased amount" (FACT lang);
+  # ours the counts, the Mastery Reliquary's at 150 charge and more with the charge.
+  reliquary_adventure_common: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [3, 3]}]}]}
+  reliquary_adventure_common_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [5, 5]}]}]}
+  reliquary_adventure_uncommon: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [6, 6]}]}]}
+  reliquary_adventure_uncommon_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [10, 10]}]}]}
+  reliquary_adventure_rare:       # Rogue Reliquary: "Critter Supplies or Metamatter" (FACT lang); ours the counts
+    src: ours
+    draws:
+      - one_of:
+          - {item: item/crafting/geode/cave_food, n: [5, 5]}
+          - {item: item/crafting/geode/cave_healer, n: [5, 5]}
+          - {item: item/crafting/geode/cave_blanket, n: [5, 5]}
+          - {item: item/crafting/metamatter, n: [10, 10]}
+  reliquary_adventure_rare_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [15, 15]}]}]}
+  reliquary_superior_common: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [3, 3]}]}]}
+  reliquary_superior_common_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [5, 5]}]}]}
+  reliquary_superior_uncommon: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [6, 6]}]}]}
+  reliquary_superior_uncommon_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [10, 10]}]}]}
+  reliquary_superior_rare: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [10, 10]}]}]}
+  reliquary_superior_rare_lodestar: {src: ours, draws: [{one_of: [{item: item/crafting/metamatter, n: [15, 15]}]}]}
+  reliquary_tutorial: {src: "ours (the Token Reliquary)", draws: [{one_of: [{item: item/crafting/metamatter, n: [1, 1]}]}]}

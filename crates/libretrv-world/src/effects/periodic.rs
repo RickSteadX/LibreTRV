@@ -19,6 +19,9 @@
 //! ([`crate::effects`]). A block converter (0x1F4) acts at its add and each f2 after
 //! ([`crate::converters`]; FACT `FUN_140623930`, `FUN_1406237b0`), but none of a summon's
 //! ([`crate::entities::Entities::summons`]).
+//! A 0x13C the server put on a player (`Via::System`) applies as the server's own, its child told
+//! by its mods and its refreshes alone (INFERRED: the omni tool's `mining_boost_effect`, OBSERVED
+//! only as a 0x0E mod and index-136 resets, never in 0x102, plan G2b).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,7 +71,8 @@ impl Sim {
 
     /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
     /// 0x108, a delayed 0x5C, a drain ([`super::drain`]) or a taunt's finder ([`super::taunt`]),
-    /// whose next fire `now` reached fires, in id order (module docs); what the players are told
+    /// whose next fire `now` reached fires, in id order (module docs), then the walks of the tier
+    /// managers added since the last ([`super::tiers`]); what the players are told
     /// and the spawns asked for. The damage over time's hits these queue land with the tick's own
     /// ([`Sim::tick_damage`]). One whose holder died since the tick's ends (a trigger's hit, an
     /// earlier fire) fires nothing: the next tick's ends take it.
@@ -125,6 +129,8 @@ impl Sim {
                 }
             }
         }
+        // The tier managers these fires put on walk now (`super::tiers`).
+        landed.events.extend(self.walk_added(now));
         landed
     }
 
@@ -155,7 +161,7 @@ impl Sim {
         };
         effect.state.next_fire =
             period(f64::from(periodic.period)).and_then(|step| now.checked_add(step));
-        let (holder, source) = (effect.holder, effect.source);
+        let (holder, source, system) = (effect.holder, effect.source, effect.rpc_refresh);
         let brain = self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
         let gated = found.and_then(|found| found.requirements.as_ref());
         if (!periodic.always && brain && !self.attacking(holder))
@@ -170,7 +176,12 @@ impl Sim {
             refresh: Refresh::Caster,
             parent: None,
         };
-        let via = Via::of(&periodic.applies);
+        // One the server put on a player applies as the server's own (module docs).
+        let via = if system {
+            Via::System
+        } else {
+            Via::of(&periodic.applies)
+        };
         self.apply_step(ask, &periodic.applies.effect, via, now, depth, out);
     }
 

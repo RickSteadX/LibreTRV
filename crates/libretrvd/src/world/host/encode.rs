@@ -1632,6 +1632,23 @@ impl WorldHost {
             | WorldEvent::TradeEnded { .. }
             | WorldEvent::EscrowPost { .. } => self.trade_frames(event, to).unwrap_or_default(),
             WorldEvent::Delve(delve) => self.delve_frames(delve, to),
+            WorldEvent::Explorer(explorer) => super::geode::explorer::frames(explorer),
+            // Outside an engine pass a cave claim's bag alone (`geode::gather::claimed` adds the
+            // tome's charge).
+            WorldEvent::Gather(libretrv_world::geode::gather::GatherEvent::Claimed {
+                player,
+                update,
+                ..
+            }) => {
+                match protocol::inventory_update(player.0, update, &self.registry.content().items) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(_) | Err(_) => Vec::new(),
+                }
+            }
+            WorldEvent::Hazard(hazard) => super::geode::hazards::frames(hazard),
+            WorldEvent::Loadout(loadout) => {
+                super::geode::loadout::frames(loadout, &self.registry.content().items)
+            }
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
             // entry sends `WORLD_LOCAL_PLAYER_LOADED`).
@@ -2304,9 +2321,13 @@ impl WorldHost {
             WorldEvent::FishCaught { player, rarity } if own(*player) => {
                 one(protocol::spawned_loot(player.0, *rarity))
             }
+            // An explorer's energy in mode 3 is its N-Charge (G2c).
             WorldEvent::EnergySet { player, energy } if own(*player) => one(
-                protocol::set_combat_energy_local(player.0, i64::from(*energy)),
+                super::geode::ncharge::energy_set(&self.registry, to, player.0, *energy),
             ),
+            WorldEvent::NChargeSet { player, ncharge } if own(*player) => {
+                one(protocol::set_ncharge_local(player.0, i64::from(*ncharge)))
+            }
             WorldEvent::SaveRearmed { player } if own(*player) => {
                 one(protocol::death_save_update(player.0, SAVE_REARMED))
             }
@@ -2366,6 +2387,7 @@ impl WorldHost {
                 ..
             } => one(protocol::on_fuel_changed(entity.0, *kind, *old, *new)),
             WorldEvent::EnergySet { .. }
+            | WorldEvent::NChargeSet { .. }
             | WorldEvent::SaveRearmed { .. }
             | WorldEvent::FuelDropped { .. }
             | WorldEvent::CooldownStarted { .. }

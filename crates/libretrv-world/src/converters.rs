@@ -75,8 +75,8 @@ enum Put {
     Chosen(SessionId),
 }
 
-/// A converted cell that goes back (module docs): when, its holder, where, the cell put there and
-/// the transient one it replaced.
+/// A converted cell that goes back (module docs): when, its holder, where, the cell put there, the
+/// transient one it replaced and the cell shown before it, which it shows again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Revert {
     at: Instant,
@@ -84,6 +84,7 @@ pub(crate) struct Revert {
     pos: BlockPos,
     put: Cell,
     was: Option<Cell>,
+    shown: Cell,
 }
 
 /// A minigame world's type in the exe's table ([`world_type`]).
@@ -101,7 +102,7 @@ const DELVE_WORLD_TYPE: i64 = 17;
 /// `WORLD_TRANSFER` f4 10); the tutorial world is Tutorial, 0 (FACT, the same table; OBSERVED its
 /// `WORLD_DATA` mode 0). So a piñata, of "Hub and Club worlds" and Home in its 0x1DE, may be
 /// thrown in a club's world. A delve's world is Delve, 17 (FACT, the same table; OBSERVED its
-/// `WORLD_DATA` mode).
+/// `WORLD_DATA` mode), a geode cave's Discovery, 16.
 pub(crate) fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub | WorldKind::GeodeHub => 10,
@@ -111,6 +112,7 @@ pub(crate) fn world_type(kind: WorldKind) -> i64 {
         WorldKind::VaultClub => 15,
         WorldKind::Tutorial => 0,
         WorldKind::Delve => DELVE_WORLD_TYPE,
+        WorldKind::GeodeCave => crate::stats::DISCOVERY_WORLD_TYPE,
     }
 }
 
@@ -215,8 +217,24 @@ impl Instance {
         };
         let lasts = transformer.lasts.map(Duration::try_from_secs_f32);
         let back = lasts.and_then(|lasts| now.checked_add(lasts.ok()?));
+        // A cave's converters take their cells in (y, x, z) order, a cap the first of them
+        // (OBSERVED gap-2-8; crate::geode::clouds::restores_listed). A capped one (the cave
+        // pathpainter's, the Mysticism vent scroll's) does nothing elsewhere, as before G6.
+        let listed = crate::geode::clouds::restores_listed(world);
+        if transformer.cap.is_some() && !listed {
+            return Vec::new();
+        }
+        let mut cells = cells;
+        if listed {
+            cells.sort_by_key(|pos| (pos.y, pos.x, pos.z));
+        }
+        let most = transformer.cap.map_or(usize::MAX, |cap| cap as usize);
+        let mut taken = 0usize;
         let mut changes = Vec::new();
         for pos in cells {
+            if taken >= most {
+                break;
+            }
             let Some((cell, under)) = self.convertible(pos, matches!(put, Put::Chosen(_))) else {
                 continue;
             };
@@ -235,6 +253,7 @@ impl Instance {
                 _ => quarter(act.yaw) << 27,
             };
             let data = (((cell.data & 0xE000_0000) | set) & !clear) | turn;
+            taken += 1;
             let (block, kind) = match put {
                 Put::Block(block, kind) => (block, kind),
                 Put::Chosen(session) => {
@@ -258,6 +277,7 @@ impl Instance {
                     pos,
                     put,
                     was,
+                    shown: cell,
                 });
             }
             changes.push(BlockChange { pos, block });
@@ -359,6 +379,35 @@ impl Instance {
         (self.reverts.iter().rev())
             .find(|revert| revert.pos == pos && revert.put == shown)
             .map(|revert| revert.holder)
+    }
+
+    /// The restores to come in the column at `origin`, which its blob lists in a world type
+    /// [`crate::geode::clouds::restores_listed`] names: each cell still holding what was put, the
+    /// cell it shows again, at the cave's age when it goes back (ours for the world clock).
+    pub(crate) fn scheduled_in(&self, origin: [i32; 2]) -> Vec<crate::columns::Scheduled> {
+        let Some(cave) = self.geode.as_ref() else {
+            return Vec::new();
+        };
+        if !crate::geode::clouds::restores_listed(world_type(self.kind())) {
+            return Vec::new();
+        }
+        let inside = |pos: BlockPos| {
+            (origin[0]..origin[0] + 16).contains(&pos.x)
+                && (origin[1]..origin[1] + 16).contains(&pos.z)
+        };
+        (self.reverts.iter())
+            .filter(|revert| {
+                inside(revert.pos) && self.transient.get(revert.pos) == Some(revert.put)
+            })
+            .map(|revert| crate::columns::Scheduled {
+                time: revert
+                    .at
+                    .saturating_duration_since(cave.created)
+                    .as_secs_f64(),
+                pos: revert.pos.to_array(),
+                cell: revert.was.unwrap_or(revert.shown),
+            })
+            .collect()
     }
 
     /// The converted cells due by `now` go back where they still hold what was put, and the cells

@@ -590,7 +590,7 @@ impl Instance {
     /// the entry's gravity that passes near, the next nearest tried when none does, or with no
     /// gravity the straight shot at where it will be (FACT `FUN_1408860d0`, [`lob::lead`]); `None`
     /// with none.
-    fn aim(
+    pub(crate) fn aim(
         &self,
         aimed: &Aimed,
         shot: &AimedShot,
@@ -617,12 +617,14 @@ impl Instance {
         let gravity = shot.gravity;
         if gravity == 0.0 || !gravity.is_finite() {
             let (_, middle, moving) = players.first()?;
-            return lob::lead(from, *middle, *moving, aimed.speed);
+            let closing = self.geode.is_some();
+            return lob::lead(from, *middle, *moving, (shot.speed_in(aimed), closing));
         }
         let blocks = self.blocks();
         players.into_iter().find_map(|(_, middle, moving)| {
-            let lobs = lob::lobs(from, middle, moving, aimed.speed, gravity).into_iter();
-            let mut lobs = lobs.map(|(_, there, way)| (there, way.map(|k| k * aimed.speed)));
+            let speed = shot.speed_in(aimed);
+            let lobs = lob::lobs(from, middle, moving, speed, gravity).into_iter();
+            let mut lobs = lobs.map(|(_, there, way)| (there, way.map(|k| k * speed)));
             let passes = |&(there, v): &([f32; 3], [f32; 3])| {
                 lob::reaches(&blocks, (from, v, gravity), there, aimed.near)
             };
@@ -809,7 +811,7 @@ impl Instance {
 
 /// What a cell of data `data` of the shooting row `trap` shoots (module docs): its prefab, the
 /// period and its value's slot in it; `None` for a row or a value that shoots nothing.
-fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
+pub(crate) fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
     let value = block_kinds::variant(data);
     match trap {
         Trap::Line(line) => Some((&line.prefab, line.period, line.step * value)),
@@ -823,7 +825,7 @@ fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
 
 /// How long after the clock reads `clock` the cell whose `shot` it is comes to its slot in the
 /// next period.
-fn next_slot((_, period, slot): (&str, Duration, Duration), clock: u128) -> Duration {
+pub(crate) fn next_slot((_, period, slot): (&str, Duration, Duration), clock: u128) -> Duration {
     let period = period.as_millis().max(1);
     let ms = period - clock % period + slot.as_millis();
     Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX))
@@ -857,15 +859,24 @@ mod tests {
         );
         assert_eq!(entry(4), row("trap_aimed_bomb_projectile", 0.0, 4_000, 0));
         let geode = "geode_trap_aimed_bomb_projectile";
-        assert_eq!(entry(6), row(&format!("{geode}_green"), 0.0, 12_000, 4_000));
-        assert_eq!(entry(7), row(geode, 0.0, 12_000, 6_000));
-        assert_eq!(entry(8), row(&format!("{geode}_blue"), 0.0, 12_000, 0));
+        assert_eq!(entry(6), row(&format!("{geode}_green"), 0.0, 15_000, 4_000));
+        assert_eq!(entry(7), row(geode, 0.0, 15_000, 6_000));
+        assert_eq!(entry(8), row(&format!("{geode}_blue"), 0.0, 15_000, 0));
+        assert_eq!(entry(9), row(geode, 0.0, 12_000, 2_000));
+        // The cave rows shoot at 7.0 (OBSERVED), every other at its row's 10.
+        let speed = |value: u32| aimed.shot(value).map(|shot| shot.speed_in(aimed));
+        assert_eq!([6, 7, 8].map(speed), [Some(7.0); 3]);
+        assert_eq!([0, 1, 4, 5, 9, 16].map(speed), [Some(10.0); 6]);
+        // A mortar's looks, the same before and after the cave rows: its slot in each 4 s period.
+        let mortar = shot_of(trap, 1).unwrap();
+        let looks = [0u128, 1_999, 2_000, 5_000].map(|clock| next_slot(mortar, clock).as_millis());
+        assert_eq!(looks, [6_000, 4_001, 4_000, 5_000]);
         let spider = "web_turret_spider_black_projectile";
         assert_eq!(entry(16), row(spider, 0.0, 2_000, 0));
         assert_eq!((entry(2), entry(3), entry(17)), (None, None, None));
         // A target 8 blocks off along +z walking along +x at 4: the shot at 10 meets it.
         let (from, aim, walk) = ([0.0, 1.0, 0.0], [0.0, 1.0, 8.0], [4.0, 0.0, 0.0]);
-        let shot = lob::lead(from, aim, walk, 10.0).unwrap();
+        let shot = lob::lead(from, aim, walk, (10.0, false)).unwrap();
         let speed = distance([0.0; 3], shot);
         assert!((speed - 10.0).abs() < 1e-4, "{shot:?}");
         let t = 8.0 / shot[2];

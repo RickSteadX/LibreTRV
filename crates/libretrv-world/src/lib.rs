@@ -114,6 +114,7 @@ pub mod garden;
 pub mod gear;
 pub mod gearcraft;
 pub mod gems;
+pub mod geode;
 mod geom;
 pub mod golden_thread;
 mod grants;
@@ -218,7 +219,7 @@ pub use instance::{
 };
 pub use inventory::{
     ContainerKind, FishData, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item,
-    ItemData, Slot,
+    ItemData, ReliquaryData, Slot,
 };
 pub use libretrv_store::ObjectId;
 pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome, LootPick};

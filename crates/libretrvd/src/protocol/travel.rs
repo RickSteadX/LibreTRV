@@ -55,6 +55,11 @@ pub const WORLD_BLOCKED: i32 = 8;
 /// the player's power rank.
 pub const WORLD_REQUIREMENTS_NOT_MET: i32 = 9;
 
+/// `NM_WORLD_INFO` field 0 of a refusal: too many worlds made too soon,
+/// `$WorldAccessDenied_Throttled_Minutes`, its minutes the own 0x2F0's wait (FACT, as
+/// [`WORLD_NOT_FOUND`]; gap-2-6 §4.1): a cave the throttle does not let a player make.
+pub const WORLD_THROTTLED: i32 = 11;
+
 /// `WORLD_TRANSFER` field 2 of a change into the geode hub: 1 (OBSERVED, the 2026-11 sweep's
 /// join from an adventure world; INFERRED the atlas item's f28, which its `SD_JOIN_WORLD` f5
 /// carries too).
@@ -72,21 +77,30 @@ pub const GEODE_PORTAL_KEY: &str = "geode_hub";
 /// `WORLD_TRANSFER {0: 3, 3: old kind, 4: new kind, 6: portal key}` on the old world connection:
 /// the world kinds as `NM_WORLD_INFO` field 4 names them, 10 the hub and 12 an adventure world, and
 /// the new world's portal key, its `WORLD_DATA` f10 (OBSERVED, S1's portal trip; fields 1, 2 and 5
-/// left out, as there); into the geode hub field 2 is [`TRANSFER_GEODE_HUB`] and out of it field 1
-/// is [`TRANSFER_FROM_GEODE_HUB`] (OBSERVED); out of a tutorial world, kind 0, field 3 is left out
-/// (OBSERVED, `world_kind_number`).
+/// left out, as there); into the geode universe (the geode hub and its caves, [`geode_universe`])
+/// field 2 is [`TRANSFER_GEODE_HUB`] and out of it field 1 is [`TRANSFER_FROM_GEODE_HUB`], both
+/// between the geode hub and a cave (OBSERVED); out of a tutorial world, kind 0, field 3 is left
+/// out (OBSERVED, `world_kind_number`).
 #[must_use]
 pub fn world_transfer(from: WorldKind, to: WorldKind, portal_key: &str) -> RawMessage {
     wire::WorldTransfer {
         unknown_0: Some(TRANSFER_KIND),
-        unknown_1: (from == WorldKind::GeodeHub).then_some(TRANSFER_FROM_GEODE_HUB),
-        unknown_2: (to == WorldKind::GeodeHub).then_some(TRANSFER_GEODE_HUB),
+        unknown_1: geode_universe(from).then_some(TRANSFER_FROM_GEODE_HUB),
+        unknown_2: geode_universe(to).then_some(TRANSFER_GEODE_HUB),
         from_world_kind: world_kind_number(from),
         to_world_kind: world_kind_number(to),
         portal_key: portal_key.to_owned(),
         ..wire::WorldTransfer::default()
     }
     .to_raw()
+}
+
+/// Whether `kind` is of the geode universe, which `WORLD_TRANSFER` f1 and f2 name: the geode hub
+/// and its caves (OBSERVED: `{0: 3, 1: 1, 2: 1, 3: 10, 4: 16}` into a cave, the same f1 and f2
+/// back; data/geode/world.yaml `wire.transfer`).
+#[must_use]
+pub fn geode_universe(kind: WorldKind) -> bool {
+    matches!(kind, WorldKind::GeodeHub | WorldKind::GeodeCave)
 }
 
 /// A chat channel the server takes the client out of: `NM_CHANNEL_LEFT {0: "<class>#<world id>"}`

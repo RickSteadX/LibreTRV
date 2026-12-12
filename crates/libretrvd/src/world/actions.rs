@@ -65,6 +65,7 @@ use super::Instance;
 use super::build::{self, BuildRequest};
 use super::classes::CLASS_NUMBERS;
 use super::content::Catalog;
+use super::host::geode::{self, Route};
 use super::host::{Delivery, Strike};
 use super::inbox::Inbox;
 use super::net_event::{self, Param};
@@ -714,6 +715,8 @@ pub(super) struct Answer {
     /// `FinishTeleport`: the client stands where its teleport put it, for the world host's delve
     /// hooks ([`super::host::WorldHost::delve_teleport_finished`]).
     pub(super) teleported: bool,
+    /// A cave's calls for the world host ([`super::host::WorldHost::geode_ask`]), in order.
+    pub(super) geode: Vec<geode::Ask>,
 }
 
 impl Answer {
@@ -750,6 +753,7 @@ impl Answer {
         self.draws.extend(other.draws);
         self.ride_blocked = other.ride_blocked.or(self.ride_blocked);
         self.teleported |= other.teleported;
+        self.geode.extend(other.geode);
     }
 
     fn for_inbox(input: AbilityInput) -> Self {
@@ -793,6 +797,8 @@ pub(super) struct Context<'a> {
     pub(super) component: Option<u32>,
     /// The store's catalogue, which names an unlocker's product.
     pub(super) catalog: Option<&'a Catalog>,
+    /// The kind of its world: a cave's routes go to their owners (`host::geode`).
+    pub(super) kind: WorldKind,
 }
 
 impl<'a> Context<'a> {
@@ -825,6 +831,7 @@ impl<'a> Context<'a> {
             engine,
             component: None,
             catalog: None,
+            kind: instance.world.kind,
         }
     }
 }
@@ -1131,6 +1138,9 @@ pub(super) struct Actions {
     /// How the last item RPC was met where it was not served or dropped, for the telemetry
     /// ([`Actions::take_rpc_outcome`]).
     rpc_outcome: Option<Outcome>,
+    /// Whether the player's last movement update had it in the air, for a cave's landing
+    /// ([`Actions::landed`]).
+    airborne: bool,
     /// The caps and desyncs met since the telemetry last took them ([`Actions::take_noted`]):
     /// class, key, count.
     noted: Vec<(&'static str, &'static str, u64)>,
@@ -1321,23 +1331,27 @@ impl Actions {
             }
             net_event::SET_INPUT => self.set_input(context, params),
             net_event::BEGIN_JUMP_WITH_ID => {
-                // Relayed, and heard by the world's jump triggers.
+                // Relayed, and heard by the world's jump triggers; in a cave, a thrust's too.
                 let jump = params.first()?.as_i64()?;
                 self.open_jump = Some(jump);
-                Some(Answer {
+                let mut answer = Answer {
                     inputs: vec![AbilityInput::Jumped],
                     ..Answer::for_others(protocol::jump_begin_relay(entity, jump), Delivery::Lossy)
-                })
+                };
+                answer.extend(geode_jump(context, name, params).unwrap_or_default());
+                Some(answer)
             }
             net_event::END_JUMP_WITH_ID => {
                 let jump = params.first()?.as_i64()?;
                 if self.open_jump == Some(jump) {
                     self.open_jump = None;
                 }
-                Some(Answer::for_others(
+                let mut answer = Answer::for_others(
                     vec![protocol::jump_end_relay(entity, jump)],
                     Delivery::Lossy,
-                ))
+                );
+                answer.extend(geode_jump(context, name, params).unwrap_or_default());
+                Some(answer)
             }
             net_event::ENABLE_WINGS_MOVEMENT if blocked => Some(self.stay_on_foot(entity)),
             // A conveyance form takes its client off and lets it out by these (`host::forms`).
@@ -1356,10 +1370,19 @@ impl Actions {
             net_event::DISABLE_WINGS_MOVEMENT => Some(self.disable_wings(entity)),
             net_event::SET_CLIENT_MOUNTED => self.set_client_mounted(entity, params),
             net_event::HIDE_EQUIPMENT_SLOT => self.hide_equipment_slot(entity, params, blocked),
-            net_event::BEGIN_OR_QUEUE_INTERACTION => self.begin_interaction(context, params),
-            net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
+            net_event::BEGIN_OR_QUEUE_INTERACTION => match geode::tools::begin(context, params) {
+                Route::Handled(answer) => Some(answer),
+                Route::NotHandled => self.begin_interaction(context, params),
+            },
+            net_event::END_OR_QUEUE_INTERACTION => match geode::tools::end(context, params) {
+                Route::Handled(answer) => Some(answer),
+                Route::NotHandled => self.end_interaction(context, params),
+            },
             net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
-            net_event::SET_MODE => self.set_mode(entity, params),
+            net_event::SET_MODE => match geode_set_mode(context, params) {
+                Route::Handled(answer) => Some(answer),
+                Route::NotHandled => self.set_mode(entity, params),
+            },
             net_event::SET_FIXTURE_QUICK_SLOT_AND_MODE => self.set_fixture_slot(entity, params),
             net_event::START_SPECIAL => {
                 // The others play the animation the client names (an epic pose's, one): a short
@@ -1507,16 +1530,29 @@ impl Actions {
     /// while a jump of its is not ended, the jump landed, `LandedJumpWithId` to it and the others
     /// (INFERRED from the captures: 24 of 31 jumps never ended got one, against 10 of 1,026 ended
     /// jumps; a grounded update after the begin picks 21 of 22 such landings).
-    pub(super) fn landed(&mut self, entity: u64, velocity: [f32; 3]) -> Option<Answer> {
+    /// In a cave (`cave`), a grounded update after one in the air is also the cave's landing
+    /// ([`geode::Ask::Landed`]).
+    pub(super) fn landed(&mut self, entity: u64, velocity: [f32; 3], cave: bool) -> Option<Answer> {
+        let was_airborne = std::mem::replace(&mut self.airborne, velocity[1] != 0.0);
         if velocity[1] != 0.0 {
             return None;
         }
-        let jump = self.open_jump.take()?;
+        let touchdown = (cave && was_airborne).then(|| Answer {
+            geode: vec![geode::Ask::Landed],
+            ..Answer::default()
+        });
+        let Some(jump) = self.open_jump.take() else {
+            return touchdown;
+        };
         let landed = protocol::jump_landed(entity, jump);
-        Some(Answer {
+        let mut answer = Answer {
             own: vec![vec![landed.clone()]],
             ..Answer::for_others(vec![landed], Delivery::Lossy)
-        })
+        };
+        if let Some(touchdown) = touchdown {
+            answer.extend(touchdown);
+        }
+        Some(answer)
     }
 
     /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
@@ -2849,6 +2885,7 @@ impl Actions {
             draws,
             ride_blocked,
             teleported,
+            geode,
         } = answer;
         if let Some((counter, path)) = swing_begin {
             // The world host knows the ability's swings and the player's attack speed
@@ -2924,6 +2961,11 @@ impl Actions {
         if teleported {
             post_bounded!(self, host, shared, "a teleport's end", |_, world| {
                 world.delve_teleport_finished(session);
+            });
+        }
+        for ask in geode {
+            post_bounded!(self, host, shared, "a cave's ask", |_, world| {
+                world.geode_ask(session, ask);
             });
         }
         if let Some(counter) = key_end {
@@ -3293,6 +3335,31 @@ impl Drop for RelaySlot {
     }
 }
 
+/// A cave's `SetMode` to its owner (`host::geode::explorer`); not routed elsewhere.
+fn geode_set_mode(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
+    if context.kind != WorldKind::GeodeCave {
+        return Route::NotHandled;
+    }
+    geode::explorer::set_mode(context, params)
+}
+
+/// A cave's `BeginJumpWithId` or `EndJumpWithId` (`name`) to its owner
+/// (`host::geode::ncharge`), added to the relay: `None` when it does not serve it.
+fn geode_jump(context: &Context<'_>, name: &str, params: &[Param]) -> Option<Answer> {
+    if context.kind != WorldKind::GeodeCave {
+        return None;
+    }
+    let routed = if name == net_event::BEGIN_JUMP_WITH_ID {
+        geode::ncharge::jump_begin(context, params)
+    } else {
+        geode::ncharge::jump_end(context, params)
+    };
+    match routed {
+        Route::Handled(answer) => Some(answer),
+        Route::NotHandled => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use libretrv_codec::generated::exe_103_457 as wire;
@@ -3613,6 +3680,7 @@ mod tests {
                 engine: &self.engine,
                 component: None,
                 catalog: None,
+                kind: WorldKind::Hub,
             };
             self.actions.on_event(&context, name, params)
         }
@@ -3639,6 +3707,7 @@ mod tests {
                 engine: &self.engine,
                 component: None,
                 catalog: None,
+                kind: WorldKind::Hub,
             };
             self.actions.due(&context)
         }
@@ -3858,14 +3927,14 @@ mod tests {
         // Ended before it came down: no landing.
         f.on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(3)]);
         f.on(net_event::END_JUMP_WITH_ID, &[Param::Int64(3)]);
-        assert!(f.actions.landed(ENTITY, [0.0; 3]).is_none());
+        assert!(f.actions.landed(ENTITY, [0.0; 3], false).is_none());
         // Held: still rising, then on the ground, once.
         f.on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(4)]);
-        assert!(f.actions.landed(ENTITY, [1.0, 5.0, 0.0]).is_none());
-        let answer = f.actions.landed(ENTITY, [1.0, 0.0, 0.0]).unwrap();
+        assert!(f.actions.landed(ENTITY, [1.0, 5.0, 0.0], false).is_none());
+        let answer = f.actions.landed(ENTITY, [1.0, 0.0, 0.0], false).unwrap();
         assert_eq!(answer.own, [vec![landed.clone()]]);
         assert_eq!(answer.others, [(vec![landed], Delivery::Lossy)]);
-        assert!(f.actions.landed(ENTITY, [0.0; 3]).is_none());
+        assert!(f.actions.landed(ENTITY, [0.0; 3], false).is_none());
 
         // A special animation goes to the others as the client named it; another name, none.
         let special = |anim: &'static str| [text(anim), Param::Uint(1)];
@@ -4295,6 +4364,7 @@ rings:
             engine: &f.engine,
             component: None,
             catalog: None,
+            kind: WorldKind::Hub,
         };
         let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
         let mut on = |counter, path| {

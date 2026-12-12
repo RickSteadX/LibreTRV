@@ -1,0 +1,12 @@
+# The Geode caves (plan §1.3), G9a's file: the hub upgrade stations' answer. One owner (G9a); read by libretrv-world's
+# geode::stations and trvd's world/host/upgrades.rs. Marks per value: FACT (exe, install, wire bytes) | OBSERVED (the
+# 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied: the trees and their
+# costs are the install's prefabs/upgrade/trees, read at load; each track's points for the source are its own meta table's
+# (50 in meta.binfab and geodemeta.binfab, FACT 475). The Forever Home Finder's level is the item's own 0x370 field 1
+# count, as the Loot Collector counts it (FACT FUN_1405ad700), so it needs no value here.
+src: plan.md G9a; modules-suit §8-§9; companions-eggs §5, §8; hub-flow §7
+
+upgrade:
+  answer_ms: 131        # OBSERVED c8: UpgradeItem 08:20:01.338, its one answer frame +131 ms
+  ack_clear_ms: 126     # OBSERVED c8: the own ResetUpgradeSlot +24 ms after it, 0x372 {0: -1} +126 ms after that
+  mastery_source: 28    # FACT KMetaExperienceType DiscoveryUpgradableLevel; OBSERVED GrantExperience (50, 28, 4, "") on 226 and 432

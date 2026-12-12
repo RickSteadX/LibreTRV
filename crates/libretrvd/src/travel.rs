@@ -84,6 +84,7 @@ use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
 use crate::server::Shared;
 use crate::sessions::{Assignment, ChangeRefusal, Session};
 use crate::world::Instance;
+use crate::world::host::geode::travel::CaveTrip;
 use crate::world::host::{HostedWorld, WorldHost};
 
 /// How often trvd looks for a run's world whose players have all gone (ours).
@@ -122,6 +123,12 @@ pub(crate) enum Destination {
     /// A delve's world, for its members while it is open ([`seat_in_delve`]); the desk makes it
     /// ([`serve_delve`], `crate::delves`).
     Delve(WorldId),
+    /// A cave's world through its portal in the geode hub (or an admin's `/cave`): the newest open
+    /// one with room, else one made now ([`serve_cave`]).
+    Cave(CaveTrip),
+    /// The geode hub after a death in a cave, its transfer the death's wait after
+    /// (`crate::world::host::geode::exits`).
+    CaveDeath,
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -1089,6 +1096,114 @@ where
     }
 }
 
+/// data/geode/world.yaml.
+fn cave_data() -> &'static libretrv_world::geode::visits::WorldData {
+    libretrv_world::geode::visits::WorldData::builtin()
+}
+
+/// The cave world for `session`'s `trip` (`crate::world::host::geode::travel`, module docs): the
+/// throttle settled 75-128 ms after the begin, then the newest open world of the cave with room,
+/// else one made now when the throttle allows (`WORLD_THROTTLED` and `CaveThrottled` when not);
+/// whether it was made.
+async fn serve_cave(
+    shared: &Arc<Shared>,
+    session: &Session,
+    trip: CaveTrip,
+) -> Result<(Arc<Instance>, bool), i32> {
+    use crate::world::host::geode::travel::drawn;
+    let data = cave_data();
+    if data.cave(trip.letter).is_none() {
+        return Err(protocol::WORLD_NOT_FOUND);
+    }
+    let account = session.account.id;
+    let here = served(shared, session.assignment().world)
+        .or_else(|| shared.worlds.hub())
+        .ok_or(protocol::WORLD_NOT_FOUND)?;
+    // The settle, its stamp 26-73 ms after the begin, sent 75-128 ms after it (hub-flow §3).
+    tokio::time::sleep_until((trip.asked + drawn(data.hub_settle.send_after_ms)).into()).await;
+    let stamp = unix_ms_at(trip.asked + drawn(data.hub_settle.stamp_after_ms));
+    let settle = move |store: &mut Store, host: &mut WorldHost| {
+        host.cave_settle(store, account, stamp);
+    };
+    let _ = here.host.call_world(settle).await;
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let room = |instance: &Instance| {
+        shared.registry.assigned_count(instance.world.id) < data.placement.players
+    };
+    let open = shared.caves.open(trip.letter, account, Instant::now());
+    if let Some(cave) = (open.into_iter())
+        .filter_map(|world| served(shared, world))
+        .find(|instance| room(instance))
+    {
+        return Ok((cave, false));
+    }
+    let now_ms = crate::tower::now_ms();
+    let may =
+        move |store: &mut Store, host: &mut WorldHost| host.cave_may_make(store, account, now_ms);
+    if !here.host.call_world(may).await.unwrap_or(false) {
+        info!(%account, "a cave refused: too many worlds made too soon");
+        shared
+            .telemetry
+            .refused(&libretrv_world::geode::Refusal::CaveThrottled);
+        return Err(protocol::WORLD_THROTTLED);
+    }
+    let (letter, seed) = (trip.letter, fresh_seed());
+    let cave = serve_made(shared, "a cave's world", move |store, host| {
+        host.serve_cave(store, letter, seed)
+    })
+    .await?;
+    crate::world::host::geode::entry::install(shared, &cave, letter, seed);
+    let wire = cave.wire_world_id();
+    let charge = move |store: &mut Store, host: &mut WorldHost| {
+        host.cave_charge(store, account, wire, now_ms)
+    };
+    let touch = here.host.call_world(charge).await.unwrap_or_default();
+    shared
+        .caves
+        .made(cave.world.id, letter, account, Instant::now(), touch);
+    info!(%account, world = %cave.world.id, %letter, "a cave's world made");
+    Ok((cave, true))
+}
+
+/// The Unix ms of `at`, by the wall clock now.
+fn unix_ms_at(at: Instant) -> i64 {
+    let now = crate::tower::now_ms();
+    let ago = Instant::now().saturating_duration_since(at);
+    let ahead = at.saturating_duration_since(Instant::now());
+    now - i64::try_from(ago.as_millis()).unwrap_or(0)
+        + i64::try_from(ahead.as_millis()).unwrap_or(0)
+}
+
+/// Ends the cave worlds without a player made `join_window_s` or more before `now`, and none a
+/// session is on its way to ([`WorldHost::end_idle_caves`]): their rows deleted, their ports
+/// freed.
+pub(crate) async fn end_idle_caves(shared: &Shared, now: Instant) {
+    let window = Duration::from_secs(cave_data().placement.join_window_s);
+    let ended = {
+        // Never between a cave's making and its serving, which hold the lock (`serve_cave`).
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let used = in_use(shared);
+        let caves = shared
+            .worlds
+            .hosts_of(|i| i.world.kind == WorldKind::GeodeCave);
+        let ends = caves.into_iter().map(|host| {
+            let used = used.clone();
+            async move {
+                let end = move |store: &mut Store, host: &mut WorldHost| {
+                    host.end_idle_caves(store, now, window, &used)
+                };
+                host.call_chore(end).await.unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    let ended: Vec<WorldId> = ended.into_iter().flatten().collect();
+    shared.caves.ended(&ended);
+    for world in ended {
+        shared.worlds.stop(world).await;
+    }
+}
+
 /// The world `make` makes on the world host, served on the next free world port; `what` names it
 /// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
 async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
@@ -1356,7 +1471,7 @@ pub(crate) async fn end_idle_overflow(
 }
 
 /// Runs the clubs' fixture auto-pay (`crate::clubs::auto_pay`), [`end_idle_runs`],
-/// [`end_idle_delves`], [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
+/// [`end_idle_delves`], [`end_idle_caves`], [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
 /// [`end_idle_worlds`] and [`end_idle_overflow`] every [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
@@ -1371,6 +1486,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                     crate::clubs::auto_pay(&watched, unix_now() * 1000).await;
                     end_idle_runs(&watched, Instant::now).await;
                     end_idle_delves(&watched, Instant::now).await;
+                    end_idle_caves(&watched, Instant::now()).await;
                     end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
@@ -1425,6 +1541,8 @@ pub(crate) fn refuse(session: &Session, code: i32) {
 async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -> Result<(), i32> {
     // No idle stop between the target's choice and the assignment (`end_idle_worlds`).
     let _changing = shared.worlds.idle_lock().read().await;
+    // A cave made for this change: its assignment alone in its frame (`serve_cave`).
+    let mut fresh = false;
     let target = match to {
         Destination::Hub => live_hub(shared).await,
         Destination::Tier(tier) => {
@@ -1463,6 +1581,15 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Private { .. } => return Err(protocol::WORLD_NOT_FOUND),
         Destination::Tutorial => Some(serve_tutorial(shared).await?),
         Destination::Delve(world) => Some(seat_in_delve(shared, session.account.id, world).await?),
+        Destination::Cave(trip) => {
+            let (cave, made) = serve_cave(shared, session, trip).await?;
+            fresh = made;
+            // The transfer 169-310 ms after the begin (OBSERVED).
+            let after = crate::world::host::geode::travel::drawn(cave_data().transfer.after_ms);
+            tokio::time::sleep_until((trip.asked + after).into()).await;
+            Some(cave)
+        }
+        Destination::CaveDeath => Some(serve_geode(shared).await?),
         Destination::Club(club) => {
             crate::clubs::admits(shared, session, club)?;
             Some(serve_club(shared, club).await?)
@@ -1485,6 +1612,15 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         });
     if from_kind == WorldKind::Delve {
         tokio::time::sleep(delve_exit_after()).await;
+    }
+    if from_kind == WorldKind::GeodeCave {
+        shared
+            .caves
+            .left(session.account.id, session.assignment().world);
+        if to == Destination::CaveDeath {
+            let wait = cave_data().exits.death_ms;
+            tokio::time::sleep(crate::world::host::geode::travel::drawn(wait)).await;
+        }
     }
     let transfer = protocol::world_transfer(from_kind, target.world.kind, &target.portal_key);
     let assignment = Assignment {
@@ -1509,12 +1645,16 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         kind: target.world.kind,
     };
     let muted = crate::moderation::muted_world_channels(session);
-    let frames = protocol::world_change_notices(
+    let mut frames = protocol::world_change_notices(
         session.id,
         protocol::wire_world_id(left.world.0),
         &info,
         muted,
     );
+    // A made cave's assignment goes alone, once its world is up (OBSERVED, gap-2-6 §11).
+    if fresh && let Some(info) = frames.last_mut().and_then(Vec::pop) {
+        frames.push(vec![info]);
+    }
     let session = Arc::clone(session);
     tokio::spawn(async move {
         tokio::select! {

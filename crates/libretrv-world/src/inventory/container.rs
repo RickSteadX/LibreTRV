@@ -111,12 +111,16 @@ impl ContainerKind {
 
     /// The containers a craft counts and takes its ingredients from: the client counts its
     /// PlayerInventory and the six personal chests (FACT, `FUN_1407ec9c0`), and PlayerInventory
-    /// is taken to be the currency bag, the build bag and the bag (INFERRED). The Deleted list,
-    /// the overflow, the class inventory and the gems are left out (INFERRED).
-    pub const CRAFTING: [Self; 9] = [
+    /// is taken to be the currency bag, the build bag, the bag and the Geode bag (INFERRED; the
+    /// Geode bag holds the Geode category's materials, crystal among them, which the Module
+    /// Workbench's recipes, Thundros' prices and the hub's upgrades take: OBSERVED an upgrade took
+    /// crystal and Ancient Gears from 0x368). The Deleted list, the overflow, the class inventory,
+    /// the gems and the module bags are left out (INFERRED).
+    pub const CRAFTING: [Self; 10] = [
         Self::Currency,
         Self::Build,
         Self::Adventure,
+        Self::Geode,
         Self::PersonalChest1,
         Self::PersonalChest2,
         Self::PersonalChest3,

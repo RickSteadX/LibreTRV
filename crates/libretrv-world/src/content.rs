@@ -19,7 +19,7 @@ use libretrv_content::tables::{
 use libretrv_content::tables::{
     Activities, Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses,
     FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, StatRanges,
-    VisibilityGates, appearance_type, item_type,
+    UpgradeTrees, VisibilityGates, appearance_type, item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -142,6 +142,9 @@ pub struct WorldContent {
     pub portals: PortalBook,
     /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
     pub upgrades: ItemUpgrades,
+    /// The modules' and geode companions' upgrade trees ([`UpgradeTrees`]); empty unless read
+    /// or given.
+    pub upgrade_trees: UpgradeTrees,
     /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
     pub deconstruct: DeconstructBook,
     /// The Enchanted Forge's aura rotations ([`AuraBook`]); empty unless read or given.
@@ -217,6 +220,20 @@ pub struct WorldContent {
     /// Cranny's Welcome Back crates' collectables by item path
     /// ([`crate::welcome_back::crate_pools`]); none unless read or given.
     pub welcome_crates: BTreeMap<String, Vec<(i64, String)>>,
+    /// The Geode suit's Rocket Boots, the prefab `data/geode/ncharge.yaml` names
+    /// ([`crate::geode::ncharge`]): what their thrust spends; none unless read or given, when a
+    /// thrust spends nothing.
+    pub thruster: Option<libretrv_content::tables::Thruster>,
+    /// The omni tool's beam (G5, `crate::geode::gather`): the install's
+    /// `abilities/discovery/omni_tool` 0x36A; `None` without it.
+    pub omni: Option<libretrv_content::tables::Omni>,
+    /// The Egg Incubator's and the Reliquary Revealer's slot unlockers (G9b,
+    /// `crate::geode::timed_loot`): the install's lists; none unless read or given.
+    pub timed_unlockers: crate::geode::timed_loot::Unlockers,
+    /// The suit modules' upgrades and the Space Expanders (G8a, `crate::geode::loadout`): the
+    /// install's `prefabs/upgrade/upgrades` and loadout.yaml's `unlockers`; none unless read or
+    /// given.
+    pub suit: crate::geode::loadout::SuitContent,
 }
 
 impl WorldContent {
@@ -259,6 +276,7 @@ impl WorldContent {
             stations: StationBook::default(),
             portals: PortalBook::default(),
             upgrades: ItemUpgrades::default(),
+            upgrade_trees: UpgradeTrees::default(),
             deconstruct: DeconstructBook::default(),
             auras: AuraBook::default(),
             professions: Professions::default(),
@@ -289,6 +307,10 @@ impl WorldContent {
             forms: crate::conveyance_forms::ConveyanceForms::default(),
             visibility: Arc::default(),
             welcome_crates: BTreeMap::new(),
+            thruster: None,
+            omni: None,
+            timed_unlockers: crate::geode::timed_loot::Unlockers::default(),
+            suit: crate::geode::loadout::SuitContent::default(),
         }
     }
 
@@ -726,6 +748,7 @@ impl WorldContent {
         let stations = StationBook::load(install)?;
         let portals = PortalBook::load(install)?;
         let upgrades = ItemUpgrades::load(install)?;
+        let upgrade_trees = UpgradeTrees::load(install)?;
         let deconstruct = DeconstructBook::load(install)?;
         let lootboxes = LootboxBook::load(&catalog, &gem_tiers, LootboxData::builtin());
         let auras = AuraBook::load(install);
@@ -795,6 +818,7 @@ impl WorldContent {
             stations,
             portals,
             upgrades,
+            upgrade_trees,
             deconstruct,
             auras,
             professions,
@@ -831,6 +855,10 @@ impl WorldContent {
             forms: forms.clone(),
             visibility: Arc::new(VisibilityGates::load(install)?),
             welcome_crates: crate::welcome_back::crate_pools(install, WelcomeBack::builtin())?,
+            thruster: crate::geode::ncharge::read_thruster(install),
+            omni: crate::geode::gather::read_omni(install),
+            timed_unlockers: crate::geode::timed_loot::read_unlockers(install),
+            suit: crate::geode::loadout::read_suit(install),
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {

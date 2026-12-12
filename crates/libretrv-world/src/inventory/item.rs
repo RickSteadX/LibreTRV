@@ -46,7 +46,8 @@ impl Item {
 }
 
 /// What an item holds beyond its prefab's values. The store keeps it as JSON, `{"gear": ...}`,
-/// `{"gem": ...}` or `{"fish": ...}` (`super::Inventory::fill`), a plain item as nothing.
+/// `{"gem": ...}`, `{"fish": ...}` or `{"upgraded": ...}` (`super::Inventory::fill`), a plain
+/// item as nothing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // a player's few hundred slots: the size costs little
@@ -60,6 +61,28 @@ pub enum ItemData {
     Gem(GemData),
     /// A caught fish's weight, size class and version ([`FishData`]).
     Fish(FishData),
+    /// A reliquary's charge ([`ReliquaryData`]).
+    Reliquary(ReliquaryData),
+    /// A module's or geode companion's unlocked upgrades ([`Upgrades`]).
+    Upgraded(Upgrades),
+}
+
+/// A reliquary's charge, 0x386 section 1 field 1, which a cave's tagged loot fills up to its
+/// prefab's field 0 (`crate::geode::gather`; FACT the field, OBSERVED its rise, gap-1-10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReliquaryData {
+    /// The charge it holds.
+    pub charge: u32,
+}
+
+/// The upgrades a module or a geode companion unlocked at the Module Forge or the Companion
+/// Trainer: 0x370 field 1, in the order unlocked, its tree being its prefab's field 0 (FACT the
+/// item prefabs; OBSERVED the hub's upgrade put the node in the item's field 1;
+/// `crate::geode::stations`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upgrades {
+    /// The nodes unlocked, by id.
+    pub nodes: Vec<String>,
 }
 
 /// A caught fish's catch data, 0x26E (FACT, the 103-457 exe: visitor `0x1408f0d70`, tooltip
@@ -120,7 +143,16 @@ impl ItemData {
         match self {
             Self::Gear(gear) => Some(gear.rarity),
             Self::Gem(gem) => gem.rarity,
-            Self::Plain | Self::Fish(_) => None,
+            Self::Plain | Self::Fish(_) | Self::Reliquary(_) | Self::Upgraded(_) => None,
+        }
+    }
+
+    /// The upgrades unlocked on it: an upgraded item's nodes, none for any other.
+    #[must_use]
+    pub fn upgrades(&self) -> &[String] {
+        match self {
+            Self::Upgraded(upgrades) => &upgrades.nodes,
+            _ => &[],
         }
     }
 
@@ -131,7 +163,9 @@ impl ItemData {
     pub fn look(&self) -> Option<&libretrv_content::tables::Appearance> {
         match self {
             Self::Gear(gear) => gear.look.as_ref(),
-            Self::Gem(_) | Self::Plain | Self::Fish(_) => None,
+            Self::Gem(_) | Self::Plain | Self::Fish(_) | Self::Reliquary(_) | Self::Upgraded(_) => {
+                None
+            }
         }
     }
 
@@ -144,7 +178,7 @@ impl ItemData {
                 gem.settle(tiers);
                 return;
             }
-            Self::Plain | Self::Fish(_) => return,
+            Self::Plain | Self::Fish(_) | Self::Reliquary(_) | Self::Upgraded(_) => return,
         };
         gear.secondaries = i64::try_from(gear.rolls.len() - gear.leading()).unwrap_or_default();
         if gear.form == 0 {

@@ -25,7 +25,9 @@ use libretrv_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
 pub use container::{Container, ContainerKind, ESCROW_SLOTS, Trashed};
 pub use decay::{DecayStatus, Expired, Sweep, decay_runs};
-pub use item::{FishData, GearData, GemData, GemRoll, Item, ItemData, Slot};
+pub use item::{
+    FishData, GearData, GemData, GemRoll, Item, ItemData, ReliquaryData, Slot, Upgrades,
+};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub(crate) use rows::{row_data, row_item};
 pub use slots::{
@@ -896,7 +898,13 @@ impl Inventory {
     /// containers of [`ContainerKind::CRAFTING`].
     #[must_use]
     pub fn crafting_count(&self, prefab: &str) -> u64 {
-        ContainerKind::CRAFTING
+        self.count_in(prefab, &ContainerKind::CRAFTING)
+    }
+
+    /// How many of the prefab `prefab` (ASCII case ignored) the open containers of `kinds` hold.
+    #[must_use]
+    pub fn count_in(&self, prefab: &str, kinds: &[ContainerKind]) -> u64 {
+        kinds
             .iter()
             .filter_map(|kind| self.containers.get(kind))
             .filter(|container| container.is_open())
@@ -1510,7 +1518,7 @@ impl Inventory {
                 }
             }
         }
-        if slots[index] != global {
+        if slots[index] != global || mode.echoes_unchanged() {
             slots[index] = global;
             touched.quick.insert((mode, index));
         }

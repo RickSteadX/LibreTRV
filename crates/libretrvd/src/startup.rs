@@ -126,6 +126,9 @@ pub struct Prepared {
     /// The delves' room templates, `world.delve_rooms`'s archive ([`load_delves`]); `None`
     /// without it, and the delves stand on trvd's own rooms.
     pub delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
+    /// The caves' kits, `world.dungeon_archive`'s with `world.geode_caves` on
+    /// ([`load_cave_kits`]); `None` otherwise, and a cave stands on its ground's own.
+    pub cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
     pub tower: Option<Arc<Tower>>,
     /// The store's rows with the file's over them, when `world.store` names one.
@@ -1188,6 +1191,48 @@ pub(crate) fn load_map_columns(
         .transpose()
 }
 
+/// The caves' kits: with `world.geode_caves` on, the dungeon archive's `geode/cave_<x>` kits
+/// and the install's airlock blueprints ([`libretrv_world::geode::ground::CaveKits::read`]);
+/// `None` with the switch off, or with a warning without an archive. Logged by counts only.
+///
+/// # Errors
+///
+/// [`StartupError::DungeonArchive`] for kits that do not read.
+pub fn load_cave_kits(
+    config: &Config,
+) -> Result<Option<Arc<libretrv_world::geode::ground::CaveKits>>, StartupError> {
+    if !config.world.geode_caves {
+        return Ok(None);
+    }
+    let Some(root) = &config.world.dungeon_archive else {
+        warn!(
+            "world.geode_caves without world.dungeon_archive: the caves stand on trvd's own ground"
+        );
+        return Ok(None);
+    };
+    let blueprints = crate::world::stamp::Blueprints::from_install(&config.install.path);
+    let airlock = |name: &str| blueprints.load(name).ok();
+    // The block materials of the prefabs the caves' data names (G3: their component 0x64).
+    let install = Install::open(&config.install.path).ok();
+    let prefab = |path: &str| {
+        let bytes = install
+            .as_ref()?
+            .read(&format!("prefabs/{path}.binfab"))
+            .ok()?;
+        Some(bytes.to_vec())
+    };
+    let kits = libretrv_world::geode::ground::CaveKits::read(root, &airlock)
+        .map_err(StartupError::DungeonArchive)?
+        .with_materials(&prefab);
+    info!(
+        kits = kits.kits.len(),
+        airlocks = kits.airlocks.len(),
+        materials = kits.materials.len(),
+        "the caves' kits loaded"
+    );
+    Ok(Some(Arc::new(kits)))
+}
+
 /// Step 10: the delve data (data/delves/, [`libretrv_world::delves::DelveData`]) read, and the
 /// delves' rooms: the dungeon archive's (`world.dungeon_archive`, its `geode/delve` folder, a set
 /// per biome; [`libretrv_world::delves::ground::archive::read`]), with the shapes it lacks from
@@ -1555,6 +1600,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     }
     let geode_hub = load_geode_hub(config, hub_entry.as_deref())?;
     let delve_rooms = load_delves(config)?;
+    let cave_kits = load_cave_kits(config)?;
     Ok(Prepared {
         fingerprint,
         profile,
@@ -1571,6 +1617,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         sky_marker,
         spawn_shrines,
         delve_rooms,
+        cave_kits,
         tower,
         store,
         map_columns,

@@ -102,6 +102,10 @@ blocks:
   # Every ore's rolls beside its model's: OBSERVED (aw), a Miner's Trove (FACT, item/lootbox/mining) twice in 502 ore
   # cells mined.
   any_ore: [{chance: 0.4, items: {item/lootbox/mining: [1, 1]}}]
+  # An ore value's own item where its model's name names none (drops::of_ore; the rest take item/crafting/ore_<model>,
+  # else item/crafting/<model>: the Geode ores 11-22). OBSERVED the Geode builders' cells gave their boxes (gap-1-7
+  # §2, gap-2-7 §13); FACT the prefabs.
+  ore_items: {23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest, 25: item/lootbox/geode/builders_vault}
 vault:
   # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
   # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault

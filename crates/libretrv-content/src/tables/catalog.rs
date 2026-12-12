@@ -25,7 +25,7 @@
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
 //! | 0x1BE collectable | 5 to 7 a random unlock's groups and kinds, 8 the collectables it unlocks, 9 one of them drawn, in its second section | [`RandomUnlock`]; `unlocks`, `unlock_one`; `teaches`: the recipes among them; `collection` |
-//! | 0x370 | 1 its slots | `slot_count` |
+//! | 0x370 upgradable | 0 its upgrade tree, 1 its slots | `upgrade_tree`, `slot_count` |
 //! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
 //! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
 //! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
@@ -37,6 +37,7 @@
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
 //! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
 //! | 0x284 tome | 0 the charge a fill takes, 1 legendary, 5 the fill's claim | [`TomeDef`] |
+//! | 0x364 egg, 0x386 reliquary (s0), 0x37A hastener | the loot timer; the Accelerite's hours and tags | [`super::LootTimer`], [`super::Hastener`] |
 //! | 0x336 adventure source (s1) | the adventure its use accepts, an adventure crystal's | `adventure` ([`AdventureSource`]) |
 
 use serde::{Deserialize, Serialize};
@@ -511,6 +512,9 @@ impl DecayRule {
 /// leaflets (FACT, 103-457).
 pub const TOME_COMPONENT: u64 = 0x284;
 
+/// A reliquary's component (FACT, the `item/reliquary/*` prefabs).
+pub const RELIQUARY_COMPONENT: u64 = 0x386;
+
 /// The badge component (index 299), on every badge prefab but the 37 tips (FACT, 103-457).
 pub const BADGE_COMPONENT: u64 = 0x256;
 
@@ -724,6 +728,9 @@ pub struct ItemDef {
     /// 0x370: the length of field 1, the Loot Collector's level of an item with it (FACT
     /// `FUN_1405ad700` counts a list of 32-byte entries; field 1 INFERRED).
     pub slot_count: Option<i64>,
+    /// 0x370 field 0: the upgrade tree its unlocks follow (`super::upgrade_trees`), a module's
+    /// or a geode companion's; `None` without one.
+    pub upgrade_tree: Option<String>,
     /// 0x62 field 20: the rarity the Loot Collector's lock default reads before field 9, −1 for
     /// none (FACT `FUN_140768d80`, `[rdi+0x3f8]`).
     pub lock_rarity: i64,
@@ -752,6 +759,13 @@ pub struct ItemDef {
     pub insta_grower: Option<InstaGrower>,
     /// 0x284: a tome's or a leaflet's fill.
     pub tome: Option<TomeDef>,
+    /// 0x386 section 1 field 0: the charge a reliquary holds when full (FACT, the
+    /// `item/reliquary/*` prefabs: 15 to 500).
+    pub reliquary: Option<u32>,
+    /// 0x364, or 0x386 section 0: an egg's or a reliquary's loot timer ([`super::LootTimer`]).
+    pub timer: Option<super::LootTimer>,
+    /// 0x37A: an Accelerite's time reduction ([`super::Hastener`]).
+    pub hastener: Option<super::Hastener>,
     /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
     pub badge: Option<(String, i64)>,
     /// 0x256 fields 2 and 3: what owning the badge grants, its `ModData` and a `KPowerRank` key,
@@ -819,6 +833,7 @@ impl ItemDef {
             channel: None,
             collection: None,
             slot_count: None,
+            upgrade_tree: None,
             lock_rarity: -1,
             booster: None,
             lockbox: None,
@@ -831,6 +846,9 @@ impl ItemDef {
             watering: None,
             insta_grower: None,
             tome: None,
+            reliquary: None,
+            timer: None,
+            hastener: None,
             badge: None,
             badge_bonus: None,
             dragon_soul: None,
@@ -1028,6 +1046,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         slot_count: component(&entity, 0x370, |o| {
             i64::try_from(o.items(1).map_or(0, <[_]>::len)).unwrap_or(i64::MAX)
         }),
+        upgrade_tree: component(&entity, 0x370, |o| text(o, 0)).filter(|tree| !tree.is_empty()),
         booster: component(&entity, 0x2de, |o| Booster {
             augment: float(o, 5).unwrap_or_default(),
             chance: float(o, 2).unwrap_or(1.0),
@@ -1079,6 +1098,11 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             legendary: boolean(o, 1, false),
             reward: text(o, 5),
         }),
+        reliquary: second(RELIQUARY_COMPONENT)
+            .and_then(|own| int(&own, 0))
+            .and_then(|required| u32::try_from(required).ok()),
+        timer: super::timed_loot::timer(&entity),
+        hastener: super::timed_loot::hastener(&entity),
         badge: component(&entity, BADGE_COMPONENT, |o| {
             (text(o, 0), int(o, 1).unwrap_or_default())
         }),

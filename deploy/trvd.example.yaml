@@ -234,6 +234,9 @@ world:
   # `trvcap delve-rooms`, is optional: it adds only shapes the archive lacks.
   # delves: true
   # delve_rooms: /var/lib/trvd/delve-rooms
+  # The Geode caves behind the geode hub's cave portals: off, the default, while they are built.
+  # Their kits come from dungeon_archive (its geode/cave_a, cave_b and cave_c folders).
+  # geode_caves: false
 
 leaderboards:
   # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official

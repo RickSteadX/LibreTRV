@@ -13700,6 +13700,7 @@ impl Game {
             engine: &self.engine,
             component,
             catalog: None,
+            kind: libretrv_store::WorldKind::Hub,
         }
     }
 }
@@ -25713,6 +25714,25 @@ mod delves_public;
 mod fishing;
 mod forms;
 mod gateways;
+mod geode_behaviours;
+mod geode_care;
+mod geode_companion;
+mod geode_drain;
+mod geode_e2e;
+mod geode_explorer;
+mod geode_gather;
+mod geode_ground;
+mod geode_guild;
+mod geode_hazards;
+mod geode_loadout;
+mod geode_ncharge;
+mod geode_reveal;
+mod geode_skeleton;
+mod geode_spawners;
+mod geode_stations;
+mod geode_timed_loot;
+mod geode_tools;
+mod geode_travel;
 mod golden_thread;
 mod hub_dressing;
 mod new_start;

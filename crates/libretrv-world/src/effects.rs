@@ -54,6 +54,7 @@
 //!   0x1C8 (FACT `FUN_140734f40`; the check `FUN_1406bd950` is unread).
 //! - A removal (0x2F6) ends the first held effect of each of its paths and each carrying its tags,
 //!   neither held nor told (FACT `FUN_14069b650`; INFERRED the order).
+//! - Tier managers (0x37E) follow their holder's 0x37C tier (FACT exe.md §3.2, `tiers`).
 //! - Fuel tiers (0x1CE) follow their holder's pool (FACT `FUN_1406df160`, `FUN_1406dea80`,
 //!   `FUN_1406ded30`); a cooldown change (0x22C) is never refreshed (FACT `FUN_1406f7ca0`,
 //!   [`crate::cooldowns`]); a slot swap (0x12E) ends its holder's others, and with f2 its item's
@@ -508,6 +509,18 @@ pub struct EffectStore {
     /// What the 0x2BC starts of the applies under way rewrote of their holders' sizes, told when
     /// the outermost ends (`scale`).
     reshaped: Vec<Outgoing>,
+    /// The tier managers (0x37E) added since the last walk, each to walk from no tier to its
+    /// holder's at the end of the periodic kinds' tick (`tiers`).
+    managers_added: Vec<EntityId>,
+    /// What the drains took of explorer players' health since the cave's tick last read it, each
+    /// with its holder, in the order taken (`drain`; [`crate::geode::drain`]).
+    drained: Vec<(EntityId, f64)>,
+    /// The prefabs whose effects at spawn (0x140) the world's owner runs, not the engine: a cave's
+    /// trap clouds ([`crate::geode::clouds`]) and blastflowers ([`crate::geode::flowers`]); none in
+    /// any other world.
+    pub(crate) held_births: Vec<String>,
+    /// The entities of those prefabs born since the owner last read them, in birth order.
+    pub(crate) born_held: Vec<EntityId>,
 }
 
 impl EffectStore {
@@ -591,6 +604,12 @@ impl EffectStore {
     /// Drops what mode-2 intercepts queued for `holder`, whose effects a bulk end took.
     pub(crate) fn forget_caught(&mut self, holder: EntityId) {
         self.caught.retain(|(ask, _)| ask.holder != holder);
+    }
+
+    /// What the drains took of explorer players' health since the last call, each with its holder,
+    /// in the order taken (`drain`).
+    pub(crate) fn take_drained(&mut self) -> Vec<(EntityId, f64)> {
+        std::mem::take(&mut self.drained)
     }
 }
 
@@ -2703,6 +2722,12 @@ impl Sim {
     pub(crate) fn own_born(&mut self, id: EntityId, now: Instant) -> Application {
         let content = Arc::clone(&self.content);
         let own = (self.ents.spawned.get(&id)).and_then(|own| content.prefabs.get(&own.prefab));
+        // A mob whose world's owner runs its own effects (a cave's blastflower's death trigger,
+        // crate::geode::flowers): nothing applied.
+        let held = &self.effects.held_births;
+        if own.is_some_and(|own| held.iter().any(|path| path.eq_ignore_ascii_case(&own.path))) {
+            return Application::default();
+        }
         let ranked = self.ents.brain.get(&id).is_some_and(|mind| mind.ranked);
         let at_spawn = own.and_then(|own| own.at_spawn.as_ref());
         let paths = at_spawn.map(|at_spawn| spawn_effects(at_spawn, ranked));
@@ -2891,6 +2916,7 @@ mod shaped;
 mod shield;
 mod stun;
 mod taunt;
+mod tiers;
 mod trigger;
 
 pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};

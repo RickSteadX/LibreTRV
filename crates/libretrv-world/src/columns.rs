@@ -27,6 +27,7 @@ use crate::block::{Block, BlockCatalog, BlockId};
 use crate::block_kinds::{self, CellClass};
 use crate::delves::ground::DelveGround;
 use crate::error::WorldError;
+use crate::geode::ground::CaveGround;
 use crate::geom::{BlockPos, Position};
 use crate::ground_pool::{GroundPool, Need};
 use crate::pads::Pads;
@@ -1339,16 +1340,29 @@ impl ColumnData {
         bodies: &[CellBody],
         level: u32,
     ) -> Result<Vec<u8>, WorldError> {
+        self.encode_scheduled(open, (baked, bodies), &[], level)
+    }
+
+    /// [`ColumnData::encode_at`] with `scheduled` in the blob's scheduled list
+    /// ([`with_scheduled`]).
+    pub(crate) fn encode_scheduled(
+        &self,
+        open: bool,
+        (baked, bodies): (&[(u32, Cell)], &[CellBody]),
+        scheduled: &[Scheduled],
+        level: u32,
+    ) -> Result<Vec<u8>, WorldError> {
         let bad = |error: kiwi::KiwiError| {
             WorldError::InvalidContent(format!(
                 "the map column at {},{} does not encode: {error}",
                 self.origin[0], self.origin[1]
             ))
         };
-        let bytes = self
-            .to_kiwi_with(open, baked, bodies)
-            .encode()
-            .map_err(bad)?;
+        let column = self.to_kiwi_with(open, baked, bodies);
+        let mut bytes = column.encode().map_err(bad)?;
+        if !scheduled.is_empty() {
+            with_scheduled(&mut bytes, &column.anchors, scheduled);
+        }
         kiwi::deflate_column_at(&bytes, level).map_err(bad)
     }
 
@@ -1541,6 +1555,8 @@ pub enum Beyond {
     Pads(Arc<Pads>),
     /// A delve's ground, a column per origin made on demand ([`ColumnSet::delve`]).
     Delve(Arc<DelveGround>),
+    /// A cave's ground, a column per origin made on demand ([`ColumnSet::geode`]).
+    Geode(Arc<CaveGround>),
 }
 
 impl fmt::Debug for Beyond {
@@ -1551,6 +1567,7 @@ impl fmt::Debug for Beyond {
             Self::Adventure(ground) => f.debug_tuple("Adventure").field(ground).finish(),
             Self::Pads(pads) => f.debug_tuple("Pads").field(pads).finish(),
             Self::Delve(ground) => f.debug_tuple("Delve").field(ground).finish(),
+            Self::Geode(ground) => f.debug_tuple("Geode").field(ground).finish(),
         }
     }
 }
@@ -1560,7 +1577,11 @@ impl Beyond {
     pub fn flat(&self) -> Option<&Arc<ColumnData>> {
         match self {
             Self::Flat(flat) => Some(flat),
-            Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) | Self::Delve(_) => None,
+            Self::Generated(_)
+            | Self::Adventure(_)
+            | Self::Pads(_)
+            | Self::Delve(_)
+            | Self::Geode(_) => None,
         }
     }
 
@@ -1568,7 +1589,11 @@ impl Beyond {
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         match self {
             Self::Generated(generator) => Some(generator),
-            Self::Flat(_) | Self::Adventure(_) | Self::Pads(_) | Self::Delve(_) => None,
+            Self::Flat(_)
+            | Self::Adventure(_)
+            | Self::Pads(_)
+            | Self::Delve(_)
+            | Self::Geode(_) => None,
         }
     }
 
@@ -1576,7 +1601,11 @@ impl Beyond {
     pub fn adventure(&self) -> Option<&Arc<AdventureGround>> {
         match self {
             Self::Adventure(ground) => Some(ground),
-            Self::Flat(_) | Self::Generated(_) | Self::Pads(_) | Self::Delve(_) => None,
+            Self::Flat(_)
+            | Self::Generated(_)
+            | Self::Pads(_)
+            | Self::Delve(_)
+            | Self::Geode(_) => None,
         }
     }
 
@@ -1584,7 +1613,11 @@ impl Beyond {
     pub fn pads(&self) -> Option<&Arc<Pads>> {
         match self {
             Self::Pads(pads) => Some(pads),
-            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) | Self::Delve(_) => None,
+            Self::Flat(_)
+            | Self::Generated(_)
+            | Self::Adventure(_)
+            | Self::Delve(_)
+            | Self::Geode(_) => None,
         }
     }
 
@@ -1592,7 +1625,23 @@ impl Beyond {
     pub fn delve(&self) -> Option<&Arc<DelveGround>> {
         match self {
             Self::Delve(ground) => Some(ground),
-            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) => None,
+            Self::Flat(_)
+            | Self::Generated(_)
+            | Self::Adventure(_)
+            | Self::Pads(_)
+            | Self::Geode(_) => None,
+        }
+    }
+
+    /// A cave's ground, when the ground is that.
+    pub fn geode(&self) -> Option<&Arc<CaveGround>> {
+        match self {
+            Self::Geode(ground) => Some(ground),
+            Self::Flat(_)
+            | Self::Generated(_)
+            | Self::Adventure(_)
+            | Self::Pads(_)
+            | Self::Delve(_) => None,
         }
     }
 
@@ -1614,6 +1663,8 @@ enum Spot<'a> {
     Pads(&'a Pads, &'a ShellTemplate),
     /// A delve's ground.
     Delve(&'a DelveGround),
+    /// A cave's ground.
+    Geode(&'a CaveGround),
 }
 
 /// The flat column's layers as [`ColumnSet::from_entry`] takes them from a world entry's edge.
@@ -2019,6 +2070,32 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of a cave's world: none of its own, every origin `ground`'s ([`CaveGround`]),
+    /// `template` the set's, and the origins `entry` the entry sends.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
+    pub fn geode(
+        ground: Arc<CaveGround>,
+        entry: impl IntoIterator<Item = [i32; 2]>,
+        template: ShellTemplate,
+    ) -> Result<Self, WorldError> {
+        let mut origins = BTreeSet::new();
+        for origin in entry {
+            check_origin(origin)?;
+            origins.insert(origin);
+        }
+        Ok(Self {
+            columns: HashMap::new(),
+            entry: origins.into_iter().collect(),
+            beyond: Beyond::Geode(ground),
+            template,
+            flat: FlatSummary::default(),
+            plaza: None,
+        })
+    }
+
     /// The columns of a world of flat ground: none of its own, `flat` at every origin, their
     /// chunks' fixed parts from `template`, and the origins `entry` the entry sends (a club's
     /// world, [`crate::club_world`]).
@@ -2176,8 +2253,57 @@ impl ColumnSet {
             (None, Beyond::Adventure(ground)) => Spot::Adventure(ground),
             (None, Beyond::Pads(pads)) => Spot::Pads(pads, &self.template),
             (None, Beyond::Delve(ground)) => Spot::Delve(ground),
+            (None, Beyond::Geode(ground)) => Spot::Geode(ground),
         }
     }
+}
+
+/// A cell change a column's blob lists to come ([`with_scheduled`]): a temporary block's restore
+/// (OBSERVED gap-2-4 §5: every entry of the caves' blobs was one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scheduled {
+    /// When, on the world's clock in seconds.
+    pub time: f64,
+    /// The cell.
+    pub pos: [i32; 3],
+    /// What it changes to.
+    pub cell: Cell,
+}
+
+/// `bytes`, the encoded kiwi of a column whose anchors are `anchors`, with `scheduled` in its
+/// scheduled list: the u32 count after the anchors (the shell's `anchor_pad`, FACT, 0 in every
+/// column trvd keeps), then each entry `{f64 time, zz x, zz y, zz z, u16 kind, u32 data, u16
+/// light}`, in time order (FACT `FUN_1408af240`, a map ordered by time; docs/research/protocol-map/
+/// world.md §2.1).
+fn with_scheduled(bytes: &mut Vec<u8>, anchors: &[Anchor], scheduled: &[Scheduled]) {
+    use libretrv_content::varint;
+    let zz_len = |v: i32| {
+        let mut out = Vec::new();
+        varint::write_uleb(u64::from(varint::zigzag32(v)), &mut out);
+        out.len()
+    };
+    let anchors_len: usize = (anchors.iter())
+        .map(|anchor| 1 + anchor.pos.iter().map(|&v| zz_len(v)).sum::<usize>())
+        .sum();
+    let at = kiwi::COLUMN_MAGIC.len() + 16 + anchors_len;
+    let Some(count) = bytes.get_mut(at..at + 4) else {
+        return;
+    };
+    let n = u32::try_from(scheduled.len()).unwrap_or(u32::MAX);
+    count.copy_from_slice(&n.to_le_bytes());
+    let mut sorted = scheduled.to_vec();
+    sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let mut list = Vec::new();
+    for entry in sorted.iter().take(n as usize) {
+        list.extend_from_slice(&entry.time.to_le_bytes());
+        for v in entry.pos {
+            varint::write_uleb(u64::from(varint::zigzag32(v)), &mut list);
+        }
+        list.extend_from_slice(&entry.cell.kind.to_le_bytes());
+        list.extend_from_slice(&entry.cell.data.to_le_bytes());
+        list.extend_from_slice(&entry.cell.light.to_le_bytes());
+    }
+    bytes.splice(at + 4..at + 4, list);
 }
 
 /// One map column as the client is sent it ([`ColumnTerrain::encode_column`]): what
@@ -2644,6 +2770,7 @@ impl ColumnTerrain {
                     Beyond::Adventure(ground) => Past::Generated(ground.profile()),
                     Beyond::Pads(pads) => Past::Generated(pads.profile()),
                     Beyond::Delve(ground) => Past::Generated(ground.profile()),
+                    Beyond::Geode(ground) => Past::Generated(ground.profile()),
                 };
                 (set.columns.len(), past)
             }
@@ -2796,7 +2923,7 @@ impl ColumnTerrain {
                 }),
                 Beyond::Generated(generator) => Some(generator.ground()),
                 Beyond::Adventure(ground) => Some(ground.plateau()),
-                Beyond::Pads(_) | Beyond::Delve(_) => None,
+                Beyond::Pads(_) | Beyond::Delve(_) | Beyond::Geode(_) => None,
             },
         }
     }
@@ -2862,6 +2989,7 @@ impl ColumnTerrain {
             Spot::Adventure(ground) => ground.column(origin).map(Cow::Owned),
             Spot::Pads(pads, template) => pads.column(origin, template).map(Cow::Owned),
             Spot::Delve(ground) => ground.column(origin).map(Cow::Owned),
+            Spot::Geode(ground) => crate::geode::ground::column(ground, origin).map(Cow::Owned),
         })
     }
 
@@ -2878,17 +3006,18 @@ impl ColumnTerrain {
         open: bool,
         baked: &[(u32, Cell)],
     ) -> Result<EncodedColumn, WorldError> {
-        self.encode_column_with(origin, open, baked, &[])
+        self.encode_column_with(origin, open, baked, (&[], &[]))
     }
 
     /// [`ColumnTerrain::encode_column`] with the block entities `bodies`
-    /// ([`ColumnData::to_kiwi_with`]), failing as that one does.
+    /// ([`ColumnData::to_kiwi_with`]) and the restores to come `scheduled` ([`with_scheduled`]),
+    /// failing as that one does.
     pub(crate) fn encode_column_with(
         &self,
         origin: [i32; 2],
         open: bool,
         baked: &[(u32, Cell)],
-        bodies: &[CellBody],
+        (bodies, scheduled): (&[CellBody], &[Scheduled]),
     ) -> Result<EncodedColumn, WorldError> {
         check_origin(origin)?;
         let Source::Cells(set) = &self.inner.source else {
@@ -2906,7 +3035,11 @@ impl ColumnTerrain {
                     edited: !baked.is_empty(),
                 }
             }
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => MemoKey {
+            Spot::Generated(_)
+            | Spot::Adventure(_)
+            | Spot::Pads(..)
+            | Spot::Delve(_)
+            | Spot::Geode(_) => MemoKey {
                 origin: Some(origin),
                 open: false,
                 edited: !baked.is_empty(),
@@ -2915,10 +3048,11 @@ impl ColumnTerrain {
         // The set's own columns without edits never change: compressed at zlib's best level once
         // (trvd encodes them all at startup) and kept for good.
         let fixed = matches!(spot, Spot::Column(_)) && baked.is_empty() && bodies.is_empty();
+        // A column with block entities or restores to come is made anew each time.
+        let fresh = bodies.is_empty() && scheduled.is_empty();
         let kept = {
             let mut memo = self.memo();
-            // A column with block entities is made anew each time.
-            let kept = memo.get(&key, baked).filter(|_| bodies.is_empty());
+            let kept = memo.get(&key, baked).filter(|_| fresh);
             memo.counts.kept += u64::from(kept.is_some());
             kept
         };
@@ -2927,8 +3061,9 @@ impl ColumnTerrain {
             None => {
                 let began = Instant::now();
                 let official = kiwi::COLUMN_DEFLATE_LEVEL;
-                let encode =
-                    |data: &ColumnData, open, level| data.encode_at(open, baked, bodies, level);
+                let encode = |data: &ColumnData, open, level| {
+                    data.encode_scheduled(open, (baked, bodies), scheduled, level)
+                };
                 // Generated ground keeps its classes as it is made, at the terrain's level; the
                 // set's own columns without edits go at zlib's best level, once.
                 let made = |data: ColumnData| {
@@ -2941,12 +3076,13 @@ impl ColumnTerrain {
                     Spot::Adventure(ground) => made(ground.column(origin)?)?,
                     Spot::Pads(pads, template) => made(pads.column(origin, template)?)?,
                     Spot::Delve(ground) => made(ground.column(origin)?)?,
+                    Spot::Geode(ground) => made(crate::geode::ground::column(ground, origin)?)?,
                 }
                 .into();
                 let mut memo = self.memo();
                 memo.counts.made += 1;
                 memo.counts.made_time += began.elapsed();
-                if bodies.is_empty() {
+                if fresh {
                     memo.put(key, baked, &blob, fixed);
                 }
                 blob
@@ -2955,9 +3091,11 @@ impl ColumnTerrain {
         let (owner, apply_owner) = match spot {
             Spot::Column(data) if open => (None, data.captured),
             Spot::Column(data) => (data.owner, data.apply_owner),
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => {
-                (None, false)
-            }
+            Spot::Generated(_)
+            | Spot::Adventure(_)
+            | Spot::Pads(..)
+            | Spot::Delve(_)
+            | Spot::Geode(_) => (None, false),
         };
         Ok(EncodedColumn {
             x: origin[0],
@@ -2995,7 +3133,11 @@ impl ColumnTerrain {
         };
         match set.spot(origin) {
             Spot::Column(_) => true,
-            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) | Spot::Delve(_) => {
+            Spot::Generated(_)
+            | Spot::Adventure(_)
+            | Spot::Pads(..)
+            | Spot::Delve(_)
+            | Spot::Geode(_) => {
                 let key = MemoKey {
                     origin: Some(origin),
                     open: false,
@@ -3148,6 +3290,8 @@ impl Inner {
             Spot::Delve(ground) => {
                 (y < kiwi::COLUMN_HEIGHT).then(|| ground.cell(pos.x, pos.y, pos.z))
             }
+            Spot::Geode(ground) => (y < kiwi::COLUMN_HEIGHT)
+                .then(|| crate::geode::ground::cell(ground, [pos.x, pos.y, pos.z])),
         }
     }
 
@@ -3171,7 +3315,7 @@ impl Inner {
             Some(Spot::Generated(generator)) => return generator.is_solid(x, y, z),
             // The ground's and its decorations' cells; water is no block.
             Some(Spot::Adventure(ground)) => return ground.solid(x, y, z),
-            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_) | Spot::Geode(_)) | None => {}
         }
         match &self.source {
             Source::Solid { columns, beyond } => {
@@ -3191,7 +3335,7 @@ impl Inner {
         match self.generated_at(x, z) {
             Some(Spot::Generated(generator)) => return Some(generator.top_solid(x, z)),
             Some(Spot::Adventure(ground)) => return Some(ground.top_solid(x, z)),
-            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..) | Spot::Delve(_) | Spot::Geode(_)) | None => {}
         }
         (0..COLUMN_HEIGHT).rev().find(|&y| self.is_solid(x, y, z))
     }
@@ -3396,6 +3540,40 @@ mod tests {
 
     fn decode_blob(blob: &[u8]) -> KiwiColumn {
         KiwiColumn::decode(&kiwi::inflate_column(blob).unwrap()).unwrap()
+    }
+
+    /// A cave column's restores to come follow its anchors (FACT `FUN_1408af240`): their count
+    /// where the shell keeps 0, then each `{f64 time, zz x, zz y, zz z, u16 kind, u32 data, u16
+    /// light}`, earliest first; the rest of the column unchanged.
+    #[test]
+    fn a_columns_restores_to_come_follow_its_anchors_earliest_first() {
+        let column = rich_column(40);
+        let data = ColumnData::from_kiwi([16, 32], &column, &[], Some(1), true).unwrap();
+        let plain = kiwi::inflate_column(&data.encode(false, &[]).unwrap()).unwrap();
+        let cell = Cell {
+            kind: 1,
+            data: 0x10,
+            light: 0,
+        };
+        let entry = |time, x| Scheduled {
+            time,
+            pos: [x, -3, 40],
+            cell,
+        };
+        let level = kiwi::COLUMN_DEFLATE_LEVEL;
+        let later = [entry(9.5, 17), entry(2.25, 16)];
+        let blob = data.encode_scheduled(false, (&[], &[]), &later, level);
+        let listed = kiwi::inflate_column(&blob.unwrap()).unwrap();
+        let at = plain.iter().zip(&listed).position(|(a, b)| a != b).unwrap();
+        assert!(!column.anchors.is_empty() && plain[at..at + 4] == [0; 4]);
+        assert_eq!(listed[at..at + 4], [2, 0, 0, 0]);
+        let mut list = Vec::new();
+        for (time, x) in [(2.25f64, 0x20u8), (9.5, 0x22)] {
+            list.extend_from_slice(&time.to_le_bytes());
+            list.extend_from_slice(&[x, 0x05, 0x50, 1, 0, 0x10, 0, 0, 0, 0, 0]);
+        }
+        assert_eq!(listed[at + 4..at + 4 + list.len()], list);
+        assert_eq!(listed[at + 4 + list.len()..], plain[at + 4..]);
     }
 
     #[test]

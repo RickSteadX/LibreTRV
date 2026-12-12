@@ -27,6 +27,7 @@
 //! | `delve <depth> [public]` | for an account of `admin.chat_accounts`, a delve of that depth, private or public, made now with no stepper and the player taken in ([`crate::delves`]); refused for any other, counted as `delves::Refusal::Admin` | ours (plan D0a): the official server had no such command |
 //! | `/chaosfactor` | `$ChaosFactorFormat` with the player's Chaos Factor, the rewards earned today and those left (`crate::world::host`'s `chaos_factor`) | FACT, `$Stat_ChaosFactor_Description` names it; the exe has no command of that name |
 //! | `/delve rating <private\|public> <path> <boss> [class]` | for an account of `admin.chat_accounts`, sets its own delve rating pair, the private one or the public one of the class (wire number; the active class without one), in its delve record (`libretrv_world::delves::store`), and answers the pair's score and depth; refused for any other | ours (the delve plan's seed of the owner's captured ratings) |
+//! | `/cave <a\|b\|c>` | for an account of `admin.chat_accounts`, a world change into cave a, b or c as its portal makes it (the newest open world of the cave with room, else one made now; `crate::world::host::geode::travel`); refused for any other | ours (plan G1) |
 //!
 //! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
 //! client shows in its language when they are keys (INFERRED, as the quest notice; no capture
@@ -139,6 +140,11 @@ pub(crate) const COMMANDS: &[Row] = &[
         names: &["delve"],
         listed: false,
         run: |ask| Box::pin(delve(ask)),
+    },
+    Row {
+        names: &["cave"],
+        listed: false,
+        run: |ask| Box::pin(cave(ask)),
     },
     Row {
         names: &["chaosfactor"],
@@ -409,7 +415,8 @@ fn destination(shared: &Shared, id: i64) -> Result<Destination, i32> {
         | WorldKind::Minigame
         | WorldKind::Tutorial
         | WorldKind::Cornerstone
-        | WorldKind::Delve => Err(protocol::WORLD_ACCESS_DENIED),
+        | WorldKind::Delve
+        | WorldKind::GeodeCave => Err(protocol::WORLD_ACCESS_DENIED),
     }
 }
 
@@ -623,6 +630,34 @@ async fn delve(ask: &Ask<'_>) -> Answer {
             Vec::new()
         }
         _ => line(DELVE_NOT_MADE),
+    }
+}
+
+/// `cave`'s answer to a line it cannot read (ours).
+pub(crate) const CAVE_USAGE: &str = "Usage: /cave <a|b|c>";
+
+/// An admin's `cave <a|b|c>` (module docs): the world change a cave portal makes, from anywhere.
+async fn cave(ask: &Ask<'_>) -> Answer {
+    let account = ask.session.account.id;
+    if !ask.shared.chat_accounts.contains(account) {
+        return refused(ask.shared, SlashRefusal::NotAdmin, ADMINS_ONLY);
+    }
+    let letter = match ask.args.trim().to_ascii_lowercase().as_str() {
+        "a" => 'a',
+        "b" => 'b',
+        "c" => 'c',
+        _ => return line(CAVE_USAGE),
+    };
+    let trip = crate::world::host::geode::travel::CaveTrip {
+        letter,
+        asked: std::time::Instant::now(),
+    };
+    match travel::change_world(ask.shared, ask.session, Destination::Cave(trip)).await {
+        Ok(()) => {
+            info!(%account, %letter, "an admin's cave");
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
     }
 }
 

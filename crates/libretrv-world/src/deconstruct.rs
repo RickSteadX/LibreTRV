@@ -213,7 +213,8 @@ fn rarity(def: Option<&ItemDef>, data: &ItemData) -> i64 {
 /// with trvd's [`server_tag`] (a fish's each as `{tag}_ver{version}`, a version-1 trophy's
 /// `<Rarity>_<Basic|Silver|Gold>` beside them), its rarity's tag, a piece's
 /// `stat bonus <its boosts>` and stars, a gem's `tier <n>`, first colour and level, and the slot
-/// count of an item with 0x370 as level.
+/// count of an item with 0x370 as level: its own nodes' (a module's or a companion's upgrades,
+/// `crate::geode::stations`; the Forever Home Finder's level), else its prefab's.
 #[must_use]
 pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
     let mut tags = fish_tags(def, data).unwrap_or_else(|| def.tags.clone());
@@ -248,7 +249,10 @@ pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
         item_type: def.item_type,
         collection: def.collection,
         tags,
-        level: def.slot_count.unwrap_or(level),
+        level: def.slot_count.map_or(level, |prefab| match data {
+            ItemData::Upgraded(own) => i64::try_from(own.nodes.len()).unwrap_or(i64::MAX),
+            _ => prefab,
+        }),
     }
 }
 

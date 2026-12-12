@@ -1732,6 +1732,32 @@ tables:
       - {p: 1, item: item/crafting/forge_fragment, n: [50, 50]}
       - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
       - {p: 1, item: item/tome/forge_fragment_legendary, n: [1, 1]}   # Forge Fragment Formulae
+  # The Builder's Box, Chest and Vault (geode/builders_box, _chest, _vault; a cave's ore cells 23-25), "minor",
+  # "moderate" and "great treasure" (FACT lang): Gleamstone, Builderite and Ancient Gears, 25 a box, 50 a chest and 100 a
+  # vault (WIKI); Builderite common in a chest, Ancient Gears common in a vault, rare in a box or a chest (WIKI). Their
+  # tiers and the even splits within a tier are ours.
+  lockbox_geode_builders_box_common: {src: WIKI, rows: [{p: 1, item: item/crafting/gleamstone, n: [25, 25]}]}
+  lockbox_geode_builders_box_uncommon: {src: WIKI, rows: [{p: 1, item: item/crafting/builderite, n: [25, 25]}]}
+  lockbox_geode_builders_box_rare: {src: WIKI, rows: [{p: 1, item: item/crafting/ancientgears, n: [25, 25]}]}
+  lockbox_geode_builders_chest_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/gleamstone, n: [50, 50]}
+      - {p: 1, item: item/crafting/builderite, n: [50, 50]}
+  lockbox_geode_builders_chest_uncommon: {src: WIKI, rows: [{p: 1, item: item/crafting/builderite, n: [50, 50]}]}
+  lockbox_geode_builders_chest_rare: {src: WIKI, rows: [{p: 1, item: item/crafting/ancientgears, n: [50, 50]}]}
+  lockbox_geode_builders_vault_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/gleamstone, n: [100, 100]}
+      - {p: 1, item: item/crafting/builderite, n: [100, 100]}
+      - {p: 1, item: item/crafting/ancientgears, n: [100, 100]}
+  lockbox_geode_builders_vault_uncommon:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/crafting/builderite, n: [100, 100]}
+      - {p: 1, item: item/crafting/ancientgears, n: [100, 100]}
+  lockbox_geode_builders_vault_rare: {src: WIKI, rows: [{p: 1, item: item/crafting/ancientgears, n: [100, 100]}]}
   # Lesser Neon Cache (neon_lesser, the Luminopolis Rampages' claims): the wiki's tiers and counts (WIKI), even (ours).
   lockbox_neon_lesser_common:
     src: WIKI

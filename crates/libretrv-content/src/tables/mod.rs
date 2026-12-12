@@ -36,6 +36,7 @@ mod loot;
 mod mastery;
 mod melee;
 mod npc_stores;
+mod omni;
 mod palette;
 mod parts;
 mod plants;
@@ -48,9 +49,12 @@ mod stat_ranges;
 mod stations;
 mod swing;
 mod throw_points;
+mod thruster;
+mod timed_loot;
 mod titles;
 mod tower;
 mod unlocks;
+mod upgrade_trees;
 mod upgrades;
 mod visibility;
 
@@ -99,8 +103,8 @@ pub use catalog::{
 };
 pub use catalog::{
     BADGE_COMPONENT, BROADCAST_COMPONENT, BroadcastItem, CONSUMABLE_COMPONENT,
-    DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT, ExperienceCoin, TERRAFORMER_COMPONENT,
-    TITLE_ITEM_COMPONENT, TitleItem,
+    DRAGON_SOUL_COMPONENT, EXPERIENCE_COIN_COMPONENT, ExperienceCoin, RELIQUARY_COMPONENT,
+    TERRAFORMER_COMPONENT, TITLE_ITEM_COMPONENT, TitleItem,
 };
 pub use challenges::{
     CHALLENGE_PATH, Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges,
@@ -197,6 +201,7 @@ pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{RANDOM_LISTENER_COMPONENT, USE_TRIGGER_COMPONENT, UseTrigger};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use effects::{SET_ALL, SET_ANY, TagOwner};
+pub use effects::{TIER_MANAGER_COMPONENT, TierManager};
 pub use effects::{TRANSMUTE_COMPONENT, Transmutation, Transmute};
 pub use enums::{
     PLAYER_METRICS, SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward,
@@ -245,6 +250,7 @@ pub use melee::{
     MeleeVolume,
 };
 pub use npc_stores::{NPC_STORE_COMPONENT, NpcStores, npc_store_catalogs};
+pub use omni::{OMNI_COMPONENT, Omni, omni};
 pub use palette::{BLOCK_MAPPING_PATH, BlockPalette, PaletteEntry, load_block_palette};
 pub use parts::{PartEntry, RigPiece};
 pub use plants::{
@@ -280,9 +286,14 @@ pub use swing::{
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };
+pub use thruster::{THRUSTER_COMPONENT, Thruster, thruster};
+pub use timed_loot::{
+    EGG_TIMER_COMPONENT, HASTENER_COMPONENT, Hastener, Influence, LootTimer, TimerKind, unlockers,
+};
 pub use titles::{Title, TitleBook, TitleLocation, text_object};
 pub use tower::{FLOOR_SETS_PATH, FloorLevel, FloorSet, FloorSets};
 pub use unlocks::{UNLOCKS_PATH, Unlocks};
+pub use upgrade_trees::{TreeNode, UPGRADABLE_COMPONENT, UpgradeTree, UpgradeTrees};
 pub use upgrades::{
     ITEM_UPGRADES_PATH, ItemUpgrades, Material, Offer, UPGRADE_STATION_COMPONENT, UpgradeStation,
 };

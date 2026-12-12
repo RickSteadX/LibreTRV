@@ -1,0 +1,36 @@
+# The Geode caves (plan §1.3), G5's file: omni timings, charge points, drop motion, toast.
+# One owner (G5); read by libretrv-world's geode::data. Marks per value: FACT (exe, install, wire bytes) |
+# OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied.
+# No value yet: the file gives its type's default until G5 fills it, with a `src:` line first.
+src: plan.md §2 G5; gap-1-7 (mining), gap-1-10 (charge, tome), gap-2-9 §9 (coins), tools-explorer.md §4.1
+
+omni:                    # the beam's own values are its prefab's 0x36A (power, f12, f31, range, cost, interval, radius)
+  prefab: prefabs/abilities/discovery/omni_tool.binfab
+  stat: 14               # FACT: the Mining stat its hit adds, times f12 × 0.1
+  answer_ms: [110, 125]  # OBSERVED: BLOCK_DAMAGE 110-125 ms after the pulse (gap-1-7 §1.3)
+  reach_pad: 1.5         # FACT: a hit within (maxRange + 1.5)² of the holder (gap-1-7 §1.3)
+  credit_s: 0.3          # FACT FUN_1405f88b0: each message's credit, taken off again after its hits
+  break_after_ms: 120    # OBSERVED: the break frame about 120 ms after the pulse that wore the cell out
+  confirm_slack: 2       # ours: a confirm breaks a cell within 2 hits of its end (the client confirms on its own tally)
+  src: "FACT the prefab and the rate rule; OBSERVED the timings (A1, B2); ours the slack"
+
+charge:
+  slot: 48               # FACT: ModuleReliquary, the slot type of the reliquary the charge fills (0x84[48])
+  points: {reliquaryxpcommon: 1, reliquaryxpuncommon: 2, reliquaryxprare: 3, reliquaryxplegendary: 5}
+  tome_per_point: 10     # OBSERVED: 0x66 f0 +10 per point, 1:1 with the reliquary's rise (gap-1-10 §1, §5)
+  src: "FACT the item tags (0xD4); OBSERVED common 1, uncommon 2, legendary 5 (gap-1-10 §3); ours rare 3 (UNKNOWN, none claimed)"
+
+yields:
+  plant_kind: 63         # FACT: a cave plant's cell kind (prefabs plant/geode_cave_*, 0x64 f0)
+  plant_prefix: plant/geode_cave_
+  plant_items: item/crafting/   # OBSERVED: a cave plant gives the crafting item of its name (gap-1-7 §2)
+  grass_kinds: [8, 34, 106]     # loot.yaml blocks.plant_kinds: the grass tufts and flowers
+  grass:                 # ours: 4 of 7 cave grass breaks gave Glim (warpseed), one rate for the three caves
+    a: [{chance: 57, items: {item/crafting/warpseed: [1, 1]}}]
+    b: [{chance: 57, items: {item/crafting/warpseed: [1, 1]}}]
+    c: [{chance: 57, items: {item/crafting/warpseed: [1, 1]}}]
+  src: "FACT the kinds; OBSERVED plants, ores and grass (gap-1-7 §2: warpseed in 4 of 7 grass cells); ours the rate"
+
+toast:
+  flush_ms: 2020         # OBSERVED: OnQueuedText about every 2.02 s in a cave, entries in prefab path order
+  src: "OBSERVED plan §2 G5 (2.02-2.028 s, per player from the entry INFERRED); ours from the first gain"

@@ -13,11 +13,14 @@ use libretrv_world::{ItemStack, SessionId, WorldContent, WorldEvent};
 use crate::common::{Harness, content, flat_worlds, install_root};
 
 /// The boxes whose tiers had no table before these, each opened once.
-const BOXES: [&str; 20] = [
+const BOXES: [&str; 23] = [
     "item/lootbox/adventure/ugc_adventure_box",
     "item/lootbox/adventure/ugc_adventure_box_notrade",
     "item/lootbox/adventure_lunchbox",
     "item/lootbox/geode/geodevug_lesser",
+    "item/lootbox/geode/builders_box",
+    "item/lootbox/geode/builders_chest",
+    "item/lootbox/geode/builders_vault",
     "item/lootbox/neon_lesser",
     "item/lootbox/neon_greater",
     "item/lootbox/neon_greater_gold",

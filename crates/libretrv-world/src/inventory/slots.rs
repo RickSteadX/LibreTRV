@@ -132,6 +132,14 @@ impl QuickSlotMode {
         }
     }
 
+    /// Whether a `SetQuickSlot` of the mode is told back even when it changes nothing: Discovery's
+    /// is, every call echoed as 0x5E f7 {index: global} (OBSERVED, gap-2-11 §10, A1); the others
+    /// tell a change alone (ours, unchanged).
+    #[must_use]
+    pub const fn echoes_unchanged(self) -> bool {
+        matches!(self, Self::Discovery)
+    }
+
     /// Whether the mode's quick slots take an item of `def` (FACT, `FUN_140788f10` and
     /// `FUN_140788db0`): a usable item ([`Hotbar::Usable`]) in Adventure and PvP when its category
     /// is not Geode, and in Discovery when it is; a placeable ([`Hotbar::Placeable`]) in Build,

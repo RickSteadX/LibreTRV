@@ -1656,6 +1656,29 @@ impl HubEntry {
         (entry, added)
     }
 
+    /// This entry with `spawn` sent after every part before `WORLD_READY` (a cave's Pell,
+    /// `crate::world::host::geode::entry`); itself, with an error, for a spawn that does not read
+    /// back.
+    #[must_use]
+    pub fn with_first_spawn(&self, spawn: &RawMessage) -> Self {
+        let Ok(spawn) = wire::WorldSpawnEntity::from_raw(spawn) else {
+            error!("an entry spawn does not read back; left out");
+            return self.clone();
+        };
+        let mut entry = self.clone();
+        if let Some(id) = spawn.entity_id {
+            entry.entities.insert(id);
+        }
+        entry.spawn_burst.push(Part {
+            part: spawn,
+            subst: Vec::new(),
+        });
+        let at = Slot::Spawn(entry.spawn_burst.len() - 1);
+        entry.script[WORLD_DATA].push(at);
+        entry.summary.spawns = entry.spawn_burst.len();
+        entry
+    }
+
     /// The entry without the entities of its spawn burst `drop` takes, and how many it left out.
     fn without_spawns_where(
         &self,

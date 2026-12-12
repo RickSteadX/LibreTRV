@@ -28,7 +28,7 @@ liquids:
   chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED aw (header); WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
   acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
   balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "ours: as lava, no sample"}
-  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
+  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [730, 730],   flow_step_ms: [860, 860], levels: true,  falls: true,  src: "OBSERVED the caves' milk puts, about 0.73 s a step sideways and 0.86 s falling (gap-2-8 §5.3); ours the rest, as water; no mesher pair in the exe's list, so its look is UNKNOWN"}
 # What a body whose box meets a liquid's cell is given (libretrv_world::liquids): each liquid type's enter and stay hooks,
 # its vtable +0x28 and +0x30, which component 0x26 runs when the box first meets the cell and every second while it does
 # (FACT 103-457 FUN_1408f7070, FUN_1408f6da0, DAT_141364100), each started by no one where the body may take it (FACT,

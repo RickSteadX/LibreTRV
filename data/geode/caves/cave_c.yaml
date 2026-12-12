@@ -1,0 +1,135 @@
+# The Geode caves (plan §1.3), G4's file: Verdant Veins' ground, on its own terms (plan §2 G4; gen-c, gap-1-2 §6,
+# gap-2-5 §8, gap-2-7 §3-§8). Same keys as cave_a.yaml; nothing is inherited from A or B. One owner (G4); read by
+# libretrv-world's geode::ground. Marks per value: FACT (exe, install, wire bytes) | OBSERVED (the 2026-12 cave
+# captures, visits C1 conn 10/11 and C2 conn 14/15) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never
+# copied: the materials of the prefabs named here are read from the install at load (CaveKits::with_materials).
+# A row's `src` marks every value in it; `pooled A+B+C` is a rate counted over all three caves (C's own sample small).
+letter: c
+kits:
+  folder: geode/cave_c     # under world.dungeon_archive (the archive's poi folder)
+  anchor: 38
+  shift: [32, 0, 32]
+  entrance: north_east_south_west_entrance
+  src: "ARCHIVE folder and names (38 kits + 7 lairs); FACT anchor kind; OBSERVED shift and entrance at slot (0, 3, 0), o0, in C1 and C2, every live room an exact kit (gen-c §3)"
+blocks:
+  dirt: placeable/block/natural/geodecavecdirt
+  shell: placeable/block/natural/geodecavecindestructible
+  stone: {kind: 3, top: 49}
+  room_kinds: [1, 26, 21]
+  air: {void: 1, sky: 15}
+  protect: 0x60
+  src: "FACT the prefabs (kind 1 variant 15, kind 26 0x13404F; install.md §5); OBSERVED C: stone kind 3 data 0 at y 0-49 in every gy0 slot, shell hi 0x60, entrance dirt 0x6000000F (gen-c §2, §3); room kinds pooled A+B+C (gap-2-7 §12: C1 5 + C2 17 of 87 rooms); INFERRED the void's air words (seen in A1 and B1; C sends no chunk there)"
+entrance: {slot: [0, 3, 0], src: "OBSERVED C1, C2: slot (0, 3, 0), rotation 0, every cell protected (gen-c §3)"}
+rooms_cy: {range: [0, 3], src: "OBSERVED C1, C2: rooms on gy 0-3 (gen-c §2)"}
+walk:
+  # First-order steps on the main path, airlock steps included (gap-2-5 §8, C2 only, 46 steps); `n` the steps counted.
+  rows:
+    "+z": {to: {"+z": 0.29, "-x": 0.29, "+x": 0.24, "-y": 0.14, "+y": 0.05}, n: 21, src: OBSERVED C}
+    "-x": {to: {"+z": 0.70, "-x": 0.20, "+y": 0.10}, n: 10, src: OBSERVED C}
+    # C's own small rows, not the pooled ones: the pooled +x, -y and +y rows (+z 0.74, 0.81, 0.67) walk C at
+    # P(+z | other) 0.75 against its own 15/24 = 0.62 (G4's share test); C's own rows keep its aggregate.
+    "+x": {to: {"+z": 0.67, "+x": 0.33}, n: 9, src: "OBSERVED C (small: n 9)"}
+    "-y": {to: {"+z": 0.67, "+x": 0.33}, n: 3, src: "OBSERVED C (small: n 3)"}
+    "+y": {to: {"-x": 1.0}, n: 2, src: "OBSERVED C (small: n 2)"}
+  airlock_scale: 0.95    # C's +z share of the non-+z rows without the airlock steps over with them: 0.59 / 0.62
+  targets: {z_after_z: 0.29, z_after_other: 0.62}   # with the airlocks: the share test's
+  src: "OBSERVED gap-2-5 §8, C2's 46 steps, every row C's own (C: P(+z | +z) 6/21, P(+z | other) 15/24); INFERRED the scale"
+tier:
+  rooms: 15
+  force_at: 16
+  last: 5
+  end: [south_deadend_01, south_deadend_02]
+  src: "OBSERVED C2 tiers of 16, 15 and 15 rooms, every airlock on the first +z step 15 rooms on (gen-c §4); INFERRED the forced step; INFERRED tier 5's end: no visit reached it (gap-2-7 §1)"
+airlocks:
+  tier: e_cave_c_airlock_tier
+  branch: e_cave_c_airlock_branch
+  bits: 0x40
+  tier_at: {origin: [32, 24, 63], turns: 3}
+  branch_at: {origin: [0, 24, 32], turns: 0}
+  src: "FACT the install blueprints (2N - 1 led_orange_01_1_second LEDs); OBSERVED C2 16 of 16 stamps: the face cell at in-slot y 24, tier r 3 on +z, branch r 0 on +x, stamp hi 0x40 (gen-c §5)"
+spokes:
+  headings: ["-x", "-z", "+x"]
+  length: [10, 16]
+  fork: 0.1
+  branches: 0.44
+  src: "OBSERVED headings (C1, C2); OBSERVED pooled A+B+C the branch rate (8 in 18 spokes; C alone 1 in 6); ours the length (C saw up to 9, every spoke clipped) and the fork"
+branches:
+  per_tier: [3, 5]
+  junction: [2, 13]
+  double: 0.12
+  faces: {"+x": 22, "-x": 16, "+z": 12, "-z": 6}
+  length: {1: 6, 2: 4, 3: 5, 4: 4, 5: 23}
+  src: "OBSERVED pooled A+B+C (gap-2-7 §4; C alone 5, 4, 4, 3 a tier, C2's 13 faces +x 6, -x 5, +z 1, -z 1, lengths 5 x8)"
+ends:
+  kits: {up: 9, south: 7, down: 1, deadend: 8, lair: 17}
+  lairs: [south_lair_natural, south_lair_orb, down_lair_tunnelbridges_00, south_lair_anemones_00, up_lair_plantpods_00,
+          down_lair_mushrooms_00, south_lair_glowplant_00]
+  hoards: {ore: 1, crystals: 5, plants: 4}
+  egg: {prefab: placeable/block/gameplay/pickup_egg_bronze, from_tier: 2, chance: 0.4}
+  src: "OBSERVED pooled A+B+C the kit classes (gap-2-7 §4) and the egg rule's counts (INFERRED rule); ARCHIVE C's lair kits (mushrooms, glowplant and the plain three never seen); OBSERVED C's own hoards (10 whole ends: ore 1, crystals 5, plants 4)"
+hoard:
+  crystals:
+    count: [209, 302]
+    prefabs: {placeable/block/gameplay/pickup_coin_geode_crystal_small: 0.55,
+              placeable/block/gameplay/pickup_coin_geode_crystal_small_hidden: 0.37,
+              placeable/block/gameplay/pickup_coin_geode_crystal_large_hidden: 0.07,
+              placeable/block/gameplay/pickup_coin_geode_crystal_large: 0.01}
+  ore: [300, 693]
+  # A plant hoard's plants by tier, over the room's quota: from T2 C's moss and cogwine outgrow daydrop.
+  plant_counts:
+    - {daydrop: 34, cavekelp_green: 15}
+    - {daydrop: 36, cavekelp_green: 63, moonlitmoss: 84, cogwine: 91}
+    - {daydrop: 36, cavekelp_green: 63, moonlitmoss: 84, cogwine: 91}
+    - {moonlitmoss: 84, cogwine: 91, wallflowers: 20, buildersblossom: 10}
+    - {wallflowers: 20, buildersblossom: 10}
+  src: "OBSERVED pooled A+B+C the crystal hoard (gap-2-7 §5; C's five whole ones 272-302) and the ore hoard (C's whole one 538); OBSERVED C plants: T1 four ends of 58-59 (daydrop 41-42, kelp 16-18), T2 C2's orb (284) less the quota (gap-2-7 ends); ours T3 as T2 (C2's plantpods held 220 in 11 of 16 columns); ours T4 and T5 (no end seen)"
+roles:
+  main: {marker: 0x49, prefab: placeable/deco/taglight_white_dim, value: 0xBBB}
+  branch: {marker: 0x4A, prefab: placeable/deco/taglight_yellow, value: 0xC84, trail: {kind: 34, value: 58, count: 10}}
+  src: "OBSERVED C per room, no crossover: main and spoke taglight_white_dim 7.3-10.4 (never taglight_white), branch taglight_yellow 4.3-4.6 and trail 34/58 x10 (gap-2-7 §7); OBSERVED the map values 0xBBB (792 cells) and 0xC84 (210 cells) in C1+C2 (G4 count)"
+markers:
+  glow: {marker: 0x45, share: 0.42, bits: 0x20,
+         stamps: [e_geode_cave_c_rock_orange_001, e_geode_cave_c_rock_orange_002, e_geode_cave_c_rock_orange_003, e_geode_cave_c_rock_orange_004]}
+  milk: {marker: 0x46, still: 95, flowing: 96}
+  hoard: 0x4B
+  src: "OBSERVED C marker outcomes (gen-c §6: 0x45 glowing kind 55 43/41/42/36 % by tier, 0x46 milk 100 %) and the generated glow's bit 29 (C2 kind 55 hi 0x20-0x38, 3,574 cells, G4 count); INFERRED the rock_orange stamps on 0x45 (their colours FF6600-FFB300)"
+coins:
+  small: {prefab: placeable/block/gameplay/pickup_coin_geode_crystal_small, n: 13}
+  hidden: {prefab: placeable/block/gameplay/pickup_coin_geode_crystal_small_hidden, n: 6, by_tier: [18, 6, 6, 6, 6]}
+  tail: 1e6e2e000004001e
+  bits: 0x40
+  hidden_bits: 0xC00000
+  src: "OBSERVED C per normal room: 13 small every tier; hidden 18 in T1 (74 rooms, branch rooms too), 6 in T2-T4 (57 rooms) (gap-2-7 §8); INFERRED T5 6; OBSERVED the body as A's and B's"
+turrets:
+  prefab: placeable/block/gameplay/geode_aimed_flat_turret_wallgreen
+  by_tier: [0, 2, 3, 4, 5]
+  bits: 1
+  src: "FACT the prefab (kind 155 variant 7, the wiki's fire flower); OBSERVED C per normal room T1-T4 0/2/3/4 (131 rooms) and bits 24-26 = 1 (gap-1-2 §6: C2 hi 0x01, 0x09, 0x11, 0x19); INFERRED T5"
+spawners:
+  flowers: {prefab: npc/discovery/blastflower_greencave, n: 40}
+  critters: {prefix: npc/discovery/critter_, n: 12, species: {howlug: 35, froleek: 35, gleemur: 20, qubrik: 10}}
+  src: "OBSERVED C 40 + 12 a room (gap-1-6: C1 38, C2 105 rooms) and the shares howlug .364, froleek .351, gleemur .198, qubrik .087 (143 rooms); INFERRED the round weights"
+plants:
+  at: {daydrop: ceiling, cavekelp_green: floor, moonlitmoss: floor, cogwine: floor, wallflowers: wall, buildersblossom: floor}
+  prefix: plant/geode_cave_
+  src: "OBSERVED C1+C2 plant cells (G4 count): daydrop 1,000 of 1,013 under ceilings, kelp 319, moss 305, cogwine 184, blossom 10 on floors, wallflowers 21 of 50 on walls (the rest wall cells by a floor or a ceiling)"
+ore:
+  kind: 27
+  ids: {gleamstone: 11, builderite: 12, ancientgears: 13, geminite: 20, chronozine: 21, mightstone: 22,
+        buildersbox: 23, builderschest: 24, buildersvault: 25}
+  single: [buildersbox, builderschest, buildersvault]
+  node: [1, 20]
+  near_air: 3
+  src: "FACT the values (ORE_MODELS); OBSERVED C values 11, 20, 12, 21, 23, 24 (gap-1-2 §6), 26-connected nodes, 98.8 % of C's 976 at most 20 cells, box and chest single (gap-1-2 §3); ours the seed reach (C1: 60 % of ore at depth 1-3 from the air)"
+tiers:
+  - {plants: {daydrop: 8, cavekelp_green: 2}, ore: {gleamstone: 31, geminite: 22, buildersbox: 0.4}, src: "OBSERVED C T1 (gap-2-7 §8, 74 rooms)"}
+  - {plants: {daydrop: 5, cavekelp_green: 1, moonlitmoss: 3, cogwine: 1}, ore: {gleamstone: 28, geminite: 28, buildersbox: 0.7},
+     src: "OBSERVED C T2 (26 rooms)"}
+  - {plants: {daydrop: 4, cavekelp_green: 1, moonlitmoss: 4, cogwine: 2},
+     ore: {gleamstone: 15.5, geminite: 14, builderite: 16, chronozine: 14, buildersbox: 0.1, builderschest: 0.2}, src: "OBSERVED C T3 (21 rooms)"}
+  - {plants: {moonlitmoss: 5, cogwine: 2, wallflowers: 5, buildersblossom: 1}, ore: {builderite: 46, chronozine: 16, builderschest: 0.3},
+     src: "OBSERVED C T4 (10 rooms)"}
+  - {plants: {wallflowers: 5, buildersblossom: 1},
+     ore: {builderite: 28, chronozine: 10, ancientgears: 12, mightstone: 12, builderschest: 0.3, buildersvault: 0.3},
+     src: "INFERRED C T5 kinds (gap-2-7 §1 tooltips: mightstone C's T5 ore); ours the counts: C T4's 62 cells, 60 % to its two ores, 40 % to the T5 ores"}
+fixed: {layer: biome/gen/geode_cave_c_fixed, src: "UNKNOWN: named in WORLD_DATA; the -z spoke's kits and the first main room (0, 3, 1) north_south_pillars repeat across C1 and C2 (gen-c §4); content server-only; not built"}

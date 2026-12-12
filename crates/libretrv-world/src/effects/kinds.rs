@@ -17,6 +17,8 @@
 //! its state: it acts in the instance's hit application, as a death-save block (0x2C4) does in
 //! `Sim::wound`. A player's first no-ride (0x300) and the end of its last tell it
 //! [`WorldEvent::RideBlocked`], which trvd keeps its rides to.
+//! A tier manager (0x37E) puts on and takes off its tiers' effects as fuel tiers do, and its end
+//! ends them ([`super::tiers`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,7 +27,7 @@ use std::time::Instant;
 use libretrv_content::tables::{
     Applies, BLOCK_TRIGGER_COMPONENT, COOLDOWN_WATCH_COMPONENT, EffectDetail, FuelTiers,
     NO_RIDE_COMPONENT, POLYMORPH_FREE_USE_SLOTS, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT,
-    SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey, prefab_key,
+    SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, TIER_MANAGER_COMPONENT, Taunt, TextKey, prefab_key,
 };
 
 use super::{Ask, Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Refresh, Via};
@@ -301,10 +303,11 @@ impl Sim {
         }
     }
 
-    /// Puts on the tier `index`'s `effects` of the fuel tiers `id`, each as a hit's, cast by its
-    /// holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`), its child, so that a stats one
-    /// tells its mods alone (`super`); their spawns wait for the tick ([`crate::fuel`]).
-    fn put_on_tier(
+    /// Puts on the tier `index`'s `effects` of the fuel tiers or tier manager `id`, each as a
+    /// hit's, cast by its holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`), its child, so
+    /// that a stats one tells its mods alone (`super`); their spawns wait for the tick
+    /// ([`crate::fuel`]).
+    pub(super) fn put_on_tier(
         &mut self,
         id: EntityId,
         index: usize,
@@ -337,8 +340,9 @@ impl Sim {
         }
     }
 
-    /// Takes off what the tier `index` of the fuel tiers `id` put on (FACT `FUN_1406debf0`).
-    fn take_off_tier(&mut self, id: EntityId, index: usize, events: &mut Vec<Outgoing>) {
+    /// Takes off what the tier `index` of the fuel tiers or tier manager `id` put on (FACT
+    /// `FUN_1406debf0`).
+    pub(super) fn take_off_tier(&mut self, id: EntityId, index: usize, events: &mut Vec<Outgoing>) {
         let put = (self.effects.get_mut(id)).and_then(|tiers| tiers.state.tiers.remove(&index));
         for effect in put.into_iter().flatten() {
             self.end_effect(effect, true, events);
@@ -408,6 +412,9 @@ impl Sim {
         if effect.component == COOLDOWN_WATCH_COMPONENT {
             self.watch_added(&effect);
         }
+        if effect.component == TIER_MANAGER_COMPONENT {
+            self.effects.managers_added.push(id);
+        }
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
         self.scale_started(&effect, events);
@@ -468,7 +475,8 @@ impl Sim {
             self.end_damage(effect, told);
         }
         let tiers = (self.content.prefabs.get(&effect.prefab)).and_then(Prefab::fuel_tiers);
-        if tiers.is_some_and(|tiers| tiers.ends_tiers) {
+        if tiers.is_some_and(|tiers| tiers.ends_tiers) || effect.component == TIER_MANAGER_COMPONENT
+        {
             for put in effect.state.tiers.values().flatten() {
                 self.end_effect(*put, told, events);
             }

@@ -28,6 +28,17 @@ coins:
     drops:
       - {item: item/crafting/crystal, count: 15}
       - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+  geode_crystal_small_hidden:
+    src: "OBSERVED one claim of a revealed hidden coin, 2 crystals in two cubes of 1 (gap-2-9 §9.3, C2); INFERRED the rule; G5"
+    drops:
+      - {item: item/crafting/crystal, count: 1}
+      - {item: item/crafting/crystal, count: 1}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
+  geode_crystal_large_hidden:
+    src: "ours, the large coin's (UNKNOWN, none claimed; gap-2-9 §9.4); G5"
+    drops:
+      - {item: item/crafting/crystal, count: 15}
+      - {item: abilities/discovery/crystal_pickup_powerup, count: 1}
   delve_crystal_small:
     src: OBSERVED, the shard after the powerup
     drops:

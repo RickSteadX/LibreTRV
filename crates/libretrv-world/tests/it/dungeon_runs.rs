@@ -4368,6 +4368,7 @@ fn sky_harness(content: Arc<libretrv_world::WorldContent>) -> Harness {
             generator: Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?),
             initial_protection: Vec::new(),
             initial_objects: Vec::new(),
+            geode: None,
         })
     });
     let store = Store::open_in_memory().unwrap();

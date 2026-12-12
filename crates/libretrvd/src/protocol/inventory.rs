@@ -4,7 +4,7 @@
 //! | What | Form | Basis |
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
+//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2); a module's or geode companion's unlocked upgrades (0x370 field 1, the whole list) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
 //! | an adventure crystal's offer | 0x336 s1.0 the adventure its use gives (`libretrv_world::adventures::item_offer`), which the client's prompt needs | FACT `FUN_1405f5da0`; the form ours |
 //! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT |
 //! | an item no install prefab holds ([`ItemDef::whole`], a generated ring), and a piece with its own look (a dropped, crafted or vault piece, which trvd rolls over a loot prefab of its type) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint (a style's over a class piece), 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its level offset, secondaries, 6 at 5, level, rolls, effects and aura, 0xD4 trvd's tag, 0x1BA a held piece's look it was made with (`{0: blueprint, 1: name, 2: description, 3: appearance type}`), else empty, every other field at the client's default; so the client draws, lists and collects the look and never the prefab | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults, 0x1BA empty; aw and na: 163 of 163 dropped pieces' cubes whole with an empty path, in this order of components, 0x1BA empty on the 148 that were no piñata's; na: the bag's updates of looted pieces carried the look again in 0x1BA, 58 times) |
@@ -18,7 +18,8 @@
 use std::collections::BTreeMap;
 
 use libretrv_content::tables::{
-    Appearance, DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef,
+    Appearance, DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef, RELIQUARY_COMPONENT,
+    UPGRADABLE_COMPONENT,
 };
 use libretrv_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
 use libretrv_store::Wallet;
@@ -77,8 +78,8 @@ fn slot_value_with(
 }
 
 /// The item, whole or as the client builds it from its prefab with the item's own values over it
-/// (module docs), showing `extra` over its own look.
-fn item_pointer(
+/// (module docs), showing `extra` over its own look; a timed-loot slot's too (`host::timed_loot`).
+pub(crate) fn item_pointer(
     item: &Item,
     extra: Option<&Restyle>,
     items: &ItemCatalog,
@@ -175,6 +176,24 @@ pub(crate) fn item_overrides(
             Ok(vec![
                 (0x62, identity.encode()),
                 (FISH_CATCH_COMPONENT, catch.encode()),
+            ])
+        }
+        ItemData::Reliquary(reliquary) => {
+            // Its charge, 0x386 section 1 field 1 (FACT; OBSERVED gap-1-10 §2).
+            let mut charge = Delta::new(RELIQUARY_COMPONENT)?;
+            charge.set_in(1, 1, Val::Int(i64::from(reliquary.charge)))?;
+            Ok(vec![
+                (0x62, identity.encode()),
+                (RELIQUARY_COMPONENT, charge.encode()),
+            ])
+        }
+        ItemData::Upgraded(upgrades) => {
+            let mut unlocked = Delta::new(UPGRADABLE_COMPONENT)?;
+            let nodes = upgrades.nodes.iter().map(|node| Val::Str(node.clone()));
+            unlocked.set(1, Val::List(nodes.collect()))?;
+            Ok(vec![
+                (0x62, identity.encode()),
+                (UPGRADABLE_COMPONENT, unlocked.encode()),
             ])
         }
     }
@@ -730,6 +749,27 @@ pub fn inventory_update(
     let mut run = UpdateBuilder::new();
     let any = push_inventory(&mut run, update, items)?;
     Ok(any.then(|| entity_update(entity, &[run.bytes()])))
+}
+
+/// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
+/// [`inventory_update`] gives them, then `more` (a cave claim's tome bars and claims, G5); `None`
+/// when nothing goes on the wire.
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn inventory_update_with(
+    entity: u64,
+    update: &InventoryUpdate,
+    items: &ItemCatalog,
+    more: &[Delta],
+) -> Result<Option<RawMessage>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let any = push_inventory(&mut run, update, items)?;
+    for delta in more {
+        run.push_delta(delta);
+    }
+    Ok((any || !more.is_empty()).then(|| entity_update(entity, &[run.bytes()])))
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as

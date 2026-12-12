@@ -166,6 +166,10 @@ pub struct Options {
     pub telemetry_files: bool,
     /// The geode hub (`world.geode_hub`); none by default, and its joins are refused.
     pub geode_hub: Option<libretrvd::GeodeHub>,
+    /// The Geode caves' switch (`world.geode_caves`); off by default.
+    pub geode_caves: bool,
+    /// The caves' kits, as the dungeon archive gives them; none by default.
+    pub cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     /// Who may log in and how; Glyph tickets when `None`.
     pub auth: Option<libretrvd::AuthSettings>,
     /// The dungeon archive's `poi` folder the coin games and PvP matches read their maps from
@@ -200,6 +204,8 @@ impl Default for Options {
             telemetry: None,
             telemetry_files: false,
             geode_hub: None,
+            geode_caves: false,
+            cave_kits: None,
             auth: None,
             minigame_archive: None,
             data_dir: None,
@@ -228,6 +234,8 @@ struct Settings {
     tower: Option<Arc<libretrv_world::tower::Tower>>,
     telemetry: Option<libretrvd::telemetry::TelemetrySettings>,
     geode_hub: Option<libretrvd::GeodeHub>,
+    geode_caves: bool,
+    cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     auth: Option<libretrvd::AuthSettings>,
     minigame_archive: Option<PathBuf>,
     data_dir: Option<PathBuf>,
@@ -310,6 +318,8 @@ impl Harness {
                 tower: options.tower,
                 telemetry,
                 geode_hub: options.geode_hub,
+                geode_caves: options.geode_caves,
+                cave_kits: options.cave_kits,
                 auth: options.auth,
                 minigame_archive: options.minigame_archive,
                 data_dir: options.data_dir,
@@ -382,6 +392,10 @@ impl Harness {
         }
         if let Some(geode) = &settings.geode_hub {
             builder = builder.geode_hub(geode.clone());
+        }
+        builder = builder.geode_caves(settings.geode_caves);
+        if let Some(kits) = &settings.cave_kits {
+            builder = builder.cave_kits(Arc::clone(kits));
         }
         if let Some(archive) = &settings.minigame_archive {
             builder = builder.minigame_archive(archive.clone());

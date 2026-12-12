@@ -206,6 +206,7 @@ impl WorldFactory for FlatWorlds {
             generator: Box::new(plan.terrain.clone()),
             initial_protection: plan.initial_protection.clone(),
             initial_objects: Vec::new(),
+            geode: None,
         })
     }
 }
@@ -2331,6 +2332,8 @@ impl Registry {
         instance.sim.bonus_xp = self.bonuses.bonus_xp;
         instance.set_class_numbers(self.class_blocks.clone());
         instance.set_club(club);
+        // A cave's world's cave (crate::geode), made by its setup.
+        instance.geode = setup.geode;
         // A club's world's garden (crate::club_garden).
         if instance.keeps_club_garden() {
             instance.load_club_garden(store.worlds().garden(world)?);
@@ -2603,6 +2606,82 @@ impl Registry {
     /// The delve run of `world`, to change.
     pub fn delve_mut(&mut self, world: WorldId) -> Option<&mut crate::delves::Delve> {
         self.instances.get_mut(&world)?.delve_mut()
+    }
+
+    /// A cave world of cave `letter` and `seed` made and loaded (G1): named
+    /// `geode_cave_<letter>-<n>`, the first `n` free, its ground the factory's cave line's, its
+    /// mobs and props shown by the column view as a delve's are. A world that could not be loaded
+    /// is deleted again.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the world could not be made or loaded.
+    pub fn open_cave(
+        &mut self,
+        store: &mut Store,
+        letter: char,
+        seed: i64,
+    ) -> Result<WorldId, WorldError> {
+        let mut n = 1u32;
+        let name = loop {
+            let name = format!("geode_cave_{letter}-{n}");
+            if store.worlds().get_by_name(&name)?.is_none() {
+                break name;
+            }
+            n += 1;
+        };
+        let spec = WorldSpec::new(&name, WorldKind::GeodeCave, Some(seed));
+        let setup = self.factory.setup(&spec)?;
+        let actor = self.options.server;
+        let made = self
+            .create_with(store, actor, &spec, &setup)
+            .and_then(|row| {
+                let world = row.id;
+                self.open(store, row, setup, &[]).map(|()| world)
+            });
+        match made {
+            Ok(world) => {
+                if let Some(instance) = self.instances.get_mut(&world) {
+                    let view = &crate::delves::DelveData::builtin().view;
+                    instance.sim.sights.columns(view);
+                }
+                Ok(world)
+            }
+            Err(error) => {
+                if let Some(row) = store.worlds().get_by_name(&name)? {
+                    store.worlds().delete(actor, row.id)?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Ends the cave worlds without a player made `window` or longer before `now`, but those of
+    /// `in_use` (G1; data/geode/world.yaml `placement.join_window_s`): a cave with a player never
+    /// ends, an empty one once no player may join it. Returns them.
+    pub fn end_idle_caves(
+        &mut self,
+        store: &mut Store,
+        now: Instant,
+        window: std::time::Duration,
+        in_use: &BTreeSet<WorldId>,
+    ) -> Vec<WorldId> {
+        let ended: Vec<WorldId> = (self.instances.iter())
+            .filter(|&(world, instance)| {
+                instance.world().kind == WorldKind::GeodeCave
+                    && instance.player_count() == 0
+                    && !in_use.contains(world)
+                    && instance
+                        .geode()
+                        .is_none_or(|cave| now.saturating_duration_since(cave.created) >= window)
+            })
+            .map(|(&world, _)| world)
+            .collect();
+        for world in &ended {
+            self.drop_world(store, *world);
+            info!(world = %world, "a cave's world ended");
+        }
+        ended
     }
 
     /// Ends the worlds of `kind` (a run's or a minigame's) that have had no player for `linger`
@@ -3221,9 +3300,15 @@ impl Registry {
             self.set_delve_depth(world, depth);
         }
         events.extend(self.follow_subclass(session, Instant::now()));
+        crate::geode::loadout::joining(self, store, session);
         if let Some(instance) = self.instances.get_mut(&world) {
             crate::delves::vault::joined(instance, store, session);
             events.extend(crate::delves::hooks::joined(
+                instance,
+                session,
+                Instant::now(),
+            ));
+            events.extend(crate::geode::hooks::joined(
                 instance,
                 session,
                 Instant::now(),
@@ -3304,8 +3389,15 @@ impl Registry {
         let ends = self.leave_posts(session, Instant::now());
         self.trade_ends.extend(ends);
         let instance = self.instances.get_mut(&world);
-        let leaving = instance
-            .map(|instance| crate::delves::hooks::leaving(instance, session, Instant::now()));
+        let leaving = instance.map(|instance| {
+            let mut events = crate::geode::hooks::leaving(instance, session, Instant::now());
+            events.extend(crate::delves::hooks::leaving(
+                instance,
+                session,
+                Instant::now(),
+            ));
+            events
+        });
         let (mut player, mut events) = self
             .instances
             .get_mut(&world)
@@ -3402,6 +3494,7 @@ impl Registry {
         let mut events = instance.move_player(session, position, rotation, velocity, arrived)?;
         let now = arrived.unwrap_or_else(Instant::now);
         events.extend(crate::delves::hooks::moved(instance, session, from, now));
+        events.extend(crate::geode::hooks::moved(instance, session, from, now));
         Ok(events)
     }
 
@@ -3417,7 +3510,24 @@ impl Registry {
         now: Instant,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let instance = self.located_mut(session)?;
-        Ok(crate::delves::hooks::teleported(instance, session, now))
+        let mut events = crate::delves::hooks::teleported(instance, session, now);
+        events.extend(crate::geode::hooks::teleported(instance, session, now));
+        Ok(events)
+    }
+
+    /// `session`'s player landed at `now` after being in the air (trvd's `Actions::landed`): a
+    /// cave's hook (`crate::geode::hooks::on_landed`); nothing in another world.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world.
+    pub fn geode_landed(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        let instance = self.located_mut(session)?;
+        Ok(crate::geode::hooks::landed(instance, session, now))
     }
 
     /// `session`'s client is told at `now` that it leaves its world, its `WORLD_TRANSFER` going
@@ -3447,7 +3557,11 @@ impl Registry {
         now: Instant,
     ) -> Option<Vec<Outgoing>> {
         let instance = self.located_mut(session).ok()?;
-        crate::delves::hooks::interacted(instance, session, entity, seq, now)
+        if let Some(events) = crate::delves::hooks::interacted(instance, session, entity, seq, now)
+        {
+            return Some(events);
+        }
+        crate::geode::hooks::interacted(instance, session, entity, seq, now)
     }
 
     /// A player turned on the spot: [`Registry::move_player`] at the player's current position, for
@@ -4513,6 +4627,14 @@ impl Registry {
             }
             events.extend(self.delve_kill_drops(world, &deaths, now));
         }
+        // A cave's hook, after the kill's own events (crate::geode::hooks).
+        if let Some(instance) = self.instances.get_mut(&world) {
+            let mobs: Vec<_> = deaths
+                .iter()
+                .map(|death| (death.mob, death.killer))
+                .collect();
+            events.extend(crate::geode::hooks::mobs_died(instance, &mobs, now));
+        }
         events
     }
 
@@ -5372,8 +5494,11 @@ impl Registry {
             events.extend(self.open_vaults(world, now));
             events.extend(self.delve_loot_due(world, now));
             events.extend(self.delve_coins_due(world, now));
+            events.extend(crate::geode::gather::due(self, world, now));
             events.extend(self.lay_chosen(world));
             if let Some(instance) = self.instances.get_mut(&world) {
+                // The cave's first: the delve's lets the noted deaths go.
+                events.extend(crate::geode::hooks::tick(instance, now));
                 events.extend(crate::delves::hooks::tick(instance, now));
             }
         }
@@ -5676,7 +5801,8 @@ impl Registry {
                 let mut items = crate::drops::of_break(cell, biome, content, at, || dice.roll());
                 if self.bonuses.double_ore {
                     // The ore's own item twice ([`Bonuses::double_ore`]).
-                    let own = crate::drops::of_ore(cell, &self.content.items);
+                    let ore_items = &self.content.data.loot().blocks.ore_items;
+                    let own = crate::drops::of_ore(cell, &self.content.items, ore_items);
                     items.extend(own);
                 }
                 if !items.is_empty() {

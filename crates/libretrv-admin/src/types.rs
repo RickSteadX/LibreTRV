@@ -1435,6 +1435,8 @@ pub enum WorldKind {
     GeodeHub,
     /// A tutorial world, which trvd makes for new accounts.
     Tutorial,
+    /// A Geode cave's instance, which trvd makes when a cave portal finds none to join.
+    GeodeCave,
 }
 
 impl WorldKind {
@@ -1449,6 +1451,7 @@ impl WorldKind {
             Self::SkyRealm => "sky_realm",
             Self::GeodeHub => "geode_hub",
             Self::Tutorial => "tutorial",
+            Self::GeodeCave => "geode_cave",
         }
     }
 }

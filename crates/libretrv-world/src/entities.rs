@@ -71,6 +71,14 @@ pub(crate) struct Entities {
     /// A form launcher's bullet's marker where it will land, which goes with it
     /// ([`crate::conveyance_forms`]).
     pub(crate) landing: BTreeMap<EntityId, EntityId>,
+    /// A cave critter's care ([`crate::geode::care`]).
+    pub(crate) critter_care: BTreeMap<EntityId, crate::geode::care::CritterCare>,
+    /// A cave blastflower's fuse ([`crate::geode::flowers`]).
+    pub(crate) flower_fuse: BTreeMap<EntityId, crate::geode::flowers::FlowerFuse>,
+    /// A companion's follower NPC in a cave ([`crate::geode::companion`]).
+    pub(crate) companion_follower: BTreeMap<EntityId, crate::geode::companion::Follower>,
+    /// A Thumper totem ([`crate::geode::reveal`]).
+    pub(crate) reveal_totem: BTreeMap<EntityId, crate::geode::reveal::Totem>,
 }
 
 /// What a stationary target goes with: the woken dungeon at this origin, or this mob.
@@ -180,6 +188,10 @@ impl Entities {
             hide,
             birth,
             landing,
+            critter_care,
+            flower_fuse,
+            companion_follower,
+            reveal_totem,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -208,6 +220,10 @@ impl Entities {
         marker.remove(&id);
         sided.remove(&id);
         birth.remove(&id);
+        critter_care.remove(&id);
+        flower_fuse.remove(&id);
+        companion_follower.remove(&id);
+        reveal_totem.remove(&id);
         let hide = hide.remove(&id);
         let landing = landing.remove(&id);
         let at = stop.or(last);
