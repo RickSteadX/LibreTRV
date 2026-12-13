@@ -1,4 +1,4 @@
-//! Gathering on the wire (G5): the omni tool's block pulses on 437 and the confirm, carried out by
+//! Gathering on the wire (G5): the omni tool's block pulses and confirms on 437, carried out by
 //! `libretrv_world::geode::gather`, and each cave claim's own update with its tome charge
 //! ([`claimed`]). The omni tool's Begin is today's path, its End its hold's (G10a, `module_tools`).
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use super::{Call, Route};
 
 use crate::protocol;
 use crate::world::actions::{Answer, Context};
-use crate::world::net_event::Param;
+use crate::world::net_event::{CONFIRM_BLOCK_DESTRUCTION, Param};
 
 /// The omni tool's block hit RPC (FACT exe.md §7.2; OBSERVED tools-explorer §4.1).
 const ON_PULSE_DAMAGE: &str = "OnPulseDamage";
@@ -49,8 +49,9 @@ fn pulse_of(params: &[Param]) -> (Vec<[f32; 3]>, Option<i64>) {
     (hits, target)
 }
 
-/// An item RPC on 437: an `OnPulseDamage` on blocks (entity 0) is G5's; the rest, an entity's
-/// pulse among them (G7b), are not.
+/// An item RPC on 437: an `OnPulseDamage` on blocks (entity 0) is G5's, and so is its
+/// `ConfirmBlockDestruction (list[vec3])`, each cell confirmed ([`confirm`]); the rest, an
+/// entity's pulse among them (G7b), are not.
 pub(crate) fn omni_rpc(
     world: &mut WorldHost,
     store: &mut Store,
@@ -58,7 +59,9 @@ pub(crate) fn omni_rpc(
     call: &Call,
     now: Instant,
 ) -> Route<()> {
-    let _ = store;
+    if call.name == CONFIRM_BLOCK_DESTRUCTION {
+        return confirm_all(world, store, session, &call.params, now);
+    }
     if call.name != ON_PULSE_DAMAGE {
         return Route::NotHandled;
     }
@@ -69,6 +72,41 @@ pub(crate) fn omni_rpc(
     let events = world_gather::pulse(&mut world.registry, session, &hits, now);
     world.route(events, None);
     Route::Handled(())
+}
+
+/// The omni tool's `ConfirmBlockDestruction (list[vec3])` of `session`'s player (OBSERVED: on 437,
+/// one to two cells a call, exe.md §7.2): each cell confirmed in its cave ([`confirm`]); outside
+/// a cave, or with no cell, not the cave's.
+fn confirm_all(
+    world: &mut WorldHost,
+    store: &mut Store,
+    session: SessionId,
+    params: &[Param],
+    now: Instant,
+) -> Route<()> {
+    let Some(cave) = world.registry.world_of(session) else {
+        return Route::NotHandled;
+    };
+    let cells: Vec<[i32; 3]> = (params.iter())
+        .flat_map(|param| match param {
+            Param::List(list) => list.clone(),
+            other => vec![other.clone()],
+        })
+        .filter_map(|param| match param {
+            Param::Vec3(cell) => {
+                let [x, y, z] = cell.map(i32::try_from);
+                Some([x.ok()?, y.ok()?, z.ok()?])
+            }
+            _ => None,
+        })
+        .collect();
+    let mut served = Route::NotHandled;
+    for pos in cells {
+        if confirm(world, store, (cave, session), pos, now) == Route::Handled(()) {
+            served = Route::Handled(());
+        }
+    }
+    served
 }
 
 /// `ConfirmBlockDestruction (vec3)` of `session`'s player in the cave `cave`, the block at `pos`

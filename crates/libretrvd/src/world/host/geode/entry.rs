@@ -280,8 +280,18 @@ fn linked_cleared() -> Vec<u8> {
     }])
 }
 
-/// The leaderboard service's 0x804 as the geode hub's entry holds it, its sections' fields.
-fn hub_leaderboard(base: &HubEntry) -> Option<(u64, Vec<(u64, Val)>)> {
+/// The leaderboard service's 0x804 as the geode hub's entry holds it.
+struct HubLeaderboard {
+    /// The service's entity id.
+    id: u64,
+    /// The body's fields, read.
+    fields: Vec<(u64, Val)>,
+    /// The body as captured.
+    body: Vec<u8>,
+}
+
+/// The geode hub's leaderboard ([`HubLeaderboard`]); `None` when its entry holds none.
+fn hub_leaderboard(base: &HubEntry) -> Option<HubLeaderboard> {
     let service = base
         .services()
         .find(|service| service.name.as_deref() == Some(LEADERBOARD_SERVICE))?;
@@ -290,22 +300,30 @@ fn hub_leaderboard(base: &HubEntry) -> Option<(u64, Vec<(u64, Val)>)> {
     let fields = (body.fields(0).into_iter())
         .filter_map(|num| Some((num, body.get(0, num)?)))
         .collect();
-    Some((service.id, fields))
+    Some(HubLeaderboard {
+        id: service.id,
+        fields,
+        body: body.body().to_vec(),
+    })
 }
 
-/// 0x804 of a made cave: the geode hub's with f1 and f3 empty and f2 false (OBSERVED: f1 [],
-/// f2 false, f3 []).
-fn leaderboard_fresh(fields: &[(u64, Val)]) -> Option<Vec<u8>> {
-    let mut body = Body::new(LEADERBOARD).ok()?;
-    for (num, value) in fields {
-        let value = match num {
-            1 | 3 => Val::List(Vec::new()),
-            2 => Val::Bool(false),
-            _ => value.clone(),
-        };
-        body.set(*num, value).ok()?;
+/// 0x804 of a made cave: the geode hub's `body` with f1 and f3 empty and f2 false, f0 as captured
+/// (OBSERVED: f1 [], f2 false, f3 []; the rest byte for byte the hub's). Edited in its binfab
+/// tree, not rebuilt through the schema: the hub's f0 holds lists where the schema's classes name
+/// objects, so a typed rebuild refuses it.
+fn leaderboard_fresh(body: &[u8]) -> Option<Vec<u8>> {
+    let mut doc = binfab::parse_sections(body);
+    if !doc.is_complete() {
+        return None;
     }
-    Some(body.encode())
+    for field in &mut doc.sections.first_mut()?.fields {
+        match (field.number, &mut field.value) {
+            (1 | 3, Value::Vector { items, .. }) => items.clear(),
+            (2, value) => *value = Value::Varint(zigzag(0)),
+            _ => {}
+        }
+    }
+    Some(binfab::encode_document(&doc))
 }
 
 /// The entry of cave `letter`'s world `id` on the wire, of `seed`, made from `base`, the geode
@@ -336,7 +354,7 @@ pub(crate) fn entry(
             &crate::protocol::delves::station::portals_entry(&[]),
         );
     if form == Form::Fresh {
-        match hub_leaderboard(base).and_then(|(_, fields)| leaderboard_fresh(&fields)) {
+        match hub_leaderboard(base).and_then(|board| leaderboard_fresh(&board.body)) {
             Some(empty) => {
                 entry = entry.with_service_component(LEADERBOARD_SERVICE, LEADERBOARD, &empty);
             }
@@ -396,7 +414,10 @@ pub(crate) fn settled(own: u64, at: i64, level: Option<f32>) -> RawMessage {
 /// leaderboard.
 pub(crate) fn fill_steps(base: &HubEntry, roll: u64) -> Vec<(Duration, RawMessage)> {
     let data = data();
-    let Some((entity, fields)) = hub_leaderboard(base) else {
+    let Some(HubLeaderboard {
+        id: entity, fields, ..
+    }) = hub_leaderboard(base)
+    else {
         return Vec::new();
     };
     let list = |num: u64| match fields.iter().find(|(n, _)| *n == num) {
@@ -512,5 +533,69 @@ impl WorldHost {
         for session in players {
             self.deliver_frame(session, messages.to_vec(), Delivery::Reliable);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A vector of `items` objects, each `{0: n}`.
+    fn objects(items: i64) -> Value<'static> {
+        Value::Vector {
+            items: (0..items)
+                .map(|n| {
+                    Value::Object(Object {
+                        fields: vec![field(0, Value::Varint(zigzag(n)))],
+                    })
+                })
+                .collect(),
+            element: Element::Composite(2),
+            header_extra: 0,
+        }
+    }
+
+    #[test]
+    fn a_made_caves_leaderboard_empties_the_hubs_and_keeps_its_f0_as_captured() {
+        // f0 {0: [{2: {1: a list}}]}: a list where the schema names an object, as in the geode
+        // hub's.
+        let inner = Object {
+            fields: vec![field(1, objects(2))],
+        };
+        let row = Value::Object(Object {
+            fields: vec![field(2, Value::Object(inner))],
+        });
+        let rows = Value::Vector {
+            items: vec![row],
+            element: Element::Composite(2),
+            header_extra: 0,
+        };
+        let f0 = Object {
+            fields: vec![field(0, rows)],
+        };
+        let hub = binfab::encode_sections(&[Object {
+            fields: vec![
+                field(0, Value::Object(f0.clone())),
+                field(1, objects(3)),
+                field(2, Value::Varint(zigzag(1))),
+                field(3, objects(3)),
+            ],
+        }]);
+        let mut typed = Body::new(LEADERBOARD).expect(IN_SCHEMA);
+        let view = libretrv_entity::ComponentView::parse(LEADERBOARD, &hub).expect("framed");
+        assert!(
+            (view.get(0, 0)).is_some_and(|f0| typed.set(0, f0).is_err()),
+            "the schema refuses the hub's f0, so a typed rebuild cannot make the made form"
+        );
+        let fresh = leaderboard_fresh(&hub).expect("the made form");
+        let want = binfab::encode_sections(&[Object {
+            fields: vec![
+                field(0, Value::Object(f0)),
+                field(1, objects(0)),
+                field(2, Value::Varint(0)),
+                field(3, objects(0)),
+            ],
+        }]);
+        assert_eq!(fresh, want);
     }
 }

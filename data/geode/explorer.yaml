@@ -43,7 +43,7 @@ strip:
 # The fixed module slot types 40-49 of 0x84 f0 (FACT exe.md §2.2 step 1; every module's 0x82 f0 is its type): each
 # binds the global slot of the item whose 0x82 is that type, in its container (OBSERVED critics 14, 44).
 fixed_types:
-  from_discovery: [40, 41, 45, 47]   # DiscoveryInventory 0x374, global base 1900
+  from_discovery: [40, 41, 45, 47]   # DiscoveryInventory 0x374, global base 1900; one no item has keeps its binding (FACT FUN_14066ff10: a player without Rocket Boots keeps the bar's jump at 40)
   from_equipped: [46, 48]            # EquippedModuleInventory 0x3AA, global base 2100
   from_loadout: [42, 43, 44, 49]     # loadout::bindings (G8a), -1 until it chooses
 

@@ -100,6 +100,9 @@ impl Kit {
                 anchors.push((c.b, p));
                 continue;
             }
+            if data.kits.fake_air.contains(&voxel.block_type) {
+                continue;
+            }
             let word = u32::from_be_bytes([voxel.flags, c.r, c.g, c.b]);
             grid.set(p, Some((voxel.block_type, word)));
             written.insert(p);

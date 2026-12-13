@@ -10,7 +10,7 @@
 //! | `actions.rs` `BeginOrQueueInteraction`, `EndOrQueueInteraction` of `abilities/discovery/*` and `item/crafting/geode/*` in a cave | [`tools::begin`], [`tools::end`]: omni G5, module tools G10a, Thumper and throws G10b | G0 |
 //! | `actions.rs` `BeginJumpWithId`, `EndJumpWithId` in a cave | [`ncharge::jump_begin`], [`ncharge::jump_end`] | G2c |
 //! | `WorldHost::build` `ConfirmBlockDestruction` in a cave | [`gather::confirm`] | G5 |
-//! | `game.rs` item RPCs on 437 in a cave | [`gather::omni_rpc`], then [`care::omni_on_critter`] | G5, G7b |
+//! | `game.rs` item RPCs on 437 in a cave (the omni's pulses and its `ConfirmBlockDestruction (list[vec3])`) | [`gather::omni_rpc`], then [`care::omni_on_critter`] | G5, G7b |
 //! | `game.rs` item RPCs on 318 and 57 in a cave | [`module_tools::claw_rpc`], [`throws::fire`] | G10a, G10b |
 //! | `game.rs` `SelectModuleForSlot` (430) | [`loadout::select`] | G8a |
 //! | `game.rs` `UnlockNextSlot` on 430, on 435 or 454 | [`loadout::unlock_next_slot`], [`timed_loot::unlock_next_slot`] | G8a, G9b |

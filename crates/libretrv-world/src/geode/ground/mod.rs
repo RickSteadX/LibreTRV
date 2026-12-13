@@ -75,6 +75,7 @@ pub struct CaveData {
     pub markers: dress::MarkersData,
     pub coins: dress::CoinsData,
     pub turrets: dress::TurretsData,
+    pub walls: dress::WallsData,
     pub spawners: dress::SpawnersData,
     pub plants: dress::PlantsData,
     pub ore: dress::OreData,
@@ -89,6 +90,8 @@ pub struct CaveData {
 pub struct KitsData {
     pub folder: String,
     pub anchor: u16,
+    /// The kinds a kit cell is written as air, its cell left unwritten (the blueprints' fake air).
+    pub fake_air: Vec<u16>,
     pub shift: [i32; 3],
     pub entrance: String,
     pub src: String,

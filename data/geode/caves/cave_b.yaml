@@ -8,6 +8,7 @@ letter: b
 kits:
   folder: geode/cave_b     # under world.dungeon_archive (the archive's poi folder)
   anchor: 38
+  fake_air: [39]           # kinds a kit cell is written as air: OBSERVED A1 the blueprint's kind 39 (fake air) became air 4 of 4 (gen-a cmp07), pooled A (this cave's kits hold none)
   shift: [32, 0, 32]
   entrance: north_east_south_west_entrance
   src: "ARCHIVE folder and names (38 kits + 9 lairs; lair/gears_00 and lair/gears_01 both hold a south_lair_gears, told apart by folder); FACT anchor kind; OBSERVED shift and entrance at slot (0, 3, 0), o0, in B1 and B2 (gen-b §4.1: 197 of 197 slots matched)"
@@ -103,8 +104,11 @@ coins:
 turrets:
   prefab: placeable/block/gameplay/geode_aimed_flat_turret_wallorange
   by_tier: [0, 2, 3, 4, 5]
-  bits: 1
   src: "FACT the prefab (kind 155 variant 8); OBSERVED B per normal room T1-T3 0/2/3 (135 rooms), T4 4 (one room), bits 24-26 = 1 (gap-1-2 §6: B1 hi 0x09, 0x11, 0x19); INFERRED T5"
+# A decoration on a wall (turrets, wall plants, the branch trail): bits 24-26 = 1, bits 27-28 facing out of its wall.
+walls:
+  bits: 1
+  src: "FACT bits 24-26 the building tool's rotation (457 FUN_14077f260); OBSERVED 1 with the wall behind on every wall decoration of the six visits and the delves: turrets 135, trail 34/0x38-0x3a 802, wallflowers 158 (kind 63), wall pebbles and trophies"
 spawners:
   flowers: {prefab: npc/discovery/blastflower_orangecave, n: 40}
   critters: {prefix: npc/discovery/critter_, n: 12, species: {howlug: 40, froleek: 30, cragglepod: 20, jelotl: 10}}

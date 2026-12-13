@@ -298,7 +298,7 @@ fn rooms_are_turned_aired_protected_and_dressed_on_the_fixture() {
     for site in &built.sites.turrets {
         let c = cell(&ground, site.cell);
         assert_eq!((c.kind, c.data & 0xFF_FFFF), turret);
-        assert_eq!(c.data >> 24 & 7, data.turrets.bits);
+        assert_eq!(c.data >> 24 & 7, data.walls.bits);
         assert_eq!(c.data >> 27 & 3, u32::from(site.facing));
         let ahead = [Face::S, Face::E, Face::N, Face::W][usize::from(site.facing)].step();
         let [x, y, z] = site.cell;
@@ -317,6 +317,73 @@ fn rooms_are_turned_aired_protected_and_dressed_on_the_fixture() {
             .iter()
             .all(|s| s.pos[0] - s.pos[0].floor() == 0.5)
     );
+}
+
+/// A decoration on a wall (the branch trail, a wall plant, a turret) carries the walls' bits
+/// 24-26 and faces out of the wall behind it, as the official cells do; a kit's fake air is air.
+#[test]
+fn wall_decorations_stand_on_their_walls_and_fake_air_is_air() {
+    let dir = tempfile::tempdir().unwrap();
+    let kits = fixture_kits(dir.path(), 'a');
+    let data = data();
+    let built = CaveGround::build(&kits, 'a', 11);
+    let ground = built.ground.with_shell(ShellTemplate::blank());
+    let trail = data.roles.branch.trail.unwrap();
+    let wallflowers = kits.materials[&format!("{}wallflowers", data.plants.prefix)];
+    let daydrop = kits.materials[&format!("{}daydrop", data.plants.prefix)];
+    let (mut trails, mut walled, mut hung) = (0, 0, 0);
+    for room in &built.sites.rooms {
+        let [sx, sy, sz] = room.slot.map(|v| v * 64);
+        for ox in (sx..sx + 64).step_by(16) {
+            for oz in (sz..sz + 64).step_by(16) {
+                let col = column(&ground, [ox, oz]).unwrap();
+                for (x, y, z) in (0..16)
+                    .flat_map(|x| (sy..sy + 64).flat_map(move |y| (0..16).map(move |z| (x, y, z))))
+                {
+                    let c = col.cell(x, y as usize, z).unwrap();
+                    let material = (c.kind, c.data & 0xFF_FFFF);
+                    let on_wall = material == (trail.kind, trail.value) || material == wallflowers;
+                    let p = [ox + x as i32, y, oz + z as i32];
+                    if material == daydrop {
+                        hung += 1;
+                        assert_eq!(c.data >> 24 & 7, 0, "{p:?}");
+                        assert_ne!(cell(&ground, [p[0], p[1] + 1, p[2]]).kind, 0, "{p:?}");
+                    }
+                    if !on_wall {
+                        continue;
+                    }
+                    trails += usize::from(material.0 == trail.kind);
+                    walled += usize::from(material == wallflowers);
+                    assert_eq!(c.data >> 24 & 7, data.walls.bits, "{p:?}");
+                    let ahead = [Face::S, Face::E, Face::N, Face::W][(c.data >> 27 & 3) as usize];
+                    let [dx, _, dz] = ahead.step();
+                    let behind = cell(&ground, [p[0] - dx, p[1], p[2] - dz]);
+                    assert_ne!(behind.kind, 0, "{p:?}: its wall behind it");
+                }
+            }
+        }
+    }
+    assert!(
+        trails > 0 && walled > 0 && hung > 0,
+        "{trails} {walled} {hung}"
+    );
+
+    // A kit cell of a fake-air kind is not written: the kit leaves air there.
+    let at = [10, fixture::FLOOR_Y + 1, 10];
+    let voxel = |[x, y, z]: [i32; 3], block_type| blueprint::Voxel {
+        pos: [x - 32, y, z - 32],
+        block_type,
+        colour: blueprint::Colour { r: 0, g: 0, b: 0 },
+        flags: 0,
+    };
+    let floor = (0..64).flat_map(|x| (0..64).map(move |z| [x, fixture::FLOOR_Y, z]));
+    let roof = (0..64).flat_map(|x| (0..64).map(move |z| [x, fixture::CEILING_Y, z]));
+    let voxels = (floor.chain(roof).map(|p| voxel(p, fixture::SHELL)))
+        .chain([voxel(at, data.kits.fake_air[0])]);
+    let file = Blueprint::from_voxels(voxels, Vec::new());
+    let kit = kits::Kit::new("cave_a_north_south", &file, data).unwrap();
+    assert_eq!(kit.template.cell(at), None);
+    assert!(kit.is_air(at));
 }
 
 /// The archive's kits (`TRV_DUNGEON_ARCHIVE`) with the install's stamps and materials

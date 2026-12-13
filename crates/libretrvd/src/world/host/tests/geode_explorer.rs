@@ -246,6 +246,42 @@ fn an_explorer_enters_with_its_parts_and_keeps_mode_three() {
 /// G.A.S. is the explorer's health: stat 36 and its rows, rescaled in two steps by a swap,
 /// published on its tick only after a change; a drain to 0 is the drain's death and its tail,
 /// another kind's the hit's, no tombstone, the cave told.
+/// An explorer without Rocket Boots keeps the jump its bar binds at slot type 40, as the exe's
+/// re-registration binds only the discovery items it finds (FACT `FUN_14066ff10`); its other
+/// fixed modules are bound by item.
+#[test]
+fn an_explorer_without_rocket_boots_keeps_its_jump() {
+    let (mut f, cave) = cave_fixture();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let held: Vec<ItemRow> = (0..)
+        .zip(DISCOVERY)
+        .filter(|(_, (_, slot_type))| *slot_type != 40)
+        .map(|(n, (prefab, _))| ItemRow {
+            container: ContainerKind::Discovery.index(),
+            slot: n,
+            prefab: prefab.into(),
+            count: 1,
+            data: None,
+        })
+        .collect();
+    f.store.items().write(alice, &held, &[]).unwrap();
+    let _to_alice = join_in(&mut f, cave, 1, alice);
+    f.join(2, bob, 42);
+    let bound = |blob: &[u8]| match EntityView::parse(blob).unwrap().component(0x84) {
+        Some(equipment) => match equipment.get(0, 0) {
+            Some(Val::List(slots)) => slots,
+            _ => panic!("0x84 f0 is a list"),
+        },
+        None => panic!("the own entity has 0x84"),
+    };
+    let (cave_slots, hub_slots) = (bound(&own_entity(&mut f, 1)), bound(&own_entity(&mut f, 2)));
+    assert_ne!(hub_slots[40], Val::Int(-1), "the bar binds a jump");
+    assert_eq!(cave_slots[40], hub_slots[40]);
+    assert_eq!(cave_slots[41], Val::Int(1903));
+    assert_eq!(cave_slots[45], Val::Int(1900));
+    assert_eq!(cave_slots[47], Val::Int(1904));
+}
+
 #[test]
 fn gas_is_health_rescaled_published_and_its_end_is_the_caves_death() {
     let (mut f, cave) = cave_fixture();

@@ -8,6 +8,7 @@ letter: a
 kits:
   folder: geode/cave_a     # under world.dungeon_archive (the archive's poi folder)
   anchor: 38               # the marker cells' kind, its code the blue byte, never written
+  fake_air: [39]           # kinds a kit cell is written as air: OBSERVED A1 the blueprint's kind 39 (fake air) became air 4 of 4 (gen-a cmp07); the client draws no such cell
   shift: [32, 0, 32]       # kit frame to slot frame
   entrance: north_east_south_west_entrance
   src: "ARCHIVE folder and names; FACT anchor kind (dungeon.rs TAG); OBSERVED shift (gen-c, gap-1-2 §2)"
@@ -93,16 +94,19 @@ coins:
 turrets:
   prefab: placeable/block/gameplay/geode_aimed_flat_turret_wallpurple
   by_tier: [0, 2, 3, 4, 5]
-  bits: 1                  # bits 24-26
   src: "FACT the prefab (gap-2-7 §8); OBSERVED counts T1-T4 and bits; INFERRED T5"
+# A decoration on a wall (turrets, wall plants, the branch trail): bits 24-26 = 1, bits 27-28 facing out of its wall.
+walls:
+  bits: 1
+  src: "FACT bits 24-26 the building tool's rotation (457 FUN_14077f260); OBSERVED 1 with the wall behind on every wall decoration of the six visits and the delves: turrets 135, trail 34/0x38-0x3a 802, wallflowers 158 (kind 63), wall pebbles and trophies"
 spawners:
   flowers: {prefab: npc/discovery/blastflower_purplecave, n: 40}
   critters: {prefix: npc/discovery/critter_, n: 12, species: {howlug: 40, froleek: 30, hoppet: 20, zepperay: 10}}
   src: "OBSERVED 40 + 12 a room (gap-2-7 §8) and species (gap-1-6 §0); INFERRED species weights"
 plants:
-  at: {daydrop: ceiling, dreamdew: floor, moonlitmoss: floor, acrobatbark: floor, wallflowers: wall, queentrumpets: floor}
+  at: {daydrop: ceiling, dreamdew: floor, moonlitmoss: floor, acrobatbark: ceiling, wallflowers: wall, queentrumpets: floor}
   prefix: plant/geode_cave_
-  src: "OBSERVED daydrop hangs, wallflowers on walls (delve biomes); ours the rest on floors"
+  src: "OBSERVED daydrop 1,656 and acrobatbark 162 hang (ceiling above every one), wallflowers 158 on walls (A1, the delves); dreamdew 221, moss 241, queentrumpets 25 on floors"
 ore:
   kind: 27
   ids: {gleamstone: 11, builderite: 12, ancientgears: 13, moonstone: 14, quirkstone: 15, lunarium: 16,

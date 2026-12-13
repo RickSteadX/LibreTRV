@@ -316,6 +316,61 @@ fn the_omni_tool_mines_cave_ore_and_its_claim_charges_in_one_update() {
     assert_eq!(tome_charge(&claim), Some(Val::Int(10)));
 }
 
+/// The omni tool's `ConfirmBlockDestruction (list[vec3])` on 437 is the cave's: a cell one pulse
+/// left within the slack breaks without a second pulse; a cell too hard for the tool is refused
+/// and stands, and the call is still served, not left to the build path.
+#[test]
+fn the_omni_tools_confirm_on_437_breaks_its_worn_cell() {
+    let (mut f, cave, mut to_alice) = gather_fixture(false);
+    let (gleam, gears) = ([33, 218, 31], [31, 218, 31]);
+    stamp(&mut f, cave, &[(gleam, 11), (gears, 13)]);
+    let mods = OmniMods {
+        hardness: 50.0,
+        ..OmniMods::default()
+    };
+    set_omni_mods(&mut f.host.registry, SessionId(1), mods);
+    let mining = Modifier {
+        stat: 14,
+        op: 2,
+        amount: 115.0,
+        label: "zq_mining".into(),
+        flags: 16,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let events = (f.host.registry)
+        .set_granted(SessionId(1), Granted::Bonuses, vec![mining])
+        .unwrap();
+    f.host.route_engine(&mut f.store, events, Instant::now());
+    pulse(&mut f, [33.5, 218.5, 31.5]);
+    later(&mut f, 300);
+    assert_eq!(held(&f, GLEAM), 0, "one pulse of 17 leaves the 30 standing");
+    drain(&mut to_alice);
+    let confirm = |cells: &[[i32; 3]]| Call {
+        name: "ConfirmBlockDestruction".into(),
+        component: Some(437),
+        item: Some(1),
+        params: vec![Param::List(
+            cells
+                .iter()
+                .map(|&[x, y, z]| Param::Vec3([x, y, z].map(i64::from)))
+                .collect(),
+        )],
+        in_cave: true,
+    };
+    let call = confirm(&[gleam, gears]);
+    assert_eq!(
+        f.host.geode_call(&mut f.store, SessionId(1), &call),
+        Route::Handled(())
+    );
+    later(&mut f, 300);
+    assert_eq!(held(&f, GLEAM), 1, "the confirmed cell broke");
+    let instance = f.host.registry().instance(cave).unwrap();
+    let shown = instance.cell_at(BlockPos::new(31, 218, 31), false);
+    assert_eq!(shown.map(|c| c.kind), Some(27), "the refused cell stands");
+}
+
 /// A small coin walked over gives a crystal and holds its powerup, its entry (0,0); a hidden one
 /// is left alone until its reveal writes (1,1), then gives two crystals.
 #[test]

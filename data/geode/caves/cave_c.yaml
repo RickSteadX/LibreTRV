@@ -8,6 +8,7 @@ letter: c
 kits:
   folder: geode/cave_c     # under world.dungeon_archive (the archive's poi folder)
   anchor: 38
+  fake_air: [39]           # kinds a kit cell is written as air: OBSERVED A1 the blueprint's kind 39 (fake air) became air 4 of 4 (gen-a cmp07), pooled A (this cave's kits hold none)
   shift: [32, 0, 32]
   entrance: north_east_south_west_entrance
   src: "ARCHIVE folder and names (38 kits + 7 lairs); FACT anchor kind; OBSERVED shift and entrance at slot (0, 3, 0), o0, in C1 and C2, every live room an exact kit (gen-c §3)"
@@ -103,8 +104,11 @@ coins:
 turrets:
   prefab: placeable/block/gameplay/geode_aimed_flat_turret_wallgreen
   by_tier: [0, 2, 3, 4, 5]
-  bits: 1
   src: "FACT the prefab (kind 155 variant 7, the wiki's fire flower); OBSERVED C per normal room T1-T4 0/2/3/4 (131 rooms) and bits 24-26 = 1 (gap-1-2 §6: C2 hi 0x01, 0x09, 0x11, 0x19); INFERRED T5"
+# A decoration on a wall (turrets, wall plants, the branch trail): bits 24-26 = 1, bits 27-28 facing out of its wall.
+walls:
+  bits: 1
+  src: "FACT bits 24-26 the building tool's rotation (457 FUN_14077f260); OBSERVED 1 with the wall behind on every wall decoration of the six visits and the delves: turrets 135, trail 34/0x38-0x3a 802, wallflowers 158 (kind 63), wall pebbles and trophies"
 spawners:
   flowers: {prefab: npc/discovery/blastflower_greencave, n: 40}
   critters: {prefix: npc/discovery/critter_, n: 12, species: {howlug: 35, froleek: 35, gleemur: 20, qubrik: 10}}

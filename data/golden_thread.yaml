@@ -20,7 +20,9 @@ tracked: golden_thread
 # a return after data/welcome_back.yaml's absence completes (trvd's `welcome_back`). Left out (blocked):
 # expertise_tinyquest and hidden_tinyquest_slot_*, as trvd serves no tiny quests; geodian_phase2_thread (Topside)
 # and depths_adventure_thread, which wait for captures. geodian_thread runs on the Geode caves' events (data/
-# adventures.yaml `caves`); its step 00 waits for Amberine's interaction in the geode hub.
+# adventures.yaml `caves`); its step 00, held once golden_thread_22_quest is done, is met by a talk with Amberine in the
+# hub (npc/hub/amberine_scriptable_01 at the Geodian Guild Hall, shown from step 22 until cave A's step; FACT, and
+# OBSERVED in every hub entry), not by the geode hub's Amberine, a block's scriptable NPC no step names (FACT).
 threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank, welcome_back_questline,
   geodian_thread,
   expertise_fishing, expertise_building, expertise_cranny, expertise_fluxion, expertise_gearcrafting,

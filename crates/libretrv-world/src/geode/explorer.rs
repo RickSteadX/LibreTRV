@@ -276,7 +276,8 @@ pub struct OwnParts {
     pub loadout: (bool, bool, i64),
     /// 0x37C f0, f1.
     pub tier: [i64; 2],
-    /// 0x84 f0's fixed slot types and the global slot each binds (−1 for none), in type order.
+    /// 0x84 f0's fixed slot types and the global slot each binds (−1 for none), in type order; a
+    /// discovery type with no held item is not among them ([`own_parts`]).
     pub bindings: Vec<(usize, i64)>,
     /// The bound 0x374 items as the entry shows them over their prefabs: 0x82 f0 and the 0x382
     /// entries ([`super::loadout::entry_modules`], G8a).
@@ -558,17 +559,18 @@ pub(crate) fn restated(
 
 /// The own entity's explorer parts of `session`'s player, `None` for one not exploring: the
 /// fixed module slots bound to the global slot of the item whose 0x82 is their type, in the
-/// discovery bag or the equipped modules, and the loadout's own (G8a).
+/// discovery bag or the equipped modules, and the loadout's own (G8a). A discovery type no held
+/// item has is left out, so it keeps the binding the entity has: the exe's re-registration binds
+/// only the discovery items it finds (FACT `FUN_14066ff10`), so a player without Rocket Boots
+/// keeps its jump (slot type 40) on the bar's jump.
 #[must_use]
 pub fn own_parts(instance: &Instance, session: SessionId) -> Option<OwnParts> {
     let data = data();
     let player = instance.sim.players.get(&session)?;
     player.explorer.as_ref()?;
     let items = &instance.content().items;
-    let bound = |kind: ContainerKind, slot_type: i64| -> i64 {
-        let Some((base, _)) = kind.global_range() else {
-            return -1;
-        };
+    let held = |kind: ContainerKind, slot_type: i64| -> Option<i64> {
+        let (base, _) = kind.global_range()?;
         let held = player
             .inventory
             .container(kind)
@@ -579,16 +581,16 @@ pub fn own_parts(instance: &Instance, session: SessionId) -> Option<OwnParts> {
             let equip = def.and_then(|def| def.equip.as_ref());
             equip.is_some_and(|equip| equip.slot_type == slot_type)
         });
-        found.map_or(-1, |(at, _)| base + at as i64)
+        found.map(|(at, _)| base + at as i64)
     };
+    let bound = |kind: ContainerKind, slot_type: i64| held(kind, slot_type).unwrap_or(-1);
     let chosen = super::loadout::bindings(instance, session);
     let fixed = &data.fixed_types;
     let mut bindings: Vec<(usize, i64)> = Vec::new();
     for &slot_type in &fixed.from_discovery {
-        bindings.push((
-            slot_type as usize,
-            bound(ContainerKind::Discovery, slot_type),
-        ));
+        if let Some(global) = held(ContainerKind::Discovery, slot_type) {
+            bindings.push((slot_type as usize, global));
+        }
     }
     for &slot_type in &fixed.from_equipped {
         bindings.push((slot_type as usize, bound(ContainerKind::Modules, slot_type)));

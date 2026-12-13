@@ -547,13 +547,13 @@ pub struct WorldConfig {
     /// Checked at start.
     #[serde(default)]
     pub delve_rooms: Option<PathBuf>,
-    /// Whether the geode hub's cave portals open caves (`crate::world::host::geode`): off, the
-    /// default, while the caves are built; their kits come from `dungeon_archive`.
-    #[serde(default)]
+    /// Whether the geode hub's cave portals open caves (`crate::world::host::geode`): on, the
+    /// default; their kits come from `dungeon_archive`.
+    #[serde(default = "default_on")]
     pub geode_caves: bool,
     /// Whether the atlas's Shores of the Everdark items (levels 11 and 12) lead into the Everdark
-    /// (data/everdark.yaml): off, the default, their joins refused as before.
-    #[serde(default)]
+    /// (data/everdark.yaml): on, the default; off, their joins are refused.
+    #[serde(default = "default_on")]
     pub everdark: bool,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
@@ -988,6 +988,10 @@ fn default_snap_back() -> bool {
 }
 
 fn default_delves() -> bool {
+    true
+}
+
+fn default_on() -> bool {
     true
 }
 

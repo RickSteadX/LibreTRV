@@ -3,7 +3,9 @@
 //! and the egg on 0x4B), and the per-room quotas over the kit's span ends: the branch trail, wall
 //! turrets by tier, plants by tier, crystal coins, the hoard of an end, ore nodes grown through the
 //! dirt by tier, and the spawner sites. Every cell is worked in the kit's frame and placed by the
-//! room's orientation; a cell's bits 27-28 take a facing placed with it, else a drawn quarter.
+//! room's orientation; a cell's bits 27-28 take a facing placed with it, else a drawn quarter. A
+//! cell on a wall (a turret, a wall plant, the trail) carries `walls.bits` in bits 24-26 and faces
+//! out of its wall: without them the client stands it on the cell's floor, off its wall.
 //! The materials are the install prefabs' ([`super::CaveKits::materials`]); an item whose
 //! prefab has none is left out.
 
@@ -47,7 +49,7 @@ pub struct Light {
     pub trail: Option<Trail>,
 }
 
-/// The trail deco of branch rooms.
+/// The trail deco of branch rooms, on their walls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
@@ -129,6 +131,15 @@ impl Quota {
 pub struct TurretsData {
     pub prefab: String,
     pub by_tier: Vec<u32>,
+    pub src: String,
+}
+
+/// cave_x.yaml `walls`: what a decoration on a wall carries.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct WallsData {
+    /// Bits 24-26, the building tool's rotation that stands a cell on its wall.
     pub bits: u32,
     pub src: String,
 }
@@ -237,6 +248,12 @@ impl Dresser<'_> {
         self.orient.face(face).dir().unwrap_or(0)
     }
 
+    /// The high byte of a cell on a wall that kit-frame side face `face` looks out of: the
+    /// wall's bits 24-26 and the facing in bits 27-28.
+    fn on_wall(&self, face: Face) -> u32 {
+        self.data.walls.bits | self.facing(face) << 3
+    }
+
     /// Whether kit-frame cell `p` is cave air not yet taken, off the slot's edge cells: a
     /// neighbour's plate written later lays its margin over them (a turret or a coin there would
     /// stand in its dirt).
@@ -338,13 +355,13 @@ impl Dresser<'_> {
             return;
         };
         for (p, face) in self.spots(mount, n) {
-            let yaw = match face {
-                Some(face) => self.facing(face),
-                None => self.quarter(),
+            let hi = match face {
+                Some(face) => self.on_wall(face),
+                None => self.quarter() << 3,
             };
             let cell = Cell {
                 kind,
-                data: value | (yaw << 27),
+                data: value | (hi << 24),
                 light: 0,
             };
             let body = crate::adventure::decorations::prefab_body(&prefab);
@@ -461,10 +478,10 @@ pub fn dress(
     if room.signed
         && let Some(trail) = data.roles.branch.trail
     {
-        for p in d.take(&kit.floors, trail.count) {
+        for (p, face) in d.take_walls(trail.count) {
             let cell = Cell {
                 kind: trail.kind,
-                data: trail.value | (d.quarter() << 27),
+                data: trail.value | (d.on_wall(face) << 24),
                 light: 0,
             };
             d.put(p, cell, Some(vec![0x1E]));
@@ -476,7 +493,7 @@ pub fn dress(
             let facing = d.facing(face);
             let cell = Cell {
                 kind,
-                data: value | ((data.turrets.bits | facing << 3) << 24),
+                data: value | (d.on_wall(face) << 24),
                 light: 0,
             };
             d.put(p, cell, Some(vec![0x1E]));

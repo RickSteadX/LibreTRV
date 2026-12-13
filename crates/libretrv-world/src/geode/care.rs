@@ -27,8 +27,10 @@
 //!
 //! The omni tool's pulse on a critter ([`omni_hit`]): `OnDamageDealt (critter, 0)` to its player,
 //! care.yaml `omni_hit` on the critter as the player's hit (the engine adds no second while one is
-//! pending), and the pulse's N-Charge cost. A critter that dies after its care began tells
-//! `CritterDied` to its carer ([`died`]).
+//! pending), and the pulse's N-Charge cost. On another creature of the cave (a blastflower) the
+//! pulse is the same `OnDamageDealt (0)` and cost, with no care (OBSERVED A1: a flower's 10 pulses
+//! each answered with 0 damage and no health change; FACT the exe's entity hit, then the use's
+//! cost). A critter that dies after its care began tells `CritterDied` to its carer ([`died`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -554,8 +556,8 @@ impl Dice {
 }
 
 /// `session`'s omni pulse on the entity `target` at `now` (module docs): `None` when it is no
-/// critter of its cave; nothing more for a dead one, one out of the tool's reach or a player
-/// below 0 N-Charge.
+/// creature of its cave; nothing more for a dead one, one out of the tool's reach or a player
+/// below 0 N-Charge. Only a critter takes care.
 pub fn omni_hit(
     registry: &mut Registry,
     session: SessionId,
@@ -564,7 +566,10 @@ pub fn omni_hit(
 ) -> Option<Vec<Outgoing>> {
     let reach_pad = super::GeodeData::builtin().gathering.omni.reach_pad;
     let instance = registry.located_mut(session).ok()?;
-    instance.geode()?.spawners.critter(target)?;
+    let critter = instance.geode()?.spawners.critter(target).is_some();
+    if !critter && !instance.sim.ents.brain.contains_key(&target) {
+        return None;
+    }
     let omni = instance.content().omni?;
     let player = instance.sim.players.get(&session)?;
     let (entity, feet) = (player.entity, player.position);
@@ -582,9 +587,12 @@ pub fn omni_hit(
         target,
     };
     let mut events = vec![Outgoing::new(session, dealt)];
-    events.extend(instance.apply_effect((target, entity, None), &data().omni_hit, Via::Hit, now));
-    if let Some(care) = instance.sim.ents.critter_care.get_mut(&target) {
-        care.by = Some(session);
+    if critter {
+        let hit = &data().omni_hit;
+        events.extend(instance.apply_effect((target, entity, None), hit, Via::Hit, now));
+        if let Some(care) = instance.sim.ents.critter_care.get_mut(&target) {
+            care.by = Some(session);
+        }
     }
     let cost = f64::from(omni.use_cost).ceil();
     events.extend(super::ncharge::nc_change(instance, session, -cost, now));

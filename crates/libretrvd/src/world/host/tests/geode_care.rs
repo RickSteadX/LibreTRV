@@ -419,3 +419,45 @@ fn a_subdue_past_its_tier_level_stuns_and_kills_nothing() {
     let died = |(_, event): &(SessionId, CaveEvent)| matches!(event, CaveEvent::CritterDied { .. });
     assert!(!cave_events(&f, cave).iter().any(died));
 }
+
+/// An omni pulse on a blastflower, no critter, is answered as the official answers it: `OnDamageDealt
+/// (flower, 0)` and the pulse's N-Charge, with no care and no fuel put on it; an id no creature
+/// has is not care's.
+#[test]
+fn an_omni_pulse_on_a_flower_deals_nothing_and_costs_its_use() {
+    let Some(content) = content() else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return;
+    };
+    let (mut f, cave, now) = cave(content);
+    let prefab = &GeodeData::builtin()
+        .cave('a')
+        .unwrap()
+        .spawners
+        .flowers
+        .prefab;
+    let (flower, _) = libretrv_world::geode::flowers::spawn_in(
+        &mut f.host.registry,
+        cave,
+        prefab,
+        (spot(2.0, 0.0), 0.0),
+        now,
+    );
+    let flower = flower.expect("a flower is born");
+    f.host.registry.tick(now);
+    let events = omni_hit(&mut f.host.registry, ALICE, flower, now).expect("a creature's");
+    let dealt = events.iter().any(
+        |out| matches!(out.event, WorldEvent::NothingDealt { target, .. } if target == flower),
+    );
+    let paid = events
+        .iter()
+        .any(|out| matches!(out.event, WorldEvent::NChargeSet { .. }));
+    assert!(dealt && paid, "{events:?}");
+    let instance = f.host.registry().instance(cave).unwrap();
+    assert!(instance.geode().unwrap().spawners.critter(flower).is_none());
+    let fuel = events.iter().any(
+        |out| matches!(&out.event, WorldEvent::EffectAdded { holder, .. } if *holder == flower),
+    );
+    assert!(!fuel, "no care's effect on a flower");
+    assert!(omni_hit(&mut f.host.registry, ALICE, EntityId(999_999), now).is_none());
+}
