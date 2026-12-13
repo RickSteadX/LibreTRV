@@ -516,6 +516,10 @@ pub struct Laying<'a> {
     pub spawn: [f32; 3],
     /// The world's zone level.
     pub level: u8,
+    /// Whether the world lists the adventure worlds' `worldnpctags` and `invasion_standard`
+    /// services (OBSERVED from Elite): its layers' births promoted and the shadow invasion laid.
+    /// The Shores of the Everdark lists neither (OBSERVED, c1101b).
+    pub adventure_services: bool,
     /// The data: the layers' table, the biomes' rules and the roster.
     pub data: &'a Data,
     /// How far a mob of a kind the world knows looks for a target (its 0x56 f6, else
@@ -583,7 +587,12 @@ impl Column<'_> {
                 let Some(kind) = layer.mobs.pick(f64::from(self.draws.unit())) else {
                     continue;
                 };
-                let rank = table.promote(laying.level, self.draws.unit());
+                let unit = self.draws.unit();
+                let rank = if laying.adventure_services {
+                    table.promote(laying.level, unit)
+                } else {
+                    Rank::Plain
+                };
                 let lists =
                     |spawns: Spawns<'_>| matches!(spawns, Spawns::Layers(l) if l.contains(&name));
                 self.lay(kind, rank, (layer.place, layer.band), &lists);
@@ -597,7 +606,7 @@ impl Column<'_> {
         let laying = self.laying;
         let table = laying.data.spawn_layers();
         let invasion = &table.invasion;
-        if laying.level < invasion.from {
+        if laying.level < invasion.from || !laying.adventure_services {
             return;
         }
         let holds = |spawns: Spawns<'_>| match spawns {
@@ -1019,6 +1028,7 @@ mod tests {
             seed,
             spawn,
             level,
+            adventure_services: true,
             data: Data::builtin(),
             search: &SEARCH,
         }

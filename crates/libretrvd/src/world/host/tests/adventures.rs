@@ -2001,9 +2001,13 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
         keys.into_iter()
             .any(|key| (blocked.worlds.keys()).any(|of| of.eq_ignore_ascii_case(&key)))
     };
-    let named: Vec<(&str, Option<&str>)> = (WorldKind::ALL.iter())
+    let mut named: Vec<(&str, Option<&str>)> = (WorldKind::ALL.iter())
         .filter_map(|kind| super::super::golden_thread::world_name(*kind))
         .collect();
+    // The Geode caves' entries, told by their own events (`adventures`).
+    let caves = &data.caves;
+    let places = caves.places.values().map(|place| Some(place.as_str()));
+    named.extend(places.map(|place| (caves.world.as_str(), place)));
     let non_event = |activity: &&Activity| {
         let file = activity.file.as_str();
         book.thread_of(&activity.id).is_some()

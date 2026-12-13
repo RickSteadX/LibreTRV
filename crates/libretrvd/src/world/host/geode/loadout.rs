@@ -143,32 +143,46 @@ fn modules_delta(size: usize, modules: &[ModulePatch]) -> Result<Delta, BuildErr
     let mut delta = Delta::new(protocol::container_wire(ContainerKind::Discovery))?;
     let count = u64::try_from(size).unwrap_or(0);
     for patch in modules {
-        let mut changes = Vec::new();
-        if let Some(slot_type) = patch.slot_type {
-            let mut equip = Delta::new(EQUIP_WIRE)?;
-            equip.set(0, Val::Int(slot_type))?;
-            changes.push((EQUIP_WIRE, equip.encode()));
-        }
-        if !patch.removed.is_empty() || !patch.values.is_empty() {
-            let mut values = Delta::new(VALUES_WIRE)?;
-            for &key in &patch.removed {
-                values.remove_entry(0, key)?;
-            }
-            for (key, value) in &patch.values {
-                let entry = Obj::new()
-                    .with(0, Val::Str(value.name.clone()))
-                    .with(1, Val::Int(value.op))
-                    .with(2, Val::F32(value.amount))
-                    // The item's id's eight bytes as they are.
-                    .with(3, Val::I64(patch.item.0 as i64));
-                values.insert_entry(0, *key, Val::Obj(entry))?;
-            }
-            values.map_count(0, u64::try_from(patch.values.len()).unwrap_or(0))?;
-            changes.push((VALUES_WIRE, values.encode()));
-        }
+        let changes = module_changes(patch)?;
         let at = u64::try_from(patch.slot).unwrap_or(0);
         let value = Val::Obj(Obj::new().with(0, Val::Patch { changes }));
         delta.set_index_in(0, 0, count, at, value)?;
     }
     Ok(delta)
+}
+
+/// `patch`'s components of its item: 0x82 f0 when it changed, then its 0x382 keys removed and
+/// entries set, each entry's f3 the item; in place, or over its prefab at the entry
+/// (`super::explorer::dress_items`).
+///
+/// # Errors
+///
+/// [`BuildError`] when a body does not fit its component, a bug here.
+pub(in crate::world::host) fn module_changes(
+    patch: &ModulePatch,
+) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+    let mut changes = Vec::new();
+    if let Some(slot_type) = patch.slot_type {
+        let mut equip = Delta::new(EQUIP_WIRE)?;
+        equip.set(0, Val::Int(slot_type))?;
+        changes.push((EQUIP_WIRE, equip.encode()));
+    }
+    if !patch.removed.is_empty() || !patch.values.is_empty() {
+        let mut values = Delta::new(VALUES_WIRE)?;
+        for &key in &patch.removed {
+            values.remove_entry(0, key)?;
+        }
+        for (key, value) in &patch.values {
+            let entry = Obj::new()
+                .with(0, Val::Str(value.name.clone()))
+                .with(1, Val::Int(value.op))
+                .with(2, Val::F32(value.amount))
+                // The item's id's eight bytes as they are.
+                .with(3, Val::I64(patch.item.0 as i64));
+            values.insert_entry(0, *key, Val::Obj(entry))?;
+        }
+        values.map_count(0, u64::try_from(patch.values.len()).unwrap_or(0))?;
+        changes.push((VALUES_WIRE, values.encode()));
+    }
+    Ok(changes)
 }

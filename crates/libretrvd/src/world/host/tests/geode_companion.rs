@@ -241,19 +241,58 @@ fn write_rows(f: &mut Fixture, account: AccountId) {
     f.store.items().write(account, &rows, &[]).unwrap();
 }
 
-/// `account`'s player joins `world` as session `n`, entity `40 + n`: its outbox and the join's
-/// direct messages.
+/// `account`'s player joins `world` as session `n`, entity `40 + n`, as its game connection does
+/// (`WorldHost::join_deferred`), then loads: its outbox, the frame its connection sends before the
+/// entry frame and the join's messages after it.
 fn join_in(
     f: &mut Fixture,
     world: WorldId,
     n: u64,
     account: AccountId,
-) -> (OutboxReader, Vec<RawMessage>) {
-    let hub = f.hub;
-    f.hub = world;
-    let joined = f.join(n, account, 40 + n);
-    f.hub = hub;
-    joined
+) -> (OutboxReader, Vec<RawMessage>, Vec<RawMessage>) {
+    let (outbox, reader) = outbox();
+    let (map, map_reader) = map_outbox();
+    f.maps.insert(n, map_reader);
+    let roles = f.host.entry.embedded_entities() as u64;
+    let join = Join {
+        world,
+        session: SessionId(n),
+        account,
+        entity: EntityId(40 + n),
+        outbox,
+        map: Some(map),
+        seat: Seat::Client,
+        embedded: (1..=roles).map(|k| (40 + n) * 1000 + k).collect(),
+        shown_name: None,
+        clock: None,
+        started: None,
+    };
+    let (before, present) = f.host.join_deferred(&mut f.store, join).unwrap();
+    f.host.client_loaded(&mut f.store, SessionId(n));
+    let present = present.into_iter().filter_map(Direct::build).collect();
+    (reader, before, present)
+}
+
+/// The 0x378 f1 over its prefab of the companion in 0x3AA slot 0 of session `n`'s entry.
+fn entry_named(f: &mut Fixture, n: u64) -> Option<Val> {
+    let profile = f.host.own_profile(&mut f.store, SessionId(n)).unwrap();
+    let ids = OwnIds {
+        entity: 40 + n,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
+    let Some(Val::List(slots)) = entity.component(0x3AA).unwrap().field(0) else {
+        panic!("0x3AA's slots");
+    };
+    let Val::Obj(slot) = &slots[0] else {
+        panic!("slot 0");
+    };
+    let Some(Val::Prefab { overrides, .. }) = slot.get(0, 0) else {
+        panic!("over its prefab");
+    };
+    let (_, npc) = overrides.iter().find(|(wire, _)| *wire == 0x378)?;
+    ComponentView::parse_delta(0x378, npc).ok()?.get(0, 1)
 }
 
 /// The asset spawns among `messages`: each one's entity, asset path, cell fields 3-5 and
@@ -366,54 +405,50 @@ fn companion_rows(f: &Fixture) -> Vec<(i64, i64, f32, i64)> {
 }
 
 /// Alice enters with a qubrik: its level row {36 +300 f5 20} and mining_02's {14 ×1.15 f5 16} on
-/// her sheet, G.A.S. 1200; her follower in the join's messages in the asset form with no cell and
-/// no place, its first update after it (state 1), state 5 9 ms on and its place 900 ms on; Bob,
-/// in range, is shown it with its place and cell. The first rebind names it in 0x3AA slot 0 and
-/// puts the boots on; the triad of resets comes every 2.0 s, the boots' with their 0x102 patch.
-/// The transfer out tells Alice it gone
-/// in the frame after `WORLD_TRANSFER`, her leave tells Bob.
+/// her sheet, G.A.S. 1200; her follower alone in the frame before her entry frame, in the asset
+/// form with no cell and no place, then its first update (state 1); her entry names it in 0x3AA
+/// slot 0 and the join puts the boots on; state 5 9 ms on and its place 900 ms on, the first tick
+/// after the load telling no name and no boots again; Bob, in range, is shown it with its place
+/// and cell. The triad of resets comes every 2.0 s, the boots' with their 0x102 patch. The
+/// transfer out tells Alice it gone in the frame after `WORLD_TRANSFER`, her leave tells Bob.
 #[test]
 fn the_entry_brings_the_companions_rows_and_its_follower_in_range() {
     let (mut f, cave) = companion_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     write_rows(&mut f, alice);
-    let (mut to_bob, _) = join_in(&mut f, cave, 2, bob);
+    let (mut to_bob, ..) = join_in(&mut f, cave, 2, bob);
     f.moved(2, ARRIVAL);
     f.host.think(&mut f.store, Instant::now());
     drain(&mut to_bob);
 
-    let (mut to_alice, direct) = join_in(&mut f, cave, 1, alice);
+    let (mut to_alice, before, direct) = join_in(&mut f, cave, 1, alice);
     assert_eq!(companion_rows(&f), [(36, 1, 300.0, 20), (14, 4, 1.15, 16)]);
     assert_eq!(
         f.host.registry().stats(SessionId(1)).unwrap().max_health(),
         1200.0
     );
     let qubrik = npc(QUBRIK);
-    let spawns = asset_spawns(&direct);
-    let followers: Vec<_> = spawns
-        .iter()
-        .filter(|(_, path, ..)| *path == qubrik)
-        .collect();
-    let [(follower, _, cell, placed)] = followers[..] else {
-        panic!("one follower spawn in the join: {spawns:?}");
+    let spawns = asset_spawns(&before);
+    let [(follower, path, cell, placed)] = &spawns[..] else {
+        panic!("one follower spawn before the entry frame: {before:?}");
     };
     let follower = *follower;
+    assert_eq!(*path, qubrik);
     assert!(
-        cell.is_empty() && !placed,
+        cell.is_empty() && !*placed,
         "the entry form: no cell, no place"
     );
-    let first = (direct.iter())
-        .position(|m| deltas(std::slice::from_ref(m), follower, 0x26).len() == 1)
-        .expect("its first update");
-    let spawn_at = (direct.iter())
-        .position(|m| {
-            asset_spawns(std::slice::from_ref(m))
-                .iter()
-                .any(|s| s.0 == follower)
-        })
-        .unwrap();
-    assert!(spawn_at < first);
-    assert_eq!(states(&direct, follower), [Val::Int(1)]);
+    let [_, first] = &before[..] else {
+        panic!("its spawn, then its first update: {before:?}");
+    };
+    assert_eq!(deltas(std::slice::from_ref(first), follower, 0x26).len(), 1);
+    assert_eq!(states(&before, follower), [Val::Int(1)]);
+    assert!(
+        asset_spawns(&direct).is_empty(),
+        "none after the entry frame"
+    );
+    assert_eq!(entry_named(&mut f, 1), Some(Val::I64(follower as i64)));
+    assert_eq!(effect_map(&direct).0, [child("boot_acceleration_02")]);
 
     // Bob in range: the follower with its place and the cell of its chunk.
     let to_bob_told = drain(&mut to_bob);
@@ -425,14 +460,14 @@ fn the_entry_brings_the_companions_rows_and_its_follower_in_range() {
     assert_eq!(*path, qubrik);
     assert!(*placed && !cell.is_empty());
 
-    // The first tick after the load: named and dressed; state 5, then its place.
+    // The first tick after the load: nothing named or put on again; state 5, then its place.
     let t0 = Instant::now();
     let ms = |n| t0 + Duration::from_millis(n);
     f.moved(1, ARRIVAL);
     f.host.think(&mut f.store, ms(10));
     let told = drain(&mut to_alice);
-    assert_eq!(named(&told), [Val::I64(follower as i64)]);
-    assert_eq!(effect_map(&told).0, [child("boot_acceleration_02")]);
+    assert!(named(&told).is_empty());
+    assert!(effect_map(&told).0.is_empty());
     assert_eq!(states(&told, follower), [Val::Int(5)]);
     f.host.think(&mut f.store, ms(1000));
     let told = drain(&mut to_alice);
@@ -486,8 +521,8 @@ fn a_swap_near_pell_brings_the_new_follower_in_one_frame() {
     let (mut f, cave) = companion_fixture();
     let alice = f.account("Alice");
     write_rows(&mut f, alice);
-    let (mut to_alice, direct) = join_in(&mut f, cave, 1, alice);
-    let old = asset_spawns(&direct)[0].0;
+    let (mut to_alice, before, _) = join_in(&mut f, cave, 1, alice);
+    let old = asset_spawns(&before)[0].0;
     let t0 = Instant::now();
     let ms = |n| t0 + Duration::from_millis(n);
     f.moved(1, ARRIVAL);

@@ -838,6 +838,8 @@ impl Sim {
             }
             if dealer.took_nothing(amount, shielded.amount) {
                 landing.events.extend(Self::nothing_dealt(dealer, target));
+                let grazed = crate::geode::behaviours::grazed(self, hit, target, feet);
+                landing.events.extend(grazed);
                 continue;
             }
             // A guard: a landing that kills ends the hit itself, and neither tail may lower a dead

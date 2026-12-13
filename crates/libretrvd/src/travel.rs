@@ -108,6 +108,8 @@ pub(crate) enum Destination {
     Club(ClubId),
     /// The Sky Realm, the Radiant Ruins, made on its first visit ([`serve_sky`]).
     SkyRealm,
+    /// The Shores of the Everdark of a level, made on its first visit ([`serve_everdark`]).
+    Everdark(ZoneLevel),
     /// The geode hub, made on its first visit and kept ([`serve_geode`]).
     GeodeHub,
     /// The coin game of the hub's run ([`serve_minigame`]).
@@ -167,13 +169,17 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
 }
 
 /// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
-/// whose item of trvd's atlas it names, the lobby or the Sky Realm (its official item, OBSERVED
-/// the join's f0 -46), or `None` for an id trvd's atlas does not hold or serves no world of.
-pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
+/// whose item of trvd's atlas it names, the lobby, the Sky Realm (its official item, OBSERVED
+/// the join's f0 -46) or, with `everdark` (`world.everdark`), the Shores of the Everdark of its
+/// item's level, or `None` for an id trvd's atlas does not hold or serves no world of.
+pub(crate) fn atlas_destination(fields: &[RawField], everdark: bool) -> Option<Destination> {
     let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
     match id {
         crate::world::content::LOBBY_ITEM_ID => Some(Destination::Lobby),
         crate::world::content::SKY_ITEM_ID => Some(Destination::SkyRealm),
+        _ if everdark && crate::world::content::everdark_item_level(id).is_some() => {
+            crate::world::content::everdark_item_level(id).map(Destination::Everdark)
+        }
         _ => crate::world::content::item_tier(id).map(Destination::Tier),
     }
 }
@@ -361,7 +367,8 @@ async fn specific_destination(
         WorldKind::Hub => return Ok(Destination::Hub),
         WorldKind::GeodeHub => return Ok(Destination::GeodeHub),
         WorldKind::TowerLobby => return Ok(Destination::Lobby),
-        WorldKind::Adventure => world.tier.and_then(ZoneLevel::new),
+        // A world of a tier, or the Everdark of its level.
+        WorldKind::Adventure => libretrv_world::worlds::TierWorld::of_row(world).map(|t| t.tier),
         WorldKind::SkyRealm => Some(libretrv_world::worlds::SKY_LEVEL),
         _ => None,
     };
@@ -539,6 +546,39 @@ async fn serve_sky(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     })
     .await?;
     info!(world = %instance.world.id, port = instance.port, "the Sky Realm is served from a visit");
+    Ok(instance)
+}
+
+/// The newest served Everdark of `level`, unless it has expired.
+fn served_everdark(shared: &Shared, level: ZoneLevel) -> Option<Arc<Instance>> {
+    let of_level = |instance: &Arc<Instance>| {
+        let made = libretrv_world::worlds::TierWorld::of_row(&instance.world);
+        made.is_some_and(|made| {
+            made.realm == libretrv_world::worlds::Realm::Everdark && made.tier == level
+        })
+    };
+    (shared.worlds.all().into_iter())
+        .filter(|instance| !instance.world.overflow && of_level(instance))
+        .max_by_key(|instance| instance.world.id)
+        .filter(|instance| {
+            !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
+        })
+}
+
+/// The Everdark of `level`, served: the live one trvd serves, else the store's, made now with a
+/// fresh seed when there is none or it expired ([`libretrv_world::Registry::everdark_world`]), on
+/// the next free world port. `Err` holds the refusal's code.
+async fn serve_everdark(shared: &Arc<Shared>, level: ZoneLevel) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    if let Some(instance) = served_everdark(shared, level) {
+        return Ok(instance);
+    }
+    let (now, seed) = (unix_now(), fresh_seed());
+    let instance = serve_made(shared, "the Everdark", move |store, host| {
+        host.serve_everdark_world(store, level, now, seed)
+    })
+    .await?;
+    info!(world = %instance.world.id, port = instance.port, %level, "the Everdark is served from a visit");
     Ok(instance)
 }
 
@@ -1570,6 +1610,19 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             };
             Some(full_refused(with_room(shared, Overflow::Sky, main).await)?)
         }
+        // The atlas item's `ZoneRankPowerRank` of its level (FACT), as a tier of its level; no
+        // world beside a full one (ours).
+        Destination::Everdark(level) => {
+            admit(shared, session, level).await?;
+            let world = match served_everdark(shared, level) {
+                Some(instance) => instance,
+                None => serve_everdark(shared, level).await?,
+            };
+            if !has_room(shared, &world) {
+                return Err(protocol::WORLD_FULL);
+            }
+            Some(world)
+        }
         // No level gate (OBSERVED: a player of about level 8 joined).
         Destination::GeodeHub => Some(serve_geode(shared).await?),
         Destination::Run(world) => {
@@ -1749,34 +1802,45 @@ mod tests {
             RawField::uint(10, 1),
         ];
         assert_eq!(
-            atlas_destination(&[&[int(0, novice)][..], &observed].concat()),
+            atlas_destination(&[&[int(0, novice)][..], &observed].concat(), false),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
         let uber = ZoneLevel::new(4).unwrap();
         assert_eq!(
-            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)]),
+            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)], false),
             Some(Destination::Tier(uber))
         );
         // The id names the tier, whatever the level says.
         assert_eq!(
-            atlas_destination(&[int(0, novice), int(3, 6)]),
+            atlas_destination(&[int(0, novice), int(3, 6)], false),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
         // An id trvd's atlas does not hold (the official atlas's, its hub item's), or none.
-        assert_eq!(atlas_destination(&[int(0, -3)]), None);
+        assert_eq!(atlas_destination(&[int(0, -3)], false), None);
         assert_eq!(
-            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)]),
+            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)], false),
             None
         );
         assert_eq!(
-            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)]),
+            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)], false),
             None
         );
-        assert_eq!(atlas_destination(&[int(3, 4)]), None);
+        assert_eq!(atlas_destination(&[int(3, 4)], false), None);
         // The official sky item, which trvd serves.
         assert_eq!(
-            atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)]),
+            atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)], false),
             Some(Destination::SkyRealm)
+        );
+        // The Everdark's items (OBSERVED -43 level 11, -44 level 12), served with world.everdark.
+        let shadow = ZoneLevel::new(12).unwrap();
+        assert_eq!(atlas_destination(&[int(0, -44)], false), None);
+        assert_eq!(
+            atlas_destination(&[int(0, -44), int(3, 12), int(17, 1)], true),
+            Some(Destination::Everdark(shadow))
+        );
+        assert_eq!(
+            atlas_destination(&[int(0, -43)], true),
+            Some(Destination::Everdark(ZoneLevel::new(11).unwrap()))
         );
     }
 

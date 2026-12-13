@@ -551,6 +551,10 @@ pub struct WorldConfig {
     /// default, while the caves are built; their kits come from `dungeon_archive`.
     #[serde(default)]
     pub geode_caves: bool,
+    /// Whether the atlas's Shores of the Everdark items (levels 11 and 12) lead into the Everdark
+    /// (data/everdark.yaml): off, the default, their joins refused as before.
+    #[serde(default)]
+    pub everdark: bool,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]

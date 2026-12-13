@@ -11,6 +11,7 @@ engine:
     - abilities/discovery/pathpainter
     - abilities/discovery/barrier
     - abilities/discovery/hookshot
+    - abilities/discovery/vision   # FACT its 0x72 (install 475); G10b's Thumper
 
 answer_ms:                   # OBSERVED the earliest answer after Begin (N-Charge's change): 95-121, 86-130, 119
   abilities/discovery/vacuum: 95

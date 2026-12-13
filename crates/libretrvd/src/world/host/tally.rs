@@ -1,7 +1,8 @@
 //! Each player's counters: a [`Tally`] on its
 //! member, read at the join, moved by the feeds of data/metrics.yaml and by an item's metric
 //! increment ([`libretrv_world::WorldEvent::MetricAdded`]) as its events are routed
-//! ([`WorldHost::count`]), and written for every member of the world in one commit each
+//! ([`WorldHost::count`]) and by the Geode caves' events ([`WorldHost::count_cave`]), and written
+//! for every member of the world in one commit each
 //! `flush_every_s` ([`WorldHost::flush_tallies`]), and at its leave. An act costs an array add.
 //! The own 0x1F2 shows them at the entry; what changed goes in one delta a second at most
 //! ([`WorldHost::tell_tallies`]). A game day, from 11:00 UTC, counts at the first entry of the
@@ -17,6 +18,7 @@ use libretrv_content::tables::{PLAYER_METRICS, player_metric, upgrade_station};
 use libretrv_entity::UpdateBuilder;
 use libretrv_store::{AccountId, Actor, Store, StoreError};
 use libretrv_world::dungeon_runs::ChestRole;
+use libretrv_world::geode::CaveEvent;
 use libretrv_world::tower::Difficulty;
 use libretrv_world::{Act, Block, DelveKind, EditApplied, Outgoing, SessionId, WorldEvent};
 use serde::Deserialize;
@@ -96,11 +98,15 @@ enum Feed {
     PvpDeath,
     PvpSeconds,
     PvpDamage,
+    CaveMined,
+    EggFound,
+    ReliquaryFull,
+    ModuleUpgraded,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 50] = [
+    const ALL: [Self; 54] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -151,7 +157,14 @@ impl Feed {
         Self::PvpDeath,
         Self::PvpSeconds,
         Self::PvpDamage,
+        Self::CaveMined,
+        Self::EggFound,
+        Self::ReliquaryFull,
+        Self::ModuleUpgraded,
     ];
+
+    /// The feeds whose rows each name an item.
+    const ITEMED: [Self; 3] = [Self::ItemGained, Self::CaveMined, Self::ModuleUpgraded];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
     /// feeds that set a profile value ([`Tally::set`]) rather than count an act.
@@ -200,6 +213,10 @@ impl Feed {
             Self::PvpDeath => "pvp_death",
             Self::PvpSeconds => "pvp_seconds",
             Self::PvpDamage => "pvp_damage",
+            Self::CaveMined => "cave_mined",
+            Self::EggFound => "egg_found",
+            Self::ReliquaryFull => "reliquary_full",
+            Self::ModuleUpgraded => "module_upgraded",
             Self::ParagonTotal
             | Self::LoginStreak
             | Self::LoginBest
@@ -251,7 +268,7 @@ struct MetricRow {
     /// An `adventure_completed` row's activity categories.
     #[serde(default)]
     categories: Vec<i64>,
-    /// An `item_gained` row's item prefab.
+    /// An `item_gained`, `cave_mined` or `module_upgraded` row's item prefab.
     item: Option<String>,
     /// A `tower_boss` row's floor set and `KTowerDifficulty`.
     boss: Option<String>,
@@ -310,7 +327,7 @@ fn parse(text: &str) -> Result<MetricsData, String> {
         let pvp = PvpCount::ALL.iter().any(|count| count.feed() == row.feed);
         let fits = (row.roles.is_empty() || row.feed == Feed::QuestChest)
             && (row.categories.is_empty() == (row.feed != Feed::AdventureCompleted))
-            && (row.item.is_some() == (row.feed == Feed::ItemGained))
+            && (row.item.is_some() == Feed::ITEMED.contains(&row.feed))
             && row.boss.is_some() == boss
             && row.difficulty.is_some() == boss
             && (!row.flawless || boss)
@@ -319,8 +336,9 @@ fn parse(text: &str) -> Result<MetricsData, String> {
         if !fits {
             return Err(format!(
                 "{name}: roles go with quest_chest, categories with adventure_completed, an item \
-                 with item_gained, a boss, difficulty and flawless with tower_boss, a delve with \
-                 delve_cleared and delve_depth, a team with the pvp feeds"
+                 with item_gained, cave_mined and module_upgraded, a boss, difficulty and flawless \
+                 with tower_boss, a delve with delve_cleared and delve_depth, a team with the pvp \
+                 feeds"
             ));
         }
         let (roles, item, boss, difficulty) = (row.roles, row.item, row.boss, row.difficulty);
@@ -932,6 +950,31 @@ impl WorldHost {
         if let Some(role) = chest {
             self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         }
+    }
+
+    /// Counts `session`'s player's Geode cave event `event` (data/metrics.yaml's Geode rows): an
+    /// ore's item gathered from an ore cell, an egg found, a reliquary charged full, a module's
+    /// upgrade.
+    pub(super) fn count_cave(&mut self, session: SessionId, event: &CaveEvent) {
+        let ore = format!("{}:", libretrv_world::block_kinds::RESOURCE_KIND);
+        let (feed, item, n) = match event {
+            CaveEvent::Gathered {
+                item,
+                count,
+                source,
+            } if source.starts_with(&ore) => (Feed::CaveMined, Some(item), i64::from(*count)),
+            CaveEvent::EggFound { .. } => (Feed::EggFound, None, 1),
+            CaveEvent::ReliquaryFull => (Feed::ReliquaryFull, None, 1),
+            CaveEvent::ModuleUpgraded { module, .. } => (Feed::ModuleUpgraded, Some(module), 1),
+            _ => return,
+        };
+        self.feed(session, feed, n, |c| {
+            item.is_none_or(|item| {
+                c.item
+                    .as_ref()
+                    .is_some_and(|of| of.eq_ignore_ascii_case(item))
+            })
+        });
     }
 
     /// Counts an upgrade of a piece of gear, not a gem, that `session`'s player made at a station.

@@ -90,9 +90,9 @@ kills:
   npc/robot_cannon_flying: quest_kill_robot_cannon_flying
   npc/shadow_knight: quest_kill_biped_knight_shadow
 # The quest names the install's objectives filter on that trvd does not produce, by what each waits for. Every other
-# such name is produced: the assaults above, the delves' bosses (delves/plan.yaml `bosses`, delve_boss_<row>) and the
-# Shadow Tower's room assaults and Titans (shadow_tower.yaml `floor_types` `quest`, `floors` `set`); the install's test
-# (libretrvd's world_quests) holds the two lists to the install.
+# such name is produced: the assaults above, the delves' bosses (delves/plan.yaml `bosses`, delve_boss_<row>), the
+# Shadow Tower's room assaults and Titans (shadow_tower.yaml `floor_types` `quest`, `floors` `set`) and the Everdark's
+# Colosseum (everdark.yaml `colosseum`); the install's test (libretrvd's world_quests) holds the two lists to the install.
 blocked:
   - waits: "a capture of a swarm's fight: 18 swarm spawns (0x2AC) in aw and c1101b, none fought, no update of one in any capture, and its s1 f13 read 12 on a swarm of 10, so its kill count is unknown. OBSERVED forms: quest_swarm_bats bat_brown 10 (4 at once), quest_swarm_lavaskeletons biped_skeleton_drak 30 (10), quest_swarm_sharkmen biped_tail_shark_basic 30 (10), quest_gl_swarm_foxspirit_irradiant giantlands/foxspirit_radiantfish 30 (10), quest_gl_swarm_caterpillar_ashen giantlands/caterpillar_ashen_large 30 (10)"
     names: [quest_swarm_bats, quest_swarm_crabwarrior, quest_swarm_cyberdrones, quest_swarm_icespiders, quest_swarm_ladybugs,
@@ -111,8 +111,6 @@ blocked:
             delve_boss_jellyfish_depths_fire, delve_boss_manta_depths_air]
   - waits: "Geode Topside, which trvd does not serve"
     names: [geode_worldboss_jellyfish, geode_worldboss_lobster, geode_worldboss_manta]
-  - waits: "an invasion's world and fight: the one invasion quest seen (0x2DC, c1101b c8) stood in a world not yet told and was never fought; golden_thread.yaml auto-completes its Everdark Colosseum step"
-    names: [quest_invasion_shadow]
   - waits: "the Unity Shrine's crowd quest (0xC4): 13 spawns seen, none fought"
     names: [quest_crowd3]
   - waits: "the removed Shadow Arena: no blueprint is left of it"

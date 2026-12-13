@@ -1837,6 +1837,7 @@ fn made_up_world() -> WorldDefinition {
         key: format!("adventure/zq_{name}"),
         two_levels: name == "Desert",
         // An official zone's extras on the start alone, as the Sky Realm's arrival holds them.
+        sub_biomes: (Vec::new(), 0),
         dungeon_list: if name == "Start" { "biome/gen/zq" } else { "" }.to_owned(),
         layers: if name == "Start" {
             vec!["biome/gen/zq_a".to_owned(), "biome/gen/zq_b".to_owned()]
@@ -1879,6 +1880,7 @@ fn made_up_world() -> WorldDefinition {
             jitter_factor: 0.75,
             noise_scale: [250.0, 250.0],
             ring_random: false,
+            f13: None,
             zones: vec![
                 zone(ZoneRule::new(Placement::Ring, 9, 9), "Edge", 0xff00_0000),
                 zone(ZoneRule::new(Placement::Fixed, 0, 0), "Start", 0xff20_a040),

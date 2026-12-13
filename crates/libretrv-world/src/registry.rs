@@ -64,7 +64,7 @@ use crate::tower::Portal;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
 use crate::worldgen::MATERIAL_BITS;
-use crate::worlds::{RECIPE_VERSION, Recipe, TierRefusal, TierWorld, ZoneLevel};
+use crate::worlds::{RECIPE_VERSION, Realm, Recipe, TierRefusal, TierWorld, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
 #[derive(Clone, Copy, Debug)]
@@ -1863,7 +1863,7 @@ impl Registry {
                 seed: spec.seed,
                 profile_id: Some(setup.generator.profile_id()),
                 tier: spec.tier.and_then(|tier| tier.stored_tier()),
-                recipe: spec.tier.map(|tier| tier.recipe),
+                recipe: spec.tier.and_then(|tier| tier.stored_recipe()),
             },
         )?;
         for area in &setup.initial_protection {
@@ -1952,6 +1952,39 @@ impl Registry {
             previous => {
                 let name = free_name(store, SKY_WORLD_NAME)?;
                 let spec = WorldSpec::tier(&name, TierWorld::sky(seed));
+                let world = self.renew(store, &spec, previous.as_ref())?.id;
+                self.drop_stopped(store, previous.as_ref());
+                world
+            }
+        };
+        self.load(store, world)?;
+        Ok(world)
+    }
+
+    /// The Everdark of `level`, loaded: the newest the store holds unless it expired at the Unix
+    /// second `now`, else one made now from the newest Everdark recipe and `seed`
+    /// ([`TierWorld::everdark`]), named `everdark-<level>` (with a number while another keeps the
+    /// name), keeping an expired one's switches and areas, as [`Registry::sky_world`] does.
+    pub fn everdark_world(
+        &mut self,
+        store: &mut Store,
+        level: ZoneLevel,
+        now: i64,
+        seed: u32,
+    ) -> Result<WorldId, WorldError> {
+        let of_level = |world: &World| {
+            let made = TierWorld::of_row(world);
+            !world.overflow
+                && made.is_some_and(|made| made.realm == Realm::Everdark && made.tier == level)
+        };
+        let newest = (store.worlds().list()?.into_iter())
+            .filter(of_level)
+            .max_by_key(|world| world.id);
+        let world = match newest {
+            Some(world) if !self.expired(&world, now) => world.id,
+            previous => {
+                let name = free_name(store, &crate::worlds::everdark::world_name(level))?;
+                let spec = WorldSpec::tier(&name, TierWorld::everdark(level, seed));
                 let world = self.renew(store, &spec, previous.as_ref())?.id;
                 self.drop_stopped(store, previous.as_ref());
                 world

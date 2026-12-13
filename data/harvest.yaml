@@ -54,6 +54,7 @@ plants:
   harvesting/buoy_flux: {entity: true}
   harvesting/buoy_shell: {entity: true}
   harvesting/buoy_glim: {entity: true}
+  gameplay/bombplant/bombplant: {entity: true}   # FACT the prefab; OBSERVED its WORLD_SPAWN_ENTITY in the Everdark (c1101b)
 layers:
   # OBSERVED: mushrooms 1.2 to 2.3 per 1,000 floors by path, moon bulbs 0.03 to 0.16; not spaced (the least 1).
   caves01_harvesting:
@@ -179,6 +180,15 @@ layers:
     rate: 0.46
     spacing: 12                # ours
     plants: [[harvesting/buoy_flux, 34], [harvesting/buoy_shell, 32], [harvesting/buoy_glim, 26]]
+  # The Everdark's bombplants (c1101b conn 8): 53 plants, all in shadow_01, 48 inside the 90-block view of 63,850
+  # shadow_01 land columns, 7.5 per 10,000; none in the start biome (51,823 land columns in view) or the sea; the nearest
+  # neighbour 9.1 at least, 20.6 the median. Which layer lays them INFERRED: shadow_01's own, the one the start zone,
+  # which holds none, does not list.
+  adventure2/shadow/shadow_kevin:
+    place: top
+    rate: 7.5
+    spacing: 9
+    plants: [[gameplay/bombplant/bombplant, 1]]
 props:
   # The giant sunflowers of the peaceful hills: OBSERVED 77 on the peaceful hills of 9 worlds, 0.58 per 10,000 columns at
   # every zone level, each some 26 by 26 blocks and 42 high, 11 to 209 Sunlight Bulbs on it (FACT text: Sunlight Bulbs

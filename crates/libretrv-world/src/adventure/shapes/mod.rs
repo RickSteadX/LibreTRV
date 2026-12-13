@@ -47,6 +47,7 @@ mod highlands;
 mod isles;
 mod neon;
 mod peaceful;
+mod shadow;
 mod spires;
 mod tundra;
 mod undead;
@@ -85,10 +86,12 @@ pub(crate) enum Family {
     Isles,
     Spires,
     Neon,
+    /// The Shores of the Everdark's, whose rows are data/everdark.yaml's `ground`.
+    Shadow,
 }
 
 impl Family {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Giantlands,
         Self::Highlands,
         Self::Peaceful,
@@ -102,6 +105,7 @@ impl Family {
         Self::Isles,
         Self::Spires,
         Self::Neon,
+        Self::Shadow,
     ];
 
     /// Its data file's and module's name.
@@ -120,6 +124,7 @@ impl Family {
             Self::Isles => "isles",
             Self::Spires => "spires",
             Self::Neon => "neon",
+            Self::Shadow => "shadow",
         }
     }
 
@@ -140,6 +145,9 @@ impl Family {
             Biome::Isles => Self::Isles,
             Biome::Spires => Self::Spires,
             Biome::NeonCity => Self::Neon,
+            Biome::ShadowStart | Biome::Shadow | Biome::ShadowSea | Biome::ShadowLava => {
+                Self::Shadow
+            }
             Biome::Sea | Biome::Radiant | Biome::RadiantIslands | Biome::RadiantBigIsland => {
                 return None;
             }
@@ -162,6 +170,7 @@ impl Family {
             Self::Isles => isles::build(build),
             Self::Spires => spires::build(build),
             Self::Neon => neon::build(build),
+            Self::Shadow => shadow::build(build),
         }
     }
 }

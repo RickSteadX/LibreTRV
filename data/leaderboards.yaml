@@ -11,7 +11,8 @@ keep_weeks: 4             # how long the scores of an ended period are kept, and
 # goldens' 0x2E6 on boards trvd tracks, the tiers' ints zigzag-decoded; a tier pays when its score and rank are met
 # (FACT, the REWARDS panel's rule). An all-time board in a weekly contest pays its standing as the week ends. Left
 # out: PvP, delves and Harts (untracked boards); Geode and world bosses, whose boards trvd tracks since U20,
-# wait for their tiers.
+# wait for their tiers. The weekly eggs board (30004, $Leaderboard_EggsFound) ranks CompanionEggsFound, which the
+# caves' eggs feed (data/metrics.yaml); its tiers are UNKNOWN, so no contest names it.
 contests:
   daily: []
   weekly:

@@ -207,7 +207,8 @@ pub(crate) use events::{correct, glide_off, jump_landed, start_client_special};
 pub(crate) use events::{favorites_update, swap_favorite_failed};
 pub(crate) use events::{fishing_area_tag, fishing_nibble};
 pub(crate) use invasions::{
-    HUB_INVASION, INVASION_COMPONENT, STANDARD_INVASION, invasion_body, will_spawn_invader,
+    HUB_INVASION, INVASION_COMPONENT, SHADOW_INVASION, STANDARD_INVASION, explosion_spawn,
+    invasion_body, will_spawn_invader,
 };
 pub(crate) use inventory::{
     DECONSTRUCTED, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,

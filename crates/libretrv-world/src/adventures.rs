@@ -63,6 +63,46 @@ pub struct AdventuresData {
     /// NPCs made givers of another prefab's adventures, by their prefab.
     #[serde(default)]
     pub giver_as: BTreeMap<String, GiverAs>,
+    /// How the Geode caves' events name what the objectives ask for.
+    pub caves: CaveNames,
+}
+
+/// `caves`: the names the Geode caves' events move objectives by (libretrvd's `adventures`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaveNames {
+    /// The `requestWorld` world name of a cave.
+    pub world: String,
+    /// The `requestWorld` place of each cave, by its letter.
+    pub places: BTreeMap<char, String>,
+    /// The prefab folder and stem of a critter, its species appended.
+    pub critters: String,
+    /// Its source mark.
+    pub src: String,
+}
+
+impl CaveNames {
+    /// The critter prefab of `species` (`CaveEvent::CritterDied`'s).
+    #[must_use]
+    pub fn critter(&self, species: &str) -> String {
+        format!("{}{species}", self.critters)
+    }
+}
+
+/// A row of `experience.per_unit`: a fixed class experience per point of field 11.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PerUnit {
+    /// The experience one point pays.
+    pub xp: f64,
+    /// The categories it pays in.
+    #[serde(default)]
+    pub categories: Vec<i64>,
+    /// The threads whose steps it pays.
+    #[serde(default)]
+    pub threads: Vec<String>,
+    /// Its source mark.
+    pub src: String,
 }
 
 /// A row of `giver_as`.
@@ -84,6 +124,9 @@ pub struct ExperienceRule {
     pub clears: f64,
     /// The categories it pays in.
     pub categories: Vec<i64>,
+    /// The fixed rows, taken before the clears.
+    #[serde(default)]
+    pub per_unit: Vec<PerUnit>,
 }
 
 /// A row of `events`: a yearly event's daily givers and the gates their visibility asks for.
@@ -206,6 +249,18 @@ impl AdventuresData {
         let rule = &self.experience;
         let paid = rule.categories.contains(&activity.category) && activity.experience > 0.0;
         paid.then(|| rule.clears * f64::from(activity.experience))
+    }
+
+    /// The fixed class experience `activity`'s completion pays (`experience.per_unit`), a step of
+    /// `thread` or none; `None` when no row takes it, or for no field 11.
+    #[must_use]
+    pub fn fixed_of(&self, activity: &Activity, thread: Option<&str>) -> Option<f64> {
+        let takes = |row: &&PerUnit| {
+            row.categories.contains(&activity.category)
+                || thread.is_some_and(|thread| listed(&row.threads, thread))
+        };
+        let row = self.experience.per_unit.iter().find(takes)?;
+        (activity.experience > 0.0).then(|| row.xp * f64::from(activity.experience))
     }
 
     /// The giver prefab whose 0x336 the NPC `prefab` gives adventures by (`giver_as`): another's
@@ -592,6 +647,12 @@ pub enum Event<'a> {
     DeconstructLocked,
     /// It switched its quick-slot mode (`SetMode`): `quickslotmode`.
     QuickSlotMode,
+    /// An upgrade at a Geode station left the item holding these upgrade nodes: `upgradepath`,
+    /// met by any node it names (ours: held, not only the one just taken).
+    UpgradePath {
+        /// The item's nodes now.
+        nodes: &'a [String],
+    },
 }
 
 /// The target an `adventurecompleted` names for any objective of its categories (FACT, the
@@ -775,6 +836,9 @@ fn advanced(
             i64::from(typed && either(&objective.targets, key))
         }
         ("trigger", Event::Triggered { key }) => i64::from(listed(&objective.targets, key)),
+        ("upgradepath", Event::UpgradePath { nodes }) => {
+            i64::from(nodes.iter().any(|node| listed(&objective.targets, node)))
+        }
         ("walk", Event::Walked { blocks }) => *blocks,
         ("mounttype" | "mount", Event::Mounted)
         | ("cornerstoneclaimed", Event::CornerstoneClaimed)

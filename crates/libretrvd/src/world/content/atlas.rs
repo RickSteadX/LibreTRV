@@ -17,8 +17,9 @@
 //! it found an item (FACT, w1 section 7, `FUN_140169bc0`). Those items are the official atlas's,
 //! ids included (OBSERVED, the same 52 in every golden), with trvd's requirements; their joins
 //! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`), but the Sky
-//! Realm's ([`SKY_ITEM_ID`]), which trvd serves, and the geode hub's, which it serves with
-//! `world.geode_hub` (listed either way, for the window's sake).
+//! Realm's ([`SKY_ITEM_ID`]), which trvd serves, the geode hub's, which it serves with
+//! `world.geode_hub`, and the Shores of the Everdark's, which it serves with `world.everdark`
+//! ([`everdark_item_level`]; listed either way, for the window's sake).
 //!
 //! | Part | trvd's item | Basis |
 //! |---|---|---|
@@ -120,6 +121,20 @@ pub fn atlas_item_ids() -> impl Iterator<Item = i64> {
         .chain([LOBBY_ITEM_ID, TUTORIAL_ITEM_ID])
         .chain(others)
         .chain([GEODE_HUB_ITEM_ID])
+}
+
+/// The atlas window's node of the Shores of the Everdark (OBSERVED, the official atlas).
+const EVERDARK_NODE: &str = "e11";
+
+/// The Everdark's level whose item has the id `id` (OBSERVED: -43 level 11, -44 level 12), which
+/// trvd serves with `world.everdark` (`crate::travel`); `None` for any other id.
+#[must_use]
+pub fn everdark_item_level(id: i64) -> Option<ZoneLevel> {
+    let world = OTHER_WORLDS
+        .iter()
+        .find(|world| world.node == EVERDARK_NODE)?;
+    let level = world.levels.clone().find(|&level| world.id(level) == id)?;
+    ZoneLevel::new(level)
 }
 
 /// The id of `tier`'s item: what `SD_ATLAS_JOIN` field 0 carries back when the atlas joins it.

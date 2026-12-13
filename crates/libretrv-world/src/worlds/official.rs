@@ -82,6 +82,13 @@ pub struct OfficialZone {
     pub invaders: Vec<Invader>,
     /// What every player in it wears (f28), or nothing ([`crate::zone_effects`]).
     pub player_effects: Vec<PlayerEffects>,
+    /// Its sub-biomes (f20), or none (OBSERVED: the Everdark's `shadow_01` zone's one).
+    pub sub_biomes: Vec<String>,
+    /// f21, UNKNOWN (OBSERVED 2 beside the Everdark's sub-biome, else 0).
+    pub f21: i32,
+    /// The word of its spawn pad where its dungeon list names none ([`OfficialZone::outpost`]):
+    /// the Everdark's start, whose list is `adventure2/shadow/shadow_target_start`.
+    pub outpost_word: Option<String>,
 }
 
 /// One of a zone's invaders, f27's `InvaderData`: the mob and its tags (OBSERVED, the Uplands'
@@ -122,6 +129,9 @@ impl OfficialZone {
     /// dungeon list is one.
     #[must_use]
     pub fn outpost(&self) -> Option<&str> {
+        if let Some(word) = &self.outpost_word {
+            return Some(word);
+        }
         (self.dungeon_list.strip_prefix(OUTPOST_LIST))
             .or_else(|| self.dungeon_list.strip_prefix(TARGET_LIST))
     }
@@ -309,6 +319,9 @@ impl AdventureWorlds {
                 two_levels: template.two_levels,
                 invaders: template.invaders,
                 player_effects: template.player_effects,
+                sub_biomes: Vec::new(),
+                f21: 0,
+                outpost_word: None,
             });
         }
         let listed = |at: &str, rows: &[(String, Mode, i32, i32)]| {

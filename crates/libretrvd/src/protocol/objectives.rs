@@ -15,7 +15,8 @@
 //! A state is its type's name, then `{1: base, own}`: the base `{0: id, 1: 1 when hidden, 2: 1 once
 //! completed, 6: the giver's entity id (fixed64), 7: the category, 8: {0: the end, Unix ms}, 9: {0:
 //! the start}}`
-//! and the type's own section, the definition's own fields copied as the file writes them
+//! and, for a type with one ([`own_section`]), the type's own section, the definition's own
+//! fields copied as the file writes them
 //! ([`libretrv_content::tables::Objective::own`]) with the progress in its field
 //! ([`progress_field`]; a `metric`'s f2 is the counter at the hold instead, [`METRIC_BASELINE`]).
 //! A step patches the own section alone; a completion the base's f2 and the progress at its goal
@@ -77,6 +78,28 @@ pub fn progress_field(kind: &str) -> Option<u64> {
     }
 }
 
+/// Whether a state of `kind` has an own section after its base: not for the types whose status
+/// class writes its base section alone (FACT: their vtables' slot 4 is the base's visitor
+/// `FUN_1407081c0`, e.g. `starterclass`'s `0x14112b058`, `cornerstoneClaimed`'s `0x14112ab20`;
+/// OBSERVED: the install's definitions of the first four close as `ae 01 1e 1e`, and the
+/// new-account capture's `starterclass` entry and completion end their base with two ENDs). Such
+/// a state is its base and the wrapper's END: an own section's END there is read by the client's
+/// map reader as the next entry's op, which ends the map (FACT `FUN_14091d260` stops at an op
+/// above 4), and every state after it, its completions and tracked one with it, is lost.
+#[must_use]
+pub fn own_section(kind: &str) -> bool {
+    !matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "starterclass"
+            | "cornerstoneclaimed"
+            | "equipgem"
+            | "challengecompleted"
+            | "mount"
+            | "bomberroyale"
+            | "tutorialstory"
+    )
+}
+
 /// A `metric`'s own field 2, the counter when it was held, from which the client counts its
 /// progress, 0 while the field is below 0 (FACT `FUN_140714040`); the class starts it at -1 (FACT
 /// `FUN_14070c900`), so a state always says it, 0 too (OBSERVED: the official server set it at
@@ -122,8 +145,8 @@ fn time_field(number: u64, ms: i64, out: &mut Vec<u8>) {
 }
 
 /// A held adventure's state as an op-1 element or a whole map's: its type, the base and the own
-/// section (module docs), as `definition` says; hidden as its record's `SetHidden` last set it,
-/// else as the definition is.
+/// section where its type has one ([`own_section`]; module docs), as `definition` says; hidden as
+/// its record's `SetHidden` last set it, else as the definition is.
 #[must_use]
 pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
     let Definition { kind, own, hidden } = definition;
@@ -145,6 +168,10 @@ pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
     }
     time_field(9, held.started, &mut out);
     out.push(END);
+    if !own_section(kind) {
+        out.push(END);
+        return out;
+    }
     // The held field goes in its place among the definition's, whose own value there it replaces.
     let field = held_field(held, kind);
     let mut pending = field.filter(|(.., written)| *written);
@@ -166,14 +193,17 @@ pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
     out
 }
 
-/// An op-2 element: the base's `base` fields and the own section's `own` fields.
-fn patch(base: &[u8], own: &[u8]) -> Vec<u8> {
+/// An op-2 element: the base's `base` fields and, for a type with one ([`own_section`]), the own
+/// section's `own` fields (OBSERVED: `starterclass`'s completion `ae 01 20 02 1e 1e`).
+fn patch(base: &[u8], own: Option<&[u8]>) -> Vec<u8> {
     let mut out = Vec::new();
     uleb(Element::Composite(2).token(1), &mut out);
     out.extend_from_slice(base);
     out.push(END);
-    out.extend_from_slice(own);
-    out.push(END);
+    if let Some(own) = own {
+        out.extend_from_slice(own);
+        out.push(END);
+    }
     out.push(END);
     out
 }
@@ -347,7 +377,8 @@ pub fn tracked(own: u64, id: &str) -> RawMessage {
 }
 
 /// The own update of a step (OBSERVED, the c1 golden's quest): f6 op 2, the own section's progress
-/// field `at` ([`progress_field`]) at `progress`, of `held_count` states.
+/// field `at` ([`progress_field`], of a type with an own section) at `progress`, of `held_count`
+/// states.
 #[must_use]
 pub fn stepped(own: u64, id: &str, at: u64, progress: i64, held_count: usize) -> RawMessage {
     let mut field = Vec::new();
@@ -356,27 +387,23 @@ pub fn stepped(own: u64, id: &str, at: u64, progress: i64, held_count: usize) ->
     map_delta(
         6,
         held_count,
-        &[(OP_PATCH, id, patch(&[], &field))],
+        &[(OP_PATCH, id, patch(&[], Some(&field)))],
         &mut out,
     );
     out.push(END);
     update(own, out)
 }
 
-/// The own update of a `SetHidden (id, hidden)` (INFERRED form: the authority sets the state's
-/// base f1, FACT `FUN_1407268a0`, which replicates as a step does): f6 op 2, the base's f1 at
-/// `hidden`, of `held_count` states.
+/// The own update of a `SetHidden (id, hidden)` of a state of `kind` (INFERRED form: the
+/// authority sets the state's base f1, FACT `FUN_1407268a0`, which replicates as a step does):
+/// f6 op 2, the base's f1 at `hidden`, of `held_count` states.
 #[must_use]
-pub fn hidden(own: u64, id: &str, hidden: bool, held_count: usize) -> RawMessage {
+pub fn hidden(own: u64, id: &str, kind: &str, hidden: bool, held_count: usize) -> RawMessage {
     let mut base = Vec::new();
     int_field(1, i64::from(hidden), &mut base);
     let mut out = Vec::new();
-    map_delta(
-        6,
-        held_count,
-        &[(OP_PATCH, id, patch(&base, &[]))],
-        &mut out,
-    );
+    let element = patch(&base, own_section(kind).then_some(&[][..]));
+    map_delta(6, held_count, &[(OP_PATCH, id, element)], &mut out);
     out.push(END);
     update(own, out)
 }
@@ -425,7 +452,8 @@ pub fn completed_delta(completed: &Completed<'_>) -> Vec<u8> {
         int_field(at, completed.goal, &mut own);
     }
     let mut out = Vec::new();
-    let mut states = vec![(OP_PATCH, completed.id, patch(&base, &own))];
+    let element = patch(&base, own_section(completed.kind).then_some(own.as_slice()));
+    let mut states = vec![(OP_PATCH, completed.id, element)];
     if let Some((held, definition)) = completed.next {
         states.push((OP_INSERT, &held.id, state(held, definition)));
     }
@@ -619,6 +647,53 @@ mod tests {
         let step = stepped(1, "adv", 3, 1, 37);
         let body = step.field(1).unwrap().value.as_bytes().unwrap().to_vec();
         assert_eq!(body, hex("ba0413fe06ae250203616476ae011e30021e1e04001e"));
+    }
+
+    /// A state of a type whose class writes its base section alone (`starterclass`, the tutorial's
+    /// first step) ends as the new-account capture's: its base's END, then the wrapper's, in its
+    /// entry element, its completion's op 2 (`ae 01 20 02 1e 1e`) and a `SetHidden`'s, so the
+    /// client's map reader finds the next entry's op after it.
+    #[test]
+    fn a_one_section_state_ends_as_the_official_starterclass() {
+        const ID: &str = "golden_thread_adventureworld_select_starter_class";
+        let text = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let held = Held {
+            id: ID.into(),
+            category: 1,
+            started: 0x0000_019a_2000_0000,
+            ..Held::default()
+        };
+        let element = state(&held, shown("starterclass", &[]));
+        let golden = format!(
+            "080c{}ae010831{}66{}7002ae0906{}1e1e1e",
+            text("starterclass"),
+            text(ID),
+            "0000000000000000",
+            "000000209a010000",
+        );
+        assert_eq!(element, hex(&golden));
+
+        let delta = completed_delta(&Completed {
+            id: ID,
+            kind: "starterclass",
+            goal: 1,
+            ms: 7,
+            held_count: 1,
+            done_count: 1,
+            counted: None,
+            next: None,
+            tracked: None,
+        });
+        let patched = format!("fe06ae010231{}ae0120021e1e0400", text(ID));
+        assert!(delta.starts_with(&hex(&patched)), "{delta:02x?}");
+
+        let hide = hidden(1, ID, "starterclass", true, 1);
+        let body = hide.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert!(body.ends_with(&hex("ae0110021e1e04001e")), "{body:02x?}");
+        // A type with an own section keeps its empty one.
+        let hide = hidden(1, "adv", "quest", true, 1);
+        let body = hide.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert!(body.ends_with(&hex("ae0110021e1e1e04001e")), "{body:02x?}");
     }
 
     /// A completion and an entry's whole body read back as the client reads them: the op-2 state,

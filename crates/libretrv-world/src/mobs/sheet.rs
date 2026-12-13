@@ -337,6 +337,9 @@ impl MobSheet {
             WorldEvent::MobState { state, .. } => match state {
                 crate::mobs::MobState::Chase { .. } => self.walk(None),
                 crate::mobs::MobState::GiveUp => self.walk(Some(self.walk_slow)),
+                crate::mobs::MobState::Escape { pace } | crate::mobs::MobState::Calm { pace } => {
+                    self.walk(Some(*pace));
+                }
                 crate::mobs::MobState::Idle
                 | crate::mobs::MobState::Follow
                 | crate::mobs::MobState::Dead => {}

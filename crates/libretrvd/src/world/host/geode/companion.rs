@@ -11,10 +11,12 @@
 //! - **First update**, in the spawn's frame: 0x58 f0 8, 0x26 f1 its ground, the npcmovement slow
 //!   of an ally's activation (tuning.yaml `ai.walk_slow`), 0x9E f0 its state.
 //! - **State**: 0x9E f0; **place**: 0x2E f0.
-//! - **Its item's NPC**: the player's 0x3AA item patched in place, 0x378 f1 the NPC.
+//! - **Its item's NPC**: the player's 0x3AA item patched in place, 0x378 f1 the NPC; at the entry
+//!   the own entity's item carries it ([`named`]).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
+use libretrv_world::EntityId;
 use libretrv_world::data::Data;
 use libretrv_world::geode::GeodeData;
 use libretrv_world::geode::companion::{CompanionData, CompanionEvent, Form};
@@ -89,10 +91,7 @@ fn message(event: &CompanionEvent, world: &Data) -> Result<RawMessage, BuildErro
             size,
             npc,
         } => {
-            let mut named = Delta::new(NPC_COMPONENT)?;
-            // The id's eight bytes as they are.
-            named.set_in(0, 1, Val::I64(npc.0 as i64))?;
-            let changes = vec![(NPC_COMPONENT, named.encode())];
+            let changes = vec![named(*npc)?];
             let item = Val::Obj(Obj::new().with(0, Val::Patch { changes }));
             let mut held = Delta::new(protocol::container_wire(ContainerKind::Modules))?;
             let (count, at) = (u64::try_from(*size), u64::try_from(*slot));
@@ -102,6 +101,19 @@ fn message(event: &CompanionEvent, world: &Data) -> Result<RawMessage, BuildErro
             Ok(protocol::entity_update(player.0, &[run.bytes()]))
         }
     }
+}
+
+/// The companion item's 0x378 f1 `npc`, its follower: in place, or over its prefab at the entry
+/// (`super::explorer::dress_items`).
+///
+/// # Errors
+///
+/// [`BuildError`] when the schema lacks the field, a bug here.
+pub(in crate::world::host) fn named(npc: EntityId) -> Result<(u64, Vec<u8>), BuildError> {
+    let mut named = Delta::new(NPC_COMPONENT)?;
+    // The id's eight bytes as they are.
+    named.set_in(0, 1, Val::I64(npc.0 as i64))?;
+    Ok((NPC_COMPONENT, named.encode()))
 }
 
 /// 0x9E f0 `state`.

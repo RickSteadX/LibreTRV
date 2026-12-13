@@ -13,22 +13,24 @@
 //! - **Node effects.** Each node effect is a spawner: its child goes on every `period` (2.0 s),
 //!   the first a period after the follower came, never at a choice (OBSERVED gap-2-11 §6: the
 //!   triad 218, 136, 453 every 2.0 s). A 0x110 child is its rows, and its `ResetActivationTime`
-//!   of an id of its own (136); any other the engine puts on its player at the loadout's first
-//!   rebind after its load, as the modules' effects (told in 0x102 for `told` kinds, the 0x38A
-//!   boots'; else as the server's own, the 0x1B4 intercept), and refreshes at each fire, its `ResetActivationTime` (with its 0x102 patch when told). A 0x38A
+//!   of an id of its own (136); any other the engine puts on its player at the join, with its
+//!   follower (told in 0x102 for `told` kinds, the 0x38A boots', which the official entry's 0x102
+//!   holds, OBSERVED entry.md §7.5; else as the server's own, the 0x1B4 intercept), and refreshes
+//!   at each fire, its `ResetActivationTime` (with its 0x102 patch when told). A 0x38A
 //!   child's values also go on its module's 0x382 entries after the module's own
 //!   (`module_values`, loadout's patches; OBSERVED gap-2-11 §4: qubrik out takes the jump
 //!   thruster's key 2). Ours: the spawner's finder (a friend within a chunk, at random) is not
 //!   run; the child goes on the holder alone.
 //! - **The follower.** At the join its NPC (its item's 0x378 f0) comes beside its player, an ally
 //!   that follows it (`crate::allies`). Its player is told it in the asset form with no cell and no
-//!   place (OBSERVED entry.md §2), its first update with it (0x26 f1 `entry_ground`), its next
-//!   state `next.after_ms` on, its place `place_ms` on. Ours: trvd's join sends it after the
-//!   entry frame (`present`), the official before. The others whose column view holds it see it
+//!   place (OBSERVED entry.md §2), its first update with it (0x26 f1 `entry_ground`), in a frame of
+//!   their own after `WORLD_READY` and before the entry frame (OBSERVED companions-eggs §3, A1 fr 48
+//!   against LPL's 51; trvd's game connection sends them so, [`split_entry_spawn`]), its
+//!   next state `next.after_ms` on, its place `place_ms` on. The others whose column view holds it see it
 //!   (`audience: in_range`, owner question 10; OBSERVED gap-1-12 §6), in the asset form with its
 //!   place and cell, when it comes and as it comes into their view (`instance::sight::columns`);
-//!   `audience: owner` shows it to its player alone. Its item's 0x378 f1 names it at the first
-//!   rebind after the load (ours: the official entry carries it).
+//!   `audience: owner` shows it to its player alone. The entry's own entity names it in its item's
+//!   0x378 f1 ([`entry_named`]; OBSERVED entry.md §6, 20524 in C2).
 //! - **The swap.** A rebind whose companion slot holds another item (G8a's answer, near Pell): the
 //!   new NPC's spawn where the old stood, in the asset form with its cell, the old one's removal,
 //!   the new one's first update (0x26 f1 `swap_ground`), the children that changed off and on,
@@ -566,8 +568,8 @@ fn take_away(
 }
 
 /// `session`'s player joined at `now` (the join hook, after the loadout's bind): its companion's
-/// rows on, G.A.S. full at a new maximum, its follower beside it, told. Its children wait for the
-/// loadout's first rebind after its load, as the modules' effects do (`rebound`).
+/// rows on, G.A.S. full at a new maximum, its follower beside it and its children on, told; its
+/// entry names the follower ([`entry_named`]).
 pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let content = Arc::clone(instance.content());
     let Some(player) = instance.sim.players.get_mut(&session) else {
@@ -590,7 +592,56 @@ pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<
     let brought = bring(instance, session, &item, None, now);
     let mut events = brought.spawns;
     events.extend(brought.firsts);
+    let named = brought
+        .id
+        .and_then(|id| instance.sim.ents.companion_follower.get_mut(&id));
+    if let Some(follower) = named {
+        follower.named = true;
+        events.extend(put_on(instance, entity, &brought.children, now));
+    }
     events
+}
+
+/// `events` of `session`'s join split: its follower's entry spawn and first update, which its game
+/// connection sends in their own frame before the entry frame (module docs), and the rest, each in
+/// order.
+#[must_use]
+pub fn split_entry_spawn(
+    events: Vec<Outgoing>,
+    session: SessionId,
+) -> (Vec<Outgoing>, Vec<Outgoing>) {
+    let followers: Vec<EntityId> = (events.iter())
+        .filter(|out| out.to == session)
+        .filter_map(|out| match &out.event {
+            WorldEvent::Companion(CompanionEvent::Spawned {
+                follower,
+                form: Form::Entry,
+                ..
+            }) => Some(*follower),
+            _ => None,
+        })
+        .collect();
+    events.into_iter().partition(|out| {
+        let follower = match &out.event {
+            WorldEvent::Companion(
+                CompanionEvent::Spawned { follower, .. } | CompanionEvent::First { follower, .. },
+            ) => Some(follower),
+            _ => None,
+        };
+        out.to == session && follower.is_some_and(|id| followers.contains(id))
+    })
+}
+
+/// The 0x3AA slot of `session`'s companion and its follower, which its entry's item names in
+/// 0x378 f1 (module docs); `None` without one.
+#[must_use]
+pub fn entry_named(instance: &Instance, session: SessionId) -> Option<(usize, EntityId)> {
+    let player = instance.sim.players.get(&session)?;
+    let item = held(&player.inventory)?.id;
+    let followers = instance.sim.ents.companion_follower.iter();
+    let mut mine = followers.filter(|(_, f)| f.owner == session && f.item == item && f.named);
+    let (&id, _) = mine.next()?;
+    Some((slot()?, id))
 }
 
 /// `session`'s player leaves at `now`: its follower goes, told to the others shown it.
@@ -603,8 +654,7 @@ pub fn left(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
 }
 
 /// `session`'s companion after a rebind at `now` (module docs): before the answer, a swap's spawn,
-/// removal and first update and its children's changes, or at the first rebind its children put
-/// on; after it, the item's 0x378 f1.
+/// removal and first update and its children's changes; after it, the new item's 0x378 f1.
 pub(crate) fn rebound(
     instance: &mut Instance,
     session: SessionId,
@@ -623,12 +673,6 @@ pub(crate) fn rebound(
         .is_some_and(|(f, i)| f.item == i.id);
     let mut before = Vec::new();
     let new = if kept {
-        // The first rebind after the load puts its children on.
-        if let Some(follower) = follower.filter(|f| !f.named) {
-            let spawners = follower.spawners.iter();
-            let children = held_children(spawners.map(|s| (s.child.clone(), s.component)));
-            before.extend(put_on(instance, entity, &children, now));
-        }
         old
     } else {
         let was: Vec<(String, u64)> = follower.map_or_else(Vec::new, |f| {

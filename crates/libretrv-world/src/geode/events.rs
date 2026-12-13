@@ -63,3 +63,14 @@ pub enum CaveExit {
     /// Its connection ended.
     Disconnect,
 }
+
+/// Tells `event` of `session`'s player to the outbox of cave `world`, as its owner would: the
+/// guild's tests' door (G12); `false` outside a cave.
+pub fn tell_in(
+    registry: &mut crate::Registry,
+    world: libretrv_store::WorldId,
+    (session, event): (SessionId, CaveEvent),
+) -> bool {
+    let cave = registry.instance_mut(world).and_then(|i| i.geode.as_mut());
+    cave.map(|cave| cave.tell(session, event)).is_some()
+}

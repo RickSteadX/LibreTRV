@@ -18,6 +18,10 @@ pub const INVASION_COMPONENT: u64 = 0x18A;
 /// The adventure worlds' service path's end, in place of the hub's `invasion_hub` (OBSERVED).
 pub const STANDARD_INVASION: &str = "invasion_standard";
 
+/// The Shores of the Everdark's service path's end (OBSERVED: its WORLD_DATA's services list
+/// `invasion` of `invasion_shadow`).
+pub const SHADOW_INVASION: &str = "invasion_shadow";
+
 /// The hub's service path's end.
 pub const HUB_INVASION: &str = "/invasion_hub";
 
@@ -58,6 +62,14 @@ fn put_uleb(out: &mut Vec<u8>, mut value: u64) {
 pub fn will_spawn_invader(service: u64, point: [f32; 3]) -> RawMessage {
     let params = [Param::Vec3f(point)];
     net_event_message(service, WILL_SPAWN_INVADER, &params, INVASION_CONSTANT)
+}
+
+/// `WORLD_SPAWN_ENTITY` of an `invasion_explosion` in form A with its transform alone (OBSERVED:
+/// one form-A spawn with each invader, c1101b conn 8). INFERRED: its prefab's lifetime removes it,
+/// so trvd never despawns it.
+#[must_use]
+pub fn explosion_spawn(entity: u64, asset: &str, at: [f32; 3]) -> RawMessage {
+    super::entities::lone_spawn(entity, asset, at)
 }
 
 #[cfg(test)]

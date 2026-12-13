@@ -3702,6 +3702,10 @@ impl Instance {
         }
         let cleared = self.runs.cleared.contains(&origin);
         let mut chest = Prop::Chest(biome, dungeon.class);
+        // The Shadow Colosseum's: the Everdark Vault (crate::invasions).
+        if room.is_none() && crate::invasions::colosseum_of(&dungeon).is_some() {
+            chest = Prop::InvasionVault;
+        }
         // A run room's mobs in turn, else each spot's draw of the biome's (biomes.yaml).
         let mut run_mobs = None;
         if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
@@ -4251,6 +4255,7 @@ impl Instance {
             seed: u64::from(ground.world().seed),
             spawn: self.generator.spawn().to_array(),
             level: ground.world().tier.get(),
+            adventure_services: ground.recipe().realm != crate::worlds::Realm::Everdark,
             data: &self.content.data,
             search: &search,
         };
@@ -4490,6 +4495,7 @@ impl Instance {
         self.runs.cleared.insert(origin);
         self.runs.opened.extend(next);
         let mut events = Vec::new();
+        let mut offer = None;
         for (prop, at, partner) in props {
             let id = self.sim.ids.next();
             let entry = RunProp {
@@ -4501,6 +4507,10 @@ impl Instance {
             if prop == Prop::Vault {
                 self.lock_vault(id);
             }
+            if prop == Prop::InvasionVault {
+                self.lock_invasion_vault(id, origin);
+                offer = Some(at);
+            }
             debug!(world = %self.world.id, ?prop, ?at, "a dungeon's prop");
             if prop.is_portal() {
                 events.extend(self.portal_shown(id));
@@ -4508,6 +4518,9 @@ impl Instance {
                 let shown = self.prop_shown(id);
                 events.extend(shown.iter().flat_map(|event| self.to_all(event)));
             }
+        }
+        if let Some(at) = offer {
+            events.extend(self.stand_offer(origin, at));
         }
         if let Some((_, _, ended)) = quest_end {
             events.extend(ended);
@@ -4593,7 +4606,7 @@ impl Instance {
     fn unopened(&self, id: EntityId) -> bool {
         use crate::dungeon_runs::Prop;
         match self.sim.ents.prop.get(&id).map(|prop| prop.prop) {
-            Some(Prop::Vault) => {
+            Some(Prop::Vault | Prop::InvasionVault) => {
                 (self.runs.vaults.get(&id)).is_some_and(crate::locks::Vault::waits)
             }
             Some(prop) if prop.is_chest() => self.sim.takes_hits(id),

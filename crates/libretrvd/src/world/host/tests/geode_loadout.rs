@@ -180,6 +180,40 @@ fn entry_bindings(f: &mut Fixture, n: u64) -> Vec<i64> {
     bound[40..50].iter().map(int).collect()
 }
 
+/// Each 0x382 entry over its prefab of the item in 0x374 slot `slot` of session `n`'s entry: its
+/// key and name.
+fn entry_values(f: &mut Fixture, n: u64, slot: usize) -> Vec<(u64, Option<Val>)> {
+    let profile = f.host.own_profile(&mut f.store, SessionId(n)).unwrap();
+    let ids = OwnIds {
+        entity: 40 + n,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = EntityView::parse(&blob).unwrap();
+    let Some(Val::List(slots)) = entity.component(0x374).unwrap().field(0) else {
+        panic!("0x374's slots");
+    };
+    let Val::Obj(item) = &slots[slot] else {
+        panic!("a filled slot");
+    };
+    let Some(Val::Prefab { overrides, .. }) = item.get(0, 0) else {
+        panic!("over its prefab");
+    };
+    let Some((_, values)) = overrides.iter().find(|(wire, _)| *wire == 0x382) else {
+        return Vec::new();
+    };
+    let values = ComponentView::parse_delta(0x382, values)
+        .unwrap()
+        .patch(0, 0);
+    let entry = |(key, change): (u64, Change)| match change {
+        Change::Replace(Val::Obj(entry)) | Change::Update(Val::Obj(entry)) => {
+            (key, entry.get(0, 0).cloned())
+        }
+        _ => panic!("an entry"),
+    };
+    values.map_or_else(Vec::new, |p| p.entries.into_iter().map(entry).collect())
+}
+
 /// `SelectModuleForSlot (global, slot_type)` of session `n` at `now`.
 fn select(f: &mut Fixture, n: u64, (global, slot_type): (i64, i64), now: Instant) {
     let call = Call {
@@ -358,9 +392,9 @@ fn choices_are_stored_anywhere_and_bound_near_pell() {
     assert_eq!(bound[2..4], [1901, 1904]);
 }
 
-/// A bound module's upgrades are its 0x382 entries and rows on the sheet; displaced, its entries
-/// go; a Space Expander opens 49, which then binds a second reliquary; an item of no unlocker is
-/// refused; SetQuickSlot in mode 3 is told back unchanged.
+/// A bound module's upgrades are its 0x382 entries, in the entry over its prefab, and rows on the
+/// sheet; displaced, its entries go; a Space Expander opens 49, which then binds a second
+/// reliquary; an item of no unlocker is refused; SetQuickSlot in mode 3 is told back unchanged.
 #[test]
 fn bound_modules_carry_their_upgrades_and_a_space_expander_opens_slot_49() {
     let (mut f, cave) = loadout_fixture();
@@ -380,30 +414,22 @@ fn bound_modules_carry_their_upgrades_and_a_space_expander_opens_slot_49() {
         .collect();
     assert_eq!(rows, [(42, 10.0, 20), (43, 10.0, 16)]);
 
-    // The first tick after the load tells the bound hookshot's values.
-    f.moved(1, ARRIVAL);
-    f.host.think(&mut f.store, Instant::now());
-    let first = drain(&mut to_alice);
-    let changes = module_changes(&first);
-    let (_, kind, values) = changes.iter().find(|(slot, ..)| *slot == 1).unwrap();
-    assert_eq!(*kind, None);
-    let values = values.as_ref().unwrap();
-    let names: Vec<(u64, Option<Val>)> = (values.entries.iter())
-        .map(|(key, change)| {
-            let (Change::Replace(Val::Obj(entry)) | Change::Update(Val::Obj(entry))) = change
-            else {
-                panic!("an entry");
-            };
-            (*key, entry.get(0, 0).cloned())
-        })
-        .collect();
+    // The entry shows the bound hookshot's values over its prefab; the first tick after the load
+    // tells none of the items again.
     assert_eq!(
-        names,
+        entry_values(&mut f, 1, 1),
         [
             (0, Some(Val::Str("grapple_bullet_index".into()))),
             (1, Some(Val::Str("grapple_range".into())))
         ]
     );
+    assert!(
+        entry_values(&mut f, 1, 6).is_empty(),
+        "the barrier, unbound"
+    );
+    f.moved(1, ARRIVAL);
+    f.host.think(&mut f.store, Instant::now());
+    assert!(module_changes(&drain(&mut to_alice)).is_empty());
 
     // Unbound for the barrier: cleared.
     let t0 = Instant::now();

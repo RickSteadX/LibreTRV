@@ -26,9 +26,19 @@ parts:
   fall_check: 0       # FACT 0x22 f2 mask 2 cleared in type 16; OBSERVED 0, the hub 2
   conveyance: [4, 4, 4, 4]   # FACT 0xA2 f6 bit 4 in type 16 (FUN_1407710e0); OBSERVED
   # FACT 0x14 f7: the slots FUN_140670a60 locks (class abilities, flask, pet, flask effects); OBSERVED one class.
+  # Their bar items are locked (0x68 f1) where the prefab has 0x68 (OBSERVED entry.md §7.6), and off the usable bar.
   locked_slots: [1, 2, 3, 7, 11, 15, 17, 18, 19, 23, 28, 30, 31, 34, 39, 51, 52]
   loadout: {on: true, f4: false, slots: 1}   # OBSERVED 0x35C {f0 true, f4 false, f5 1}; slots G8a's later
   tier: [1, -1]       # OBSERVED 0x37C {f0 1, f1 -1} at entry; G2b moves it
+
+# What an explorer goes without in its cave, beside the bar's items at parts.locked_slots, which it neither begins
+# nor wears (FACT FUN_140670a60 locks those slots): the worn sources below (OBSERVED entry.md §7.5: the hub's class,
+# subclass, equipment and gem effects are not in a cave's 0x102). effect_visibility_dragonchaos and
+# luxion_lands/event_active need no entry: FACT their 0x1DE WorldType [10] keeps them to the hub.
+strip:
+  - class             # OBSERVED the class's own effects (shadowhunter dodge, whisper, seeker) gone
+  - equipment         # OBSERVED enemydeath_heal and enemydeath_movementspeed gone
+  - gems              # FACT FUN_140670a60 turns the gem abilities off; OBSERVED the four gem effects gone
 
 # The fixed module slot types 40-49 of 0x84 f0 (FACT exe.md §2.2 step 1; every module's 0x82 f0 is its type): each
 # binds the global slot of the item whose 0x82 is that type, in its container (OBSERVED critics 14, 44).

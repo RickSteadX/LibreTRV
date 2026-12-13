@@ -23,6 +23,11 @@
 //! delve data's, it takes the key and shows its member through at once at the answer (OBSERVED one
 //! 0x172 update, the key out of the bag, +0.22 s), and its loot is the delve's
 //! (`crate::delves::vault`), which spawns the key loot itself.
+//!
+//! The Everdark Vault the Shadow Colosseum's quest leaves (`Instance::lock_invasion_vault`,
+//! [`crate::invasions`]) is such a lock for the players in the Colosseum at its end, each of its
+//! keys opening it to its own loot item ([`Lock::loots`]; OBSERVED once, a Class Gem Key's
+//! `classgemkey_01_loot`), with no souls.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -98,6 +103,9 @@ pub struct Lock {
     pub keys: Vec<String>,
     /// The loot item.
     pub loot: String,
+    /// Each key's own loot item, by its place in `keys`, in place of `loot`: the Everdark Vault's
+    /// (FACT, `chest_shadow_animated`'s 0x172 f12); a key past its end gives `loot`.
+    pub loots: Vec<String>,
     /// Its sign's title and text (0xCE f0 and f1).
     pub sign: [String; 2],
     /// The members who may still open it (f4, its reserved list).
@@ -197,13 +205,15 @@ impl Vault {
     }
 }
 
-/// A member's opening under way: its session and entity, its key item and the interaction that
-/// uses it, its begin, how long the key channels, and whether the client ended the use.
+/// A member's opening under way: its session and entity, its key item, the loot it gives and the
+/// interaction that uses it, its begin, how long the key channels, and whether the client ended the
+/// use.
 #[derive(Debug, Clone)]
 struct Opening {
     session: SessionId,
     member: EntityId,
     key: EntityId,
+    loot: String,
     counter: i64,
     began: Instant,
     channel: Duration,
@@ -227,6 +237,19 @@ pub(crate) struct Opened {
     pub(crate) souls_per_week: u32,
     pub(crate) taken: InventoryUpdate,
     pub(crate) quick_slots: Option<serde_json::Value>,
+}
+
+impl Lock {
+    /// The loot item the key `key` gives.
+    #[must_use]
+    pub fn loot_of(&self, key: &str) -> &str {
+        let at = self
+            .keys
+            .iter()
+            .position(|taken| taken.eq_ignore_ascii_case(key));
+        let own = at.and_then(|at| self.loots.get(at));
+        own.unwrap_or(&self.loot)
+    }
 }
 
 impl Instance {
@@ -282,6 +305,47 @@ impl Instance {
             openings: Vec::new(),
             delve: true,
             rank,
+        };
+        self.runs.vaults.insert(vault, held);
+    }
+
+    /// Locks the Everdark Vault `vault`, just spawned by the Shadow Colosseum woken at `origin`,
+    /// for the players in it (module docs; [`crate::invasions`]): each key of the data's `lock`
+    /// opens it to its own loot item, its sign its prefab's, its reach and answer the tower vault's
+    /// (the same lock, OBSERVED on this vault).
+    pub(crate) fn lock_invasion_vault(&mut self, vault: EntityId, origin: [i32; 3]) {
+        let colosseum = &crate::worlds::Everdark::builtin().colosseum;
+        let prefab = self.content().prefabs.get(&colosseum.chest);
+        let sign = prefab.and_then(|prefab| prefab.sign.as_deref());
+        let first = |keys: &Vec<String>| keys.first().cloned().unwrap_or_default();
+        let sign = sign.map(|(title, text)| [first(title), first(text)]);
+        let members: Vec<(AccountId, EntityId)> = (self.players_in_dungeons(&[origin]).iter())
+            .filter_map(|session| self.sim.players.get(session))
+            .map(|player| (player.account, player.entity))
+            .collect();
+        let lock = Lock {
+            keys: colosseum.lock.iter().map(|key| key.key.clone()).collect(),
+            loots: colosseum.lock.iter().map(|key| key.loot.clone()).collect(),
+            sign: sign.unwrap_or_default(),
+            reserved: members.iter().map(|&(_, member)| member).collect(),
+            ..Lock::default()
+        };
+        let rule = &TowerData::builtin().vault;
+        let kit = VaultKit {
+            lock,
+            floor: 0,
+            difficulty: Difficulty::Normal,
+            souls: Vec::new(),
+            souls_per_week: 0,
+            reach: rule.reach,
+            answer: Duration::from_millis(rule.answer_ms),
+        };
+        let held = Vault {
+            kit,
+            members,
+            openings: Vec::new(),
+            delve: false,
+            rank: 0,
         };
         self.runs.vaults.insert(vault, held);
     }
@@ -353,10 +417,12 @@ impl Instance {
         let Some((_, vault)) = found else {
             return false;
         };
+        let loot = vault.kit.lock.loot_of(key).to_owned();
         vault.openings.push(Opening {
             session,
             member,
             key: item,
+            loot,
             counter,
             began: now,
             channel,
@@ -429,7 +495,7 @@ impl Instance {
                         owner: member,
                         account: player.account,
                         at,
-                        loot: lock.loot.clone(),
+                        loot: opening.loot.clone(),
                         floor: held.kit.floor,
                         difficulty: held.kit.difficulty,
                         souls: held.kit.souls.clone(),

@@ -168,6 +168,8 @@ pub struct Options {
     pub geode_hub: Option<libretrvd::GeodeHub>,
     /// The Geode caves' switch (`world.geode_caves`); off by default.
     pub geode_caves: bool,
+    /// The Everdark's switch (`world.everdark`); off by default.
+    pub everdark: bool,
     /// The caves' kits, as the dungeon archive gives them; none by default.
     pub cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     /// Who may log in and how; Glyph tickets when `None`.
@@ -205,6 +207,7 @@ impl Default for Options {
             telemetry_files: false,
             geode_hub: None,
             geode_caves: false,
+            everdark: false,
             cave_kits: None,
             auth: None,
             minigame_archive: None,
@@ -235,6 +238,7 @@ struct Settings {
     telemetry: Option<libretrvd::telemetry::TelemetrySettings>,
     geode_hub: Option<libretrvd::GeodeHub>,
     geode_caves: bool,
+    everdark: bool,
     cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     auth: Option<libretrvd::AuthSettings>,
     minigame_archive: Option<PathBuf>,
@@ -319,6 +323,7 @@ impl Harness {
                 telemetry,
                 geode_hub: options.geode_hub,
                 geode_caves: options.geode_caves,
+                everdark: options.everdark,
                 cave_kits: options.cave_kits,
                 auth: options.auth,
                 minigame_archive: options.minigame_archive,
@@ -394,6 +399,7 @@ impl Harness {
             builder = builder.geode_hub(geode.clone());
         }
         builder = builder.geode_caves(settings.geode_caves);
+        builder = builder.everdark(settings.everdark);
         if let Some(kits) = &settings.cave_kits {
             builder = builder.cave_kits(Arc::clone(kits));
         }

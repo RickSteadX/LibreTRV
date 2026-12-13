@@ -134,7 +134,8 @@ pub struct Objective {
     /// Its own fields, each as its token and value are written (the definition's bytes), in file
     /// order: what the state of an accepted objective copies (OBSERVED, the c1 and hub goldens).
     pub own: Vec<(u64, Vec<u8>)>,
-    /// What it names: prefabs, quest names or stations.
+    /// What it names: prefabs, quest names, stations or an `upgradepath`'s upgrade nodes (its
+    /// f1, FACT `battery_02` in the Geodian thread's step 16).
     pub targets: Vec<String>,
     /// How many it takes; 1 when the file names none.
     pub count: i64,
@@ -220,6 +221,7 @@ impl Objective {
             "itemupgrade" | "tomelevel" => (None, Some(1), None, None),
             "collectionunlock" => (Some(1), Some(4), None, None),
             "subclassequipped" => (None, Some(2), None, None),
+            "upgradepath" => (Some(1), None, None, None),
             _ => (None, None, None, None),
         };
         if let Some(at) = targets {

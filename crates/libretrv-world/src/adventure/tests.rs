@@ -64,7 +64,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 fn every_biome_grows_the_installs_blocks() {
     // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
     // material value of the surface, the soil and the stone.
-    let expected: [(Biome, [(u16, u32); 3]); 17] = [
+    let expected: [(Biome, [(u16, u32); 3]); 21] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
         (Biome::Highlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::Peaceful, [(2, 2), (1, 2), (3, 2)]),
@@ -86,6 +86,11 @@ fn every_biome_grows_the_installs_blocks() {
         // OBSERVED, the Sky Realm's islands: grass and stone of value 9, dirt of value 8.
         (Biome::RadiantIslands, [(2, 9), (1, 8), (3, 9)]),
         (Biome::RadiantBigIsland, [(2, 9), (1, 8), (3, 9)]),
+        // OBSERVED, the Everdark: everdarkgrass over its own soil (grass, dirt 1:4, dirt 1:7).
+        (Biome::ShadowStart, [(104, 0), (104, 0), (3, 0)]),
+        (Biome::Shadow, [(104, 0), (1, 4), (3, 0)]),
+        (Biome::ShadowSea, [(104, 0), (1, 7), (3, 0)]),
+        (Biome::ShadowLava, [(3, 0), (3, 0), (3, 0)]),
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
@@ -95,15 +100,16 @@ fn every_biome_grows_the_installs_blocks() {
             (cell.kind, cell.data)
         });
         assert_eq!(got, cells, "{biome}");
-        // The Sky Realm's ground takes its cells alone (adventure::sky).
-        if biome.is_sky() {
+        // The Sky Realm's ground takes its cells alone (adventure::sky), the Everdark's heights
+        // its shapes (data/everdark.yaml).
+        if biome.is_sky() || biome.is_everdark() {
             continue;
         }
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
     }
     // Land lies above the sea, the sea's floor and the Lost Isles' below it, on sand.
-    for biome in Biome::ALL {
+    for biome in Biome::ALL.into_iter().filter(|biome| !biome.is_everdark()) {
         let ground = &biome.row().ground;
         let sea = [Biome::Sea, Biome::Isles].contains(&biome);
         assert_eq!(ground.base < f64::from(SEA_LEVEL), sea, "{biome}");

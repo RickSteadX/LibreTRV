@@ -86,7 +86,7 @@ fn a_quests_end_credits_its_name_and_counters_and_its_chest_does_not_again() {
 
 /// With the install `TRV_INSTALL` names: every quest name an objective's `quest` filter names is
 /// one trvd's worlds produce (data/world_quests.yaml's assaults, the delves' boss rows, the Shadow
-/// Tower's room assaults and Titans) or one data/world_quests.yaml lists as blocked, with what it
+/// Tower's room assaults and Titans, the Everdark's Colosseum) or one data/world_quests.yaml lists as blocked, with what it
 /// waits for; no name is both, and every blocked name is the install's.
 #[test]
 fn every_quest_name_the_installs_objectives_filter_on_is_produced_or_blocked() {
@@ -115,6 +115,10 @@ fn every_quest_name_the_installs_objectives_filter_on_is_produced_or_blocked() {
         .chain(delves.iter().map(|(boss, ..)| plan::lair_entry(boss)))
         .chain(tower.floor_types.iter().map(|kind| kind.quest.clone()))
         .chain(tower.floors.iter().map(|floor| floor.set.clone()))
+        .chain([libretrv_world::worlds::Everdark::builtin()
+            .colosseum
+            .quest
+            .clone()])
         .map(|name| name.to_ascii_lowercase())
         .collect();
     let blocked: BTreeSet<String> = (world.blocked.iter())

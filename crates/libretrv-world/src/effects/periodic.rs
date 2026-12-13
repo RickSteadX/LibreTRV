@@ -238,7 +238,9 @@ impl Sim {
             Some(_) if !self.ents.brain.contains_key(&caster) => Refresh::Caster,
             _ => Refresh::Keep,
         };
+        let null = crate::geode::behaviours::null_found(self, holder, &pulse.applies, now);
         let found = match (&found.finder, pulse.shape) {
+            _ if null.is_some() => null.unwrap_or_default(),
             (Some(finder), _) => {
                 let leaves = finder::Leaves::Holder {
                     kept: pulse.keeps_holder,

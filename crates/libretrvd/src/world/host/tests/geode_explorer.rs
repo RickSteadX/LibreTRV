@@ -14,6 +14,8 @@ use libretrv_world::{BlockCatalog, ObjectCatalog};
 
 use super::*;
 use crate::world::actions::{Context, EngineAbilities, WorldClock};
+use crate::world::classes::CLASS_NUMBERS;
+use crate::world::content::{PlayerBuilder, SYNTHETIC_MARK};
 use crate::world::host::geode::{Route, explorer};
 
 /// The modules in the discovery bag, shuffled: (prefab, 0x82 slot type).
@@ -32,6 +34,11 @@ const EQUIPPED: [(&str, i64); 2] = [
 
 /// A host whose content holds the modules, and a cave b-1 it loaded.
 fn cave_fixture() -> (Fixture, WorldId) {
+    cave_fixture_with(Vec::new())
+}
+
+/// [`cave_fixture`] whose content and players' builder hold `more` items too.
+fn cave_fixture_with(more: Vec<ItemDef>) -> (Fixture, WorldId) {
     let module = |(path, slot_type): (&str, i64), category: &str| ItemDef {
         category: category.into(),
         equip: Some(Equip {
@@ -44,10 +51,12 @@ fn cave_fixture() -> (Fixture, WorldId) {
     };
     let mut items: Vec<ItemDef> = DISCOVERY.map(|m| module(m, "Discovery")).into();
     items.extend(EQUIPPED.map(|m| module(m, "Geode")));
-    items.sort_by(|a, b| a.path.cmp(&b.path));
-    let world =
-        Arc::unwrap_or_clone(tables::placeholder()).with_items(ItemCatalog::from_items(items));
-    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(world));
+    items.extend(more);
+    let catalog = ItemCatalog::from_items(items);
+    let players = PlayerBuilder::synthetic().with_items(Arc::new(catalog.clone()));
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let world = Arc::unwrap_or_clone(tables::placeholder()).with_items(catalog);
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(world));
     let new = NewWorld {
         seed: Some(7),
         ..NewWorld::new("geode_cave_b-1", WorldKind::GeodeCave)
@@ -404,4 +413,90 @@ fn gas_is_health_rescaled_published_and_its_end_is_the_caves_death() {
         take_gas(&mut f.host.registry, b, 1.0, 1, ms(2700)).is_empty(),
         "dead"
     );
+}
+
+/// Each item of the 0x194 bar of the own entity `blob`: its prefab and whether its item core's
+/// lock is set (0x68 f1 true over the prefab).
+fn bar_locks(blob: &[u8]) -> Vec<(String, bool)> {
+    let mut lock = Body::new(0x68).unwrap();
+    lock.set(1, Val::Bool(true)).unwrap();
+    let lock = (0x68, lock.encode());
+    let entity = EntityView::parse(blob).unwrap();
+    let Some(Val::List(slots)) = entity.component(0x194).unwrap().field(0) else {
+        panic!("the bar");
+    };
+    let item = |slot: &Val| match slot {
+        Val::Obj(slot) => match slot.get(0, 0) {
+            Some(Val::Prefab {
+                path, overrides, ..
+            }) => Some((path.clone(), overrides.contains(&lock))),
+            _ => None,
+        },
+        _ => None,
+    };
+    slots.iter().filter_map(item).collect()
+}
+
+/// An explorer's bar locks the slot types of its 0x14 f7: the basic attack (17), whose prefab has
+/// an item core, shows its lock, the passive (15), which has none, does not, the dodge (20) is
+/// free; neither is begun or worn, nor the class's own effects. A hub player keeps them all.
+#[test]
+fn an_explorer_goes_without_its_class_and_shows_its_bar_locked() {
+    // Every synthetic class's basic attack with an item core, its passive without (FACT, the
+    // install's ability items: all but the passive carry 0x68).
+    let ability = |stem: &str, name: &str, slot_type: i64, components: Vec<u64>| ItemDef {
+        equip: Some(Equip {
+            slot_type,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        components,
+        ..ItemDef::new(&format!("abilities/{SYNTHETIC_MARK}/{stem}/{name}"))
+    };
+    let abilities = CLASS_NUMBERS.iter().flat_map(|(_, stem)| {
+        [
+            ability(stem, "basic", 17, vec![0x62, 0x68, 0x82]),
+            ability(stem, "passive", 15, vec![0x62, 0x82]),
+        ]
+    });
+    let (mut f, cave) = cave_fixture_with(abilities.collect());
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    join_in(&mut f, cave, 1, alice);
+    f.join(2, bob, 42);
+    let shown = |locks: Vec<(String, bool)>, name: &str| {
+        let found = locks.iter().find(|(path, _)| path.ends_with(name));
+        found.map(|(_, locked)| *locked)
+    };
+
+    // The entry's bar: the basic attack locked in the cave alone.
+    let (cave_bar, hub_bar) = (
+        bar_locks(&own_entity(&mut f, 1)),
+        bar_locks(&own_entity(&mut f, 2)),
+    );
+    assert_eq!(shown(cave_bar.clone(), "/basic"), Some(true));
+    assert_eq!(shown(cave_bar.clone(), "/passive"), Some(false));
+    assert_eq!(shown(cave_bar, "ability_dodge"), Some(false));
+    assert_eq!(shown(hub_bar, "/basic"), Some(false));
+
+    // What it may begin and wears: neither, nor the class's own.
+    let usable = |f: &Fixture, n| -> Vec<String> {
+        let bar = f.host.usable_bar(SessionId(n)).unwrap();
+        bar.into_iter().map(|(path, _)| path).collect()
+    };
+    let class_items = |paths: &[String]| {
+        let class = paths
+            .iter()
+            .filter(|p| p.ends_with("/basic") || p.ends_with("/passive"));
+        class.count()
+    };
+    let (in_cave, in_hub) = (usable(&f, 1), usable(&f, 2));
+    assert_eq!((class_items(&in_cave), class_items(&in_hub)), (0, 2));
+    assert!(in_cave.iter().any(|path| path.ends_with("ability_dodge")));
+    let own = |f: &Fixture, n| {
+        let worn = f.host.worn(SessionId(n));
+        worn.iter()
+            .any(|(item, _)| *item == libretrv_world::abilities::CLASS_WORN)
+    };
+    assert_eq!((own(&f, 1), own(&f, 2)), (false, true));
 }

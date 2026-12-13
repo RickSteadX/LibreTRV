@@ -472,8 +472,9 @@ impl WorldManager {
             ),
         };
         let entry = with_services(entry, &services, world.kind);
+        // A world of a tier, or the Everdark, an adventure world of no tier.
         let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
-            || world.tier.is_some()
+            || libretrv_world::worlds::TierWorld::of_row(&world).is_some()
             || world.kind.is_club()
             || matches!(
                 world.kind,
@@ -614,6 +615,17 @@ pub(crate) fn adventure_entry(
             let mob = content.data.named(name)?;
             Some(crate::protocol::invasion_body(&mob.prefab, every))
         });
+    // The Everdark's service is its Colosseum's (libretrv_world::invasions): its golem, called
+    // every `every_ms` (ours: no capture decoded its 0x18A).
+    let everdark = tier.is_some_and(|tier| tier.realm == libretrv_world::worlds::Realm::Everdark);
+    let (kind, invasion) = if everdark {
+        let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+        let every = std::time::Duration::from_millis(colosseum.every_ms).as_secs_f64();
+        let body = crate::protocol::invasion_body(&colosseum.golem, every);
+        (crate::protocol::SHADOW_INVASION, Some(body))
+    } else {
+        (crate::protocol::STANDARD_INVASION, invasion)
+    };
     let definition = match (club, tier) {
         (Some(club), _) => crate::protocol::WorldDefinition::club(
             id,
@@ -650,7 +662,7 @@ pub(crate) fn adventure_entry(
         descriptor,
         &columns::adventure_entry(column),
         dungeon_map,
-        invasion.as_deref(),
+        invasion.as_deref().map(|body| (kind, body)),
     );
     // The prime worlds' Crystal gear service (crate::protocol::crystal_gear_entity).
     let content = shared.world_content.get();
@@ -666,7 +678,8 @@ pub(crate) fn adventure_entry(
             crate::protocol::crystal_gear_entity(id, crystal, &content.items)
         });
     }
-    if matches!(world.kind, WorldKind::SkyRealm | WorldKind::Tutorial) {
+    // The Everdark's respawn is the Sky Realm's `respawn_releasable` too (OBSERVED, c1101b).
+    if everdark || matches!(world.kind, WorldKind::SkyRealm | WorldKind::Tutorial) {
         let (_, kind) = crate::protocol::SKY_RESPAWN;
         return Arc::new(entry.with_respawn(kind, SKY_RESPAWN_RULE));
     }

@@ -495,6 +495,11 @@ async fn an_admins_world_change_waits_for_the_client_to_load_its_world() {
 
 /// The placeholder world content with a mastery whose level 1 gives the Sky Realm's power rank.
 fn sky_content() -> Arc<libretrv_world::WorldContent> {
+    rank_content(libretrv_world::worlds::SKY_LEVEL)
+}
+
+/// The placeholder world content with a mastery whose level 1 gives `level`'s power rank.
+fn rank_content(level: libretrv_world::worlds::ZoneLevel) -> Arc<libretrv_world::WorldContent> {
     let rank = MasteryReward {
         kind: reward_kind::POWER_RANK,
         power_rank_key: 1,
@@ -507,7 +512,6 @@ fn sky_content() -> Arc<libretrv_world::WorldContent> {
         cap: 1,
         ..MasteryTable::default()
     };
-    let level = libretrv_world::worlds::SKY_LEVEL;
     let power_ranks = PowerRankTable {
         rows: BTreeMap::from([(1, level.power_rank())]),
     };
@@ -601,6 +605,147 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
     follow_change(&mut player, 10, 12, libretrvd::protocol::SKY_SCENARIO).await;
     assert_eq!(player.world_id(), world);
     assert_eq!(skies(&harness).len(), 1, "one Sky Realm");
+    player.close().await;
+}
+
+/// The atlas's Shores of the Everdark item of level 12 (OBSERVED id -44), with `world.everdark`
+/// on, takes a player to the Everdark, whose `WORLD_DATA` is the official one's (OBSERVED, c1101b
+/// conn 8): its name, scenario, services and four zones, each with its biome, key, music,
+/// lighting, effects and the shadow zone's sub-biome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_atlas_everdark_item_takes_a_player_to_the_shores_of_the_everdark() {
+    let level = libretrv_world::worlds::ZoneLevel::new(12).unwrap();
+    let harness = Harness::start_with(Options {
+        world_content: Some(rank_content(level)),
+        adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
+        everdark: true,
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_806;
+    harness.allow_and_skip(glyph, "Shadowfarer").await;
+    let mut player = login(&harness, glyph).await;
+    player.join_atlas(-44, 12, true).await.unwrap();
+    let transfer =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldTransfer { .. }));
+    let expected = Event::WorldTransfer {
+        from_kind: Some(10),
+        to_kind: Some(12),
+        hub: None,
+        portal_key: "adventure2portal_shadow".to_owned(),
+    };
+    assert_eq!(transfer.await.unwrap(), expected);
+    let changed =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldChanged { .. }));
+    let Event::WorldChanged { world_kind, .. } = changed.await.unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(world_kind, Some(12));
+    player.login().await.unwrap();
+    loaded(&mut player).await;
+    // An adventure world of no tier, its level in its name.
+    let made: Vec<_> = (harness.server().worlds().into_iter())
+        .filter(|world| world.name.starts_with("everdark-12"))
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].kind, libretrv_store::WorldKind::Adventure);
+    let world = libretrvd::reading::parse_world_data(player.world_data().unwrap()).unwrap();
+    assert_eq!(
+        (
+            world.name.as_str(),
+            world.scenario_name.as_str(),
+            world.level,
+            world.requirement_level
+        ),
+        ("$ShoresOfTheEverdark", "adventure2portal_shadow", 12, 12)
+    );
+    assert_eq!(world.spawn, [64, -1, -64]);
+    let scenario = &world.scenario;
+    assert_eq!(scenario.name, "Shores of the Everdark");
+    assert_eq!(scenario.display, "$ShoresOfTheEverdark");
+    assert_eq!(
+        scenario.loot_tables,
+        [
+            "LootTable_Biome_Adventure2_Shadow",
+            "LootTable_GlobalDrops",
+            "LootTable_GlobalHarvesting"
+        ]
+    );
+    let services: Vec<(&str, &str)> = (scenario.services.iter())
+        .map(|(name, kind)| (name.as_str(), kind.as_str()))
+        .collect();
+    assert_eq!(
+        services,
+        [
+            ("respawn_controller", "respawn_releasable"),
+            ("invasion", "invasion_shadow")
+        ]
+    );
+    assert_eq!(
+        (scenario.mode, scenario.hex_size, scenario.noise_scale),
+        (12, [170.0; 2], [300.0; 2])
+    );
+    assert_eq!(
+        (scenario.jitter_factor, scenario.ring_random, scenario.f13),
+        (0.85, true, Some(false))
+    );
+    let zones: Vec<(&str, &str, i32, &str)> = (scenario.zones.iter())
+        .map(|zone| {
+            (
+                zone.name.as_str(),
+                zone.biome.as_str(),
+                zone.level,
+                zone.key.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        zones,
+        [
+            (
+                "$Objective_ForbiddenShadows",
+                "biome/adventure2/shadow/shadow_01_groundclutter",
+                12,
+                "adventure2/shadow/shadow_startingarea_groundclutter"
+            ),
+            (
+                "$Objective_ForbiddenShadows",
+                "biome/adventure2/shadow/shadow_01",
+                12,
+                "adventure2/shadow/shadow_standard_groundclutter"
+            ),
+            (
+                "$Objective_ShadowEmpty",
+                "biome/adventure2/flood/flood_ocean_02",
+                12,
+                "adventure2/shadow/shadow_empty"
+            ),
+            (
+                "$Objective_StygianSea",
+                "biome/adventure2/flood/flood_ocean_lava_01",
+                12,
+                "adventure2/shadow/shadow_sea"
+            ),
+        ]
+    );
+    for zone in &scenario.zones {
+        assert_eq!(zone.music, "Set_State_mus_biome_06");
+        assert_eq!(zone.lighting, "prefabs/zonelighting/shadow");
+        assert_eq!(zone.effects, "prefabs/zonefx/realitytearing");
+        assert_eq!(zone.clouds, "prefabs/zoneclouds/adventure2_highlands");
+    }
+    let rules: Vec<(i32, i32, i32)> = (scenario.zones.iter())
+        .map(|zone| (zone.rule.placement.mode(), zone.rule.a, zone.rule.b))
+        .collect();
+    assert_eq!(rules, [(1, -4, 0), (2, 8, 0), (2, 4, 3), (0, 16, 16)]);
+    assert_eq!(scenario.zones[0].tags, ["shadow", "startingzone"]);
+    assert_eq!(
+        scenario.zones[1].sub_biomes,
+        (vec!["biome/adventure2/shadow/shadow_flat_01".to_owned()], 2)
+    );
+    assert_eq!(scenario.zones[1].layers.len(), 5);
+    assert_eq!(scenario.zones[0].unknown, Some((1, 1.0)));
+    assert_eq!(player.column_manifest().unwrap().len(), 64);
     player.close().await;
 }
 

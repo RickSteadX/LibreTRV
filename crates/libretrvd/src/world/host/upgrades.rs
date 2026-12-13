@@ -75,7 +75,6 @@ enum Due {
 
 impl Upgrades {
     /// The upgrades done since the last call, in order (module docs).
-    #[cfg_attr(not(test), allow(dead_code, reason = "G12 empties it"))]
     pub(crate) fn take_events(&mut self) -> Vec<(SessionId, CaveEvent)> {
         std::mem::take(&mut self.events)
     }

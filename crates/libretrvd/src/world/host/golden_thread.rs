@@ -712,17 +712,23 @@ impl WorldHost {
 
     /// Grants `session`'s player the class experience of the completion of `step`, told before
     /// the completion (module docs): data/golden_thread.yaml `experience`'s amount where it names
-    /// one, else data/adventures.yaml `experience`'s lair clears at the zone level the player
-    /// stands at ([`WorldHost::adventure_zone`]).
+    /// one, else data/adventures.yaml `experience`'s fixed amount per point of field 11 of a
+    /// `per_unit` row that takes it (the Geodian Guild, the Geodian thread), else its lair clears
+    /// at the zone level the player stands at ([`WorldHost::adventure_zone`]).
     pub(super) fn step_experience(&mut self, store: &mut Store, session: SessionId, step: &str) {
         let official = ThreadData::builtin().experience_of(step);
+        let book = Arc::clone(&self.registry.content().activities);
+        let rule = libretrv_world::adventures::AdventuresData::builtin();
+        let fixed = book.get(step).and_then(|activity| {
+            let thread = book.thread_of(step).map(|(thread, _)| thread);
+            rule.fixed_of(activity, thread)
+        });
         let events = if official > 0 {
             self.registry.grant_experience(session, f64::from(official))
+        } else if let Some(fixed) = fixed {
+            self.registry.grant_experience(session, fixed)
         } else {
-            let book = &self.registry.content().activities;
-            let clears = book.get(step).and_then(|activity| {
-                libretrv_world::adventures::AdventuresData::builtin().clears_of(activity)
-            });
+            let clears = book.get(step).and_then(|activity| rule.clears_of(activity));
             let Some(clears) = clears else {
                 return;
             };

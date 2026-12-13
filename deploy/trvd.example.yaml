@@ -237,6 +237,9 @@ world:
   # The Geode caves behind the geode hub's cave portals: off, the default, while they are built.
   # Their kits come from dungeon_archive (its geode/cave_a, cave_b and cave_c folders).
   # geode_caves: false
+  # The Shores of the Everdark behind the atlas's e11 items (levels 11 and 12): off, the default.
+  # Its start pad comes from dungeon_archive (poi/spawn_pad_ruins_01).
+  # everdark: false
 
 leaderboards:
   # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official

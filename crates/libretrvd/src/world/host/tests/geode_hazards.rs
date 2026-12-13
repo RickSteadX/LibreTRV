@@ -405,11 +405,13 @@ fn a_wall_turret_clears_its_muzzle_then_shoots_and_its_cloud_takes_gas_and_nchar
     let due = due_in(&f.host.registry, cave, cell).expect("armed");
     let clock = due.duration_since(created).as_millis();
     assert_eq!(clock % 15_000, 4_000, "{clock}");
-    let first = due.duration_since(t0).as_millis() as u64;
+    // The first 20 ms tick at or after the due instant: the slot is timed on the cave's clock, so
+    // the due time from t0 has a fraction of a millisecond.
+    let first = due.duration_since(t0).as_nanos() as u64;
+    let looked = first.div_ceil(20_000_000) * 20;
 
-    let told = run(&mut f, t0, (20..=first + 35_000).step_by(20));
+    let told = run(&mut f, t0, (20..=looked + 35_000).step_by(20));
     let pos = BlockPos::new(muzzle[0], muzzle[1], muzzle[2]);
-    let looked = first.div_ceil(20) * 20;
     let cleared: Vec<(u64, u32, EntityId)> = (told.iter())
         .filter_map(|(at, event)| match event {
             WorldEvent::BlockDamaged {

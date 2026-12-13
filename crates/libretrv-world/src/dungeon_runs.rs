@@ -71,6 +71,10 @@ pub enum Prop {
     Prism,
     /// A floor's run's vault, its last room's chest ([`crate::locks`]).
     Vault,
+    /// The Everdark Vault, the Shadow Colosseum's chest ([`crate::invasions`]).
+    InvasionVault,
+    /// The tiny quest offer the Shadow Colosseum's quest leaves beside its vault.
+    Offer,
     /// A delve's device (plan §1.3): its kind here, its prefab, tier and state on the device store
     /// ([`crate::delves::devices::DelveDevice`]), its prefab not biomes.yaml's.
     Delve(crate::delves::devices::DeviceKind),
@@ -112,7 +116,7 @@ impl Prop {
     #[must_use]
     pub const fn is_reward(self) -> bool {
         self.is_chest()
-            || matches!(self, Self::Vault)
+            || matches!(self, Self::Vault | Self::InvasionVault)
             || matches!(self, Self::Delve(kind) if kind.is_reward())
     }
 
@@ -150,8 +154,9 @@ impl Prop {
             Self::Chest(..) => Some(ChestRole::Lair),
             Self::ShadowChest => Some(ChestRole::ShadowChest),
             Self::QuestChest => Some(ChestRole::QuestChest),
-            Self::Vault => Some(ChestRole::Vault),
+            Self::Vault | Self::InvasionVault => Some(ChestRole::Vault),
             Self::Completion
+            | Self::Offer
             | Self::Outside
             | Self::Teleporter
             | Self::Skulls

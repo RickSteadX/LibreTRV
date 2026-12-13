@@ -528,17 +528,11 @@ fn with_component_as(
 }
 
 /// The hub's `invasion` service as an invaded adventure world's: its path's `invasion_hub`
-/// `invasion_standard`, its 0x18A `body`; `None` (logged) when it is not the hub's form.
-fn invaded(service: &Part<ServiceEntity>, body: &[u8]) -> Option<Part<ServiceEntity>> {
+/// `kind`, its 0x18A `body`; `None` (logged) when it is not the hub's form.
+fn invaded(service: &Part<ServiceEntity>, kind: &str, body: &[u8]) -> Option<Part<ServiceEntity>> {
     let path = (libretrv_entity::EntityView::parse(&service.part.entity).ok())
         .and_then(|view| Some(view.component(0)?.body().to_vec()))
-        .and_then(|own| {
-            let (hub, standard) = (
-                crate::protocol::HUB_INVASION,
-                crate::protocol::STANDARD_INVASION,
-            );
-            renamed_path(&own, hub, standard)
-        });
+        .and_then(|own| renamed_path(&own, crate::protocol::HUB_INVASION, kind));
     let swapped = path
         .and_then(|path| with_component(service, 0, &path))
         .and_then(|swapped| with_component(&swapped, crate::protocol::INVASION_COMPONENT, body));
@@ -1713,15 +1707,16 @@ impl HubEntry {
 
     /// [`HubEntry::adventure`], with `dungeon_map`, a `worldmapdungeon` body
     /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given; and
-    /// with the hub's `invasion` service kept as the adventure worlds' (`invasion_standard`,
-    /// OBSERVED aw) with `invasion`'s 0x18A (`crate::protocol::invasion_body`), when given.
+    /// with the hub's `invasion` service kept as the world's, `invasion`'s kind in its path
+    /// (`invasion_standard`, OBSERVED aw; the Everdark's `invasion_shadow`) and its 0x18A
+    /// (`crate::protocol::invasion_body`), when given.
     #[must_use]
     pub fn adventure_with_dungeons(
         &self,
         descriptor: wire::WorldData,
         columns: &[[i32; 2]],
         dungeon_map: Option<&[u8]>,
-        invasion: Option<&[u8]>,
+        invasion: Option<(&str, &[u8])>,
     ) -> Self {
         let mut captured = Vec::new();
         let mut script: [Vec<Slot>; 3] = Default::default();
@@ -1770,7 +1765,7 @@ impl HubEntry {
                     let name = service.part.name.as_deref();
                     let invaded = invasion
                         .filter(|_| name == Some("invasion"))
-                        .and_then(|body| invaded(service, body));
+                        .and_then(|(kind, body)| invaded(service, kind, body));
                     if let Some(invaded) = invaded {
                         services.push(invaded);
                         script[PLAYER_LOADED].push(Slot::Service(services.len() - 1));

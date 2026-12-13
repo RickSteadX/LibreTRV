@@ -22,6 +22,7 @@ folders:                             # a land word (an archive path's second par
   luminopolis: neoncity              # OBSERVED: a Neon City sub-zone
   ncn: neoncity                      # as neoncity; INFERRED a Luminopolis cut
   spires: spires                     # INFERRED by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, OBSERVED)
+  shadow: shadow_01                  # OBSERVED: the Everdark's obelisk lairs and Colosseums, all in shadow_01 zones (c1101b)
 name_words:                          # a world.dungeons kit kit_biomes lacks: its biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are OBSERVED (aw: their official places, all in the Lost Isles; none in peaceful)
   [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
   [tarpit, dino], [fae, fae], [natura, fae], [dragon, dragon],
@@ -72,9 +73,11 @@ classes:                             # an archive path: its class
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
   - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6
   - {path: "shrine/*", class: none}               # ours: no known use (the spawn pads are no kits of a folder: spawn_shrines reads them)
+  - {path: "lair/shadow/shadowcollosseum", class: large}   # OBSERVED: the Everdark's Colosseum, one a shadow_01 hex (its manifest's type dungeon)
   - {path: "lair/*", class: lair}                 # OBSERVED: type 2
 left_out:                            # never drawn, placeable by name; why: owner or test
   shrine/unity: owner                # a lair holding an install blueprint whole is not cut (shrine_unity_three)
+  lair/shadow/shadowrocket: owner    # OBSERVED: none stood in the Everdark's shadow_01 (c1101b), where its folder would draw it
   lair/candy/gumballmachine: owner   # the same (fw_candy_lair_gumball, FACT 100 %)
   lair/candy/cakecandle: owner       # the same (fw_candy_lair_cake, FACT 100 %)
   lair/candy/popsicle: owner         # the same (fw_candy_lair_popsicle, FACT 99.6 %)
@@ -126,6 +129,7 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     neoncity: shrine/neoncity/spawn_pad_01
     spires: shrine/spires/spawn_pad_01
     adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
+    everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
   targets:                           # a biome zone's points of interest, its dungeon list target_<word>: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
     peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
       - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}

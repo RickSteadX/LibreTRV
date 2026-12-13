@@ -363,6 +363,7 @@ pub struct ServerBuilder {
     delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
     cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     geode_caves: bool,
+    everdark: bool,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     backups: crate::moderation::BackupPlan,
@@ -482,6 +483,7 @@ impl ServerBuilder {
             delve_rooms: None,
             cave_kits: None,
             geode_caves: false,
+            everdark: false,
             tower: None,
             adventure_stream: MapStreamSettings::default(),
             backups: crate::moderation::BackupPlan::default(),
@@ -914,6 +916,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn geode_caves(mut self, on: bool) -> Self {
         self.geode_caves = on;
+        self
+    }
+
+    /// `world.everdark`: the atlas's Shores of the Everdark items lead into the Everdark
+    /// (`crate::travel`); off by default, their joins refused as before.
+    #[must_use]
+    pub fn everdark(mut self, on: bool) -> Self {
+        self.everdark = on;
         self
     }
 
@@ -1786,6 +1796,7 @@ impl ServerBuilder {
             hub_columns: column_world.is_some(),
             map_deflate: self.map_deflate,
             world_lifetime,
+            everdark: self.everdark,
             world_idle_stop,
             calendar: Arc::clone(&self.calendar),
             minigames,
@@ -2148,6 +2159,8 @@ pub(crate) struct Shared {
     pub(crate) map_deflate: bool,
     /// How long a hub or an adventure world lives (`world.lifetime`; [`crate::travel`]).
     pub(crate) world_lifetime: Option<Duration>,
+    /// `world.everdark`: whether the atlas's Everdark items lead in ([`crate::travel`]).
+    pub(crate) everdark: bool,
     /// How long an adventure world, the Sky Realm or the lobby may stay empty before it stops
     /// (`world.idle_stop`; [`crate::travel::end_idle_worlds`]).
     pub(crate) world_idle_stop: Option<Duration>,

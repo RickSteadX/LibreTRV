@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_codec::RawMessage;
 use libretrv_store::{AccountId, Actor, Relation, Store, WorldKind};
-use libretrv_world::worlds::{TierRefusal, ZoneLevel};
+use libretrv_world::worlds::{Realm, TierRefusal, TierWorld, ZoneLevel};
 use tracing::{debug, info, warn};
 
 use crate::net::lock;
@@ -104,9 +104,17 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
     let world = &instance.world;
     match world.kind {
         WorldKind::Hub | WorldKind::Minigame => "$Hub".to_owned(),
-        WorldKind::Adventure => (world.tier.and_then(ZoneLevel::new))
-            .map_or(protocol::ADVENTURE_DISPLAY, ZoneLevel::name_key)
-            .to_owned(),
+        WorldKind::Adventure => match TierWorld::of_row(world) {
+            Some(made) if made.realm == Realm::Everdark => {
+                libretrv_world::worlds::Everdark::builtin()
+                    .scenario
+                    .display
+                    .clone()
+            }
+            _ => (world.tier.and_then(ZoneLevel::new))
+                .map_or(protocol::ADVENTURE_DISPLAY, ZoneLevel::name_key)
+                .to_owned(),
+        },
         WorldKind::TowerLobby | WorldKind::Run => protocol::TOWER_DISPLAY.to_owned(),
         WorldKind::SkyRealm => protocol::SKY_DISPLAY.to_owned(),
         // A cave shows as the geode hub until G1 names it (ours, placeholder).
@@ -139,7 +147,8 @@ fn restricted(kind: WorldKind) -> bool {
 /// The zone level whose gates a world of `instance` keeps, for the tier admission.
 fn gate_of(instance: &Instance) -> Option<ZoneLevel> {
     match instance.world.kind {
-        WorldKind::Adventure => instance.world.tier.and_then(ZoneLevel::new),
+        // A world of a tier, or the Everdark of its level.
+        WorldKind::Adventure => TierWorld::of_row(&instance.world).map(|made| made.tier),
         WorldKind::TowerLobby => Some(crate::world::content::LOBBY_LEVEL),
         WorldKind::SkyRealm => Some(libretrv_world::worlds::SKY_LEVEL),
         _ => None,

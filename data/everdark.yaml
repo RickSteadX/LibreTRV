@@ -1,0 +1,178 @@
+# Shores of the Everdark (libretrv_world::worlds::everdark; notes/geodes plan G11b): the adventure world of the atlas's
+# `e11` node, levels 11 and 12, behind the config switch world.everdark. Its scenario and zones are the official
+# WORLD_DATA's (OBSERVED, c1101b conn 8, level 12, one world); level 11 is INFERRED as the same with its own level.
+# Its ground follows each biome's own study (notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9's 2,810
+# WORLD_MAP_DATA): the shapes of `ground` (libretrv_world::adventure::shapes::shadow), the cells, plants and rocks of
+# data/biomes.yaml's rows of the four biomes, its mobs data/spawn_layers.yaml's, its bombplants data/harvest.yaml's.
+# Every value carries its source in `src`: OBSERVED, FACT, INFERRED or ours.
+
+# The levels served, each the atlas item's ZoneRankPowerRank (FACT) and its WORLD_DATA f14, f25 and each zone's f2.
+levels:
+  12: {src: "OBSERVED c1101b conn 8: f14 12, f25 12, every zone's f2 12"}
+  11: {src: "INFERRED: as 12 with 11 in f14, f25 and f2 (level 11 was never visited)"}
+
+scenario:
+  name: Shores of the Everdark                  # scenario f0
+  display: $ShoresOfTheEverdark                 # world f7 and scenario f19
+  portal_key: adventure2portal_shadow           # world f10, the atlas item's key (FACT)
+  mode: 12                                      # scenario f10 and the world kind on the wire
+  hex_size: [170, 170]                          # scenario f5 (adventure worlds 115)
+  noise_scale: [300, 300]                       # scenario f7
+  jitter: 0.85                                  # scenario f12
+  ring_random: true                             # scenario f3
+  f13: false                                    # scenario f13, meaning UNKNOWN (adventure worlds true)
+  loot: [LootTable_Biome_Adventure2_Shadow, LootTable_GlobalDrops, LootTable_GlobalHarvesting]   # scenario f1
+  # Scenario f6: the respawn and invasion services, no worldnpctags, rampage or progression.
+  services: [[respawn_controller, respawn_releasable], [invasion, invasion_shadow]]
+  spawn_field: [64, -1, -64]                    # world f15, as every adventure world of the capture holds it
+  src: "OBSERVED c1101b conn 8, the WORLD_DATA of 2,475 B decoded whole"
+
+# Where players arrive: the start hex's site's 128-block square, this far into it (OBSERVED: the spawn at
+# (-1215.5, 128, 64.5) with the start hex's site at (-1229.3, 11.4), its square's corner (-1280, 0); the type-6 map
+# record at the square's (63, 64)). The start pad stands on it (data/kits.yaml spawn_shrines `everdark_start`).
+arrival: {square: 128, at: [64.5, 64.5], src: "OBSERVED once (one world); the rule INFERRED"}
+
+# The zones in the client's order, each as WORLD_DATA holds it (OBSERVED c1101b conn 8): `place` f4 and f3 (ring, fixed
+# or weighted, and its two numbers), `role` (start: the arrival's zone; edge: the outermost ring), `biome` its ground
+# (data/biomes.yaml), `path` f1, `look` f0, f5, f6, f11, f13, f15 and f18, `dungeons` f8, `layers` f9, `tags` f17,
+# `sub_biomes` f20 and `f21`, `f22`, `f26`, `key` f24. Every zone: music Set_State_mus_biome_06, lighting shadow, fx
+# realitytearing, clouds adventure2_highlands, f14 true, f19 1.
+zones:
+  - key: adventure2/shadow/shadow_startingarea_groundclutter
+    path: biome/adventure2/shadow/shadow_01_groundclutter
+    biome: shadow_01_groundclutter
+    role: start
+    place: [fixed, -4, 0]
+    look: {objective: $Objective_ForbiddenShadows, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/shadow/shadow_target_start
+    layers: [biome/gen/adventure2/shadow/shadow_01]
+    tags: [shadow, startingzone]
+    f22: 1
+    f26: 1.0
+    outpost: everdark_start                     # its pad, data/kits.yaml spawn_shrines (ours: the key)
+    src: OBSERVED
+  - key: adventure2/shadow/shadow_standard_groundclutter
+    path: biome/adventure2/shadow/shadow_01
+    biome: shadow_01
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_ForbiddenShadows, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/shadow/shadow_target_arena
+    layers: [biome/gen/adventure2/shadow/shadow_kevin, biome/gen/adventure2/shadow/shadow_spawns_01, biome/gen/adventure2/shadow/shadow_01,
+      biome/gen/adventure2/shadow/lair_shadow_outpost, biome/gen/adventure2/shadow/lair_obelisks]
+    tags: [shadow]
+    sub_biomes: [biome/adventure2/shadow/shadow_flat_01]
+    f21: 2
+    f22: 2
+    src: OBSERVED
+  - key: adventure2/shadow/shadow_empty
+    path: biome/adventure2/flood/flood_ocean_02
+    biome: flood_ocean_02
+    role: biome
+    place: [weighted, 4, 3]
+    look: {objective: $Objective_ShadowEmpty, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x40146cff, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    layers: [biome/gen/fishingpools_water_open_levelbanded]
+    f22: 1
+    src: OBSERVED
+  - key: adventure2/shadow/shadow_sea
+    path: biome/adventure2/flood/flood_ocean_lava_01
+    biome: flood_ocean_lava_01
+    role: edge
+    place: [ring, 16, 16]
+    look: {objective: $Objective_StygianSea, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x904d19ff, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    layers: [biome/homeworld/gen/unmodifiable]
+    f22: 1
+    src: OBSERVED
+
+# The ground of each biome, one shape each (libretrv_world::adventure::shapes::shadow), fitted to its own study
+# (notes/geodes/everdark-ground.md sections 2 to 5; OBSERVED c1101b conn 9 unless marked). Keys as data/shapes/*.yaml:
+# shape, blend, soil (the exe's soil tree, `tree_offset` moving it), params. Shared by every shape: water to the sea
+# level (one fill for the whole world: every natural column under it holds water to it), and the spike trenches of the
+# two land biomes, one field across their border.
+ground:
+  shared:
+    sea_level: 90                     # OBSERVED: the water's top cell at y 90 in the sea and every pond of the land
+    # The trenches: a band about the middle of a one-octave noise of `wave` blocks (ours, the shape: long curved bands
+    # 3 to 4 wide that fork and loop, the longest 115 blocks), set into the ground `depth` blocks with `deep` of them
+    # one block deeper, a spike (kind 150 value 1, no-item bit: flags 32) on each trench floor. Shares per biome.
+    trenches: {wave: 96, deep: 0.2, spike: [150, 1]}
+    src: "OBSERVED: sea level 90 on 163,380 sea columns and 1,229 of 1,282 low shadow_01 columns; spikes 1 below the grass 63-69 %, 2 below 13-19 %"
+  rows:
+    # The start: a raised plateau, its tops 123-125 and a second flat at 107-108, never under 105 nor over 125; features
+    # 40 to 60 blocks across (autocorrelation 0.51 at 32, about 0 at 64). Grass is its soil, 4 to 11 deep (median 8).
+    shadow_01_groundclutter:
+      shape: plateau
+      blend: 18                       # OBSERVED: median 107 within 5 blocks of another zone, 119 from 18 on
+      soil: tree                      # the exe's soil tree, 4 to 12: the grass 4-11 deep, median 8 (OBSERVED)
+      params:
+        wave: 110                     # ours, the fit: steps 0/1/2 between neighbours 78/19/2 % (OBSERVED 82/17/1.5)
+        # The surface's quantiles over 25,927 natural columns 24 or more from another zone (q0/1/5/10/25/50/75/90/100).
+        heights: [[0, 105], [0.01, 107], [0.05, 107], [0.10, 109], [0.25, 115], [0.50, 122], [0.75, 124], [0.90, 125], [1, 125]]
+        trench_share: 0.032           # OBSERVED: 3.18 % of its land columns
+        src: OBSERVED
+    # shadow_01: three flats about 15 apart (93, 108, 123-124, capped at 125) joined by ramps 20 to 60 wide, one broad
+    # field over the biome (autocorrelation 0.88 at 32, 0.40 at 128). Grass one cell, then dirt 1:4 3 to 10 deep.
+    shadow_01:
+      shape: flats
+      soil: !tree_offset -1.0       # dirt 3-10 deep under the one grass cell, median 7 (OBSERVED)
+      params:
+        wave: 320                     # ours, the fit: steps 0/1/2 85/12.5/2 % (OBSERVED 84/14.5/1.3)
+        heights: [[0, 90], [0.01, 91], [0.05, 93], [0.10, 94], [0.25, 101], [0.50, 109], [0.75, 122], [0.90, 124], [0.95, 124], [1, 125]]
+        flats: [93, 108, 123]         # OBSERVED: the histogram's peaks 93, 108, 123-124
+        hold: 0.35                    # ours: how much of each step between flats stays flat
+        trench_share: 0.025           # OBSERVED: 2.48 % of its land columns
+        src: "OBSERVED: q0/1/5/10/25/50/75/90/95/100 of 76,206 natural columns; flats 15.8 / 24.1 / 31.5 %"
+    # The sea: a floor at 76 +- 3 (correlation 43) shelving from the shore (1 a block for 8 blocks, flat by 18). Grass
+    # one cell, then dirt 1:7 3 to 10 deep (median 6), then stone.
+    flood_ocean_02:
+      shape: seafloor
+      blend: 18                       # OBSERVED: the floor at 94 / 87 / 82 / 76 at 2 / 6 / 10 / 18 blocks in
+      soil: !tree_offset -1.5       # dirt median 6 (OBSERVED)
+      params:
+        wave: 90                      # ours, the fit: steps 0/1 89/11 % (OBSERVED 91/9)
+        heights: [[0, 72], [0.01, 72], [0.05, 73], [0.10, 74], [0.25, 75], [0.50, 76], [0.75, 78], [0.90, 80], [0.95, 82], [1, 84]]
+        src: "OBSERVED: 143,014 interior columns, median 76, q10/90 73/79"
+    # The lava ring: never in view (U). INFERRED, the homeworld's lava sea its nearest model: a stone floor at the
+    # sea's depth under lava to the sea level.
+    flood_ocean_lava_01:
+      shape: lava
+      blend: 18
+      soil: !tree_offset -1.5
+      params:
+        wave: 43
+        heights: [[0, 74], [0.5, 76], [1, 78]]
+        src: "INFERRED: as the sea's floor"
+
+# The Shadow Colosseum's invasion quest and the Everdark Vault (libretrv_world::invasions; notes/geodes plan G11c). The
+# Colosseum's one Cursed Skull stands at its kit's one quest spot (tag 3, FACT the archive's shadowcollosseum_base); a
+# player's interaction starts the quest `quest` (OBSERVED c1101b conn 8, the 0x2DC controller 0.1 s after a client
+# BeginOrQueueInteraction). The `invasion` service then warns of a point every `every_ms` and the invader and an
+# `explosion` come there `warning_ms` later (OBSERVED: 11 WillSpawnInvader 6.65 to 7.86 s apart, each mob and its
+# invasion_explosion 4.0 s after its warning). The quest is won once `golems` Darknik Warbots died and `survive_s`
+# passed since its start (WIKI Shadow Colosseum; OBSERVED its 0x2DC timer s1.1 60.0). Then, as a boss quest's end, the
+# vault `chest` stands at the quest's rewards point (OBSERVED (2, -8, 0) and (1, -8, 1) from the official record, which
+# is the skull's cell + (1, 0, -1) and the cell itself; trvd's rewards point, the cell + (0.5, 0, -0.5), lies between)
+# and the `offer` at `offer_at` from it (OBSERVED (2, -8, 2): 2 blocks +z of the chest), the vault locked for the
+# players in the Colosseum, each key of `lock` opening it to its own loot (FACT, the chest's 0x172 f12).
+colosseum:
+  kit: lair/shadow/shadowcollosseum
+  quest: quest_invasion_shadow                  # FACT: the install's objectives (expertise_gems_43)
+  every_ms: 6700                                # OBSERVED: 6.65 to 7.86 s, 9 in a row
+  warning_ms: 4000                              # OBSERVED: 4.0 to 4.05 s
+  reach: 12                                     # ours: the points within 12 blocks of the skull on its floor (the rule UNKNOWN)
+  # The invaders (OBSERVED c1101b conn 8: golem_shadow_noloot 3, boot_shadow_noloot_noaffix 3, boot_shadow_noloot 1,
+  # nautilus_noloot_noaffix 2, observer_noloot_noaffix 1). INFERRED waves of three (0x2DC s1.f17 moved on calls 1, 4 and
+  # 7): each wave's first a golem until `golems` came; ours the draw of the others, in turn.
+  golem: npc/golem_shadow_noloot
+  golems: 3
+  wave: 3
+  others: [npc/boot_shadow_noloot_noaffix, npc/nautilus_noloot_noaffix, npc/boot_shadow_noloot, npc/observer_noloot_noaffix]
+  survive_s: 60
+  explosion: invasion_explosion                 # FACT prefabs/invasion_explosion; OBSERVED one per invader
+  chest: gameplay/chest_shadow_animated
+  offer: gameplay/tinyquest/offer_shadow_12
+  offer_at: [0, 0, 2]
+  lock:
+    - {key: item/key/titankey_01, loot: item/key/titankey_01_loot}
+    - {key: item/key/classgemkey_01, loot: item/key/classgemkey_01_loot}
+  src: "OBSERVED c1101b conn 8 (one run) unless marked; WIKI the win; FACT the lock and the names"

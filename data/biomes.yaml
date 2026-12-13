@@ -178,6 +178,35 @@ biomes:
     dungeon_mobs: {radiant_giant: 1}                 # ours
     lots: 0.099                                      # OBSERVED: 164 lots on 9.9 % of the big island's columns (`cornerstones08`, its zone's only)
     dungeons: {lairs: [1], large: 0}   # OBSERVED: 69 of the 70 lair records in the islands' zones, 1 off the map
+  # The Shores of the Everdark (data/everdark.yaml). Its open-ground mobs are its zones' spawn layers'
+  # (data/spawn_layers.yaml); its lairs, the obelisks (lair/shadow/lair_everdark_obelisk), stand in shadow_01 alone and
+  # its Shadow Colosseum (lair/shadow/shadowcollosseum, the large class) in nearly every shadow_01 hex.
+  shadow_01_groundclutter:
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours (a mob the install's English names): no dungeon stands here (OBSERVED: no lair or Colosseum)
+    dungeon_mobs: {shadow_knight: 1}                # ours
+    lots: 0.0                                        # OBSERVED: no cornerstone lots
+    dungeons: {lairs: [1], large: 0}                 # OBSERVED: none
+  shadow_01:
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours: the obelisks' bosses are their kit's
+    dungeon_mobs: {shadow_knight: 1}                # ours
+    lots: 0.0                                        # OBSERVED: no cornerstone lots
+    # OBSERVED (c1101b conn 8, the map service's records): obelisk lairs 0/1/2/3/4 in 3/4/3/1/1 of 12 shadow_01 hexes,
+    # 1.4 a hex; a Colosseum in 11 of 12. density 1: the official count.
+    dungeons: {lairs: [3, 4, 3, 1, 1], large: 0.92, from_tier: 0, density: 1, skulls: {lair: 0, lesser: 0}}
+  flood_ocean_02:
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours: no dungeon
+    dungeon_mobs: {shadow_knight: 1}                # ours
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0}                 # OBSERVED: none in the sea
+  flood_ocean_lava_01:
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours
+    dungeon_mobs: {shadow_knight: 1}                # ours
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0}                 # ours
 props:
   chests:                                            # a dungeon boss's chest by its kit's class
     lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
@@ -608,3 +637,57 @@ worldgen:
         floor: 26                                    # OBSERVED: the lowest ground at y 26
         lot_sink: 1                                  # OBSERVED: a lot's base tops out a median 2 under the ground around it, a block deeper than the land worlds' (docs/worldgen.md section 10)
         lot_reach: 2048                              # ours: lots within this of the spawn along x and z, some 600 plots (OBSERVED 167 lots on 2.4 million columns streamed)
+  # The Shores of the Everdark's four biomes (data/everdark.yaml; notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9
+  # unless marked). Each zone shows its WORLD_DATA look (data/everdark.yaml), these looks the same. Their heights are the
+  # shapes of data/everdark.yaml's `ground`; `ground` here gives their cells: 104:0 everdarkgrass, 1:4 and 1:7 dirt, 3:0
+  # stone (FACT, the install's blocks). No ore under any (OBSERVED: 409k block columns, no ore kind), no caves (OBSERVED:
+  # stone down to the floor under every natural column).
+  shadow_01_groundclutter:
+    look: {objective: $Objective_ForbiddenShadows, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, music: Set_State_mus_biome_06,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    # Grass is its soil: 104:0 from the top 4 to 11 deep, then stone.
+    ground: {base: 120, relief: 0, wavelength: 128, surface: [104, 0], soil: [104, 0], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    # Kind 34 values 34 and 35 at 72:28 on 2.29 % of its natural columns (OBSERVED; their names INFERRED shadowbloom and
+    # shadowgrass, which is which UNKNOWN).
+    plants: [[34, 34, 0.0166], [34, 35, 0.0063]]
+    # OBSERVED: 172 rocks matched to the install's e_shadow_rock_* (28.2 per 10k land columns, a lower bound), their
+    # weights each one's count; no tree, pebbles or starting area.
+    growth: {density: 28.2, kinds: [[e_shadow_rock_mini_01, 935], [e_shadow_rock_mini_02, 771], [e_shadow_rock_mini_03, 328],
+      [e_shadow_rock_small_02, 213], [e_shadow_rock_small_01, 148], [e_shadow_rock_small_03, 148], [e_shadow_rock_med_01, 115],
+      [e_shadow_rock_small_04, 98], [e_shadow_rock_large_01, 49], [e_shadow_rock_med_02, 16]]}
+    caves: 0
+    ore: []
+  shadow_01:
+    look: {objective: $Objective_ForbiddenShadows, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, music: Set_State_mus_biome_06,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    # Grass one cell, then dirt 1:4 3 to 10 deep, then stone.
+    ground: {base: 108, relief: 0, wavelength: 128, surface: [104, 0], soil: [1, 4], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: [[34, 34, 0.0143], [34, 35, 0.0054]]   # OBSERVED: 1.97 % of its natural columns, 72:28
+    # OBSERVED: 475 rocks (27.0 per 10k land columns), their weights each one's count.
+    growth: {density: 27.0, kinds: [[e_shadow_rock_mini_01, 910], [e_shadow_rock_mini_02, 609], [e_shadow_rock_mini_03, 501],
+      [e_shadow_rock_small_02, 273], [e_shadow_rock_small_01, 148], [e_shadow_rock_small_03, 91], [e_shadow_rock_med_01, 68],
+      [e_shadow_rock_med_02, 34], [e_shadow_rock_small_04, 34], [e_shadow_rock_large_01, 23], [e_shadow_rock_large_02, 11]]}
+    caves: 0
+    ore: []
+  flood_ocean_02:
+    look: {objective: $Objective_ShadowEmpty, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x40146cff, sprite: 0, music: Set_State_mus_biome_06,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    # The sea floor: grass one cell, then dirt 1:7 3 to 10 deep, then stone (99.0 % of its interior).
+    ground: {base: 76, relief: 0, wavelength: 128, surface: [104, 0], soil: [1, 7], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []                      # OBSERVED: none on its floor
+    growth: {density: 0, kinds: []}   # OBSERVED: no rock in the sea
+    caves: 0
+    ore: []
+  flood_ocean_lava_01:
+    look: {objective: $Objective_StygianSea, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x904d19ff, sprite: 0, music: Set_State_mus_biome_06,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    # Never in view (UNKNOWN): stone under lava (INFERRED, the homeworld's lava sea).
+    ground: {base: 76, relief: 0, wavelength: 128, surface: [3, 0], soil: [3, 0], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []

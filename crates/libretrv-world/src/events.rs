@@ -1866,6 +1866,14 @@ pub enum WorldEvent {
     /// A cave companion's follower's own wire item: its spawn, its updates, and its item's NPC id
     /// ([`crate::geode::companion`], G8b).
     Companion(crate::geode::companion::CompanionEvent),
+    /// A Thumper totem's own wire item: a glow's 0x316 entry ([`crate::geode::reveal`], G10b).
+    Reveal(crate::geode::reveal::RevealEvent),
+    /// A cave critter's own wire item: a hit of its chain that dealt a player nothing
+    /// ([`crate::geode::behaviours`], G7c).
+    Critter(crate::geode::behaviours::CritterEvent),
+    /// The Shadow Colosseum's invasion quest's own wire item: a warning or an explosion
+    /// ([`crate::invasions`], G11c).
+    Invasion(crate::invasions::InvasionEvent),
 }
 
 /// An event for one session.

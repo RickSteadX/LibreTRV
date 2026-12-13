@@ -1304,6 +1304,18 @@ pub enum MobState {
     Follow,
     /// It died.
     Dead,
+    /// A cave critter runs: state 9, `escape`, its `npcmovement` at `pace` (OBSERVED gap-1-9
+    /// section 5: `00121e4eae039401ae011e1e081e`, entry 9 touched, with the 0x0E modifier).
+    Escape {
+        /// Its run pace (0x56 f21).
+        pace: f32,
+    },
+    /// A cave critter stopped running: state 1, its `npcmovement` at `pace` (OBSERVED, the
+    /// same section).
+    Calm {
+        /// Its walking pace (0x56 f12).
+        pace: f32,
+    },
 }
 
 /// The number of states in a mob's behaviour map (0x76 section 1 f0): idlewander, meleeattack,
@@ -1490,9 +1502,17 @@ fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessa
             .push_delta(&walk_slow(Some(slow)))
             .push_delta(&behaviour(wire, 6, &[2, 6], states)),
         MobState::Follow => run.push_delta(&behaviour(wire, 5, &[], states)),
+        // A critter's 0x21A has no dying state (OBSERVED gap-1-9 section 5).
+        MobState::Dead if wire == wires::WANDER_BEHAVIOUR => run.push(&brain(0, None)),
         MobState::Dead => run
             .push(&brain(0, None))
             .push_delta(&behaviour(wire, 4, &[2], states)),
+        MobState::Escape { pace } => run
+            .push_delta(&walk_slow(Some(pace)))
+            .push_delta(&behaviour(wire, 9, &[9], states)),
+        MobState::Calm { pace } => run
+            .push_delta(&walk_slow(Some(pace)))
+            .push_delta(&behaviour(wire, 1, &[], states)),
     };
     entity_update(entity, &[run.bytes()])
 }
@@ -1759,10 +1779,19 @@ pub fn vault_spawn(
         .set(1, text)
         .expect(IN_SCHEMA);
     let mut run = UpdateBuilder::new();
-    run.push(&transform(at, None, None))
-        .push(&health)
-        .push(&sign);
+    run.push(&transform(at, None, None)).push(&health);
+    // A lock with no sign of its own keeps its prefab's (the Everdark Vault's).
+    if !lock.sign[0].is_empty() {
+        run.push(&sign);
+    }
     run.push_raw(LOCK, lock_body(lock, begun, true));
+    object_spawn(entity, asset, run.bytes(), at)
+}
+
+/// `WORLD_SPAWN_ENTITY` of `asset` in form A with its transform at `at` alone.
+pub(crate) fn lone_spawn(entity: u64, asset: &str, at: [f32; 3]) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    run.push(&transform(at, None, None));
     object_spawn(entity, asset, run.bytes(), at)
 }
 
@@ -1780,8 +1809,8 @@ const INT64_ELEMENT: libretrv_content::binfab::Element =
     libretrv_content::binfab::Element::Scalar(6);
 
 /// A vault's 0x172 (FACT; OBSERVED, boom): f4 its members, f10 those opening it
-/// with their begins, f11 those through and, `whole`, f12 its keys, each giving its loot item (the
-/// client reads f0 alone). f4 goes as the official server sent it, its policy's f1 alone over the
+/// with their begins, f11 those through and, `whole`, f12 its keys, each giving its own loot item
+/// ([`Lock::loot_of`]; the client reads f0 alone). f4 goes as the official server sent it, its policy's f1 alone over the
 /// prefab's `Reserved`, written here: the schema holds no class for it, so libretrv-entity could not
 /// give an empty list its int64 element tag, which the client checks (FACT).
 pub(crate) fn lock_body(lock: &Lock, begun: &[f64], whole: bool) -> Vec<u8> {
@@ -1818,13 +1847,9 @@ pub(crate) fn lock_body(lock: &Lock, begun: &[f64], whole: bool) -> Vec<u8> {
     body.set(11, Val::List(lock.opened.iter().map(id).collect()))
         .expect(IN_SCHEMA);
     if whole {
-        let loot = Val::List(vec![Val::Str(lock.loot.clone())]);
         let key = |key: &String| {
-            Val::Obj(
-                Obj::new()
-                    .with(0, Val::Str(key.clone()))
-                    .with(1, loot.clone()),
-            )
+            let loot = Val::List(vec![Val::Str(lock.loot_of(key).to_owned())]);
+            Val::Obj(Obj::new().with(0, Val::Str(key.clone())).with(1, loot))
         };
         body.set(12, Val::List(lock.keys.iter().map(key).collect()))
             .expect(IN_SCHEMA);

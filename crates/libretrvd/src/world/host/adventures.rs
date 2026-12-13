@@ -40,6 +40,15 @@
 //! The record is written at each request, completion and end, and at the leave when play moved it
 //! since (ours: a step alone waits in memory).
 //!
+//! The Geode caves' events (`libretrv_world::geode::CaveEvent`, each cave's outbox, and the hub
+//! stations' upgrades) are read at each tick ([`WorldHost::follow_caves`]): they move the Geodian
+//! Guild's and the Geodian thread's objectives (a critter its carer tended or opened for its
+//! treasure dying a `cavecritter` kill, OBSERVED Gabbro's 15 = 11 tends + 4 treasure deaths; an
+//! entry `requestWorld Discovery`; a tool's use `interacted`, matched by the tool's prefab while
+//! the step is held; an upgrade `upgradepath`) and every Geode counter (data/metrics.yaml). The
+//! Guild's and the thread's completions pay a fixed class experience per point of field 11
+//! (data/adventures.yaml `experience.per_unit`).
+//!
 //! While a yearly event runs (data/events.yaml, data/adventures.yaml `events`), the hub stands its
 //! daily givers as the server's objects, those its entry spawns already aside, and takes them away
 //! after; every player's completions hold its gates, which the givers' visibility asks for, told at
@@ -49,18 +58,19 @@
 //! (ours: OBSERVED as one update after it), and the day's start while the player plays does so in
 //! one frame ([`WorldHost::login_crystal`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use libretrv_codec::RawMessage;
-use libretrv_content::tables::{Activities, Activity, AdventureSource};
+use libretrv_content::tables::{Activities, Activity, AdventureSource, prefab_key};
 use libretrv_entity::{UpdateBuilder, Val};
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::adventures::{Adventurer, AdventuresData, Event, Held, Refusal};
 use libretrv_world::delves::events::{DelveEvent, Part};
 use libretrv_world::delves::lair::LairPart;
 use libretrv_world::dungeon_runs::ChestRole;
+use libretrv_world::geode::{CaveEvent, stations};
 use libretrv_world::golden_thread::ThreadData;
 use libretrv_world::{EntityId, Instance, MobView, ObjectSpec, Outgoing, SessionId, WorldEvent};
 use tracing::{debug, info, warn};
@@ -85,6 +95,11 @@ pub(super) struct EventsShown {
     gates: Option<Vec<String>>,
     givers: Option<Vec<String>>,
 }
+
+/// How far each live Geode cave's outbox was read ([`WorldHost::follow_caves`]), by its world:
+/// the outbox is read, not emptied, so that its other readers still see what it told (ours).
+#[derive(Debug, Default)]
+pub(super) struct CavesRead(BTreeMap<WorldId, usize>);
 
 /// The adventure the placed giver `entity` of `source` offers ([`AdventureSource::drawn`]),
 /// drawn from its entity id: one offer for the giver's life, the same to every player and in its
@@ -419,7 +434,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`):
-    /// f9 the id held uncompleted and not hidden, else "" (OBSERVED, the reject), told at once.
+    /// f9 the id held uncompleted and not hidden, else "" (OBSERVED, the reject), told at once; a
+    /// track that changes nothing is acknowledged by nothing (OBSERVED: the client tracks its f9
+    /// again at each geode hub entry, and nothing answers).
     pub(crate) fn track_objective(&mut self, store: &mut Store, session: SessionId, id: &str) {
         let book = Arc::clone(&self.registry.content().activities);
         let Some(member) = self.members.get_mut(&session) else {
@@ -430,7 +447,11 @@ impl WorldHost {
             return;
         };
         let hidden = adventurer.hidden(&book, ThreadData::builtin(), id);
+        let before = adventurer.tracked.clone();
         adventurer.track(id, hidden);
+        if !before.is_empty() && adventurer.tracked == before {
+            return;
+        }
         let (tracked, record) = (adventurer.tracked.clone(), adventurer.clone());
         self.keep_adventures(store, account, &record);
         self.deliver_frame(
@@ -496,8 +517,12 @@ impl WorldHost {
             self.count_refused(&Refused::Store);
             return;
         }
-        let key = adventurer.get(id).map_or(id, |held| held.id.as_str());
-        let update = objectives::hidden(own, key, hidden, adventurer.held.len());
+        let book = Arc::clone(&self.registry.content().activities);
+        let held = adventurer.get(id);
+        let key = held.map_or(id, |held| held.id.as_str());
+        let kind = held.and_then(|held| definition(&book, held));
+        let kind = kind.map_or("", |definition| definition.kind);
+        let update = objectives::hidden(own, key, kind, hidden, adventurer.held.len());
         if let Some(member) = self.members.get_mut(&session) {
             member.adventurer = Some(adventurer);
         }
@@ -682,9 +707,91 @@ impl WorldHost {
         self.adventure_event(session, &event);
     }
 
+    /// What the Geode caves and the hub's stations told since the last call, each event moving
+    /// its player's objectives and counters ([`WorldHost::cave_event`]); a cave that ended is
+    /// forgotten.
+    fn follow_caves(&mut self) {
+        let mut told = Vec::new();
+        let mut read = BTreeMap::new();
+        for instance in self.registry.instances() {
+            let Some(cave) = instance.geode() else {
+                continue;
+            };
+            let events = cave.events();
+            let from = self.caves_read.0.get(&instance.id()).copied();
+            let from = from.filter(|&at| at <= events.len()).unwrap_or(0);
+            told.extend_from_slice(&events[from..]);
+            read.insert(instance.id(), events.len());
+        }
+        self.caves_read.0 = read;
+        told.extend(self.upgrades.take_events());
+        for (session, event) in told {
+            self.cave_event(session, &event);
+        }
+    }
+
+    /// `session`'s player's Geode event `event` (module docs): its counters
+    /// ([`WorldHost::count_cave`]); a cave's entry a `requestWorld` of its place, a critter it
+    /// cared for dying a kill of the critter's prefab and tags (a tend's and a treasure's; a
+    /// subdue tells none), a tool's use an interaction with the tool, an upgrade the nodes its item
+    /// holds (data/adventures.yaml `caves`).
+    fn cave_event(&mut self, session: SessionId, event: &CaveEvent) {
+        self.count_cave(session, event);
+        let names = &AdventuresData::builtin().caves;
+        match event {
+            CaveEvent::Entered { letter, .. } => {
+                let place = names.places.get(letter).map(String::as_str);
+                let kind = names.world.as_str();
+                self.adventure_event(
+                    session,
+                    &Event::Entered {
+                        kind,
+                        zone: 0,
+                        place,
+                    },
+                );
+            }
+            CaveEvent::CritterDied { species, by, .. } => {
+                let content = Arc::clone(self.registry.content());
+                let prefab = names.critter(species);
+                let tags = (content.prefabs.get(&prefab)).map_or(&[][..], |of| &of.tags[..]);
+                self.adventure_event(
+                    *by,
+                    &Event::Killed {
+                        prefab: &prefab,
+                        tags,
+                    },
+                );
+            }
+            CaveEvent::ToolUsed { prefab } => {
+                let prefab = prefab_key(prefab);
+                self.adventure_event(session, &Event::Interacted { prefab: &prefab });
+            }
+            CaveEvent::ModuleUpgraded { module: item, .. }
+            | CaveEvent::CompanionTrained { key: item, .. } => {
+                let nodes = self.held_nodes(session, item);
+                self.adventure_event(session, &Event::UpgradePath { nodes: &nodes });
+            }
+            _ => {}
+        }
+    }
+
+    /// The upgrade nodes `session`'s player's items of `prefab` hold in the Geode stations' bags.
+    fn held_nodes(&self, session: SessionId, prefab: &str) -> Vec<String> {
+        let Some(inventory) = self.registry.inventory(session) else {
+            return Vec::new();
+        };
+        let items = inventory.items().filter(|(kind, _, slot)| {
+            stations::CONTAINERS.contains(kind) && slot.item.prefab.eq_ignore_ascii_case(prefab)
+        });
+        let nodes = items.flat_map(|(_, _, slot)| slot.item.data.upgrades().iter().cloned());
+        nodes.collect()
+    }
+
     /// The store thread's timer: each member's new day (f11 told), its adventures whose time
     /// ended (gone, told), and each one met, completed (module docs).
     pub(super) fn follow_adventures(&mut self, store: &mut Store) {
+        self.follow_caves();
         self.follow_event_adventures(store);
         let now = self.registry.wall_ms(Instant::now());
         let book = Arc::clone(&self.registry.content().activities);
@@ -994,7 +1101,9 @@ impl WorldHost {
                 if !pick.gives_in(world) {
                     continue;
                 }
-                if let Some(gives) = &pick.gives {
+                // A pick of an item the content lacks gives nothing, so the claim still pays.
+                let known = |gives: &&String| content.items.get(gives).is_some();
+                if let Some(gives) = pick.gives.as_ref().filter(known) {
                     extra.push((gives.clone(), pick.count()));
                 }
                 pinatas.extend(pick.spawns.clone());

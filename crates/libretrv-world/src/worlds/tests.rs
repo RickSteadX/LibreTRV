@@ -192,21 +192,28 @@ fn a_zone_shows_its_official_template() {
     );
     // Every adventure biome its own name and colour; every land biome its own biome sprite (the
     // exe's 18 to 35), the sea the field's default. The Sky Realm's take the Radiant Ruins' name
-    // and sprite, each with its own colour (OBSERVED).
-    let adventure: Vec<Biome> = Biome::ALL.into_iter().filter(|b| !b.is_sky()).collect();
+    // and sprite, each with its own colour (OBSERVED); the Everdark's show their zones' looks
+    // (data/everdark.yaml), its land both one.
+    let adventure: Vec<Biome> = (Biome::ALL.into_iter())
+        .filter(|b| !b.is_sky() && !b.is_everdark())
+        .collect();
     let names: BTreeSet<&str> = adventure
         .iter()
         .map(|biome| biome.row().look.objective.as_str())
         .collect();
-    let colours: BTreeSet<u32> = Biome::ALL
-        .iter()
+    let colours: BTreeSet<u32> = (Biome::ALL.iter())
+        .filter(|biome| !biome.is_everdark())
         .map(|biome| biome.row().look.colour)
         .collect();
     let land = &adventure[1..];
     let sprites: BTreeSet<i32> = land.iter().map(|biome| biome.row().look.sprite).collect();
     assert_eq!(
         (names.len(), colours.len(), sprites.len()),
-        (adventure.len(), Biome::ALL.len(), land.len())
+        (
+            adventure.len(),
+            Biome::ALL.len() - Biome::EVERDARK.len(),
+            land.len()
+        )
     );
     for sky in Biome::SKY {
         let (look, radiant) = (&sky.row().look, &Biome::Radiant.row().look);

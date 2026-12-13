@@ -27,7 +27,7 @@
 //!   its begin, the completion told (OBSERVED once a use).
 //! - **Boots** ([`held_modifiers`]): the companions' 0x38A on the jump thruster scale its rate with
 //!   the upgrades' (`loadout::thrust_factor`).
-//! - Each use the engine starts pushes [`CaveEvent::ToolUsed`].
+//! - Each use the engine starts pushes [`CaveEvent::ToolUsed`], as does each omni tool begin.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -94,6 +94,8 @@ pub struct ToolsContent {
     pub harvesters: BTreeMap<String, f32>,
     /// The omni tool's hold modifiers, its 0x36A f17.
     pub omni_slow: Vec<Modifier>,
+    /// Each block finder effect (0x362, the Thumper's totem's; G10b `super::reveal`).
+    pub finders: BTreeMap<String, super::reveal::Finder>,
 }
 
 impl ToolsContent {
@@ -153,6 +155,10 @@ pub(crate) fn read_tools(install: &libretrv_content::Install) -> ToolsContent {
             tools
                 .harvesters
                 .insert(path.clone(), radius.unwrap_or_default());
+        }
+        let finder = entity.component(super::reveal::BLOCK_FINDER);
+        if let Some(finder) = finder.and_then(super::reveal::read_finder) {
+            tools.finders.insert(path.clone(), finder);
         }
         if let Some(own) = own(OMNI) {
             let held = own.get(17).and_then(Value::as_object);
@@ -356,6 +362,8 @@ fn omni_hold(instance: &mut Instance, session: SessionId, item: Option<u64>) -> 
     let (source, modifiers) = match item {
         Some(item) => {
             cave.tools.omni.insert(session, item);
+            let prefab = data().omni.prefab.clone();
+            cave.tell(session, CaveEvent::ToolUsed { prefab });
             (item, slow)
         }
         None => match cave.tools.omni.remove(&session) {

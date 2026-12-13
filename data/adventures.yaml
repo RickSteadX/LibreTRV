@@ -33,9 +33,9 @@ zone_aliases:
 progress:
   itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items (WorldHost::items_acquired), a craft's results; a completion's claim counts toward the next step, which its state carries", src: "OBSERVED: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; INFERRED loot, crafts and purchases"}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
-  npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit)", src: ours}
+  npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit); a Geode critter's death by its carer's tend or treasure, its carer's alone (`caves`; a subdue none)", src: "ours; OBSERVED the Gabbro steps in tends' and treasure deaths' frames"}
   itemfished: {hook: "a catch", src: ours}
-  interacted: {hook: "a world interaction, by the entity's prefab (a delve's device's and NPC's among them), and an item's use (a box opened or used, a key at a vault), by the item's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
+  interacted: {hook: "a world interaction, by the entity's prefab (a delve's device's and NPC's among them), and an item's use (a box opened or used, a key at a vault), by the item's, and a Geode tool's use in a cave (its first use, the omni tool's each begin), by the tool's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
   activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}
   craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: ours}
   equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "FACT: the step's f0 slot types, f1 collection types"}
@@ -46,7 +46,7 @@ progress:
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
   blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
-  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve) (Event::Entered); trvd has no Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
+  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve), a Geode cave's entry (`caves`) (Event::Entered); trvd has no Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
   objectivesetall: {hook: "its parts, all of them done completes it", src: INFERRED}
@@ -74,6 +74,7 @@ progress:
   emailoptinstatus: {hook: "world.email_opt_in, at the join and the hold (Event::EmailOptIn)", src: "ours: trvd keeps no e-mail address"}
   itemdeconstructed: {hook: "the Loot Collector's take, by the item's prefab and tags, the compost bin's aside (Event::Deconstructed)", src: ours}
   quickslotmode: {hook: "each SetMode (Event::QuickSlotMode)", src: ours}
+  upgradepath: {hook: "a Geode station's upgrade (the stations' ModuleUpgraded, CompanionTrained), by the nodes the item holds after it (Event::UpgradePath)", src: "FACT: f1 the nodes (battery_02, _03, _04 in the Geodian thread); ours: any node held meets it"}
 
 # What no trvd system raises, so that the objectives asking for it never progress in play: objective types, counters
 # (data/metrics.yaml feeds none), requestWorld worlds (`<world>` or `<world> <place>`) and the quests a quest step names;
@@ -81,17 +82,14 @@ progress:
 # the feeds and these.
 blocked:
   types:
-    upgradepath: "the Geodian's upgrade paths, of the Geode caves and Topside, which trvd does not serve"
     tinyquestinstacompleted: "Tiny Quests are not built (owner 2026-12-11)"
   metrics:
     TinyQuestsCompleted: "Tiny Quests are not built (owner 2026-12-11)"
-    ReliquaryCharged: "the Geode's reliquaries are not served"
     CommunityLeaderboardVote: "Fluxion's community vote (0x802 Vote and OnVote) is not served"
     TotalUpgrades: "the Ring Polisher's upgrade tree (its station UPGRADE_TREE) is not served"
     PVPBattleRoyaleDamage: "Bomber Royale is not served"
     PVPBattleRoyaleGamesWon: "Bomber Royale is not served"
   worlds:
-    Discovery: "the Geode caves are not served"
     Adventure adventure2portal_flood: "the Drowned world is not served"
     Adventure adventure2portal_shadow: "the Shores of the Everdark are not served"
     Adventure geode_vug: "the Geode Topside's vug is not served"
@@ -124,7 +122,9 @@ bonus:
     gives: item/pinata_clubit
     count: 9
     src: "FACT: dummy 19 : 1 club_pinata_loot_02, 9 Clubit piñatas; OBSERVED 18 piñatas in 56 grand mints"
-  item/consumable/donation/auto_adventure_complete_geodian_hub: {src: "FACT: dummy 3 : 1 reliquary_loot; not rolled"}
+  item/consumable/donation/auto_adventure_complete_geodian_hub:
+    {one_in: 4, gives: item/reliquary/adventure_rare, src: "FACT: dummy 3 : 1 reliquary_loot; ours the pick, the Rogue
+      Reliquary (FACT its language: a chance to appear as a bonus when completing Geodian Cave adventures)"}
   item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "FACT: dummy 2 : 1 topside_cache_loot; not rolled"}
   # The community donation station's two results (data/events.yaml's drive): their use puts on nothing (FACT, 0x10E with
   # no effect), so a donation is used up as it is made; the drive's own count and its contest claims are the official
@@ -200,11 +200,18 @@ events:
 # (ours). OBSERVED: aw at zone 3 (a clear 276), 552 for an auto daily (f11 1) and 2,760 for an agency adventure (f11
 # 5); aw at zone 7, 15,840 for f11 5 (a clear 1,584 there, where tuning's row is ours); na at zone 1, 1,020 for f11 5
 # (its boosted clear 102); the threads' 68 and 204 at zones 0 and 1. WIKI: the Luminopolis outposts' adventures paid
-# 10 lair clears. Left out: the club categories 2 and 3 (their f11 is club experience, club_progress) and the Geodian
-# Guild (6), whose f11 of 10 nothing observed (UNKNOWN).
+# 10 lair clears. Left out: the club categories 2 and 3 (their f11 is club experience, club_progress). A `per_unit` row
+# pays its fixed `xp` per point of field 11 instead, before the tuning's slowdown, in its categories and to its threads'
+# steps.
 experience:
   clears: 2.0
   categories: [5, 8]
+  per_unit:
+    - xp: 14688
+      categories: [6]
+      threads: [geodian_thread]
+      src: "OBSERVED: Gabbro's f11 10 paid 146,880 and each Geodian thread step's f11 1 paid 14,688 (conns 6, 14, 22);
+        INFERRED linear, and the same at every class level (one class seen)"
 
 # NPCs whose prefab holds no 0x336 that trvd makes givers of another giver prefab's adventures (trvd's world host,
 # `adventures`): the spawn carries that prefab's offer, drawn as a placed giver's, in the full form, and its accept is
@@ -229,3 +236,13 @@ login_crystal:
   - {day: friday, adventure: adv_auto_24hour_challenge_01, claim: adventurecrystal_adv_auto_24h_challenge_01_bonus_login, src: OBSERVED}
   - {day: saturday, adventure: adv_auto_24hour_dungeons_01, claim: adventurecrystal_adv_auto_24h_dungeons_01_bonus_login, src: INFERRED}
   - {day: sunday, adventure: adv_auto_24hour_magicfind_01, claim: adventurecrystal_adv_auto_24h_magicfind_01_bonus_login, src: OBSERVED}
+
+# The Geode caves' events as objectives see them (trvd's world host, `adventures`): a cave entry is a `requestWorld` of
+# `world` at its letter's place, a cared critter's death a kill of its prefab (`critters` + its species) with that
+# prefab's tags (`cavecritter`, FACT on the nine npc/discovery/critter_* prefabs).
+caves:
+  world: Discovery
+  places: {a: geode_cave_a, b: geode_cave_b, c: geode_cave_c}
+  critters: npc/discovery/critter_
+  src: "FACT: the Geodian thread's requestWorld steps (Discovery, geode_cave_a and _c) and the critter prefabs; INFERRED
+    geode_cave_b, as the portal keys"

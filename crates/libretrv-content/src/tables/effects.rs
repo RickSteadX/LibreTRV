@@ -813,6 +813,10 @@ pub struct Prefab {
     /// 0x56 f13 (default 0.4): its brain's speed share in modes 3 and 4, a back-off's negated
     /// (FACT `FUN_14077af10`, `FUN_140613240`).
     pub back_pace: Option<f32>,
+    /// 0x56 f21: its brain's speed share when it runs from a player, a `skittish`'s `escape`
+    /// (OBSERVED gap-1-9 §5: the escape update carries it as `npcmovement`); `None` where the
+    /// brain leaves it out.
+    pub run_pace: Option<f32>,
     /// 0x56 f16: its brain pushes it away from the brained creatures near it (FACT
     /// `FUN_14077b610`).
     pub crowds: bool,
@@ -1347,6 +1351,9 @@ pub struct Behaviour {
     /// Field 5 (default 1): a `minionMelee`'s or a `minionShooter`'s follow distance, its state
     /// 5's (FACT `FUN_14074de50`, `FUN_14074eb30`, `FUN_14074ed20`).
     pub follow: f32,
+    /// Field 2 when written as a 32-bit float, which `give_up` (an f64) does not read: a cave
+    /// critter's `wanderer` writes it so (`libretrv_world::geode::behaviours`).
+    pub wide: Option<f32>,
 }
 
 impl Behaviour {
@@ -1369,6 +1376,7 @@ impl Behaviour {
         give_up: 5.0,
         back_away: 0.2,
         follow: 1.0,
+        wide: None,
     };
 
     /// Whether its class is `class`, ASCII case ignored.
@@ -1416,6 +1424,7 @@ impl Behaviour {
             give_up: double(numbers, 2).unwrap_or(default.give_up),
             back_away: float(numbers, 3).unwrap_or(default.back_away),
             follow: float(numbers, 5).unwrap_or(default.follow),
+            wide: float(numbers, 2),
         }
     }
 }
@@ -1602,6 +1611,7 @@ impl Prefab {
             search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(BRAIN_SEARCH)),
             idle_pace: first_of(BRAIN).map(|object| float(&object, 12).unwrap_or(0.3)),
             back_pace: first_of(BRAIN).map(|object| float(&object, 13).unwrap_or(0.4)),
+            run_pace: first_of(BRAIN).and_then(|object| float(&object, 21)),
             crowds: first_of(BRAIN).is_some_and(|object| boolean(&object, 16, false)),
             walks_to: first_of(BRAIN).is_some_and(|object| boolean(&object, 22, true)),
             sees_to: first_of(BRAIN).is_some_and(|object| boolean(&object, 23, false)),

@@ -1,6 +1,7 @@
 //! The explorer on the wire (G2a; `libretrv_world::geode::explorer` keeps its state): `SetMode`
-//! in a cave, the own entity's explorer parts ([`dress`], for `content/built.rs`) and the frames of
-//! its events ([`frames`]).
+//! in a cave, the own entity's explorer parts ([`dress`] and [`dress_items`], for
+//! `content/built.rs`), what it goes without ([`WorldHost::stripped`]) and the frames of its
+//! events ([`frames`]).
 
 use std::collections::BTreeMap;
 
@@ -8,8 +9,9 @@ use libretrv_codec::RawMessage;
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use libretrv_world::SessionId;
 use libretrv_world::abilities::AbilityInput;
-use libretrv_world::geode::explorer::{ExplorerEvent, OwnParts, OwnUpdate};
-use tracing::error;
+use libretrv_world::geode::explorer::{ExplorerEvent, OwnParts, OwnUpdate, Stripped};
+use libretrv_world::inventory::ContainerKind;
+use tracing::{debug, error};
 
 use super::Route;
 use crate::protocol;
@@ -51,6 +53,77 @@ impl WorldHost {
         let instance = self.registry.instance(world)?;
         libretrv_world::geode::explorer::own_parts(instance, session)
     }
+
+    /// What `session`'s explorer goes without in its cave: the slot types its 0x14 f7 locks, whose
+    /// bar items it neither begins nor wears, and the worn sources it is stripped of
+    /// (`libretrv_world::geode::explorer::stripped`); `None` for a player not exploring.
+    pub(in crate::world::host) fn stripped(
+        &self,
+        session: SessionId,
+    ) -> Option<(&'static [i64], &'static [Stripped])> {
+        let world = self.registry.world_of(session)?;
+        let instance = self.registry.instance(world)?;
+        libretrv_world::geode::explorer::stripped(instance, session)
+    }
+}
+
+/// `body`, the own entity's container, with an explorer's items as its entry shows them over their
+/// prefabs: in 0x374 the bound modules' 0x82 and 0x382 (G8a, `super::loadout::module_changes`), in
+/// 0x3AA the companion's 0x378 f1 its follower (G8b, `super::companion::named`); OBSERVED entry.md
+/// §7.2 and companions-eggs §2. Any other container is left as it is.
+///
+/// # Errors
+///
+/// [`BuildError`] when a body does not fit the client's class, a bug here.
+pub(in crate::world) fn dress_items(parts: &OwnParts, body: &mut Body) -> Result<(), BuildError> {
+    let wire = body.wire();
+    let mut more: BTreeMap<usize, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
+    if wire == protocol::container_wire(ContainerKind::Discovery) {
+        for patch in &parts.modules {
+            more.insert(patch.slot, super::loadout::module_changes(patch)?);
+        }
+    } else if wire == protocol::container_wire(ContainerKind::Modules)
+        && let Some((slot, npc)) = parts.companion
+    {
+        more.insert(slot, vec![super::companion::named(npc)?]);
+    }
+    if more.is_empty() {
+        return Ok(());
+    }
+    let Some(Val::List(slots)) = body.get(0, 0) else {
+        return Ok(());
+    };
+    let mut slots = slots.clone();
+    for (at, changes) in more {
+        let Some(Val::Obj(slot)) = slots.get_mut(at) else {
+            continue;
+        };
+        match slot.get(0, 0).cloned() {
+            Some(Val::Prefab {
+                path,
+                id,
+                mut overrides,
+            }) => {
+                overrides.extend(changes);
+                slot.put(
+                    0,
+                    0,
+                    Val::Prefab {
+                        path,
+                        id,
+                        overrides,
+                    },
+                );
+            }
+            // A whole item (one no install prefab holds) is not a module.
+            _ => debug!(
+                slot = at,
+                "an explorer's item is not over its prefab; left as it is"
+            ),
+        }
+    }
+    body.set(0, Val::List(slots))?;
+    Ok(())
 }
 
 /// The body of component `wire` of an explorer's own entity with `parts` on it, its health

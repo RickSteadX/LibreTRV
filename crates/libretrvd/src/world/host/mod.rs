@@ -86,6 +86,7 @@ use libretrv_world::attack::{AttackReach, converter_tool};
 use libretrv_world::combat::MeleeReach;
 use libretrv_world::dungeons::{Kits, PieceSource};
 use libretrv_world::fishing::{self, FishInput};
+use libretrv_world::geode::explorer::Stripped;
 use libretrv_world::ground_pool::GroundPool;
 use libretrv_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
 use libretrv_world::locks::{EARNED, Souls};
@@ -1510,6 +1511,8 @@ pub(crate) struct WorldHost {
     /// The yearly events whose daily adventures the players and the hub here were last shown
     /// (`adventures`).
     events_shown: adventures::EventsShown,
+    /// How far each Geode cave's events were read (`adventures`, G12).
+    caves_read: adventures::CavesRead,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
     telemetry: Arc<crate::telemetry::Telemetry>,
@@ -1951,7 +1954,9 @@ impl WorldHost {
             let ground = (terrain.set()).and_then(ColumnSet::adventure_ground);
             let mut config = tiered.adventure.config.clone();
             let (min, max) = match world.realm {
-                Realm::Adventure | Realm::Tutorial => columns::ADVENTURE_STREAM_BOUNDS,
+                Realm::Adventure | Realm::Tutorial | Realm::Everdark => {
+                    columns::ADVENTURE_STREAM_BOUNDS
+                }
                 Realm::Sky => columns::SKY_STREAM_BOUNDS,
             };
             config.bounds = Aabb::from_corners(min, max);
@@ -2091,6 +2096,7 @@ impl WorldHost {
             pvp_open: Arc::default(),
             pvp_portal: None,
             events_shown: adventures::EventsShown::default(),
+            caves_read: adventures::CavesRead::default(),
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
             clubs: None,
@@ -2131,7 +2137,7 @@ impl WorldHost {
             if world.kind.is_club() || world.kind == WorldKind::GeodeHub {
                 continue;
             }
-            if world.tier.is_some()
+            if libretrv_world::worlds::TierWorld::of_row(&world).is_some()
                 || matches!(
                     world.kind,
                     WorldKind::TowerLobby | WorldKind::SkyRealm | WorldKind::Tutorial
@@ -2338,25 +2344,30 @@ impl WorldHost {
     /// connection is closing.
     ///
     /// The players present are built here, on the world's thread; [`WorldHost::join_deferred`]
-    /// leaves them to the caller.
+    /// leaves them to the caller. A cave explorer's follower comes first
+    /// ([`WorldHost::join_deferred`]'s entry frame).
     pub(crate) fn join(
         &mut self,
         store: &mut Store,
         join: Join,
     ) -> Result<Vec<RawMessage>, WorldError> {
-        let direct = self.join_deferred(store, join)?;
-        Ok(direct.into_iter().filter_map(Direct::build).collect())
+        let (before, direct) = self.join_deferred(store, join)?;
+        let direct = direct.into_iter().filter_map(Direct::build);
+        Ok(before.into_iter().chain(direct).collect())
     }
 
     /// [`WorldHost::join`], the players present left unbuilt ([`Direct::Arrival`]): building
     /// their entities took the world's thread about 3 ms a player (a benchmark: a join
     /// held a world of 64 for about 0.4 s), so the game connection builds them off it, before it
-    /// sends anything of its outbox.
+    /// sends anything of its outbox. First, apart, the frame its connection sends before the
+    /// entry frame: a cave explorer's follower's spawn and first update
+    /// (`libretrv_world::geode::companion::split_entry_spawn`; OBSERVED companions-eggs §3), none
+    /// in any other world.
     pub(crate) fn join_deferred(
         &mut self,
         store: &mut Store,
         join: Join,
-    ) -> Result<Vec<Direct>, WorldError> {
+    ) -> Result<(Vec<RawMessage>, Vec<Direct>), WorldError> {
         if let Some(stale) = self.session_of_account(join.account) {
             info!(
                 account = %join.account,
@@ -2462,6 +2473,8 @@ impl WorldHost {
         let titles = self.titles_at_join(store, join.account);
         self.tell_titles(join.account, &titles);
         let events = self.registry.join(store, join.world, join.session, seed)?;
+        let (follower, events) =
+            libretrv_world::geode::companion::split_entry_spawn(events, join.session);
         let claims = self.listed_claims(store, join.account, join.started);
         let now = Instant::now();
         let at = (now, self.registry.wall_ms(now));
@@ -2618,6 +2631,8 @@ impl WorldHost {
         self.send_resent(join.session);
         // Its flask's charges, before the others are shown it (`flask`).
         self.seed_flask(store, join.session);
+        let before = self.route(follower, Some(join.session));
+        let before = before.into_iter().filter_map(Direct::build).collect();
         let mut direct = self.route(events, Some(join.session));
         self.hold_grants(join.session);
         let (worn, bar) = (self.worn(join.session), self.bar(join.session));
@@ -2679,7 +2694,7 @@ impl WorldHost {
         if self.is_puppet(join.session) {
             self.pvp_joined(join.session);
         }
-        Ok(direct)
+        Ok((before, direct))
     }
 
     /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
@@ -2959,8 +2974,8 @@ impl WorldHost {
         if named.is_some_and(|item| self.begin_hold(session, item, counter, now)) {
             return;
         }
-        // An Origin Portal Potion's portal: the teleport to the world's starting point, which
-        // answers the begin (libretrv_world::town_portal).
+        // An Origin Portal Potion's portal: the teleport where it leads, the world's starting
+        // point or back to the way out, which answers the begin (libretrv_world::town_portal).
         if let Some(to) = self.registry.town_portal_to(session, subject) {
             let teleport = protocol::teleport_to(entity.0, to);
             self.deliver_frame(session, vec![teleport], Delivery::Reliable);
@@ -4457,7 +4472,9 @@ impl WorldHost {
     /// among them, each ability's prefab path and the entity id it has
     /// ([`HubEntry::usable_bar_at`]): what it may begin and wear, and what a puppet uses and shows
     /// to the others as a client's are relayed (`BeginInteraction` with that id,
-    /// [`crate::world::actions`]). `None` when it is in no world or its class has no wire number.
+    /// [`crate::world::actions`]); a cave explorer's without the items at the slot types its 0x14
+    /// f7 locks ([`WorldHost::stripped`]). `None` when it is in no world or its class has no wire
+    /// number.
     pub(crate) fn usable_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
@@ -4472,7 +4489,16 @@ impl WorldHost {
                 .with_subclasses(self.wire_subclasses(session))
         });
         let ids = self.own_ids(view.entity);
-        Some((self.entry).usable_bar_at(class, level, choices.as_ref(), &swaps, tiers, &ids))
+        let players = self.entry.players();
+        let bar = players.usable_bar_typed(class, level, choices.as_ref(), &swaps, tiers, &ids);
+        // A cave explorer's locked slot types are off (`WorldHost::stripped`).
+        let shut = self.stripped(session).map_or(&[][..], |(locked, _)| locked);
+        let open = |slot_type: Option<usize>| {
+            let slot_type = slot_type.and_then(|t| i64::try_from(t).ok());
+            !slot_type.is_some_and(|t| shut.contains(&t))
+        };
+        let bar = bar.into_iter().filter(|(_, _, slot_type)| open(*slot_type));
+        Some(bar.map(|(path, id, _)| (path, id)).collect())
     }
 
     /// The slot type at which `session`'s player's usable bar binds `path`
@@ -4752,7 +4778,9 @@ impl WorldHost {
     /// alone, every other keeping its bar, and none whose item the
     /// engine cannot run, which stays off the bar until it can.
     fn swap_ins(&self, session: SessionId) -> BTreeMap<String, Equippable> {
-        if !self.engine_class(session) {
+        // A cave explorer's gems are off (FACT `FUN_140670a60`; OBSERVED entry.md §7.6: slot 0
+        // basic_attack, not the gem's basic_attack_fast).
+        if !self.engine_class(session) || self.stripped(session).is_some() {
             return BTreeMap::new();
         }
         let abilities = &self.registry.content().abilities;
@@ -4780,7 +4808,8 @@ impl WorldHost {
     /// ([`CLASS_WORN`]), then its held progression upgrades
     /// (`progression`), then its primary club's fixture effects (`club_fixtures`), for a class in
     /// [`actions::ENGINE_CLASSES`], with its equipped food's 0x12A ([`Registry::class_food`]);
-    /// none otherwise.
+    /// none otherwise. A cave explorer goes without its bar's locked items, its gems, its
+    /// equipment and its class's own ([`WorldHost::stripped`]).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
@@ -4798,9 +4827,16 @@ impl WorldHost {
                     ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
         };
+        // A cave explorer goes without its stripped sources (`WorldHost::stripped`; OBSERVED
+        // entry.md §7.5: no class, subclass, equipment or gem effect in a cave's 0x102).
+        let strip = self.stripped(session).map_or(&[][..], |(_, strip)| strip);
+        let kept = |source| !strip.contains(&source);
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
-        let gems = self.registry.class_gems(session).into_iter();
-        let gear = self.registry.gear_worn(session).into_iter();
+        let gems = kept(Stripped::Gems).then(|| self.registry.class_gems(session));
+        let gems = gems.into_iter().flatten();
+        let gear = kept(Stripped::Equipment).then(|| self.registry.gear_worn(session));
+        let gear = gear.into_iter().flatten();
+        let class = kept(Stripped::Class).then_some((CLASS_WORN, class));
         let eats = |path: &str| {
             abilities
                 .get(path)
@@ -4812,7 +4848,7 @@ impl WorldHost {
             .chain(gear)
             .filter(|(_, path)| wears(path))
             .chain(food.filter(|(_, path)| eats(path)))
-            .chain([(CLASS_WORN, class)])
+            .chain(class)
             .chain(self.progression_worn(session))
             .chain(self.fixture_worn(session))
             .collect()

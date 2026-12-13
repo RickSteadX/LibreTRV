@@ -186,7 +186,8 @@ fn every_class_of_the_install_is_switchable() {
     // Every block names a material, and the held items name their blocks: a palette path its
     // own entry (or, for a path the palette has twice, the one with the item's material), a block
     // item beyond the palette its new entry, a seed its sprout, a fishing pool its cell; a block a
-    // sprout grows into, which carries a body, none; objects and other placeables none.
+    // sprout grows into, which carries a body, none; objects and other placeables none; a cave
+    // converter's anchor-kind block (the qubrik's anti-gravity) its bodied entry.
     for entry in content.blocks.iter() {
         assert!(
             content.blocks.material(entry.id).is_some(),
@@ -194,6 +195,10 @@ fn every_class_of_the_install_is_switchable() {
             entry.key.path
         );
     }
+    let items = libretrv_content::tables::load_placeable_items(&install).unwrap();
+    let converted =
+        libretrv_world::geode::behaviours::converted_blocks(&install, &content.prefabs, &items);
+    let converted: Vec<&str> = converted.iter().map(|(path, _)| path.as_str()).collect();
     for entry in content.blocks.iter().skip(content.blocks.palette_len()) {
         let own = content.blocks.item_block(&entry.key.path);
         let material = content.blocks.material(entry.id);
@@ -201,7 +206,8 @@ fn every_class_of_the_install_is_switchable() {
             SPROUT_KIND,
             i64::from(libretrv_world::fishing::FISHING_POOL),
         ];
-        let item = material.is_some_and(|material| items.contains(&material.block_type));
+        let item = material.is_some_and(|material| items.contains(&material.block_type))
+            || converted.contains(&entry.key.path.as_str());
         let grown = !item && content.blocks.body(entry.id).is_some();
         assert_eq!(own == Some(entry.id), !grown, "{}", entry.key.path);
     }

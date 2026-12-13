@@ -336,6 +336,9 @@ pub struct Scenario {
     pub zones: Vec<Zone>,
     /// f18: the combat mode, 0 for none (and left out).
     pub combat: i32,
+    /// f13, UNKNOWN: the Everdark's false (OBSERVED; the adventure worlds' true), left out
+    /// elsewhere.
+    pub f13: Option<bool>,
 }
 
 /// A zone: its placement and how the client shows it.
@@ -383,6 +386,9 @@ pub struct Zone {
     pub invaders: Vec<(String, Vec<String>)>,
     /// f28: its `playereffects` objects, each its effects and its f1, or none (left out).
     pub player_effects: Vec<(Vec<String>, bool)>,
+    /// f20 and f21, UNKNOWN: an official zone's sub-biomes and the number beside them (OBSERVED,
+    /// the Everdark's `shadow_01` zone), left out when it has none.
+    pub sub_biomes: (Vec<String>, i32),
 }
 
 impl Zone {
@@ -431,6 +437,7 @@ impl Zone {
             unknown: None,
             invaders: Vec::new(),
             player_effects: Vec::new(),
+            sub_biomes: (Vec::new(), 0),
         }
     }
 }
@@ -475,9 +482,11 @@ impl WorldDefinition {
                         .flat_map(|o| &o.player_effects)
                         .map(|worn| (worn.effects.clone(), worn.f1))
                         .collect(),
+                    sub_biomes: official.map_or((Vec::new(), 0), |o| (o.sub_biomes.clone(), o.f21)),
                 }
             })
             .collect();
+        let everdark = &libretrv_world::worlds::Everdark::builtin().scenario;
         let (name, scenario_name, display) = match recipe.realm {
             Realm::Adventure => (
                 format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
@@ -490,25 +499,44 @@ impl WorldDefinition {
                 TUTORIAL_SCENARIO.to_owned(),
                 ADVENTURE_DISPLAY,
             ),
+            Realm::Everdark => (
+                everdark.display.clone(),
+                everdark.portal_key.clone(),
+                everdark.display.as_str(),
+            ),
         };
         // The Sky Realm's scenario names itself, lists the global loot tables and its respawn
-        // service; the tutorial world's alike, without the holiday's table (OBSERVED both).
+        // service; the tutorial world's alike, without the holiday's table (OBSERVED both); the
+        // Everdark's its own (data/everdark.yaml, OBSERVED).
+        let strings = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let pair = |(name, kind): (&str, &str)| vec![(name.to_owned(), kind.to_owned())];
         let (own_name, tables, services) = match recipe.realm {
-            Realm::Adventure => ("", &[][..], None),
+            Realm::Adventure => (String::new(), Vec::new(), Vec::new()),
             Realm::Sky => (
-                SKY_SCENARIO_NAME,
-                &GLOBAL_LOOT_TABLES[..],
-                Some(SKY_RESPAWN),
+                SKY_SCENARIO_NAME.to_owned(),
+                strings(&GLOBAL_LOOT_TABLES),
+                pair(SKY_RESPAWN),
             ),
             Realm::Tutorial => (
-                TUTORIAL_SCENARIO_NAME,
-                &GLOBAL_LOOT_TABLES[..4],
-                Some(SKY_RESPAWN),
+                TUTORIAL_SCENARIO_NAME.to_owned(),
+                strings(&GLOBAL_LOOT_TABLES[..4]),
+                pair(SKY_RESPAWN),
+            ),
+            Realm::Everdark => (
+                everdark.name.clone(),
+                everdark.loot.clone(),
+                everdark.services.clone(),
             ),
         };
         let mode = match recipe.realm {
             Realm::Tutorial => TUTORIAL_MODE,
+            Realm::Everdark => everdark.mode,
             Realm::Adventure | Realm::Sky => ADVENTURE_MODE,
+        };
+        // The Everdark's spawn field is the data's (OBSERVED, its own column's elsewhere).
+        let spawn = match recipe.realm {
+            Realm::Everdark => everdark.spawn_field,
+            _ => [spawn[0], -1, spawn[1]],
         };
         Self {
             id,
@@ -517,16 +545,14 @@ impl WorldDefinition {
             seed: world.seed,
             cell_seeds: recipe.layout().cell_seeds,
             level,
-            spawn: [spawn[0], -1, spawn[1]],
+            spawn,
             requirement_level: level,
             club: 0,
             map: String::new(),
             scenario: Scenario {
-                name: own_name.to_owned(),
-                loot_tables: tables.iter().map(|&table| table.to_owned()).collect(),
-                services: (services.into_iter())
-                    .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
-                    .collect(),
+                name: own_name,
+                loot_tables: tables,
+                services,
                 display: display.to_owned(),
                 mode,
                 hex_size: recipe.hex_size,
@@ -535,6 +561,7 @@ impl WorldDefinition {
                 ring_random: recipe.ring_random,
                 zones,
                 combat: 0,
+                f13: (recipe.realm == Realm::Everdark).then_some(everdark.f13),
             },
         }
     }
@@ -625,6 +652,7 @@ impl WorldDefinition {
                 ring_random: false,
                 zones,
                 combat: 0,
+                f13: None,
             },
         })
     }
@@ -685,6 +713,7 @@ impl WorldDefinition {
                 ring_random: layout.ring_random,
                 zones,
                 combat: 0,
+                f13: None,
             },
         }
     }
@@ -736,6 +765,7 @@ impl WorldDefinition {
                 ring_random: true,
                 zones,
                 combat: MINIGAME_COMBAT,
+                f13: None,
             },
         }
     }
@@ -841,6 +871,9 @@ impl Scenario {
                 .collect();
             scenario.set(6, Val::List(services)).expect(IN_SCHEMA);
         }
+        if let Some(f13) = self.f13 {
+            scenario.set(13, Val::Bool(f13)).expect(IN_SCHEMA);
+        }
         if self.combat != 0 {
             scenario
                 .set(18, Val::Int(i64::from(self.combat)))
@@ -915,6 +948,13 @@ impl Zone {
         }
         if !self.clouds.is_empty() {
             zone.set(18, Val::Str(self.clouds.clone()))
+                .expect(IN_SCHEMA);
+        }
+        let (sub_biomes, f21) = &self.sub_biomes;
+        if !sub_biomes.is_empty() {
+            let paths = sub_biomes.iter().cloned().map(Val::Str).collect();
+            zone.set(20, Val::List(paths))
+                .and_then(|zone| zone.set(21, Val::Int(i64::from(*f21))))
                 .expect(IN_SCHEMA);
         }
         if let Some((f22, f26)) = self.unknown {

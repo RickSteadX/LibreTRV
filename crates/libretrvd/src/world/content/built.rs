@@ -12,7 +12,7 @@
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
 //! | 0xA2 mount state | 0 mounted, 1 slot, 2 kind, in the others' view of a player only | [`PlayerProfile::mount`], what its client last told ([`protocol::MountState`]: a copy toggles f0 itself, FACT); the own entity keeps the client's defaults |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then the passive of its active class's subclass at slot type 34 (the subclass class's file's subclass item), then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`libretrv_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it (and for a cave explorer each one at a slot type its 0x14 f7 locks whose prefab has the item core, [`PlayerBuilder::explorer_locks`]) and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then the passive of its active class's subclass at slot type 34 (the subclass class's file's subclass item), then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`libretrv_content::tables::ClassLook::abilities_at`]) |
 //!
 //! Every other component goes out at the client's defaults, an END per section; the head (0xDC)
 //! thus takes the default head, hair and eyes (FACT, symptom.md section 2). FACT behind the
@@ -223,6 +223,8 @@ pub const BAR_BASE: i64 = 400;
 /// Field 22 of the item component (0x62) of every item on the official bar: 1 (OBSERVED, every
 /// slot of the own bar at the entity's load and in every delta of the goldens); meaning UNKNOWN.
 pub const BAR_ITEM_F22: i64 = 1;
+/// The item core, whose field 1 is a bar item's lock (FACT, the bar's `FUN_14033d4d0`).
+const ITEM_CORE: u64 = 0x68;
 /// Where the blocks a new player holds are, below `prefabs/`: the Primal set, every block of the
 /// directory (seven colours in 103-457: blue, green, grey, orange, purple, red and yellow).
 pub const STARTER_BLOCKS_DIR: &str = "placeable/block/primal";
@@ -2035,6 +2037,30 @@ impl PlayerBuilder {
             .collect()
     }
 
+    /// `layout` of `profile`'s player with, for a cave explorer, the bar's items at the slot types
+    /// its 0x14 f7 locks ([`libretrv_world::geode::explorer::OwnParts::locked_slots`], FACT
+    /// `FUN_140670a60`) locked too, each whose prefab has the item core that holds the lock (FACT:
+    /// every ability item but a passive has it, [`tables::ITEM_COMPONENTS`]). OBSERVED entry.md
+    /// §7.6, the Shadow Hunter's cave bar: slots 0, 1, 9, 10 and 15 (types 17, 1, 2, 3 and the
+    /// flask's 7) locked, its passive, subclass, pet, flask effects and tome not, nor the mounts.
+    fn explorer_locks(&self, profile: &PlayerProfile, layout: &mut Layout<'_>) {
+        let Some(parts) = &profile.explorer else {
+            return;
+        };
+        let Layout { bar, locked } = layout;
+        for (slot, item, _) in bar.iter() {
+            let slot_type = item.slot_type.and_then(|t| i64::try_from(t).ok());
+            let shut = slot_type.is_some_and(|t| parts.locked_slots.contains(&t));
+            let core = self
+                .items
+                .get(&item.path)
+                .is_some_and(|def| def.has(ITEM_CORE));
+            if shut && core {
+                locked.insert(*slot);
+            }
+        }
+    }
+
     /// The id roles of the class abilities: as many as the largest class has, the first of each
     /// class's abilities taking the first.
     fn ability_roles(&self) -> usize {
@@ -2126,11 +2152,30 @@ impl PlayerBuilder {
         tiers: bool,
         ids: &OwnIds,
     ) -> Vec<(String, u64)> {
+        let bar = self.usable_bar_typed(class, level, choices, swaps, tiers, ids);
+        bar.into_iter().map(|(path, id, _)| (path, id)).collect()
+    }
+
+    /// [`PlayerBuilder::usable_bar_at`] with each item's slot type, its 0x82 f0 (a cave explorer's
+    /// locks go by it, `host::WorldHost::usable_bar`).
+    #[must_use]
+    pub fn usable_bar_typed(
+        &self,
+        class: i64,
+        level: u64,
+        choices: Option<&PlayerProfile>,
+        swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
+        ids: &OwnIds,
+    ) -> Vec<(String, u64, Option<usize>)> {
         let chosen = self.chosen(choices);
         let Layout { bar, locked } = self.layout(class, level, chosen, swaps, tiers, ids);
         bar.into_iter()
             .filter(|(slot, _, _)| !locked.contains(slot))
-            .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
+            .map(|(_, item, id)| {
+                let id = u64::try_from(id).unwrap_or(0);
+                (item.path.clone(), id, item.slot_type)
+            })
             .collect()
     }
 
@@ -2333,7 +2378,7 @@ impl PlayerBuilder {
         health: f64,
     ) -> Result<Vec<u8>, BuildError> {
         let id = i64::try_from(ids.entity).unwrap_or(i64::MAX);
-        let layout = self.layout(
+        let mut layout = self.layout(
             profile.active_class,
             profile.level(),
             self.chosen(Some(profile)),
@@ -2341,6 +2386,7 @@ impl PlayerBuilder {
             profile.tiers,
             ids,
         );
+        self.explorer_locks(profile, &mut layout);
         let mut by_class: BTreeMap<u64, Body> = self
             .class_bodies(profile, &layout)?
             .into_iter()
@@ -2363,7 +2409,12 @@ impl PlayerBuilder {
                 if container.kind() == ContainerKind::Class {
                     entity.push(&self.class_inventory(profile, container)?);
                 } else {
-                    entity.push(&protocol::container_body(container, &self.items)?);
+                    let mut body = protocol::container_body(container, &self.items)?;
+                    // A cave explorer's bound modules and companion as its entry shows them.
+                    if let Some(parts) = &profile.explorer {
+                        explorer::dress_items(parts, &mut body)?;
+                    }
+                    entity.push(&body);
                 }
                 continue;
             }
@@ -2720,7 +2771,7 @@ impl PlayerBuilder {
     ) -> Result<Changes, PlayerBuilderError> {
         let class = after.active_class;
         let switched = before.active_class != class;
-        let old = self.layout(
+        let mut old = self.layout(
             before.active_class,
             before.level(),
             self.chosen(Some(before)),
@@ -2728,7 +2779,7 @@ impl PlayerBuilder {
             before.tiers,
             before_ids,
         );
-        let new = self.layout(
+        let mut new = self.layout(
             class,
             after.level(),
             self.chosen(Some(after)),
@@ -2736,6 +2787,8 @@ impl PlayerBuilder {
             after.tiers,
             after_ids,
         );
+        self.explorer_locks(before, &mut old);
+        self.explorer_locks(after, &mut new);
         let mut changes = Changes::default();
         let progress = class_progress(after)?.encode();
         if class_progress(before)?.encode() != progress {
@@ -2783,7 +2836,7 @@ impl PlayerBuilder {
                     let locked = new.locked.contains(&index);
                     let mut seen = Vec::new();
                     if *was_locked != locked {
-                        seen.push((0x68, item_lock(locked)?));
+                        seen.push((ITEM_CORE, item_lock(locked)?));
                     }
                     let mut own = seen.clone();
                     let plays = now.as_ref().and_then(|now| now.3);
@@ -3622,7 +3675,8 @@ fn slot_type(prefab: &[u8]) -> Option<usize> {
 /// each item with its entity id.
 struct Layout<'a> {
     bar: Vec<(usize, &'a Equippable, i64)>,
-    /// The slots whose ability the level has not unlocked.
+    /// The slots whose ability the level has not unlocked, and a cave explorer's locked ones
+    /// ([`PlayerBuilder::explorer_locks`]).
     locked: BTreeSet<usize>,
 }
 
@@ -3673,7 +3727,7 @@ fn slot(
 ) -> Result<Val, BuildError> {
     let mut overrides = vec![(0x62, item_field_22()?)];
     if locked {
-        overrides.push((0x68, item_lock(true)?));
+        overrides.push((ITEM_CORE, item_lock(true)?));
     }
     if item.slot_type == Some(EMBLEM_SLOT_TYPES[1]) {
         let mut equip = Body::new(0x82)?;
@@ -3740,7 +3794,7 @@ fn form_throw(throw: &tables::Thrower) -> Result<Vec<u8>, BuildError> {
 
 /// The item core (0x68) with field 1, the lock, alone: `locked` or not.
 fn item_lock(locked: bool) -> Result<Vec<u8>, BuildError> {
-    let mut body = Body::new(0x68)?;
+    let mut body = Body::new(ITEM_CORE)?;
     body.set(1, Val::Bool(locked))?;
     Ok(body.encode())
 }

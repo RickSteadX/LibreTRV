@@ -27,8 +27,10 @@ use crate::adventure::BiomeGround;
 use crate::adventure::decorations::{Growth, Plant};
 use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule};
 
+pub mod everdark;
 pub mod official;
 
+pub use everdark::Everdark;
 pub use official::OfficialZone;
 
 /// A zone level: the tier of an adventure world, 0 (Novice) to 15 (Uber 12).
@@ -224,6 +226,10 @@ pub const BIOME_WORDS: &[(&str, &str)] = &[
     ("flood_undead", "undead"),
     ("flood_fae", "fae"),
     ("flood_isletreasure", "pirate"),
+    ("shadow_01", "shadow_01"),
+    ("shadow_01_groundclutter", "shadow_01_groundclutter"),
+    ("flood_ocean_02", "flood_ocean_02"),
+    ("flood_ocean_lava_01", "flood_ocean_lava_01"),
 ];
 
 /// The family word of the official biome path `path` ([`BIOME_WORDS`], the longest prefix of its
@@ -289,11 +295,26 @@ pub enum Biome {
     /// The Sky Realm's big island, `biome/radiant_bigisland` (OBSERVED, as [`Biome::RadiantIslands`]).
     #[serde(rename = "radiant_bigisland")]
     RadiantBigIsland,
+    /// The Shores of the Everdark's starting plateau, `biome/adventure2/shadow/shadow_01_groundclutter`
+    /// (OBSERVED, c1101b; data/everdark.yaml): only its recipe holds it ([`Recipe::everdark`]).
+    #[serde(rename = "shadow_01_groundclutter")]
+    ShadowStart,
+    /// The Everdark's land of three flats, `biome/adventure2/shadow/shadow_01` (as
+    /// [`Biome::ShadowStart`]).
+    #[serde(rename = "shadow_01")]
+    Shadow,
+    /// The Everdark's sea, `biome/adventure2/flood/flood_ocean_02` (as [`Biome::ShadowStart`]).
+    #[serde(rename = "flood_ocean_02")]
+    ShadowSea,
+    /// The Everdark's lava ring, `biome/adventure2/flood/flood_ocean_lava_01` (as
+    /// [`Biome::ShadowStart`]; never in a capture's view).
+    #[serde(rename = "flood_ocean_lava_01")]
+    ShadowLava,
 }
 
 impl Biome {
     /// Every biome.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::Sea,
         Self::Highlands,
         Self::Peaceful,
@@ -311,7 +332,25 @@ impl Biome {
         Self::NeonCity,
         Self::RadiantIslands,
         Self::RadiantBigIsland,
+        Self::ShadowStart,
+        Self::Shadow,
+        Self::ShadowSea,
+        Self::ShadowLava,
     ];
+
+    /// The Shores of the Everdark's biomes, which only its recipe holds ([`Recipe::everdark`]).
+    pub const EVERDARK: [Self; 4] = [
+        Self::ShadowStart,
+        Self::Shadow,
+        Self::ShadowSea,
+        Self::ShadowLava,
+    ];
+
+    /// Whether it is one of the Everdark's biomes ([`Biome::EVERDARK`]).
+    #[must_use]
+    pub fn is_everdark(self) -> bool {
+        Self::EVERDARK.contains(&self)
+    }
 
     /// The Sky Realm's biomes, which only its recipe holds ([`Recipe::sky`]).
     pub const SKY: [Self; 2] = [Self::RadiantIslands, Self::RadiantBigIsland];
@@ -344,6 +383,10 @@ impl Biome {
             Self::NeonCity => "neoncity",
             Self::RadiantIslands => "radiant01",
             Self::RadiantBigIsland => "radiant_bigisland",
+            Self::ShadowStart => "shadow_01_groundclutter",
+            Self::Shadow => "shadow_01",
+            Self::ShadowSea => "flood_ocean_02",
+            Self::ShadowLava => "flood_ocean_lava_01",
         }
     }
 
@@ -1060,6 +1103,9 @@ impl Recipe {
     /// origin.
     #[must_use]
     pub fn spawn_hex(&self, seed: u32) -> Hex {
+        if self.realm == Realm::Everdark {
+            return self.fixed_start().unwrap_or(Hex::ORIGIN);
+        }
         let Some(ring) = self.arrival_ring.filter(|_| self.realm == Realm::Adventure) else {
             return Hex::ORIGIN;
         };
@@ -1086,6 +1132,7 @@ impl Recipe {
             Realm::Adventure => self.spawn_hex(seed).centre(self.hex_size),
             Realm::Sky => SKY_SPAWN,
             Realm::Tutorial => TUTORIAL_SPAWN,
+            Realm::Everdark => self.everdark_spawn(seed),
         }
     }
 
@@ -1103,6 +1150,7 @@ impl Recipe {
         match self.realm {
             Realm::Sky => return self.validate_sky(),
             Realm::Tutorial => return self.validate_tutorial(),
+            Realm::Everdark => return self.validate_everdark(),
             Realm::Adventure => {}
         }
         let positive = |v: f32| v.is_finite() && v > 0.0;
@@ -1221,6 +1269,9 @@ pub enum Realm {
     /// The tutorial world: land and sea around the start village, the official world's layout
     /// ([`Recipe::tutorial`]).
     Tutorial,
+    /// The Shores of the Everdark: the official world's layout and zones at its level
+    /// ([`Recipe::everdark`]).
+    Everdark,
 }
 
 /// The newest version of the tutorial world's recipe.
@@ -1281,6 +1332,9 @@ pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
             two_levels: biome.row().two_levels,
             invaders: Vec::new(),
             player_effects: Vec::new(),
+            sub_biomes: Vec::new(),
+            f21: 0,
+            outpost_word: None,
         }
     };
     [
@@ -1549,6 +1603,107 @@ impl Recipe {
     }
 }
 
+/// The newest version of the Everdark's recipe. The store keeps none for it (an Everdark world is
+/// an adventure world without a tier, its level in its name, [`everdark::level_of_name`]): a new
+/// version must still make the worlds of this one.
+pub const EVERDARK_RECIPE_VERSION: u32 = 1;
+
+impl Recipe {
+    /// The Everdark's recipe of `version` at `level` (data/everdark.yaml, OBSERVED at 12): its
+    /// grid and its four zones, each at the level.
+    ///
+    /// # Errors
+    ///
+    /// [`RecipeError::UnknownVersion`] for a version or a level the data does not serve.
+    pub fn everdark(level: ZoneLevel, version: u32) -> Result<Self, RecipeError> {
+        let data = Everdark::builtin();
+        if version != EVERDARK_RECIPE_VERSION || !data.serves(level) {
+            return Err(RecipeError::UnknownVersion {
+                tier: level,
+                version,
+            });
+        }
+        let scenario = &data.scenario;
+        let zones = data.zones.iter().map(|(zone, rule, role)| {
+            let tags: Vec<&'static str> = zone.tags.iter().map(String::as_str).collect();
+            let name = zone.look.objective.as_str();
+            ZoneRecipe::new((*role, *rule, zone.biome), name, &tags, level, Some(zone))
+        });
+        Ok(Self {
+            realm: Realm::Everdark,
+            version,
+            tier: level,
+            hex_size: scenario.hex_size,
+            jitter_factor: scenario.jitter,
+            noise_scale: scenario.noise_scale,
+            ring_random: scenario.ring_random,
+            zones: zones.collect(),
+            arrival_ring: None,
+            cell_seeds: CellSeeds::Integer,
+        })
+    }
+
+    /// The hex of its fixed starting zone, if it has one.
+    fn fixed_start(&self) -> Option<Hex> {
+        (self.zones.iter())
+            .find(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
+            .map(|zone| Hex::new(zone.rule.a, zone.rule.b))
+    }
+
+    /// Where players arrive in the Everdark of `seed`: data/everdark.yaml's `arrival` into the
+    /// 128-block square of its start hex's site (OBSERVED once).
+    fn everdark_spawn(&self, seed: u32) -> [f32; 2] {
+        let arrival = &Everdark::builtin().arrival;
+        let layout = ZoneLayout::new(&self.layout(), seed);
+        let site = layout.site(self.fixed_start().unwrap_or(Hex::ORIGIN));
+        // Sites lie well within an i32's blocks; the square's corner is a whole number.
+        let square = arrival.square as f32;
+        let corner = |v: f32| (v / square).floor() * square;
+        [
+            corner(site[0]) + arrival.at[0],
+            corner(site[1]) + arrival.at[1],
+        ]
+    }
+
+    /// [`Recipe::validate`] of the Everdark: a positive grid; one fixed zone, the start; one ring
+    /// zone, the edge; weighted zones of positive weights; names, lightings and weathers of their
+    /// kinds, at the recipe's level.
+    fn validate_everdark(&self) -> Result<(), RecipeError> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let grid = self.hex_size.into_iter().chain(self.noise_scale);
+        if !grid.into_iter().all(positive) || !positive(self.jitter_factor) {
+            return Err(RecipeError::Grid);
+        }
+        let (mut start, mut edge) = (0, 0);
+        for (index, zone) in self.zones.iter().enumerate() {
+            match (zone.rule.placement, zone.role) {
+                (Placement::Fixed, ZoneRole::Start) => start += 1,
+                (Placement::Ring, ZoneRole::Edge) => edge += 1,
+                (Placement::Weighted, ZoneRole::Biome) if zone.rule.a > 0 => {}
+                (Placement::Weighted, _) => return Err(RecipeError::Weight { zone: index }),
+                _ => return Err(RecipeError::Placement { zone: index }),
+            }
+            let look = zone.look();
+            let weather_ok =
+                (look.weather.as_ref()).is_none_or(|p| p.starts_with("prefabs/zonefx/"));
+            if !zone.name.starts_with("$Objective_")
+                || !look.lighting.starts_with("prefabs/zonelighting/")
+                || !weather_ok
+                || zone.level != self.tier
+            {
+                return Err(RecipeError::Asset { zone: index });
+            }
+        }
+        if start != 1 {
+            return Err(RecipeError::Start);
+        }
+        if edge != 1 {
+            return Err(RecipeError::Edge);
+        }
+        Ok(())
+    }
+}
+
 /// An adventure world of a tier or the Sky Realm, as the store keeps it: its tier (the Sky Realm's
 /// zone level, [`SKY_LEVEL`]), its seed and the version of the recipe it was made with. The same
 /// four give the same world.
@@ -1599,6 +1754,18 @@ impl TierWorld {
         }
     }
 
+    /// The Everdark of `level` from `seed` and the newest Everdark recipe
+    /// ([`EVERDARK_RECIPE_VERSION`]).
+    #[must_use]
+    pub fn everdark(level: ZoneLevel, seed: u32) -> Self {
+        Self {
+            tier: level,
+            seed,
+            recipe: EVERDARK_RECIPE_VERSION,
+            realm: Realm::Everdark,
+        }
+    }
+
     /// The seed a new world of `tier` gets from a base seed (ours: splitmix64 of the two, its low
     /// 32 bits), so that one base gives each tier its own world and the same worlds on every run.
     #[must_use]
@@ -1616,6 +1783,10 @@ impl TierWorld {
     pub fn of_row(world: &libretrv_store::World) -> Option<Self> {
         let seed = u32::try_from(world.seed?).ok()?;
         match world.kind {
+            // An Everdark: an adventure world of no tier, its level in its name.
+            libretrv_store::WorldKind::Adventure if world.tier.is_none() => {
+                Some(Self::everdark(everdark::level_of_name(&world.name)?, seed))
+            }
             libretrv_store::WorldKind::Adventure => Some(Self {
                 recipe: world.recipe?,
                 ..Self::new(ZoneLevel::new(world.tier?)?, seed)
@@ -1643,6 +1814,7 @@ impl TierWorld {
             Realm::Adventure => Recipe::of(self.tier, self.recipe),
             Realm::Sky => Recipe::sky(self.recipe),
             Realm::Tutorial => Recipe::tutorial(self.recipe),
+            Realm::Everdark => Recipe::everdark(self.tier, self.recipe),
         }
     }
 
@@ -1650,7 +1822,7 @@ impl TierWorld {
     #[must_use]
     pub fn kind(&self) -> libretrv_store::WorldKind {
         match self.realm {
-            Realm::Adventure => libretrv_store::WorldKind::Adventure,
+            Realm::Adventure | Realm::Everdark => libretrv_store::WorldKind::Adventure,
             Realm::Sky => libretrv_store::WorldKind::SkyRealm,
             Realm::Tutorial => libretrv_store::WorldKind::Tutorial,
         }
@@ -1661,6 +1833,13 @@ impl TierWorld {
     #[must_use]
     pub fn stored_tier(&self) -> Option<u8> {
         (self.realm == Realm::Adventure).then_some(self.tier.get())
+    }
+
+    /// The store's recipe version of the world: none for the Everdark, which the store keeps as
+    /// an adventure world of no tier ([`TierWorld::of_row`]).
+    #[must_use]
+    pub fn stored_recipe(&self) -> Option<u32> {
+        (self.realm != Realm::Everdark).then_some(self.recipe)
     }
 
     /// The layout of its zones, as the client computes it.

@@ -3416,6 +3416,9 @@ impl AdventureGround {
                 shapes::digest(&self.shapes)
             ),
         };
+        if self.recipe.realm == Realm::Everdark {
+            profile.push_str(" realm=everdark");
+        }
         if !self.dungeons.is_empty() {
             profile.push_str(&format!(" dungeons={:016x}", self.dungeons.digest()));
         }

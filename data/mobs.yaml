@@ -148,6 +148,8 @@ roster:
   - {name: spider_robot, prefab: npc/spider_robot}                      # OBSERVED aw: neon city
   - {name: robot, prefab: npc/biped_robot}                              # OBSERVED aw: neon city
   - {name: shadow_armored, prefab: npc/biped_shadow_armored_01}        # OBSERVED aw: a neon city assault's wave
+  - {name: nautilus, prefab: npc/nautilus}                             # OBSERVED c1101b: the Everdark's open ground (its affixes spawn_clone_multiple and turret not built)
+  - {name: stiltstitcher, prefab: npc/stiltstitcher}                   # OBSERVED c1101b: the Everdark's open ground
   - {name: bee_cyberdrone, prefab: npc/bee_cyberdrone}                  # OBSERVED aw: neon city
   - {name: bee_taseroid, prefab: npc/bee_taseroid}                      # OBSERVED aw: neon city
   - {name: robot_cannon_biped, prefab: npc/robot_cannon_biped, attack_state: shootattack}  # OBSERVED aw: neon city; FACT shooterBasic
@@ -241,6 +243,12 @@ roster:
   # The standard invader of data/events.yaml `invasions`: FACT prefab (meleeBasic, its 0x56 f6 14); WIKI the Uber
   # worlds' invader outside the event invasions.
   - {name: shadow_giant, prefab: npc/giant_shadow}
+  # The Shadow Colosseum's invaders (data/everdark.yaml `colosseum`): OBSERVED c1101b conn 8, FACT prefabs.
+  - {name: colosseum_golem, prefab: npc/golem_shadow_noloot}
+  - {name: colosseum_boot, prefab: npc/boot_shadow_noloot}
+  - {name: colosseum_boot_noaffix, prefab: npc/boot_shadow_noloot_noaffix}
+  - {name: colosseum_nautilus, prefab: npc/nautilus_noloot_noaffix}
+  - {name: colosseum_observer, prefab: npc/observer_noloot_noaffix}
   # The hub's critters (`hub_critters` below): FACT prefabs, meleeBasic with a 0x56 f6 of 0, so they never take a
   # target.
   - {name: ladybug_noaggro, prefab: npc/beetle_ladybug_noaggro}

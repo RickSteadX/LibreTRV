@@ -62,10 +62,13 @@ use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, 
 use crate::walks::FLEE_TRIES;
 
 pub mod affixes;
+mod critter;
 pub(crate) mod leap;
 pub(crate) mod parts;
 mod played;
 pub mod sheet;
+
+pub use critter::{Critter, Escape, Idle};
 
 /// A mob's heal at home raises its HealthRegen (stat 4) by this many times its most (OBSERVED: aw
 /// and na, 175 of 175 heals, `HealingState`).
@@ -172,7 +175,7 @@ pub fn surround_offset(index: usize, count: usize, radius: f32) -> Option<[f32; 
 }
 
 /// A mob's AI state as the players are shown it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MobState {
     /// Idle or wandering, back home.
     Idle,
@@ -187,6 +190,16 @@ pub enum MobState {
     Follow,
     /// It died.
     Dead,
+    /// A cave critter runs from a player at `pace` (its state 9, `escape`; `critter`).
+    Escape {
+        /// Its `npcmovement` share.
+        pace: f32,
+    },
+    /// A cave critter stopped running, back at `pace` (its state 1; `critter`).
+    Calm {
+        /// Its `npcmovement` share.
+        pace: f32,
+    },
 }
 
 /// The owner a walking minion follows at a tick ([`Brain::lead`]): where it stands, the distance
@@ -2278,6 +2291,8 @@ pub(crate) struct Brain {
     flee_ask: Option<FleeAsk>,
     /// How a walking minion that shoots moves in its fight ([`Brain::shooting`]).
     shooting: Option<Tactics>,
+    /// A cave critter's own brain ([`critter`]); `None` for every other mob.
+    critter: Option<Box<Critter>>,
 }
 
 impl Brain {
@@ -2393,6 +2408,7 @@ impl Brain {
             flee: None,
             flee_ask: None,
             shooting: None,
+            critter: None,
         }
     }
 
@@ -2991,6 +3007,9 @@ impl Brain {
     /// chases the attacker, but an [`Stance::Immobile`]; `true` when it was not chasing before.
     pub(crate) fn provoke(&mut self, attacker: EntityId, now: Instant) -> bool {
         debug_assert!(!self.dead(), "a dead mob provoked");
+        if let Some(provoked) = self.critter_provoked(attacker) {
+            return provoked;
+        }
         // One of no attack state stays as it is.
         if self.stance == Stance::Immobile {
             return false;
@@ -3028,8 +3047,21 @@ impl Brain {
     }
 
     /// Moves the mob to `now` over `terrain` and decides what it does, given the players of its
-    /// world (entity id, position); returns what the players should be told.
+    /// world (entity id, position); returns what the players should be told, a critter's less
+    /// what would hurt ([`critter`]).
     pub(crate) fn think(
+        &mut self,
+        now: Instant,
+        players: &[(EntityId, [f32; 3])],
+        terrain: &impl Terrain,
+    ) -> Vec<Act> {
+        let mut acts = self.thinking(now, players, terrain);
+        self.harmless(&mut acts);
+        acts
+    }
+
+    /// [`Brain::think`] whatever it hurts.
+    fn thinking(
         &mut self,
         now: Instant,
         players: &[(EntityId, [f32; 3])],
@@ -3088,7 +3120,9 @@ impl Brain {
             _ if self.drive.is_some() || self.leaping => {}
             State::Idle | State::Walk | State::Wander { .. } | State::Follow => {
                 let beyond = |leader: Leader| distance(here, leader.at) > leader.starts;
-                if let Some(target) = self.aggro(now) {
+                if self.is_critter() {
+                    self.critter_think(now, here, players, &mut acts);
+                } else if let Some(target) = self.aggro(now) {
                     self.take(now, here, target);
                     acts.push(Act::State(MobState::Chase { target }));
                     self.chase(now, here, players, &mut acts);

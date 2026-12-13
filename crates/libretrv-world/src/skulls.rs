@@ -100,6 +100,8 @@ pub struct Skulls {
     pub quest_name: Option<String>,
     /// The tag 4's quest's name.
     pub boss_name: Option<String>,
+    /// The Shadow Colosseum's: its one wave is an invasion ([`crate::invasions`]).
+    pub invasion: Option<Arc<crate::worlds::everdark::Colosseum>>,
 }
 
 impl Skulls {
@@ -153,6 +155,7 @@ impl Skulls {
             titan_quest,
             quest_name,
             boss_name,
+            invasion: None,
         }
     }
 
@@ -169,6 +172,21 @@ impl Skulls {
             quest_name: name.clone(),
             boss_name: name,
             ..Self::default()
+        }
+    }
+
+    /// The Shadow Colosseum's skull ([`crate::invasions`]): its quest, one wave of its invaders.
+    #[must_use]
+    pub fn invaded(colosseum: &crate::worlds::everdark::Colosseum, reach: i32) -> Self {
+        let wave = Wave {
+            mobs: colosseum.invaders(),
+            role: MobRole::Wave,
+            loot: Vec::new(),
+            titan: None,
+        };
+        Self {
+            invasion: Some(Arc::new(colosseum.clone())),
+            ..Self::of_spot(Some(colosseum.quest.clone()), vec![wave], reach)
         }
     }
 
@@ -306,6 +324,8 @@ pub(crate) struct Running {
     pub(crate) since: Instant,
     /// Whether it is a Pinnacle's Titan's.
     pub(crate) titan: bool,
+    /// The Shadow Colosseum's invaders' calls ([`crate::invasions`]).
+    pub(crate) called: Option<crate::invasions::Called>,
 }
 
 impl Running {
@@ -370,7 +390,8 @@ impl Instance {
     /// The spots of the adventure dungeon `dungeon` of `biome` that hold Cursed Skulls in place of
     /// a boss (module docs), with their quest: a lair's boss spot `boss` at the biome's `lair`
     /// share, a large dungeon's lesser spots `lesser` at its `lesser` share, each by its own draw
-    /// and drawing its quest among the biome's assaults; none for a biome with no assault.
+    /// and drawing its quest among the biome's assaults; none for a biome with no assault. The
+    /// Shadow Colosseum's boss spot always, with its invasion ([`crate::invasions`]).
     pub(crate) fn skull_spots(
         &self,
         dungeon: &PlacedDungeon,
@@ -379,6 +400,12 @@ impl Instance {
         lesser: &[[i32; 3]],
     ) -> SkullSpots {
         let data = &self.content().data;
+        let reach = data.tuning().dungeons.skull_reach;
+        // The Shadow Colosseum's one skull, always ([`crate::invasions`]).
+        if let Some(colosseum) = crate::invasions::colosseum_of(dungeon) {
+            let skulls = Arc::new(Skulls::invaded(colosseum, reach));
+            return boss.map(|at| (at, skulls)).into_iter().collect();
+        }
         let shares = data.dungeon_row(biome).skulls;
         let spots: Vec<[i32; 3]> = match dungeon.class {
             KitClass::Lair => (boss.into_iter())
@@ -390,7 +417,6 @@ impl Instance {
             _ => Vec::new(),
         };
         let assaults = crate::world_quests::WorldQuests::builtin().assaults(biome);
-        let reach = data.tuning().dungeons.skull_reach;
         let skulls = |at: [i32; 3]| {
             let at_most = assaults.len().saturating_sub(1);
             let pick = (draw(at, SKULL_QUEST_DRAW) * assaults.len() as f64) as usize;
@@ -503,7 +529,12 @@ impl Instance {
     /// `event` about the quest of the totem at `at` of the run woken at `origin` to the players
     /// who hold the quest: a room's every player, an adventure dungeon's the holders of its column
     /// ([`crate::kill_quests`]).
-    fn quest_told(&self, origin: [i32; 3], at: [i32; 3], event: &WorldEvent) -> Vec<Outgoing> {
+    pub(crate) fn quest_told(
+        &self,
+        origin: [i32; 3],
+        at: [i32; 3],
+        event: &WorldEvent,
+    ) -> Vec<Outgoing> {
         match self.runs.runs.get(&origin).and_then(|run| run.room) {
             Some(_) => self.to_all(event),
             None => self.column_told(at, event),
@@ -584,6 +615,9 @@ impl Instance {
         };
         let (at, yaw, level) = (totem.at, totem.yaw, totem.level);
         let skulls = Arc::clone(&totem.skulls);
+        if skulls.invasion.is_some() {
+            return self.begin_invasion_quest(origin, prop, now);
+        }
         let Some(wave) = skulls.waves(totem.boss).get(index) else {
             return Vec::new();
         };
@@ -637,6 +671,7 @@ impl Instance {
                     mobs: mobs.into_iter().map(|mob| (mob, false)).collect(),
                     since: now,
                     titan,
+                    called: None,
                 };
                 change = Some(changed(totem, wave.stage()));
                 totem.wave = Some(wave);
@@ -674,7 +709,7 @@ impl Instance {
     }
 
     /// The totem `prop`'s body meets hits again when `armed`, else none (module docs).
-    fn arm(&mut self, prop: EntityId, armed: bool) {
+    pub(crate) fn arm(&mut self, prop: EntityId, armed: bool) {
         let mask = if armed {
             armed_mask(self.content()).unwrap_or(0)
         } else {
@@ -734,7 +769,7 @@ impl Instance {
     /// `reach` on its level with a block under them and air at feet and head, nearest first, that
     /// a walk from the totem over such cells side by side reaches (ours: none behind a wall or a
     /// barricade), in turn when they are fewer; the totem's own without any.
-    fn wave_places(&self, at: [i32; 3], reach: i32, count: usize) -> Vec<[i32; 3]> {
+    pub(crate) fn wave_places(&self, at: [i32; 3], reach: i32, count: usize) -> Vec<[i32; 3]> {
         let [x, y, z] = at;
         let open = self.is_open();
         let solid = |dx, dy, dz| {
@@ -828,7 +863,12 @@ impl Instance {
                     .map(|&place| (wave.mobs[place].0, rolls.clone()));
                 looted.extend(dead);
             }
-            let over = wave.mobs.iter().all(|&(_, died)| died);
+            let over = match (&wave.called, &totem.skulls.invasion) {
+                (Some(called), Some(colosseum)) => {
+                    called.won(colosseum, &wave.mobs, wave.since, now)
+                }
+                _ => wave.mobs.iter().all(|&(_, died)| died),
+            };
             if !places.is_empty() {
                 let killed = Stage::Killed {
                     index,
@@ -890,6 +930,7 @@ impl Instance {
                 }
             }
         }
+        events.extend(self.call_invaders(origin, now));
         events
     }
 

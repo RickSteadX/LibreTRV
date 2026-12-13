@@ -88,6 +88,8 @@ fn wire_state(state: libretrv_world::MobState, walk_slow: f32) -> protocol::MobS
         libretrv_world::MobState::GiveUp => protocol::MobState::GiveUp { slow: walk_slow },
         libretrv_world::MobState::Follow => protocol::MobState::Follow,
         libretrv_world::MobState::Dead => protocol::MobState::Dead,
+        libretrv_world::MobState::Escape { pace } => protocol::MobState::Escape { pace },
+        libretrv_world::MobState::Calm { pace } => protocol::MobState::Calm { pace },
     }
 }
 
@@ -360,9 +362,10 @@ fn object_spawn(
 /// The town portal component 0xAA's wire (registry 85).
 const PORTAL_COMPONENT: u64 = 0xaa;
 
-/// The form-A spawn of an Origin Portal Potion's portal (`libretrv_world::town_portal`): its prefab
-/// at `position` (a cell's floor centre), its transform's position alone, and 0xAA s1.2 its owner
-/// `owner` and s1.3 the owner's `name` (OBSERVED, na: 3 of 3 portals so).
+/// The form-A spawn of an Origin Portal Potion's portal (`libretrv_world::town_portal`), the way
+/// out or the way back: its prefab at `position` (a cell's floor centre), its transform's position
+/// alone, and 0xAA s1.2 its owner `owner` and s1.3 the owner's `name` (OBSERVED, na: 3 of 3 ways
+/// out so, and a stranger's way back; the owner-only s1.0 of a way back is left out).
 fn town_portal_spawn(
     portal: u64,
     position: [f32; 3],
@@ -493,6 +496,7 @@ impl WorldHost {
     /// | `VaultOpened` | nothing: the host gives the week's souls ([`WorldHost::give_souls`]) | | ours |
     /// | `PropSpawned` of a vault, `LockChanged` | the vault's form-A spawn with its health 1, its sign and its lock whole ([`protocol::vault_spawn`]); the lock's f4, f10 and f11 ([`protocol::lock_update`]), the openings' begins in the recipient's world clock | world, reliable | OBSERVED (boom's Everdark vault, 1 of 1); FACT the fields (exe reads 8 and 9) |
     /// | `LootItemSpawned` | its form-A spawn with its transform and its owner in 0x0C f0 and f1 ([`protocol::loot_item_spawn`]) | world, reliable | OBSERVED (boom, 1 of 1) |
+    /// | `Invasion` | a warning's `WillSpawnInvader` on the world's `invasion` service ([`protocol::will_spawn_invader`]); an explosion's form-A spawn with its transform ([`protocol::explosion_spawn`]) | world, reliable | OBSERVED (c1101b conn 8, the Colosseum's) |
     /// | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in a capture; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
     /// | `TradePost` | to the players shown the post (a placed one's column held): a listing's `PendingPlayerAdded (player)` or a removal's `PendingPlayerRemoved (player)` on the post, field 4 30, then `WORLD_ENTITY_UPDATE` of the post with its 0x3C delta: s1.0's entry `{0: entity}` inserted or removed, s1.1's trade `{0: [{0: entity, 2: state}; 2], 2: the change in the recipient's world clock as an f32}` inserted, patched or removed (`trade`) | world, reliable | FACT fields (schema); OBSERVED the pending events' form (5 of 5) |
     /// | `TradeEnded` | `TradeTerminated (int key, int reason)` on the post, field 4 30, to the sides libretrv-world names, ahead of the entry's removal | world, reliable | FACT form (`FUN_140780470`) |
@@ -1653,6 +1657,21 @@ impl WorldHost {
                 super::geode::loadout::frames(loadout, &self.registry.content().items)
             }
             WorldEvent::Companion(companion) => super::geode::companion::frames(companion, data),
+            WorldEvent::Reveal(reveal) => super::geode::throws::frames(reveal),
+            WorldEvent::Critter(critter) => super::geode::behaviours::frames(critter),
+            WorldEvent::Invasion(invasion) => {
+                use libretrv_world::invasions::InvasionEvent;
+                match invasion {
+                    InvasionEvent::Warned { point } => {
+                        self.invasion_service.map_or_else(Vec::new, |service| {
+                            one(protocol::will_spawn_invader(service, *point), world)
+                        })
+                    }
+                    InvasionEvent::Exploded { entity, prefab, at } => {
+                        one(protocol::explosion_spawn(entity.0, prefab, *at), world)
+                    }
+                }
+            }
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
             // entry sends `WORLD_LOCAL_PLAYER_LOADED`).

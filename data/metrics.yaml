@@ -54,7 +54,29 @@ metrics:
   GoldenSoulMined: {feed: item_gained, item: item/crafting/goldensoul, src: "FACT: Golden Soul"}
   GlUpperMined:    {feed: item_gained, item: item/crafting/ore_gl_upper, src: "INFERRED: Irradium Ore, the ore model gl_upper"}
   GlLowerMined:    {feed: item_gained, item: item/crafting/ore_gl_lower, src: "INFERRED: Emberslag Ore, the ore model gl_lower"}
-  # Each completed adventure of these categories (activity_category): +1 per Agency (5) and auto (8)
+  # The Geode caves, all from the caves' events (libretrv_world::geode::CaveEvent, trvd's world host `adventures`): an
+# ore's item gathered from an ore cell (Gathered from a block of kind 27), an egg found, a reliquary charged to full,
+# a module's upgrade at the Module Forge. OBSERVED gap-1-11 §2.3: 87, 90, 96, 97, 99, 100 stepped with the ore mined
+# (the name-to-item pairs INFERRED from the names), 82 at the egg; 71 never moved (INFERRED: a reliquary charged full).
+  MoonstoneMined: {feed: cave_mined, item: item/crafting/moonstone}
+  QuirkstoneMined: {feed: cave_mined, item: item/crafting/quirkstone}
+  LunariumMined: {feed: cave_mined, item: item/crafting/lunarium}
+  BlazineMined: {feed: cave_mined, item: item/crafting/blazine}
+  SparkziteMined: {feed: cave_mined, item: item/crafting/sparkzite}
+  EverlightMined: {feed: cave_mined, item: item/crafting/everlight}
+  GeminiteMined: {feed: cave_mined, item: item/crafting/geminite}
+  ChronozineMined: {feed: cave_mined, item: item/crafting/chronozine}
+  MightstoneMined: {feed: cave_mined, item: item/crafting/mightstone}
+  GleamstoneMined: {feed: cave_mined, item: item/crafting/gleamstone}
+  BuilderiteMined: {feed: cave_mined, item: item/crafting/builderite}
+  AncientGearsMined: {feed: cave_mined, item: item/crafting/ancientgears}
+  BuildersBoxMined: {feed: cave_mined, item: item/lootbox/geode/builders_box}
+  BuildersChestMined: {feed: cave_mined, item: item/lootbox/geode/builders_chest}
+  BuildersVaultMined: {feed: cave_mined, item: item/lootbox/geode/builders_vault}
+  CompanionEggsFound: {feed: egg_found, src: "OBSERVED A1: 83 to 84 at the egg found"}
+  ReliquaryCharged: {feed: reliquary_full, src: "INFERRED: each reliquary charged to full (gap-1-10)"}
+  GeodeGASModuleUpgrades: {feed: module_upgraded, item: abilities/discovery/battery, src: "INFERRED: the name, each G.A.S. module upgrade"}
+# Each completed adventure of these categories (activity_category): +1 per Agency (5) and auto (8)
   # one, none per quest step (1) or tutorial step (4); the rest INFERRED, tiny quests left out.
   AdventuresCompleted: {feed: adventure_completed, categories: [0, 2, 3, 5, 6, 7, 8], src: "OBSERVED: aw 3, na 1; about 30 golden-thread steps in na moved nothing"}
   # The Star Chart's and the Depths of the Angler's requests that went through (FACT, the

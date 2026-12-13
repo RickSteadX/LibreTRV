@@ -18,9 +18,11 @@ tracked: golden_thread
 # `personalobjective` gates on 0x23A f8, FACT), and the other hidden tip threads (FACT,
 # hidden_badge_thread), and welcome_back_questline: every account holds its nameless first step, which
 # a return after data/welcome_back.yaml's absence completes (trvd's `welcome_back`). Left out (blocked):
-# expertise_tinyquest and hidden_tinyquest_slot_*, as trvd serves no tiny quests; geodian_thread,
-# geodian_phase2_thread and depths_adventure_thread, which wait for captures.
+# expertise_tinyquest and hidden_tinyquest_slot_*, as trvd serves no tiny quests; geodian_phase2_thread (Topside)
+# and depths_adventure_thread, which wait for captures. geodian_thread runs on the Geode caves' events (data/
+# adventures.yaml `caves`); its step 00 waits for Amberine's interaction in the geode hub.
 threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank, welcome_back_questline,
+  geodian_thread,
   expertise_fishing, expertise_building, expertise_cranny, expertise_fluxion, expertise_gearcrafting,
   expertise_gems, expertise_marketplace, expertise_martialarts, expertise_mysticism, expertise_prestige,
   expertise_starchart, expertise_tomes,

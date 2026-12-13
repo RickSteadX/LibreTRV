@@ -761,7 +761,7 @@ async fn enter(
         .instance
         .host
         .call_world(move |store, world| {
-            world.join_deferred(store, join).map(|present| {
+            world.join_deferred(store, join).map(|(follower, present)| {
                 let profile = world.own_profile(store, session);
                 let now = std::time::Instant::now();
                 let day = (
@@ -780,7 +780,7 @@ async fn enter(
                     world.delve_join_blob(session),
                 );
                 (
-                    present,
+                    (follower, present),
                     profile,
                     world.inbox(session),
                     (day, services, throttle),
@@ -788,24 +788,25 @@ async fn enter(
             })
         })
         .await;
-    let (present, profile, inbox, (day, service_bodies, (throttle, descriptor))) = match joined {
-        Ok(Ok(joined)) => joined,
-        Ok(Err(error)) => {
-            refused(player, &error);
-            if let Some(tally) = conn.tally() {
-                tally.close_refused(telemetry::CallKey::message(wire::WorldReady::TYPE_ID));
+    let ((follower, present), profile, inbox, (day, service_bodies, (throttle, descriptor))) =
+        match joined {
+            Ok(Ok(joined)) => joined,
+            Ok(Err(error)) => {
+                refused(player, &error);
+                if let Some(tally) = conn.tally() {
+                    tally.close_refused(telemetry::CallKey::message(wire::WorldReady::TYPE_ID));
+                }
+                info!(%error, "the world refused the player");
+                return Err(ConnError::Ended("the player could not enter its world"));
             }
-            info!(%error, "the world refused the player");
-            return Err(ConnError::Ended("the player could not enter its world"));
-        }
-        Err(gone) => {
-            // A join job that panicked may have put the player in its world already: its leave
-            // takes it out again, the seat held until it ran, as at any other leave.
-            debug!(%gone, "the world host is gone");
-            post_leave(shared, player.instance, session, player.account, Some(seat));
-            return Err(ConnError::Ended("the world host is gone"));
-        }
-    };
+            Err(gone) => {
+                // A join job that panicked may have put the player in its world already: its leave
+                // takes it out again, the seat held until it ran, as at any other leave.
+                debug!(%gone, "the world host is gone");
+                post_leave(shared, player.instance, session, player.account, Some(seat));
+                return Err(ConnError::Ended("the world host is gone"));
+            }
+        };
     let (weekday, contests, challenge, permissions, live_events) = day;
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
@@ -843,6 +844,11 @@ async fn enter(
     context.world_permissions = permissions;
     context.live_events = live_events;
     context.service_bodies = service_bodies;
+    // A cave explorer's follower, in its own frame before the entry frame (OBSERVED
+    // companions-eggs §3; `WorldHost::join_deferred`); nothing in any other world.
+    if !follower.is_empty() {
+        conn.send_packed(&follower).await?;
+    }
     // LibreTRV's own items' names, defined before the own entity shows them.
     conn.send_packed(&protocol::custom_item_notices(
         &player.shared.world_content.get().items,

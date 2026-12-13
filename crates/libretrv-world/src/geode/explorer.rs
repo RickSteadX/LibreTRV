@@ -5,6 +5,10 @@
 //!   its health is the whole battery. Nothing is told: its own entity, built after the join, shows
 //!   it all ([`own_parts`], the parts trvd's builder puts on it, the fixed module slots bound by
 //!   item).
+//! - **What it goes without** ([`stripped`]): the bar's items at the slot types its 0x14 f7 locks
+//!   (shown locked where they have an item core, never begun nor worn) and the worn sources of
+//!   `strip` (its class's own, its equipment's, its gems' and their swaps); trvd's worn list and
+//!   usable bar leave them out (OBSERVED entry.md §7.5-§7.6).
 //! - **SetMode 3** (FACT exe.md §2.1: it cannot be left in a cave) is answered by one own update
 //!   `setmode.answer_ms` after the tick that saw it, no event ([`tick`]).
 //! - **G.A.S. as health.** No regen (its HealthRegen row), no save, no knockout refill
@@ -53,6 +57,21 @@ pub struct ExplorerData {
     pub publish_ms: u64,
     /// The death frames.
     pub death: DeathData,
+    /// The worn sources an explorer goes without.
+    pub strip: Vec<Stripped>,
+}
+
+/// A source of worn effects an explorer goes without (explorer.yaml `strip`; the bar's items at
+/// `parts.locked_slots` go too, [`stripped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stripped {
+    /// The class's own effects (its f30).
+    Class,
+    /// The equipment's effects.
+    Equipment,
+    /// The socketed gems' abilities.
+    Gems,
 }
 
 /// A stat row of 0x0E (the exe's `ModData`).
@@ -259,6 +278,26 @@ pub struct OwnParts {
     pub tier: [i64; 2],
     /// 0x84 f0's fixed slot types and the global slot each binds (−1 for none), in type order.
     pub bindings: Vec<(usize, i64)>,
+    /// The bound 0x374 items as the entry shows them over their prefabs: 0x82 f0 and the 0x382
+    /// entries ([`super::loadout::entry_modules`], G8a).
+    pub modules: Vec<super::loadout::ModulePatch>,
+    /// The companion's 0x3AA slot and its follower, the item's 0x378 f1
+    /// ([`super::companion::entry_named`], G8b).
+    pub companion: Option<(usize, EntityId)>,
+}
+
+/// What `session`'s explorer goes without in its cave: the bar's items at the slot types its 0x14
+/// f7 locks (`parts.locked_slots`, FACT `FUN_140670a60`) and the worn sources of `strip`; `None`
+/// for a player not exploring.
+#[must_use]
+pub fn stripped(
+    instance: &Instance,
+    session: SessionId,
+) -> Option<(&'static [i64], &'static [Stripped])> {
+    let player = instance.sim.players.get(&session)?;
+    player.explorer.as_ref()?;
+    let data = data();
+    Some((&data.parts.locked_slots, &data.strip))
 }
 
 /// `session`'s player joined at `now`: in a world of `worlds`, an explorer, whole.
@@ -575,6 +614,8 @@ pub fn own_parts(instance: &Instance, session: SessionId) -> Option<OwnParts> {
         ),
         tier: parts.tier,
         bindings,
+        modules: super::loadout::entry_modules(instance, session),
+        companion: super::companion::entry_named(instance, session),
     })
 }
 

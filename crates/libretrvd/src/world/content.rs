@@ -39,7 +39,7 @@ use libretrv_store::{WorldKind, mask_glyph_id};
 
 pub use self::atlas::{
     ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, LOBBY_ITEM_ID, LOBBY_LEVEL, SKY_ITEM_ID,
-    TIER_ITEM, atlas_body, atlas_item_ids, item_tier, node_key, tier_item_id,
+    TIER_ITEM, atlas_body, atlas_item_ids, everdark_item_level, item_tier, node_key, tier_item_id,
 };
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,

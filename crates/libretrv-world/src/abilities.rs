@@ -3555,7 +3555,11 @@ impl Instance {
         input: AbilityInput,
         now: Instant,
     ) -> Vec<Outgoing> {
-        // A cave's module tools answer on the cave's clock (`crate::geode::tools`).
+        // A cave's throws (`crate::geode::throws`) and module tools (`crate::geode::tools`) answer
+        // on the cave's clock.
+        let Some(input) = crate::geode::throws::arrive(self, session, input, now) else {
+            return Vec::new();
+        };
         let (input, mut events) = crate::geode::tools::arrive(self, session, input, now);
         let Some(input) = input else {
             return events;

@@ -83,8 +83,19 @@ impl Turrets {
 
 /// The cave's clock at `now`, in milliseconds from its making (module docs).
 fn clock(instance: &Instance, now: Instant) -> u128 {
-    let made = instance.geode.as_ref().map_or(now, |cave| cave.created);
-    now.saturating_duration_since(made).as_millis()
+    now.saturating_duration_since(made(instance, now))
+        .as_millis()
+}
+
+/// The instant `after` past the cave's clock reading `clock`: on the cave's own grid, so the
+/// fraction of a millisecond the reading dropped does not carry into the next look.
+fn on_clock(instance: &Instance, now: Instant, clock: u128, after: Duration) -> Instant {
+    made(instance, now) + Duration::from_millis(u64::try_from(clock).unwrap_or(u64::MAX)) + after
+}
+
+/// When the cave was made; `now` outside a cave.
+fn made(instance: &Instance, now: Instant) -> Instant {
+    instance.geode.as_ref().map_or(now, |cave| cave.created)
 }
 
 /// The slot of the turret at `cell` after the clock reads `clock`; `None` for a cell that is no
@@ -120,6 +131,8 @@ pub fn column_view(
         .filter(inside)
         .collect();
     let clock = clock(instance, now);
+    let base =
+        made(instance, now) + Duration::from_millis(u64::try_from(clock).unwrap_or(u64::MAX));
     for cell in cells {
         let first = next_look(instance, cell, clock);
         let Some(cave) = instance.geode.as_mut() else {
@@ -133,7 +146,7 @@ pub fn column_view(
             }
             (true, None, Some(first)) => {
                 let viewers = BTreeSet::from([session]);
-                let due = now + first;
+                let due = base + first;
                 armed.insert(
                     cell,
                     Armed {
@@ -220,7 +233,13 @@ fn look(
     if !players.any(|p| distance(p.position.to_array(), from) <= shared.reach) {
         return Some(now + shared.idle_look);
     }
-    let next = now + crate::traps::next_slot(slot, clock(instance, now));
+    let reading = clock(instance, now);
+    let next = on_clock(
+        instance,
+        now,
+        reading,
+        crate::traps::next_slot(slot, reading),
+    );
     let muzzle = BlockPos::new(pos.x + face[0], pos.y + face[1], pos.z + face[2]);
     let front = instance.cell_at(muzzle, false).unwrap_or(AIR_CELL);
     let milk = &super::flowers::data().flower.milk_kinds;

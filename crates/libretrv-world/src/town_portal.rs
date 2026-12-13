@@ -3,19 +3,27 @@
 //!
 //! The potion (`townportal`, `townportal_tutorial`) is a thrower: its `townportal_projectile` flies
 //! on the engine and its impact spawns `townportal_spawn`, which holds the town portal component
-//! 0xB0 ([`libretrv_content::tables::TOWN_PORTAL_COMPONENT`]). The authority then opens the portal
-//! where that entity stands and takes the entity away (FACT `FUN_140793790`; OBSERVED na, 3 of 3
-//! uses: `townportal_spawn` born with the projectile, gone 80 ms later as `portal_01` was born):
+//! 0xB0 ([`libretrv_content::tables::TOWN_PORTAL_COMPONENT`]). The authority then opens a pair of
+//! portals and takes the entity away (FACT `FUN_140793790`; OBSERVED na, 6 uses: `townportal_spawn`
+//! born with the projectile, gone 80 ms later as the way out was born, the way back the next id):
 //!
-//! - **The portal** is [`PORTAL_PREFAB`] on the floor centre of the spawn's cell, or of its
+//! - **The way out** is [`PORTAL_PREFAB`] on the floor centre of the spawn's cell, or of its
 //!   thrower's where that cell is not air (FACT `FUN_1407936b0` falls back to the owner's
 //!   position; the test of the cell ours), its owner and the owner's name in its 0xAA s1.2 and s1.3
-//!   (OBSERVED: the thrower's id and a name-length pseudonym), shown to every player of the world;
-//!   it stands for the 0xB0's f0 seconds (90 on the potion's), then goes (INFERRED: the seconds
-//!   the authority passes with the portal; ours that it goes then).
-//! - **Its use**: a begin on it from any player in the world is answered by `TeleportTo` the
-//!   world's starting point (OBSERVED, 3 of 3, nothing else answered; the destination below), with
-//!   the columns there at once as every teleport's.
+//!   (OBSERVED: the thrower's id and a name-length pseudonym), shown to every player of the world.
+//!   It leads to the world's starting point.
+//! - **The way back** is a second [`PORTAL_PREFAB`] at the starting point, with the same owner and
+//!   name, which leads to the way out (OBSERVED na: shown as its thrower arrived at the start, 4
+//!   of 4, three times at the tutorial's (64.5, 90, -71.5) and once at an adventure world's, its
+//!   owner-only 0xAA s1.0 the impact spawn's position; a stranger's pair shown to the others at
+//!   once without s1.0). Nobody took one in the captures: ours that it leads to the way out's
+//!   floor centre, a place to stand in the impact's cell, and its s1.0, an owner-only field, is
+//!   left out for everyone, as the strangers saw it.
+//! - Both stand for the 0xB0's f0 seconds (90 on the potion's), then go together (INFERRED: the
+//!   seconds the authority passes with the portal; ours that they go then).
+//! - **Their use**: a begin on either from any player in the world is answered by `TeleportTo`
+//!   where it leads (OBSERVED for the way out, 3 of 3, nothing else answered), with the columns
+//!   there at once as every teleport's.
 //! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`] (OBSERVED, 3 of 3), on the
 //!   start village's floor, which stands at the official height (data/shapes/peaceful.yaml, the
 //!   start zone's plateau); in any other where players appear ([`Instance::spawn`]; ours).
@@ -62,6 +70,7 @@ pub(crate) struct PortalDue {
 struct Open {
     entity: EntityId,
     at: [f32; 3],
+    to: [f32; 3],
     closes: Instant,
 }
 
@@ -85,14 +94,15 @@ impl Instance {
     #[must_use]
     pub fn town_portal_to(&self, entity: EntityId) -> Option<[f32; 3]> {
         let mut open = self.town_portals.open.iter();
-        open.any(|portal| portal.entity == entity)
-            .then(|| self.origin())
+        open.find(|portal| portal.entity == entity)
+            .map(|portal| portal.to)
     }
 
-    /// One tick of the portals at `now` (module docs): each portal due opens and its
-    /// `townportal_spawn` goes, and each one whose time is up closes.
+    /// One tick of the portals at `now` (module docs): each pair due opens and its
+    /// `townportal_spawn` goes, and each portal whose time is up closes.
     pub(crate) fn tick_town_portals(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
+        let origin = self.origin();
         for due in std::mem::take(&mut self.sim.town_portals) {
             events.extend(self.sim.despawn(due.spawn));
             let cell = BlockPos::new(
@@ -111,20 +121,24 @@ impl Instance {
             let name = owner
                 .and_then(|owner| owner.name.clone())
                 .unwrap_or_default();
-            let entity = self.sim.ids.next();
-            let seconds = Duration::from_secs_f64(due.seconds.max(0.0));
-            self.town_portals.open.push(Open {
-                entity,
-                at,
-                closes: now + seconds,
-            });
-            let opened = WorldEvent::TownPortalOpened {
-                portal: entity,
-                position: at,
-                owner: due.owner,
-                name,
-            };
-            events.extend(self.to_all(&opened));
+            let closes = now + Duration::from_secs_f64(due.seconds.max(0.0));
+            // The way out, then the way back at the starting point (module docs).
+            for (at, to) in [(at, origin), (origin, at)] {
+                let entity = self.sim.ids.next();
+                self.town_portals.open.push(Open {
+                    entity,
+                    at,
+                    to,
+                    closes,
+                });
+                let opened = WorldEvent::TownPortalOpened {
+                    portal: entity,
+                    position: at,
+                    owner: due.owner,
+                    name: name.clone(),
+                };
+                events.extend(self.to_all(&opened));
+            }
         }
         let (gone, kept) = std::mem::take(&mut self.town_portals.open)
             .into_iter()
@@ -184,11 +198,12 @@ mod tests {
 
     const SPAWN: &str = "townportal_spawn";
 
-    /// The Origin Portal Potion's impact spawn holding 0xB0: at the next tick it goes and its
-    /// portal opens on its cell's floor centre, shown to every player with its thrower and name;
-    /// the portal leads to where players appear; 90 s later it closes.
+    /// The Origin Portal Potion's impact spawn holding 0xB0: at the next tick it goes and its pair
+    /// opens, shown to every player with its thrower: the way out on the impact cell's floor
+    /// centre, leading to where players appear, and the way back there, leading to the way out;
+    /// 90 s later both close.
     #[test]
-    fn the_origin_portal_potion_opens_a_portal_that_takes_its_player_to_the_start() {
+    fn the_origin_portal_potion_opens_a_way_to_the_start_and_a_way_back() {
         let mut store = Store::open_in_memory().unwrap();
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
@@ -218,7 +233,7 @@ mod tests {
         assert!(!born.is_empty(), "the impact spawn is shown");
 
         let opened = registry.tick(t0 + Duration::from_millis(40));
-        let (mut portal, mut gone) = (None, false);
+        let (mut portals, mut gone) = (Vec::new(), false);
         for event in to(&opened, 2) {
             match event {
                 WorldEvent::TownPortalOpened {
@@ -227,10 +242,8 @@ mod tests {
                     owner,
                     ..
                 } => {
-                    let cell = at.map(f32::floor);
-                    assert_eq!(*position, [cell[0] + 0.5, cell[1], cell[2] + 0.5]);
                     assert_eq!(*owner, thrower);
-                    portal = Some(*entity);
+                    portals.push((*entity, *position));
                 }
                 WorldEvent::AbilityEntityGone { .. } => {
                     gone = true;
@@ -238,18 +251,38 @@ mod tests {
                 _ => {}
             }
         }
-        let portal = portal.expect("the portal opens for Bob too");
         assert!(gone, "the impact spawn goes: {opened:?}");
-        let subject = i64::try_from(portal.0).unwrap();
-        assert_eq!(registry.town_portal_to(SessionId(2), subject), Some(start));
-        assert_eq!(registry.town_portal_to(SessionId(2), subject + 1), None);
+        let [(out, out_at), (back, back_at)] = portals[..] else {
+            panic!("a pair opens for Bob too: {portals:?}");
+        };
+        let cell = at.map(f32::floor);
+        assert_eq!(out_at, [cell[0] + 0.5, cell[1], cell[2] + 0.5]);
+        assert_eq!(back_at, start, "the way back stands at the start");
+        let subject = |portal: EntityId| i64::try_from(portal.0).unwrap();
+        assert_eq!(
+            registry.town_portal_to(SessionId(2), subject(out)),
+            Some(start)
+        );
+        assert_eq!(
+            registry.town_portal_to(SessionId(2), subject(back)),
+            Some(out_at)
+        );
+        assert_eq!(
+            registry.town_portal_to(SessionId(2), subject(back) + 1),
+            None
+        );
 
         let closed = registry.tick(t0 + Duration::from_secs(91));
-        let closes = to(&closed, 1).into_iter().any(
-            |event| matches!(event, WorldEvent::TownPortalClosed { portal: p, .. } if *p == portal),
-        );
-        assert!(closes);
-        assert_eq!(registry.town_portal_to(SessionId(1), subject), None);
+        let closed: Vec<_> = (to(&closed, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::TownPortalClosed { portal, .. } => Some(*portal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, [out, back], "both close together");
+        for portal in [out, back] {
+            assert_eq!(registry.town_portal_to(SessionId(1), subject(portal)), None);
+        }
     }
 
     /// A Fae Wilds in a Bottle's impact spawn is its portal: it stands where it was born, any

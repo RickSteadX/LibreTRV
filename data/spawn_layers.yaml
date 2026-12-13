@@ -115,6 +115,12 @@ layers:
     band: [100, 256]
     mobs: {golem_radiant: 205, pentapod_radiant: 182, boot_radiant: 167, tripod_radiant: 164, lobber_radiant_airmine: 162,
            robot_cannon_biped_radiant: 137, airfish_radiant: 30, giant_radiant_admiral: 12, fae: 51}
+  # The Shores of the Everdark's shadow_01 zone (data/everdark.yaml). OBSERVED c1101b conn 8: 5 mobs (2 nautilus, 2
+  # shadow armored, 1 stiltstitcher) born in view, about 249 map columns of shadow_01 land within 90 blocks of the
+  # track; none in the start or the sea. One world, one player: a small sample.
+  adventure2/shadow/shadow_spawns_01:
+    density: 0.02
+    mobs: {nautilus: 2, shadow_armored: 2, stiltstitcher: 1}
   # The Shadows' Eve layers (data/adventure_worlds.yaml `events.shadowseve`), which no capture shows: the base rosters
   # (INFERRED), the event's own mobs UNKNOWN.
   fae_spawns_october2026: {same_as: fae_spawns}

@@ -170,6 +170,10 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                 layers: zone.texts(9),
                 loot: zone.texts(10),
                 clouds: zone.text(18).unwrap_or_default(),
+                sub_biomes: (
+                    zone.texts(20),
+                    zone.int(21).filter(|_| zone.has(21)).unwrap_or_default(),
+                ),
                 unknown: (zone.has(22) || zone.has(26)).then(|| {
                     let f26 = match zone.get(26) {
                         Some(Val::F32(value)) => value,
@@ -258,6 +262,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
             noise_scale: scenario.floats(7)?,
             ring_random: scenario.flag(3)?,
             zones,
+            f13: scenario.flag(13).filter(|_| scenario.has(13)),
             combat: scenario.int(18).unwrap_or_default(),
         },
     })

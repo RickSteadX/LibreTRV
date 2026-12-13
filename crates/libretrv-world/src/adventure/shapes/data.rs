@@ -125,7 +125,7 @@ pub(crate) fn parse(family: Family, text: &str) -> Result<FamilyFile, String> {
 pub(crate) fn file(family: Family) -> &'static FamilyFile {
     static FILES: LazyLock<Vec<FamilyFile>> = LazyLock::new(|| {
         Family::ALL
-            .map(|family| parse(family, text(family)).unwrap_or_else(|error| panic!("{error}")))
+            .map(|family| read(family).unwrap_or_else(|error| panic!("{error}")))
             .into_iter()
             .collect()
     });
@@ -136,8 +136,24 @@ pub(crate) fn file(family: Family) -> &'static FamilyFile {
     &FILES[at]
 }
 
-/// The embedded text of `family`'s file.
+/// The file of `family`: its own text's, the Everdark's the `ground` block of data/everdark.yaml.
+fn read(family: Family) -> Result<FamilyFile, String> {
+    if family == Family::Shadow {
+        // Through its text: a value's map does not read as a tagged enum (the soil's form).
+        let ground = &crate::worlds::Everdark::builtin().ground;
+        let text = serde_norway::to_string(ground)
+            .map_err(|error| format!("data/everdark.yaml: ground: {error}"))?;
+        return serde_norway::from_str(&text)
+            .map_err(|error| format!("data/everdark.yaml: ground: {error}"));
+    }
+    parse(family, text(family))
+}
+
+/// The embedded text of `family`'s file (data/everdark.yaml for the Everdark's).
 pub(crate) fn text(family: Family) -> &'static str {
+    if family == Family::Shadow {
+        return crate::worlds::everdark::EVERDARK_YAML;
+    }
     let at = Family::ALL
         .iter()
         .position(|&f| f == family)
@@ -145,10 +161,11 @@ pub(crate) fn text(family: Family) -> &'static str {
     crate::data::SHAPES_YAML[at].1
 }
 
-/// FNV-1a of the 13 files' texts in [`Family::ALL`]'s order.
+/// FNV-1a of the 13 files' texts in [`Family::ALL`]'s order: the Everdark's aside, which its
+/// shapes' version holds, so that no other world's profile follows it.
 pub(crate) fn digest() -> u64 {
     let mut digest = FNV_START;
-    for family in Family::ALL {
+    for family in Family::ALL.into_iter().filter(|&f| f != Family::Shadow) {
         fnv(&mut digest, text(family).as_bytes());
     }
     digest

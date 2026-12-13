@@ -7871,6 +7871,7 @@ fn pet3_circles_its_target_within_f1() {
             give_up: 5.0,
             back_away: 0.0,
             follow: 1.0,
+            wide: None,
         }),
         ..chicken()
     };
@@ -12056,6 +12057,7 @@ fn a_minion_shooter_follows_its_owner_holds_within_its_reach_and_shoots() {
             give_up: 1.0,
             back_away: 0.0,
             follow: 1.0,
+            wide: None,
         }),
         sequences: vec![brain_sequence(&[SHOOT], 1)],
         ..chicken()

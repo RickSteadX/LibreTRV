@@ -705,6 +705,11 @@ impl WorldContent {
                 tracing::debug!(pool, %entry, "a random listener's entry the engine does not run; left out of its draw");
             }
         }
+        let converted = crate::geode::behaviours::converted_blocks(install, &prefabs, &items);
+        let converted = converted
+            .iter()
+            .map(|(path, body)| (path.as_str(), &body[..]));
+        let blocks = blocks.with_bodies(converted, &items)?;
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
@@ -1017,7 +1022,8 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 }
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the Good Karma NPCs,
-/// the dungeon props, the Shadow Tower vaults' loot items, the community chests, the allies of
+/// the dungeon props, the Shadow Tower vaults' and the Everdark Vault's loot items, the Shadow
+/// Colosseum's invasion explosion, the community chests, the allies of
 /// the item catalog and the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects, on the
 /// crafter and on the station ([`crate::crafting`]), the Gearcrafter's Vault's splitters, the piñatas the
@@ -1042,8 +1048,11 @@ fn world_prefabs(
         Prop::QuestChest,
         Prop::Skulls,
         Prop::Vault,
+        Prop::InvasionVault,
+        Prop::Offer,
     ]);
     let floors = crate::tower::TowerData::builtin().floors.iter();
+    let colosseum = &crate::worlds::Everdark::builtin().colosseum;
     // The piñatas the auto-use items' picks birth (`crate::adventures::Bonus::spawns`).
     let picks = &crate::adventures::AdventuresData::builtin().bonus;
     let donated = (catalog.items.iter())
@@ -1053,6 +1062,8 @@ fn world_prefabs(
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
         .chain(floors.flat_map(|floor| floor.loot.clone()))
+        .chain(colosseum.lock.iter().map(|key| key.loot.clone()))
+        .chain([colosseum.explosion.clone()])
         .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
         .chain(crate::chests::CLUB_CHESTS.map(str::to_owned))
         .chain(

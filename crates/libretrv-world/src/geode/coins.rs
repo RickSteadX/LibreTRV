@@ -226,6 +226,69 @@ fn show(instance: &mut Instance, session: SessionId, cell: [i32; 3]) -> Vec<Outg
     vec![Outgoing::new(session, changed)]
 }
 
+/// The coins of the cave within `radius` of `centre`, by the distance to their cell's box (G10b's
+/// Thumper; OBSERVED gap-1-7 §7.3).
+pub(crate) fn near(instance: &mut Instance, centre: [f32; 3], radius: f32) -> Vec<[i32; 3]> {
+    let Some(state) = state(instance) else {
+        return Vec::new();
+    };
+    let west = (centre[0] - radius).floor() as i32 - 1;
+    let east = (centre[0] + radius).floor() as i32 + 1;
+    let span = state
+        .cells
+        .range([west, i32::MIN, i32::MIN]..=[east, i32::MAX, i32::MAX]);
+    let near = |cell: &[i32; 3]| super::reveal::box_distance(centre, *cell) <= radius;
+    span.map(|(&cell, _)| cell).filter(near).collect()
+}
+
+/// A revealed coin's cell, with each player entity and whether its entry is `(1, 1)`.
+pub(crate) type Seen = ([i32; 3], Vec<(EntityId, bool)>);
+
+/// G10b's Thumper revealed the coins at `cells` to every player in the instance: `(1, 1)` for each
+/// player with no entry, the bodies changed in one map change told to every player. Each coin
+/// seen, and what the players are told.
+pub(crate) fn reveal_all(
+    instance: &mut Instance,
+    cells: &[[i32; 3]],
+) -> (Vec<Seen>, Vec<Outgoing>) {
+    let players: Vec<EntityId> = instance.sim.players.values().map(|p| p.entity).collect();
+    let Some(state) = state(instance) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut seen = Vec::new();
+    let mut written = Vec::new();
+    let coins: Vec<[i32; 3]> = (cells.iter().copied())
+        .filter(|cell| state.cells.contains_key(cell))
+        .collect();
+    for cell in coins {
+        let new: Vec<EntityId> = (players.iter().copied())
+            .filter(|&player| state.entry(cell, player).is_none())
+            .collect();
+        for &player in &new {
+            state.set(cell, player, (true, true));
+        }
+        if !new.is_empty() {
+            written.push(cell);
+        }
+        let sees = |&player: &EntityId| (player, state.entry(cell, player) == Some((true, true)));
+        seen.push((cell, players.iter().map(sees).collect()));
+    }
+    let bodies: Vec<(BlockPos, Vec<u8>)> = (written.iter())
+        .filter_map(|&cell| Some((BlockPos::new(cell[0], cell[1], cell[2]), state.body(cell)?)))
+        .collect();
+    let mut changed = Vec::new();
+    for (pos, body) in bodies {
+        instance.set_bodies.set(pos, Arc::from(body));
+        changed.push((pos, None));
+    }
+    let told = if changed.is_empty() {
+        Vec::new()
+    } else {
+        instance.to_all(&WorldEvent::PlantsChanged(changed))
+    };
+    (seen, told)
+}
+
 /// [`reveal`] for `session`'s player wherever it is (G10b's Thumper through trvd, tests).
 pub fn reveal_coin(registry: &mut Registry, session: SessionId, cell: [i32; 3]) -> Vec<Outgoing> {
     registry

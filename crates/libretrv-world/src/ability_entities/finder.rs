@@ -364,6 +364,8 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
             };
             owned && holds
         }
+        // A cave critter's `null` passes every one (G7c).
+        _ if crate::geode::behaviours::passes_all(sim, name) => true,
         // A player, a mob or a minion holds tags (ours, for its 0xD4).
         Some(PREVENT_FILTER_TAG) => {
             let ents = &sim.ents;

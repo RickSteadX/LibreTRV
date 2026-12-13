@@ -155,6 +155,7 @@ pub fn on_tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events.extend(super::flowers::tick(instance, now));
     events.extend(super::spawners::tick(instance, now));
     events.extend(super::care::tick(instance, now));
+    events.extend(super::behaviours::tick(instance, now));
     events.extend(super::timed_loot::tick(instance, now));
     events.extend(super::reveal::tick(instance, now));
     events.extend(super::tools::tick(instance, now));

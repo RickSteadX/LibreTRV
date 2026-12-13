@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libretrv_content::tables::{EffectDetail, Prefab, Readiness};
+use libretrv_content::tables::{EffectDetail, Prefab};
 use serde::Deserialize;
 use tracing::debug;
 
@@ -676,7 +676,7 @@ fn own_effects(
         if steps > 256 {
             break;
         }
-        if Readiness::of_chain(&path, &content.prefabs).chain_ready() {
+        if super::behaviours::runs(&path, &content.prefabs) {
             let applied = instance.sim.apply((id, id, None), &path, Via::Applier, now);
             spawns.extend(applied.spawns);
             continue;

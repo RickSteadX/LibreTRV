@@ -124,7 +124,16 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let data = &data().cloud;
     hold_births(instance);
     let content = Arc::clone(instance.content());
-    let born = std::mem::take(&mut instance.sim.effects.born_held);
+    // All but G10b's totems, which stay for it (`super::reveal`).
+    let totem = super::reveal::totem_path(instance);
+    let ents = &instance.sim.ents;
+    let own = |id: &EntityId| {
+        let prefab = ents.spawned.get(id).map(|s| s.prefab.as_str());
+        prefab.is_none_or(|prefab| totem.as_deref() != Some(prefab))
+    };
+    let (born, rest): (Vec<EntityId>, Vec<EntityId>) =
+        (instance.sim.effects.born_held.iter()).partition(|id| own(id));
+    instance.sim.effects.born_held = rest;
     let mut found = Vec::new();
     for entity in born {
         let Some(at) = instance.sim.at(entity, now) else {

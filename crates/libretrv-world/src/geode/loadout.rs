@@ -16,9 +16,10 @@
 //!   `auto_fill` type takes the first module of the DiscoveryInventory in slot order whose own type
 //!   it is (FACT `FUN_140670480`; INFERRED that the fill joins the list); each empty 0x3AA type of
 //!   `equipped` (49 with the second slot) the GeodeInventory item of that type with the highest
-//!   rarity. Then the bound modules' upgrades apply (below). The own entity shows its items as
-//!   their prefabs make them; the first tick after the client has loaded tells their bound 0x82
-//!   and 0x382 in one own update (ours: the official entity carries them in the entry).
+//!   rarity. Then the bound modules' upgrades apply (below). The own entity shows each bound
+//!   0x374 item's 0x82 and 0x382 over its prefab ([`entry_modules`]; OBSERVED entry.md §7.2, the
+//!   official entry carries them); the first tick after the client has loaded puts the upgrades'
+//!   effects on and tells nothing of the items that did not change.
 //! - **Upgrades** of each bound module (its 0x370 nodes, `prefabs/upgrade/upgrades`, FACT): `stats`
 //!   rows on the sheet ([`Source::Modules`]), `upgradablevalues` as the item's 0x382 entries
 //!   (keys 0, 1, ... in node order, the item its source; INFERRED), the omni tool's into
@@ -690,8 +691,8 @@ fn fill_equipped(
 }
 
 /// `session`'s player joined its cave at `now` (the join hook, after the explorer's): its bound
-/// modules' rows and omni values on, its G.A.S. full at a new maximum. Its effects and its items'
-/// 0x82 and 0x382 wait for the first tick after its load ([`tick`]).
+/// modules' rows and omni values on, its G.A.S. full at a new maximum, its items as its entry shows
+/// them ([`entry_modules`]). Its effects wait for the first tick after its load ([`tick`]).
 pub fn bind(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let _ = now;
     let Some(bound) = live(instance, session).map(|live| live.bound) else {
@@ -714,7 +715,31 @@ pub fn bind(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
         vitals.set_gas(max, max);
     }
     super::gather::set_mods(instance, session, applied.omni);
+    if let Some(live) = instance
+        .geode
+        .as_mut()
+        .and_then(|c| c.loadout.players.get_mut(&session))
+    {
+        live.shown = applied.shown;
+    }
     Vec::new()
+}
+
+/// The bound 0x374 items of `session`'s player as its entry shows them over their prefabs (module
+/// docs): each one's 0x82 f0 where its bound type is not its own and its 0x382 entries, keys 0, 1,
+/// ... in node order; none outside a cave.
+#[must_use]
+pub fn entry_modules(instance: &Instance, session: SessionId) -> Vec<ModulePatch> {
+    let (Some(live), Some(player)) = (live(instance, session), instance.sim.players.get(&session))
+    else {
+        return Vec::new();
+    };
+    patches(
+        &player.inventory,
+        instance.content(),
+        &BTreeMap::new(),
+        &live.shown,
+    )
 }
 
 /// The loadout's clock at `now`: each player's items told after its load, its upgrades' effects
