@@ -317,3 +317,39 @@ pub(crate) fn spawn(
     let given = super::gather::claim(registry, world, claimed, items, (true, &prefab), now);
     given.into_iter().chain(events).collect()
 }
+
+/// `session`'s player's crystal harvester (G10a's Vaca-matic) at `now`: each coin whose centre lies
+/// within `radius` of `centre` that the rule lets it take is claimed as a walk-over's, its spawn
+/// due at `now`. How many it claimed.
+pub(crate) fn harvest(
+    instance: &mut Instance,
+    session: SessionId,
+    (centre, radius): ([f32; 3], f32),
+    now: Instant,
+) -> usize {
+    let player = instance.sim.players.get(&session);
+    let Some(entity) = player.filter(|p| p.in_play()).map(|p| p.entity) else {
+        return 0;
+    };
+    let Some(state) = state(instance) else {
+        return 0;
+    };
+    let west = (centre[0] - radius).floor() as i32 - 1;
+    let east = (centre[0] + radius).floor() as i32 + 1;
+    let span = state
+        .cells
+        .range([west, i32::MIN, i32::MIN]..=[east, i32::MAX, i32::MAX]);
+    let near = |cell: [i32; 3]| off_segment(centre, centre, cell.map(|v| v as f32 + 0.5)) <= radius;
+    let met: Vec<[i32; 3]> = span
+        .map(|(&cell, _)| cell)
+        .filter(|&cell| near(cell) && state.takes(cell, entity))
+        .collect();
+    for &cell in &met {
+        state.set(cell, entity, (false, false));
+    }
+    let claimed = met.len();
+    for cell in met {
+        super::gather::queue_coin(instance, session, cell, now);
+    }
+    claimed
+}

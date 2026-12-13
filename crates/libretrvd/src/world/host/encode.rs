@@ -155,7 +155,7 @@ fn mob_hit_frame(
     stopped: Option<[f32; 3]>,
     text: Option<protocol::CombatText>,
     creature: bool,
-    states: u64,
+    (wire, states): (u64, u64),
 ) -> Vec<RawMessage> {
     let mut frame = vec![
         protocol::set_health_local(mob, health_after.round() as i64),
@@ -173,16 +173,18 @@ fn mob_hit_frame(
             updates.push(protocol::mob_position(mob, at, [0.0; 3], yaw));
         }
         if creature {
-            updates.push(protocol::mob_state_of(
+            updates.push(protocol::mob_state_on(
                 mob,
+                wire,
                 states,
                 protocol::MobState::Dead,
             ));
         }
     } else {
         if provoked {
-            updates.push(protocol::mob_state_of(
+            updates.push(protocol::mob_state_on(
                 mob,
+                wire,
                 states,
                 protocol::MobState::Chase { target: attacker },
             ));
@@ -444,7 +446,7 @@ impl WorldHost {
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor or a leashed Titan's 0x56 f12, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics and at a Titan's leash INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
-    /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_of`], [`MobCatalog::state_count`]; one whose brain stands [`protocol::standing_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
+    /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_on`] on its state component, [`MobCatalog::state_count`]; one whose brain stands [`protocol::standing_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a mob's first use of a slot with the 0x16 touch of its item after it, in one frame ([`protocol::slot_touch`]), a minion's without | world, reliable | OBSERVED (s8-mob-attacks sections 2.1 and 2.2; the chloromancer golden, 6 of 6 plants that fired; the 103-463 capture, 93 of 93 first uses) |
     /// | `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPC (exe 103-457); OBSERVED 103-463 capture, 4 of 4 jumps, and no `SetPositionTarget` at the begin |
     /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound, none under `silentcooldown` (INFERRED) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture, and its shields' spawn's, 9 of 9) |
@@ -797,10 +799,9 @@ impl WorldHost {
             WorldEvent::MobActivated { mob, fighting } => {
                 let activation = if self.stands(to, *mob) {
                     MobCatalog::standing_activation(*fighting, None)
-                } else if *fighting {
-                    MobCatalog::fighting_activation()
                 } else {
-                    MobCatalog::activation(data)
+                    let wire = self.states_wire(to, *mob);
+                    MobCatalog::activation_on(data, *fighting, wire, None)
                 };
                 one(protocol::object_activation(mob.0, activation), world)
             }
@@ -890,7 +891,8 @@ impl WorldHost {
                 let told = if self.stands(to, *mob) {
                     protocol::standing_state(mob.0, states, state)
                 } else {
-                    protocol::mob_state_of(mob.0, states, state)
+                    let wire = self.states_wire(to, *mob);
+                    protocol::mob_state_on(mob.0, wire, states, state)
                 };
                 one(told, world)
             }
@@ -964,6 +966,7 @@ impl WorldHost {
                 } else {
                     protocol::MOB_STATES
                 };
+                let states = (self.states_wire(to, *mob), states);
                 vec![(
                     mob_hit_frame(
                         mob.0,
@@ -1649,6 +1652,7 @@ impl WorldHost {
             WorldEvent::Loadout(loadout) => {
                 super::geode::loadout::frames(loadout, &self.registry.content().items)
             }
+            WorldEvent::Companion(companion) => super::geode::companion::frames(companion, data),
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
             // entry sends `WORLD_LOCAL_PLAYER_LOADED`).
@@ -2864,7 +2868,8 @@ impl WorldHost {
         let activation = if self.stands(to, mob) {
             MobCatalog::standing_activation(fighting, Some(&delta))
         } else {
-            MobCatalog::activation_with(data, fighting, &delta)
+            let wire = self.states_wire(to, mob);
+            MobCatalog::activation_on(data, fighting, wire, Some(&delta))
         };
         Some(protocol::object_activation(mob.0, activation))
     }

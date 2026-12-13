@@ -1,4 +1,35 @@
-# The Geode caves (plan §1.3), G7b's file: heal tick override, treasure batches, critter loot tables.
-# One owner (G7b); read by libretrv-world's geode::data. Marks per value: FACT (exe, install, wire bytes) |
-# OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied.
-# No value yet: the file gives its type's default until G7b fills it, with a `src:` line first.
+# The Geode caves (plan §1.3), G7b's file: the omni tool's hit on a critter and the server's loot
+# tables behind the critters' lootspawns. One owner (G7b); read by libretrv-world's geode::care.
+# Marks per value: FACT | OBSERVED | WIKI | INFERRED | ours. Prefab facts (delays, heals, fuel
+# levels, which lootspawn a tier or species reaches) are the prefabs', read at run time.
+src: "FACT the omni hit and the table tags (103-475 install); OBSERVED the counts (A1, B2, C1); ours the odds"
+
+# What a pulse on a critter applies to it: the omni tool's 0x36A s1 f0 f16 (FACT, 103-475).
+omni_hit: abilities/discovery/omnitool/omni_tool_fuel_apply_delay
+
+# A lootspawn's server table, by its 0xD4 tag (a 0x1D4 + 0x4E naming no item, FACT). `*` stands for
+# any text, which an item's `*` takes and `tiers` reads as the tier. Each drop: its `cubes` drawn by
+# weight (default 1), each of `count` (default 1), at `chance` (default 1); `event` tells the cave a
+# cache or an egg. No wiki odds exist (owner question 8), so the odds are ours, fitted to the counts.
+tables:
+  geodecritterloot_t*:          # gameplay_lootspawn_tN: a tend's loot, owned by the tender
+    src: "OBSERVED 18 own tends (A1 16, C1 2): 1-2 crystal_lesser and 1 karma_positive each; ours 0.83/0.17, the same for every tier"
+    drops:
+      - {item: item/lootbox/geode/crystal_lesser, cubes: {1: 0.83, 2: 0.17}, event: cache}
+      - {item: item/currency/martialarts/karma_positive}
+  critter_*_egg_chance:         # gameplay_lootspawn_critter_<species>, beside the tend's loot
+    src: "OBSERVED 1 family egg in 18 tends (A1 froleek); ours 1/18"
+    drops:
+      - {item: "item/egg/family/*", chance: 0.055, event: egg}
+  plentifulgeodecritter_t*:     # plentiful_lootspawn_tN: a treasure critter's batch, each fuel cycle
+    src: "OBSERVED T1 3 x 1 (A1, 4 critters), T3 1 x 5 (B2); ours T2, T4, T5"
+    tiers:
+      1: [{item: item/crafting/crystal, cubes: {3: 1}}]
+      2: [{item: item/crafting/crystal, cubes: {2: 1}, count: 2}]
+      3: [{item: item/crafting/crystal, count: 5}]
+      4: [{item: item/crafting/crystal, count: 7}]
+      5: [{item: item/crafting/crystal, count: 10}]
+  treasuregoblin_t*:            # plentiful_lootspawn_big_tN: the treasure critter's last cache
+    src: "OBSERVED 1 crystal_lesser each (A1 4, B2 1)"
+    drops:
+      - {item: item/lootbox/geode/crystal_lesser, event: cache}

@@ -1863,6 +1863,9 @@ pub enum WorldEvent {
     /// A suit loadout's own update: a rebind's answer, a Space Expander's slot
     /// ([`crate::geode::loadout`], G8a).
     Loadout(crate::geode::loadout::LoadoutEvent),
+    /// A cave companion's follower's own wire item: its spawn, its updates, and its item's NPC id
+    /// ([`crate::geode::companion`], G8b).
+    Companion(crate::geode::companion::CompanionEvent),
 }
 
 /// An event for one session.

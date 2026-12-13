@@ -1433,6 +1433,13 @@ pub fn mob_state_of(entity: u64, states: u64, state: MobState) -> RawMessage {
     brain_state(entity, wires::BEHAVIOUR, states, state)
 }
 
+/// [`mob_state_of`] on the state component `wire`: 0x76, or a cave critter's 0x21A
+/// (`own_states_wire`; OBSERVED gap-1-9 section 5, its states on 0x21A).
+#[must_use]
+pub fn mob_state_on(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessage {
+    brain_state(entity, wire, states, state)
+}
+
 /// [`mob_state_of`] of a mob whose brain stands, a `turret`'s or an `immobile`'s
 /// (`libretrv_world::mobs::Stance`): its chase takes no walking slow off, as it holds none, and
 /// its idle clears 0x56, as a turret drops its target where it stands (OBSERVED delves capture:

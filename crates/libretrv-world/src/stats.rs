@@ -283,6 +283,10 @@ pub enum Source {
     /// ([`crate::geode::loadout`]): each node's rows its own, as each came under a source of its
     /// own (OBSERVED 152 and 153, `nchargeupgrademods`), so never merged.
     Modules,
+    /// The rows of the companion its player keeps in 0x3AA slot 0 while it explores a cave
+    /// ([`crate::geode::companion`]): its levels' `stats` and its node effects' 0x110 mods, each
+    /// its own (OBSERVED 150 and 151, f5 20 and 16), so never merged.
+    Companion,
     /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`]),
     /// each with a source entity (the effect, or the holder), so never merged
     /// ([`Source::merges`]). Its changes go out as [`crate::WorldEvent::EffectStatsChanged`],
@@ -316,7 +320,7 @@ impl Source {
             | Self::Progression
             | Self::Form
             | Self::Explorer => true,
-            Self::Cast(_) | Self::Effect(_) | Self::Modules => false,
+            Self::Cast(_) | Self::Effect(_) | Self::Modules | Self::Companion => false,
         }
     }
 }

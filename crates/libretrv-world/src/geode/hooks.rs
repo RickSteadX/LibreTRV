@@ -14,7 +14,7 @@
 //! | [`on_landed`] | `Actions::landed` through `Registry::geode_landed` | G2c falls |
 //! | [`on_column_view`] | the column view's pass (`instance::sight::columns`) | G6 turret arming |
 //! | [`first_sent`], [`view_parts`] | the column view's sends | G7a creature re-send, G8b follower audience |
-//! | [`on_tick`] | `Registry::tick`, before the delve's | G2a deaths and clock, G2b, G2c, G5, G6, G7a, G7b, G9b, G10b |
+//! | [`on_tick`] | `Registry::tick`, before the delve's | G2a deaths and clock, G2b, G2c, G5, G6, G7a, G7b, G9b, G10b, G10a, G8a, G8b |
 
 use std::time::Instant;
 
@@ -157,7 +157,9 @@ pub fn on_tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events.extend(super::care::tick(instance, now));
     events.extend(super::timed_loot::tick(instance, now));
     events.extend(super::reveal::tick(instance, now));
+    events.extend(super::tools::tick(instance, now));
     events.extend(super::loadout::tick(instance, now));
+    events.extend(super::companion::tick(instance, now));
     events
 }
 

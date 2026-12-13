@@ -145,6 +145,9 @@ pub struct WorldContent {
     /// The modules' and geode companions' upgrade trees ([`UpgradeTrees`]); empty unless read
     /// or given.
     pub upgrade_trees: UpgradeTrees,
+    /// The geode companions' NPCs and their node effects' module values (G8b,
+    /// `crate::geode::companion`); empty unless read or given.
+    pub companions: crate::geode::companion::CompanionContent,
     /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
     pub deconstruct: DeconstructBook,
     /// The Enchanted Forge's aura rotations ([`AuraBook`]); empty unless read or given.
@@ -220,6 +223,10 @@ pub struct WorldContent {
     /// Cranny's Welcome Back crates' collectables by item path
     /// ([`crate::welcome_back::crate_pools`]); none unless read or given.
     pub welcome_crates: BTreeMap<String, Vec<(i64, String)>>,
+    /// The Geode suit's module tools' install facts the engine does not read (G10a,
+    /// `crate::geode::tools`): their hooks, module modifiers and crystal harvesters; none unless
+    /// read or given.
+    pub tools: crate::geode::tools::ToolsContent,
     /// The Geode suit's Rocket Boots, the prefab `data/geode/ncharge.yaml` names
     /// ([`crate::geode::ncharge`]): what their thrust spends; none unless read or given, when a
     /// thrust spends nothing.
@@ -277,6 +284,7 @@ impl WorldContent {
             portals: PortalBook::default(),
             upgrades: ItemUpgrades::default(),
             upgrade_trees: UpgradeTrees::default(),
+            companions: crate::geode::companion::CompanionContent::default(),
             deconstruct: DeconstructBook::default(),
             auras: AuraBook::default(),
             professions: Professions::default(),
@@ -307,6 +315,7 @@ impl WorldContent {
             forms: crate::conveyance_forms::ConveyanceForms::default(),
             visibility: Arc::default(),
             welcome_crates: BTreeMap::new(),
+            tools: crate::geode::tools::ToolsContent::default(),
             thruster: None,
             omni: None,
             timed_unlockers: crate::geode::timed_loot::Unlockers::default(),
@@ -819,6 +828,7 @@ impl WorldContent {
             portals,
             upgrades,
             upgrade_trees,
+            companions: crate::geode::companion::read_content(install),
             deconstruct,
             auras,
             professions,
@@ -855,6 +865,7 @@ impl WorldContent {
             forms: forms.clone(),
             visibility: Arc::new(VisibilityGates::load(install)?),
             welcome_crates: crate::welcome_back::crate_pools(install, WelcomeBack::builtin())?,
+            tools: crate::geode::tools::read_tools(install),
             thruster: crate::geode::ncharge::read_thruster(install),
             omni: crate::geode::gather::read_omni(install),
             timed_unlockers: crate::geode::timed_loot::read_unlockers(install),
@@ -1068,6 +1079,8 @@ fn world_prefabs(
         .chain(crate::delves::DelveData::builtin().device_prefabs())
         // The delve coins' powerup (`crate::delves::coins`).
         .chain(crate::delves::DelveData::builtin().coins.prefabs())
+        // The cave creatures the spawners bear, with their chains (`crate::geode::spawners`).
+        .chain(crate::geode::spawners::creature_prefabs())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))

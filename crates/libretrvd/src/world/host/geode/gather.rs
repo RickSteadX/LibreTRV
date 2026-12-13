@@ -1,6 +1,6 @@
 //! Gathering on the wire (G5): the omni tool's block pulses on 437 and the confirm, carried out by
 //! `libretrv_world::geode::gather`, and each cave claim's own update with its tome charge
-//! ([`claimed`]). The omni tool's Begin and End stay today's path.
+//! ([`claimed`]). The omni tool's Begin is today's path, its End its hold's (G10a, `module_tools`).
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,16 +20,16 @@ use crate::world::net_event::Param;
 /// The omni tool's block hit RPC (FACT exe.md §7.2; OBSERVED tools-explorer §4.1).
 const ON_PULSE_DAMAGE: &str = "OnPulseDamage";
 
-/// The omni tool's `BeginOrQueueInteraction` ([`super::tools::begin`]): today's path.
+/// The omni tool's `BeginOrQueueInteraction` ([`super::tools::begin`]): today's path, whose
+/// `Other` the world takes for its hold (G10a).
 pub(in crate::world) fn omni_begin(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
     let _ = (context, params);
     Route::NotHandled
 }
 
-/// Its `EndOrQueueInteraction` ([`super::tools::end`]): today's path.
+/// Its `EndOrQueueInteraction` ([`super::tools::end`]): its hold's end (G10a).
 pub(in crate::world) fn omni_end(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
-    let _ = (context, params);
-    Route::NotHandled
+    super::module_tools::omni_end(context, params)
 }
 
 /// The hit points and the target of `OnPulseDamage ([v3f hit], i64 entity)`.

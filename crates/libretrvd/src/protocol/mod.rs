@@ -174,7 +174,7 @@ pub(crate) use entities::{
     MOB_STATES, ON_FOOT, PLACED_OBJECT_COMPONENT, QUICK_SLOT_COMPONENT, TURRET_IDLE, TURRET_SHOOT,
     WINGS_KIND, WINGS_SLOT, alive_update, ally_spawn, conveyance_body, conveyance_kind,
     death_save_update, facing_update, liquid_update, minion_target, mob_awoke, mob_position,
-    mob_state_of, placed_object_spawn_with, predicted_spawn_of, prism_spawn, prop_spawn,
+    mob_state_on, placed_object_spawn_with, predicted_spawn_of, prism_spawn, prop_spawn,
     respawn_gate_held, respawn_gate_reset, scale_update, slot_hide_update, standing_state,
     tombstone_spawn,
 };

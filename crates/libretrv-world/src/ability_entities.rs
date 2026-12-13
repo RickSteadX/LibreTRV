@@ -1161,6 +1161,7 @@ impl Sim {
             arrived,
             shot,
             hit,
+            hook,
             ..
         } = fire;
         let (owner, origin, direction) = (*owner, *origin, *direction);
@@ -1254,11 +1255,13 @@ impl Sim {
             },
             // Its hook at f0 for f1 from the client's origin brought within √10 of its owner's
             // middle (FACT `FUN_1406e2980`, `FUN_1406e3ee0`; ours the middle).
+            // A cave tool's hook and life as its owner's modifiers pick them (`HookPick`).
             Some(UseKind::Grapple(grapple)) => {
                 let way = [0, 1, 2].map(|k| origin[k] - bone[k]);
                 let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
+                let picked = hook.and_then(|pick| self.content.tools.hook(path, pick.index));
                 Launch {
-                    bullet: Some(grapple.hook.as_str()),
+                    bullet: Some(picked.unwrap_or(grapple.hook.as_str())),
                     speed: grapple.speed,
                     way: unit(direction),
                     origin: match length {
@@ -1269,7 +1272,7 @@ impl Sim {
                         _ => bone,
                     },
                     gravity: None,
-                    life: Some(grapple.life),
+                    life: Some(hook.map_or(grapple.life, |pick| pick.life)),
                     mask: Some(SHOT_MASK),
                     pierce: None,
                 }

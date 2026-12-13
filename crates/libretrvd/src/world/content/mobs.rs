@@ -113,11 +113,6 @@ const ABILITY_F22: i64 = 1;
 /// The ability slot's f1 (OBSERVED 1; what it does is UNKNOWN).
 const SLOT_F1: i64 = 1;
 
-/// 0xDE f1: the registry index of the behaviour state machine, the component that runs the
-/// behaviour (FACT: a wire id is twice the registry index, encoding.md section 3; OBSERVED 59 in
-/// both captured births).
-const BEHAVIOUR_INDEX: i64 = (wires::BEHAVIOUR / 2) as i64;
-
 /// The AI states a birth adds to 0x76's map, by key, but the attack state of key 2, the mob's own
 /// ([`Mob::attack_state`]; OBSERVED).
 const STATES: [(u64, &str); 3] = [(1, "idlewander"), (3, "heal"), (6, "return")];
@@ -225,6 +220,10 @@ pub struct MobPrefab {
     pub scale: f32,
     /// Its box, 0x2A f0, if it has one, which an affixed birth scales too.
     pub bounds: Option<[f32; 3]>,
+    /// The component and states of a brain that runs on a component of its own, 0x21A, a
+    /// `skittish`'s or a `wanderer`'s ([`own_states_wire`]), which an own-prefab birth that walks
+    /// takes in place of 0x76's ([`delve_birth`]); `None` for a roster mob's.
+    pub own_states: Option<(u64, StatesNamed)>,
 }
 
 impl MobPrefab {
@@ -238,6 +237,7 @@ impl MobPrefab {
         boss: false,
         scale: 1.0,
         bounds: None,
+        own_states: None,
     };
 
     /// What a birth needs of `prefab`, at `path` in the install, if one can be built over it
@@ -287,22 +287,28 @@ impl MobPrefab {
             boss: (prefab.behaviour.as_ref()).is_some_and(|brain| brain.is("meleeBoss")),
             scale: prefab.scale.unwrap_or(1.0),
             bounds: prefab.bounds,
+            own_states: None,
         })
     }
 
-    /// The states of its 0x76 map, by key, its attack state `attack` where it is neither a
-    /// `meleeBoss` nor a birth whose brain stands in `stance` ([`MobView::stance`], module docs).
-    fn states<'a>(&self, attack: &'a str, stance: Stance) -> Vec<(u64, &'a str)> {
+    /// The component that runs its states and the states of its map, by key: 0x76's, its attack
+    /// state `attack` where it is neither a `meleeBoss` nor a birth whose brain stands in `stance`
+    /// ([`MobView::stance`], module docs), nor one that walks on its brain's own
+    /// ([`MobPrefab::own_states`]).
+    fn states<'a>(&self, attack: &'a str, stance: Stance) -> (u64, Vec<(u64, &'a str)>) {
         if self.boss {
-            return BOSS_STATES.to_vec();
+            return (wires::BEHAVIOUR, BOSS_STATES.to_vec());
         }
         if let Some(named) = standing_states(stance) {
-            return named.to_vec();
+            return (wires::BEHAVIOUR, named.to_vec());
+        }
+        if let Some((wire, named)) = self.own_states {
+            return (wire, named.to_vec());
         }
         let mut named = STATES.to_vec();
         named.push((ATTACK_STATE, attack));
         named.sort_by_key(|(key, _)| *key);
-        named
+        (wires::BEHAVIOUR, named)
     }
 
     /// The override list of `data`'s `mob` born as `view` says, with the biome tag `tag` (module
@@ -410,12 +416,12 @@ impl MobPrefab {
         }
         let mut health = Body::new(wires::HEALTH)?;
         health.set(22, Val::F64(view.health))?;
+        // 0xDE f1 names the component that runs its states by its registry index, half its wire
+        // id (FACT encoding.md section 3; OBSERVED 59 for 0x76, 269 for a critter's 0x21A).
+        let (wire, named) = self.states(&mob.attack_state, view.stance);
         let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
-        host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
-        let states = states(
-            wires::BEHAVIOUR,
-            &self.states(&mob.attack_state, view.stance),
-        )?;
+        host.set(1, Val::Int((wire / 2) as i64))?;
+        let states = states(wire, &named)?;
         let mut run = UpdateBuilder::new();
         run.push(&transform)
             .push_delta(&slots)
@@ -617,7 +623,7 @@ impl MobCatalog {
     #[must_use]
     pub fn state_count(&self, mob: MobId, stance: Stance) -> u64 {
         let held = self.mobs.get(&mob).and_then(|prefab| prefab.as_ref().ok());
-        held.map_or(STATES.len() + 1, |prefab| prefab.states("", stance).len()) as u64
+        held.map_or(STATES.len() + 1, |prefab| prefab.states("", stance).1.len()) as u64
     }
 
     /// A walking minion's activation update's field 1: a mob's, on the state component of the
@@ -626,6 +632,25 @@ impl MobCatalog {
     pub fn walker_activation(data: &Data, brain: &str) -> Vec<u8> {
         let slow = Slow::On(data.tuning().ai.walk_slow);
         build_activation(slow, false, minion_states_wire(brain), None).expect(FORMS)
+    }
+
+    /// [`MobCatalog::activation`], [`MobCatalog::fighting_activation`] or
+    /// [`MobCatalog::activation_with`] of a mob whose states run on `wire`: 0x76, or a cave
+    /// critter's 0x21A ([`own_states_wire`]; OBSERVED gap-1-9 §5, the first update after its
+    /// birth).
+    #[must_use]
+    pub fn activation_on(
+        data: &Data,
+        fighting: bool,
+        wire: u64,
+        effects: Option<&Delta>,
+    ) -> Vec<u8> {
+        let slow = if fighting {
+            Slow::Off
+        } else {
+            Slow::On(data.tuning().ai.walk_slow)
+        };
+        build_activation(slow, fighting, wire, effects).expect(FORMS)
     }
 }
 
@@ -640,7 +665,8 @@ impl MobCatalog {
 ///
 /// The [`MobRefusal`] of a prefab no birth can be built over.
 pub fn delve_birth(data: &Data, prefab: &Prefab, view: &MobView) -> Result<Vec<u8>, MobRefusal> {
-    let shape = MobPrefab::of(&prefab.path, prefab)?;
+    let mut shape = MobPrefab::of(&prefab.path, prefab)?;
+    shape.own_states = own_states(prefab);
     let mob = libretrv_world::delves::births::mob_of(prefab);
     Ok(shape.build_birth(data, &mob, view, None).expect(FORMS))
 }
@@ -653,11 +679,26 @@ pub fn delve_state_count(prefab: &Prefab, stance: Stance) -> u64 {
     let brain = prefab.behaviour.as_ref();
     let boss = brain.is_some_and(|brain| brain.is("meleeBoss"));
     let standing = standing_states(stance);
-    match standing {
+    match (standing, own_states(prefab)) {
         _ if boss => BOSS_STATES.len() as u64,
-        Some(named) => named.len() as u64,
-        None => STATES.len() as u64 + 1,
+        (Some(named), _) | (None, Some((_, named))) => named.len() as u64,
+        (None, None) => STATES.len() as u64 + 1,
     }
+}
+
+/// The component and states of `prefab`'s brain where it runs on 0x21A, a `skittish`'s or a
+/// `wanderer`'s (FACT 0xDE f0; OBSERVED gap-1-9 §5: the cave critters' births and first updates
+/// on 0x21A, 0xDE f1 269); `None` for any other.
+fn own_states(prefab: &Prefab) -> Option<(u64, StatesNamed)> {
+    let brain = prefab.behaviour.as_ref()?;
+    brain_states(&brain.class).filter(|(wire, _)| *wire == wires::WANDER_BEHAVIOUR)
+}
+
+/// The component an own-prefab birth of `prefab` runs its states on ([`delve_birth`]): 0x21A
+/// for a `skittish` or `wanderer` brain, else 0x76.
+#[must_use]
+pub fn own_states_wire(prefab: &Prefab) -> u64 {
+    own_states(prefab).map_or(wires::BEHAVIOUR, |(wire, _)| wire)
 }
 
 /// The view of a birth of `data`'s `mob` at `position` on `home`, facing `yaw`, its slot 0's
@@ -742,7 +783,7 @@ type StatesNamed = &'static [(u64, &'static str)];
 /// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion). A
 /// `minionShooter`'s, the Tomb Raiser's pet3's, are `minionMelee`'s with state 2 a `shootattack`
 /// (FACT `FUN_14074ed20`; INFERRED its name, as a firefly's).
-const BRAIN_STATES: [(&str, u64, StatesNamed); 7] = [
+const BRAIN_STATES: [(&str, u64, StatesNamed); 8] = [
     (
         "turret",
         wires::BEHAVIOUR,
@@ -762,6 +803,13 @@ const BRAIN_STATES: [(&str, u64, StatesNamed); 7] = [
         "wanderer",
         wires::WANDER_BEHAVIOUR,
         &[(1, "idlewander"), (7, "idleimmobile"), (8, "emote")],
+    ),
+    // A cave critter that flees, a froleek's, qubrik's or zepperay's (OBSERVED gap-1-9 §5: 0xDE f1
+    // 269 and these three states on 0x21A at its birth).
+    (
+        "skittish",
+        wires::WANDER_BEHAVIOUR,
+        &[(1, "idlewanderescape"), (7, "idleimmobile"), (9, "escape")],
     ),
     (
         "meleeBasic",
@@ -1887,7 +1935,7 @@ mod tests {
             [0x56, 0x76]
         );
         assert_eq!(
-            told(protocol::mob_state_of(70_001, 4, chase)),
+            told(protocol::mob_state_on(70_001, wires::BEHAVIOUR, 4, chase)),
             [0x56, 0x0e, 0x76]
         );
         let idle = protocol::standing_state(70_001, 2, protocol::MobState::Idle);
@@ -1983,6 +2031,7 @@ mod tests {
                     boss: false,
                     scale: 1.0,
                     bounds: None,
+                    own_states: None,
                     ..prefab
                 }),
                 Ok(MobPrefab::OBSERVED),

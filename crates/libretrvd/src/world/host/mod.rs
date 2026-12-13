@@ -5608,6 +5608,7 @@ impl WorldHost {
                 && !self.holds(session, *item, path)
                 && !self.rides(store, session, path)
                 && !self.form_throws(session, path)
+                && !self.module_tool(session, *item, path)
             {
                 trace!(session = %session, "a begin of an item neither unlocked on the bar, a held thrower, the ridden conveyance's nor the form's; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);

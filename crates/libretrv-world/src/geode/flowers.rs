@@ -234,6 +234,8 @@ pub fn spawn(
     let kind = crate::delves::births::kind(&content, own);
     let mut seed = MobSeed::new(own.path.clone(), &content.data, flower.health).with_kind(&kind);
     seed.stance = Stance::Immobile;
+    // Shown over its own prefab, as a delve's asset birth (G7a).
+    seed.delve = Some(Box::new(super::spawners::own_prefab_birth()));
     let home = at.map(|v| v.floor() as i32);
     let view = instance.born(&seed, at, home, yaw, now);
     let milk = in_milk(instance, view.position);

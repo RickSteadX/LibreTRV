@@ -50,6 +50,9 @@ pub const BEHAVIOUR: u64 = 0x76;
 pub const MINION_BEHAVIOUR: u64 = 0x25C;
 /// A `wanderer` brain's behaviour state machine, a wandering NPC's: as [`BEHAVIOUR`].
 pub const WANDER_BEHAVIOUR: u64 = 0x21A;
+/// A cave companion's follower's behaviour state machine: as [`BEHAVIOUR`] (OBSERVED, its spawn's
+/// 0xDE f1 79 and its states, target/agents/notes/geodes companions-eggs section 3).
+pub const FOLLOW_BEHAVIOUR: u64 = 0x9E;
 /// Equipment (equipped-slot map): f0 the key bindings, f2 the hide flags.
 pub const EQUIPMENT: u64 = 0x84;
 /// Mount state: f1 the conveyance.

@@ -30,6 +30,11 @@
 //!   (rules 10, 11; the checkpoint's reset after a wake, §5.4). A device's parts are its owner's
 //!   (`delves::hooks::view_parts`).
 //!
+//! - A cave companion's follower is seen as a device is, where it stands as it follows
+//!   (`crate::geode::companion`): sent in its own form, told gone as an ally, and shown to its
+//!   own player alone under `audience: owner`; its spawn's audience is
+//!   [`Instance::admit_follower`]'s.
+//!
 //! Cost: a pass indexes the mobs and devices by column once, then each player looks up the 97
 //! columns it sees and checks what it was shown: O(entities + players · (97 + shown)) every 13
 //! ticks, and a stamp of each player's 97 columns.
@@ -221,7 +226,9 @@ impl Sim {
         let mobs = (self.ents.brain.iter()).map(|(&id, mind)| (id, mind.ai.position(now)));
         let places = &self.ents.place;
         let devices = (self.ents.device.keys()).filter_map(|id| Some((*id, places.get(id)?.at)));
-        for (id, at) in mobs.chain(devices) {
+        let followers =
+            (self.ents.companion_follower.keys()).filter_map(|&id| Some((id, self.at(id, now)?)));
+        for (id, at) in mobs.chain(devices).chain(followers) {
             let column = column_at(at);
             index.column_of.insert(id, column);
             if (self.ents.brain.get(&id)).is_some_and(|mind| mind.world_health) {
@@ -262,6 +269,7 @@ impl Sim {
         let hidden = |id: &EntityId| {
             let device = ents.device.get(id);
             device.is_some_and(|device| crate::delves::chests::hidden_from(device, session))
+                || crate::geode::companion::hidden_from(ents, *id, session)
         };
         let new = |id: &EntityId| {
             !shown.is_some_and(|shown| shown.contains(id))
@@ -477,6 +485,7 @@ impl Instance {
         let at = match sim.ents.brain.get(&id) {
             Some(mind) => Some(mind.ai.position(now)),
             None if sim.ents.device.contains_key(&id) => sim.ents.place.get(&id).map(|p| p.at),
+            None if sim.ents.companion_follower.contains_key(&id) => sim.at(id, now),
             None => None,
         };
         let centre = columns.centre.get(&session);
@@ -514,6 +523,9 @@ impl Instance {
             shown.extend(self.shown_casts(session, id));
             return shown.into_iter().map(to).collect();
         }
+        if self.sim.ents.companion_follower.contains_key(&id) {
+            return crate::geode::companion::shown(self, id, session, now);
+        }
         let record = self.device_record(id, awake, woke);
         let spawn = record.map(|record| DelveEvent::Spawn {
             entity: id,
@@ -536,6 +548,14 @@ impl Instance {
             let gone = WorldEvent::MobRemoved { mob: id, position };
             events.push(Outgoing::new(session, gone));
             return events;
+        }
+        if self.sim.ents.companion_follower.contains_key(&id) {
+            let gone =
+                (self.sim.at(id, now)).map(|position| WorldEvent::AllyGone { ally: id, position });
+            return gone
+                .into_iter()
+                .map(|gone| Outgoing::new(session, gone))
+                .collect();
         }
         let Some(position) = self.sim.ents.place.get(&id).map(|place| place.at) else {
             return Vec::new();
@@ -666,6 +686,31 @@ impl Instance {
         events
     }
 
+    /// The cave follower `id` of `owner`'s player, come where it stands at `now`: shown to its
+    /// owner, and with `others` to each player whose view holds its column (outside the column
+    /// view, every player present); those now shown it, its owner first.
+    pub(crate) fn admit_follower(
+        &mut self,
+        id: EntityId,
+        owner: SessionId,
+        others: bool,
+        now: Instant,
+    ) -> Vec<SessionId> {
+        let mut viewers = vec![owner];
+        if others {
+            let seeing = match (self.sim.sights.columns.as_deref(), self.sim.at(id, now)) {
+                (Some(columns), Some(at)) => columns.viewers(column_at(at)),
+                (Some(_), None) => Vec::new(),
+                (None, _) => self.sim.players.keys().copied().collect(),
+            };
+            viewers.extend(seeing.into_iter().filter(|&session| session != owner));
+        }
+        for &session in &viewers {
+            self.sim.sights.admit(session, id);
+        }
+        viewers
+    }
+
     /// Takes the device `id` away: its removal to those shown it (in the column view; to every
     /// player outside it), and its `first_sent` marks forgotten. Nothing for no device.
     pub fn remove_device(&mut self, id: EntityId) -> Vec<Outgoing> {
@@ -719,7 +764,9 @@ impl Instance {
     /// its coins').
     fn held_gone(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let sim = &mut self.sim;
+        // A cave's followers it was shown went with the mobs.
         let followers = (sim.ents.ally.keys().copied())
+            .filter(|id| !sim.ents.companion_follower.contains_key(id))
             .filter(|&id| sim.sights.owner_of(id).is_none_or(|owner| owner == session));
         let mut gone: Vec<WorldEvent> = followers
             .filter_map(|ally| {

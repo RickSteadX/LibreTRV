@@ -88,14 +88,15 @@
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use libretrv_content::tables::{
     AbilityUse, AbilityUses, Animated, BlastLeap, Blink, CHANNEL_USE, Condition, Dash, Fan,
-    Grapple, LeapUse, Melee, Modifier, Multishot, Readiness, Rush, SelfCast, Thrower, UseKind,
-    prefab_key,
+    Grapple, LeapUse, Melee, Modifier, Multishot, NamedModifier, Readiness, Rush, SelfCast,
+    Thrower, UseKind, prefab_key,
 };
 use tracing::{debug, trace};
 
@@ -930,7 +931,29 @@ pub(crate) struct Fire {
     pub(crate) shot: u32,
     /// What its bullet's hits do.
     pub(crate) hit: ShotHit,
+    /// A cave module tool's hook, `None` for every other shot ([`HookPick`]).
+    pub(crate) hook: Option<HookPick>,
 }
+
+/// A cave module tool's hook (`crate::geode::tools`): which of its 0x27C's f30 hooks it fires, by
+/// its [`GRAPPLE_HOOK`] value, and for how long, its range through [`GRAPPLE_RANGE`] over its f0
+/// speed (FACT the `hookshot_0N` upgrades' and the claw companions' names; INFERRED the range as
+/// f0 × f1, `FUN_1406e2980`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HookPick {
+    /// Its index among the hooks.
+    pub(crate) index: usize,
+    /// Its life in seconds.
+    pub(crate) life: f32,
+}
+
+/// The named values of a grapple that a cave module tool's modifiers change (FACT the install's
+/// `hookshot_effect_free`, `companion/claw_*_effect` and `hookshot_0N` upgrades).
+const GRAPPLE_COST: &str = "grapple_use_cost";
+/// Its hook's index among f30.
+const GRAPPLE_HOOK: &str = "grapple_bullet_index";
+/// Its range, f0 × f1.
+const GRAPPLE_RANGE: &str = "grapple_range";
 
 /// A summon's release at its end, which the hand-off summons at once (`Sim::summon`; module
 /// docs).
@@ -1131,6 +1154,28 @@ struct Asked {
     multishot: Option<Volley>,
     /// Whether the owner or an effect it holds is tagged [`Animated::NO_DODGE`].
     no_dodge: bool,
+    /// The owner's cave module tools by path, each with what its suit's upgrades and its held
+    /// module modifiers add to its 0x382 ([`crate::geode::tools::asked`]): each runs whatever its
+    /// readiness. Empty outside a cave.
+    tools: BTreeMap<String, Vec<NamedModifier>>,
+}
+
+impl Asked {
+    /// `ability`'s 0x382 with what its cave tool adds ([`Asked::tools`]).
+    fn modifiers<'a>(&self, ability: &'a AbilityUse) -> Cow<'a, [NamedModifier]> {
+        match self.tools.get(&ability.path) {
+            Some(more) if !more.is_empty() => {
+                Cow::Owned(ability.modifiers.iter().chain(more).cloned().collect())
+            }
+            _ => Cow::Borrowed(&ability.modifiers),
+        }
+    }
+
+    /// `path`'s value `name` from `base` through its cave tool's modifiers; `base` for an ability
+    /// that is no cave tool.
+    fn tool_value(&self, path: &str, name: &str, base: f64) -> f64 {
+        (self.tools.get(path)).map_or(base, |mods| NamedModifier::apply(base, name, mods))
+    }
 }
 
 /// A fan's or a multishot's row's yaws, and its spend of a fuel type ([`AbilityInput::FanShot`]).
@@ -1548,8 +1593,11 @@ impl Player {
         // cancelled.
         let ability = abilities.get(&begin.path);
         // A flask is judged by its use alone (`crate::flask`).
+        // A cave's module tool runs whatever its readiness (`crate::geode::tools`).
         let ready = ability.is_some_and(|ability| {
-            abilities.engine_ready(&ability.path) || abilities.drinkable(&ability.path)
+            abilities.engine_ready(&ability.path)
+                || abilities.drinkable(&ability.path)
+                || scene.asked.tools.contains_key(&ability.path)
         });
         let pinata = ability.and_then(|a| scene.asked.pinatas.get(&a.path).filter(|_| !ready));
         if pinata == Some(&false) {
@@ -1697,7 +1745,7 @@ impl Player {
                 .energy(now)
                 .may_begin(leap.cost as f32, EnergyRule::AboveZero),
             UseKind::SelfCast(cast) => {
-                let cost = cast.cost_with(&ability.modifiers) as f32;
+                let cost = cast.cost_with(&scene.asked.modifiers(ability)) as f32;
                 self.energy(now).may_begin(cost, EnergyRule::NotBelowZero)
             }
             UseKind::Thrower(throw) => self
@@ -1714,8 +1762,11 @@ impl Player {
                 .may_begin(melee.cost as f32, melee_rule(melee)),
             // Above 0 for a cost of 1 or more alone (FACT `FUN_1406e2340`).
             UseKind::Grapple(Grapple { cost, .. }) => {
+                let cost = scene
+                    .asked
+                    .tool_value(&ability.path, GRAPPLE_COST, *cost as f64);
                 let energy = self.energy(now);
-                *cost < 1 || energy.may_begin(*cost as f32, EnergyRule::AboveZero)
+                cost < 1.0 || energy.may_begin(cost as f32, EnergyRule::AboveZero)
             }
             // Not below 0 with a cost, and never tagged `no dodge` (FACT `FUN_140672b70`).
             UseKind::Animated(Animated { cost, .. }) => {
@@ -1830,10 +1881,11 @@ impl Player {
             // A toggle's off press pays, starts and applies nothing (FACT `FUN_140742d50`).
             UseKind::SelfCast(_) if off => RunningKind::SelfCast { off: true },
             UseKind::SelfCast(cast) => {
-                let cost = cast.cost_with(&ability.modifiers) as f32;
+                let modifiers = scene.asked.modifiers(ability);
+                let cost = cast.cost_with(&modifiers) as f32;
+                let duration = cast.cooldown_with(&modifiers);
                 self.spend(scene, cost, EnergyRule::NotBelowZero);
                 let strings = (cast.cooldown_vfx.as_str(), cast.cooldown_sound.as_str());
-                let duration = cast.cooldown_with(&ability.modifiers);
                 self.start_cooldown(scene, path, duration, strings, charges(cast.charges));
                 // A flask's charge, before its effects go on (`crate::flask`).
                 if ability.consumes_charges() {
@@ -2459,6 +2511,23 @@ impl Player {
             return;
         };
         grapple.fired = Some(scene.now);
+        // A cave tool's own hook and range (`HookPick`).
+        let path = running.path.as_str();
+        let used = scene.abilities.get(path).map(|use_| &use_.kind);
+        let hook = match used {
+            Some(UseKind::Grapple(use_)) if scene.asked.tools.contains_key(path) => {
+                let range = f64::from(use_.speed * use_.life);
+                let range = scene.asked.tool_value(path, GRAPPLE_RANGE, range) as f32;
+                let index = scene.asked.tool_value(path, GRAPPLE_HOOK, 0.0).max(0.0) as usize;
+                let life = if use_.speed > 0.0 {
+                    range / use_.speed
+                } else {
+                    use_.life
+                };
+                Some(HookPick { index, life })
+            }
+            _ => None,
+        };
         scene.handed.push(Handed::Fire(Fire {
             owner,
             item: running.item,
@@ -2469,6 +2538,7 @@ impl Player {
             arrived,
             shot: 0,
             hit: ShotHit::Full,
+            hook,
         }));
     }
 
@@ -2574,7 +2644,9 @@ impl Player {
             };
             scene.handed.push(Handed::Blast(Box::new(spawn)));
         }
-        let cost = grapple.cost as f32;
+        let cost = scene
+            .asked
+            .tool_value(path, GRAPPLE_COST, grapple.cost as f64) as f32;
         if self.death.is_none() {
             self.spend(scene, cost, rule);
         }
@@ -2674,6 +2746,7 @@ impl Player {
                         arrived,
                         shot,
                         hit,
+                        hook: None,
                     }));
                     scene.handed.push(Handed::Shot { owner, path, shot });
                 } else {
@@ -2707,6 +2780,7 @@ impl Player {
                         arrived,
                         shot,
                         hit,
+                        hook: None,
                     };
                     let volley = bullets.into_iter().map(fire).collect();
                     scene.handed.push(Handed::Volley(volley));
@@ -2771,6 +2845,7 @@ impl Player {
                     arrived,
                     shot,
                     hit,
+                    hook: None,
                 };
                 scene.handed.push(Handed::Fire(fire));
                 // A conveyance form's throw: its client's use waits for a key of its look that no
@@ -2822,6 +2897,7 @@ impl Player {
                     arrived,
                     shot: u32::try_from(key).unwrap_or(u32::MAX),
                     hit: ShotHit::Full,
+                    hook: None,
                 };
                 scene.handed.push(Handed::Fire(fire));
                 self.end_now(scene, counter, None);
@@ -2848,6 +2924,7 @@ impl Player {
                         arrived,
                         shot: u32::try_from(key).unwrap_or(u32::MAX),
                         hit: ShotHit::Full,
+                        hook: None,
                     };
                     scene.handed.push(Handed::Fire(fire));
                 }
@@ -3171,6 +3248,7 @@ impl Instance {
             breath: None,
             multishot: None,
             no_dodge: self.sim.holds_tag(holder, Animated::NO_DODGE),
+            tools: crate::geode::tools::asked(self, holder),
         }
     }
 
@@ -3472,6 +3550,26 @@ impl Instance {
     /// ([`Instance::skulls_struck`]), and a jump's or a ride's triggers; nothing for a player not
     /// here.
     pub(crate) fn ability_input(
+        &mut self,
+        session: SessionId,
+        input: AbilityInput,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        // A cave's module tools answer on the cave's clock (`crate::geode::tools`).
+        let (input, mut events) = crate::geode::tools::arrive(self, session, input, now);
+        let Some(input) = input else {
+            return events;
+        };
+        let begun = crate::geode::tools::begun(self, &input);
+        events.extend(self.ability_input_now(session, input, now));
+        if begun {
+            crate::geode::tools::used(self, session, now);
+        }
+        events
+    }
+
+    /// [`Instance::ability_input`] as it arrives.
+    fn ability_input_now(
         &mut self,
         session: SessionId,
         input: AbilityInput,

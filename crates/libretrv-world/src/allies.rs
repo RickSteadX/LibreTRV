@@ -21,6 +21,10 @@
 //!   allies puts on it (`ability_entities::finder`): Ally Up's resize, told as a mob's
 //!   ([`WorldEvent::Scaled`], also to a player who comes later), which ends with it, a remade one
 //!   coming at its own size (ours).
+//! - A cave companion's follower (`Sim::cave_follower`, `crate::geode::companion`) is an ally
+//!   of the store `companion_follower` that follows its player as the others do, but is never made
+//!   anew (ours: its spawn's forms are its owner's): its owner tells its spawn and its removal, and
+//!   the column view whom it is shown.
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -164,6 +168,32 @@ impl crate::instance::Player {
 }
 
 impl Sim {
+    /// A cave companion's follower of the NPC prefab `npc` comes for `session`'s player at `now`,
+    /// under a new id: at `at`, else beside its player (tuning.yaml's `allies.beside`), an ally
+    /// that follows it ([`Sim::follow_allies`]). Its id and where it came; nothing is told, which
+    /// its owner does (`crate::geode::companion`). `None` for a player not here.
+    pub(crate) fn cave_follower(
+        &mut self,
+        session: SessionId,
+        npc: &str,
+        at: Option<[f32; 3]>,
+        now: Instant,
+    ) -> Option<(EntityId, [f32; 3])> {
+        let standing = self.players.get(&session)?.position.to_array();
+        let at = at.unwrap_or_else(|| beside(standing, self.content.data.tuning().allies.beside));
+        let id = self.ids.next();
+        let follow = Follow {
+            npc: npc.to_owned(),
+            velocity: [0.0; 3],
+            since: now,
+            pace: SPAWN_PACE,
+            form: FamiliarForm::Follower,
+        };
+        let prefab = self.content.prefabs.get(npc);
+        self.ents.spawn(id, Birth::Ally { prefab, at, follow });
+        Some((id, at))
+    }
+
     /// A follower `id` of `npc`'s NPC prefab comes beside the player `owner` standing at
     /// `standing` facing `yaw`, at `now`; one of `form` attached comes behind it.
     fn follower_born(
@@ -331,11 +361,19 @@ impl Sim {
         self.sights.keep_own(&self.ents.ally);
         let mut changed = self.keep_familiars(now);
         let mut remade = Vec::new();
-        let followers = self.players.iter().flat_map(|(&session, player)| {
+        // The caves' followers after the players' own, each with its player.
+        let cave: Vec<(SessionId, EntityId)> = (self.ents.companion_follower.iter())
+            .map(|(&id, follower)| (follower.owner, id))
+            .collect();
+        let players = &self.players;
+        let followers = players.iter().flat_map(|(&session, player)| {
             let each = player.followers();
             each.map(move |id| (session, player, id))
         });
-        for (session, player, id) in followers {
+        let in_caves =
+            (cave.iter()).filter_map(|&(session, id)| Some((session, players.get(&session)?, id)));
+        for (session, player, id) in followers.chain(in_caves) {
+            let made_anew = !self.ents.companion_follower.contains_key(&id);
             let (Some(follow), Some(place)) =
                 (self.ents.ally.get_mut(&id), self.ents.place.get_mut(&id))
             else {
@@ -358,7 +396,9 @@ impl Sim {
                 .is_some_and(|top| target[1] - top <= tuning.grounded_within);
             let out_of_reach = away <= tuning.start_after && (floor - target[1]).abs() > STEP_UP;
             if !landed && away > tuning.catch_up {
-                remade.push((session, id));
+                if made_anew {
+                    remade.push((session, id));
+                }
                 continue;
             }
             // The next leg, if any: where it begins (None: where it is now), its velocity and pace.

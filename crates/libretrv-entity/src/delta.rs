@@ -20,7 +20,7 @@ use crate::wires;
 /// the ones the official server sends and trvd sends after it. The client's writer leaves them
 /// out (FACT); whether its reader takes them is UNKNOWN (the visitor of the component reader
 /// `FUN_1408c5f30` would tell).
-const OBSERVED: [(u64, usize, u64); 9] = [
+const OBSERVED: [(u64, usize, u64); 11] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
@@ -29,6 +29,12 @@ const OBSERVED: [(u64, usize, u64); 9] = [
     (wires::BEHAVIOUR, 0, 0),
     // The same of `minionMelee`'s states, a phoenix's (OBSERVED 109 updates, the new capture N).
     (wires::MINION_BEHAVIOUR, 0, 0),
+    // The same of a cave critter's `skittish` or `wanderer` states, state 1 in the first update
+    // after its birth (OBSERVED target/agents/notes/geodes gap-1-9 section 5).
+    (wires::WANDER_BEHAVIOUR, 0, 0),
+    // The same of a cave companion's follower, 1 in its first update and 5 the next frame
+    // (OBSERVED target/agents/notes/geodes companions-eggs section 3).
+    (wires::FOLLOW_BEHAVIOUR, 0, 0),
     // A player's movement keys, in the official updates of other players' input with their
     // locomotion state (OBSERVED 4,905 times over 50 players in the hub capture of 2026-10-21,
     // docs/research/s7-net-events.md section 3.5).

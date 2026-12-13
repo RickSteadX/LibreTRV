@@ -81,6 +81,8 @@ pub struct Cave {
     pub totems: reveal::Totems,
     /// Each player's suit loadout (G8a).
     pub loadout: loadout::Loadouts,
+    /// The module tools' answers on the cave's clock and their harvests (G10a).
+    pub tools: tools::Tools,
     /// The world each account left last, for a return (G1).
     pub left_last: HashMap<AccountId, WorldId>,
     /// Which entity each player was first sent, for `hooks::first_sent`.
@@ -116,6 +118,7 @@ impl Cave {
             spawners: spawners::Spawners::default(),
             totems: reveal::Totems::default(),
             loadout: loadout::Loadouts::default(),
+            tools: tools::Tools::default(),
             left_last: HashMap::new(),
             sent: BTreeSet::new(),
             events: Vec::new(),

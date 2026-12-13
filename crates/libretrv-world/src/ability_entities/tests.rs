@@ -495,6 +495,7 @@ fn shot(
         arrived,
         shot: 0,
         hit: ShotHit::Full,
+        hook: None,
     }
 }
 

@@ -23,7 +23,9 @@
 //!   rows on the sheet ([`Source::Modules`]), `upgradablevalues` as the item's 0x382 entries
 //!   (keys 0, 1, ... in node order, the item its source; INFERRED), the omni tool's into
 //!   [`super::gather::OmniMods`], `effects` put on as the server's own ([`super::drain::put_on`]),
-//!   `upgradeTags` for their readers ([`tags`]). The companion's (46) are G8b's.
+//!   `upgradeTags` for their readers ([`tags`]). The companion's (46) are G8b's
+//!   (`super::companion`): its rows join the answer's 0x0E, its module effects' values the
+//!   modules' 0x382 entries after their own, its follower's swap goes before the answer.
 //! - **The answer** of a rebind, one own update ([`LoadoutEvent::Bound`]): the bags' moves, the
 //!   0x374 items whose 0x82 or 0x382 changed, 0x84 f0 of the types asked and those that changed,
 //!   then 0x0E: the module rows that changed and ArmorMods told again, under new keys at a visit's
@@ -507,6 +509,23 @@ fn applied(inventory: &Inventory, content: &WorldContent, list: &[i64; 10]) -> A
             out.shown.insert(at, Shown { slot_type, values });
         }
     }
+    // The companion's module effects' values after each module's own (G8b).
+    let added = super::companion::module_values(inventory, content);
+    for (at, _, _, own) in modules(inventory, content) {
+        let Some(slot) = container.get(at) else {
+            continue;
+        };
+        let mine = added
+            .iter()
+            .filter(|(module, _)| *module == slot.item.prefab);
+        for (_, value) in mine {
+            let shown = out.shown.entry(at).or_insert_with(|| Shown {
+                slot_type: own,
+                values: Vec::new(),
+            });
+            shown.values.push(value.clone());
+        }
+    }
     out
 }
 
@@ -769,6 +788,8 @@ fn rebind(
     let modules_size =
         (player.inventory.container(ContainerKind::Discovery)).map_or(0, |c| c.len());
     let mut stats = player.stats.set(Source::Modules, applied.rows);
+    // The companion's rows go in the same answer (G8b).
+    stats.merge(super::companion::restat(player, &content));
     if !first {
         stats.merge(player.stats.renew(Source::Armor, !live.renewed));
     }
@@ -810,6 +831,9 @@ fn rebind(
         .collect();
     events.extend(instance.sim.end_effects(ended, true));
     events.extend(super::drain::put_on(instance, session, &came, now));
+    // A companion swap's NPCs before the answer, its item's NPC after it (G8b).
+    let (swap, named) = super::companion::rebound(instance, session, now);
+    events.extend(swap);
     let told = !(update.is_empty() && modules.is_empty() && bindings.is_empty());
     if told || !stats.is_empty() {
         let answer = LoadoutEvent::Bound {
@@ -822,6 +846,7 @@ fn rebind(
         };
         events.push(Outgoing::new(session, WorldEvent::Loadout(answer)));
     }
+    events.extend(named);
     if let Some(before) = before {
         events.extend(super::explorer::restated(
             instance, session, before, &stats, now,
@@ -1087,7 +1112,13 @@ pub fn thrust_factor(instance: &Instance, session: SessionId) -> f32 {
     let grants = grants_of(content, slot.item.data.upgrades());
     let values = grants.iter().flat_map(|grant| &grant.values);
     let named = values.filter(|value| value.name == name && value.op == 4);
-    named.map(|value| value.amount).product()
+    // The companions' module modifiers on the boots too (G10a).
+    let held = super::tools::held_modifiers(instance, session, &slot.item.prefab);
+    let held = held
+        .into_iter()
+        .filter(|value| value.name == name && value.op == 4);
+    let held: f32 = held.map(|value| value.amount).product();
+    named.map(|value| value.amount).product::<f32>() * held
 }
 
 #[cfg(test)]

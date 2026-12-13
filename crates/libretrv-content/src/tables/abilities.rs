@@ -162,6 +162,8 @@ pub const ALLY_SLOT_TYPE: i64 = 11;
 /// The equipment, whose banners and a few others hold a 0x12A worn while equipped (FACT, the 475
 /// install: 236 banners, 4 more pieces; [`AbilityUses::gear`]).
 const GEAR_PREFABS: &str = "equipment/";
+/// The Geode suit's modules (FACT, the install's `prefabs/abilities/discovery`).
+const DISCOVERY_PREFABS: &str = "abilities/discovery/";
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -1211,11 +1213,18 @@ impl AbilityUses {
                 .as_ref()
                 .is_some_and(|e| e.slot_type == super::slot_type::EDIBLE)
         };
+        // A Geode suit's module tool, a self-cast or a grapple, which a cave's engine runs (its
+        // world's `geode::tools`); trvd runs it nowhere else.
+        let module = |item: &super::ItemDef| {
+            let discovery = prefab_key(&item.path).starts_with(DISCOVERY_PREFABS);
+            discovery && (item.has(SELF_CAST_USE) || item.has(GRAPPLE_USE))
+        };
         let used = catalog.items.iter().filter(|item| {
             item.has(THROWER_USE)
                 || item.has(NET_USE)
                 || item.has(LAUNCHER_USE)
                 || ((item.gem.is_some() || food(item)) && item.has(ITEM_EFFECTS_USE))
+                || module(item)
         });
         for item in used {
             let path = prefab_key(&item.path);

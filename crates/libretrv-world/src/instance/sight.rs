@@ -15,7 +15,8 @@
 //!   and told gone when the mob leaves that player's sight ([`Sim::keep_birth`]).
 //! - A mob of the world health bar is shown to every player wherever it stands.
 //! - `mob_view_leave` 0 shows every mob to every player, as before.
-//! - A delve's world sees by the column rule instead, its devices with its mobs ([`columns`]).
+//! - A delve's world sees by the column rule instead, its devices with its mobs ([`columns`]), and
+//!   a cave's its companions' followers with them (`crate::geode::companion`).
 
 mod columns;
 
@@ -249,6 +250,10 @@ impl Sim {
         };
         if let Some(owner) = follower.and_then(|id| self.sights.owner_of(id)) {
             return Audience::Owner(owner);
+        }
+        // A cave companion's follower goes to those shown it (`crate::geode::companion`).
+        if let Some(id) = follower.filter(|id| self.ents.companion_follower.contains_key(id)) {
+            return Audience::Seers(id);
         }
         if !self.sights.gated() {
             return Audience::All;

@@ -1,13 +1,21 @@
-//! Critter care's frames (G7b). G0's stub serves nothing.
+//! Critter care on the wire (G7b): the omni tool's `OnPulseDamage` on an entity, carried out by
+//! `libretrv_world::geode::care::omni_hit`. Care's other frames are the engine's events.
 use std::time::Instant;
 
 use libretrv_store::Store;
-use libretrv_world::SessionId;
+use libretrv_world::geode::care;
+use libretrv_world::{EntityId, SessionId};
 
 use super::super::WorldHost;
 use super::{Call, Route};
 
-/// An omni tool RPC on 437 aimed at an entity (`call`): a critter's care.
+use crate::world::net_event::Param;
+
+/// The omni tool's hit RPC (FACT exe.md §7.2).
+const ON_PULSE_DAMAGE: &str = "OnPulseDamage";
+
+/// An omni tool RPC on 437 aimed at an entity (`call`, `([v3f hit], i64 entity)`): a critter's
+/// pulse. Any other entity's, or any other RPC, is not care's.
 pub(crate) fn omni_on_critter(
     world: &mut WorldHost,
     store: &mut Store,
@@ -15,6 +23,19 @@ pub(crate) fn omni_on_critter(
     call: &Call,
     now: Instant,
 ) -> Route<()> {
-    let _ = (world, store, session, call, now);
-    Route::NotHandled
+    let _ = store;
+    if call.name != ON_PULSE_DAMAGE {
+        return Route::NotHandled;
+    }
+    let target = call.params.iter().rev().find_map(Param::as_i64);
+    let Some(target) = target.and_then(|target| u64::try_from(target).ok()) else {
+        return Route::NotHandled;
+    };
+    match care::omni_hit(&mut world.registry, session, EntityId(target), now) {
+        Some(events) => {
+            world.route(events, None);
+            Route::Handled(())
+        }
+        None => Route::NotHandled,
+    }
 }
