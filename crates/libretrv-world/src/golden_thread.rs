@@ -1041,4 +1041,36 @@ mod tests {
         };
         assert_eq!(me.progress(&book, &caught, &[]), [(POOLS.to_owned(), 1)]);
     }
+
+    /// A Geodian thread step (category 6) that waits for `golden_thread_22_quest` is met at once
+    /// by an account that completed that step before it held the thread, as a Quests step is.
+    #[test]
+    fn a_threads_step_on_an_objective_done_before_is_met_at_once() {
+        const DONE: &str = "golden_thread_22_quest";
+        const NEG: &str = "geodianthread_neg01_adventurecompleted";
+        const THREAD: &str = "geodian_thread";
+        let mut book = book();
+        let waits = Objective {
+            targets: vec![DONE.into()],
+            ..Objective::default()
+        };
+        let neg = Activity {
+            category: 6,
+            ..step(NEG, "adventureCompleted", "", waits)
+        };
+        book.by_id.insert(NEG.into(), neg);
+        book.threads.insert(THREAD.into(), vec![NEG.into()]);
+        let mut me = Adventurer::new(NOON);
+        me.completed.insert(DONE.into(), NOON - 1);
+        let none = |_: &Objective| 0;
+        me.give_thread(
+            &book,
+            (THREAD, "golden_thread"),
+            ThreadStart::At(NEG),
+            NOON,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(me.due(&book, |_| 0), [NEG]);
+    }
 }

@@ -1143,8 +1143,10 @@ impl Adventurer {
     }
 
     /// The active adventures whose goal is met, a `metric`'s by its counter `metric(id)` now. A
-    /// thread's step (category Quests) that waits for objectives it completed before is met at
-    /// once (ours: an `expertise_*` gate on `golden_thread_22_quest` held after it).
+    /// step that waits for objectives it completed before is met at once when it is a thread's
+    /// step or of category Quests, which never repeat (ours: an `expertise_*` gate on
+    /// `golden_thread_22_quest` held after it, and the Geodian thread's `neg01` on the same step
+    /// for an account given the thread after it).
     #[must_use]
     pub fn due(&self, book: &Activities, metric: impl Fn(i64) -> i64) -> Vec<String> {
         let reached = |id: &String| {
@@ -1158,7 +1160,8 @@ impl Adventurer {
         ) {
             ("metric", Some(counter)) => metric(counter) - held.baseline >= objective.count,
             ("adventurecompleted", _)
-                if held.category == activity_category::QUESTS
+                if (held.category == activity_category::QUESTS
+                    || book.thread_of(&held.id).is_some())
                     && named_ids(objective).any(reached) =>
             {
                 true
