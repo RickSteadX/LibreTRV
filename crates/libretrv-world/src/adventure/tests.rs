@@ -3407,6 +3407,41 @@ fn the_tutorial_world_stands_its_start_village_on_the_spawn() {
     );
 }
 
+/// The tutorial world's highlands zones stand 3 outposts, the Highlands pad's, as the official
+/// tutorial does (OBSERVED, na): each in its own highlands hex near the spawn, with the Qubesly
+/// that "Find Qubesly in the Medieval Highlands" names and the adventure giver. A Novice world's
+/// biome zones, whose lists stand no outposts, hold none.
+#[test]
+fn the_tutorial_highlands_stand_three_outposts_with_their_qubesly() {
+    let pads = made_up_pads();
+    let g = AdventureGround::new(TierWorld::tutorial(7), template()).unwrap();
+    let g = g.with_shrines(&pads);
+    let outposts: Vec<&shrines::Shrine> = (g.shrines().iter())
+        .filter(|shrine| shrine.hex != g.spawn_hex())
+        .collect();
+    assert_eq!(outposts.len(), 3, "{:?}", g.shrines().len());
+    let mut hexes: Vec<_> = outposts.iter().map(|shrine| shrine.hex).collect();
+    hexes.dedup();
+    assert_eq!(hexes.len(), 3);
+    for shrine in &outposts {
+        assert_eq!(shrine.pad, "shrine/highlands/spawn_pad_01");
+        let zone = &g.recipe().zones[g.layout().zone_of(shrine.hex).unwrap()];
+        assert!(zone.tags.contains(&"highlands"), "{:?}", zone.tags);
+        assert!(shrine.hex.distance(g.spawn_hex()) <= dungeons::MAP_RINGS as i32);
+    }
+    let count = |path: &str| {
+        (g.shrine_objects().iter())
+            .filter(|o| o.path == path)
+            .count()
+    };
+    assert_eq!(count("npc/tutorial/highlands_qubesly_scriptable_01"), 3);
+    assert_eq!(count("npc/outpost/highlands_adventure"), 3);
+    // A Novice world stands its starting zones' shrines alone.
+    let novice = ground(0, 7).with_shrines(&pads);
+    let starts = (novice.recipe().zones.iter()).filter(|zone| zone.role == ZoneRole::Start);
+    assert_eq!(novice.shrines().len(), starts.count());
+}
+
 /// A Novice world's starting hexes each hold a spawn shrine; the spawn's stands on the spawn's
 /// column with its floor on the plateau, turned 180°, its cells protected, its updraft lifting,
 /// its objects turned with it (the sign record left out, the Qubesly lifted out of the steps); a
@@ -3565,7 +3600,7 @@ fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
                 match &plant.plant.form {
                     Form::Resource => kinds[0] += 1,
                     Form::Wild { .. } => kinds[1] += 1,
-                    Form::Entity => kinds[2] += 1,
+                    Form::Entity { .. } => kinds[2] += 1,
                 }
             }
         }

@@ -594,24 +594,49 @@ pub fn parse_table(data: &[u8]) -> Document<'_> {
     parse_range(data, 0..data.len(), false, true)
 }
 
+/// Parses all of `data` as [`parse_table`] does, but reads each polymorphic value whole: in an
+/// object that opens with a string field 0 (its class's name), the object field 1 holds that
+/// object's sections, one per class of its chain from the base down, read until the container's
+/// END ([`Value::Sections`] for more than one). The sections are counted by where the container
+/// closes, which holds while no section after the first is empty: so in every activity definition
+/// of the install, each type's count its class's (FACT 103-457: each status class's visitor writes
+/// its fields and END after its parent's, from the base's `FUN_1407081c0`; libretrvd's
+/// `protocol::objectives` install test checks every definition). The general reader keeps a
+/// field's first section only and gives the others to the object that holds it (module docs).
+pub fn parse_polymorphic_table(data: &[u8]) -> Document<'_> {
+    let mut parser = Parser::new(data, 0..data.len(), false, true);
+    parser.polymorphic = true;
+    parser.document()
+}
+
 fn parse_range(data: &[u8], range: Range<usize>, delta: bool, table: bool) -> Document<'_> {
-    let end = range.end.min(data.len());
-    let mut parser = Parser {
-        data,
-        pos: range.start.min(end),
-        end,
-        depth: 0,
-        delta,
-        table,
-        failure: None,
-    };
-    let mut sections = Vec::new();
-    while parser.ok() && parser.pos < parser.end {
-        sections.push(parser.object());
+    Parser::new(data, range, delta, table).document()
+}
+
+impl<'a> Parser<'a> {
+    fn new(data: &'a [u8], range: Range<usize>, delta: bool, table: bool) -> Self {
+        let end = range.end.min(data.len());
+        Parser {
+            data,
+            pos: range.start.min(end),
+            end,
+            depth: 0,
+            delta,
+            table,
+            polymorphic: false,
+            failure: None,
+        }
     }
-    Document {
-        sections,
-        failure: parser.failure,
+
+    fn document(mut self) -> Document<'a> {
+        let mut sections = Vec::new();
+        while self.ok() && self.pos < self.end {
+            sections.push(self.object());
+        }
+        Document {
+            sections,
+            failure: self.failure,
+        }
     }
 }
 
@@ -669,6 +694,9 @@ struct Parser<'a> {
     delta: bool,
     /// Whether a vector's elements are one class ([`parse_table`]).
     table: bool,
+    /// Whether a polymorphic value's object reads all its sections
+    /// ([`parse_polymorphic_table`]).
+    polymorphic: bool,
     failure: Option<Failure>,
 }
 
@@ -795,6 +823,9 @@ impl<'a> Parser<'a> {
             }
             let token = Token(raw);
             let value = match token.composite_kind() {
+                Some(2) if self.polymorphic && Self::names_a_class(&fields, token) => {
+                    self.nested(|p| Some(p.class_sections()))
+                }
                 Some(kind) => self.composite(at, kind),
                 None => self.scalar(at, token.wire()),
             };
@@ -806,6 +837,36 @@ impl<'a> Parser<'a> {
             }
         }
         Object { fields }
+    }
+
+    /// Whether the object field `token` after `fields` is a polymorphic value's object: field 1
+    /// after the class's name alone ([`parse_polymorphic_table`]).
+    fn names_a_class(fields: &[Field<'a>], token: Token) -> bool {
+        token.number() == 1
+            && matches!(
+                fields,
+                [Field {
+                    number: 0,
+                    value: Value::Bytes(_),
+                }]
+            )
+    }
+
+    /// A polymorphic value's object: its sections until the container's END, which is left to
+    /// the container ([`parse_polymorphic_table`]).
+    fn class_sections(&mut self) -> Value<'a> {
+        let mut sections = vec![self.object()];
+        while self.ok() && self.pos < self.end && self.peek() != Some(END) {
+            let at = self.pos;
+            sections.push(self.object());
+            if self.pos == at {
+                break;
+            }
+        }
+        match sections.len() {
+            1 => Value::Object(sections.remove(0)),
+            _ => Value::Sections(sections),
+        }
     }
 
     /// A value of wire type `nibble` (not E); `at` is where its token or element tag starts.

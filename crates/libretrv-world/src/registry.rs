@@ -1572,6 +1572,25 @@ impl Registry {
         self.player(session).map(|player| &player.inventory)
     }
 
+    /// What reached or left each player's bag since the last call
+    /// ([`crate::inventory::Inventory::take_report`]): the one account of its items, which trvd's
+    /// world host reads after each job with the job's cause; what a player brings to its join is
+    /// none of it. Players whose bags did not change are left out.
+    pub fn take_bag_reports(&mut self) -> Vec<(SessionId, crate::inventory::BagReport)> {
+        let mut reports = Vec::new();
+        for (&session, world) in &self.sessions {
+            let instance = self.instances.get_mut(world);
+            let Some(player) = instance.and_then(|instance| instance.player_mut(session)) else {
+                continue;
+            };
+            let report = player.inventory.take_report();
+            if !report.is_empty() {
+                reports.push((session, report));
+            }
+        }
+        reports
+    }
+
     /// Puts each account the registry loads holding nothing on `start`
     /// ([`crate::new_start`], [`Registry::on_new_start`]); `None`, the default, keeps every
     /// account on the older start (the seed's layout and starter items).
@@ -3300,6 +3319,8 @@ impl Registry {
         let at = self.last_tick.or(self.wall.map(|(at, _)| at));
         let wall = at.map_or(0, |at| self.wall_ms(at));
         crafting.renew(self.content.recipes.resets(), wall);
+        // What it brings is no news: its bag's reports start from here (`take_bag_reports`).
+        inventory.take_report();
         self.load(store, world)?;
         self.set_privilege(seed.account, seed.privilege);
         let instance = self
@@ -6103,6 +6124,23 @@ impl Registry {
         Some(events)
     }
 
+    /// The prefab of the interactive of the wild plant `entity` names in `session`'s player's world
+    /// (crate::adventure::harvest), whose `interacted` objectives a begin on it moves; `None` for
+    /// any other entity or a plant gone.
+    #[must_use]
+    pub fn wild_interactive(&self, session: SessionId, entity: EntityId) -> Option<String> {
+        use crate::adventure::harvest::{Form, wild_cell};
+        let world = self.world_of(session)?;
+        let [x, y, z] = wild_cell(entity.0)?;
+        let ground = self.instance(world)?.adventure_ground()?;
+        let grown = ground.harvest_in([x, z], [x, z]);
+        let plant = grown.into_iter().find(|plant| plant.at == [x, y, z])?;
+        match &plant.plant.form {
+            Form::Wild { interactive, .. } => Some(interactive.clone()),
+            _ => None,
+        }
+    }
+
     /// `session`'s player used the object `entity` a harvest layer shows at `now`
     /// (crate::adventure::harvest): a wild plant's interactive whose requirements it meets
     /// harvests it (`Instance::harvest_wild`), its harvest tag's rolls and its plant item's
@@ -6114,18 +6152,11 @@ impl Registry {
         entity: EntityId,
         now: Instant,
     ) -> Option<Vec<Outgoing>> {
-        use crate::adventure::harvest::{Form, wild_cell};
         let world = self.world_of(session)?;
         // Its interactive's interaction requirements (0x1DE), as a garden plant's harvest tests
         // them (`Registry::upkeep_met`; the client's usable check, FACT `FUN_14067f520`).
-        let [x, y, z] = wild_cell(entity.0)?;
-        let ground = self.instance(world)?.adventure_ground()?;
-        let grown = ground.harvest_in([x, z], [x, z]);
-        let plant = grown.into_iter().find(|plant| plant.at == [x, y, z])?;
-        let Form::Wild { interactive, .. } = &plant.plant.form else {
-            return None;
-        };
-        let upkeep = self.content.plants.upkeep(interactive);
+        let interactive = self.wild_interactive(session, entity)?;
+        let upkeep = self.content.plants.upkeep(&interactive);
         if upkeep.is_some_and(|upkeep| {
             !self.meets(
                 session,

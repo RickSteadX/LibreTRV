@@ -85,7 +85,7 @@ fn run(f: &mut Fixture, from: Instant, ms: u64) -> Instant {
 
 /// Alice's adventures as her member holds them.
 fn adventurer(f: &Fixture) -> &libretrv_world::adventures::Adventurer {
-    f.host.members[&ALICE].adventurer.as_ref().unwrap()
+    f.host.members[&ALICE].quests.as_ref().unwrap().record()
 }
 
 /// Her worn reliquary's charge.
@@ -133,7 +133,7 @@ fn a_cave_run_from_the_hub_and_back_keeps_what_it_earned() {
     let book = Arc::clone(&f.host.registry().content().activities);
     let started = f.host.registry().wall_ms(Instant::now());
     let member = f.host.members.get_mut(&ALICE).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     record.held.retain(|step| {
         book.thread_of(&step.id)
             .is_none_or(|(of, _)| of != "geodian_thread")
@@ -144,7 +144,6 @@ fn a_cave_run_from_the_hub_and_back_keeps_what_it_earned() {
         started,
         ..Held::default()
     });
-    member.adventures_moved = true;
     f.host.leave(&mut f.store, ALICE);
     drain(&mut to_alice);
 

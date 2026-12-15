@@ -2930,6 +2930,142 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     assert_eq!(end.len(), 2, "then the quest's update");
 }
 
+/// The Shadow Colosseum's quest goes in the official invasion form, 0x2DC (OBSERVED c1101b conn
+/// 8), in place of the assault's: its spawn names its trigger and cell, its invaders, its golem,
+/// three of them, 60 s and its texts, the HUD's "Survive" and the golems' count; its start sets
+/// s0 f4 (which hides the skull on the client) and the skull's body and sign; each call its time,
+/// each birth an invader added fresh to f10 and each death one removed, a golem's with the count
+/// in f16; a wipe s0 f4 -1 and the skull back; its end no trigger cell and s1 f13.
+#[test]
+fn the_colosseums_quest_is_the_official_invasion_form() {
+    use libretrv_world::EntityId;
+    use libretrv_world::dungeon_runs::Prop;
+    use libretrv_world::invasions::{InvasionChange, InvasionQuest};
+    use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
+    use std::time::Instant;
+    let invasion = InvasionQuest {
+        others: vec!["npc/zq_boot".into(), "npc/zq_eye".into()],
+        golem: "npc/zq_golem".into(),
+        golems: 3,
+        survive_s: 60,
+    };
+    let mut quest = KillQuest {
+        quest: EntityId(0x0a0b),
+        role: QuestRole::Boss,
+        name: Some("quest_invasion_zq".into()),
+        at: [-1216, 135, 576],
+        region: ([-1273, 76, 519], [-1160, 210, 632]),
+        objective: Objective::Invasion(invasion),
+        chest: Prop::InvasionVault,
+        record: [-1216, 128, 576],
+        portals: Vec::new(),
+        ended: false,
+    };
+    let blob_of = |spawn: &RawMessage| spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let blob = blob_of(&kill_spawn(
+        &quest,
+        "gameplay/zq_chest",
+        "quest_assault_trigger",
+    ));
+    let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
+    let spawned = entity.component(0x2dc).unwrap();
+    let invader = |prefab: &str| Val::Obj(Obj::new().with(0, Val::Str(prefab.into())));
+    let want = [
+        ((0, 0), Val::Str("quest_assault_trigger".into())),
+        ((0, 2), Val::Ints(vec![-1216, 135, 576])),
+        ((0, 4), Val::F64(-1.0)),
+        (
+            (1, 0),
+            Val::List(vec![invader("npc/zq_boot"), invader("npc/zq_eye")]),
+        ),
+        ((1, 1), Val::F64(60.0)),
+        ((1, 3), Val::F32(40.0)),
+        ((1, 8), Val::Str("$Quest_Invasion_Active".into())),
+        ((1, 11), Val::Bool(true)),
+        ((1, 13), Val::Bool(false)),
+        ((1, 14), invader("npc/zq_golem")),
+        ((1, 15), Val::Int(3)),
+        ((1, 16), Val::Int(0)),
+        (
+            (1, 19),
+            Val::Str("$quest_invasion_shadow_targetname".into()),
+        ),
+    ];
+    for ((section, num), value) in want {
+        assert_eq!(spawned.get(section, num), Some(value), "s{section} f{num}");
+    }
+    let base = Instant::now();
+    let time = |at: Instant| 500.0 + (at - base).as_secs_f64();
+    let change = |change: InvasionChange| {
+        let frame = invasion_change((0x0a0b, 0x0c0d), &change, time, Some(209));
+        frame.iter().map(run_of).collect::<Vec<_>>()
+    };
+    let field = |run: &[u8], wire, section, num| {
+        let update = UpdateView::parse_lenient(run).unwrap();
+        update.component(wire).and_then(|c| c.get(section, num))
+    };
+    // Its start: the time, the skull's mask copied, the fight on; the skull passing hits, its sign.
+    let at = base + Duration::from_millis(1_500);
+    let started = change(InvasionChange::Started { at });
+    assert_eq!(started.len(), 2);
+    assert_eq!(field(&started[0], 0x2dc, 0, 4), Some(Val::F64(501.5)));
+    assert_eq!(field(&started[0], 0x2dc, 0, 6), Some(Val::Int(209)));
+    assert_eq!(field(&started[0], 0x2dc, 1, 11), Some(Val::Bool(false)));
+    assert_eq!(field(&started[1], 0x0a, 0, 11), Some(Val::Int(0)));
+    assert_eq!(field(&started[1], 0xce, 0, 2), Some(Val::Bool(true)));
+    // A golem's call: both times; another's: f12 alone.
+    let golem = change(InvasionChange::Called { at, golem: true });
+    assert_eq!(field(&golem[0], 0x2dc, 1, 12), Some(Val::F64(501.5)));
+    assert_eq!(field(&golem[0], 0x2dc, 1, 17), Some(Val::F64(501.5)));
+    let other = change(InvasionChange::Called { at, golem: false });
+    assert_eq!(field(&other[0], 0x2dc, 1, 17), None);
+    // A birth, a death and a golem's death, in the official bytes' form.
+    let invasion = |change: InvasionChange| {
+        let run = run_of(&invasion_change((0x0a0b, 0x0c0d), &change, time, None)[0]);
+        let update = UpdateView::parse_lenient(&run).unwrap();
+        hex(update.component(0x2dc).unwrap().body())
+    };
+    let born = InvasionChange::Born {
+        invader: EntityId(0x0102),
+        prefab: "npc/zq_golem".into(),
+    };
+    let prefab = hex(b"npc/zq_golem");
+    assert_eq!(
+        invasion(born),
+        format!("1e ce 0a ae 01 a2 20 08 0c {prefab} 1e 08 1e")
+    );
+    let died = |golems| InvasionChange::Gone {
+        invaders: vec![EntityId(0x0102)],
+        golems,
+    };
+    assert_eq!(invasion(died(None)), "1e ce 0a 2e a6 20 08 1e");
+    assert_eq!(invasion(died(Some(1))), "1e ce 0a 2e a6 20 08 80 02 02 1e");
+    // A wipe: waiting again, the skull back.
+    let waiting = change(InvasionChange::Waiting);
+    assert_eq!(field(&waiting[0], 0x2dc, 0, 4), Some(Val::F64(-1.0)));
+    assert_eq!(field(&waiting[0], 0x2dc, 1, 11), Some(Val::Bool(true)));
+    assert_eq!(field(&waiting[0], 0x2dc, 1, 16), Some(Val::Int(0)));
+    assert_eq!(field(&waiting[1], 0x0a, 0, 11), Some(Val::Int(209)));
+    assert_eq!(field(&waiting[1], 0xce, 0, 2), Some(Val::Bool(false)));
+    // Its end: no trigger cell, s1 f13; an ended quest's spawn the same.
+    let end = kill_end(&quest, [-1215.5, 135.0, 575.5]);
+    let none = Some(Val::Ints(vec![i64::from(i32::MAX); 3]));
+    assert_eq!(field(&run_of(&end[1]), 0x2dc, 0, 2), none);
+    assert_eq!(field(&run_of(&end[1]), 0x2dc, 1, 13), Some(Val::Bool(true)));
+    quest.ended = true;
+    let blob = blob_of(&kill_spawn(
+        &quest,
+        "gameplay/zq_chest",
+        "quest_assault_trigger",
+    ));
+    let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
+    let ended = entity.component(0x2dc).unwrap();
+    assert_eq!(
+        (ended.get(0, 2), ended.get(1, 13)),
+        (none, Some(Val::Bool(true)))
+    );
+}
+
 #[test]
 fn the_zone_state_is_the_official_form() {
     use libretrv_world::explored::Region;

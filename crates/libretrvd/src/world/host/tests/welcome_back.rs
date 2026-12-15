@@ -54,7 +54,11 @@ fn a_player_back_after_a_month_gets_welcome_back_and_its_companion() {
     }
     let record = |f: &Fixture, session| {
         let member = f.host.members.get(&SessionId(session)).unwrap();
-        member.adventurer.clone().unwrap()
+        member
+            .quests
+            .as_ref()
+            .map(|ledger| ledger.record().clone())
+            .unwrap()
     };
     let back = record(&f, 1);
     assert!(back.reached(PREREQ), "{:?}", back.held);

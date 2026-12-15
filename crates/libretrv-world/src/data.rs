@@ -271,6 +271,19 @@ pub struct OutpostRow {
     pub upper: bool,
     /// How many a hex holds: the whole part each time, one more at the fraction's chance.
     pub per_hex: f64,
+    /// The dungeon lists (kits.yaml's `spawn_shrines.lists`, each a `lairs` one) of the zones it
+    /// stands in; empty, every zone of its biome.
+    #[serde(default)]
+    pub lists: Vec<String>,
+}
+
+impl OutpostRow {
+    /// Whether it stands in a zone of the dungeon list `list` (`biome/gen/` or not).
+    #[must_use]
+    pub fn stands_in(&self, list: &str) -> bool {
+        let list = list.strip_prefix(GEN_LISTS).unwrap_or(list);
+        self.lists.is_empty() || self.lists.iter().any(|own| own == list)
+    }
 }
 
 /// The shares of a biome's dungeon spots that hold Cursed Skulls in place of a boss
@@ -378,6 +391,17 @@ impl DungeonsRow {
         }
         if !(row.outposts.iter()).all(|outpost| (0.0..=5.0).contains(&outpost.per_hex)) {
             let what = format!("biomes.yaml: {biome} dungeons.outposts.per_hex is not 0 to 5");
+            return Err(DataError(what));
+        }
+        let shrines = &KitData::builtin().spawn_shrines;
+        let lists = row.outposts.iter().flat_map(|outpost| &outpost.lists);
+        if let Some(list) = lists
+            .into_iter()
+            .find(|list| !matches!(shrines.list(list), Some(ListUse::Lairs)))
+        {
+            let what = format!(
+                "biomes.yaml: {biome} dungeons.outposts.lists: {list} is no lairs list of kits.yaml spawn_shrines.lists"
+            );
             return Err(DataError(what));
         }
         Ok(row)
@@ -2807,6 +2831,10 @@ pub struct KitData {
     pub spawn_shrines: SpawnShrines,
 }
 
+/// Where a zone's dungeon list lies that names no folder of its own (OBSERVED, the official zones'
+/// f8): data/kits.yaml's `spawn_shrines.lists` names those under it by the rest.
+const GEN_LISTS: &str = "biome/gen/";
+
 /// data/kits.yaml's `spawn_shrines`: the dungeon archive's spawn pad of each starting zone
 /// ([`crate::adventure::shrines`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -2820,13 +2848,84 @@ pub struct SpawnShrines {
     /// (or `target_<word>`, the tutorial's start village): its path under the archive's `poi`
     /// folder, without `.blueprint`.
     pub pads: BTreeMap<String, String>,
-    /// A biome zone's points of interest, by the word of its dungeon list `target_<word>`: their
-    /// pads, as `pads`, each `count` times in each of the zone's hexes near the spawn, the first
-    /// on the hex's site (the tutorial's Sebastian and mining pits in the peaceful tutorial zone).
+    /// A biome zone's points of interest, by the word its dungeon list's row names
+    /// ([`ListUse::Targets`]): their pads, as `pads`, each `count` times in each of the zone's
+    /// hexes near the spawn, the first on the hex's site (the tutorial's Sebastian and mining pits
+    /// in the peaceful tutorial zone).
     #[serde(default)]
     pub targets: BTreeMap<String, Vec<TargetPad>>,
+    /// What stands for each dungeon list (zone f8) of the world recipes, by the list's path under
+    /// `biome/gen/` ([`SpawnShrines::list`]). A recipe naming a list this lacks does not load.
+    pub lists: BTreeMap<String, ListUse>,
     /// The pads' objects not placed, by pattern (`*` any run of characters).
     pub left_out: Vec<String>,
+}
+
+/// What stands for a zone's dungeon list (data/kits.yaml `spawn_shrines.lists`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "ListRow")]
+pub enum ListUse {
+    /// A starting zone's spawn pad, by its word in `pads`.
+    Spawn(String),
+    /// A biome zone's points of interest near the spawn, by their word in `targets`.
+    Targets(String),
+    /// Outposts in the zones naming the list: the pad of `pads`' `word`, `count` times in the
+    /// world, each in a hex of its own, the hexes nearest the spawn first
+    /// ([`crate::adventure::shrines`]).
+    Outposts {
+        /// The pad's word in `pads`.
+        word: String,
+        /// How many stand in the world.
+        count: u32,
+    },
+    /// The zone's hexes draw their biome's dungeons and outposts (data/biomes.yaml `dungeons`);
+    /// nothing else stands for the list.
+    Lairs,
+    /// Nothing stands for it (the row's `none` says why).
+    Nothing,
+}
+
+/// A row of data/kits.yaml's `spawn_shrines.lists`: one of its uses, with its source.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRow {
+    #[serde(default)]
+    spawn: Option<String>,
+    #[serde(default)]
+    targets: Option<String>,
+    #[serde(default)]
+    outposts: Option<String>,
+    #[serde(default)]
+    count: Option<u32>,
+    #[serde(default)]
+    lairs: Option<String>,
+    #[serde(default)]
+    none: Option<String>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+impl TryFrom<ListRow> for ListUse {
+    type Error = String;
+
+    fn try_from(row: ListRow) -> Result<Self, String> {
+        let uses = match (row.spawn, row.targets, row.outposts, row.lairs, row.none) {
+            (Some(word), None, None, None, None) => Self::Spawn(word),
+            (None, Some(word), None, None, None) => Self::Targets(word),
+            (None, None, Some(word), None, None) => {
+                let count = row.count.filter(|&count| count > 0);
+                let count = count.ok_or("outposts needs a count above 0")?;
+                return Ok(Self::Outposts { word, count });
+            }
+            (None, None, None, Some(_), None) => Self::Lairs,
+            (None, None, None, None, Some(_)) => Self::Nothing,
+            _ => return Err("one of spawn, targets, outposts, lairs or none".to_owned()),
+        };
+        match row.count {
+            Some(_) => Err("count goes with outposts only".to_owned()),
+            None => Ok(uses),
+        }
+    }
 }
 
 /// A point of interest of a biome zone ([`SpawnShrines::targets`]).
@@ -2857,11 +2956,18 @@ impl SpawnShrines {
         self.left_out.iter().any(|pattern| matches(pattern, prefab))
     }
 
-    /// The points of interest of a biome zone whose dungeon list is `target_<word>`
-    /// ([`SpawnShrines::targets`]): none when the data names none.
+    /// The points of interest of the word `word` ([`SpawnShrines::targets`]): none when the data
+    /// names none.
     #[must_use]
     pub fn target_pads(&self, word: &str) -> &[TargetPad] {
         self.targets.get(word).map_or(&[], Vec::as_slice)
+    }
+
+    /// What stands for the dungeon list `list` (a zone's f8, `biome/gen/` and all): its row of
+    /// `lists`; `None` for an empty list or one the data lacks.
+    #[must_use]
+    pub fn list(&self, list: &str) -> Option<&ListUse> {
+        self.lists.get(list.strip_prefix(GEN_LISTS).unwrap_or(list))
     }
 
     /// Every pad named, the targets' among them, each once.
@@ -2985,6 +3091,30 @@ impl KitData {
             return Err(DataError(format!(
                 "kits.yaml: spawn_shrines.fallback: {} has no pad",
                 shrines.fallback
+            )));
+        }
+        for (list, uses) in &shrines.lists {
+            let missing = match uses {
+                ListUse::Spawn(word) | ListUse::Outposts { word, .. } => {
+                    (!shrines.pads.contains_key(word)).then_some(("pad", word))
+                }
+                ListUse::Targets(word) => {
+                    (!shrines.targets.contains_key(word)).then_some(("target", word))
+                }
+                ListUse::Lairs | ListUse::Nothing => None,
+            };
+            if let Some((what, word)) = missing {
+                return Err(DataError(format!(
+                    "kits.yaml: spawn_shrines.lists.{list}: {word} has no {what}"
+                )));
+            }
+        }
+        let named = |word: &String| {
+            (shrines.lists.values()).any(|uses| *uses == ListUse::Targets(word.clone()))
+        };
+        if let Some(word) = shrines.targets.keys().find(|word| !named(word)) {
+            return Err(DataError(format!(
+                "kits.yaml: spawn_shrines.targets.{word} is no list's"
             )));
         }
         let reason = |why: &OutOfDraw| matches!(why, OutOfDraw::Owner | OutOfDraw::Test);

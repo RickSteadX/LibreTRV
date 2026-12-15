@@ -26,6 +26,23 @@ zone_aliases:
   luminopolis: neoncity
   Delve Objective: delve
 
+# What a refused RequestAdventure shows its player (the host's `quest_ledger`), by refusal
+# (libretrv_world::adventures::Refusal): the client's own text where one fits, a `$` key of its language files (FACT:
+# the texts the client shows for the refusal codes it tests itself, FUN_140723630, and for the day's cap), else a
+# short line of ours; `other` for any refusal not listed. The client refuses these cases first, so one reaches trvd
+# only when the client believed the accept would be taken.
+refusals:
+  DoneToday: {line: $DailyActivityCompleted, src: "FACT: code 1's text"}
+  ClubLimit: {line: $TooManyClubMemberActivities, src: "FACT: code 2's text"}
+  AgencyLimit: {line: $TooManyNPCAdventureActivities, src: "FACT: code 3's text"}
+  GeodianLimit: {line: $TooManyGeodeNPCAdventureActivities, src: "FACT: code 4's text"}
+  Active: {line: $AdventureActive, src: "FACT: code 5's text"}
+  TooMany: {line: $TooManyActivities, src: "FACT: code 6's text"}
+  DailyCap: {line: $DailyActivitiesLimit, src: "FACT: the day's cap's text, FUN_140723830"}
+  Unknown: {line: "That adventure is not available.", src: ours}
+  NotOffered: {line: "That adventure is not offered here now.", src: ours}
+  other: {line: "That adventure cannot be taken now.", src: ours}
+
 # The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
 # moves it (ours). A type not listed is accepted and tracked but never progresses in play (`blocked`). The types
 # no install objective uses (the exe's own, FACT: bomberroyale to quickslotmode below) read none of their own fields,
@@ -237,12 +254,9 @@ login_crystal:
   - {day: saturday, adventure: adv_auto_24hour_dungeons_01, claim: adventurecrystal_adv_auto_24h_dungeons_01_bonus_login, src: INFERRED}
   - {day: sunday, adventure: adv_auto_24hour_magicfind_01, claim: adventurecrystal_adv_auto_24h_magicfind_01_bonus_login, src: OBSERVED}
 
-# The Geode caves' events as objectives see them (trvd's world host, `adventures`): a cave entry is a `requestWorld` of
-# `world` at its letter's place, a cared critter's death a kill of its prefab (`critters` + its species) with that
-# prefab's tags (`cavecritter`, FACT on the nine npc/discovery/critter_* prefabs).
+# The Geode caves' events as objectives see them (trvd's world host, `adventures`): a cared critter's death is a kill of
+# its prefab (`critters` + its species) with that prefab's tags (`cavecritter`, FACT on the nine
+# npc/discovery/critter_* prefabs). A cave's entry is its world's (trvd's world host, `identity`).
 caves:
-  world: Discovery
-  places: {a: geode_cave_a, b: geode_cave_b, c: geode_cave_c}
   critters: npc/discovery/critter_
-  src: "FACT: the Geodian thread's requestWorld steps (Discovery, geode_cave_a and _c) and the critter prefabs; INFERRED
-    geode_cave_b, as the portal keys"
+  src: "FACT: the critter prefabs"

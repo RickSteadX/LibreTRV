@@ -288,6 +288,54 @@ fn private_spawn_pads_read_with_their_objects() {
     }
 }
 
+/// The tutorial world with the archive's pads (`TRV_DUNGEON_ARCHIVE`) stands every target its
+/// golden-thread steps name in it (OBSERVED, na tutorial.md 1.3): the start village's NPCs and
+/// stations, Sebastian in the peaceful zone, and 3 highlands outposts, each the Highlands pad's
+/// Qubesly ("Find Qubesly in the Medieval Highlands"), adventure giver, Rally Blade and
+/// deconstructor, over several seeds.
+#[test]
+fn private_the_tutorial_world_stands_its_steps_targets() {
+    use libretrv_world::adventure::shrines::ShrinePads;
+    let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
+        return;
+    };
+    let data = &KitData::builtin().spawn_shrines;
+    let (pads, failed) = ShrinePads::load(Path::new(&root), data, &KitLimits::DEFAULT);
+    assert!(failed.is_empty(), "{failed:?}");
+    for seed in [1, 7, 1_795_000_000] {
+        let ground = AdventureGround::new(TierWorld::tutorial(seed), crate::worlds::template());
+        let ground = ground.unwrap().with_shrines(&pads);
+        let count = |prefab: &str| {
+            let objects = ground.shrine_objects().iter();
+            objects.filter(|object| object.path == prefab).count()
+        };
+        let outposts = (ground.shrines().iter())
+            .filter(|shrine| shrine.pad == "shrine/highlands/spawn_pad_01")
+            .count();
+        assert_eq!(outposts, 3, "seed {seed}");
+        for (prefab, least) in [
+            ("npc/tutorial/highlands_qubesly_scriptable_01", 3),
+            ("npc/outpost/highlands_adventure", 3),
+            ("placeable/friendstone_interactive", 3),
+            ("placeable/crafting/deconstructor_interactive", 3),
+            ("npc/tutorial/startingzone_qubesly_scriptable_01", 1),
+            (
+                "placeable/crafting/tutorial_startingzone_feedtrough_interactive",
+                1,
+            ),
+            ("placeable/crafting/home_novice_interactive", 1),
+            ("placeable/barbershop_interactive", 1),
+            ("npc/tutorial/peaceful_sebastian", 1),
+        ] {
+            assert!(
+                count(prefab) >= least,
+                "seed {seed}: {prefab} {}",
+                count(prefab)
+            );
+        }
+    }
+}
+
 /// The portals of every kit of the dungeons, the archive and the cut lairs, when `TRV_DUNGEONS`,
 /// `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS` name them, over 8 layouts a kit (libretrv_world::dungeon_runs::PortalPlan): a
 /// layout of 2 or more teleporter spots stands one teleporter on each, its quest portals one on
@@ -718,12 +766,14 @@ fn a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_wait
 /// `TRV_DUNGEON_ARCHIVE` name them, every event live, over 2 layouts a kit
 /// (libretrv_world::dungeon_runs::PortalPlan::of): a quest portal in its boss's room takes a
 /// player out, and a sealed boss room has a teleporter that leads into it; no boss lies buried in
-/// its blocks.
+/// its blocks. The Shadow Colosseum stands no portal, as the official (OWNER 2026-12-15): its arena
+/// opens to the air.
 #[test]
 fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
     use libretrv_world::dungeon_reach::DungeonReach;
     use libretrv_world::dungeon_runs::PortalPlan;
     use libretrv_world::dungeons::PlacedDungeon;
+    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum.kit;
     let files = Arc::new(FilePieces::new(KitLimits::DEFAULT));
     let data = KitData::builtin();
     let live: Vec<String> = data.events.keys().cloned().collect();
@@ -759,6 +809,12 @@ fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
             layouts += 1;
             if reach.buried() {
                 failed.push(format!("{} seed {seed}: its boss buried", kit.name));
+                continue;
+            }
+            if kit.name == *colosseum {
+                if reach.sealed() != Some(false) || !plan.quest.is_empty() {
+                    failed.push(format!("{} seed {seed}: closed or a portal", kit.name));
+                }
                 continue;
             }
             let way_in =

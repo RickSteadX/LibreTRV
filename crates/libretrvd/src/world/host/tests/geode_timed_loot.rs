@@ -17,8 +17,8 @@ use crate::world::host::timed_loot;
 const EGG: &str = "item/egg/bronze";
 const LODESTAR: &str = "item/influencer/geode";
 const ACCELERITE: &str = "item/hastener/geode";
-const UNLOCKER: &str = "item/unlocker/geode_slot_unlocker";
-const GLOWING: &str = "item/reliquary/merchant_common";
+pub(super) const UNLOCKER: &str = "item/unlocker/geode_slot_unlocker";
+pub(super) const GLOWING: &str = "item/reliquary/merchant_common";
 const DAYDROP: &str = "item/crafting/daydrop";
 const METAMATTER: &str = "item/crafting/metamatter";
 const FAMILIES: [&str; 8] = [
@@ -61,7 +61,7 @@ fn timer(kind: TimerKind, hours: f32, (entry, influenced): (&str, &str)) -> Loot
 /// A hub of the stations' items as the install has them (FACT 475: the bronze egg's 10 h and
 /// entries, the Glowing Reliquary's 6 h and 150 charge, the Accelerite's 2 h), the unlockers'
 /// lists and the companions' collection; Alice (session 1, entity 41) holding `held`.
-fn timed_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader) {
+pub(super) fn timed_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader) {
     let item = |path: &str, kind: i64, stackable: bool| ItemDef {
         category: "Geode".into(),
         item_type: kind,
@@ -124,7 +124,7 @@ fn timed_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader) {
 }
 
 /// A row of Alice's Geode bag: `count` of `prefab` in `slot`, a reliquary's `charge`.
-fn row(slot: u32, prefab: &str, count: u32, charge: Option<u32>) -> ItemRow {
+pub(super) fn row(slot: u32, prefab: &str, count: u32, charge: Option<u32>) -> ItemRow {
     let data = charge.map(|charge| serde_json::json!({"reliquary": {"charge": charge}}));
     ItemRow {
         container: ContainerKind::Geode.index(),
@@ -145,7 +145,7 @@ fn held(f: &Fixture, prefab: &str) -> u64 {
 }
 
 /// Alice's Geode bag slot `at`: its global slot and item id.
-fn at(f: &Fixture, at: usize) -> (i64, i64) {
+pub(super) fn at(f: &Fixture, at: usize) -> (i64, i64) {
     let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
     let slot = inventory
         .container(ContainerKind::Geode)
@@ -157,7 +157,7 @@ fn at(f: &Fixture, at: usize) -> (i64, i64) {
 }
 
 /// The call `name` on `component` with integer `params`.
-fn call(name: &str, component: u32, params: &[i64]) -> Call {
+pub(super) fn call(name: &str, component: u32, params: &[i64]) -> Call {
     Call {
         name: name.into(),
         component: Some(component),

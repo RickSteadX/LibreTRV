@@ -912,18 +912,44 @@ fn a_lairs_cursed_skulls_start_on_the_loot_key_and_their_last_wave_ends_the_ques
     assert!(instance.dungeon_cleared(dungeon.origin));
 }
 
-/// The Shadow Colosseum's kit (data/everdark.yaml `colosseum`) as a large dungeon of one 9 × 9
-/// room, its one quest spot (tag 3) in its middle, as the archive's (FACT, its base's one tag).
+/// The middle of [`colosseum_kits`]' arena, on both axes of its base.
+const ARENA_MIDDLE: i32 = 23;
+
+/// The radius of [`colosseum_kits`]' arena: its wall's inside.
+const ARENA_RADIUS: f64 = 20.0;
+
+/// The Shadow Colosseum's kit (data/everdark.yaml `colosseum`) as a large dungeon of one round
+/// arena, as the archive's is (a floor walled about, a dais a step up in its middle; its radius
+/// [`ARENA_RADIUS`], the archive's about 46), its one quest spot (tag 3) on the dais in its middle,
+/// as the archive's (FACT, its base's one tag), and neither portal tag.
 fn colosseum_kits() -> Kits {
     let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
     let path = PathBuf::from("base.blueprint");
-    let floor = (0..9).flat_map(|x| (0..9).map(move |z| ([x, 0, z], 21, 0x30_4050)));
-    let cells = floor.map(|(pos, kind, data)| PieceCell { pos, kind, data });
+    let c = ARENA_MIDDLE;
+    let from_middle = |x: i32, z: i32| f64::from((x - c).pow(2) + (z - c).pow(2)).sqrt();
+    let all = (0..=2 * c).flat_map(|x| (0..=2 * c).map(move |z| (x, z)));
+    let cells = all.flat_map(|(x, z)| {
+        let r = from_middle(x, z);
+        let wall = (ARENA_RADIUS..ARENA_RADIUS + 3.0).contains(&r);
+        let top = match r {
+            _ if wall => 6,
+            _ if r <= 2.5 => 1,
+            _ if r < ARENA_RADIUS + 3.0 => 0,
+            _ => -1,
+        };
+        (0..=top).map(move |y| PieceCell {
+            pos: [x, y, z],
+            kind: 21,
+            data: 0x30_4050,
+        })
+    });
+    let cells: Vec<PieceCell> = cells.collect();
+    let count = cells.len();
     let mut source = MemoryPieces::new();
     source.insert(
         path.clone(),
         PieceCells {
-            cells: cells.collect(),
+            cells,
             ..PieceCells::default()
         },
     );
@@ -937,13 +963,13 @@ fn colosseum_kits() -> Kits {
         path,
         plug: tag(0, [0, 0, 0]),
         sockets: Vec::new(),
-        tags: vec![tag(3, [4, 1, 4])],
+        tags: vec![tag(3, [c, 2, c])],
         bounds: BoundingBox {
             min: [0, 0, 0],
-            max: [8, 1, 8],
+            max: [2 * c, 6, 2 * c],
         },
         collisions: Vec::new(),
-        cells: 81,
+        cells: count,
     };
     let kit = Kit {
         name: colosseum.kit.clone(),
@@ -961,16 +987,21 @@ fn colosseum_kits() -> Kits {
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
 
-/// The Shadow Colosseum's one Cursed Skull stands in place of its boss and names
-/// `quest_invasion_shadow`; the Loot key starts the invasion: a point warned of about every 6.7 s,
-/// its invader and an `invasion_explosion` there 4 s later, each wave of three led by a Darknik
-/// Warbot. Three Warbots dead are not enough before 60 s; at 60 s the quest ends as a boss's: the
-/// skull goes, the Everdark Vault stands at the quest's rewards point locked for the player with
-/// both keys, each to its own loot, the offer 2 blocks beside it, the quest's end, and its credit.
+/// The Shadow Colosseum's run (data/everdark.yaml `colosseum`): one Cursed Skull stands in place of
+/// its boss, on the cell the official holds under it (kind 5, protected, its record naming the
+/// skull), shown before the skull, and names `quest_invasion_shadow` in the official invasion
+/// quest's form: its invaders, its golem, three of them to kill and 60 s to survive. The Loot key
+/// starts it, the client hiding the skull at its start: a point warned of about every 6.7 s on the
+/// arena's circle at 4/5 of its radius on its floor, its invader and an `invasion_explosion` there
+/// 4 s later, each wave of three led by a Darknik Warbot, the quest's count of golems at each
+/// golem's death. Three golems dead are not enough before 60 s; at 60 s the quest ends as a
+/// boss's: the skull goes with its cell, the Everdark Vault stands at the quest's rewards point
+/// locked for the player with both keys, each to its own loot, the offer 2 blocks beside it, the
+/// quest's end and its credit, and no portal.
 #[test]
 fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_open_the_vault() {
-    use libretrv_world::invasions::InvasionEvent;
-    use libretrv_world::kill_quests::QuestRole;
+    use libretrv_world::invasions::{InvasionChange, InvasionEvent, InvasionQuest};
+    use libretrv_world::kill_quests::{Objective, QuestRole};
     let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
     let mut t = harness_of(
         Store::open_in_memory().unwrap(),
@@ -1010,22 +1041,51 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
             Prop::InvasionVault
         )
     );
-    let totem = woke.iter().find_map(|event| match event {
-        WorldEvent::PropSpawned {
-            entity,
-            prop: Prop::Skulls,
-            ..
-        } => Some(*entity),
-        _ => None,
-    });
-    let totem = totem.expect("its skull");
+    let invasion = InvasionQuest {
+        others: colosseum.others.clone(),
+        golem: colosseum.golem.clone(),
+        golems: 3,
+        survive_s: 60,
+    };
+    assert_eq!(quest.objective, Objective::Invasion(invasion));
+    let (totem, totem_at) = woke
+        .iter()
+        .enumerate()
+        .find_map(|(index, event)| match event {
+            WorldEvent::PropSpawned {
+                entity,
+                prop: Prop::Skulls,
+                ..
+            } => Some((*entity, index)),
+            _ => None,
+        })
+        .expect("its skull");
+    // Its cell, and the record naming it, before it.
+    let skull_cell = libretrv_world::BlockPos::new(skull_at[0], skull_at[1], skull_at[2]);
+    let changed_at = |events: &[WorldEvent]| {
+        events.iter().position(|event| {
+            matches!(event, WorldEvent::BlocksChanged(changes)
+                if changes.iter().any(|change| change.pos == skull_cell))
+        })
+    };
+    assert!(changed_at(&woke).is_some_and(|at| at < totem_at));
+    let instance = t.registry.instance(world).unwrap();
+    let cell = instance.cell_at(skull_cell, false).unwrap();
+    assert_eq!((cell.kind, cell.data), (5, 0x4000_0000));
+    let prefab = libretrv_world::data::Data::builtin().prop_prefab(Prop::Skulls);
+    let mut record = vec![0x08, prefab.len() as u8];
+    record.extend(prefab.as_bytes());
+    record.push(0x16);
+    record.extend(totem.0.to_le_bytes());
+    record.extend([0x28, 0x00, 0x1e]);
+    assert_eq!(instance.body_at(skull_cell).as_deref(), Some(&record[..]));
 
     // The Loot key starts it; every invader is killed at its birth.
     let began = start + Duration::from_millis(1_100);
     let mut now = began;
     let mut told = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
     let (mut warned, mut births, mut blasts) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ended = Vec::new();
+    let (mut ended, mut changes) = (Vec::new(), Vec::new());
     while now < began + Duration::from_millis(61_000) {
         for event in std::mem::take(&mut told) {
             match event {
@@ -1038,6 +1098,12 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
                     if warned.iter().any(|(_, point)| *point == view.position) =>
                 {
                     births.push((now, view.kind.clone(), view.position));
+                }
+                WorldEvent::InvasionChanged {
+                    quest: of, change, ..
+                } => {
+                    assert_eq!(of, quest.quest);
+                    changes.push((now, change));
                 }
                 event if now >= began + Duration::from_secs(59) => ended.push((now, event)),
                 _ => {}
@@ -1060,6 +1126,13 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
         let gap = (pair[1].0 - pair[0].0).as_millis();
         assert!((6_620..=6_780).contains(&gap), "{gap}");
     }
+    // On the arena's circle at 4/5 of its radius, on its floor: off the skull's dais.
+    let ring = ARENA_RADIUS * f64::from(colosseum.ring);
+    for &(_, [x, y, z]) in &warned {
+        let off = f64::from(x - here[0]).hypot(f64::from(z - here[2]));
+        assert!((ring - 1.0..=ring + 1.0).contains(&off), "{off} of {ring}");
+        assert_eq!(y, here[1] - 1.0, "on the floor a step under the skull");
+    }
     for (index, (born, kind, at)) in births.iter().enumerate() {
         let (warning, point) = warned[index];
         assert!(
@@ -1071,6 +1144,45 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
         let golem = index % 3 == 0 && index < 9;
         assert_eq!(kind == golem_name, golem, "{index}: {kind}");
     }
+    // The quest's own changes: its start, each call (the golems' marked), each birth, the golems'
+    // count at each golem's death.
+    assert_eq!(changes[0], (began, InvasionChange::Started { at: began }));
+    let calls: Vec<bool> = (changes.iter())
+        .filter_map(|(_, change)| match change {
+            InvasionChange::Called { golem, .. } => Some(*golem),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), warned.len());
+    assert!(
+        calls
+            .iter()
+            .enumerate()
+            .all(|(i, &golem)| golem == (i % 3 == 0 && i < 9))
+    );
+    let born: Vec<&str> = (changes.iter())
+        .filter_map(|(_, change)| match change {
+            InvasionChange::Born { prefab, .. } => Some(prefab.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(born.len(), births.len());
+    assert!(
+        born.iter()
+            .step_by(3)
+            .take(3)
+            .all(|&prefab| prefab == colosseum.golem)
+    );
+    let golems: Vec<usize> = (changes.iter())
+        .filter_map(|(_, change)| match change {
+            InvasionChange::Gone {
+                golems: Some(golems),
+                ..
+            } => Some(*golems),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(golems, [1, 2, 3]);
     // Three golems died by 45 s; the vault waits for the minute.
     let until = |event: &WorldEvent| ended.iter().find(|(_, e)| e == event).map(|(at, _)| *at);
     let vault = ended.iter().find_map(|(at, event)| match event {
@@ -1111,6 +1223,15 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
         until(&gone).is_some_and(|gone| gone <= at),
         "the skull goes first"
     );
+    // Its cell goes with it.
+    let events: Vec<WorldEvent> = ended.iter().map(|(_, event)| event.clone()).collect();
+    assert!(changed_at(&events).is_some());
+    let instance = t.registry.instance(world).unwrap();
+    assert_ne!(
+        instance.cell_at(skull_cell, false).map(|cell| cell.kind),
+        Some(5)
+    );
+    assert_eq!(instance.body_at(skull_cell), None);
     let credited = ended.iter().filter_map(|(_, event)| match event {
         WorldEvent::QuestCompleted { name, .. } => name.clone(),
         _ => None,
@@ -1123,6 +1244,202 @@ fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_ope
         matches!(event, WorldEvent::KillQuestEnded { quest: done, .. } if done.quest == quest.quest)
     });
     assert!(quest_end);
+    // No portal: the official stood none, and its kit has neither tag.
+    let portal = |event: &WorldEvent| matches!(event, WorldEvent::PropSpawned { prop, .. } if prop.is_portal());
+    assert!(!woke.iter().chain(&events).any(portal));
+}
+
+/// The Shadow Colosseum's skull stays standing on its cell while its waves run, out of sight on
+/// the client (its quest's start, [`the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_open_the_vault`]);
+/// a wipe takes the invaders away and sets the quest waiting again, which shows the skull again,
+/// armed for the Loot key.
+#[test]
+fn a_wipe_in_the_colosseum_shows_its_skull_again() {
+    use libretrv_world::invasions::InvasionChange;
+    let mut t = harness_of(
+        Store::open_in_memory().unwrap(),
+        content_with_chest(),
+        colosseum_kits,
+    );
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), colosseum_kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let (_, skull_at) = dungeon.spots()[0];
+    let here = stand(skull_at);
+    step(&mut t, [here[0] - 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start + Duration::from_secs(1));
+    let mut now = start + Duration::from_millis(1_100);
+    let started = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
+    assert!(started.iter().any(|event| matches!(
+        event,
+        WorldEvent::InvasionChanged {
+            change: InvasionChange::Started { .. },
+            ..
+        }
+    )));
+    // An invader is born, then everyone leaves.
+    now += Duration::from_millis(4_100);
+    t.registry.tick(now);
+    step(&mut t, [here[0] + 300.0, here[1] + 40.0, here[2]]);
+    let mut told = Vec::new();
+    for _ in 0..100 {
+        now += Duration::from_millis(100);
+        told.extend(to(&t.registry.tick(now), 1));
+    }
+    let waiting = told.iter().any(|event| {
+        matches!(
+            event,
+            WorldEvent::InvasionChanged {
+                change: InvasionChange::Waiting,
+                ..
+            }
+        )
+    });
+    assert!(waiting, "{told:?}");
+    let instance = t.registry.instance(world).unwrap();
+    let cell = instance.cell_at(
+        libretrv_world::BlockPos::new(skull_at[0], skull_at[1], skull_at[2]),
+        false,
+    );
+    assert_eq!(cell.map(|cell| cell.kind), Some(5), "the skull stands");
+}
+
+/// The archive's Shadow Colosseum kit, alone, in every biome; none without `TRV_DUNGEON_ARCHIVE`.
+fn archive_colosseum_kits() -> Kits {
+    use libretrv_content::dungeon::{KitLimits, load_archive};
+    use libretrv_world::data::KitData;
+    use libretrv_world::dungeons::FilePieces;
+    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let source = Arc::new(FilePieces::new(KitLimits::DEFAULT));
+    let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
+        return Kits::with_biomes(Vec::new(), source);
+    };
+    let kinds = &KitData::builtin().kinds;
+    let limits = &KitLimits::DEFAULT;
+    let (archive, _) = load_archive(std::path::Path::new(&root), kinds, limits).unwrap();
+    let kit = archive.into_iter().find(|kit| kit.name == colosseum.kit);
+    let kits = kit
+        .map(|kit| (kit, Biome::ALL.to_vec()))
+        .into_iter()
+        .collect();
+    Kits::with_biomes(kits, source)
+}
+
+/// The archive's Shadow Colosseum, when `TRV_DUNGEON_ARCHIVE` names the archive: its invaders come
+/// on its arena's floor, off the skull's stepped dais, at 4/5 of the arena's radius (its wall about
+/// 44 to 48 blocks from the skull), each where a player stands; its end stands no portal.
+#[test]
+fn the_archives_colosseum_calls_its_invaders_on_its_arenas_circle() {
+    use libretrv_world::invasions::InvasionEvent;
+    if std::env::var_os("TRV_DUNGEON_ARCHIVE").is_none() {
+        eprintln!("TRV_DUNGEON_ARCHIVE is not set: skipped");
+        return;
+    }
+    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let store = Store::open_in_memory().unwrap();
+    let mut t = harness_of(store, content_with_chest(), archive_colosseum_kits);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), archive_colosseum_kits());
+    let mapped = ground.mapped_dungeons();
+    let (_, dungeon) = (mapped.iter())
+        .find(|(_, dungeon)| dungeon.kit.name == colosseum.kit)
+        .expect("a Colosseum stands");
+    let (_, skull_at) = dungeon.spots()[0];
+    let here = stand(skull_at);
+    step(&mut t, [here[0] - 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start + Duration::from_secs(1));
+    let began = start + Duration::from_millis(1_100);
+    let mut now = began;
+    let mut told = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
+    let (mut warned, mut log) = (Vec::new(), Vec::new());
+    while now < began + Duration::from_millis(61_000) {
+        let mut born = false;
+        for event in std::mem::take(&mut told) {
+            match &event {
+                WorldEvent::Invasion(InvasionEvent::Warned { point }) => warned.push(*point),
+                WorldEvent::MobSpawned(view) => born |= warned.contains(&view.position),
+                _ => {}
+            }
+            log.push(event);
+        }
+        if born {
+            t.registry
+                .kill_mobs(SessionId(1), 64.0, false, now)
+                .unwrap();
+        }
+        now += Duration::from_millis(40);
+        told = to(&t.registry.tick(now), 1);
+    }
+    let instance = t.registry.instance(world).unwrap();
+    let solid = |x: f32, y: f32, z: f32| {
+        let pos =
+            libretrv_world::BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        instance
+            .cell_at(pos, false)
+            .is_some_and(|cell| cell.is_solid())
+    };
+    assert!(warned.len() >= 9, "{}", warned.len());
+    for &[x, y, z] in &warned {
+        let off = f64::from(x - here[0]).hypot(f64::from(z - here[2]));
+        assert!((0.8 * 40.0..=0.8 * 50.0).contains(&off), "{off}");
+        assert!(
+            y <= here[1] - 3.0,
+            "under the dais: {y} by the skull's {}",
+            here[1]
+        );
+        let stands = solid(x, y - 1.0, z) && !solid(x, y, z) && !solid(x, y + 1.0, z);
+        assert!(stands, "{x} {y} {z}");
+    }
+    let vault = |event: &WorldEvent| {
+        matches!(
+            event,
+            WorldEvent::PropSpawned {
+                prop: Prop::InvasionVault,
+                ..
+            }
+        )
+    };
+    assert!(log.iter().any(vault), "the fight ends");
+    let portal = |event: &WorldEvent| matches!(event, WorldEvent::PropSpawned { prop, .. } if prop.is_portal());
+    assert!(!log.iter().any(portal));
+}
+
+/// The Everdark Vault's keys reach its lock in play: trvd's world host takes an interaction for a
+/// key's use only when its item is one of the content's `vault_keys` (the actions' check), which
+/// the content reads from the install; they hold both of the vault's keys beside the Shadow
+/// Tower's. Skipped without `TRV_INSTALL`.
+#[test]
+fn the_everdark_vaults_keys_are_keys_to_the_world_host() {
+    let Some(root) = install_root() else {
+        eprintln!("TRV_INSTALL is not set: skipped");
+        return;
+    };
+    let install = libretrv_content::Install::open(root).expect("the install opens");
+    let content = libretrv_world::WorldContent::from_install(&install, "en").unwrap();
+    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let tower = libretrv_world::tower::TowerData::builtin();
+    let keys = colosseum.lock.iter().map(|key| &key.key).chain(&tower.keys);
+    for key in keys {
+        let taken = content
+            .vault_keys
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key));
+        assert!(taken, "{key}");
+    }
 }
 
 /// A dungeon's teleporters stand once and go with their map columns, as placed objects do: a

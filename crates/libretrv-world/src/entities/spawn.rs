@@ -14,7 +14,7 @@ use crate::ability_entities::{
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
-use crate::effects::PLAYER_TEAM;
+use crate::effects::{MOB_TEAM, NO_CASTER, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
 use crate::mobs::parts::Parts;
@@ -276,7 +276,13 @@ impl Entities {
                     self.stats.insert(id, CombatStats::from_values(sheet));
                 }
                 let players = self.session.contains_key(&root);
-                if players && prefab.on_mob_side() {
+                // A body on the mob team the world bore (a trap's spawn cast by no one: a live
+                // plant, `crate::live_plants`) takes the players' hits as such a fuse does.
+                let worlds = trap
+                    && spawn.caster == NO_CASTER
+                    && prefab.team == Some(MOB_TEAM)
+                    && prefab.is_body();
+                if (players && prefab.on_mob_side()) || worlds {
                     self.sided.insert(id, prefab.clamp);
                     let body = prefab.rigid_body.as_ref().and_then(Body::of);
                     self.body.extend(body.map(|body| (id, body)));

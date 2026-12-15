@@ -257,7 +257,7 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount, ClientDetectionTouch,
   ClientVirtualKeypress,
   # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone (OBSERVED), no
-  # event; a SetHidden by it too (ours: f6 op 2, the base's f1).
+  # event; a SetHidden by it too (ours: f6 op 2, the base's f1); a refused accept by a system line (ours).
   RequestAdventure, TrackObjective, RemoveObjective, SetHidden,
   # The favourites are answered on the own 0x114, a specific world by the world change (`likes`, `travel`).
   AddToFavorites, RemoveFromFavorites, RequestSpecificWorld,
@@ -439,7 +439,9 @@ refusals:
   merchants::Refusal::OverLimit: ownership
   # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done today, an active
   # limit, already held, the day's cap; one of no definition or that its giver does not offer; a give-up of one not
-  # held, or a record that did not read or store, a give-up of a thread's step (the host's `adventures`).
+  # held, or a record the store could not read, a give-up of a thread's step (the host's `adventures`); a completion's
+  # claim the store or the catalog refused, which waits in the Claims window, and a stored record that did not read,
+  # kept aside and repaired (the host's `quest_ledger`).
   adventures::Refusal: admission
   adventures::Refusal::Unknown: data_miss
   adventures::Refusal::NotOffered: misuse
@@ -450,6 +452,8 @@ refusals:
   adventures::Refused::NotHeld: misuse
   adventures::Refused::NoRecord: data_miss
   adventures::Refused::ThreadStep: misuse
+  adventures::Refused::Unpaid: data_miss
+  adventures::Refused::Unreadable: data_miss
   # An admin's adventures.grant or adventures.complete: a player in no world, an id of nothing, one not held.
   adventures::AdventureAdminRefusal: misuse
   adventures::AdventureAdminRefusal::NotInWorld: admission

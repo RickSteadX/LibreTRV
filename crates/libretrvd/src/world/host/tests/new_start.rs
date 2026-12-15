@@ -307,7 +307,7 @@ fn a_new_player_picks_its_starter_class_in_the_tutorial() {
     assert_eq!(progress(&mut f), (Some(Val::Bool(true)), Some(Val::Int(0))));
     let tracked = |f: &Fixture| {
         let member = f.host.members.get(&session).unwrap();
-        member.adventurer.as_ref().unwrap().tracked.clone()
+        member.quests.as_ref().unwrap().record().tracked.clone()
     };
     assert_eq!(tracked(&f), PICK);
     drain(&mut to_alice);

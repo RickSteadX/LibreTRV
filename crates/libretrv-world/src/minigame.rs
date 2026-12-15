@@ -158,6 +158,18 @@ impl SetBodies {
             self.0.entry(origin).or_default().insert(index, body);
         }
     }
+
+    /// Takes the body set at `pos` away, if one is.
+    pub(crate) fn remove(&mut self, pos: BlockPos) {
+        let origin = column_origin(pos.x, pos.z);
+        let index = index_in_column(origin, pos);
+        if let (Some(bodies), Some(index)) = (self.0.get_mut(&origin), index) {
+            bodies.remove(&index);
+            if bodies.is_empty() {
+                self.0.remove(&origin);
+            }
+        }
+    }
 }
 
 /// A pickup cell's record as a map stands it: a coin's [`coin_body`] taken by nobody, any other

@@ -180,7 +180,7 @@ fn metric(f: &Fixture, name: &str) -> i64 {
 
 /// Whether Alice completed `id`, and her progress of it while she holds it uncompleted.
 fn standing(f: &Fixture, id: &str) -> (bool, Option<i64>) {
-    let adventurer = f.host.members[&ALICE].adventurer.as_ref().unwrap();
+    let adventurer = f.host.members[&ALICE].quests.as_ref().unwrap().record();
     let held = adventurer.get(id);
     let done = held.is_some_and(|held| held.done) || adventurer.completed.contains_key(id);
     let progress = held.filter(|held| !held.done).map(|held| held.progress);
@@ -218,8 +218,9 @@ fn the_caves_events_move_the_guild_the_thread_and_the_counters() {
     let (mut to_alice, _) = f.join(1, alice, 41);
     f.hub = hub;
 
-    // The entry: the thread's first step, `requestWorld Discovery geode_cave_a`, done at the tick.
-    assert_eq!(standing(&f, STEPS[0]), (false, Some(0)));
+    // The entry: the thread's first step, `requestWorld Discovery geode_cave_a`, met at the load
+    // (`identity`), done at the tick.
+    assert_eq!(standing(&f, STEPS[0]), (false, Some(1)));
     f.host.follow_adventures(&mut f.store);
     assert!(standing(&f, STEPS[0]).0);
     assert_eq!(standing(&f, STEPS[1]), (false, Some(0)));
@@ -317,7 +318,7 @@ fn the_caves_events_move_the_guild_the_thread_and_the_counters() {
     assert!(receipt.is_some(), "no 0x23A with its claim");
     let inventory = f.host.registry().inventory(ALICE).unwrap();
     assert_eq!(inventory.crafting_count(ADVENTURINE), 350);
-    let adventurer = f.host.members[&ALICE].adventurer.as_ref().unwrap();
+    let adventurer = f.host.members[&ALICE].quests.as_ref().unwrap().record();
     assert_eq!(adventurer.today[6], 1);
     assert_eq!(metric(&f, "AdventuresCompleted"), 1);
 
@@ -330,7 +331,7 @@ fn the_caves_events_move_the_guild_the_thread_and_the_counters() {
     assert!(accept(&mut f, LAZUL).is_ok());
     f.host.remove_objective(&mut f.store, ALICE, LAZUL);
     let member = f.host.members.get_mut(&ALICE).unwrap();
-    member.adventurer.as_mut().unwrap().today[6] = 5;
+    member.quests.as_mut().unwrap().record_mut().today[6] = 5;
     assert!(accept(&mut f, LAZUL).is_err());
 
     // The counters: an ore's item from an ore cell (kind 27), not from grass; an egg.

@@ -30,7 +30,7 @@ use tracing::{debug, error, warn};
 use super::carry;
 use super::claims::{AdHoc, new_row};
 use super::doublers::Doubled;
-use super::{ClassSwitch, Delivery, WorldHost};
+use super::{BagCause, ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
     Catalog, Cost, GRANT_AUCTION_SLOT, GRANT_EXPANSION, GRANT_ITEM, GRANT_ITEM_LIMIT_EXPANSION,
@@ -166,6 +166,27 @@ impl WorldHost {
         cost: Cost,
         marks: &[(&str, &serde_json::Value)],
         claims: &[ClaimWrite<'_>],
+    ) -> Result<Given, GiveError> {
+        // What it puts in the bag moves the objectives at once, a claim's toward an adventure's
+        // next step (`bag`); a purchase's price is no use, an admin's grant no play.
+        let cause = match cost {
+            Cost::Admin(_) => BagCause::Moved,
+            Cost::Paid(..) => BagCause::Exchanged,
+            Cost::Item(..) | Cost::Claimed(_) | Cost::Claim => BagCause::Play,
+        };
+        self.moved_by(cause, |host| {
+            host.give_product(store, account, product, cost, (marks, claims))
+        })
+    }
+
+    /// [`WorldHost::grant_inner`]'s give.
+    fn give_product(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        product: &Product,
+        cost: Cost,
+        (marks, claims): (&[(&str, &serde_json::Value)], &[ClaimWrite<'_>]),
     ) -> Result<Given, GiveError> {
         use GiveError::Refused;
         use PurchaseRefusal::NotAllowed;
@@ -335,13 +356,6 @@ impl WorldHost {
         });
         let mut claims = claims.to_vec();
         claims.extend(receipt.as_ref().map(ClaimWrite::Add));
-        // A claim's and a purchase's items move the adventures once given (`items_acquired`).
-        let acquired: Vec<(String, u32)> = if claim || matches!(cost, Cost::Paid(..)) {
-            let items = items.iter();
-            items.map(|(&item, &n)| (item.to_owned(), n)).collect()
-        } else {
-            Vec::new()
-        };
         let stacks: Vec<ItemStack> = items
             .into_iter()
             .map(|(p, n)| ItemStack::new(p, n))
@@ -464,7 +478,6 @@ impl WorldHost {
                 .inspect_err(|error| error!(%error, "a purchase's entitlements did not settle"))
                 .ok()
         });
-        self.items_acquired(session, &acquired);
         Ok(Given {
             online: true,
             update: build(&wallet, receipt.as_ref()).filter(|_| !told),

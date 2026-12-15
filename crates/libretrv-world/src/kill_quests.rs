@@ -109,6 +109,9 @@ pub enum Objective {
     },
     /// Its Cursed Skulls' waves fought off: their mobs' prefabs.
     Skulls(Vec<Vec<String>>),
+    /// The Shadow Colosseum's invasion survived ([`crate::invasions`]), its own form (0x2DC) in
+    /// place of the Cursed Skulls' (OBSERVED c1101b conn 8).
+    Invasion(crate::invasions::InvasionQuest),
 }
 
 impl KillQuest {
@@ -234,7 +237,13 @@ impl Instance {
                 let born = born.is_some();
                 (Objective::Kill { boss, name, born }, quest)
             }
-            Foe::Skulls(name, waves) => (Objective::Skulls(waves), name),
+            Foe::Skulls(name, waves) => match crate::invasions::colosseum_of(dungeon) {
+                Some(colosseum) => {
+                    let invasion = crate::invasions::InvasionQuest::of(colosseum);
+                    (Objective::Invasion(invasion), name)
+                }
+                None => (Objective::Skulls(waves), name),
+            },
         };
         let quest = KillQuest {
             quest: self.sim.ids.next(),
@@ -315,7 +324,9 @@ impl Instance {
         let lesser = lesser.filter(|(_, kill)| kill.quest.role == QuestRole::Lesser);
         let won = |kill: &Kill| match kill.quest.objective {
             Objective::Kill { .. } => self.boss_fell(kill.target, now).is_some(),
-            Objective::Skulls(_) => self.runs.ended.contains(&kill.quest.at),
+            Objective::Skulls(_) | Objective::Invasion(_) => {
+                self.runs.ended.contains(&kill.quest.at)
+            }
         };
         let due: Vec<usize> = lesser
             .filter(|(_, kill)| !kill.quest.ended && won(kill))

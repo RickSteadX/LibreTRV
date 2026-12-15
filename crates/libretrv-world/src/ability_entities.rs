@@ -1462,9 +1462,15 @@ impl Sim {
         }
         // One that would never go goes with its caster, a player, a mob (dead or not) or an
         // ability entity of the instance (module docs).
+        // A body the world bore (a trap's spawn cast by no one: a live plant,
+        // `crate::live_plants`) is the world's, which takes it away, or its death does.
+        let worlds = ents.spawned.get(&id).is_some_and(|s| s.trap)
+            && ents.owner.get(&id) == Some(&NO_CASTER)
+            && ents.vitals.contains_key(&id);
         let still = !ents.projectile.contains_key(&id)
             && ents.blast.get(&id).is_none_or(|blast| blast.spent)
-            && !ents.lifetime.contains_key(&id);
+            && !ents.lifetime.contains_key(&id)
+            && !worlds;
         let present = |caster: &EntityId| {
             ents.session.contains_key(caster)
                 || ents.brain.contains_key(caster)

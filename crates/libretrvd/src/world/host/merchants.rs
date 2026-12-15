@@ -922,8 +922,10 @@ impl WorldHost {
             stored.map_err(|error| libretrv_world::GrantError::World(error.into()))
         };
         let take = [offer.price.clone()];
-        let exchanged =
-            (self.registry).exchange_items(store, account, (&take, &give), &starter, commit);
+        // The goods are gained, their price no use (`bag`).
+        let exchanged = self.moved_by(super::BagCause::Exchanged, |host| {
+            (host.registry).exchange_items(store, account, (&take, &give), &starter, commit)
+        });
         let held = match exchanged {
             Ok((held, ())) => held,
             Err(error) => {
@@ -949,7 +951,6 @@ impl WorldHost {
         frame.push(protocol::purchase_completed(own, at, true));
         self.deliver_frame(session, frame, Delivery::Reliable);
         self.end_pass();
-        self.items_acquired(session, &[(offer.item.clone(), count)]);
     }
 
     /// The offer `at` of catalog `catalog` that `session`'s player may buy now, its key its

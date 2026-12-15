@@ -5,7 +5,7 @@
 //!
 //! A file's root holds `{1: the activities, 2: the category}` (FACT, 103-457; the category zigzag,
 //! as the player's 0x23A f6 states show it, OBSERVED 5 for an agent adventure and 8 for an auto
-//! adventure). An activity's fields, read with [`binfab::parse_table`]:
+//! adventure). An activity's fields, read with [`binfab::parse_polymorphic_table`]:
 //!
 //! | Field | Reading |
 //! |---|---|
@@ -17,13 +17,16 @@
 //! | 14 | bool: true on the agent adventures (UNKNOWN) |
 //! | 15 | the descriptor key the giver's dialog shows (FACT) |
 //!
-//! The objective is written as every polymorphic value of the files is: its type's name, its base
-//! section (empty in these files), then its own section, the requirements inside it polymorphic
-//! again. The tree reader closes an object at its first END, so a nested polymorphic value's own
-//! section pushes the objective's later fields, and the activity's sections, one level out
-//! (module docs of [`binfab`]); [`Objective`] gathers them back and keeps the own fields as the
-//! client's state copies them ([`Objective::own`]). The fields read per type, FACT shape, INFERRED
-//! names:
+//! The objective is written as every polymorphic value of the files is: its type's name, then one
+//! section per class of its chain from the base down, each closed by END (the base's empty in these
+//! files), then the container's END; the requirements inside are polymorphic again. A type's
+//! classes below the base write one section (`objectivesetall` two: its `objectivesetany` parts,
+//! then its own; `starterclass`, `cornerstoneClaimed`, `equipGem`, `challengeCompleted` and `mount`
+//! none), FACT 103-457, each status class's visitor after its parent's, and the same in every
+//! definition of the install (FACT 475). The files are read with [`binfab::parse_polymorphic_table`],
+//! which keeps each polymorphic value's sections apart, and [`Objective::own`] keeps the own
+//! sections as the client's state copies them. The fields read per type (of its first own
+//! section), FACT shape, INFERRED names:
 //!
 //! | Type | Targets | Count | Tags | Zones (a `zonetag` requirement) |
 //! |---|---|---|---|---|
@@ -79,7 +82,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::catalog::{float, int, strings, text};
-use crate::binfab::{self, Field, Object, Value};
+use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// The folder of the activity files.
@@ -126,14 +129,20 @@ pub mod category {
     pub const COUNT: usize = 12;
 }
 
+/// One section of an objective's own fields: each field's number and its bytes, token and value,
+/// as the file writes them, in file order.
+pub type Section = Vec<(u64, Vec<u8>)>;
+
 /// An objective (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Objective {
     /// Its type's name as written (`itemacquired`, `quest`, `ObjectiveSetAny`, ...).
     pub kind: String,
-    /// Its own fields, each as its token and value are written (the definition's bytes), in file
-    /// order: what the state of an accepted objective copies (OBSERVED, the c1 and hub goldens).
-    pub own: Vec<(u64, Vec<u8>)>,
+    /// Its own sections after the base, one per class of its chain below the base (module docs),
+    /// as the definition writes them: what the state of an accepted objective copies, section by
+    /// section (OBSERVED, the c1 and hub goldens; the captures' `objectivesetall` states hold its
+    /// two).
+    pub own: Vec<Section>,
     /// What it names: prefabs, quest names, stations or an `upgradepath`'s upgrade nodes (its
     /// f1, FACT `battery_02` in the Geodian thread's step 16).
     pub targets: Vec<String>,
@@ -180,27 +189,36 @@ impl Objective {
         self.kind.to_ascii_lowercase()
     }
 
-    /// The objective of a polymorphic value's fields: its type, its base, then its own fields
-    /// (module docs).
-    fn read(fields: &[&Field<'_>]) -> Self {
-        let kind = fields.first().and_then(|f| f.value.as_str());
-        let own: Vec<&Field<'_>> = fields.iter().skip(2).copied().collect();
+    /// The objective of a polymorphic value as [`binfab::parse_polymorphic_table`] reads it, `{0:
+    /// its type, 1: its sections}` (module docs); its fields read from its first own section.
+    fn read(value: &Value<'_>) -> Self {
+        let poly = match value {
+            Value::Object(object) => Some(object),
+            Value::Sections(sections) => sections.first(),
+            _ => None,
+        };
+        let kind = poly.and_then(|poly| poly.str(0));
+        let sections: Vec<&Object<'_>> = match poly.and_then(|poly| poly.get(1)) {
+            Some(Value::Sections(sections)) => sections.iter().collect(),
+            Some(Value::Object(base)) => vec![base],
+            _ => Vec::new(),
+        };
+        let own = sections.iter().skip(1).map(|section| {
+            let fields = section.fields.iter().map(|field| {
+                let mut bytes = Vec::new();
+                binfab::encode_field(field, &mut bytes);
+                (field.number, bytes)
+            });
+            fields.collect::<Section>()
+        });
         let mut objective = Self {
             kind: kind.unwrap_or_default().to_owned(),
+            own: own.collect(),
             count: 1,
             ..Self::default()
         };
-        let mut section = Object::default();
-        for field in &own {
-            let normal = Field {
-                number: field.number,
-                value: normalized(&field.value),
-            };
-            let mut bytes = Vec::new();
-            binfab::encode_field(&normal, &mut bytes);
-            objective.own.push((field.number, bytes));
-            section.fields.push(normal);
-        }
+        let none = Object::default();
+        let section = sections.get(1).copied().unwrap_or(&none);
         let (targets, count, tags, zones) = match objective.kind_folded().as_str() {
             "itemacquired" => (Some(0), Some(1), Some(6), Some(5)),
             "npckilled" => (Some(0), Some(1), Some(3), Some(5)),
@@ -225,13 +243,13 @@ impl Objective {
             _ => (None, None, None, None),
         };
         if let Some(at) = targets {
-            objective.targets = strings(&section, at);
+            objective.targets = strings(section, at);
         }
-        if let Some(count) = count.and_then(|at| int(&section, at)) {
+        if let Some(count) = count.and_then(|at| int(section, at)) {
             objective.count = count;
         }
         if let Some(at) = tags {
-            objective.tags = strings(&section, at);
+            objective.tags = strings(section, at);
         }
         let zones = zones.and_then(|at| section.get(at)).and_then(zone_tags);
         objective.zones = zones.unwrap_or_default();
@@ -243,10 +261,10 @@ impl Objective {
                 .collect::<Vec<_>>()
         };
         match objective.kind_folded().as_str() {
-            "metric" => objective.metric = int(&section, 0),
+            "metric" => objective.metric = int(section, 0),
             "requestworld" => {
                 objective.world = section.str(0).map(str::to_owned);
-                objective.zone = int(&section, 1);
+                objective.zone = int(section, 1);
                 let place = section.str(2).filter(|place| !place.is_empty());
                 objective.place = place.map(str::to_owned);
             }
@@ -259,7 +277,7 @@ impl Objective {
             "itemupgrade" => objective.upgrades = ints(0),
             "collectionunlock" => objective.collections = ints(0),
             "activeui" => objective.ui = section.str(0).map(str::to_owned),
-            "craftingcomplete" => objective.recipes = strings(&section, 1),
+            "craftingcomplete" => objective.recipes = strings(section, 1),
             "equipped" => (objective.slots, objective.collections) = (ints(0), ints(1)),
             "stattotal" => objective.stats = ints(1),
             "adventurecompleted" => {
@@ -272,7 +290,7 @@ impl Objective {
                         .iter()
                         .filter_map(|(name, value)| {
                             let name = std::str::from_utf8(name).ok()?.to_owned();
-                            Some((name, Self::read(&part_fields(value))))
+                            Some((name, Self::read(value)))
                         })
                         .collect();
                 }
@@ -283,31 +301,8 @@ impl Objective {
     }
 }
 
-/// The fields of a polymorphic value the tree reader gave: an object's, or every section's.
-fn poly_fields<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Field<'a>> {
-    match value {
-        Value::Object(object) => object.fields.iter().collect(),
-        Value::Sections(sections) => sections.iter().flat_map(|s| &s.fields).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The fields of a set's objective as [`normalized`] wrote it back, `{0: type, 1: [base, own]}`:
-/// its type, its base and then its own section's fields, as [`Objective::read`] takes them.
-fn part_fields<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Field<'a>> {
-    let Value::Object(object) = value else {
-        return poly_fields(value);
-    };
-    match object.fields.get(1).map(|field| &field.value) {
-        Some(Value::Sections(sections)) => (object.fields.iter().take(2))
-            .chain(sections.iter().skip(1).flat_map(|section| &section.fields))
-            .collect(),
-        _ => object.fields.iter().collect(),
-    }
-}
-
-/// A requirement written back ([`normalized`]) of the type `kind`: its own section; none for
-/// `null`, another type or one with no own fields.
+/// A requirement of the type `kind` (a polymorphic value, [`Objective::read`]): its own section;
+/// none for `null`, another type or one with no own fields.
 fn requirement<'v, 'a>(value: &'v Value<'a>, kind: &str) -> Option<&'v Object<'a>> {
     let poly = value.as_object()?;
     if !poly.str(0)?.eq_ignore_ascii_case(kind) {
@@ -316,8 +311,7 @@ fn requirement<'v, 'a>(value: &'v Value<'a>, kind: &str) -> Option<&'v Object<'a
     poly.get(1)?.as_sections()?.get(1)
 }
 
-/// A requirement's zone tags, written back ([`normalized`]): a `zonetag`'s own f0; none for `null`
-/// or another type.
+/// A requirement's zone tags: a `zonetag`'s own f0; none for `null` or another type.
 fn zone_tags(value: &Value<'_>) -> Option<Vec<String>> {
     let own = requirement(value, "zonetag")?;
     let items = own.items(0)?;
@@ -328,88 +322,6 @@ fn zone_tags(value: &Value<'_>) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
-}
-
-/// `value` as written: a polymorphic object the tree reader gave as one object `{0: type, 1:
-/// base, own fields...}` is written back as its type, then its base and own sections, then its END
-/// (module docs); everything else as it is, its elements and fields likewise.
-fn normalized<'a>(value: &Value<'a>) -> Value<'a> {
-    match value {
-        Value::Object(object) => {
-            let poly = matches!(
-                (object.fields.first(), object.fields.get(1)),
-                (Some(kind), Some(base))
-                    if kind.number == 0
-                        && kind.value.as_str().is_some()
-                        && base.number == 1
-                        && matches!(base.value, Value::Object(_))
-            );
-            if !poly {
-                return Value::Object(normalized_object(object));
-            }
-            let Value::Object(base) = &object.fields[1].value else {
-                return value.clone();
-            };
-            let mut sections = vec![normalized_object(base)];
-            if object.fields.len() > 2 {
-                sections.push(normalized_object(&Object {
-                    fields: object.fields[2..].to_vec(),
-                }));
-            }
-            let held = match sections.len() {
-                1 => Value::Object(sections.remove(0)),
-                _ => Value::Sections(sections),
-            };
-            Value::Object(Object {
-                fields: vec![
-                    object.fields[0].clone(),
-                    Field {
-                        number: 1,
-                        value: held,
-                    },
-                ],
-            })
-        }
-        Value::Sections(sections) => {
-            let fields: Vec<Field<'a>> = sections
-                .iter()
-                .flat_map(|section| section.fields.iter().cloned())
-                .collect();
-            normalized(&Value::Object(Object { fields }))
-        }
-        Value::Vector {
-            items,
-            element,
-            header_extra,
-        } => Value::Vector {
-            items: items.iter().map(normalized).collect(),
-            element: *element,
-            header_extra: *header_extra,
-        },
-        Value::StringMap {
-            entries,
-            element,
-            header_extra,
-        } => Value::StringMap {
-            entries: entries.iter().map(|(k, v)| (*k, normalized(v))).collect(),
-            element: *element,
-            header_extra: *header_extra,
-        },
-        other => other.clone(),
-    }
-}
-
-fn normalized_object<'a>(object: &Object<'a>) -> Object<'a> {
-    Object {
-        fields: object
-            .fields
-            .iter()
-            .map(|field| Field {
-                number: field.number,
-                value: normalized(&field.value),
-            })
-            .collect(),
-    }
 }
 
 /// One activity (module docs).
@@ -457,43 +369,29 @@ impl Activity {
         }
     }
 
-    /// The activity of a vector element of a file of `category` (module docs).
+    /// The activity of a vector element of a file of `category` (module docs), read by
+    /// [`binfab::parse_polymorphic_table`]: one section, its objective in field 3.
     fn read(value: &Value<'_>, category: i64, file: &str) -> Option<Self> {
-        let sections: Vec<&Object<'_>> = match value {
-            Value::Object(object) => vec![object],
-            Value::Sections(sections) => sections.iter().collect(),
+        let row = match value {
+            Value::Object(object) => object.clone(),
+            Value::Sections(sections) => Object {
+                fields: sections.iter().flat_map(|s| s.fields.clone()).collect(),
+            },
             _ => return None,
         };
-        let first = sections.first()?;
-        let at = first.fields.iter().position(|field| field.number == 3)?;
-        // The fields after the objective's: the last section's, when the reader made several. One
-        // section holds an objective whose own section closed in place (its fields inside it, as
-        // a `starterclass`'s none), so every field after it is the activity's.
-        let single = sections.len() == 1;
-        let tail = *sections.last()?;
-        let mut objective: Vec<&Field<'_>> = poly_fields(&first.fields[at].value);
-        if !single {
-            objective.extend(&first.fields[at + 1..]);
-        }
-        if sections.len() > 2 {
-            objective.extend(
-                sections[1..sections.len() - 1]
-                    .iter()
-                    .flat_map(|s| &s.fields),
-            );
-        }
+        let objective = row.get(3)?;
         Some(Self {
-            id: text(first, 0),
-            name: text(first, 1),
-            description: text(first, 2),
+            id: text(&row, 0),
+            name: text(&row, 1),
+            description: text(&row, 2),
             category,
             file: file.to_owned(),
-            objective: Objective::read(&objective),
-            claim: text(tail, 4),
-            experience: float(tail, 11).unwrap_or_default(),
-            duration: float(tail, 12).unwrap_or(-1.0),
-            agent: int(tail, 14) == Some(1),
-            descriptor: text(tail, 15),
+            objective: Objective::read(objective),
+            claim: text(&row, 4),
+            experience: float(&row, 11).unwrap_or_default(),
+            duration: float(&row, 12).unwrap_or(-1.0),
+            agent: int(&row, 14) == Some(1),
+            descriptor: text(&row, 15),
         })
     }
 }
@@ -626,7 +524,7 @@ impl Activities {
 
     /// Adds the activities of one file, `stem` its name (module docs).
     pub fn add_file(&mut self, data: &[u8], stem: &str) {
-        let doc = binfab::parse_table(data);
+        let doc = binfab::parse_polymorphic_table(data);
         let Some(root) = doc.root() else {
             return;
         };
@@ -642,7 +540,7 @@ impl Activities {
     /// Adds the personal objectives of [`GOLDEN_THREAD_PATH`] (module docs), as category 1; an id
     /// an activity file holds keeps that file's.
     pub fn add_personal(&mut self, data: &[u8]) {
-        let doc = binfab::parse_table(data);
+        let doc = binfab::parse_polymorphic_table(data);
         let Some(root) = doc.root() else {
             return;
         };

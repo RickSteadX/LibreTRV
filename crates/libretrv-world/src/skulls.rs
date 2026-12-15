@@ -283,6 +283,19 @@ pub(crate) fn changed(totem: &Totem, stage: Stage) -> WorldEvent {
     }
 }
 
+/// The change of `totem`'s quest back to waiting, at a wipe or its dungeon's sleep: the
+/// Colosseum's in its own form ([`crate::invasions`]).
+pub(crate) fn waiting(totem: &Totem) -> WorldEvent {
+    if totem.skulls.invasion.is_none() {
+        return changed(totem, Stage::Waiting);
+    }
+    WorldEvent::InvasionChanged {
+        quest: totem.quest,
+        totem: totem.prop,
+        change: crate::invasions::InvasionChange::Waiting,
+    }
+}
+
 /// A wave's loot due to a player where its mob fell (module docs), the registry's to roll and
 /// drop ([`Instance::take_wave_loot`]).
 #[derive(Debug)]
@@ -523,7 +536,16 @@ impl Instance {
     pub(crate) fn wave_shown(&self, origin: [i32; 3], quest: EntityId) -> Option<WorldEvent> {
         let run = self.runs.runs.get(&origin)?;
         let totem = run.totems.iter().find(|totem| totem.quest == quest)?;
-        Some(changed(totem, totem.wave.as_ref()?.stage()))
+        let wave = totem.wave.as_ref()?;
+        let Some(called) = &wave.called else {
+            return Some(changed(totem, wave.stage()));
+        };
+        let state = called.state(wave.since, &wave.mobs);
+        Some(WorldEvent::InvasionChanged {
+            quest,
+            totem: totem.prop,
+            change: crate::invasions::InvasionChange::Running(state),
+        })
     }
 
     /// `event` about the quest of the totem at `at` of the run woken at `origin` to the players
@@ -870,12 +892,26 @@ impl Instance {
                 _ => wave.mobs.iter().all(|&(_, died)| died),
             };
             if !places.is_empty() {
-                let killed = Stage::Killed {
-                    index,
-                    count,
-                    places,
+                let event = match &wave.called {
+                    // The Colosseum's quest counts its invaders and golems instead (crate::invasions).
+                    Some(called) => {
+                        let gone = places.iter().map(|&place| wave.mobs[place].0).collect();
+                        WorldEvent::InvasionChanged {
+                            quest: totem.quest,
+                            totem: totem.prop,
+                            change: called.gone(gone, &wave.mobs),
+                        }
+                    }
+                    None => {
+                        let killed = Stage::Killed {
+                            index,
+                            count,
+                            places,
+                        };
+                        changed(totem, killed)
+                    }
                 };
-                told.push((totem.at, changed(totem, killed)));
+                told.push((totem.at, event));
             }
             if over {
                 next.push((totem.prop, Some(index + 1)));
@@ -913,9 +949,9 @@ impl Instance {
             let Some(totem) = totem else {
                 continue;
             };
-            totem.wave = None;
-            let (at, armed_again) = (totem.at, changed(totem, Stage::Waiting));
-            let (skulls, boss) = (Arc::clone(&totem.skulls), totem.boss);
+            let (at, armed_again) = (totem.at, waiting(totem));
+            let ran = totem.wave.take();
+            let (skulls, boss, quest) = (Arc::clone(&totem.skulls), totem.boss, totem.quest);
             match index {
                 None => {
                     debug!(world = %self.id(), ?at, "a wipe; the totem is armed again");
@@ -926,6 +962,11 @@ impl Instance {
                     events.extend(self.wave(origin, prop, index, now));
                 }
                 Some(_) => {
+                    // The Colosseum's invaders still alive leave its count (crate::invasions).
+                    if let Some(ran) = ran.filter(|ran| ran.called.is_some()) {
+                        let ended = (prop, quest, at);
+                        events.extend(self.end_invasion(origin, ended, &ran.mobs));
+                    }
                     events.extend(self.end_quest(origin, prop, skulls.rewards_at(at)));
                 }
             }
@@ -979,15 +1020,22 @@ impl Instance {
         }
         self.runs.ended.insert(totem.at);
         debug!(world = %self.id(), at = ?totem.at, "a totem's quest ended");
+        // The Colosseum's skull's cell goes with it (crate::invasions).
+        let unanchored = match totem.skulls.invasion {
+            Some(_) => self.stand_skull_cell(totem.at, None),
+            None => Vec::new(),
+        };
         let Some(position) = self.sim.remove_prop(prop) else {
-            return Vec::new();
+            return unanchored;
         };
         let removed = WorldEvent::PropRemoved {
             entity: prop,
             position,
         };
         if room.is_none() {
-            return self.to_all(&removed);
+            let mut told = self.to_all(&removed);
+            told.extend(unanchored);
+            return told;
         }
         let granted = Some(rewards);
         let mut told = vec![changed(&totem, Stage::Ended { granted })];

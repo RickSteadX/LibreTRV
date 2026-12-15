@@ -116,7 +116,7 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
 spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
   turns: 2                           # the facing of the world spawn's shrine's plug (OBSERVED: the Highlands pad, plug facing 0, turned 180° in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: INFERRED the plug's facing is what is fixed); the other starting zones' turn is drawn (ours)
   fallback: highlands                # ours: the pad of an outpost without its own
-  pads:                              # a starting zone's outpost, its dungeon list target_outpost_<word> (OBSERVED, data/adventure_worlds.yaml): its pad, the archive's poi/<path>.blueprint, read in place (FACT, one per folder)
+  pads:                              # an outpost's pad by its word in `lists`: the archive's poi/<path>.blueprint, read in place (FACT, one per folder)
     highlands: shrine/highlands/spawn_pad_01
     death: shrine/death/spawn_pad_01         # the Cursed Vale's
     fae: shrine/fae/spawn_pad_01
@@ -130,12 +130,51 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     spires: shrine/spires/spawn_pad_01
     adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
     everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
-  targets:                           # a biome zone's points of interest, its dungeon list target_<word>: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
+  targets:                           # a biome zone's points of interest by their word in `lists`: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
     peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
       - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
       - {pad: tutorial/mining_pit/mining_pit, count: 3, src: "OBSERVED: 9 mining carts in those hexes (its layer peaceful_tutorial_pois)"}
       - {pad: tutorial/mining_pit/mining_pit_rock, count: 3, src: "INFERRED: 26 mining signs, the carts' 9 and 17 on the rocks, split between the two rocks"}
       - {pad: tutorial/mining_pit/mining_pit_smallrock, count: 3, src: "INFERRED: as the rock"}
+  # What stands for each dungeon list (zone f8) of the world recipes (data/adventure_worlds.yaml, data/everdark.yaml, the
+  # Sky Realm's), by its path under biome/gen/; a recipe naming a list this lacks does not load. One of: `spawn` the
+  # starting zone's spawn pad (a word of `pads`); `targets` points of interest (a word of `targets`); `outposts` a
+  # word of `pads` stood `count` times in the world, each in its own hex of the zones naming the list, the nearest
+  # the spawn first; `lairs` the zone's biome's dungeons and outposts (data/biomes.yaml `dungeons`) and nothing more;
+  # `none` nothing, and why.
+  lists:
+    target_outpost_highlands: {spawn: highlands, src: OBSERVED}
+    target_outpost_death: {spawn: death, src: OBSERVED}
+    target_outpost_fae: {spawn: fae, src: OBSERVED}
+    target_outpost_frontier: {spawn: frontier, src: OBSERVED}
+    target_outpost_tundra: {spawn: tundra, src: OBSERVED}
+    target_outpost_candy: {spawn: candy, src: OBSERVED}
+    target_outpost_dragon: {spawn: dragon, src: OBSERVED}
+    target_outpost_dino: {spawn: dino, src: OBSERVED}
+    target_outpost_giantlands: {spawn: giantlands, src: OBSERVED}
+    target_outpost_neoncity: {spawn: neoncity, src: OBSERVED}
+    target_outpost_spires: {spawn: spires, src: OBSERVED}
+    target_adventure_start_tutorial: {spawn: adventure_start_tutorial, src: "OBSERVED: the tutorial's start village"}
+    adventure2/shadow/shadow_target_start: {spawn: everdark_start, src: "OBSERVED: the Everdark's start pad (c1101b)"}
+    target_peaceful_tutorial_sebastian: {targets: peaceful_tutorial_sebastian, src: "OBSERVED: the tutorial's peaceful zone"}
+    lair_highlands_outpost_plugsocket: {outposts: highlands, count: 3, src: "OBSERVED na (tutorial.md 1.3): the tutorial world's highlands zones held 3 outposts, each the Highlands pad's objects (highlands_qubesly_scriptable_01, highlands_adventure, the Rally Blade); which hexes ours"}
+    dungeonlist_highlands: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_undead: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_fae: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_frontier: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_tundra: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_candy: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_dragon: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_dino: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_dino_forest: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_giantlands: {lairs: "its biome's and the shroom outposts (data/biomes.yaml)", src: OBSERVED}
+    dungeonlist_isletreasure: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_neoncity: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_neoncity_luminopolis: {lairs: "its biome's and the Luminopolis kami outposts (data/biomes.yaml)", src: OBSERVED}
+    dungeonlist_spires01: {lairs: "its biome's", src: OBSERVED}
+    dungeonlist_spires02: {lairs: "its biome's", src: OBSERVED}
+    adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/everdark.yaml)", src: OBSERVED}
+    target_adventure_radiant: {none: "the Sky Realm's arrival island stands there (libretrv_world::adventure::sky)", src: OBSERVED}
   left_out:                          # a pad's objects not placed, by pattern
     - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
     - "npc/events/*"                 # ours: an event's NPC

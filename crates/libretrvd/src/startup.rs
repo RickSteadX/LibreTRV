@@ -22,7 +22,8 @@
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
-//!    hub entry's players ([`load_geode_hub`]).
+//!    hub entry's players ([`load_geode_hub`]); without it, name the quests whose givers or
+//!    targets stand only there (`crate::reach`).
 //! 10. Read the delve data and the dungeon archive's delve rooms (`world.dungeon_archive`), with
 //!     the shapes a capture cut (`world.delve_rooms`) adds, else carve trvd's own
 //!     ([`load_delves`]).
@@ -1599,6 +1600,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         }
     }
     let geode_hub = load_geode_hub(config, hub_entry.as_deref())?;
+    // The quests a switch left off leaves waiting (`crate::reach`).
+    crate::reach::warn_switches(config, &content.activities);
     let delve_rooms = load_delves(config)?;
     let cave_kits = load_cave_kits(config)?;
     Ok(Prepared {

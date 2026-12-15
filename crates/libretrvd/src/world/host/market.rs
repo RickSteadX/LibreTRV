@@ -279,7 +279,11 @@ impl WorldHost {
             price: asked.price,
         };
         let id = protocol::claim_id(self.registry.wall_ms(now));
-        match (self.registry).list_item(store, session, &ask, (mastery, bought), id, now) {
+        // An item put up for sale is no use of it (`bag`).
+        let listed = self.moved_by(super::BagCause::Moved, |host| {
+            (host.registry).list_item(store, session, &ask, (mastery, bought), id, now)
+        });
+        match listed {
             Ok((listing, events)) => {
                 debug!(session = %session, slot = listing.slot, "an item listed");
                 self.route(events, None);
@@ -492,7 +496,10 @@ impl WorldHost {
             count: u32::try_from(asked.count).unwrap_or_default(),
         };
         let credit = self.pouch_credit(&asked.item, ask.count);
-        let bought = (self.registry).buy_listing(store, session, &ask, mastery, credit, now);
+        // The goods are gained, their price no use (`bag`).
+        let bought = self.moved_by(super::BagCause::Exchanged, |host| {
+            (host.registry).buy_listing(store, session, &ask, mastery, credit, now)
+        });
         let (listing, events) = match bought {
             Ok(bought) => bought,
             Err(refusal) => {
@@ -586,21 +593,24 @@ impl WorldHost {
             return Ok(());
         };
         let slot = u32::try_from(slot).unwrap_or(u32::MAX);
-        let registry = &mut self.registry;
-        let (done, request_kind) = match kind {
-            SlotAsk::Cancel => (
-                registry.cancel_listing(store, session, slot, now),
-                MarketRequest::Cancel,
-            ),
-            SlotAsk::Claim => (
-                registry.claim_listing(store, session, slot, now),
-                MarketRequest::Claim,
-            ),
-            SlotAsk::ClaimExpired => (
-                registry.claim_expired(store, session, slot, now),
-                MarketRequest::ClaimExpired,
-            ),
-        };
+        // A listing taken down or claimed back, its price claimed: no play (`bag`).
+        let (done, request_kind) = self.moved_by(super::BagCause::Moved, |host| {
+            let registry = &mut host.registry;
+            match kind {
+                SlotAsk::Cancel => (
+                    registry.cancel_listing(store, session, slot, now),
+                    MarketRequest::Cancel,
+                ),
+                SlotAsk::Claim => (
+                    registry.claim_listing(store, session, slot, now),
+                    MarketRequest::Claim,
+                ),
+                SlotAsk::ClaimExpired => (
+                    registry.claim_expired(store, session, slot, now),
+                    MarketRequest::ClaimExpired,
+                ),
+            }
+        });
         let (listing, events) = match done {
             Ok(done) => done,
             Err(refusal) => {

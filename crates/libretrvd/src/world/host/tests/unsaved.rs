@@ -12,7 +12,7 @@ use super::*;
 /// A host on a connection of its own to the database at `path`: a world thread's, with the hub
 /// (`world`), or the store thread's, with none. Its writes give up after 20 ms of a lock held
 /// elsewhere.
-fn host_on(path: &Path, world: bool) -> (Store, WorldHost, Option<WorldId>) {
+pub(super) fn host_on(path: &Path, world: bool) -> (Store, WorldHost, Option<WorldId>) {
     let mut options = StoreOptions::default();
     options.busy_timeout = Duration::from_millis(20);
     let mut store = Store::open_with(path, options).unwrap();
@@ -51,7 +51,13 @@ fn host_on(path: &Path, world: bool) -> (Store, WorldHost, Option<WorldId>) {
     (store, host, Some(hub))
 }
 
-fn join(host: &mut WorldHost, store: &mut Store, world: WorldId, session: u64, account: AccountId) {
+pub(super) fn join(
+    host: &mut WorldHost,
+    store: &mut Store,
+    world: WorldId,
+    session: u64,
+    account: AccountId,
+) {
     let (outbox, _reader) = outbox();
     let join = Join {
         world,
@@ -80,10 +86,10 @@ fn swap(host: &mut WorldHost, session: u64, from: usize, to: usize) {
 }
 
 /// Holds the database's write lock until dropped: every write of the hosts fails meanwhile.
-struct Blocked(rusqlite::Connection);
+pub(super) struct Blocked(rusqlite::Connection);
 
 impl Blocked {
-    fn new(path: &Path) -> Self {
+    pub(super) fn new(path: &Path) -> Self {
         let lock = rusqlite::Connection::open(path).unwrap();
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         Self(lock)

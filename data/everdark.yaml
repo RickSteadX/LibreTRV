@@ -29,7 +29,8 @@ scenario:
 
 # Where players arrive: the start hex's site's 128-block square, this far into it (OBSERVED: the spawn at
 # (-1215.5, 128, 64.5) with the start hex's site at (-1229.3, 11.4), its square's corner (-1280, 0); the type-6 map
-# record at the square's (63, 64)). The start pad stands on it (data/kits.yaml spawn_shrines `everdark_start`).
+# record at the square's (63, 64)). The start pad stands on it (data/kits.yaml spawn_shrines.lists, its zone's
+# shadow_target_start).
 arrival: {square: 128, at: [64.5, 64.5], src: "OBSERVED once (one world); the rule INFERRED"}
 
 # The zones in the client's order, each as WORLD_DATA holds it (OBSERVED c1101b conn 8): `place` f4 and f3 (ring, fixed
@@ -49,7 +50,6 @@ zones:
     tags: [shadow, startingzone]
     f22: 1
     f26: 1.0
-    outpost: everdark_start                     # its pad, data/kits.yaml spawn_shrines (ours: the key)
     src: OBSERVED
   - key: adventure2/shadow/shadow_standard_groundclutter
     path: biome/adventure2/shadow/shadow_01
@@ -94,9 +94,11 @@ ground:
     sea_level: 90                     # OBSERVED: the water's top cell at y 90 in the sea and every pond of the land
     # The trenches: a band about the middle of a one-octave noise of `wave` blocks (ours, the shape: long curved bands
     # 3 to 4 wide that fork and loop, the longest 115 blocks), set into the ground `depth` blocks with `deep` of them
-    # one block deeper, a spike (kind 150 value 1, no-item bit: flags 32) on each trench floor. Shares per biome.
-    trenches: {wave: 96, deep: 0.2, spike: [150, 1]}
-    src: "OBSERVED: sea level 90 on 163,380 sea columns and 1,229 of 1,282 low shadow_01 columns; spikes 1 below the grass 63-69 %, 2 below 13-19 %"
+    # one block deeper, a spike (kind 150 value 1, no-item bit: flags 32) on each trench floor, of light `light`, a
+    # model cell with the empty block entity on it, which the client draws it from (FACT the chunk reader). Shares
+    # per biome.
+    trenches: {wave: 96, deep: 0.2, spike: [150, 1], light: 11}
+    src: "OBSERVED: sea level 90 on 163,380 sea columns and 1,229 of 1,282 low shadow_01 columns; spikes 1 below the grass 63-69 %, 2 below 13-19 %, light 11 on 5,904 of 6,379, the record 1E on 6,379 of 6,379"
   rows:
     # The start: a raised plateau, its tops 123-125 and a second flat at 107-108, never under 105 nor over 125; features
     # 40 to 60 blocks across (autocorrelation 0.51 at 32, about 0 at 64). Grass is its soil, 4 to 11 deep (median 8).
@@ -159,7 +161,7 @@ colosseum:
   quest: quest_invasion_shadow                  # FACT: the install's objectives (expertise_gems_43)
   every_ms: 6700                                # OBSERVED: 6.65 to 7.86 s, 9 in a row
   warning_ms: 4000                              # OBSERVED: 4.0 to 4.05 s
-  reach: 12                                     # ours: the points within 12 blocks of the skull on its floor (the rule UNKNOWN)
+  ring: 0.8                                     # OWNER 2026-12-15: the invaders come on the arena's circle at 4/5 of its radius (OBSERVED c1101b conn 8: 0x2DC s1 f3 40.0, 4/5 of the kit's ~50-block arena; the points 8 to 47 blocks from the skull)
   # The invaders (OBSERVED c1101b conn 8: golem_shadow_noloot 3, boot_shadow_noloot_noaffix 3, boot_shadow_noloot 1,
   # nautilus_noloot_noaffix 2, observer_noloot_noaffix 1). INFERRED waves of three (0x2DC s1.f17 moved on calls 1, 4 and
   # 7): each wave's first a golem until `golems` came; ours the draw of the others, in turn.

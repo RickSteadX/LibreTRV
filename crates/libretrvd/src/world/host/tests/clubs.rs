@@ -1276,7 +1276,7 @@ fn hero_content() -> libretrv_world::WorldContent {
                 kind: "npckilled".into(),
                 count: 1,
                 tags: vec!["boss".into()],
-                own: vec![(1, vec![0x10, 2])],
+                own: vec![vec![(1, vec![0x10, 2])]],
                 ..Objective::default()
             },
             ..Activity::default()
@@ -1394,7 +1394,10 @@ fn a_rally_holds_three_heroes_whose_adventures_a_member_takes() {
     };
     f.host.adventure_event(SessionId(MEMBER), &kill);
     f.host.follow_adventures(&mut f.store);
-    let adventurer = f.host.members[&SessionId(MEMBER)].adventurer.clone();
+    let adventurer = f.host.members[&SessionId(MEMBER)]
+        .quests
+        .as_ref()
+        .map(|ledger| ledger.record().clone());
     let held = adventurer.unwrap().held;
     let taken = held.iter().find(|held| held.id == id).unwrap();
     assert!(taken.done);

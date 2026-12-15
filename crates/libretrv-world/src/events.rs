@@ -419,6 +419,17 @@ pub enum WorldEvent {
         /// Where it stands now.
         stage: crate::skulls::Stage,
     },
+    /// The Shadow Colosseum's quest changed ([`crate::invasions`]): it started, called or bore an
+    /// invader, invaders died or went, a wipe armed its skull again, or a player came while it
+    /// runs.
+    InvasionChanged {
+        /// The quest.
+        quest: EntityId,
+        /// Its skull.
+        totem: EntityId,
+        /// What changed.
+        change: crate::invasions::InvasionChange,
+    },
     /// A Dark Heart's quest is there for the recipient ([`crate::dark_hearts`]), as its trigger
     /// stood or for a player who comes later.
     HeartShown(crate::dark_hearts::HeartQuest),

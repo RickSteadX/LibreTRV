@@ -79,7 +79,9 @@ use harvest::{
     Grown, HarvestField, HarvestGround, HarvestLayer, HarvestObject, HarvestTable, Seat, Spot,
 };
 use ore::{NodeKind, NodeScale, OreField, OreGround, OreLayer, OreNode, OreTable, Place};
-use shapes::{ComposeAt, GroundCtx, Layers, Level, Overlay, SettleAt, Shape, StampCache, StampKey};
+use shapes::{
+    Add, ComposeAt, GroundCtx, Layers, Level, Overlay, SettleAt, Shape, StampCache, StampKey,
+};
 use underground::{
     CAVE_DEPTH, CAVE_FLOOR, CAVE_LINTEL, CAVE_MIN_HEIGHT, CAVE_MOUTH_DROP, CAVE_MOUTH_LEAST,
     CAVE_MOUTH_SPAN, CAVE_PILLAR_REACH, CAVE_REGION_EDGE, CAVE_REGION_LEVEL, CAVE_REGION_WAVE,
@@ -3310,12 +3312,22 @@ impl AdventureGround {
                 held.copied().unwrap_or_else(|| profile.cell(y))
             },
         )?;
-        // A block entity on every plant a decoration, ore or dungeon left and on every dungeon cell
-        // that carries one.
+        // A block entity on every plant a decoration, ore or dungeon left, on every model cell of
+        // a run that holds its cell (the Everdark's spikes) and on every dungeon cell that carries
+        // one.
         let mut plants = Vec::new();
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
+                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                let models = (profile.layers.adds.iter().flatten()).filter(|add| add.models);
+                for y in models.flat_map(Add::held) {
+                    let key = (x, z, y);
+                    let lot = in_lot && self.lot_cell(wx, y, wz).is_some();
+                    if !lot && !grown.contains_key(&key) && !built.contains_key(&key) {
+                        plants.push((key, PLANT_BODY.to_vec()));
+                    }
+                }
                 let upper = profile.layers.upper_top().map(|top| top + 1);
                 let on_floor = profile.plant.map(|(_, plant)| (profile.height + 1, plant));
                 let on_upper =

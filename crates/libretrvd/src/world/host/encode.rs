@@ -309,15 +309,15 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 /// The form-A spawn of the placed object `object` ([`protocol::placed_object_spawn`]), with the
 /// entity id libretrv-world gave it when it first showed it ([`ObjectView::entity`]), a key mold's,
 /// an open portal's with their own, and a creature NPC's with its brain's running
-/// ([`placed_npc_behaviour`]), a giver's offer in its 0x336
-/// ([`super::adventures::placed_offer`]) and a store's catalogs at `now` (Unix ms) in its 0x218
+/// ([`placed_npc_behaviour`]), a giver's `offer` in its 0x336 (`None` empty,
+/// [`WorldHost::giver_offer`]) and a store's catalogs at `now` (Unix ms) in its 0x218
 /// ([`super::merchants::placed_store_component`], `hub` the hub entries' stores); `None` for one
 /// without an id, and for a store trvd has no catalog for, whose window would end the client's game
 /// ([`super::merchants::shows_placed`]).
 fn object_spawn(
     object: &ObjectView,
     (content, hub): (&WorldContent, &super::merchants::HubStores),
-    portal: Option<&Portal>,
+    (portal, offer): (Option<&Portal>, Option<Option<String>>),
     now: i64,
 ) -> Option<RawMessage> {
     let entity = object.entity?;
@@ -348,8 +348,8 @@ fn object_spawn(
     // A creature runs its brain, and a giver shows its offer, only as its spawn tells it.
     let brain = content.npc_brains.brain(path);
     let mut more = brain.and_then(placed_npc_behaviour).unwrap_or_default();
-    let source = content.activities.source(path);
-    if let Some(offer) = source.and_then(|source| super::adventures::placed_offer(source, entity)) {
+    if let Some(offer) = offer {
+        let offer = offer.as_deref().unwrap_or_default();
         more.extend(protocol::objectives::offer_component(offer));
     }
     let store = super::merchants::placed_store_component(path, cell, hub, now);
@@ -674,7 +674,11 @@ impl WorldHost {
                         let portal = portal.and_then(|at| self.registry.portal(at, object.cell));
                         let now = self.registry.wall_ms(std::time::Instant::now());
                         let (content, hub) = (self.registry.content(), self.hub_stores());
-                        let spawn = object_spawn(object, (content, hub), portal, now);
+                        let offer = object.entity.and_then(|entity| {
+                            let source = content.activities.source(&object.path)?;
+                            Some(self.giver_offer(&object.path, source, entity, now))
+                        });
+                        let spawn = object_spawn(object, (content, hub), (portal, offer), now);
                         // A trading post in use carries its state after its spawn (`trade`), a
                         // store its reset (`merchants`).
                         let state = object.entity.and_then(|post| self.post_state_of(to, post));
@@ -1125,6 +1129,16 @@ impl WorldHost {
                     frame.extend(self.quest_done_insert(to, quest.0));
                 }
                 vec![(frame, world)]
+            }
+            WorldEvent::InvasionChanged {
+                quest,
+                totem,
+                change,
+            } => {
+                let armed = libretrv_world::skulls::armed_mask(self.registry.content());
+                let time = |at| self.world_time_at(to, at);
+                let ids = (quest.0, totem.0);
+                vec![(protocol::invasion_change(ids, change, time, armed), world)]
             }
             WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
             WorldEvent::PropHit {

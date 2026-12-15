@@ -24,8 +24,9 @@
 //! ([`PlacedDungeon::afloat`]). An admin may place a kit in a hex ([`AdventureGround::with_placed`],
 //! `trvctl world dungeon place`), alone and by the large dungeon's rules.
 //!
-//! A biome's outposts ([`DungeonRow::outposts`], the Uplands' shroom outposts) stand in each of its
-//! hexes first, each its row's `per_hex` times on its own level, at lair sites' points by the
+//! A biome's outposts ([`DungeonRow::outposts`], the Uplands' shroom outposts, Luminopolis' kami
+//! outposts) stand in each of its hexes first (in the zones of the row's dungeon lists alone,
+//! where it names any), each its row's `per_hex` times on its own level, at lair sites' points by the
 //! lairs' rules; they are lone kits placed by name, their map records of type 6 at their
 //! blueprints' origins ([`PlacedDungeon::record_spot`]), and no mob stands in them.
 //!
@@ -288,6 +289,9 @@ impl DungeonPlan {
                 fnv(&mut digest, outpost.kit.as_bytes());
                 fnv(&mut digest, &[u8::from(outpost.upper)]);
                 fnv(&mut digest, &outpost.per_hex.to_le_bytes());
+                for list in &outpost.lists {
+                    fnv(&mut digest, list.as_bytes());
+                }
             }
         }
         let t = &self.tuning;
@@ -649,8 +653,15 @@ impl AdventureGround {
         let (mut used, mut recipe_lairs) = (BTreeSet::new(), 0);
         let two_levels = zone.two_levels();
         // Its outposts first, each on its level, so that its lairs keep off them (module docs).
+        let list = zone
+            .official
+            .map_or("", |official| official.dungeon_list.as_str());
         for (n, outpost) in row.outposts.iter().enumerate() {
-            let Some(kit) = plan.kits.named(&outpost.kit) else {
+            let kit = plan
+                .kits
+                .named(&outpost.kit)
+                .filter(|_| outpost.stands_in(list));
+            let Some(kit) = kit else {
                 continue;
             };
             let draw = |salt: u64| draw(mix(0x0B_9057 ^ n as u64) ^ salt);

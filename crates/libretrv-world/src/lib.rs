@@ -130,6 +130,7 @@ pub mod item_limits;
 mod kept;
 pub mod kill_quests;
 pub mod liquids;
+mod live_plants;
 pub mod locks;
 pub mod loot;
 pub mod loot_tags;
@@ -193,6 +194,7 @@ pub use columns::{
 };
 pub use combat::{EngineMelee, HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::{CHALLENGE_REWARD, MOB_DROPS, Shown, WorldContent};
+pub use converters::{world_type, world_type_name};
 pub use cornerstone::{
     BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,
     PlotState, PlotView, SETTINGS_KEY, SLOTS,

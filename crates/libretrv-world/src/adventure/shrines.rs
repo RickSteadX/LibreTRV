@@ -37,14 +37,20 @@
 //!   so a player arrives standing on it and falls some 24 blocks onto the floor
 //!   ([`crate::ColumnTerrain`]'s spawn; OBSERVED, s1's first move at the shrine's centre about a
 //!   block under its beam, falling; INFERRED that it began on the beam).
-//! - **Points of interest**: a biome zone whose dungeon list is a `target_<word>` that
-//!   data/kits.yaml's `spawn_shrines.targets` names stands those pads, each its count of times, in
-//!   each of its hexes within the map's rings of the spawn (`MAP_RINGS`): the first on the hex's
-//!   site as a starting hex's shrine other than the spawn's, the others at points drawn
-//!   `AROUND` it, clear of those before (OBSERVED: the tutorial's peaceful zone, its
-//!   `target_peaceful_tutorial_sebastian`, held Sebastian and his horse and mining pits with their
-//!   carts in each of the three hexes of the village's ring the capture saw; the archive's
-//!   `tutorial/peaceful_sebastian` and `tutorial/mining_pit`; the points ours).
+//! - **What a zone's dungeon list stands** is data/kits.yaml's `spawn_shrines.lists` row of it
+//!   ([`crate::data::ListUse`]); every list a recipe names has one, or the recipe does not load.
+//! - **Points of interest**: a biome zone whose list's row names `targets` stands those pads,
+//!   each its count of times, in each of its hexes within the map's rings of the spawn
+//!   (`MAP_RINGS`): the first on the hex's site as a starting hex's shrine other than the spawn's,
+//!   the others at points drawn `AROUND` it, clear of those before (OBSERVED: the tutorial's
+//!   peaceful zone, its `target_peaceful_tutorial_sebastian`, held Sebastian and his horse and
+//!   mining pits with their carts in each of the three hexes of the village's ring the capture
+//!   saw; the archive's `tutorial/peaceful_sebastian` and `tutorial/mining_pit`; the points ours).
+//! - **Outposts**: the zones whose list's row names `outposts` stand that pad its count of times
+//!   in the world, each on the site of a hex of its own within the map's rings, the hexes nearest
+//!   the spawn first, a ring's in a drawn order, a hex where it does not fit passed over (OBSERVED:
+//!   the tutorial's highlands zones, `lair_highlands_outpost_plugsocket`, held 3 outposts with the
+//!   Highlands pad's objects, its Qubesly and adventure giver among them; the hexes ours).
 //! - **Without the archive**, or a pad that does not read, the zone holds no shrine and the
 //!   spawn stays on its plateau (ours).
 
@@ -60,7 +66,7 @@ use super::shapes::Level;
 use super::{AdventureGround, sky};
 use crate::block_kinds;
 use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv, stamp_marks};
-use crate::data::SpawnShrines;
+use crate::data::{ListUse, SpawnShrines};
 use crate::dungeons::{
     DungeonCells, FilePieces, KitClass, Layout, PieceSource, Placed, PlacedDungeon, turn,
 };
@@ -234,15 +240,22 @@ impl AdventureGround {
                 let word = zone.outpost().or(tier_outpost).unwrap_or_default();
                 (Hex::new(zone.rule.a, zone.rule.b), pads.data.pad_of(word))
             });
-        // A biome zone's points of interest in each of its hexes near the spawn (module docs).
-        let near = (1..=MAP_RINGS).flat_map(|ring| self.spawn_hex.ring(ring));
-        let targets = near.flat_map(|hex| {
-            let zone = self
-                .layout
-                .zone_of(hex)
-                .and_then(|at| self.recipe.zones.get(at));
-            let zone = zone.filter(|zone| zone.role != ZoneRole::Start);
-            let word = zone.and_then(|zone| zone.outpost()).unwrap_or_default();
+        // A biome zone's points of interest in each of its hexes near the spawn, and the hexes
+        // near it whose list stands outposts, nearest first (module docs).
+        let near: Vec<(Hex, &ListUse)> = (1..=MAP_RINGS)
+            .flat_map(|ring| self.spawn_hex.ring(ring))
+            .filter_map(|hex| {
+                let zone = self.layout.zone_of(hex)?;
+                let zone = self.recipe.zones.get(zone)?;
+                let uses = zone.stands().filter(|_| zone.role != ZoneRole::Start)?;
+                Some((hex, uses))
+            })
+            .collect();
+        let targets = near.iter().flat_map(|&(hex, uses)| {
+            let word = match uses {
+                ListUse::Targets(word) => word.as_str(),
+                _ => "",
+            };
             let each = pads.data.target_pads(word).iter();
             let each = each.flat_map(|target| (0..target.count).map(|_| target.pad.as_str()));
             each.map(move |pad| (hex, pad))
@@ -253,68 +266,92 @@ impl AdventureGround {
             ..Shrines::default()
         };
         for (hex, pad) in placing {
-            let Some(kit) = pads.kit(pad) else {
-                continue;
-            };
-            // The hex's first stands on its site, the others around it, clear of those before.
-            let before: Vec<&PlacedDungeon> = (shrines.list.iter())
-                .filter(|shrine| shrine.hex == hex)
-                .map(|shrine| shrine.dungeon.as_ref())
-                .collect();
-            let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns, &before) else {
-                continue;
-            };
-            let [x, _, z] = dungeon.origin;
-            let natural = self.natural_at(x, z);
-            let level = self
-                .shape_of(natural.zone)
-                .pad_level(&natural, dungeon.floor());
-            // Its map record marks the level, as a dungeon's does.
-            let dungeon = if level == Level::Upper {
-                dungeon.on_upper()
-            } else {
-                dungeon
-            };
-            let source = pads.source.as_ref();
-            let Ok(cells) = dungeon.cells(source, true) else {
+            self.stand_pad(&mut shrines, pads, hex, pad);
+        }
+        for (word, count, hexes) in outpost_hexes(&near, self.spawn_hex, self.seed) {
+            let pad = pads.data.pad_of(word);
+            let mut stood = 0;
+            for hex in hexes {
+                if stood == count {
+                    break;
+                }
+                stood += u32::from(self.stand_pad(&mut shrines, pads, hex, pad));
+            }
+            if stood < count && pads.kit(pad).is_some() {
                 tracing::warn!(
                     pad,
-                    "a spawn pad's cells did not read; its zone holds no shrine"
+                    stood,
+                    count,
+                    "a world stands fewer outposts than its zones name"
                 );
-                continue;
-            };
-            let cells = protected_and_lifted(cells);
-            let mut objects: Vec<ObjectSpec> = (dungeon.objects(source).unwrap_or_default())
-                .into_iter()
-                .filter(|o| !pads.data.leaves_out(&o.path))
-                .collect();
-            for n in 0..objects.len() {
-                let held: Vec<BlockPos> = (objects.iter().enumerate())
-                    .filter(|&(m, _)| m != n)
-                    .map(|(_, other)| other.cell)
-                    .collect();
-                objects[n] = settled(objects[n].clone(), &cells, &held);
             }
-            shrines.objects.extend(objects);
-            fnv(&mut shrines.digest, pad.as_bytes());
-            for v in dungeon.origin.into_iter().chain([hex.q, hex.r]) {
-                fnv(&mut shrines.digest, &v.to_le_bytes());
-            }
-            fnv(
-                &mut shrines.digest,
-                &cells_digest(&cells, &dungeon).to_le_bytes(),
-            );
-            shrines.list.push(Shrine {
-                hex,
-                pad: pad.to_owned(),
-                dungeon: Arc::new(dungeon),
-                level,
-                cells: Arc::new(cells),
-            });
         }
         self.shrines = Arc::new(shrines);
         self.forget();
         self
+    }
+
+    /// Stands `pads`' pad `pad` in `hex` among `shrines` (module docs): the hex's first on its
+    /// site, the others around it, clear of those before; whether it stood.
+    fn stand_pad(&self, shrines: &mut Shrines, pads: &ShrinePads, hex: Hex, pad: &str) -> bool {
+        let Some(kit) = pads.kit(pad) else {
+            return false;
+        };
+        let before: Vec<&PlacedDungeon> = (shrines.list.iter())
+            .filter(|shrine| shrine.hex == hex)
+            .map(|shrine| shrine.dungeon.as_ref())
+            .collect();
+        let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns, &before) else {
+            return false;
+        };
+        let [x, _, z] = dungeon.origin;
+        let natural = self.natural_at(x, z);
+        let level = self
+            .shape_of(natural.zone)
+            .pad_level(&natural, dungeon.floor());
+        // Its map record marks the level, as a dungeon's does.
+        let dungeon = if level == Level::Upper {
+            dungeon.on_upper()
+        } else {
+            dungeon
+        };
+        let source = pads.source.as_ref();
+        let Ok(cells) = dungeon.cells(source, true) else {
+            tracing::warn!(
+                pad,
+                "a spawn pad's cells did not read; its zone holds no shrine"
+            );
+            return false;
+        };
+        let cells = protected_and_lifted(cells);
+        let mut objects: Vec<ObjectSpec> = (dungeon.objects(source).unwrap_or_default())
+            .into_iter()
+            .filter(|o| !pads.data.leaves_out(&o.path))
+            .collect();
+        for n in 0..objects.len() {
+            let held: Vec<BlockPos> = (objects.iter().enumerate())
+                .filter(|&(m, _)| m != n)
+                .map(|(_, other)| other.cell)
+                .collect();
+            objects[n] = settled(objects[n].clone(), &cells, &held);
+        }
+        shrines.objects.extend(objects);
+        fnv(&mut shrines.digest, pad.as_bytes());
+        for v in dungeon.origin.into_iter().chain([hex.q, hex.r]) {
+            fnv(&mut shrines.digest, &v.to_le_bytes());
+        }
+        fnv(
+            &mut shrines.digest,
+            &cells_digest(&cells, &dungeon).to_le_bytes(),
+        );
+        shrines.list.push(Shrine {
+            hex,
+            pad: pad.to_owned(),
+            dungeon: Arc::new(dungeon),
+            level,
+            cells: Arc::new(cells),
+        });
+        true
     }
 
     /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there: the
@@ -521,6 +558,31 @@ fn settled(object: ObjectSpec, cells: &DungeonCells, held: &[BlockPos]) -> Objec
         cell: BlockPos::new(x, y, z),
         ..object
     }
+}
+
+/// The lists among `near` (the hexes near the spawn hex `spawn`, with their zones' lists) that
+/// stand outposts: each one's pad word, count and hexes, nearest the spawn first, a ring's in an
+/// order drawn from `seed` (ours).
+fn outpost_hexes<'a>(
+    near: &[(Hex, &'a ListUse)],
+    spawn: Hex,
+    seed: u64,
+) -> Vec<(&'a str, u32, Vec<Hex>)> {
+    let mut lists: Vec<(&str, u32, Vec<Hex>)> = Vec::new();
+    for &(hex, uses) in near {
+        let ListUse::Outposts { word, count } = uses else {
+            continue;
+        };
+        match lists.iter_mut().find(|(of, _, _)| of == word) {
+            Some((_, _, hexes)) => hexes.push(hex),
+            None => lists.push((word, *count, vec![hex])),
+        }
+    }
+    for (_, _, hexes) in &mut lists {
+        let draw = |hex: &Hex| mix(seed ^ mix(0x0B_7905 ^ mix(hex.q as u64 ^ mix(hex.r as u64))));
+        hexes.sort_by_cached_key(|hex| (hex.distance(spawn), draw(hex)));
+    }
+    lists
 }
 
 /// A digest of a shrine's cells, column by column in order.

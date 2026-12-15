@@ -81,9 +81,14 @@ impl WorldHost {
             (served && self.meets(store, session, &station)).then_some((at, kind))
         });
         let (items, now) = (&request.items, unix_ms());
+        // Its yields are gained for what it took, a buy-back gives back (`bag`).
         let events = match request.operation {
-            Operation::Collect => self.registry.deconstruct(session, items, station, now)?,
-            Operation::BuyBack => self.registry.buy_back(session, items, station, now)?,
+            Operation::Collect => self.moved_by(super::BagCause::Exchanged, |host| {
+                host.registry.deconstruct(session, items, station, now)
+            })?,
+            Operation::BuyBack => self.moved_by(super::BagCause::Moved, |host| {
+                host.registry.buy_back(session, items, station, now)
+            })?,
         };
         let (styles, fish) = match request.operation {
             Operation::Collect => (self.styles_collected(&events), self.fish_collected(&events)),

@@ -17,7 +17,10 @@ use libretrv_codec::{Message, RawField, RawMessage, RawValue};
 use libretrv_content::binfab::{Field, Object, Value, encode_sections};
 use libretrv_content::varint::zigzag;
 use libretrv_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val, wires};
+use std::time::Instant;
+
 use libretrv_world::dungeons::Spot;
+use libretrv_world::invasions::{InvasionChange, InvasionQuest};
 use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
 use libretrv_world::skulls::Stage;
 use libretrv_world::tower::FloorQuest;
@@ -627,6 +630,10 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
             let at = if quest.ended { NO_TRIGGER } else { quest.at };
             assault(trigger, at, waves, None)
         }
+        Objective::Invasion(invasion) => {
+            let at = if quest.ended { NO_TRIGGER } else { quest.at };
+            invasion_body(trigger, at, invasion, quest.ended)
+        }
     };
     let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.quest.0.cast_signed());
     entity
@@ -683,7 +690,8 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
 /// spawn): `QuestRewardsGranted` at `granted`, then 0xC0 f12, 0xC2 f4 (in the frame before it at
 /// a lair's end, OBSERVED; in the same here, ours), and, but for a lesser boss's, its marker named
 /// and set in 0x180, then 0x1A8 f1 and, with quest portals, 0x17E f3. A Cursed Skulls' quest's
-/// holds 0xEE's end in place of 0xC2's: no trigger cell and no wave (OBSERVED, the 3 ends seen).
+/// holds 0xEE's end in place of 0xC2's: no trigger cell and no wave (OBSERVED, the 3 ends seen);
+/// the Shadow Colosseum's 0x2DC's: no trigger cell and s1 f13 (OBSERVED c1101b conn 8, its end).
 #[must_use]
 pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
     let id = quest.quest.0;
@@ -706,6 +714,13 @@ pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
             assault.set_in(0, 2, none).expect(IN_SCHEMA);
             assault.set_in(1, 1, Val::Int(-1)).expect(IN_SCHEMA);
             assault
+        }
+        Objective::Invasion(_) => {
+            let mut invasion = Delta::new(INVASION).expect(IN_SCHEMA);
+            let none = Val::Ints(NO_TRIGGER.map(i64::from).to_vec());
+            invasion.set_in(0, 2, none).expect(IN_SCHEMA);
+            invasion.set_in(1, 13, Val::Bool(true)).expect(IN_SCHEMA);
+            invasion
         }
     };
     run.push_delta(&controller).push_delta(&objective);
@@ -777,4 +792,173 @@ pub fn world_quests_done(service: u64, count: usize, done: &[(u64, [i32; 3], i64
     write_uleb(body.len() as u64, &mut component);
     component.extend_from_slice(&body);
     entity_update(service, &[component])
+}
+
+/// The Shadow Colosseum's invasion quest (`libretrv_world::invasions`), in place of the assault
+/// form (OBSERVED c1101b conn 8, its spawn and every change of its run): section 0 field 0 its
+/// trigger's prefab, 2 its cell, 4 the world time of its start, below 0 before it and after a
+/// wipe, 6 its trigger's mask at the start; section 1 field 0 the invaders besides its golem, 1
+/// how long it lasts in seconds, 10 the invaders alive by entity id, `{0: prefab}` (each added
+/// fresh, op 1, and removed, op 3, as they come and go), 11 false once
+/// its fight is on, 12 the world time of its last call and 17 of its last golem call, 13 true at
+/// its end, 14 its golem, 15 how many golems must die and 16 how many did, 7 to 9 and 19 its texts.
+/// The client counts a quest of this form as running from s0 f4 at or above 0 until s1 f13, and at
+/// each turn hides its trigger, found through the kind-5 cell at s0 f2, or shows it again (FACT,
+/// `FUN_1403c66d0` and `FUN_1403c6d50`); the HUD's lines are "Survive {time}" from f1 and f4, and
+/// the golems' count of f15 under the name f19 (FACT, the line's format; OBSERVED on the client).
+const INVASION: u64 = 0x2dc;
+
+/// What the official Colosseum's quest carried in section 1 (OBSERVED c1101b conn 8, its spawn;
+/// UNKNOWN what the client reads them for): f2, f3 (the official invaders came 8 to 47 blocks from
+/// its skull) and f18.
+const INVASION_FLOATS: [(u64, f32); 3] = [(2, 6.5), (3, 40.0), (18, 10.0)];
+
+/// The Colosseum's quest's texts (OBSERVED c1101b conn 8; FACT names, the language table): before
+/// it ("Activate the Cursed Skulls"), while it runs, away from it, and its golems' name.
+const INVASION_TEXTS: [(u64, &str); 4] = [
+    (7, "$Quest_ActivateSkulls"),
+    (8, "$Quest_Invasion_Active"),
+    (9, "$Quest_OutOfRange"),
+    (19, "$quest_invasion_shadow_targetname"),
+];
+
+/// The Colosseum's quest's world times before any (its s1 f12 and f17's default, OBSERVED at its
+/// spawn).
+const NEVER: f64 = f64::MIN;
+
+/// The Colosseum's quest's own component, whole (module docs at [`INVASION`]): of the trigger
+/// `trigger` at the cell `at`, not started, ended when `ended`.
+fn invasion_body(trigger: &str, at: [i32; 3], quest: &InvasionQuest, ended: bool) -> Body {
+    let invader = |prefab: &String| Val::Obj(Obj::new().with(0, Val::Str(prefab.clone())));
+    let mut body = Body::new(INVASION).expect(IN_SCHEMA);
+    let fields = [
+        (0, 0, Val::Str(trigger.to_owned())),
+        (0, 1, Val::Str(String::new())),
+        (0, 2, Val::Ints(at.map(i64::from).to_vec())),
+        (0, 4, Val::F64(-1.0)),
+        (0, 5, Val::Floats(vec![0.0; 3])),
+        (0, 6, Val::Int(0)),
+        (0, 7, Val::F64(-1.0)),
+        (1, 0, Val::List(quest.others.iter().map(invader).collect())),
+        (1, 1, Val::F64(quest.survive_s as f64)),
+        (1, 10, Val::Map(Vec::new())),
+        (1, 11, Val::Bool(true)),
+        (1, 12, Val::F64(NEVER)),
+        (1, 13, Val::Bool(ended)),
+        (1, 14, invader(&quest.golem)),
+        (
+            1,
+            15,
+            Val::Int(i64::try_from(quest.golems).unwrap_or(i64::MAX)),
+        ),
+        (1, 16, Val::Int(0)),
+        (1, 17, Val::F64(NEVER)),
+    ];
+    let floats = INVASION_FLOATS.map(|(num, value)| (1, num, Val::F32(value)));
+    let texts = INVASION_TEXTS.map(|(num, text)| (1, num, Val::Str(text.to_owned())));
+    for (section, num, value) in fields.into_iter().chain(floats).chain(texts) {
+        body.set_in(section, num, value).expect(IN_SCHEMA);
+    }
+    body
+}
+
+/// The frame of the change `change` of the Colosseum's quest `quest` of the skull `totem` (module
+/// docs at `INVASION`; the forms OBSERVED c1101b conn 8, a wipe's ours from the fields'
+/// defaults), `time` the world time of an instant. At its start, a wipe and for a player who comes
+/// while it runs, the skull's body and sign as the client sets them itself ([`quest_change`]'s,
+/// the skull's `armed` mask).
+#[must_use]
+pub fn invasion_change(
+    (quest, totem): (u64, u64),
+    change: &InvasionChange,
+    time: impl Fn(Instant) -> f64,
+    armed: Option<i64>,
+) -> Vec<RawMessage> {
+    let mut invasion = Delta::new(INVASION).expect(IN_SCHEMA);
+    let entry = |prefab: &str| Val::Obj(Obj::new().with(0, Val::Str(prefab.to_owned())));
+    let count = |golems: usize| Val::Int(i64::try_from(golems).unwrap_or(i64::MAX));
+    let mask = Val::Int(armed.unwrap_or(0));
+    let running = match change {
+        InvasionChange::Started { at } => {
+            invasion.set_in(0, 4, Val::F64(time(*at))).expect(IN_SCHEMA);
+            invasion.set_in(0, 6, mask).expect(IN_SCHEMA);
+            invasion.set_in(1, 11, Val::Bool(false)).expect(IN_SCHEMA);
+            Some(true)
+        }
+        InvasionChange::Called { at, golem } => {
+            let at = Val::F64(time(*at));
+            if *golem {
+                invasion.set_in(1, 17, at.clone()).expect(IN_SCHEMA);
+            }
+            invasion.set_in(1, 12, at).expect(IN_SCHEMA);
+            None
+        }
+        InvasionChange::Born { invader, prefab } => {
+            let entry = entry(prefab);
+            invasion
+                .insert_entry(10, invader.0, entry)
+                .expect(IN_SCHEMA);
+            None
+        }
+        InvasionChange::Gone { invaders, golems } => {
+            for invader in invaders {
+                invasion.remove_entry(10, invader.0).expect(IN_SCHEMA);
+            }
+            if let Some(golems) = golems {
+                invasion.set_in(1, 16, count(*golems)).expect(IN_SCHEMA);
+            }
+            None
+        }
+        InvasionChange::Waiting => {
+            let fields = [
+                (0, 4, Val::F64(-1.0)),
+                (1, 10, Val::Map(Vec::new())),
+                (1, 11, Val::Bool(true)),
+                (1, 12, Val::F64(NEVER)),
+                (1, 16, Val::Int(0)),
+                (1, 17, Val::F64(NEVER)),
+            ];
+            for (section, num, value) in fields {
+                invasion.set_in(section, num, value).expect(IN_SCHEMA);
+            }
+            Some(false)
+        }
+        InvasionChange::Running(state) => {
+            let at = |at: Option<Instant>| Val::F64(at.map_or(NEVER, &time));
+            let fields = [
+                (0, 4, Val::F64(time(state.started))),
+                (0, 6, mask),
+                (1, 11, Val::Bool(false)),
+                (1, 12, at(state.called)),
+                (1, 16, count(state.golems)),
+                (1, 17, at(state.golem_called)),
+            ];
+            for (section, num, value) in fields {
+                invasion.set_in(section, num, value).expect(IN_SCHEMA);
+            }
+            for (invader, prefab) in &state.invaders {
+                invasion
+                    .insert_entry(10, invader.0, entry(prefab))
+                    .expect(IN_SCHEMA);
+            }
+            Some(true)
+        }
+    };
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&invasion);
+    let mut frame = vec![entity_update(quest, &[run.bytes()])];
+    if let Some(running) = running {
+        let mut shown = UpdateBuilder::new();
+        if let Some(armed) = armed {
+            let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
+            let mask = if running { 0 } else { armed };
+            body.set(11, Val::Int(mask)).expect(IN_SCHEMA);
+            shown.push_delta(&body);
+        }
+        let mut sign = Delta::new(SIGN).expect(IN_SCHEMA);
+        sign.set(2, Val::Bool(running)).expect(IN_SCHEMA);
+        shown.push_delta(&sign);
+        frame.push(entity_update(totem, &[shown.bytes()]));
+    }
+    frame
 }

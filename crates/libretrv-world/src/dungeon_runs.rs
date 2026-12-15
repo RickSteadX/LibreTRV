@@ -248,7 +248,8 @@ fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
 ///   and one in the room by the boss, leading to each other, beside the layout's ring.
 ///
 /// A boss buried in its layout's blocks ([`DungeonReach::buried`]) has no room for either: its
-/// plan stays the exe's.
+/// plan stays the exe's; so does one where the world's cells, as a player is shown them, leave a
+/// portal of ours or its place no room to stand (`Instance::standing_plan`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PortalPlan {
     /// Its teleporters, in their ring's order.
@@ -270,9 +271,14 @@ pub struct Portal {
 
 impl PortalPlan {
     /// The portals of `dungeon`, whose cells are `cells` (type docs): the exe's, with ours where
-    /// they leave its boss no exit or its sealed boss room no way in.
+    /// they leave its boss no exit or its sealed boss room no way in. The Shadow Colosseum's are
+    /// the exe's alone, none: its arena is open to the air, and the official stood no portal at its
+    /// fight's end (OBSERVED c1101b conn 8; its kit holds neither tag), OWNER 2026-12-15.
     #[must_use]
     pub fn of(dungeon: &PlacedDungeon, cells: &DungeonCells) -> Self {
+        if crate::invasions::colosseum_of(dungeon).is_some() {
+            return Self::official(dungeon);
+        }
         let reach = DungeonReach::of(dungeon, cells);
         Self::official(dungeon).with_ways(dungeon, &reach)
     }

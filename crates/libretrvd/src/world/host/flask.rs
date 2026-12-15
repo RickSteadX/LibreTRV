@@ -107,6 +107,12 @@ impl WorldHost {
         emblems[slot] = key.to_owned();
         self.keep_emblems(store, account, &emblems)?;
         self.put_emblems(store, session, emblems);
+        // An emblem put in binds the flask's slot type (`golden_thread`).
+        if !key.is_empty() {
+            let slot_type = crate::world::content::EMBLEM_SLOT_TYPES[slot];
+            let slot_type = i64::try_from(slot_type).unwrap_or(-1);
+            self.slots_bound(session, &[(slot_type, 0)]);
+        }
         debug!(account = %account, slot, on = !key.is_empty(), "an emblem placed");
         Ok(())
     }

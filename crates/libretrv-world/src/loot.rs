@@ -662,8 +662,8 @@ impl Registry {
             (account, update)
         };
         self.note_inventory(account, &update, None);
-        for stack in outcome.given.iter().filter(|_| counted) {
-            self.note_act(session, Act::Gained(stack.prefab.clone(), stack.count));
+        for stack in &outcome.given {
+            self.note_given(session, &stack.prefab, stack.count, counted);
         }
         outcome
             .events
@@ -722,9 +722,7 @@ impl Registry {
                     match player.inventory.add(stack, &content.items, &ids, wall) {
                         Ok(change) => {
                             update.merge(change);
-                            if waiting.counted {
-                                gained.push(Act::Gained(stack.prefab.clone(), stack.count));
-                            }
+                            gained.push((stack.prefab.clone(), stack.count, waiting.counted));
                             waiting.cube.flight = flight(standing, waiting.cube.at);
                             outcome.given.push(waiting.stack);
                             outcome.cubes.push(waiting.cube);
@@ -760,13 +758,32 @@ impl Registry {
             (account, update, gained)
         };
         self.note_inventory(account, &update, None);
-        for act in gained {
-            self.note_act(session, act);
+        for (prefab, count, counted) in gained {
+            self.note_given(session, &prefab, count, counted);
         }
         outcome
             .events
             .extend(self.gear_outcome(session, update, &[]));
         Ok(outcome)
+    }
+
+    /// `count` of `prefab` that reached `session`'s player's bag as loot: when `counted`, play, the
+    /// act its counters take ([`Act::Gained`]) and the loot mark its bag's report carries
+    /// ([`crate::inventory::Inventory::mark_looted`]); else an admin's, marked no play
+    /// ([`crate::inventory::Inventory::mark_unplayed`]).
+    fn note_given(&mut self, session: SessionId, prefab: &str, count: u32, counted: bool) {
+        let world = self.world_of(session);
+        let instance = world.and_then(|world| self.instance_mut(world));
+        if let Some(player) = instance.and_then(|instance| instance.player_mut(session)) {
+            if counted {
+                player.inventory.mark_looted(prefab, count);
+            } else {
+                player.inventory.mark_unplayed(prefab, count);
+            }
+        }
+        if counted {
+            self.note_act(session, Act::Gained(prefab.to_owned(), count));
+        }
     }
 
     /// The cubes waiting for their owners in `world`, oldest first; none for a world not loaded.

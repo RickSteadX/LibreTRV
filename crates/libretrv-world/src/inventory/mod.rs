@@ -406,10 +406,86 @@ impl Touched {
 }
 
 /// A player's inventory: its containers and quick slots.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Inventory {
-    containers: BTreeMap<ContainerKind, Container>,
+    containers: Held,
     quick_slots: QuickSlots,
+    /// What it held at its last report ([`Inventory::take_report`]).
+    reported: Reported,
+}
+
+impl PartialEq for Inventory {
+    /// What it holds and its quick slots; its report's state is no part of it.
+    fn eq(&self, other: &Self) -> bool {
+        self.containers.map == other.containers.map && self.quick_slots == other.quick_slots
+    }
+}
+
+/// The containers, counting each mutable access: what an inventory holds changes only through
+/// one, so a report that finds no new access has nothing to count ([`Inventory::take_report`]).
+#[derive(Clone, Debug, Default)]
+struct Held {
+    map: BTreeMap<ContainerKind, Container>,
+    touched: u64,
+}
+
+impl std::ops::Deref for Held {
+    type Target = BTreeMap<ContainerKind, Container>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.touched = self.touched.wrapping_add(1);
+        &mut self.map
+    }
+}
+
+impl FromIterator<(ContainerKind, Container)> for Held {
+    fn from_iter<I: IntoIterator<Item = (ContainerKind, Container)>>(iter: I) -> Self {
+        Self {
+            map: iter.into_iter().collect(),
+            touched: 0,
+        }
+    }
+}
+
+/// What an inventory held at its last report: each prefab's count and the access it was read
+/// at (`None` before the first report, which only reads), and what it was told of the items that
+/// came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]).
+#[derive(Clone, Debug, Default)]
+struct Reported {
+    at: Option<u64>,
+    counts: BTreeMap<String, u64>,
+    looted: BTreeMap<String, u64>,
+    unplayed: BTreeMap<String, u64>,
+}
+
+/// What reached or left a player's bag since its last report ([`Inventory::take_report`]), the
+/// one account of its items that the quest framework's objectives read (C3): each prefab whose
+/// count changed in every container but the ability bar, and by how much, and the loot among
+/// what came.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BagReport {
+    /// Each prefab whose count changed, and by how much, in prefab order.
+    pub moved: Vec<(String, i64)>,
+    /// How many of each prefab that came were loot ([`Inventory::mark_looted`]), never more
+    /// than came.
+    pub looted: BTreeMap<String, u64>,
+    /// How many of each prefab that came were no play ([`Inventory::mark_unplayed`]), never
+    /// more than came.
+    pub unplayed: BTreeMap<String, u64>,
+}
+
+impl BagReport {
+    /// Whether nothing moved.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.moved.is_empty()
+    }
 }
 
 impl Default for Inventory {
@@ -431,6 +507,7 @@ impl Inventory {
         Self {
             containers,
             quick_slots: QuickSlots::default(),
+            reported: Reported::default(),
         }
     }
 
@@ -438,8 +515,9 @@ impl Inventory {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            containers: BTreeMap::new(),
+            containers: Held::default(),
             quick_slots: QuickSlots::default(),
+            reported: Reported::default(),
         }
     }
 
@@ -467,6 +545,7 @@ impl Inventory {
         Self {
             containers: self.containers.iter().map(seen).collect(),
             quick_slots: self.quick_slots.clone(),
+            reported: Reported::default(),
         }
     }
 
@@ -529,6 +608,87 @@ impl Inventory {
             .filter(|(_, _, slot)| slot.item.prefab == prefab)
             .map(|(_, _, slot)| u64::from(slot.count))
             .sum()
+    }
+
+    /// Tells its next report that `count` of `prefab` that reached it were loot: a drop's or a
+    /// chest's, picked up or credited, as play counts it (`crate::Act::Gained`).
+    pub fn mark_looted(&mut self, prefab: &str, count: u32) {
+        let looted = self.reported.looted.entry(prefab.to_owned()).or_default();
+        *looted = looted.saturating_add(u64::from(count));
+    }
+
+    /// Tells its next report that `count` of `prefab` that reached it were no play: an admin's
+    /// drop looted.
+    pub fn mark_unplayed(&mut self, prefab: &str, count: u32) {
+        let unplayed = self.reported.unplayed.entry(prefab.to_owned()).or_default();
+        *unplayed = unplayed.saturating_add(u64::from(count));
+    }
+
+    /// What reached or left it since its last report ([`BagReport`]); the first report only reads
+    /// what it holds (a join takes it, so that what a player brings is never news). Cheap when
+    /// nothing changed: a container's change needs a mutable access, which the report counts.
+    pub fn take_report(&mut self) -> BagReport {
+        let touched = self.containers.touched;
+        let looted = std::mem::take(&mut self.reported.looted);
+        let unplayed = std::mem::take(&mut self.reported.unplayed);
+        let Some(at) = self.reported.at else {
+            self.reported.counts = self.bag_counts();
+            self.reported.at = Some(touched);
+            return BagReport::default();
+        };
+        if at == touched {
+            return BagReport::default();
+        }
+        let counts = self.bag_counts();
+        let was = std::mem::replace(&mut self.reported.counts, counts);
+        self.reported.at = Some(touched);
+        let now = &self.reported.counts;
+        let to_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let mut moved: Vec<(String, i64)> = (now.iter())
+            .filter_map(|(prefab, &n)| {
+                let before = was.get(prefab).copied().unwrap_or(0);
+                (n != before).then(|| (prefab.clone(), to_i64(n) - to_i64(before)))
+            })
+            .collect();
+        moved.extend(
+            (was.iter())
+                .filter(|(prefab, _)| !now.contains_key(*prefab))
+                .map(|(prefab, &n)| (prefab.clone(), -to_i64(n))),
+        );
+        moved.sort_unstable();
+        let came = |marks: BTreeMap<String, u64>| -> BTreeMap<String, u64> {
+            (marks.into_iter())
+                .filter_map(|(prefab, marked)| {
+                    let came = moved.iter().find(|(of, _)| *of == prefab)?.1;
+                    let came = u64::try_from(came).ok().filter(|&came| came > 0)?;
+                    Some((prefab, marked.min(came)))
+                })
+                .collect()
+        };
+        let (looted, unplayed) = (came(looted), came(unplayed));
+        BagReport {
+            moved,
+            looted,
+            unplayed,
+        }
+    }
+
+    /// Each prefab's count in every container but the ability bar, whose abilities and chosen
+    /// collectables are no items held.
+    fn bag_counts(&self) -> BTreeMap<String, u64> {
+        let mut counts = BTreeMap::<String, u64>::new();
+        let bags = self.containers.values();
+        for container in bags.filter(|held| held.kind() != ContainerKind::Bar) {
+            for slot in container.slots().flatten() {
+                match counts.get_mut(&slot.item.prefab) {
+                    Some(n) => *n = n.saturating_add(u64::from(slot.count)),
+                    None => {
+                        counts.insert(slot.item.prefab.clone(), u64::from(slot.count));
+                    }
+                }
+            }
+        }
+        counts
     }
 
     /// The item whose entity id is `id`, with its container and slot.

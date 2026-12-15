@@ -65,16 +65,25 @@ pub struct AdventuresData {
     pub giver_as: BTreeMap<String, GiverAs>,
     /// How the Geode caves' events name what the objectives ask for.
     pub caves: CaveNames,
+    /// The line a refused `RequestAdventure` shows its player, by refusal ([`Refusal`]'s name);
+    /// `other` for the rest.
+    pub refusals: BTreeMap<String, RefusalLine>,
+}
+
+/// `refusals`: one refusal's line.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalLine {
+    /// The line: a `$` key of the client's language files, else the text itself.
+    pub line: String,
+    /// Its source.
+    pub src: String,
 }
 
 /// `caves`: the names the Geode caves' events move objectives by (libretrvd's `adventures`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaveNames {
-    /// The `requestWorld` world name of a cave.
-    pub world: String,
-    /// The `requestWorld` place of each cave, by its letter.
-    pub places: BTreeMap<char, String>,
     /// The prefab folder and stem of a critter, its species appended.
     pub critters: String,
     /// Its source mark.
@@ -326,6 +335,17 @@ impl AdventuresData {
         self.login_crystal.get(usize::try_from(weekday).ok()?)
     }
 
+    /// The line the refusal named `name` shows its player (`refusals`; `other` for one not
+    /// listed, "" for neither).
+    #[must_use]
+    pub fn refusal_line(&self, name: &str) -> &str {
+        let row = self
+            .refusals
+            .get(name)
+            .or_else(|| self.refusals.get("other"));
+        row.map_or("", |row| row.line.as_str())
+    }
+
     /// Whether the requirement's zone tag `tag` names the biome `biome`
     /// ([`crate::worlds::Biome::name`]), or `delve`, a delve's world (data/adventures.yaml
     /// `zone_aliases`).
@@ -364,6 +384,9 @@ pub struct Held {
     pub baseline: i64,
     /// An `objectivesetany`'s parts' progress, by name.
     pub parts: BTreeMap<String, i64>,
+    /// A set's `metric` parts' counters at the hold, by name (ours: each its own; a record
+    /// written before them falls back to [`Held::baseline`]).
+    pub bases: BTreeMap<String, i64>,
     /// Whether it was completed (base f2 = 1, OBSERVED); kept until the next entry.
     pub done: bool,
     /// The club whose world a club adventure was taken in, which its completion raises
@@ -399,6 +422,10 @@ pub struct Adventurer {
     /// The cyclic objectives it was held, each with the cycle it was held in (f13;
     /// [`Adventurer::hold_cycle`]).
     pub cycles: BTreeMap<String, i64>,
+    /// The claims of completions neither paid nor yet waiting in the Claims window, by template
+    /// key: the store refused both, and the record carries them until the window takes them
+    /// (ours: a payment never holds a step).
+    pub owed: Vec<String>,
 }
 
 /// Why an accept was refused; [`Refusal::code`] the client's.
@@ -522,12 +549,15 @@ pub enum Event<'a> {
         /// How many it made.
         count: i64,
     },
-    /// It used up one item of this prefab and these tags (a lootbox opened): `itemconsumed`.
+    /// It used up items of this prefab and these tags (a lootbox opened, a block placed, a bomb
+    /// thrown, a key a box took): `itemconsumed`.
     Consumed {
         /// The item.
         prefab: &'a str,
         /// Its tags.
         tags: &'a [String],
+        /// How many.
+        count: i64,
     },
     /// It equipped an item in a slot of this type: `equipped`'s slot types.
     Equipped {
@@ -655,6 +685,335 @@ pub enum Event<'a> {
     },
 }
 
+/// An [`Event`] kept to be applied later: one raised while its player's record is in a change,
+/// which the record's owner applies after the change (libretrvd's `quest_ledger`). Each variant
+/// is its event's, owned.
+#[allow(missing_docs)] // the fields are the event's, documented there
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Raised {
+    Killed {
+        prefab: String,
+        tags: Vec<String>,
+    },
+    Quest {
+        name: Option<String>,
+        zone: i64,
+    },
+    Gained {
+        prefab: String,
+        count: i64,
+        tags: Vec<String>,
+        looted: bool,
+    },
+    Fished {
+        prefab: String,
+        tags: Vec<String>,
+    },
+    Completed {
+        id: String,
+        category: i64,
+    },
+    Interacted {
+        prefab: String,
+    },
+    ActiveUi {
+        name: String,
+    },
+    Entered {
+        kind: String,
+        zone: i64,
+        place: Option<String>,
+    },
+    Crafted {
+        recipe: String,
+        station: String,
+        count: i64,
+    },
+    Consumed {
+        prefab: String,
+        tags: Vec<String>,
+        count: i64,
+    },
+    Equipped {
+        slot: i64,
+    },
+    Chose {
+        kind: i64,
+    },
+    ProfessionRank {
+        profession: String,
+        rank: i64,
+    },
+    BlockPlaced {
+        prefab: String,
+    },
+    Mounted,
+    CornerstoneClaimed,
+    StarterClassChosen,
+    StatTotal {
+        stat: i64,
+        total: i64,
+    },
+    ClassLevel {
+        level: i64,
+    },
+    Mastery {
+        level: i64,
+    },
+    GemEquipped,
+    Upgraded {
+        kind: i64,
+        materials: Vec<String>,
+    },
+    Subclass,
+    TomeCharged,
+    CollectionUnlocked {
+        kind: i64,
+        key: String,
+    },
+    Triggered {
+        key: String,
+    },
+    Jumped,
+    Walked {
+        blocks: i64,
+    },
+    ChallengeCompleted,
+    BomberRoyaleShown,
+    TutorialStoryShown,
+    Prestige {
+        level: i64,
+    },
+    Clubs {
+        count: i64,
+    },
+    EmailOptIn {
+        opted: bool,
+    },
+    Deconstructed {
+        prefab: String,
+        count: i64,
+        tags: Vec<String>,
+    },
+    DeconstructLocked,
+    QuickSlotMode,
+    UpgradePath {
+        nodes: Vec<String>,
+    },
+}
+
+impl From<&Event<'_>> for Raised {
+    fn from(event: &Event<'_>) -> Self {
+        let text = |s: &str| s.to_owned();
+        let list = |l: &[String]| l.to_vec();
+        match *event {
+            Event::Killed { prefab, tags } => Self::Killed {
+                prefab: text(prefab),
+                tags: list(tags),
+            },
+            Event::Quest { name, zone } => Self::Quest {
+                name: name.map(text),
+                zone,
+            },
+            Event::Gained {
+                prefab,
+                count,
+                tags,
+                looted,
+            } => Self::Gained {
+                prefab: text(prefab),
+                count,
+                tags: list(tags),
+                looted,
+            },
+            Event::Fished { prefab, tags } => Self::Fished {
+                prefab: text(prefab),
+                tags: list(tags),
+            },
+            Event::Completed { id, category } => Self::Completed {
+                id: text(id),
+                category,
+            },
+            Event::Interacted { prefab } => Self::Interacted {
+                prefab: text(prefab),
+            },
+            Event::ActiveUi { name } => Self::ActiveUi { name: text(name) },
+            Event::Entered { kind, zone, place } => Self::Entered {
+                kind: text(kind),
+                zone,
+                place: place.map(text),
+            },
+            Event::Crafted {
+                recipe,
+                station,
+                count,
+            } => Self::Crafted {
+                recipe: text(recipe),
+                station: text(station),
+                count,
+            },
+            Event::Consumed {
+                prefab,
+                tags,
+                count,
+            } => Self::Consumed {
+                prefab: text(prefab),
+                tags: list(tags),
+                count,
+            },
+            Event::Equipped { slot } => Self::Equipped { slot },
+            Event::Chose { kind } => Self::Chose { kind },
+            Event::ProfessionRank { profession, rank } => Self::ProfessionRank {
+                profession: text(profession),
+                rank,
+            },
+            Event::BlockPlaced { prefab } => Self::BlockPlaced {
+                prefab: text(prefab),
+            },
+            Event::Mounted => Self::Mounted,
+            Event::CornerstoneClaimed => Self::CornerstoneClaimed,
+            Event::StarterClassChosen => Self::StarterClassChosen,
+            Event::StatTotal { stat, total } => Self::StatTotal { stat, total },
+            Event::ClassLevel { level } => Self::ClassLevel { level },
+            Event::Mastery { level } => Self::Mastery { level },
+            Event::GemEquipped => Self::GemEquipped,
+            Event::Upgraded { kind, materials } => Self::Upgraded {
+                kind,
+                materials: list(materials),
+            },
+            Event::Subclass => Self::Subclass,
+            Event::TomeCharged => Self::TomeCharged,
+            Event::CollectionUnlocked { kind, key } => Self::CollectionUnlocked {
+                kind,
+                key: text(key),
+            },
+            Event::Triggered { key } => Self::Triggered { key: text(key) },
+            Event::Jumped => Self::Jumped,
+            Event::Walked { blocks } => Self::Walked { blocks },
+            Event::ChallengeCompleted => Self::ChallengeCompleted,
+            Event::BomberRoyaleShown => Self::BomberRoyaleShown,
+            Event::TutorialStoryShown => Self::TutorialStoryShown,
+            Event::Prestige { level } => Self::Prestige { level },
+            Event::Clubs { count } => Self::Clubs { count },
+            Event::EmailOptIn { opted } => Self::EmailOptIn { opted },
+            Event::Deconstructed {
+                prefab,
+                count,
+                tags,
+            } => Self::Deconstructed {
+                prefab: text(prefab),
+                count,
+                tags: list(tags),
+            },
+            Event::DeconstructLocked => Self::DeconstructLocked,
+            Event::QuickSlotMode => Self::QuickSlotMode,
+            Event::UpgradePath { nodes } => Self::UpgradePath { nodes: list(nodes) },
+        }
+    }
+}
+
+impl Raised {
+    /// The event it keeps.
+    #[must_use]
+    pub fn event(&self) -> Event<'_> {
+        match self {
+            Self::Killed { prefab, tags } => Event::Killed { prefab, tags },
+            Self::Quest { name, zone } => Event::Quest {
+                name: name.as_deref(),
+                zone: *zone,
+            },
+            Self::Gained {
+                prefab,
+                count,
+                tags,
+                looted,
+            } => Event::Gained {
+                prefab,
+                count: *count,
+                tags,
+                looted: *looted,
+            },
+            Self::Fished { prefab, tags } => Event::Fished { prefab, tags },
+            Self::Completed { id, category } => Event::Completed {
+                id,
+                category: *category,
+            },
+            Self::Interacted { prefab } => Event::Interacted { prefab },
+            Self::ActiveUi { name } => Event::ActiveUi { name },
+            Self::Entered { kind, zone, place } => Event::Entered {
+                kind,
+                zone: *zone,
+                place: place.as_deref(),
+            },
+            Self::Crafted {
+                recipe,
+                station,
+                count,
+            } => Event::Crafted {
+                recipe,
+                station,
+                count: *count,
+            },
+            Self::Consumed {
+                prefab,
+                tags,
+                count,
+            } => Event::Consumed {
+                prefab,
+                tags,
+                count: *count,
+            },
+            Self::Equipped { slot } => Event::Equipped { slot: *slot },
+            Self::Chose { kind } => Event::Chose { kind: *kind },
+            Self::ProfessionRank { profession, rank } => Event::ProfessionRank {
+                profession,
+                rank: *rank,
+            },
+            Self::BlockPlaced { prefab } => Event::BlockPlaced { prefab },
+            Self::Mounted => Event::Mounted,
+            Self::CornerstoneClaimed => Event::CornerstoneClaimed,
+            Self::StarterClassChosen => Event::StarterClassChosen,
+            Self::StatTotal { stat, total } => Event::StatTotal {
+                stat: *stat,
+                total: *total,
+            },
+            Self::ClassLevel { level } => Event::ClassLevel { level: *level },
+            Self::Mastery { level } => Event::Mastery { level: *level },
+            Self::GemEquipped => Event::GemEquipped,
+            Self::Upgraded { kind, materials } => Event::Upgraded {
+                kind: *kind,
+                materials,
+            },
+            Self::Subclass => Event::Subclass,
+            Self::TomeCharged => Event::TomeCharged,
+            Self::CollectionUnlocked { kind, key } => {
+                Event::CollectionUnlocked { kind: *kind, key }
+            }
+            Self::Triggered { key } => Event::Triggered { key },
+            Self::Jumped => Event::Jumped,
+            Self::Walked { blocks } => Event::Walked { blocks: *blocks },
+            Self::ChallengeCompleted => Event::ChallengeCompleted,
+            Self::BomberRoyaleShown => Event::BomberRoyaleShown,
+            Self::TutorialStoryShown => Event::TutorialStoryShown,
+            Self::Prestige { level } => Event::Prestige { level: *level },
+            Self::Clubs { count } => Event::Clubs { count: *count },
+            Self::EmailOptIn { opted } => Event::EmailOptIn { opted: *opted },
+            Self::Deconstructed {
+                prefab,
+                count,
+                tags,
+            } => Event::Deconstructed {
+                prefab,
+                count: *count,
+                tags,
+            },
+            Self::DeconstructLocked => Event::DeconstructLocked,
+            Self::QuickSlotMode => Event::QuickSlotMode,
+            Self::UpgradePath { nodes } => Event::UpgradePath { nodes },
+        }
+    }
+}
+
 /// The target an `adventurecompleted` names for any objective of its categories (FACT, the
 /// install: `expertise_gems_22`).
 const ANY_OBJECTIVE: &str = "any_objective_id";
@@ -676,6 +1035,33 @@ pub(crate) const REACHED: [&str; 7] = [
     "emailoptinstatus",
 ];
 
+/// What a player stands at now toward an objective it is about to hold: a `metric`'s counter, a
+/// reached type's level, rank or total (`REACHED`), the unlocks a `collectionUnlock` asks for
+/// that it holds; 0 for the others (libretrvd's `golden_thread::Standing`).
+pub type Standing<'s> = &'s dyn Fn(&Objective) -> i64;
+
+/// The count `objective` asks for: its count, a count of 0 counting as 1 (ours: the install's
+/// `adv_daily_delve_memento` part counts 0, FACT, and nothing is met before it is done).
+#[must_use]
+pub fn goal(objective: &Objective) -> i64 {
+    objective.count.max(1)
+}
+
+/// Where an objective held now starts, by the one rule of every hold (an accept, a thread's step,
+/// a cycle, a join; ours): a `metric` counts from its counter now (its baseline, OBSERVED its own
+/// f2), a reached type or a `collectionUnlock` from the player's standing now, any other from 0.
+/// Its `(progress, baseline)`.
+fn start_of(objective: &Objective, standing: Standing<'_>) -> (i64, i64) {
+    let kind = objective.kind_folded();
+    match kind.as_str() {
+        "metric" => (0, standing(objective)),
+        _ if REACHED.contains(&kind.as_str()) || kind == "collectionunlock" => {
+            (standing(objective).clamp(0, goal(objective)), 0)
+        }
+        _ => (0, 0),
+    }
+}
+
 /// What [`Adventurer::complete`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
@@ -695,6 +1081,14 @@ pub struct Completion {
     pub club: i64,
     /// Its experience (the activity's field 11, whole).
     pub experience: i64,
+}
+
+/// A set's progress toward its count: its best part's share of that part's goal (INFERRED).
+fn set_progress(objective: &Objective, parts: &BTreeMap<String, i64>) -> i64 {
+    let best = (objective.any.iter())
+        .map(|(name, part)| parts.get(name).copied().unwrap_or(0) * 100 / goal(part))
+        .max();
+    best.unwrap_or(0).clamp(0, 100) * goal(objective) / 100
 }
 
 /// Whether `name` is `list`'s, ASCII case ignored.
@@ -788,9 +1182,14 @@ fn advanced(
                 count,
             },
         ) if either(&objective.recipes, recipe) && either(&objective.targets, station) => *count,
-        ("itemconsumed", Event::Consumed { prefab, tags }) => {
-            i64::from(takes(objective, prefab, tags))
-        }
+        (
+            "itemconsumed",
+            Event::Consumed {
+                prefab,
+                tags,
+                count,
+            },
+        ) if takes(objective, prefab, tags) => *count,
         ("equipped", Event::Equipped { slot }) => i64::from(objective.slots.contains(slot)),
         ("equipped", Event::Chose { kind }) => i64::from(objective.collections.contains(kind)),
         ("professionrank", Event::ProfessionRank { profession, rank }) => {
@@ -965,9 +1364,9 @@ impl Adventurer {
         Ok(())
     }
 
-    /// Takes `activity` from the giver `source` at `now`, a `metric`'s counter `metric` then
-    /// (module docs); the held state, and whether it was completed before (its completion goes,
-    /// OBSERVED f8 op 3).
+    /// Takes `activity` from the giver `source` at `now`, the player at `standing` then (module
+    /// docs); the held state, and whether it was completed before (its completion goes, OBSERVED
+    /// f8 op 3).
     ///
     /// # Errors
     ///
@@ -978,31 +1377,50 @@ impl Adventurer {
         activity: &Activity,
         (source, offered): (i64, bool),
         now: i64,
-        metric: i64,
+        standing: Standing<'_>,
     ) -> Result<(Held, bool), Refusal> {
         self.roll_day(now);
         self.may_accept(book, activity, offered, now)?;
-        Ok(self.hold(activity, source, now, metric))
+        Ok(self.hold(activity, (source, true), now, standing))
     }
 
-    /// Holds `activity` from the giver `source` at `now`, in place of one held of its id, its
-    /// completion gone; its state and whether it was completed.
-    fn hold(&mut self, activity: &Activity, source: i64, now: i64, metric: i64) -> (Held, bool) {
-        let ends =
-            (activity.duration > 0.0).then(|| now + (f64::from(activity.duration) * 1000.0) as i64);
-        let held = Held {
+    /// Holds `activity` at `now` in place of one held of its id, its completion gone: from the
+    /// giver `source` (0 for none), ending after its definition's seconds when `timed` (an
+    /// adventure's; a thread's step never ends), started as [`start_of`] says of the player at
+    /// `standing`, each part of a set alike. The one hold of every path (ours). Its state and
+    /// whether it was completed.
+    pub(crate) fn hold(
+        &mut self,
+        activity: &Activity,
+        (source, timed): (i64, bool),
+        now: i64,
+        standing: Standing<'_>,
+    ) -> (Held, bool) {
+        let ends = (timed && activity.duration > 0.0)
+            .then(|| now + (f64::from(activity.duration) * 1000.0) as i64);
+        let objective = &activity.objective;
+        let (progress, baseline) = start_of(objective, standing);
+        let mut held = Held {
             id: activity.id.clone(),
             category: activity.category,
             source,
             started: now,
             ends,
-            baseline: if activity.objective.metric.is_some() {
-                metric
-            } else {
-                0
-            },
+            baseline,
+            progress,
             ..Held::default()
         };
+        for (name, part) in &objective.any {
+            let (progress, base) = start_of(part, standing);
+            if part.kind_folded() == "metric" {
+                held.bases.insert(name.clone(), base);
+            } else if progress > 0 {
+                held.parts.insert(name.clone(), progress);
+            }
+        }
+        if !objective.any.is_empty() {
+            held.progress = set_progress(objective, &held.parts);
+        }
         self.held
             .retain(|old| !old.id.eq_ignore_ascii_case(&activity.id));
         self.held.push(held.clone());
@@ -1017,22 +1435,22 @@ impl Adventurer {
         (held, before.is_some())
     }
 
-    /// Holds the day's login adventure `activity` from `now`, a `metric`'s counter `metric` then,
-    /// when its game day held none yet (OBSERVED: the day's first entry, the adventure for its
-    /// 24 hours, its completion gone): its state and whether it was completed. `None` when the day
+    /// Holds the day's login adventure `activity` from `now`, the player at `standing` then, when
+    /// its game day held none yet (OBSERVED: the day's first entry, the adventure for its 24
+    /// hours, its completion gone): its state and whether it was completed. `None` when the day
     /// held one.
     pub fn login_crystal(
         &mut self,
         activity: &Activity,
         now: i64,
-        metric: i64,
+        standing: Standing<'_>,
     ) -> Option<(Held, bool)> {
         self.roll_day(now);
         if self.crystal_day == self.day_ends {
             return None;
         }
         self.crystal_day = self.day_ends;
-        Some(self.hold(activity, 0, now, metric))
+        Some(self.hold(activity, (0, true), now, standing))
     }
 
     /// Its completions hold the event gates `wanted` from `now` (module docs): each it lacks put
@@ -1122,20 +1540,14 @@ impl Adventurer {
                         any = true;
                     }
                 }
-                let best = (objective.any.iter())
-                    .map(|(name, part)| {
-                        let got = held.parts.get(name).copied().unwrap_or(0);
-                        got * 100 / part.count.max(1)
-                    })
-                    .max();
                 if any {
-                    held.progress = best.unwrap_or(0).min(100) * objective.count / 100;
+                    held.progress = set_progress(objective, &held.parts);
                     moved.push((held.id.clone(), held.progress));
                 }
                 continue;
             }
             if let Some(now) = advanced(objective, event, zones, held.progress) {
-                held.progress = now.min(objective.count);
+                held.progress = now.min(goal(objective));
                 moved.push((held.id.clone(), held.progress));
             }
         }
@@ -1154,11 +1566,11 @@ impl Adventurer {
                 .keys()
                 .any(|done| done.eq_ignore_ascii_case(id))
         };
-        let met_one = |held: &Held, objective: &Objective, progress: i64| match (
+        let met_one = |held: &Held, objective: &Objective, (progress, baseline): (i64, i64)| match (
             objective.kind_folded().as_str(),
             objective.metric,
         ) {
-            ("metric", Some(counter)) => metric(counter) - held.baseline >= objective.count,
+            ("metric", Some(counter)) => metric(counter) - baseline >= goal(objective),
             ("adventurecompleted", _)
                 if (held.category == activity_category::QUESTS
                     || book.thread_of(&held.id).is_some())
@@ -1166,7 +1578,7 @@ impl Adventurer {
             {
                 true
             }
-            _ => progress >= objective.count,
+            _ => progress >= goal(objective),
         };
         let met = |held: &Held| {
             let Some(activity) = book.get(&held.id) else {
@@ -1174,12 +1586,14 @@ impl Adventurer {
             };
             let objective = &activity.objective;
             let part = |(name, part): &(String, Objective)| {
-                met_one(held, part, held.parts.get(name).copied().unwrap_or(0))
+                let progress = held.parts.get(name).copied().unwrap_or(0);
+                let base = held.bases.get(name).copied().unwrap_or(held.baseline);
+                met_one(held, part, (progress, base))
             };
             match objective.kind_folded().as_str() {
                 "objectivesetany" => objective.any.iter().any(part),
                 "objectivesetall" => !objective.any.is_empty() && objective.any.iter().all(part),
-                _ => met_one(held, objective, held.progress),
+                _ => met_one(held, objective, (held.progress, held.baseline)),
             }
         };
         let due = self.held.iter().filter(|held| !held.done && met(held));
@@ -1245,6 +1659,39 @@ impl Adventurer {
     /// alone.
     pub fn forget_done(&mut self) {
         self.held.retain(|held| !held.done);
+    }
+
+    /// What of the stored record `value`, which does not read whole, still reads (ours): each
+    /// field that reads alone, and of those held and completed each entry that does; the rest
+    /// left at its default, for the threads' repair to fill (`crate::golden_thread`).
+    #[must_use]
+    pub fn salvage(value: &serde_json::Value) -> Self {
+        use serde_json::{Map, Value};
+        let Some(fields) = value.as_object() else {
+            return Self::default();
+        };
+        let mut kept = Map::new();
+        for (key, field) in fields {
+            let alone = Value::Object(Map::from_iter([(key.clone(), field.clone())]));
+            if Self::deserialize(&alone).is_ok() {
+                kept.insert(key.clone(), field.clone());
+                continue;
+            }
+            let entries = match (key.as_str(), field) {
+                ("held", Value::Array(items)) => {
+                    let reads = |item: &&Value| Held::deserialize(*item).is_ok();
+                    Value::Array(items.iter().filter(reads).cloned().collect())
+                }
+                ("completed", Value::Object(done)) => {
+                    let reads = |(_, at): &(&String, &Value)| at.as_i64().is_some();
+                    let done = done.iter().filter(reads);
+                    Value::Object(done.map(|(id, at)| (id.clone(), at.clone())).collect())
+                }
+                _ => continue,
+            };
+            kept.insert(key.clone(), entries);
+        }
+        Self::deserialize(&Value::Object(kept)).unwrap_or_default()
     }
 }
 
@@ -1349,6 +1796,38 @@ mod tests {
         book
     }
 
+    /// Every accept refusal shows a line of its own (data/adventures.yaml `refusals`).
+    #[test]
+    fn every_refusal_shows_its_line() {
+        use Refusal::{
+            Active, AgencyLimit, ClubLimit, DailyCap, DoneToday, GeodianLimit, NotOffered, TooMany,
+            Unknown,
+        };
+        let all = [
+            Unknown,
+            NotOffered,
+            DoneToday,
+            ClubLimit,
+            AgencyLimit,
+            GeodianLimit,
+            Active,
+            TooMany,
+            DailyCap,
+        ];
+        for refusal in all {
+            // A new refusal fails this match until it is listed above.
+            match refusal {
+                Unknown | NotOffered | DoneToday | ClubLimit | AgencyLimit | GeodianLimit
+                | Active | TooMany | DailyCap => {}
+            }
+            let named = format!("{refusal:?}");
+            assert!(
+                AdventuresData::builtin().refusals.contains_key(&named),
+                "{named}"
+            );
+        }
+    }
+
     /// The Geodian Guild holds one at a time and pays one a day: a second is refused while the
     /// first runs, kills of the tag finish the first, it pays, and the next day's accept is taken
     /// again with its old completion gone.
@@ -1357,7 +1836,7 @@ mod tests {
         let book = book();
         let mut me = Adventurer::new(NOON);
         let take = |me: &mut Adventurer, id: &str, now| {
-            me.accept(&book, book.get(id).unwrap(), (44, true), now, 0)
+            me.accept(&book, book.get(id).unwrap(), (44, true), now, &|_| 0)
         };
         let (held, again) = take(&mut me, "gabbro", NOON).unwrap();
         assert_eq!((held.ends, again), (Some(NOON + 64_800_000), false));
@@ -1394,7 +1873,7 @@ mod tests {
         let book = book();
         let mut me = Adventurer::new(NOON);
         let club = book.get("club").unwrap();
-        me.accept(&book, club, (1, true), NOON, 0).unwrap();
+        me.accept(&book, club, (1, true), NOON, &|_| 0).unwrap();
         me.progress(
             &book,
             &Event::Quest {
@@ -1406,16 +1885,16 @@ mod tests {
         assert!(me.complete(&book, "club", NOON + 1).unwrap().paid);
         let tomorrow_same_day = NOON + 2;
         me.completed.clear();
-        me.accept(&book, club, (1, true), tomorrow_same_day, 0)
+        me.accept(&book, club, (1, true), tomorrow_same_day, &|_| 0)
             .unwrap();
         assert!(!me.complete(&book, "club", NOON + 3).unwrap().paid);
 
         let agent = book.get("agent").unwrap();
         assert_eq!(
-            me.accept(&book, agent, (1, false), NOON, 0),
+            me.accept(&book, agent, (1, false), NOON, &|_| 0),
             Err(Refusal::NotOffered)
         );
-        me.accept(&book, agent, (1, true), NOON, 0).unwrap();
+        me.accept(&book, agent, (1, true), NOON, &|_| 0).unwrap();
         assert!(me.expire(NOON + 64_799_999).is_empty());
         assert_eq!(me.expire(NOON + 64_800_000).len(), 1);
         assert!(me.get("agent").is_none());
@@ -1449,13 +1928,13 @@ mod tests {
         let mut crystal = activity(&row.adventure, 8, "metric", 1, &[]);
         (crystal.duration, crystal.objective.metric) = (86_400.0, Some(30));
         me.completed.insert(crystal.id.clone(), NOON - DAY_MS);
-        let (held, was_done) = me.login_crystal(&crystal, NOON, 7).unwrap();
+        let (held, was_done) = me.login_crystal(&crystal, NOON, &|_| 7).unwrap();
         assert_eq!(
             (held.ends, held.baseline, was_done),
             (Some(NOON + DAY_MS), 7, true)
         );
-        assert!(me.login_crystal(&crystal, NOON + 1, 7).is_none());
-        assert!(me.login_crystal(&crystal, NOON + DAY_MS, 7).is_some());
+        assert!(me.login_crystal(&crystal, NOON + 1, &|_| 7).is_none());
+        assert!(me.login_crystal(&crystal, NOON + DAY_MS, &|_| 7).is_some());
         assert_eq!(
             data.login_crystal_of(me.day_ends - DAY_MS).unwrap().day,
             "thursday"
@@ -1503,7 +1982,7 @@ mod tests {
         }
         let mut me = Adventurer::new(NOON);
         for activity in book.by_id.values() {
-            me.hold(activity, 0, NOON, 0);
+            me.hold(activity, (0, true), NOON, &|_| 0);
         }
         let mut moved = |event: Event<'_>| {
             let moved = me.progress(&book, &event, &[]).into_iter();

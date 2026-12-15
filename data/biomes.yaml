@@ -154,7 +154,18 @@ biomes:
     mini_bosses: {robot_cannon_biped: 1, robot_cannon_flying: 1, punchbot_boss: 1}   # WIKI: Neon City's one-star bosses (Killtron Shootfacer, Aerotron Aimbot, Super Punchbot); the weights ours
     dungeon_mobs: {robowraith: 26, robot_cannon_biped_amperium: 11, punchbot: 6, golem_ampcannon: 5, robot: 2, bee_cyberdrone: 2, amperiumbot: 2, bee_amperiumdrone: 2, robowraith_amperium: 1}   # OBSERVED aw: 57 lair residents, Data Spires' and Luminopolis'
     lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
-    dungeons: {density: 4.8, skulls: {lair: 0.38}}   # today's: no count of its own; skulls OBSERVED aw and na: 8 of 21 lair quests
+    dungeons:
+      density: 4.8                                   # today's: no count of its own
+      skulls: {lair: 0.38}                           # OBSERVED aw and na: 8 of 21 lair quests
+      # Luminopolis' five kami outposts (FACT, the archive's lone blueprints shrine/luminopolis/outpost/*, each with its
+      # kami Agency giver; OBSERVED spawns336: Luminopolis agents held 0x336 in official worlds), in the Luminopolis
+      # zones alone; per_hex ours: about one outpost a Luminopolis hex.
+      outposts:
+        - {kit: shrine/luminopolis/outpost/heavenearth/env_luminopolis_shrine_outpost_heavenearth_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
+        - {kit: shrine/luminopolis/outpost/pinktowers/env_luminopolis_shrine_outpost_pinktowers_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
+        - {kit: shrine/luminopolis/outpost/redjinja/env_luminopolis_shrine_outpost_redjinja_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
+        - {kit: shrine/luminopolis/outpost/rivergarden/env_luminopolis_shrine_outpost_rivergarden_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
+        - {kit: shrine/luminopolis/outpost/turtletree/env_luminopolis_shrine_outpost_turtletree_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
   # The Sky Realm's two biomes (libretrv_world::worlds::Recipe::sky). The islands' Dark Heart lairs stand in the air
   # (`air`: their records' heights as deciles) and hold no mob (`mobs`), the Dark Heart standing at the boss spot; the
   # islands' only mob is the Radiant Giant, alone on island grass.

@@ -81,7 +81,7 @@ pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use abilities::{PATTERN_USE, PatternShape, SpawnPattern};
 pub use activities::{
     ACTIVITIES_DIR, ACTIVITY_META_PATH, ADVENTURE_SOURCE_COMPONENT, Activities, Activity,
-    AdventureSource, GOLDEN_THREAD_PATH, HERO_TABLE_PATH, NPC_PREFABS, Objective,
+    AdventureSource, GOLDEN_THREAD_PATH, HERO_TABLE_PATH, NPC_PREFABS, Objective, Section,
     category as activity_category, source_of,
 };
 pub use attacks::RETURNER_COMPONENT;

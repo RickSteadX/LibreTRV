@@ -43,7 +43,7 @@ fn a_quests_end_credits_its_name_and_counters_and_its_chest_does_not_again() {
         ["QuestsCompleted", "DungeonsRank1Completed"].map(|name| tally.values()[at(name)])
     };
     let completed = |f: &Fixture| {
-        let record = f.host.members[&session].adventurer.as_ref().unwrap();
+        let record = f.host.members[&session].quests.as_ref().unwrap().record();
         record.completed.contains_key(SKULLS)
     };
     let before = counts(&f);

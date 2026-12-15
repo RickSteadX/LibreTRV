@@ -63,6 +63,7 @@ struct TrenchParams {
     wave: f32,
     deep: f64,
     spike: (u16, u32),
+    light: u16,
 }
 
 /// A row's `params` block.
@@ -226,7 +227,7 @@ impl Trenches {
             spike: Cell {
                 kind,
                 data: value | NO_ITEM_CELL_BIT,
-                light: 0,
+                light: params.light,
             },
         }
     }
@@ -381,8 +382,9 @@ impl Shape for Shadow {
             if self.kind == Kind::Flats {
                 layers.surface = self.soil;
             }
+            // A model cell, with its block entity (OBSERVED: 6,379 of 6,379 carry the empty one).
             if let Some(spike) = Add::of(at.height + 1, at.height + 1, trenches.spike, false) {
-                layers.push_add(spike);
+                layers.push_add(spike.of_models());
             }
             layers.plantless = true;
         }

@@ -190,7 +190,10 @@ unanswered:
 # expertise_gems_01b done, his purple "!" (0x3DC) while 01b is not done). Places OBSERVED in the
 # October hub trvd serves, which holds all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the
 # November hub (conn 8), its height the October hub's floor at its column plus the 0.001 every hub NPC
-# stands above it (ours). The December hub holds all but Qubesly 04 too.
+# stands above it (ours). The December hub holds all but Qubesly 04 too. The building thread's two benches
+# (expertise_building_04 opens the Builder's Crafting Bench, expertise_building_12 the Fun Factory Bench, FACT
+# `interacted`) stand in the October and November hubs only, not in the December one: they stand at their November
+# places (OBSERVED, na conn 8; the October hub's are elsewhere), INFERRED to fit the December hub too.
 hub_npcs:
   - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 0.0, src: OBSERVED}
@@ -201,3 +204,7 @@ hub_npcs:
   - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/gemsly_scriptable_01, at: [64.5, 85.001, 33.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: placeable/crafting/crafting_builders_interactive, at: [72.5, 76.0, -1.5], yaw: 3.1415927,
+     src: "OBSERVED November hub; INFERRED the December hub's"}
+  - {prefab: placeable/crafting/funfactory_interactive, at: [74.5, 69.0, -4.5], yaw: 1.5707964,
+     src: "OBSERVED November hub; INFERRED the December hub's"}

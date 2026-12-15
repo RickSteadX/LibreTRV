@@ -27,7 +27,7 @@ use libretrv_world::{
 };
 use tracing::{debug, error, warn};
 
-use super::{Delivery, HostedWorld, WorldHost, away, block_of, terraform};
+use super::{BagCause, Delivery, HostedWorld, WorldHost, away, block_of, terraform};
 use crate::admin::audit;
 use crate::world::build;
 use crate::world::content::MobCatalog;
@@ -458,13 +458,14 @@ impl WorldHost {
 
     // persistence
 
-    /// The store thread's timer: writes the edits that are due, the players' class progress
-    /// and their counters.
+    /// The store thread's timer: writes the edits that are due, the players' class progress,
+    /// their quest records ([`WorldHost::checkpoint_quests`]) and their counters.
     pub(crate) fn flush_due(&mut self, store: &mut Store, now: Instant) {
         if let Err(error) = self.registry.flush_due(store, now) {
             warn!(%error, "writing world edits failed; they stay pending");
         }
         self.write_progress(store, None);
+        self.checkpoint_quests(store, Some(now));
         self.release_seats();
         self.flush_tallies(store, now);
     }
@@ -1067,8 +1068,10 @@ impl WorldHost {
         let starter = self.entry.starter_items();
         let changed = if back {
             let stack = libretrv_world::ItemStack::new(prefab, u32::try_from(count).unwrap_or(0));
-            self.registry
-                .grant_items(store, account, &[stack], &starter)
+            // A fee given back is no gain (`bag`).
+            self.moved_by(BagCause::Moved, |host| {
+                (host.registry).grant_items(store, account, &[stack], &starter)
+            })
         } else {
             self.registry
                 .take_prefab(store, account, prefab, count, &starter)
@@ -1384,9 +1387,10 @@ impl WorldHost {
         note: &str,
     ) -> Result<HeldChange, GrantError> {
         let starter = self.entry.starter_items();
-        let change = self
-            .registry
-            .grant_items(store, account, stacks, &starter)?;
+        // An admin's grant is no play (`bag`).
+        let change = self.moved_by(BagCause::Moved, |host| {
+            (host.registry).grant_items(store, account, stacks, &starter)
+        })?;
         self.route(change.events.clone(), None);
         audit_items(store, actor, action, account, note);
         Ok(change)
@@ -1472,9 +1476,10 @@ impl WorldHost {
         let gems = session.filter(|_| kind == ContainerKind::Gems);
         let before = gems.and_then(|session| Some((session, self.before_gems(store, session)?)));
         let weapon = session.and_then(|session| self.picked_weapon(session));
-        let change = self
-            .registry
-            .take_items(store, account, kind, at, count, &starter)?;
+        // An admin's take is no use (`bag`).
+        let change = self.moved_by(BagCause::Moved, |host| {
+            (host.registry).take_items(store, account, kind, at, count, &starter)
+        })?;
         self.route(change.events.clone(), None);
         if let Some((session, before)) = before {
             self.follow_gems(store, session, before);
@@ -1505,7 +1510,10 @@ impl WorldHost {
             .collect();
         let mut cleared = 0_u32;
         for (kind, at, count) in slots {
-            let change = (self.registry).take_items(store, account, kind, at, count, &starter)?;
+            // An admin's clear is no use (`bag`).
+            let change = self.moved_by(BagCause::Moved, |host| {
+                (host.registry).take_items(store, account, kind, at, count, &starter)
+            })?;
             self.route(change.events, None);
             cleared += 1;
         }

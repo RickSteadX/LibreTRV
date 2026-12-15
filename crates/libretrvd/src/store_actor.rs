@@ -45,7 +45,7 @@ use tokio::sync::oneshot;
 use tracing::{debug, error, trace};
 
 use crate::net::lock;
-use crate::world::host::{Tick, WorldHost};
+use crate::world::host::{BagCause, Tick, WorldHost};
 
 /// How often the store thread writes the world edits that are due, at the latest.
 pub(crate) const FLUSH_TICK: Duration = Duration::from_secs(1);
@@ -424,6 +424,15 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             Ok(Msg::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => Item::Nothing,
         };
+        // What the job or the tick moved in the bags is play unless it told its own cause
+        // (`WorldHost::bag_moved`).
+        if !matches!(item, Item::Nothing)
+            && let Some(world) = core.world.as_mut()
+            && catch_unwind(AssertUnwindSafe(|| world.bag_moved(BagCause::Play))).is_err()
+        {
+            error!("a bag report panicked");
+            world.tally_panic("bag");
+        }
         let now = Instant::now();
         let took = now.saturating_duration_since(began);
         match item {

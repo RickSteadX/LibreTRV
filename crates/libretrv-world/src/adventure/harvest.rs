@@ -15,6 +15,8 @@
 //!   plant's state 2 and value, its block entity the garden form naming its interactive and its
 //!   harvest tag (OBSERVED, every kind-64 cell), its interactive shown as an object whose entity id
 //!   is the cell's own ([`wild_entity`]) so the world needs no table of them.
+//! - **Live entities** (a harvesting entity of `live`, the Everdark's bomb plants): no object, but
+//!   the ability engine's entity of its prefab, born near the players (`crate::live_plants`).
 //!
 //! Every draw is an integer hash, so the plants are the same on every machine and run.
 
@@ -86,8 +88,12 @@ pub enum Form {
         /// Its harvest tag (data/loot_tags.yaml).
         tag: String,
     },
-    /// A harvesting entity shown as an object at its cell.
-    Entity,
+    /// A harvesting entity shown as an object at its cell, or, `live`, the ability engine's
+    /// entity of its prefab born there near the players (`crate::live_plants`).
+    Entity {
+        /// Whether the ability engine runs it.
+        live: bool,
+    },
 }
 
 /// A plant a layer lays (data/harvest.yaml `plants`).
@@ -196,6 +202,8 @@ struct PlantRow {
     #[serde(default)]
     entity: bool,
     #[serde(default)]
+    live: bool,
+    #[serde(default)]
     value: u32,
     #[serde(default)]
     interactive: Option<String>,
@@ -239,6 +247,16 @@ impl HarvestTable {
         &BUILTIN
     }
 
+    /// The prefabs of its live entities ([`Form::Entity`]), which the world loads with their
+    /// chains.
+    pub fn live_prefabs(&self) -> impl Iterator<Item = String> + '_ {
+        let live = |plant: &&Arc<HarvestPlant>| matches!(plant.form, Form::Entity { live: true });
+        self.plants
+            .values()
+            .filter(live)
+            .map(|plant| plant.path.clone())
+    }
+
     /// The table `text` holds.
     ///
     /// # Errors
@@ -256,13 +274,16 @@ impl HarvestTable {
                     interactive,
                     tag,
                 },
-                (None, true, None, None) => Form::Entity,
+                (None, true, None, None) => Form::Entity { live: row.live },
                 _ => {
                     return Err(format!(
                         "plants.{path}: kind 63, kind 64 with its interactive and tag, or an entity"
                     ));
                 }
             };
+            if row.live && !matches!(form, Form::Entity { .. }) {
+                return Err(format!("plants.{path}: live, of an entity alone"));
+            }
             let group = row.group.unwrap_or([1, 1]);
             if group[0] == 0 || group[0] > group[1] || row.heights.is_some_and(|[a, b]| a >= b) {
                 return Err(format!("plants.{path}: a group or heights out of order"));
@@ -400,6 +421,9 @@ pub struct HarvestObject {
     pub rotation: u8,
     /// Its entity id ([`wild_entity`]).
     pub entity: u64,
+    /// Whether the ability engine runs it ([`Form::Entity`]): no object, but its entity born near
+    /// the players.
+    pub live: bool,
 }
 
 impl Grown {
@@ -415,7 +439,7 @@ impl Grown {
         let (kind, data) = match &self.plant.form {
             Form::Resource => (RESOURCE_KIND, turn),
             Form::Wild { value, .. } => (WILD_KIND, READY_STATE | value | turn),
-            Form::Entity => return None,
+            Form::Entity { .. } => return None,
         };
         Some(Cell { kind, data, light })
     }
@@ -433,7 +457,7 @@ impl Grown {
                 &self.plant.path,
                 tag,
             )),
-            Form::Entity => None,
+            Form::Entity { .. } => None,
         }
     }
 
@@ -445,13 +469,14 @@ impl Grown {
         let (path, rotation) = match &self.plant.form {
             Form::Resource => return None,
             Form::Wild { interactive, .. } => (interactive.clone(), (6 - (self.turn & 3)) % 4),
-            Form::Entity => (self.plant.path.clone(), self.turn & 3),
+            Form::Entity { .. } => (self.plant.path.clone(), self.turn & 3),
         };
         Some(HarvestObject {
             cell: self.at,
             path,
             rotation,
             entity: wild_entity(self.at),
+            live: matches!(self.plant.form, Form::Entity { live: true }),
         })
     }
 }

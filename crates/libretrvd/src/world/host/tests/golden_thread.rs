@@ -43,12 +43,12 @@ pub(super) fn content() -> libretrv_world::WorldContent {
     let world = |name: &str, zone| Objective {
         world: Some(name.into()),
         zone: Some(zone),
-        own: vec![(0, [&[0x08, 3][..], b"Hub"].concat())],
+        own: vec![vec![(0, [&[0x08, 3][..], b"Hub"].concat())]],
         ..Objective::default()
     };
     let talk = Objective {
         targets: vec![QUBESLY.into()],
-        own: vec![(3, vec![0x30, 0x02])],
+        own: vec![vec![(3, vec![0x30, 0x02])]],
         ..Objective::default()
     };
     let style = "golden_thread_adventureworld_apply_style";
@@ -163,7 +163,7 @@ fn a_new_player_completes_the_hub_step_and_qubesly_01s() {
     );
     assert_eq!(tracked.as_deref(), Some(HIGHLANDS_STEP));
     let member = f.host.members.get(&session).unwrap();
-    let adventurer = member.adventurer.as_ref().unwrap();
+    let adventurer = member.quests.as_ref().unwrap().record();
     assert_eq!(adventurer.tracked, HIGHLANDS_STEP);
     assert!(adventurer.reached(QUBESLY_STEP));
 }
@@ -291,7 +291,10 @@ fn the_hub_arrival_ends_a_new_accounts_tutorial() {
     assert_eq!(names(&frames[0])[0], "OnCompletedObjective");
     assert!(!tutorial_pending(&mut f.store, alice));
     let member = f.host.members.get(&SessionId(2)).unwrap();
-    assert_eq!(member.adventurer.as_ref().unwrap().tracked, QUBESLY_STEP);
+    assert_eq!(
+        member.quests.as_ref().unwrap().record().tracked,
+        QUBESLY_STEP
+    );
 }
 
 /// Each state of a whole 0x23A's f6: its id and its base f1, 0 when left out.
@@ -351,10 +354,9 @@ fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
     f.host.track_objective(&mut f.store, SessionId(1), SHOES);
     drain(&mut to_alice);
     let member = f.host.members.get_mut(&SessionId(1)).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     assert!(record.tracked.is_empty());
     record.tracked = SHOES.into();
-    member.adventures_moved = true;
     f.host.leave(&mut f.store, SessionId(1));
     f.join_seat(2, alice, 43, Seat::Puppet { visible: true });
     let shown = f.host.objectives_shown(SessionId(2)).unwrap();
@@ -485,9 +487,10 @@ fn an_expertise_threads_first_objective_holds_step_2_and_shows_its_gated_npc() {
         .members
         .get(&session)
         .unwrap()
-        .adventurer
+        .quests
         .as_ref()
-        .unwrap();
+        .unwrap()
+        .record();
     assert!(record.get(SECOND).is_some_and(|held| !held.done) && !record.reached(SECOND));
     assert!(shown(&f));
 }
@@ -551,7 +554,7 @@ fn gemsly_stands_in_the_hub_and_shows_from_the_delve_step_until_his_talk() {
     assert!(told(&drain(&mut to_alice), entry(1, 0)));
     let complete = |f: &mut Fixture, id: &str, at: i64| {
         let member = f.host.members.get_mut(&SessionId(1)).unwrap();
-        let adventurer = member.adventurer.as_mut().unwrap();
+        let adventurer = member.quests.as_mut().unwrap().record_mut();
         adventurer.completed.insert(id.into(), at);
     };
     let wall = f.host.registry.wall_ms(Instant::now());
@@ -593,7 +596,7 @@ fn a_repeating_objective_is_available_again_the_day_after_and_a_one_shot_one_nev
     }
     let wall = f.host.registry.wall_ms(Instant::now());
     let member = f.host.members.get_mut(&SessionId(1)).unwrap();
-    let completed = &mut member.adventurer.as_mut().unwrap().completed;
+    let completed = &mut member.quests.as_mut().unwrap().record_mut().completed;
     completed.insert("daily_today".into(), wall);
     for (id, ..) in objectives {
         completed.insert(id.into(), wall - DAY_MS);
@@ -670,12 +673,12 @@ fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
     drain(&mut to_alice);
     let session = SessionId(1);
     let holds = |f: &Fixture, id: &str| {
-        let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+        let adventurer = f.host.members[&session].quests.as_ref().unwrap().record();
         adventurer.get(id).is_some_and(|held| !held.done)
     };
     assert!(holds(&f, "event_corruption_00"));
     assert!(holds(&f, CYCLIC));
-    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    let adventurer = f.host.members[&session].quests.as_ref().unwrap().record();
     assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2026));
     let shown = f.host.objectives_shown(session).unwrap();
     let doc = binfab::parse_sections_delta(&shown);
@@ -694,7 +697,7 @@ fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
             .adventure_event(session, &Event::Interacted { prefab });
         f.host.follow_adventures(&mut f.store);
     }
-    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    let adventurer = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(adventurer.reached("event_corruption_02") && adventurer.reached(CYCLIC));
 
     // The same year: still done. The next year: held again.
@@ -706,6 +709,6 @@ fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
     f.host.registry.set_wall_clock(Instant::now(), next_year);
     let (_to_alice, _) = f.join(1, alice, 41);
     assert!(holds(&f, CYCLIC));
-    let adventurer = f.host.members[&session].adventurer.as_ref().unwrap();
+    let adventurer = f.host.members[&session].quests.as_ref().unwrap().record();
     assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2027));
 }

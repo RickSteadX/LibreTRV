@@ -442,6 +442,23 @@ impl Zone {
     }
 }
 
+/// The portal key of a generated world of `realm` at zone level `tier`: its world definition's
+/// f10, its world change's key, and the place its `requestWorld` objectives name
+/// (`crate::world::host`'s world identity). An adventure world's names its level (OBSERVED), the
+/// Sky Realm's, the tutorial's and the Everdark's are their own (OBSERVED each).
+#[must_use]
+pub fn portal_key(realm: Realm, tier: ZoneLevel) -> String {
+    match realm {
+        Realm::Adventure => format!("adventureportal_zonelevel_{}", tier.get()),
+        Realm::Sky => SKY_SCENARIO.to_owned(),
+        Realm::Tutorial => TUTORIAL_SCENARIO.to_owned(),
+        Realm::Everdark => (libretrv_world::worlds::Everdark::builtin()
+            .scenario
+            .portal_key)
+            .clone(),
+    }
+}
+
 impl WorldDefinition {
     /// The definition of the adventure world `world` of a tier or the Sky Realm, whose id on the
     /// wire is `id`, from its recipe `recipe` (module docs): the recipe's grid and zones, the
@@ -487,23 +504,15 @@ impl WorldDefinition {
             })
             .collect();
         let everdark = &libretrv_world::worlds::Everdark::builtin().scenario;
-        let (name, scenario_name, display) = match recipe.realm {
+        let scenario_name = portal_key(recipe.realm, world.tier);
+        let (name, display) = match recipe.realm {
             Realm::Adventure => (
                 format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
-                format!("adventureportal_zonelevel_{level}"),
                 ADVENTURE_DISPLAY,
             ),
-            Realm::Sky => (SKY_DISPLAY.to_owned(), SKY_SCENARIO.to_owned(), SKY_DISPLAY),
-            Realm::Tutorial => (
-                TUTORIAL_DISPLAY.to_owned(),
-                TUTORIAL_SCENARIO.to_owned(),
-                ADVENTURE_DISPLAY,
-            ),
-            Realm::Everdark => (
-                everdark.display.clone(),
-                everdark.portal_key.clone(),
-                everdark.display.as_str(),
-            ),
+            Realm::Sky => (SKY_DISPLAY.to_owned(), SKY_DISPLAY),
+            Realm::Tutorial => (TUTORIAL_DISPLAY.to_owned(), ADVENTURE_DISPLAY),
+            Realm::Everdark => (everdark.display.clone(), everdark.display.as_str()),
         };
         // The Sky Realm's scenario names itself, lists the global loot tables and its respawn
         // service; the tutorial world's alike, without the holiday's table (OBSERVED both); the

@@ -103,7 +103,7 @@ const DELVE_WORLD_TYPE: i64 = 17;
 /// `WORLD_DATA` mode 0). So a piñata, of "Hub and Club worlds" and Home in its 0x1DE, may be
 /// thrown in a club's world. A delve's world is Delve, 17 (FACT, the same table; OBSERVED its
 /// `WORLD_DATA` mode), a geode cave's Discovery, 16.
-pub(crate) fn world_type(kind: WorldKind) -> i64 {
+pub fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub | WorldKind::GeodeHub => 10,
         WorldKind::Cornerstone | WorldKind::Club => 11,
@@ -114,6 +114,28 @@ pub(crate) fn world_type(kind: WorldKind) -> i64 {
         WorldKind::Delve => DELVE_WORLD_TYPE,
         WorldKind::GeodeCave => crate::stats::DISCOVERY_WORLD_TYPE,
     }
+}
+
+/// The name of world type `world_type` in the exe's table (FACT, `0x1413455C0`), the world a
+/// `requestWorld` objective names; `None` for a number the table lacks.
+#[must_use]
+pub const fn world_type_name(world_type: i64) -> Option<&'static str> {
+    Some(match world_type {
+        0 => "Tutorial",
+        1 => "Tutorial2",
+        10 => "Hub",
+        11 => "Home",
+        12 => "Adventure",
+        13 => "Arena",
+        14 => "PVP",
+        15 => "Storage",
+        16 => "Discovery",
+        17 => "Delve",
+        18 => "AdventureRestricted",
+        20 => "Museum",
+        100 => "Other",
+        _ => return None,
+    })
 }
 
 /// A cell's quarter turn, wire data bits 27 and 28.

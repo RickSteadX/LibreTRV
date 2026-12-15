@@ -14,6 +14,9 @@
 #             FACT, the install's gardening and upkeep rows); its interactive is shown as an object, and using it
 #             harvests the plant once, its tag rolled for the player and the cell to air (OBSERVED: no regrowth, 0 of 73).
 #   entity    a harvesting entity shown as an object at its cell (OBSERVED: the Lost Isles' buoys, kind-78 records).
+#   live      an entity the ability engine runs from its prefab (its effects at spawn, its health, its death's spawns),
+#             born at its cell for the players near as a mob is shown (world.mob_view_enter and _leave) and taken by
+#             their hits, not born again once it died (libretrv_world::live_plants).
 #   heights   the cells it stands in, least and past the most (the two-level biome's levels).
 #   group     a plant standing in groups of this many, least and most, within `reach` blocks of the first.
 # `layers`: `place` top (on the ground, or on the canopy where the zone's ground has one), canopy (on the canopy
@@ -54,7 +57,7 @@ plants:
   harvesting/buoy_flux: {entity: true}
   harvesting/buoy_shell: {entity: true}
   harvesting/buoy_glim: {entity: true}
-  gameplay/bombplant/bombplant: {entity: true}   # FACT the prefab; OBSERVED its WORLD_SPAWN_ENTITY in the Everdark (c1101b)
+  gameplay/bombplant/bombplant: {entity: true, live: true}   # FACT the prefab and its chain (a radius-3 pulse, the bomb, the blast); OBSERVED 125 full WORLD_SPAWN_ENTITY of it in the Everdark, none placed (c1101b); its hits OWNER 2026-12-15
 layers:
   # OBSERVED: mushrooms 1.2 to 2.3 per 1,000 floors by path, moon bulbs 0.03 to 0.16; not spaced (the least 1).
   caves01_harvesting:

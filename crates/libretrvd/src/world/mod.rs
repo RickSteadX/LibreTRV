@@ -487,22 +487,16 @@ impl WorldManager {
                     | WorldKind::Delve
                     | WorldKind::GeodeCave
             );
-        let portal_key = match world.kind {
-            WorldKind::GeodeHub => crate::protocol::GEODE_PORTAL_KEY.to_owned(),
-            // A delve's transfer names its enter key (OBSERVED `geode_delve`), whatever entry it
-            // holds before `crate::world::host::delves::install` gives it its own.
-            WorldKind::Delve => crate::world::host::delves::data().world.enter_key.clone(),
-            // A cave's transfer names its cave (OBSERVED `geode_cave_a|b|c`).
-            WorldKind::GeodeCave => libretrv_world::geode::Cave::letter_of(&world.name)
-                .and_then(|letter| host::geode::entry::data().cave(letter))
-                .map(|row| row.key.clone())
-                .unwrap_or_default(),
-            _ => entry
+        // The world identity table's (`host::identity`): a delve's its enter key (OBSERVED
+        // `geode_delve`), whatever entry it holds before `crate::world::host::delves::install`
+        // gives it its own, a cave's its cave's (OBSERVED `geode_cave_a|b|c`); else its entry's.
+        let portal_key = host::world_identity(&world, None).place.unwrap_or_else(|| {
+            entry
                 .descriptor()
                 .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
                 .map(|definition| definition.scenario_name)
-                .unwrap_or_default(),
-        };
+                .unwrap_or_default()
+        });
         let instance = Arc::new(Instance {
             world,
             slot,

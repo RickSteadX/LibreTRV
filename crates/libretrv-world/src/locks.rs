@@ -167,13 +167,17 @@ impl VaultKit {
     }
 }
 
-/// The items a vault's lock takes at any difficulty: its prefab's key and the tower data's.
+/// The items a vault's lock takes at any difficulty: its prefab's key, the tower data's and the
+/// Everdark Vault's ([`Instance::lock_invasion_vault`]). trvd's world host takes an interaction
+/// naming one of these for a key's use, and no other.
 pub(crate) fn keys(content: &WorldContent) -> Vec<String> {
     let vault = content.prefabs.get(content.data.prop_prefab(Prop::Vault));
     let own = vault
         .into_iter()
         .flat_map(|vault| vault.keys.iter().cloned());
+    let everdark = crate::worlds::Everdark::builtin().colosseum.lock.iter();
     own.chain(TowerData::builtin().keys.iter().cloned())
+        .chain(everdark.map(|key| key.key.clone()))
         .collect()
 }
 

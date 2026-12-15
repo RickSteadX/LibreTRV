@@ -251,8 +251,8 @@ pub(crate) use progression::{
 };
 pub use quests::{
     ASSAULT_SHAPE, Assaulted, HEART_QUEST_SHAPE, QUEST_COMPLETE_LINE, WORLD_QUESTS, heart_change,
-    heart_spawn, kill_end, kill_shape, kill_spawn, prism_lifetime, quest_change, quest_spawn,
-    world_quests_done,
+    heart_spawn, invasion_change, kill_end, kill_shape, kill_spawn, prism_lifetime, quest_change,
+    quest_spawn, world_quests_done,
 };
 pub(crate) use social::{
     DENIED_LIGHT, DENIED_NOT_FOUND, DENIED_POWER_RANK, DENIED_RESTRICTED, FRIEND_ALREADY,
@@ -293,10 +293,10 @@ pub use travel::{
 pub(crate) use visibility::visibility_update;
 pub use world_clock::{WORLD_DAY_SECONDS, WorldTime, with_world_time, world_clock};
 pub use world_data::{
-    ADVENTURE_DISPLAY, ADVENTURE_MODE, INVADER_CLASS, NO_ZONE_LEVEL, PINNACLE_BIOME,
-    PINNACLE_MUSIC, PLAYER_EFFECTS_CLASS, RUN_SCENARIO, SCENARIO_CLASS, SKY_DISPLAY, SKY_RESPAWN,
-    SKY_SCENARIO, Scenario, TOWER_DISPLAY, TUTORIAL_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS,
-    WorldDefinition, ZONE_CLASS, Zone, world_data,
+    ADVENTURE_DISPLAY, ADVENTURE_MODE, INVADER_CLASS, LOBBY_SCENARIO, NO_ZONE_LEVEL,
+    PINNACLE_BIOME, PINNACLE_MUSIC, PLAYER_EFFECTS_CLASS, RUN_SCENARIO, SCENARIO_CLASS,
+    SKY_DISPLAY, SKY_RESPAWN, SKY_SCENARIO, Scenario, TOWER_DISPLAY, TUTORIAL_DISPLAY, TWO_LEVELS,
+    WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone, portal_key, world_data,
 };
 pub use world_log::{
     HISTORY_LENGTH, LogEntry, WORLD_LOG_COMPONENT, favourite_added, favourite_removed, filetime,

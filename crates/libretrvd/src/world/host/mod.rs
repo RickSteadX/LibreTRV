@@ -125,6 +125,7 @@ use crate::world::walker::Walker;
 mod admin;
 mod adventures;
 mod badges;
+mod bag;
 mod barbershop;
 mod battle;
 mod boards;
@@ -133,6 +134,7 @@ mod calendar;
 mod carry;
 mod challenges;
 mod chaos_factor;
+mod identity;
 pub(crate) use barbershop::HeadEdit;
 pub(crate) use challenges::ChallengeRefusal;
 mod claims;
@@ -187,6 +189,7 @@ mod prefs;
 mod progress;
 mod progression;
 mod pvp;
+mod quest_ledger;
 mod referrals;
 pub(crate) use pvp::{MatchSetup, OpenMatch, PvpRefusal};
 mod renames;
@@ -214,11 +217,13 @@ pub(crate) use admin::{
     ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
     Whereabouts, WorldSwitch,
 };
+pub(crate) use bag::BagCause;
 pub(crate) use broadcasts::{PhoneRefusal, PhoneUse, TOO_SPAMMY_KEY};
 pub(crate) use deconstruct::{Deconstruct, Operation};
 use encode::Via;
 pub(crate) use encode::class_switch_update;
 pub(crate) use forge::UpgradeItem;
+pub(crate) use identity::world_identity;
 pub(crate) use mapdata::MapStream;
 use mapdata::teleport_of;
 pub(crate) use market::Sold;
@@ -1196,11 +1201,9 @@ struct Member {
     /// Its hourly challenges (`challenges::CHALLENGES_KEY`), as its own 0x250 holds them; `None`
     /// when the stored ones did not read, its player then taking no part.
     challenger: Option<challenges::Challenger>,
-    /// Its adventures (`adventures::ADVENTURES_KEY`), as its own 0x23A holds them; `None` when the
-    /// stored ones did not read, its player then taking none.
-    adventurer: Option<libretrv_world::adventures::Adventurer>,
-    /// Whether play moved its adventures since they were last written.
-    adventures_moved: bool,
+    /// Its quest record and its owner (`quest_ledger`), as its own 0x23A holds it; `None` when
+    /// the store could not be read, its player then taking none.
+    quests: Option<quest_ledger::QuestLedger>,
     /// Whether it came back after Welcome Back's absence and is put on its effect once in play
     /// (`welcome_back`).
     welcome_due: bool,
@@ -1459,9 +1462,9 @@ pub(crate) struct WorldHost {
     /// Whether every player counts as opted in to the e-mails (`world.email_opt_in`), which its
     /// `emailoptinstatus` objectives read (`adventures`).
     pub(crate) email_opt_in: bool,
-    /// The items the claims of a completion under way put in its player's bag, which it counts
-    /// toward the record it holds itself ([`WorldHost::items_acquired`]); `None` outside one.
-    acquiring: Option<Vec<(String, u32)>>,
+    /// The quest records of players who left that a leave could not write, by account
+    /// (`quest_ledger`): written at each flush, handed over with the account's seat (`unsaved`).
+    quests_due: BTreeMap<AccountId, libretrv_world::adventures::Adventurer>,
     rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
     prunes_boards: bool,
     /// The contests it lists and pays and since when they pay, `None` while they are off
@@ -1511,6 +1514,8 @@ pub(crate) struct WorldHost {
     /// The yearly events whose daily adventures the players and the hub here were last shown
     /// (`adventures`).
     events_shown: adventures::EventsShown,
+    /// What the givers were last told offering (`adventures`).
+    givers_told: adventures::GiversTold,
     /// How far each Geode cave's events were read (`adventures`, G12).
     caves_read: adventures::CavesRead,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
@@ -2070,7 +2075,7 @@ impl WorldHost {
             shed_on_rest: false,
             snap_back: false,
             email_opt_in: false,
-            acquiring: None,
+            quests_due: BTreeMap::new(),
             rankings: HashMap::new(),
             prunes_boards: false,
             contests: None,
@@ -2096,6 +2101,7 @@ impl WorldHost {
             pvp_open: Arc::default(),
             pvp_portal: None,
             events_shown: adventures::EventsShown::default(),
+            givers_told: adventures::GiversTold::default(),
             caves_read: adventures::CavesRead::default(),
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
@@ -2486,7 +2492,6 @@ impl WorldHost {
             self.clocks.entry(join.world).or_insert(clock);
         }
         let challenger = self.challenger_at_join(store, join.account, join.world, mastery.level);
-        let adventurer = self.adventurer_at_join(store, join.account);
         let welcome_due = self.welcome_seen(store, join.account);
         let now = Instant::now();
         self.by_entity.insert(join.entity, join.session);
@@ -2564,8 +2569,7 @@ impl WorldHost {
                 rested,
                 tomes,
                 challenger,
-                adventurer,
-                adventures_moved: false,
+                quests: None,
                 welcome_due,
                 walk: None,
                 new_player,
@@ -2590,6 +2594,8 @@ impl WorldHost {
                 moves: motion::MoveCheck::default(),
             },
         );
+        // Its quest record, read and repaired at its standing now, which the entry shows.
+        self.quests_at_join(store, join.session);
         self.keep_look(join.session);
         self.count_login_day(store, join.session, now);
         // The day's 24-hour adventure and its crystal, which the entry shows (`adventures`).
@@ -3225,9 +3231,10 @@ impl WorldHost {
             None => chest,
         };
         let logged = self.chest_log(store, session, chest, &request);
-        let events = self
-            .registry
-            .chest_move(store, session, chest, request, now)?;
+        // What goes into a chest or comes out of it is no play (`bag`).
+        let events = self.moved_by(BagCause::Moved, |host| {
+            (host.registry).chest_move(store, session, chest, request, now)
+        })?;
         self.route(events, None);
         self.chest_logged(logged);
         Ok(())
@@ -3628,9 +3635,10 @@ impl WorldHost {
         let unix_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let events = self
-            .registry
-            .inventory_request(session, request, now, unix_secs)?;
+        // The inventory's own moves and trashes use nothing (`bag`).
+        let events = self.moved_by(BagCause::Moved, |host| {
+            (host.registry).inventory_request(session, request, now, unix_secs)
+        })?;
         self.route(events, None);
         self.follow_food(session);
         Ok(())
@@ -3666,9 +3674,6 @@ impl WorldHost {
             EquipRequest::Unequip => self.registry.unequip(session, slot)?,
             EquipRequest::Remove => self.registry.unequip_and_remove(session, slot)?,
         };
-        if request == EquipRequest::Equip {
-            self.equipped_objectives(session, &events);
-        }
         let Some(kept) = self.repick(session) else {
             self.route(events, None);
             self.follow_weapon(store, session, weapon);
@@ -4127,8 +4132,7 @@ impl WorldHost {
         let at = (now, self.registry.wall_ms(now));
         tally::write(store, left.into_iter().collect(), at);
         self.write_progress(store, Some(member.account));
-        let (adventurer, moved) = (member.adventurer.as_ref(), member.adventures_moved);
-        self.keep_adventures_at_leave(store, member.account, adventurer, moved);
+        self.quests_at_leave(store, member.account, member.quests.take());
         self.keep_crafting_at_leave(store, session, member.account);
         match self.registry.leave(store, session) {
             Ok(departure) => {
@@ -4411,6 +4415,7 @@ impl WorldHost {
         }
         self.world_entered(session);
         self.tell_stores(session);
+        self.tell_givers(session);
         self.gate_entry(session);
         self.club_hq_entered(session);
     }
@@ -5409,7 +5414,11 @@ impl WorldHost {
         self.tend_gateways(store, now);
         self.count_acts(store);
         self.collect_companions(store);
+        // What reached or left the bags in the tick (a drop credited, a craft's results) moves
+        // the objectives before they are followed (`bag`).
+        self.bag_moved(BagCause::Play);
         self.follow_adventures(store);
+        self.follow_givers();
         self.heroes_leave(store, now);
         self.new_login_days(store, now);
         self.pay_badges(store);
@@ -5428,7 +5437,8 @@ impl WorldHost {
         self.follow_club_hq(store, now);
         upgrades::follow(self, store, now);
         timed_loot::follow(self, store, now);
-        let decayed = self.registry.decay(now);
+        // An item its clock took is no use of it (`bag`).
+        let decayed = self.moved_by(BagCause::Moved, |host| host.registry.decay(now));
         // A food used up by its clock is worn no more.
         let changed: BTreeSet<SessionId> = decayed.iter().map(|out| out.to).collect();
         self.route(decayed, None);
@@ -5498,7 +5508,10 @@ impl WorldHost {
 
     /// Whether anything waits for [`WorldHost::flush_due`].
     pub(crate) fn unsaved(&self) -> bool {
-        !self.members.is_empty() || self.registry.unsaved() || !self.progress_due.is_empty()
+        !self.members.is_empty()
+            || self.registry.unsaved()
+            || !self.progress_due.is_empty()
+            || !self.quests_due.is_empty()
     }
 
     /// The times of the thinks' phases so far.
@@ -6335,10 +6348,7 @@ impl WorldHost {
         let bar = crate::world::content::COLLECTION_KINDS.iter();
         if let Some(of) = bar.into_iter().find(|of| of.kind == kind) {
             let slot = i64::try_from(of.slot_type).unwrap_or(-1);
-            self.adventure_event(
-                session,
-                &libretrv_world::adventures::Event::Equipped { slot },
-            );
+            self.slots_bound(session, &[(slot, 0)]);
         }
         Ok(())
     }
@@ -8100,6 +8110,29 @@ impl WorldHost {
             }
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
+            }
+            // A binding told to its own player moves its `equipped` objectives, whatever request
+            // made it (`golden_thread`).
+            let own =
+                |player: &EntityId| self.members.get(&to).is_some_and(|m| m.entity == *player);
+            match &event {
+                WorldEvent::EquipmentChanged {
+                    player, bindings, ..
+                } if own(player) => {
+                    let bindings = bindings.clone();
+                    self.slots_bound(to, &bindings);
+                }
+                WorldEvent::Loadout(libretrv_world::geode::loadout::LoadoutEvent::Bound {
+                    player,
+                    bindings,
+                    ..
+                }) if own(player) => {
+                    let bindings: Vec<(i64, i64)> = (bindings.iter())
+                        .filter_map(|&(slot, global)| Some((i64::try_from(slot).ok()?, global)))
+                        .collect();
+                    self.slots_bound(to, &bindings);
+                }
+                _ => {}
             }
             // Its connection keeps the player's rides to it (`actions`).
             if let WorldEvent::RideBlocked { on, .. } = event

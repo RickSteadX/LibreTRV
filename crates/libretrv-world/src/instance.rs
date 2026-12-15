@@ -655,6 +655,8 @@ pub struct Instance {
     pub(crate) set_bodies: crate::minigame::SetBodies,
     /// When the mobs next meet the players' spikes ([`crate::traps`]).
     pub(crate) mob_spikes: crate::traps::MobSpikes,
+    /// The harvest layers' live entities born and spent ([`crate::live_plants`]).
+    pub(crate) live_plants: crate::live_plants::LivePlants,
     /// The converters' cells that go back, in the order they were put ([`crate::converters`]).
     pub(crate) reverts: Vec<crate::converters::Revert>,
     /// The cells converters of the chosen block lay, for the registry to place
@@ -941,6 +943,7 @@ impl Instance {
             transient: crate::traps::Transient::default(),
             set_bodies: crate::minigame::SetBodies::default(),
             mob_spikes: crate::traps::MobSpikes::default(),
+            live_plants: crate::live_plants::LivePlants::default(),
             reverts: Vec::new(),
             laying: Vec::new(),
             nibble: (0.0, None),
@@ -1239,6 +1242,14 @@ impl Instance {
     /// The spawned mob `entity`, as it was born.
     pub fn mob(&self, entity: EntityId) -> Option<&MobView> {
         self.sim.ents.brain.get(&entity).map(|mind| &mind.view)
+    }
+
+    /// The prefab of the spawned entity `entity` (a mob, a delve's NPC, an ability's entity), as
+    /// [`libretrv_content::tables::prefab_key`] names it; `None` for none spawned.
+    #[must_use]
+    pub fn spawned_prefab(&self, entity: EntityId) -> Option<&str> {
+        let spawned = self.sim.ents.spawned.get(&entity)?;
+        (!spawned.prefab.is_empty()).then_some(spawned.prefab.as_str())
     }
 
     /// Number of spawned mobs, a dead one counting until it goes.
@@ -2640,6 +2651,28 @@ impl Instance {
         Outgoing::each(shown, &WorldEvent::BlocksChanged(vec![change])).collect()
     }
 
+    /// Shows `cell` on `pos` in place of the world's block, as a placed object's cell is shown, or
+    /// the world's block again for `None`: to every player present that holds its column now (the
+    /// change's block is the world's, air, as [`Instance::add_object`] sends it), in the column for
+    /// those who come later. The Shadow Colosseum's skull's cell ([`crate::invasions`]).
+    pub(crate) fn set_anchor(&mut self, pos: BlockPos, cell: Option<Cell>) -> Vec<Outgoing> {
+        let before = match cell {
+            Some(cell) => self.anchors.insert(pos, cell),
+            None => self.anchors.remove(&pos),
+        };
+        if before == cell {
+            return Vec::new();
+        }
+        let shown: Vec<SessionId> = (self.sessions())
+            .filter(|&session| self.has_column(session, pos))
+            .collect();
+        let change = BlockChange {
+            pos,
+            block: Block::Air,
+        };
+        Outgoing::each(shown, &WorldEvent::BlocksChanged(vec![change])).collect()
+    }
+
     /// Gives the placed object `id` its cell back for [`Instance::object_at`], after another object
     /// placed on or taken from that cell (crate::club_heroes: a hero stands on its point's cell).
     pub(crate) fn reclaim_cell(&mut self, id: ObjectId) {
@@ -2765,7 +2798,8 @@ impl Instance {
     /// [`WorldEvent::ObjectPlaced`] for the player of `session` of the objects the harvest layers
     /// show in the map columns at `origins` (crate::adventure::harvest): each wild plant's
     /// interactive and each harvesting entity whose cell no edit changed, its entity id its cell's
-    /// own ([`crate::adventure::harvest::wild_entity`]).
+    /// own ([`crate::adventure::harvest::wild_entity`]); a live one is the ability engine's
+    /// ([`crate::live_plants`]).
     fn show_harvest_in(&self, session: SessionId, origins: &[[i32; 2]]) -> Vec<Outgoing> {
         let Some(ground) = self.adventure_ground() else {
             return Vec::new();
@@ -2775,7 +2809,7 @@ impl Instance {
             .flat_map(|&origin| ground.harvest_objects(origin));
         let standing = objects.filter(|object| {
             let [x, y, z] = object.cell;
-            self.edits.get(BlockPos::new(x, y, z)).is_none()
+            !object.live && self.edits.get(BlockPos::new(x, y, z)).is_none()
         });
         let shown = |object: crate::adventure::harvest::HarvestObject| {
             Outgoing::new(session, WorldEvent::ObjectPlaced(harvest_view(&object)))
@@ -3524,7 +3558,8 @@ impl Instance {
         dungeon: &crate::dungeons::PlacedDungeon,
     ) -> crate::dungeon_runs::PortalPlan {
         if let Some(ground) = self.adventure_ground() {
-            return ground.dungeon_portals(dungeon).as_ref().clone();
+            let plan = ground.dungeon_portals(dungeon).as_ref().clone();
+            return self.standing_plan(plan, dungeon);
         }
         let pads = self.pads();
         let runs = pads
@@ -3535,6 +3570,38 @@ impl Instance {
             Some((_, run)) => run.portals.clone(),
             None => crate::dungeon_runs::PortalPlan::official(dungeon),
         }
+    }
+
+    /// `plan`, the portals of `dungeon`, or the exe's alone where one of ours, or the place it
+    /// takes a player, leaves no room to stand in the world's cells as a player is shown them: the
+    /// cell under it holds a block and its own and the one above it none
+    /// ([`crate::dungeon_runs::PortalPlan`]).
+    fn standing_plan(
+        &self,
+        plan: crate::dungeon_runs::PortalPlan,
+        dungeon: &crate::dungeons::PlacedDungeon,
+    ) -> crate::dungeon_runs::PortalPlan {
+        use crate::dungeon_runs::{Portal, PortalPlan};
+        let official = PortalPlan::official(dungeon);
+        let open = self.is_open();
+        let solid = |x, y, z| {
+            let cell = self.cell_at(BlockPos::new(x, y, z), open);
+            cell.is_some_and(|cell| cell.is_solid())
+        };
+        let stands = |at: [f32; 3]| {
+            let [x, y, z] = at.map(|v| v.floor() as i32);
+            solid(x, y - 1, z) && !solid(x, y, z) && !solid(x, y + 1, z)
+        };
+        let theirs = |portal: &Portal, list: &[Portal]| list.iter().any(|p| p.at == portal.at);
+        let quest = (plan.quest.iter()).filter(|portal| !theirs(portal, &official.quest));
+        let teleporters = plan.teleporters.iter();
+        let teleporters = teleporters.filter(|portal| !theirs(portal, &official.teleporters));
+        let mut ours = quest.chain(teleporters);
+        if ours.all(|portal| stands(portal.at) && stands(portal.to)) {
+            return plan;
+        }
+        warn!(world = %self.id(), kit = %dungeon.kit.name, "a portal of ours stands in blocks; the dungeon keeps the exe's");
+        official
     }
 
     /// The quest portals of the dungeons cleared stand again as their clears stood them
@@ -3863,6 +3930,11 @@ impl Instance {
         };
         let mut raised: Vec<EntityId> = totems.iter().map(|totem| totem.prop).collect();
         raised.extend(heart.as_ref().map(|heart| heart.quest.trigger));
+        // The Colosseum's skull stands on its own cell, shown before it (crate::invasions).
+        let anchored: Vec<([i32; 3], EntityId)> = (totems.iter())
+            .filter(|totem| totem.skulls.invasion.is_some())
+            .map(|totem| (totem.at, totem.prop))
+            .collect();
         self.runs.runs.insert(
             origin,
             Run {
@@ -3884,6 +3956,9 @@ impl Instance {
         for prop in raised {
             shown.extend(self.shown_with_quest(prop));
         }
+        let anchored: Vec<Outgoing> = (anchored.into_iter())
+            .flat_map(|(at, skull)| self.stand_skull_cell(at, Some(skull)))
+            .collect();
         // Activated a moment after their births, as `!spawn`'s are (OBSERVED 40 ms).
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         self.runs
@@ -3892,6 +3967,7 @@ impl Instance {
         let mut events: Vec<Outgoing> = (born.iter())
             .flat_map(|view| self.birth_told(view, now))
             .collect();
+        events.extend(anchored);
         events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         events.extend(quests);
         events.extend(self.clear_traps(&unborn));
@@ -4665,11 +4741,18 @@ impl Instance {
             .iter()
             .filter(|totem| run.room.is_none() && totem.wave.is_some());
         let waiting = waiting.flat_map(|totem| {
-            let event = crate::skulls::changed(totem, crate::skulls::Stage::Waiting);
+            let event = crate::skulls::waiting(totem);
             self.column_told(totem.at, &event)
         });
         let mut events: Vec<Outgoing> = waiting.collect();
         events.extend(gone.iter().flat_map(|event| self.to_all(event)));
+        let anchored = run
+            .totems
+            .iter()
+            .filter(|totem| totem.skulls.invasion.is_some());
+        for totem in anchored {
+            events.extend(self.stand_skull_cell(totem.at, None));
+        }
         events
     }
 
@@ -5008,6 +5091,11 @@ impl Instance {
             .map(|(id, position)| (ents.brain[id].view.kind.as_str(), *position))
             .collect();
         trace!(session = %session, ?strike, ?at, ?near, "a strike's reach");
+        // And the world's bodies a player's hit takes as a mob (a live plant, crate::live_plants).
+        let bodies = (ents.sided.keys())
+            .filter(|id| ents.owner.get(id) == Some(&NO_CASTER) && self.sim.is_body(**id))
+            .filter_map(|&id| Some((id, ents.place.get(&id)?.at)));
+        let mobs: Vec<(EntityId, [f32; 3])> = mobs.into_iter().chain(bodies).collect();
         // In a PvP world, the other players in play the attacker sees are targets too: alive,
         // and done loading the world (`Player::loading`).
         let players: Vec<(EntityId, [f32; 3])> = if self.sim.pvp {
@@ -5205,6 +5293,7 @@ impl Instance {
         events.extend(sim.run_spawns(&blocks, caught, now));
         // The traps' shots, swept at their births over where the mobs stand (crate::traps).
         events.extend(self.tick_traps(now));
+        events.extend(crate::live_plants::tick(self, now));
         let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.flights(&blocks, now));
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).

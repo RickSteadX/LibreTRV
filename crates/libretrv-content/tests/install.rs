@@ -1296,11 +1296,9 @@ fn activities_read_the_adventures_limits_and_givers() {
         .values()
         .filter(|a| a.file == "npc_adventures")
     {
-        let own: Vec<u8> = activity
-            .objective
-            .own
-            .iter()
-            .flat_map(|(_, b)| b.clone())
+        // Its own sections as the file writes them, each closed by END.
+        let own: Vec<u8> = (activity.objective.own.iter())
+            .flat_map(|section| section.iter().flat_map(|(_, b)| b.clone()).chain([0x1e]))
             .collect();
         assert!(file.windows(own.len()).any(|w| w == own), "{}", activity.id);
     }

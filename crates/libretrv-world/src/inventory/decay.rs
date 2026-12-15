@@ -156,7 +156,7 @@ impl Inventory {
             return InventoryUpdate::default();
         }
         let mut touched = Touched::of(self);
-        for (&kind, container) in &mut self.containers {
+        for (&kind, container) in self.containers.iter_mut() {
             if kind == ContainerKind::Deleted {
                 continue;
             }
@@ -240,7 +240,7 @@ impl Inventory {
                     .is_some_and(|def| def.decay.iter().any(ended))
         };
         let mut touched = Touched::of(self);
-        for (&kind, container) in &mut self.containers {
+        for (&kind, container) in self.containers.iter_mut() {
             if kind == ContainerKind::Deleted {
                 continue;
             }

@@ -127,6 +127,54 @@ fn a_hex_draws_its_rows_sites_density_times() {
     assert!(sites.iter().all(|&n| n <= 6));
 }
 
+/// Luminopolis' kami outposts (G6) stand in the Luminopolis zones of the worlds that hold them
+/// and in no Data Spires zone of the same biome: a row's `lists` keeps them to its zones.
+#[test]
+fn the_kami_outposts_stand_in_luminopolis_alone() {
+    // A Neon City lair by its name's word (kits.yaml `name_words`).
+    let rooms = made_up_kits_named(&["luminopolis"]);
+    let row = &Data::builtin().dungeon_row(Biome::NeonCity);
+    // Each its own design, its plug moved off the lair's (`Kits::join`).
+    let outposts = row.outposts.iter().map(|outpost| {
+        let mut kit = Kit::clone(&rooms.list()[0]);
+        let shape = PieceShape::clone(&kit.pieces[0].shape);
+        let plug = libretrv_content::dungeon::Joint {
+            pos: [0, 2, 0],
+            ..shape.plug
+        };
+        kit.pieces[0].shape = Arc::new(PieceShape { plug, ..shape });
+        (outpost.kit.clone(), kit, Biome::NeonCity)
+    });
+    let outposts = Kits::outposts(outposts.collect(), Arc::clone(rooms.source()));
+    let (mut lumino, mut kami, mut spires) = (0, 0, 0);
+    for tier in [12, 15] {
+        let kits = rooms.clone().join(outposts.clone());
+        let g = ground(tier, 0x5eed).with_dungeons(kits);
+        for hex in (0..=MAP_RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
+            let Some(zone) = g.zone_of(hex).map(|zone| &g.recipe().zones[zone]) else {
+                continue;
+            };
+            let list = zone
+                .official
+                .map_or("", |official| official.dungeon_list.as_str());
+            let luminopolis = list.ends_with("dungeonlist_neoncity_luminopolis");
+            lumino += usize::from(luminopolis);
+            spires += usize::from(zone.biome == Biome::NeonCity && !luminopolis);
+            for dungeon in g.dungeons_of(hex).iter() {
+                if dungeon.class == KitClass::Outpost {
+                    assert!(luminopolis, "{hex:?}: {} in {list}", dungeon.kit.name);
+                    kami += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        lumino >= 10 && spires >= 1,
+        "{lumino} Luminopolis, {spires} other"
+    );
+    assert!(kami >= 2, "{kami} kami outposts in {lumino} hexes");
+}
+
 #[test]
 fn an_uplands_hex_stands_its_shroom_outposts_on_their_levels() {
     // The made-up room as the giantlands' lair and as its two outposts, the outposts' plug two

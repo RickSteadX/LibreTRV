@@ -38,8 +38,8 @@ pub struct NpcBrains {
 }
 
 impl NpcBrains {
-    /// Reads the brain class of every creature of [`CREATURE_PREFABS`]; empty where the install
-    /// has none.
+    /// Reads the brain class of every creature the install files in `npc/` and
+    /// `placeable/block/npc/` (module docs); empty where the install has none.
     ///
     /// # Errors
     ///

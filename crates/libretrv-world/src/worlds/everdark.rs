@@ -108,8 +108,6 @@ struct Zone {
     f22: i32,
     #[serde(default)]
     f26: f32,
-    #[serde(default)]
-    outpost: Option<String>,
     #[serde(rename = "src")]
     _src: String,
 }
@@ -137,8 +135,9 @@ pub struct Colosseum {
     pub every_ms: u64,
     /// From a warning to its invader's birth, in ms.
     pub warning_ms: u64,
-    /// How far around the skull a point is warned of, in blocks.
-    pub reach: i32,
+    /// Where on its arena's circle the points warned of lie: this share of the arena's radius
+    /// from its centre, the skull ([`crate::invasions`]).
+    pub ring: f32,
     /// The Darknik Warbot.
     pub golem: String,
     /// How many golems must die.
@@ -259,6 +258,8 @@ impl Everdark {
             if !fits || !zone.biome.is_everdark() {
                 return Err(refuse(format!("{}: its role, place or biome", zone.key)));
             }
+            super::official::listed(&zone.dungeons)
+                .map_err(|why| refuse(format!("{}: {why}", zone.key)))?;
             let official = OfficialZone {
                 key: zone.key,
                 path: zone.path,
@@ -276,7 +277,6 @@ impl Everdark {
                 player_effects: Vec::new(),
                 sub_biomes: zone.sub_biomes,
                 f21: zone.f21,
-                outpost_word: zone.outpost,
             };
             zones.push((official, ZoneRule::new(placement, a, b), role));
         }
@@ -443,6 +443,28 @@ mod tests {
                 .count()
         };
         assert!(spikes(&by_zone[0]) > 0 && spikes(&by_zone[1]) > 0 && spikes(&by_zone[2]) == 0);
+        // Each a model cell the client draws from the empty block entity on it, of light 11
+        // (OBSERVED: 6,379 of 6,379 with the record; FACT the chunk reader draws from it).
+        let mut drawn = 0;
+        for &[x, z] in by_zone[0].iter().chain(&by_zone[1]) {
+            let (top, .., over) = column(&[x, z]);
+            if over.kind != 150 || drawn == 40 {
+                continue;
+            }
+            assert_eq!((over.data, over.light), (1 | 1 << 29, 11), "{x} {z}");
+            let origin = [x & !15, z & !15];
+            let k = usize::try_from((top + 1) / 16).unwrap();
+            let records = ground.column(origin).unwrap().records(k).unwrap();
+            let local = [x - origin[0], (top + 1) % 16, z - origin[1]];
+            let record = (records.block_entities.iter()).find(|record| record.pos == local);
+            assert_eq!(
+                record.map(|record| &record.body[..]),
+                Some(&crate::adventure::PLANT_BODY[..]),
+                "{x} {z}"
+            );
+            drawn += 1;
+        }
+        assert_eq!(drawn, 40);
         // Bombplants on shadow_01 alone (OBSERVED: none in the start biome or the sea).
         let bombplants = |zone: usize| {
             let origins: std::collections::BTreeSet<[i32; 2]> = by_zone[zone]

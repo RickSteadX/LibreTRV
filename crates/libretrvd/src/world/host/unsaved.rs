@@ -1,8 +1,8 @@
 //! What a leave's writes left unsaved goes with the account's seat to the store thread's host
 //! (`crate::world_threads`).
 //!
-//! A leave writes the player's inventory changes and class progress; a write that fails keeps
-//! them pending. Left on the world's thread, they would be retried there after the player joined
+//! A leave writes the player's inventory changes, class progress and quest record
+//! (`quest_ledger`); a write that fails keeps them pending. Left on the world's thread, they would be retried there after the player joined
 //! another world on another thread: the new world would load the store's older rows, and the
 //! retry would later write the old rows over the new world's. So once the player has left a world
 //! for good, its world hands what is still unsaved over ([`WorldHost::hand_over`]) to the store
@@ -24,6 +24,8 @@ pub(crate) struct Unsaved {
     items: Option<UnsavedItems>,
     /// Class progress by class wire number.
     progress: Vec<(u32, Progress)>,
+    /// Its quest record (`quest_ledger`).
+    quests: Option<libretrv_world::adventures::Adventurer>,
 }
 
 impl WorldHost {
@@ -39,10 +41,12 @@ impl WorldHost {
             .into_iter()
             .filter_map(|class| Some((class, self.progress_due.remove(&(account, class))?)))
             .collect();
-        (items.is_some() || !progress.is_empty()).then_some(Unsaved {
+        let quests = self.quests_due.remove(&account);
+        (items.is_some() || !progress.is_empty() || quests.is_some()).then_some(Unsaved {
             account,
             items,
             progress,
+            quests,
         })
     }
 
@@ -56,10 +60,14 @@ impl WorldHost {
         for (class, progress) in unsaved.progress {
             self.progress_due.insert((account, class), progress);
         }
+        if let Some(quests) = unsaved.quests {
+            self.quests_due.insert(account, quests);
+        }
         if let Err(error) = self.registry.write_items(store, account) {
             warn!(%account, %error, "a player's inventory is still not stored; it waits out of the worlds");
         }
         self.write_progress(store, Some(account));
+        self.checkpoint_quests(store, None);
         match seat {
             Some(seat) if self.holds_unsaved(account) => {
                 self.held_seats.insert(account, seat);
@@ -79,7 +87,7 @@ impl WorldHost {
         }
     }
 
-    /// Forgets every change of `account` not yet written, inventory and class progress, and
+    /// Forgets every change of `account` not yet written, inventory, class progress and quests, and
     /// gives back its seat if this host held it: before an admin resets its profile, which they
     /// must not outlive. Returns whether there were any.
     pub(crate) fn discard_unsaved(&mut self, account: AccountId) -> bool {
@@ -88,13 +96,16 @@ impl WorldHost {
         for class in &classes {
             self.progress_due.remove(&(account, *class));
         }
+        let quests = self.quests_due.remove(&account).is_some();
         self.held_seats.remove(&account);
-        items || !classes.is_empty()
+        items || !classes.is_empty() || quests
     }
 
     /// Whether any of `account`'s changes waits for the store.
     fn holds_unsaved(&self, account: AccountId) -> bool {
-        self.registry.holds_unsaved_items(account) || self.pending_classes(account).next().is_some()
+        self.registry.holds_unsaved_items(account)
+            || self.pending_classes(account).next().is_some()
+            || self.quests_due.contains_key(&account)
     }
 
     /// The classes of `account` whose progress waits for the store, by wire number.

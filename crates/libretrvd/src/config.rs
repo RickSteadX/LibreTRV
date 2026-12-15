@@ -416,7 +416,9 @@ pub struct WorldConfig {
     /// it reaches the hub, it picks its starter class there (not `starter_class`), and an account
     /// on the new-account start does not hold what the tutorial gives (the starter horse, the
     /// starter minecart and the basic fishing pole, which every other player owns) until play
-    /// gives it. Needs `new_account_start`. Off by default.
+    /// gives it. Needs `new_account_start` and `dungeon_archive`, whose spawn pads stand the
+    /// tutorial's village, Qubeslys and outposts: trvd refuses to start without either. Off by
+    /// default.
     #[serde(default)]
     pub tutorial: bool,
     /// A cornerstone file (`trv-cornerstone/1`; the new-account capture's starter hut is its
@@ -1703,6 +1705,22 @@ impl Config {
                 _ => {}
             }
         }
+        // The tutorial is the new-account start's first world, and every step of it after the
+        // first needs a target the archive's spawn pads stand (walk D3).
+        if world.tutorial && !world.new_account_start {
+            issues.push(
+                "world.tutorial",
+                "needs world.new_account_start: true: the tutorial is the new-account start's",
+            );
+        }
+        if world.tutorial && world.dungeon_archive.is_none() {
+            issues.push(
+                "world.tutorial",
+                "needs world.dungeon_archive: the tutorial world's village, Qubeslys and outposts \
+                 are the archive's spawn pads, and without them a new account stays at its second \
+                 step",
+            );
+        }
         if !(1..=9).contains(&world.column_deflate_level) {
             issues.push(
                 "world.column_deflate_level",
@@ -2310,6 +2328,11 @@ admin:
             (world("base_stats: ''"), &["world.base_stats"]),
             (world("dungeons: ''"), &["world.dungeons"]),
             (world("dungeon_archive: ''"), &["world.dungeon_archive"]),
+            (world("tutorial: true"), &["world.tutorial"]),
+            (
+                world("tutorial: true\n  dungeon_archive: /srv/poi\n  new_account_start: false"),
+                &["world.tutorial"],
+            ),
             (world("live_events: [christmas]"), &["world.live_events"]),
             (
                 MINIMAL.replace("/srv/trv/content/hub.world-shared.jsonl", "''"),

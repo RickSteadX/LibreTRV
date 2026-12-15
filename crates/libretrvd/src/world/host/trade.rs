@@ -294,7 +294,10 @@ impl WorldHost {
         session: SessionId,
         now: Instant,
     ) -> Result<(), TradeRefusal> {
-        let events = self.registry.accept_trade(store, session, now)?;
+        // What a trade moves between the two bags is no play (`bag`).
+        let events = self.moved_by(super::BagCause::Moved, |host| {
+            host.registry.accept_trade(store, session, now)
+        })?;
         let cause = events.iter().find_map(|out| match out.event {
             WorldEvent::TradeEnded { cause, .. } => cause,
             _ => None,

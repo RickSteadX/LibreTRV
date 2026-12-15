@@ -63,7 +63,7 @@ pub(super) fn content() -> libretrv_world::WorldContent {
             kind: "npckilled".into(),
             count,
             tags: vec!["cavecritter".into()],
-            own: vec![(1, vec![0x10, u8::try_from(count * 2).unwrap()])],
+            own: vec![vec![(1, vec![0x10, u8::try_from(count * 2).unwrap()])]],
             ..Objective::default()
         },
         ..Activity::default()
@@ -84,8 +84,8 @@ pub(super) fn content() -> libretrv_world::WorldContent {
 }
 
 /// A pebble's adventure from its giver to its payout: the giver's interaction stands, the
-/// accept answers f6 op 1, a second accept and another Guild adventure are refused (nothing
-/// answers), the track f9, each tagged kill a step, the met goal completes at the tick with
+/// accept answers f6 op 1, a second accept and another Guild adventure are refused (each with
+/// the client's own text), the track f9, each tagged kill a step, the met goal completes at the tick with
 /// `OnCompletedObjective`, the 350 Adventurine (the auto item left out) and one update of 0x23A and
 /// the claim's receipt, and the next entry shows the completion and the day's count.
 #[test]
@@ -130,7 +130,13 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
     f.host.request_adventure(&mut f.store, session, ID, subject);
     f.host
         .request_adventure(&mut f.store, session, OTHER, subject);
-    assert!(drain(&mut to_alice).is_empty());
+    let line = |key: &str| protocol::keyed_world_line(key, &[]);
+    let not_offered =
+        libretrv_world::adventures::AdventuresData::builtin().refusal_line("NotOffered");
+    assert_eq!(
+        drain(&mut to_alice),
+        [line("$AdventureActive"), protocol::world_line(not_offered)]
+    );
     f.host.track_objective(&mut f.store, session, ID);
     assert_eq!(objectives(&drain(&mut to_alice))[0], {
         let mut body = vec![0x98, 0x01, u8::try_from(ID.len()).unwrap()];
@@ -176,7 +182,7 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
     assert_eq!(inventory.crafting_count(AUTO), 0);
     // Done today: a new accept is refused.
     f.host.request_adventure(&mut f.store, session, ID, subject);
-    assert!(drain(&mut to_alice).is_empty());
+    assert_eq!(drain(&mut to_alice), [line("$DailyActivityCompleted")]);
 
     // A relog: the entry's 0x23A holds the completion beside trvd's own and the Guild's count.
     f.host.leave(&mut f.store, session);
@@ -306,12 +312,12 @@ fn a_tracked_adventure_completed_empties_the_tracker_in_its_completion() {
             })
             .collect();
     assert_eq!(tracked, [Some(String::new())]);
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.tracked.is_empty() && record.reached(ID));
 
     // Untracked, the next day's run of it completes without a word of the tracker.
     let member = f.host.members.get_mut(&session).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     record.completed.clear();
     record.held.clear();
     record.today = vec![0; record.today.len()];
@@ -346,6 +352,8 @@ fn a_completion_says_its_progress_and_a_metric_its_counter_at_the_hold() {
             kind: "npckilled".into(),
             count: 1,
             tags: vec!["cavecritter".into()],
+            // Its own section, as every install npckilled writes one.
+            own: vec![Vec::new()],
             ..Objective::default()
         },
         ..Activity::default()
@@ -358,11 +366,11 @@ fn a_completion_says_its_progress_and_a_metric_its_counter_at_the_hold() {
             kind: "metric".into(),
             metric: Some(metric),
             count: 3,
-            own: vec![
+            own: vec![vec![
                 (0, vec![0x00, 0x0e]),
                 (1, vec![0x10, 0x06]),
                 (2, vec![0x20, 0x01]),
-            ],
+            ]],
             ..Objective::default()
         },
         ..Activity::default()
@@ -500,7 +508,7 @@ fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
     f.host.use_box(&mut f.store, session, item, 7);
     assert!(drain(&mut to_alice).is_empty());
     let member = f.host.members.get(&session).unwrap();
-    assert!(member.adventurer.as_ref().unwrap().held.is_empty());
+    assert!(member.quests.as_ref().unwrap().record().held.is_empty());
     assert_eq!(
         f.host
             .registry()
@@ -544,9 +552,10 @@ fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
         .members
         .get(&session)
         .unwrap()
-        .adventurer
+        .quests
         .as_ref()
-        .unwrap();
+        .unwrap()
+        .record();
     assert!(record.reached(CHALLENGE));
 }
 
@@ -776,7 +785,9 @@ fn a_shrines_npcs_are_born_running_their_brains_and_the_giver_offering_what_it_a
     let other = if offer == ID { OTHER } else { ID };
     f.host
         .request_adventure(&mut f.store, session, other, giver);
-    assert!(drain(&mut to_alice).is_empty());
+    let not_offered =
+        libretrv_world::adventures::AdventuresData::builtin().refusal_line("NotOffered");
+    assert_eq!(drain(&mut to_alice), [protocol::world_line(not_offered)]);
     f.host
         .request_adventure(&mut f.store, session, offer, giver);
     let frames = drain_frames(&mut to_alice);
@@ -1061,7 +1072,7 @@ fn mined_formicite_counts_toward_its_adventure_and_the_completion_counts_too() {
         delta.contains(&(completed as u64, Val::Int(1))),
         "{delta:?}"
     );
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached(FORMICITE));
 }
 
@@ -1148,9 +1159,10 @@ fn during_an_event_its_daily_adventure_is_offered_and_completing_it_pays_its_cla
     let gated = |f: &Fixture| {
         let member = &f.host.members[&session];
         member
-            .adventurer
+            .quests
             .as_ref()
             .unwrap()
+            .record()
             .completed
             .contains_key(GATE)
     };
@@ -1204,6 +1216,135 @@ fn during_an_event_its_daily_adventure_is_offered_and_completing_it_pays_its_cla
     assert!(!gated(&f));
     let instance = f.host.registry().instance(f.hub).unwrap();
     assert!(instance.objects().all(|object| object.path != EVENT_GIVER));
+}
+
+/// The hub's givers as the client is told them once in play and at each turn (QF4, G5, G10): a
+/// giver of a pool shows the offer drawn for its id and its rotation's turn, over the capture's
+/// s1.0, and only that one is taken; at the next turn whose draw differs the tick tells the new
+/// one, and nothing within a turn; a yearly event's giver off its event and a giver of an event
+/// daily no event names stand with an empty s1.0 and refuse their adventure.
+#[test]
+fn a_givers_offer_turns_with_its_rotation_and_one_off_its_event_offers_nothing() {
+    const EVENT_GIVER: &str = "npc/events/2024/december_hub_quest_candy";
+    const EVENT_DAILY: &str = "dec_2024_daily_candy";
+    const LOOSE_GIVER: &str = "npc/events/hub_capybara";
+    const LOOSE_DAILY: &str = "feb_2025_daily_capybara";
+    const ROTATION_MS: i64 = 54_000_000;
+    let spawn_of = |id: u64, prefab: &str| {
+        let mut own = Body::new(0x00).unwrap();
+        own.set_in(0, 0, Val::Str(prefab.into())).unwrap();
+        let mut source = Body::new(0x336).unwrap();
+        source.set_in(1, 0, Val::Str(ID.into())).unwrap();
+        let mut entity = EntityBuilder::new(0x58, i64::try_from(id).unwrap());
+        entity.push(&own).push(&source);
+        wire::WorldSpawnEntity {
+            entity_id: Some(id),
+            entity: entity.assemble().into(),
+            ..wire::WorldSpawnEntity::default()
+        }
+    };
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    for daily in [EVENT_DAILY, LOOSE_DAILY] {
+        let activity = Activity {
+            id: daily.into(),
+            category: libretrv_content::tables::activity_category::AUTO,
+            claim: CLAIM.into(),
+            duration: 64_800.0,
+            ..Activity::default()
+        };
+        book.by_id.insert(daily.into(), activity);
+    }
+    // The pool's giver turns at the outposts' 54,000 s; the others never.
+    let source = |pool: Vec<(String, f32)>, rotation| AdventureSource {
+        pool,
+        rotation,
+        ..AdventureSource::default()
+    };
+    let pool = vec![(ID.into(), 1.0), (OTHER.into(), 1.0)];
+    book.sources.insert(GIVER.into(), source(pool, 54_000.0));
+    for (giver, daily) in [(EVENT_GIVER, EVENT_DAILY), (LOOSE_GIVER, LOOSE_DAILY)] {
+        book.sources
+            .insert(giver.into(), source(vec![(daily.into(), 1.0)], 0.0));
+    }
+    let giver_source = book.sources[GIVER].clone();
+    content.activities = Arc::new(book);
+    let (giver, event_giver, loose_giver) = (900_010_u64, 900_011_u64, 900_012_u64);
+    let entry = HubEntry::synthetic(None)
+        .unwrap()
+        .with_spawn(spawn_of(giver, GIVER))
+        .with_spawn(spawn_of(event_giver, EVENT_GIVER))
+        .with_spawn(spawn_of(loose_giver, LOOSE_GIVER));
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let (classes, players) = (super::class_page(), PlayerBuilder::synthetic());
+    let world_content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    // A turn's first second, mid 2026.
+    let start = ROTATION_MS * 33_000 + 1_000;
+    let clock = |f: &mut Fixture, ms| f.host.registry.set_wall_clock(Instant::now(), ms);
+    clock(&mut f, start);
+    let offer_at = |ms| {
+        let entity = libretrv_world::EntityId(giver);
+        super::super::adventures::placed_offer(&giver_source, entity, ms).unwrap()
+    };
+    let told = |id: u64, offer: &str| {
+        protocol::entity_update(id, &[protocol::objectives::offer_component(offer)])
+    };
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    let (mut to_alice, mut joined) = f.join(1, alice, 41);
+    joined.extend(drain(&mut to_alice));
+    let first = offer_at(start);
+    assert!(joined.contains(&told(giver, first)), "{first}");
+    assert!(joined.contains(&told(event_giver, "")));
+    assert!(joined.contains(&told(loose_giver, "")));
+    // A request to a giver that offers nothing is refused with a line the player sees, no accept
+    // (`quest_ledger`).
+    let subject = |id: u64| i64::try_from(id).unwrap();
+    let refused = protocol::world_line(
+        libretrv_world::adventures::AdventuresData::builtin().refusal_line("NotOffered"),
+    );
+    for (daily, id) in [(EVENT_DAILY, event_giver), (LOOSE_DAILY, loose_giver)] {
+        f.host
+            .request_adventure(&mut f.store, session, daily, subject(id));
+        assert_eq!(
+            drain(&mut to_alice),
+            std::slice::from_ref(&refused),
+            "{daily}"
+        );
+    }
+
+    // Within the turn the tick tells nothing; the first turn of another draw tells it.
+    f.host.follow_givers();
+    clock(&mut f, start + ROTATION_MS - 2_000);
+    f.host.follow_givers();
+    assert!(drain(&mut to_alice).is_empty());
+    let turns = (1..64).map(|turn| start + turn * ROTATION_MS);
+    let next = turns.clone().find(|&ms| offer_at(ms) != first).unwrap();
+    clock(&mut f, next);
+    f.host.follow_givers();
+    let second = offer_at(next);
+    assert_eq!(
+        drain(&mut to_alice),
+        [told(giver, second)],
+        "{first} then {second}"
+    );
+    // The old draw is refused; the days the clock moved are told first (f11, the ledger's change).
+    f.host
+        .request_adventure(&mut f.store, session, first, subject(giver));
+    let answer = drain(&mut to_alice);
+    assert_eq!(answer.last(), Some(&refused), "{answer:?}");
+    assert!(answer.len() <= 2, "{answer:?}");
+    f.host
+        .request_adventure(&mut f.store, session, second, subject(giver));
+    let frames = drain_frames(&mut to_alice);
+    let [accept] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    let body = &deltas(accept, 41, protocol::objectives::OBJECTIVES_COMPONENT)[0];
+    assert!(body.windows(second.len()).any(|w| w == second.as_bytes()));
 }
 
 /// With the calendar on, a game day's first entry holds the weekday's 24-hour adventure (a
@@ -1281,9 +1422,10 @@ fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
     assert_eq!(crystals(&f), 1);
     let member = &f.host.members[&session];
     let ends = member
-        .adventurer
+        .quests
         .as_ref()
         .unwrap()
+        .record()
         .get(ADVENTURE)
         .unwrap()
         .ends;
@@ -1529,7 +1671,7 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
     f.host.follow_adventures(&mut f.store);
     let done = drain_frames(&mut to_alice);
     assert_eq!(names(&done[0])[0], "OnCompletedObjective");
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached(FIND));
 
     // The discovery NPC offers the delve giver's adventure, sent whole, and its request is taken.
@@ -1615,7 +1757,7 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
         assert_eq!(own.count(), 1, "{names:?}");
         assert!(frames.concat().contains(&completed(WELCOME)));
     }
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached(BOSSES) && record.reached(WELCOME));
 }
 
@@ -1684,7 +1826,7 @@ fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
 
     f.host.set_objective_hidden(&mut f.store, session, ID, true);
     assert_eq!(hidden_set(&drain(&mut to_alice), ID), Some(1));
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert_eq!(record.get(ID).unwrap().hidden, Some(true));
     f.host.track_objective(&mut f.store, session, ID);
     assert_eq!(tracked_told(&drain(&mut to_alice)), [""]);
@@ -1702,12 +1844,12 @@ fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
     let told = drain(&mut to_alice);
     assert!(objective_entries(&told).contains(&(ID.to_owned(), 3, Vec::new())));
     assert_eq!(tracked_told(&told), [""]);
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.get(ID).is_none() && record.tracked.is_empty());
 
     // A thread's step stays: its thread holds the next only after it completes.
     let member = f.host.members.get_mut(&session).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     record.held.push(libretrv_world::adventures::Held {
         id: STEP.into(),
         category: 1,
@@ -1717,9 +1859,10 @@ fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
     assert!(drain(&mut to_alice).is_empty());
     assert!(
         f.host.members[&session]
-            .adventurer
+            .quests
             .as_ref()
             .unwrap()
+            .record()
             .get(STEP)
             .is_some()
     );
@@ -1739,7 +1882,7 @@ fn the_tick_starts_a_new_day_and_takes_away_an_ended_adventure() {
     f.host.track_objective(&mut f.store, session, ID);
     drain(&mut to_alice);
     let member = f.host.members.get_mut(&session).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     record.held[0].ends = Some(1);
     (record.day_ends, record.today[6]) = (1, 4);
 
@@ -1761,7 +1904,7 @@ fn the_tick_starts_a_new_day_and_takes_away_an_ended_adventure() {
         )
     });
     assert_eq!(counts, Some(vec![Some(0); 12]));
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.held.is_empty() && record.day_ends > 1);
 }
 
@@ -1788,7 +1931,7 @@ fn a_tutorial_popup_moves_its_step() {
     let (mut f, mut to_alice) = pebble_host(900_010, content);
     let session = SessionId(1);
     let member = f.host.members.get_mut(&session).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     for id in ["story", "royale"] {
         record.held.push(libretrv_world::adventures::Held {
             id: id.into(),
@@ -1801,10 +1944,10 @@ fn a_tutorial_popup_moves_its_step() {
     let frames = drain_frames(&mut to_alice);
     assert_eq!(frames.len(), 1);
     assert_eq!(names(&frames[0])[0], "OnCompletedObjective");
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached("story") && !record.reached("royale"));
     f.host.tutorial_popup_shown(session, false);
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert_eq!(record.get("royale").unwrap().progress, 1);
 }
 
@@ -1824,6 +1967,7 @@ fn a_craft_at_a_named_station_moves_its_step() {
             kind: "craftingComplete".into(),
             count: 2,
             targets: vec![GIVER.into()],
+            own: vec![Vec::new()],
             ..Objective::default()
         },
         ..Activity::default()
@@ -1850,7 +1994,7 @@ fn a_craft_at_a_named_station_moves_its_step() {
         station,
     };
     let held = |f: &Fixture| {
-        let record = f.host.members[&session].adventurer.as_ref().unwrap();
+        let record = f.host.members[&session].quests.as_ref().unwrap().record();
         record.get(DONATE).unwrap().progress
     };
     f.host.crafted_objectives(session, &progress(None));
@@ -1906,12 +2050,14 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
         kind: "metric".into(),
         metric: Some(131),
         count: 1,
+        own: vec![Vec::new()],
         ..Objective::default()
     };
     let coins = Objective {
         kind: "itemacquired".into(),
         count: 10,
         targets: vec![COIN.into()],
+        own: vec![Vec::new()],
         ..Objective::default()
     };
     for activity in [step(VOTE, vote), step(COINS, coins)] {
@@ -1923,7 +2069,7 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
     let (mut f, mut to_alice) = pebble_host(900_010, content);
     let session = SessionId(1);
     let member = f.host.members.get_mut(&session).unwrap();
-    let record = member.adventurer.as_mut().unwrap();
+    let record = member.quests.as_mut().unwrap().record_mut();
     record.threads.insert("expertise_fluxion".into());
     record.held.push(libretrv_world::adventures::Held {
         id: VOTE.into(),
@@ -1944,7 +2090,7 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
     );
     let inventory = f.host.registry().inventory(session).unwrap();
     assert_eq!(inventory.crafting_count(COIN), 3);
-    let record = f.host.members[&session].adventurer.as_ref().unwrap();
+    let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached(VOTE));
     assert_eq!(record.get(COINS).unwrap().progress, 3);
 }
@@ -1961,23 +2107,6 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
     use libretrv_store::WorldKind;
     use libretrv_world::adventures::AdventuresData;
     use std::collections::BTreeSet;
-    const NON_EVENT_FILES: [&str; 15] = [
-        "adventurecrystal_auto",
-        "adventures",
-        "bomberroyale_daily_adventures",
-        "depths_threads",
-        "fishing_adventures",
-        "geode_npc_adventures",
-        "geodian_phase2_thread",
-        "geodian_thread",
-        "good_karma_non_repeatable",
-        "good_karma_repeatable",
-        "hidden_badge_thread",
-        "luxion_lands",
-        "npc_adventures",
-        "pvp_daily_adventures",
-        "tinyquests",
-    ];
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -2001,19 +2130,29 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
         keys.into_iter()
             .any(|key| (blocked.worlds.keys()).any(|of| of.eq_ignore_ascii_case(&key)))
     };
-    let mut named: Vec<(&str, Option<&str>)> = (WorldKind::ALL.iter())
-        .filter_map(|kind| super::super::golden_thread::world_name(*kind))
+    // Each served world as the world identity table names it (`identity`), the caves' each.
+    let mut served = super::signals::served_worlds();
+    let cave = served
+        .iter()
+        .find(|(row, _)| row.kind == WorldKind::GeodeCave);
+    let cave = cave.unwrap().0.clone();
+    served.extend(['b', 'c'].map(|letter| {
+        let name = format!("geode_cave_{letter}-1");
+        (
+            libretrv_store::World {
+                name,
+                ..cave.clone()
+            },
+            None,
+        )
+    }));
+    let identities: Vec<_> = (served.iter())
+        .map(|(row, delve)| crate::world::host::world_identity(row, *delve))
         .collect();
-    // The Geode caves' entries, told by their own events (`adventures`).
-    let caves = &data.caves;
-    let places = caves.places.values().map(|place| Some(place.as_str()));
-    named.extend(places.map(|place| (caves.world.as_str(), place)));
-    let non_event = |activity: &&Activity| {
-        let file = activity.file.as_str();
-        book.thread_of(&activity.id).is_some()
-            || NON_EVENT_FILES.contains(&file)
-            || (file.starts_with("expertise_") && file != "expertise_test")
-    };
+    let named: Vec<(&str, Option<&str>)> = (identities.iter())
+        .map(|identity| (identity.world, identity.place.as_deref()))
+        .collect();
+    let non_event = |activity: &&Activity| crate::reach::non_event(book, activity);
     let (mut gaps, mut asked, mut checked) = (BTreeSet::new(), BTreeSet::new(), 0);
     for activity in book.by_id.values().filter(non_event) {
         checked += 1;

@@ -38,7 +38,7 @@ const FAR: [f32; 3] = [32.5, 217.001, 71.5];
 
 /// A host whose content holds the modules, their upgrades, a reliquary, a Space Expander, a
 /// tonic and an armor row for every class, and a cave b-1 it loaded.
-fn loadout_fixture() -> (Fixture, WorldId) {
+pub(super) fn loadout_fixture() -> (Fixture, WorldId) {
     let item = |path: &str, category: &str, slot_type: Option<i64>| ItemDef {
         category: category.into(),
         equip: slot_type.map(|slot_type| Equip {
@@ -124,7 +124,7 @@ fn loadout_fixture() -> (Fixture, WorldId) {
 
 /// `account`'s rows: the modules, the companion slot empty and a reliquary in 0x3AA slot 1,
 /// a second reliquary, two Space Expanders and a tonic in the GeodeInventory.
-fn write_rows(f: &mut Fixture, account: AccountId) {
+pub(super) fn write_rows(f: &mut Fixture, account: AccountId) {
     let row = |kind: ContainerKind, slot: u32, prefab: &str, count: u32, nodes: &[&str]| {
         let data = (!nodes.is_empty()).then(|| serde_json::json!({"upgraded": {"nodes": nodes}}));
         ItemRow {
@@ -150,7 +150,7 @@ fn write_rows(f: &mut Fixture, account: AccountId) {
 
 /// `account`'s player joins `world` as session `n`, entity `40 + n`, and stands at ARRIVAL, its
 /// items told (the first tick after its load).
-fn join_in(f: &mut Fixture, world: WorldId, n: u64, account: AccountId) -> OutboxReader {
+pub(super) fn join_in(f: &mut Fixture, world: WorldId, n: u64, account: AccountId) -> OutboxReader {
     let hub = f.hub;
     f.hub = world;
     let (mut reader, _) = f.join(n, account, 40 + n);
@@ -215,7 +215,7 @@ fn entry_values(f: &mut Fixture, n: u64, slot: usize) -> Vec<(u64, Option<Val>)>
 }
 
 /// `SelectModuleForSlot (global, slot_type)` of session `n` at `now`.
-fn select(f: &mut Fixture, n: u64, (global, slot_type): (i64, i64), now: Instant) {
+pub(super) fn select(f: &mut Fixture, n: u64, (global, slot_type): (i64, i64), now: Instant) {
     let call = Call {
         name: SELECT_MODULE_FOR_SLOT.into(),
         component: Some(LOADOUT_COMPONENT),

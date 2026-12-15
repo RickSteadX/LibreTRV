@@ -379,7 +379,9 @@ impl Band {
 
 /// A solid run above a column's height, `low` to `high` inclusive: `top` its highest cell, `body`
 /// the rest, air at `low + k` where bit `k` of `holes` is set. A `level` run is walked on: a
-/// slab, a canopy, the ground of the column's upper level.
+/// slab, a canopy, the ground of the column's upper level. A run of model cells (`models`, the
+/// Everdark's spikes) carries the empty block entity on each of its cells, which the client draws
+/// a model cell from (FACT, the chunk reader `FUN_14094f170`; [`super::PLANT_BODY`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Add {
     pub(crate) low: u8,
@@ -388,6 +390,7 @@ pub(crate) struct Add {
     pub(crate) body: Cell,
     pub(crate) holes: u16,
     pub(crate) level: bool,
+    pub(crate) models: bool,
 }
 
 impl Add {
@@ -401,7 +404,21 @@ impl Add {
             body: cell,
             holes: 0,
             level,
+            models: false,
         })
+    }
+
+    /// It as a run of model cells, each with its block entity ([`Add`]).
+    pub(crate) fn of_models(self) -> Self {
+        Self {
+            models: true,
+            ..self
+        }
+    }
+
+    /// The cells it holds, from `low` up.
+    pub(crate) fn held(&self) -> impl Iterator<Item = i32> + '_ {
+        (i32::from(self.low)..=i32::from(self.high)).filter(|&y| self.holds(y))
     }
 
     /// Whether it holds a block at `y`.

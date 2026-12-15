@@ -38,7 +38,8 @@ pub use entity::{Entity, assemble_entity, parse_entity};
 pub use harvest::{HarvestedString, StringKey, harvest_strings, harvest_strings_from};
 pub use tree::{
     DeltaEntry, Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,
-    index_token, parse_sections, parse_sections_delta, parse_sections_in, parse_table,
+    index_token, parse_polymorphic_table, parse_sections, parse_sections_delta, parse_sections_in,
+    parse_table,
 };
 pub use write::{encode_document, encode_field, encode_object, encode_sections, encode_value};
 

@@ -1349,7 +1349,10 @@ fn a_good_karma_crystal_sells_once_its_objective_is_done() {
     assert_eq!(buy(&mut f, 0), answer(0, false));
     let wall = f.host.registry.wall_ms(Instant::now());
     let member = f.host.members.get_mut(&alice_s).unwrap();
-    let adventurer = member.adventurer.get_or_insert_with(Default::default);
+    let adventurer = member
+        .quests
+        .get_or_insert_with(Default::default)
+        .record_mut();
     adventurer.completed.insert(STEP.into(), wall);
     assert_eq!(buy(&mut f, 0), answer(0, true));
     assert_eq!(buy(&mut f, 0), answer(0, false));

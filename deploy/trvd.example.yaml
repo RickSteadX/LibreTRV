@@ -95,7 +95,8 @@ world:
   # New accounts begin in the tutorial: a new account's logins go to a tutorial world until it
   # reaches the hub, it picks its starter class there (not starter_class), and it goes without the
   # starter horse, minecart and fishing pole every other player owns until play gives them. Needs
-  # new_account_start; the start village and Sebastian stand only with world.dungeon_archive.
+  # new_account_start and world.dungeon_archive, whose spawn pads stand the start village, Sebastian
+  # and the highlands outposts: trvd refuses to start without either.
   # tutorial: false
   # A cornerstone file a new account's slot 0 holds from its start, so that its first claim
   # raises it: the new-account capture's starter hut is `trvcap cornerstone --claim 2 --conn 2`

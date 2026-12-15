@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 use super::{Biome, ZoneLevel, ZoneLook, official_biome_word};
-use crate::data::DataError;
+use crate::data::{DataError, KitData, ListUse};
 use crate::zones::{Placement, ZoneRule};
 
 const ADVENTURE_WORLDS_YAML: &str = include_str!("../../../../data/adventure_worlds.yaml");
@@ -25,13 +25,6 @@ pub const STARTING_TAG: &str = "startingzone";
 /// Where a layer or dungeon list name without a slash lies (OBSERVED, the official zones' f8 and
 /// f9 paths).
 const GEN: &str = "biome/gen/";
-
-/// The dungeon list of a starting zone: its outpost, by the word after it (OBSERVED).
-const OUTPOST_LIST: &str = "biome/gen/target_outpost_";
-
-/// The dungeon list of a starting zone that names its start point otherwise, by the word after it
-/// (OBSERVED: the tutorial's start village, `target_adventure_start_tutorial`).
-const TARGET_LIST: &str = "biome/gen/target_";
 
 /// The grid every official adventure world shares (scenario f3, f5, f7, f12) and where players
 /// arrive.
@@ -86,9 +79,6 @@ pub struct OfficialZone {
     pub sub_biomes: Vec<String>,
     /// f21, UNKNOWN (OBSERVED 2 beside the Everdark's sub-biome, else 0).
     pub f21: i32,
-    /// The word of its spawn pad where its dungeon list names none ([`OfficialZone::outpost`]):
-    /// the Everdark's start, whose list is `adventure2/shadow/shadow_target_start`.
-    pub outpost_word: Option<String>,
 }
 
 /// One of a zone's invaders, f27's `InvaderData`: the mob and its tags (OBSERVED, the Uplands'
@@ -124,16 +114,39 @@ impl OfficialZone {
         self.tags.iter().any(|tag| tag == STARTING_TAG)
     }
 
-    /// The word of its outpost, `target_outpost_<word>` (`death`, `neoncity`), or of the start
-    /// point another target list names, `target_<word>` (`adventure_start_tutorial`), if its
-    /// dungeon list is one.
+    /// What stands for its dungeon list (data/kits.yaml `spawn_shrines.lists`); `None` when it
+    /// names none. Every list a recipe names has its row (`listed`).
     #[must_use]
-    pub fn outpost(&self) -> Option<&str> {
-        if let Some(word) = &self.outpost_word {
-            return Some(word);
+    pub fn stands(&self) -> Option<&'static ListUse> {
+        KitData::builtin().spawn_shrines.list(&self.dungeon_list)
+    }
+
+    /// The word of its pads where its list stands a starting zone's spawn pad (`highlands`,
+    /// `death`, `adventure_start_tutorial`) or a biome zone's points of interest
+    /// (`peaceful_tutorial_sebastian`).
+    #[must_use]
+    pub fn outpost(&self) -> Option<&'static str> {
+        match self.stands()? {
+            ListUse::Spawn(word) | ListUse::Targets(word) => Some(word),
+            ListUse::Outposts { .. } | ListUse::Lairs | ListUse::Nothing => None,
         }
-        (self.dungeon_list.strip_prefix(OUTPOST_LIST))
-            .or_else(|| self.dungeon_list.strip_prefix(TARGET_LIST))
+    }
+}
+
+/// Whether the dungeon list `list` (a zone's f8) is empty or has its row in data/kits.yaml
+/// `spawn_shrines.lists`, which says what stands for it.
+///
+/// # Errors
+///
+/// Why not, for a list the data lacks: a recipe naming it does not load.
+pub(crate) fn listed(list: &str) -> Result<(), String> {
+    let known = list.is_empty() || KitData::builtin().spawn_shrines.list(list).is_some();
+    if known {
+        Ok(())
+    } else {
+        Err(format!(
+            "the dungeon list {list} is not in data/kits.yaml spawn_shrines.lists"
+        ))
     }
 }
 
@@ -303,6 +316,8 @@ impl AdventureWorlds {
                 .ok_or_else(|| {
                     refuse(format!("templates.{name}: {} is no biome", template.path))
                 })?;
+            let dungeon_list = whole(&template.dungeons);
+            listed(&dungeon_list).map_err(|why| refuse(format!("templates.{name}: {why}")))?;
             index.insert(name.clone(), templates.len());
             templates.push(OfficialZone {
                 key: zone_key(&name),
@@ -310,7 +325,7 @@ impl AdventureWorlds {
                 biome,
                 look: template.look,
                 on_map: template.on_map,
-                dungeon_list: whole(&template.dungeons),
+                dungeon_list,
                 loot: template.loot,
                 tags: template.tags,
                 layers: template.layers.iter().map(|layer| whole(layer)).collect(),
@@ -321,7 +336,6 @@ impl AdventureWorlds {
                 player_effects: template.player_effects,
                 sub_biomes: Vec::new(),
                 f21: 0,
-                outpost_word: None,
             });
         }
         let listed = |at: &str, rows: &[(String, Mode, i32, i32)]| {
@@ -464,5 +478,32 @@ mod tests {
         let gone = ADVENTURE_WORLDS_YAML.replacen("15: {same_as: 13}", "15: {same_as: 16}", 1);
         let refused = AdventureWorlds::parse(&gone).unwrap_err();
         assert_eq!(refused.0, "adventure_worlds.yaml: tiers.15: no zone list");
+        // Every zone's dungeon list says what stands for it; a list the data lacks is refused,
+        // where it once stood nothing without a word (the tutorial's highlands outposts).
+        let listing: Vec<&OfficialZone> = (data.tutorial_zones())
+            .map(|(zone, _)| zone)
+            .filter(|zone| !zone.dungeon_list.is_empty())
+            .collect();
+        assert_eq!(listing.len(), 6);
+        assert!(listing.iter().all(|zone| zone.stands().is_some()));
+        let highlands = listing.iter().map(|zone| zone.stands().unwrap());
+        let outposts = ListUse::Outposts {
+            word: "highlands".to_owned(),
+            count: 3,
+        };
+        assert!(highlands.filter(|uses| **uses == outposts).count() == 4);
+        // The Sky Realm's zones, built in code, name listed lists too.
+        assert!((super::super::SKY_ZONES.iter()).all(|zone| listed(&zone.dungeon_list).is_ok()));
+        let typo = ADVENTURE_WORLDS_YAML.replacen(
+            "dungeons: lair_highlands_outpost_plugsocket",
+            "dungeons: lair_highlands_outpost_zq",
+            1,
+        );
+        let refused = AdventureWorlds::parse(&typo).unwrap_err();
+        assert_eq!(
+            refused.0,
+            "adventure_worlds.yaml: templates.highlands_fireflyparty_tutorial: the dungeon list \
+             biome/gen/lair_highlands_outpost_zq is not in data/kits.yaml spawn_shrines.lists"
+        );
     }
 }

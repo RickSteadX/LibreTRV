@@ -109,9 +109,10 @@ impl WorldHost {
         if refused {
             return Err(OpenRefusal::NotOpened);
         }
-        // An open moves the `itemconsumed` objectives of the box (`golden_thread`).
+        // An open moves the `interacted` objectives of the box (`golden_thread`); what it took
+        // and gave is the bag's report's (`bag`).
         if let Some(prefab) = prefab {
-            self.consumed_objectives(session, &prefab);
+            self.item_used(session, &prefab);
         }
         Ok(())
     }
@@ -219,7 +220,7 @@ impl WorldHost {
             Ok(events) => {
                 self.route(events, None);
                 if let Some(prefab) = prefab {
-                    self.consumed_objectives(session, &prefab);
+                    self.item_used(session, &prefab);
                 }
             }
             Err(error) => {

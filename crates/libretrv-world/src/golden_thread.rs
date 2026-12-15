@@ -33,10 +33,10 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use libretrv_content::tables::{Activities, Objective};
+use libretrv_content::tables::Activities;
 use serde::Deserialize;
 
-use crate::adventures::{Adventurer, Held, REACHED};
+use crate::adventures::{Adventurer, Held};
 
 const GOLDEN_THREAD_YAML: &str = include_str!("../../../data/golden_thread.yaml");
 
@@ -229,9 +229,7 @@ pub enum ThreadStart<'a> {
     At(&'a str),
 }
 
-/// What a player stands at now toward an objective it is about to hold: a `metric`'s counter, a
-/// `professionRank`'s rank, a `statTotal`'s stat, 0 for the others (module docs).
-pub type Standing<'s> = &'s dyn Fn(&Objective) -> i64;
+pub use crate::adventures::Standing;
 
 impl Adventurer {
     /// Whether it was given a state of `thread`.
@@ -262,8 +260,8 @@ impl Adventurer {
             .any(|done| done.eq_ignore_ascii_case(id))
     }
 
-    /// Holds the step `id` at `now` from no giver, with no end (module docs); `None` when the book
-    /// lacks it.
+    /// Holds the step `id` at `now` from no giver, with no end, by the one rule of every hold
+    /// ([`Adventurer::hold`]; module docs); `None` when the book lacks it.
     fn hold_step(
         &mut self,
         book: &Activities,
@@ -272,34 +270,7 @@ impl Adventurer {
         standing: Standing<'_>,
     ) -> Option<Held> {
         let activity = book.get(id)?;
-        let objective = &activity.objective;
-        let reached = |part: &Objective| REACHED.contains(&part.kind_folded().as_str());
-        let (mut baseline, progress) = match objective.kind_folded().as_str() {
-            "metric" => (standing(objective), 0),
-            _ if reached(objective) => (0, standing(objective).min(objective.count)),
-            _ => (0, 0),
-        };
-        // A set's parts likewise: a reached type's standing, a metric's counter the baseline.
-        let mut parts = BTreeMap::new();
-        for (name, part) in &objective.any {
-            if part.kind_folded() == "metric" {
-                baseline = standing(part);
-            } else if reached(part) {
-                parts.insert(name.clone(), standing(part).min(part.count));
-            }
-        }
-        let held = Held {
-            id: activity.id.clone(),
-            category: activity.category,
-            started: now,
-            baseline,
-            progress,
-            parts,
-            ..Held::default()
-        };
-        self.held.retain(|old| !old.id.eq_ignore_ascii_case(id));
-        self.held.push(held.clone());
-        Some(held)
+        Some(self.hold(activity, (0, false), now, standing).0)
     }
 
     /// Gives it `thread`'s state `start` at `now` (module docs): its steps held or done before are
@@ -342,9 +313,11 @@ impl Adventurer {
     }
 
     /// After its completion of `done` at `now`: the next step of `done`'s thread held when it runs
-    /// that thread (`data`), tracked when the thread is the tracked one (module docs). The step
-    /// held; `None` for an objective of no thread it runs, the thread's last step, or a next step
-    /// it already holds or completed.
+    /// that thread (`data`), tracked when the thread is the tracked one (module docs); a step
+    /// after it completed before, or one the book lacks, is passed over for the first one after it
+    /// that is neither (ours: an admin's completion of a later step, a patch that drops one). The
+    /// step held; `None` for an objective of no thread it runs, the thread's last step, or a next
+    /// step it already holds.
     pub fn advance(
         &mut self,
         book: &Activities,
@@ -357,8 +330,8 @@ impl Adventurer {
         if !data.runs(thread) || !self.has_thread(thread) {
             return None;
         }
-        let next = book.threads.get(thread)?.get(at + 1)?.clone();
-        if self.get(&next).is_some() || self.reached(&next) {
+        let next = self.next_step(book, thread, at + 1)?;
+        if self.get(&next).is_some() {
             return None;
         }
         let tracked = thread.eq_ignore_ascii_case(&data.tracked);
@@ -369,22 +342,88 @@ impl Adventurer {
         Some(held)
     }
 
-    /// Holds the cyclic objective `id` for `cycle` at `now` from no giver (`cyclic`): unless it was
-    /// held in that cycle already, its completion of an earlier cycle is forgotten and it is held
-    /// anew, its cycle kept (0x23A f13). The objective held; `None` when it was held in `cycle`
-    /// or the book lacks it.
+    /// The first step of `thread` from its index `from` on that the book defines and it did not
+    /// complete; `None` past its last.
+    fn next_step(&self, book: &Activities, thread: &str, from: usize) -> Option<String> {
+        let steps = book.threads.get(thread)?;
+        let open = |step: &&String| book.get(step).is_some() && !self.reached(step);
+        steps.get(from..)?.iter().find(open).cloned()
+    }
+
+    /// Repairs at a join at `now` what each thread `data` runs holds (ours; module docs): of a
+    /// thread it was given, either its last step is completed or exactly one step the book defines
+    /// is held, the first open one after the last it completed ([`Adventurer::advance`]'s), at
+    /// `standing`; a held id the book lacks goes, as does a step of a thread it was given that trvd
+    /// runs no more; a second held step of a thread goes. Whether it changed anything.
+    pub fn repair_threads(
+        &mut self,
+        book: &Activities,
+        data: &ThreadData,
+        now: i64,
+        standing: Standing<'_>,
+    ) -> bool {
+        let before = self.held.len();
+        // A held id the book lacks can be neither shown nor met.
+        self.held.retain(|held| book.get(&held.id).is_some());
+        let mut changed = self.held.len() != before;
+        let given: Vec<String> = self.threads.iter().cloned().collect();
+        for thread in &given {
+            let Some(steps) = book.threads.get(thread.as_str()) else {
+                continue;
+            };
+            let of_thread = |id: &str| steps.iter().any(|step| step.eq_ignore_ascii_case(id));
+            let held: Vec<String> = (self.held.iter())
+                .filter(|held| !held.done && of_thread(&held.id))
+                .map(|held| held.id.clone())
+                .collect();
+            if !data.runs(thread) {
+                // A thread trvd ran once and runs no more lets its step go.
+                for id in &held {
+                    self.abandon(id);
+                }
+                changed |= !held.is_empty();
+                continue;
+            }
+            // One step at a time: the first held stays.
+            for id in held.iter().skip(1) {
+                self.abandon(id);
+                changed = true;
+            }
+            if !held.is_empty() {
+                continue;
+            }
+            let last = steps.iter().rposition(|step| self.reached(step));
+            let from = last.map_or(0, |at| at + 1);
+            let Some(next) = self.next_step(book, thread, from) else {
+                continue;
+            };
+            if self.hold_step(book, &next, now, standing).is_some() {
+                if thread.eq_ignore_ascii_case(&data.tracked) {
+                    self.tracked.clone_from(&next);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Holds the cyclic objective `id` for `cycle` at `now` from no giver (`cyclic`), the player at
+    /// `standing`: unless it was held in that cycle already, its completion of an earlier cycle is
+    /// forgotten and it is held anew, its cycle kept (0x23A f13). The objective held; `None` when
+    /// it was held in `cycle` or the book lacks it.
     pub fn hold_cycle(
         &mut self,
         book: &Activities,
         id: &str,
         (cycle, now): (i64, i64),
+        standing: Standing<'_>,
     ) -> Option<Held> {
         if self.cycles.get(id) == Some(&cycle) || book.get(id).is_none() {
             return None;
         }
         self.completed
             .retain(|done, _| !done.eq_ignore_ascii_case(id));
-        let held = self.hold_step(book, id, now, &|_| 0)?;
+        let held = self.hold_step(book, id, now, standing)?;
         self.cycles.insert(id.to_owned(), cycle);
         Some(held)
     }
@@ -427,7 +466,7 @@ impl Adventurer {
 mod tests {
     use super::*;
     use crate::adventures::Event;
-    use libretrv_content::tables::Activity;
+    use libretrv_content::tables::{Activity, Objective};
 
     const NOON: i64 = 1_792_000_800_000;
     const HUB: &str = "golden_thread_adventureworld_hub";
@@ -497,6 +536,68 @@ mod tests {
         let order = order.iter().map(|id| (*id).to_owned()).collect();
         book.threads.insert("golden_thread".into(), order);
         book
+    }
+
+    /// F12: every hold starts at the player's standing, by one rule: a thread given at a join, its
+    /// next step, a repair, a cycle and an accept alike. A reached kind and a collection unlock at
+    /// the standing (met at once when it meets the count), a metric from its counter then.
+    #[test]
+    fn every_hold_starts_at_the_standing() {
+        const LEVEL: &str = "qf2_level";
+        const UNLOCKS: &str = "qf2_unlocks";
+        const COUNTER: &str = "qf2_counter";
+        let mut book = Activities::default();
+        let unlocks = Objective {
+            count: 3,
+            ..Objective::default()
+        };
+        let counter = Objective {
+            metric: Some(QUESTS),
+            count: 2,
+            ..Objective::default()
+        };
+        let level = Objective {
+            count: 5,
+            ..Objective::default()
+        };
+        for activity in [
+            step(LEVEL, "classLevel", "", level),
+            step(UNLOCKS, "collectionUnlock", "", unlocks),
+            step(COUNTER, "metric", "", counter),
+        ] {
+            book.by_id.insert(activity.id.clone(), activity);
+        }
+        let order = [LEVEL, UNLOCKS, COUNTER].map(str::to_owned).to_vec();
+        book.threads.insert("golden_thread".into(), order);
+        let standing = |objective: &Objective| match objective.kind_folded().as_str() {
+            "classlevel" => 3,
+            "collectionunlock" => 9,
+            "metric" => 40,
+            _ => 0,
+        };
+        let data = ThreadData::builtin();
+        let mut me = Adventurer::new(NOON);
+        let start = ThreadStart::At(LEVEL);
+        let held = me.give_thread(&book, ("golden_thread", ""), start, NOON, &standing);
+        assert_eq!(held.map(|held| held.progress), Some(3), "a join's thread");
+        me.abandon(LEVEL);
+        assert!(me.repair_threads(&book, data, NOON, &standing));
+        assert_eq!(me.get(LEVEL).map(|held| held.progress), Some(3), "a repair");
+        me.complete(&book, LEVEL, NOON);
+        let next = me.advance(&book, data, LEVEL, NOON, &standing);
+        assert_eq!(
+            next.map(|held| held.progress),
+            Some(3),
+            "a next step, met at once"
+        );
+        assert_eq!(me.due(&book, |_| 40), [UNLOCKS]);
+        let cycled = me.hold_cycle(&book, COUNTER, (1, NOON), &standing).unwrap();
+        assert_eq!((cycled.progress, cycled.baseline), (0, 40), "a cycle");
+        assert!(!me.due(&book, |_| 41).contains(&COUNTER.to_owned()));
+        assert!(me.due(&book, |_| 42).contains(&COUNTER.to_owned()));
+        let mut other = Adventurer::new(NOON);
+        let accepted = other.accept(&book, &book.by_id[LEVEL], (0, true), NOON, &standing);
+        assert_eq!(accepted.map(|(held, _)| held.progress), Ok(3), "an accept");
     }
 
     /// Completes whatever is met with `quests` dungeons done, holding each next step; the ids
@@ -883,6 +984,7 @@ mod tests {
         let opened = Event::Consumed {
             prefab: "item/lootbox/gearcrafting",
             tags: &[],
+            count: 1,
         };
         assert_eq!(
             act(&mut me, opened),

@@ -96,7 +96,7 @@ impl WorldHost {
             Ok(gave) => gave,
             Err(reason) => return debug!(?reason, "a PvP match's claims not paid"),
         };
-        // What reached the bag moved the adventures in the give (`WorldHost::items_acquired`).
+        // What reached the bag moved the adventures in the give (`bag`).
         self.tell_gave(account, gave);
     }
 }

@@ -172,8 +172,9 @@ pub struct WorldContent {
     /// The Shadow Tower's floor sets ([`FloorSets`]), which a Titan's birth takes its level, world
     /// tags and name from ([`WorldContent::titan_seed`]); empty unless read or given.
     pub floor_sets: FloorSets,
-    /// The items a Shadow Tower vault's lock takes at any difficulty ([`crate::locks`]); empty
-    /// unless read.
+    /// The items a vault's lock takes at any difficulty, a Shadow Tower vault's and the Everdark
+    /// Vault's ([`crate::locks`]): the world host takes an interaction naming one for a key's use.
+    /// Empty unless read.
     pub vault_keys: Vec<String>,
     /// The tables behind the lockboxes' loot tags ([`LootboxBook`]); empty unless read or given.
     pub lootboxes: LootboxBook,
@@ -1092,6 +1093,8 @@ fn world_prefabs(
         .chain(crate::delves::DelveData::builtin().coins.prefabs())
         // The cave creatures the spawners bear, with their chains (`crate::geode::spawners`).
         .chain(crate::geode::spawners::creature_prefabs())
+        // The harvest layers' live entities, with their chains (`crate::live_plants`).
+        .chain(crate::adventure::harvest::HarvestTable::builtin().live_prefabs())
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain((recipes.iter()).flat_map(|recipe| recipe.station_completion.clone()))

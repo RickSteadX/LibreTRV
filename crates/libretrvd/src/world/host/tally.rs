@@ -1084,8 +1084,8 @@ impl WorldHost {
     pub(super) fn count_acts(&mut self, store: &mut Store) {
         for (session, act) in self.registry.take_acts() {
             match act {
+                // Its objectives read it from the bag's report (`bag`).
                 Act::Gained(prefab, n) => {
-                    self.adventure_gained(session, &prefab, n, true);
                     let n = n.into();
                     self.feed(session, Feed::ItemGained, n, |c| {
                         c.item.as_ref() == Some(&prefab)

@@ -814,12 +814,19 @@ impl ZoneRecipe {
         }
     }
 
-    /// The word of a starting zone's outpost, its dungeon list `target_outpost_<word>`: the
-    /// spawn shrine it holds ([`crate::adventure::shrines`]); `None` for a zone of trvd's own
-    /// recipes.
+    /// The word of its pads where its dungeon list stands a spawn shrine or points of interest
+    /// ([`OfficialZone::outpost`], [`crate::adventure::shrines`]); `None` for a zone of trvd's
+    /// own recipes.
     #[must_use]
     pub fn outpost(&self) -> Option<&'static str> {
         self.official?.outpost()
+    }
+
+    /// What stands for its dungeon list ([`OfficialZone::stands`]); `None` for a zone of trvd's
+    /// own recipes or one without a list.
+    #[must_use]
+    pub fn stands(&self) -> Option<&'static crate::data::ListUse> {
+        self.official?.stands()
     }
 }
 
@@ -1334,7 +1341,6 @@ pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
             player_effects: Vec::new(),
             sub_biomes: Vec::new(),
             f21: 0,
-            outpost_word: None,
         }
     };
     [
