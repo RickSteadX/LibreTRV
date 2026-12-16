@@ -94,9 +94,10 @@ progress:
   upgradepath: {hook: "a Geode station's upgrade (the stations' ModuleUpgraded, CompanionTrained), by the nodes the item holds after it (Event::UpgradePath)", src: "FACT: f1 the nodes (battery_02, _03, _04 in the Geodian thread); ours: any node held meets it"}
 
 # What no trvd system raises, so that the objectives asking for it never progress in play: objective types, counters
-# (data/metrics.yaml feeds none), requestWorld worlds (`<world>` or `<world> <place>`) and the quests a quest step names;
-# each with why (ours). The host's install test checks every non-event objective of the install against `progress`,
-# the feeds and these.
+# (data/metrics.yaml feeds none) and requestWorld worlds (`<world>` or `<world> <place>`), each with why (ours); the
+# quests a quest step names that no world produces are data/world_quests.yaml's `blocked`. The host's install test
+# checks every non-event objective of the install against `progress`, the feeds, the served worlds and these, and
+# fails on a row here that something now raises.
 blocked:
   types:
     tinyquestinstacompleted: "Tiny Quests are not built (owner 2026-12-11)"
@@ -108,12 +109,7 @@ blocked:
     PVPBattleRoyaleGamesWon: "Bomber Royale is not served"
   worlds:
     Adventure adventure2portal_flood: "the Drowned world is not served"
-    Adventure adventure2portal_shadow: "the Shores of the Everdark are not served"
     Adventure geode_vug: "the Geode Topside's vug is not served"
-  quests:
-    quest_maxuber_fivestar_kraken: "five-star dungeons name no quest yet"
-    quest_maxuber_fivestar_colosseum: "five-star dungeons name no quest yet"
-    quest_invasion_shadow: "the Shadow invasions are not served"
 
 # The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its
 # Adventurine (FACT the claims) and those a recipe makes (the Clubit mint's, FACT the recipes), whose abilities roll 0x226

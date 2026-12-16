@@ -98,8 +98,12 @@ experience:
 
 # Steps completed, and paid, as soon as they are held, each for a world or system trvd does not
 # serve (ours): without the gems rows the gems thread would stop at 13, and the Marketplace thread,
-# which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). Take a row
-# out once its world or system is served. Step 21, "Queue Up For a Delve", is no row: it is an
+# which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). `waits` says
+# what for: `blocked`, a type, counter, world or quest data/adventures.yaml `blocked` lists (the
+# host's install test fails once it has a producer); `unreached`, one that moves but that nothing a
+# player reaches serves (the src says why); or a config switch, whose world serves the step, which
+# then completes at once only while the switch is off. Take a row out once its world or system is
+# served. Step 21, "Queue Up For a Delve", is no row: it is an
 # `interacted` on placeable/matchmaker_delve_public_interactive (FACT), the hub's Public Delve Queue
 # sign, which every served hub entry stands (OBSERVED October, November and December), so its
 # interaction completes it although trvd cancels the begin. Step 22, "Complete a Delve Floor" (a
@@ -107,18 +111,22 @@ experience:
 # `quest` naming the `delve_boss_<boss>` quests, FACT) are no rows either: a delve boss's death
 # credits its quest to every player of its world (data/adventures.yaml `progress` quest).
 auto_complete:
-  - {step: expertise_gems_13, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
-  - {step: expertise_gems_42, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
-  - {step: expertise_gems_43, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
-  - {step: expertise_gems_44, src: "ours: a Class Gem Key, used at the Everdark's vault"}
+  - {step: expertise_gems_13, waits: blocked, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
+  # The Shadow Tower's lobby (world.dungeons' kit shadowtower_lobby) and its Shadowy Market.
+  - {step: expertise_gems_18, waits: world.dungeons, src: "ours: the lobby (requestWorld shadowtower_lobby)"}
+  - {step: expertise_gems_19, waits: world.dungeons, src: "ours: the lobby's Shadowy Market (FACT, its kit's entity records)"}
+  # The Everdark: its world identity (adventure2portal_shadow), its Colosseum's quest and its vault's keys.
+  - {step: expertise_gems_42, waits: world.everdark, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
+  - {step: expertise_gems_43, waits: world.everdark, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
+  - {step: expertise_gems_44, waits: world.everdark, src: "ours: a Class Gem Key, used at the Everdark's vault"}
   # Welcome Back's two steps trvd cannot move: no tiny quests (owner 2026-12-11), and PvP only in a match an admin
   # opens or at a placed Private 1v1 matchmaker (data/minigames.yaml), which trvd's store does not sell.
-  - {step: welcome_back_pvp, src: "ours: Finish a PVP Game"}
-  - {step: welcome_back_tinyquest, src: "ours: Complete 3 Tiny Quests"}
+  - {step: welcome_back_pvp, waits: unreached, src: "ours: Finish a PVP Game"}
+  - {step: welcome_back_tinyquest, waits: blocked, src: "ours: Complete 3 Tiny Quests"}
   # Expertise steps whose counter no trvd system feeds (data/adventures.yaml `blocked`); held, their threads would
   # stall before the steps after them, which trvd moves.
-  - {step: expertise_fluxion_03, src: "ours: Vote on an Offering (counter 131): Fluxion's community vote is not served"}
-  - {step: expertise_prestige_upgradering, src: "ours: Polish a Ring (counter 120): the Ring Polisher is not served"}
+  - {step: expertise_fluxion_03, waits: blocked, src: "ours: Vote on an Offering (counter 131): Fluxion's community vote is not served"}
+  - {step: expertise_prestige_upgradering, waits: blocked, src: "ours: Polish a Ring (counter 120): the Ring Polisher is not served"}
 
 # Threads the install gives no order (no prefabs/meta/goldenthread file names their steps), run from the order here
 # while `on` (owner default 1, 2026-12-11: the Corruxion intro and the Trials of Luxion quests served as non-event

@@ -23,6 +23,7 @@ use libretrv_store::{
 };
 use libretrv_world::adventure::Decorations;
 use libretrv_world::dungeons::Kits;
+use libretrv_world::golden_thread::Switch;
 use libretrv_world::tower::Tower;
 use libretrv_world::{EntityIds, ShellTemplate, WorldContent, WorldError};
 use tokio::net::{TcpListener, TcpStream};
@@ -380,6 +381,8 @@ pub struct ServerBuilder {
     pub(crate) snap_back: bool,
     /// `world.email_opt_in`: every player counts as opted in to the e-mails.
     pub(crate) email_opt_in: bool,
+    /// The config switches on (`crate::reach::on`); none in a builder unless set.
+    pub(crate) switches: BTreeSet<Switch>,
     /// `world.delves`: the players reach the Delves (`crate::delves`); the config's default on, a
     /// builder's off unless set.
     pub(crate) delves: bool,
@@ -496,6 +499,7 @@ impl ServerBuilder {
             chaos_forge_event: false,
             snap_back: false,
             email_opt_in: false,
+            switches: BTreeSet::new(),
             delves: false,
             gateway_kinds: Arc::default(),
             contests: true,
@@ -595,6 +599,9 @@ impl ServerBuilder {
         builder.chaos_forge_event = config.world.chaos_forge_event;
         builder.snap_back = config.world.snap_back;
         builder.email_opt_in = config.world.email_opt_in;
+        builder.switches = (Switch::ALL.into_iter())
+            .filter(|switch| crate::reach::on(*switch, config))
+            .collect();
         builder.delves = config.world.delves;
         if config.world.delves && config.world.content == ContentSource::Install {
             let kinds = crate::delves::private::GatewayKinds::from_install(&config.install.path);
@@ -1244,6 +1251,7 @@ impl ServerBuilder {
         let chaos_forge_event = self.chaos_forge_event;
         let snap_back = self.snap_back;
         let email_opt_in = self.email_opt_in;
+        let switches = self.switches.clone();
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into libretrv-world's model of them, which every column trvd sends comes from, and
@@ -1561,6 +1569,7 @@ impl ServerBuilder {
             chaos_forge_event,
             snap_back,
             email_opt_in,
+            switches,
             contests,
             admins,
             catalog: host_catalog,

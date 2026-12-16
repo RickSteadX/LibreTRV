@@ -25749,6 +25749,7 @@ mod trial;
 mod two_players;
 mod unsaved;
 mod visibility;
+mod walk;
 mod welcome_back;
 mod world_quests;
 

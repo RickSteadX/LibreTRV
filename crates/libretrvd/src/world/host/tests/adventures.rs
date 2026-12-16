@@ -1553,8 +1553,8 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
         eprintln!("TRV_INSTALL is not set or holds no install: its definitions not checked");
     }
     let data = ThreadData::builtin();
-    assert!(!data.completes_at_once("golden_thread_22_quest"));
-    assert!(!data.completes_at_once(WELCOME));
+    assert!(!data.completes_at_once("golden_thread_22_quest", |_| false));
+    assert!(!data.completes_at_once(WELCOME, |_| false));
     assert_eq!(data.experience_of(BOSSES), 15_888);
     assert!(AdventuresData::builtin().zone_names("Delve Objective", "delve"));
 
@@ -2097,15 +2097,19 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
 
 /// With the install `TRV_INSTALL` names: every non-event objective of the install (each step of a
 /// thread and each adventure of a non-event file, its set's parts too; Crystallogy, which the
-/// client refuses, and the test file left out) asks for what trvd moves or what data/adventures.yaml
-/// `blocked` lists: its type a `progress` hook, its counter fed (data/metrics.yaml), its
-/// `requestWorld` a world trvd names, a `quest` step one quest a delve's lair credits
-/// (`delve_boss_<boss>`); and each blocker is still asked for.
+/// client refuses, and the test file left out) asks for what trvd moves or what is blocked: its
+/// type a `progress` hook, its counter fed (data/metrics.yaml), its `requestWorld` a world trvd
+/// serves, a `quest` step a quest a world produces, or else data/adventures.yaml `blocked` (or
+/// data/world_quests.yaml's for a quest). Blockers track serving: no blocker is raised by what it
+/// says is not (a hooked type, a fed counter, a served world), each is still asked for, and each
+/// golden_thread.yaml `auto_complete` step waits as its row says (`blocked` exactly when one of
+/// its parts is).
 #[test]
 fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
     use libretrv_content::tables::PLAYER_METRICS;
     use libretrv_store::WorldKind;
     use libretrv_world::adventures::AdventuresData;
+    use libretrv_world::golden_thread::{ThreadData, Waits};
     use std::collections::BTreeSet;
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
@@ -2152,8 +2156,41 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
     let named: Vec<(&str, Option<&str>)> = (identities.iter())
         .map(|identity| (identity.world, identity.place.as_deref()))
         .collect();
+    let serves = |world: &str, place: Option<&str>| {
+        named.iter().any(|(kind, at)| {
+            kind.eq_ignore_ascii_case(world)
+                && place.is_none_or(|place| at.is_some_and(|at| at.eq_ignore_ascii_case(place)))
+        })
+    };
+    let (produced, blocked_quests) = (
+        super::world_quests::produced_quests(),
+        super::world_quests::blocked_quests(),
+    );
+
+    // No blocker is raised by what it says is not.
+    let mut raised: Vec<String> = (blocked_types.intersection(&hooks))
+        .map(|kind| format!("type {kind}: a progress hook"))
+        .collect();
+    for name in blocked.metrics.keys() {
+        let at = PLAYER_METRICS.iter().position(|of| of == name);
+        if at.is_some_and(super::super::tally::fed) {
+            raised.push(format!("counter {name}: fed"));
+        }
+    }
+    for key in blocked.worlds.keys() {
+        let (world, place) = key
+            .split_once(' ')
+            .map_or((key.as_str(), None), |(w, p)| (w, Some(p)));
+        if serves(world, place) {
+            raised.push(format!("world {key}: served"));
+        }
+    }
+    assert!(raised.is_empty(), "blocked, but raised: {raised:#?}");
+
     let non_event = |activity: &&Activity| crate::reach::non_event(book, activity);
     let (mut gaps, mut asked, mut checked) = (BTreeSet::new(), BTreeSet::new(), 0);
+    // The objectives one of whose parts is blocked.
+    let mut waiting: BTreeSet<&str> = BTreeSet::new();
     for activity in book.by_id.values().filter(non_event) {
         checked += 1;
         let objective = &activity.objective;
@@ -2161,12 +2198,14 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
         for part in parts {
             let (id, kind) = (&activity.id, part.kind_folded());
             asked.insert(kind.clone());
-            if !hooks.contains(&kind) && !blocked_types.contains(&kind) {
+            let mut blocks = blocked_types.contains(&kind);
+            if !hooks.contains(&kind) && !blocks {
                 gaps.insert(format!("{id}: type {kind}"));
             }
             if let Some(metric) = part.metric.and_then(|at| usize::try_from(at).ok()) {
                 let name = PLAYER_METRICS.get(metric).copied().unwrap_or_default();
                 asked.insert(name.to_owned());
+                blocks |= blocked.metrics.contains_key(name);
                 if !super::super::tally::fed(metric) && !blocked.metrics.contains_key(name) {
                     gaps.insert(format!("{id}: counter {metric} {name}"));
                 }
@@ -2178,24 +2217,21 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
                 );
                 asked.insert(world.to_owned());
                 asked.extend(place.map(|place| format!("{world} {place}")));
-                let served = named.iter().any(|(kind, at)| {
-                    kind.eq_ignore_ascii_case(world)
-                        && place
-                            .is_none_or(|place| at.is_some_and(|at| at.eq_ignore_ascii_case(place)))
-                });
-                if !served && !blocks_world(world, place) {
+                blocks |= blocks_world(world, place);
+                if !serves(world, place) && !blocks_world(world, place) {
                     gaps.insert(format!("{id}: world {world} {place:?}"));
                 }
             }
             if kind == "quest" && !part.targets.is_empty() {
-                asked.extend(part.targets.iter().cloned());
-                let credited = |quest: &String| {
-                    quest.starts_with("delve_boss_") && !blocked.quests.contains_key(quest)
-                };
-                let all_blocked = part.targets.iter().all(|q| blocked.quests.contains_key(q));
-                if !part.targets.iter().any(credited) && !all_blocked {
+                let targets = || part.targets.iter().map(|quest| quest.to_ascii_lowercase());
+                let all_blocked = targets().all(|quest| blocked_quests.contains(&quest));
+                blocks |= all_blocked;
+                if !targets().any(|quest| produced.contains(&quest)) && !all_blocked {
                     gaps.insert(format!("{id}: quests {:?}", part.targets));
                 }
+            }
+            if blocks {
+                waiting.insert(id.as_str());
             }
         }
     }
@@ -2203,10 +2239,27 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
     assert!(gaps.is_empty(), "{gaps:#?}");
     let keys = (blocked.types.keys().map(|k| k.to_ascii_lowercase()))
         .chain(blocked.metrics.keys().cloned())
-        .chain(blocked.worlds.keys().cloned())
-        .chain(blocked.quests.keys().cloned());
+        .chain(blocked.worlds.keys().cloned());
     let stale: Vec<String> = keys.filter(|key| !asked.contains(key)).collect();
     assert!(stale.is_empty(), "blockers nothing asks for: {stale:?}");
+
+    // Each `auto_complete` step waits as its row says: `blocked` exactly when a part of it is.
+    let mut wrong = Vec::new();
+    for row in &ThreadData::builtin().auto_complete {
+        let step = row.step.as_str();
+        assert!(book.get(step).is_some(), "{step}: no such step");
+        match (row.waits, waiting.contains(step)) {
+            (Waits::Blocked, false) => wrong.push(format!("{step}: `blocked`, but it moves")),
+            (Waits::Unreached | Waits::Switch(_), true) => {
+                wrong.push(format!(
+                    "{step}: {:?}, but a part of it is blocked",
+                    row.waits
+                ));
+            }
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// An agency adventure's completion pays class experience by data/adventures.yaml `experience`:

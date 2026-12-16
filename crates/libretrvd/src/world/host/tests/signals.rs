@@ -511,6 +511,26 @@ fn each_served_world_kind_is_entered_as_the_official_server_named_it() {
     assert_eq!(progress(&f, session, "adventure"), 0);
 }
 
+/// QF5: a gems step that asks for Everdark (data/golden_thread.yaml `waits: world.everdark`)
+/// completes as soon as held while trvd serves no Everdark, and waits for its world while it does.
+#[test]
+fn an_everdark_step_completes_at_once_only_while_everdark_is_off() {
+    use libretrv_world::golden_thread::Switch;
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let session = SessionId(1);
+    let everdark = "expertise_gems_42";
+    let asks = Objective {
+        world: Some("Adventure".into()),
+        ..step("requestWorld")
+    };
+    hold(&mut f, session, &[(everdark, asks)]);
+    assert_eq!(f.host.due_now(session), [everdark]);
+    f.host.switches.insert(Switch::Everdark);
+    assert!(f.host.due_now(session).is_empty());
+}
+
 /// D2: a begin on a wild plant (its id computed from its cell, no object) moves the `interacted`
 /// steps that name its interactive.
 #[test]

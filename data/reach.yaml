@@ -13,6 +13,7 @@ switches:
   - {prefab: npc/pebble_thlan_aide, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
   - {prefab: placeable/crafting/geode/incubator_interactive, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
   - {prefab: placeable/crafting/geode/module_interactive, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
+  - {prefab: placeable/vendor/shadowshard_01_interactive, needs: world.dungeons, src: "FACT: the Shadow Tower lobby's kit (shadowtower_lobby/e_st_lobby_00), whose entity records the lobby places"}
 
 # Givers and targets that stand in no world trvd serves, with why; their quests wait.
 left_out:
@@ -36,4 +37,3 @@ left_out:
   - {prefab: npc/luxion_lands/adventure_r1, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
   - {prefab: npc/luxion_lands/adventure_r2, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
   - {prefab: npc/luxion_lands/adventure_complete, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
-  - {prefab: placeable/vendor/shadowshard_01_interactive, why: "the Shadow Shard vendors stand only in the archive's dungeon/ blueprints (shadow_arena, shadowdungeon), a kind of kit trvd does not read (data/kits.yaml kinds)", src: "FACT: the archive"}

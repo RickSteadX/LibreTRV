@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tracing::warn;
 
 use crate::config::Config;
+pub(crate) use libretrv_world::golden_thread::Switch;
 
 const REACH_YAML: &str = include_str!("../../../data/reach.yaml");
 
@@ -28,30 +29,12 @@ pub(crate) struct ReachData {
     pub(crate) left_out: Vec<LeftOut>,
 }
 
-/// A config switch whose world alone stands some givers or targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-pub(crate) enum Switch {
-    /// `world.geode_hub`: the geode hub, its Guild aides and its stations.
-    #[serde(rename = "world.geode_hub")]
-    GeodeHub,
-}
-
-impl Switch {
-    /// Every switch.
-    const ALL: [Self; 1] = [Self::GeodeHub];
-
-    /// Its config key.
-    fn key(self) -> &'static str {
-        match self {
-            Self::GeodeHub => "world.geode_hub",
-        }
-    }
-
-    /// Whether `config` serves its world.
-    fn on(self, config: &Config) -> bool {
-        match self {
-            Self::GeodeHub => config.world.geode_hub.is_some(),
-        }
+/// Whether `config` serves `switch`'s world.
+pub(crate) fn on(switch: Switch, config: &Config) -> bool {
+    match switch {
+        Switch::GeodeHub => config.world.geode_hub.is_some(),
+        Switch::Dungeons => config.world.dungeons.is_some(),
+        Switch::Everdark => config.world.everdark,
     }
 }
 
@@ -138,15 +121,18 @@ pub(crate) fn interacted(activity: &Activity) -> impl Iterator<Item = &Objective
 impl ReachData {
     /// The adventures of `book` that wait while `switch` is off, in id order: those of no yearly
     /// event ([`non_event`]) all of whose givers, or all the targets of one of whose
-    /// `interacted` parts, stand only in its world.
+    /// `interacted` parts, stand only in its world, but the thread steps that then complete at
+    /// once (data/golden_thread.yaml `auto_complete`).
     pub(crate) fn needing(&self, book: &Activities, switch: Switch) -> Vec<String> {
         let only = |prefab: &str| {
             (self.switches.iter())
                 .any(|row| row.needs == switch && row.prefab.eq_ignore_ascii_case(prefab))
         };
+        let threads = libretrv_world::golden_thread::ThreadData::builtin();
         let givers = givers(book);
         let mut quests: Vec<String> = (book.by_id.values())
             .filter(|activity| non_event(book, activity))
+            .filter(|activity| !threads.completes_at_once(&activity.id, |of| of != switch))
             .filter(|activity| {
                 let given = givers.get(activity.id.as_str());
                 let given = given.is_some_and(|of| of.iter().all(|giver| only(giver)));
@@ -162,7 +148,10 @@ impl ReachData {
 /// At startup: for each switch `config` leaves off, warns of the adventures that then wait
 /// (module docs).
 pub(crate) fn warn_switches(config: &Config, book: &Activities) {
-    for switch in Switch::ALL.into_iter().filter(|switch| !switch.on(config)) {
+    for switch in Switch::ALL
+        .into_iter()
+        .filter(|switch| !on(*switch, config))
+    {
         let quests = data().needing(book, switch);
         if !quests.is_empty() {
             warn!(
@@ -181,7 +170,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use libretrv_content::dungeon::{KitLimits, load_lone, load_piece_cells};
+    use libretrv_content::dungeon::{KitLimits, load_lone, load_piece_cells, load_rooted};
     use libretrv_content::tables::{AdventureSource, activity_category};
     use libretrv_world::ShellTemplate;
     use libretrv_world::adventure::AdventureGround;
@@ -190,7 +179,7 @@ mod tests {
     use libretrv_world::adventures::AdventuresData;
     use libretrv_world::data::{Data, KitData};
     use libretrv_world::delves::DelveData;
-    use libretrv_world::golden_thread::ThreadData;
+    use libretrv_world::golden_thread::{ThreadData, Waits};
     use libretrv_world::worlds::{TierWorld, ZoneLevel};
 
     use super::*;
@@ -242,10 +231,13 @@ mod tests {
 
     /// Where trvd stands prefabs for every player: the hub (its entry's spawns and the golden
     /// thread's hub NPCs), the adventure worlds of every zone level (their pads and outposts), the
-    /// Good Karma NPCs and the delves' NPCs; and, apart, the tutorial world's pads.
+    /// Good Karma NPCs and the delves' NPCs; and, apart, the tutorial world's pads and the
+    /// Shadow Tower's lobby, which `world.dungeons` serves (its kit's entity records, which the
+    /// lobby places: `libretrv_world::tower::Tower::lobby_objects`).
     struct Standing {
         always: BTreeSet<String>,
         tutorial: BTreeSet<String>,
+        lobby: BTreeSet<String>,
     }
 
     fn standing(archive: &Path, entry: &HubEntry) -> Standing {
@@ -301,9 +293,19 @@ mod tests {
         let tutorial = seeds
             .into_iter()
             .flat_map(|seed| pads_of(TierWorld::tutorial(seed)));
+        // The lobby's kit, in the archive's `dungeon` folder, laid out as `world.dungeons` is.
+        let lobby = &libretrv_world::tower::TowerData::builtin().lobby;
+        let folder = archive.join("dungeon").join(&lobby.kit);
+        let kit = load_rooted(&folder, &lobby.root, &KitLimits::DEFAULT).expect("the lobby reads");
+        let mut objects = BTreeSet::new();
+        for piece in &kit.pieces {
+            let cells = load_piece_cells(&piece.shape, &KitLimits::DEFAULT).unwrap();
+            objects.extend(cells.objects.iter().map(|object| folded(&object.prefab)));
+        }
         Standing {
             always,
             tutorial: tutorial.collect(),
+            lobby: objects,
         }
     }
 
@@ -347,9 +349,9 @@ mod tests {
         };
         // The bag's: an item or ability the player holds and uses (ours).
         let own = |prefab: &str| prefab.starts_with("item/") || prefab.starts_with("abilities/");
-        let auto: BTreeSet<&str> = threads
-            .auto_complete
-            .iter()
+        // The steps that complete at once whatever the config serves.
+        let auto: BTreeSet<&str> = (threads.auto_complete.iter())
+            .filter(|row| !matches!(row.waits, Waits::Switch(_)))
             .map(|row| row.step.as_str())
             .collect();
         // The steps the threads run, the tutorial's apart.
@@ -429,7 +431,8 @@ mod tests {
     /// The census (C4): over the install `TRV_INSTALL`, the hub entry `TRV_PRIVATE_ENTRY` and the
     /// archive `TRV_DUNGEON_ARCHIVE`, every quest trvd serves has each giver and a target of each
     /// `interacted` part standing, or a row of data/reach.yaml says why not; with the tutorial on,
-    /// its steps find their targets in the tutorial world itself.
+    /// its steps find their targets in the tutorial world itself. The `world.dungeons` rows stand
+    /// in the Shadow Tower's lobby.
     #[test]
     fn private_every_served_quest_has_its_givers_and_targets_standing() {
         let (Some(root), Some(entry), Some(archive)) = (
@@ -452,6 +455,18 @@ mod tests {
         let entry = HubEntry::new(&file, players, Some(0)).expect("the entry builds");
         let content = crate::world::tables::from_install(&root).expect("the content loads");
         let standing = standing(Path::new(&archive), &entry);
+        // A `world.dungeons` row stands in the lobby that switch serves.
+        let rows = data()
+            .switches
+            .iter()
+            .filter(|row| row.needs == Switch::Dungeons);
+        for row in rows {
+            assert!(
+                standing.lobby.contains(&row.prefab),
+                "{} is not in the lobby",
+                row.prefab
+            );
+        }
         for tutorial in [false, true] {
             let gaps = unreached(&content.activities, &standing, tutorial);
             assert!(

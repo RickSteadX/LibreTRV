@@ -114,8 +114,54 @@ pub struct Experience {
 pub struct AutoStep {
     /// The step.
     pub step: String,
+    /// What it waits for.
+    pub waits: Waits,
     /// Its source mark.
     pub src: String,
+}
+
+/// What an `auto_complete` step waits for (data/golden_thread.yaml's comment on the list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Waits {
+    /// What it asks for is one data/adventures.yaml `blocked` states no trvd system moves.
+    #[serde(rename = "blocked")]
+    Blocked,
+    /// What it asks for moves, but nothing a player reaches serves it (the row's `src` says why).
+    #[serde(rename = "unreached")]
+    Unreached,
+    /// A world `Switch` serves: the step completes at once only while the switch is off.
+    #[serde(untagged)]
+    Switch(Switch),
+}
+
+/// A config switch that serves a world some quests need, by its config key: while it is off,
+/// those quests' givers, targets or worlds stand nowhere (libretrvd's `reach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub enum Switch {
+    /// `world.geode_hub`: the geode hub, its Guild aides and its stations.
+    #[serde(rename = "world.geode_hub")]
+    GeodeHub,
+    /// `world.dungeons`: the Shadow Tower, its lobby and the lobby's Shadowy Market.
+    #[serde(rename = "world.dungeons")]
+    Dungeons,
+    /// `world.everdark`: the Shores of the Everdark, its Colosseum and its vault.
+    #[serde(rename = "world.everdark")]
+    Everdark,
+}
+
+impl Switch {
+    /// Every switch.
+    pub const ALL: [Self; 3] = [Self::GeodeHub, Self::Dungeons, Self::Everdark];
+
+    /// Its config key.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::GeodeHub => "world.geode_hub",
+            Self::Dungeons => "world.dungeons",
+            Self::Everdark => "world.everdark",
+        }
+    }
 }
 
 /// A row of `hub_npcs`.
@@ -183,12 +229,18 @@ impl ThreadData {
         row.next().map_or(0, |(_, row)| row.xp)
     }
 
-    /// Whether `step` completes as soon as it is held.
+    /// Whether `step` completes as soon as it is held, `on` the switches on: a row that waits
+    /// for a switch's world completes it only while that switch is off.
     #[must_use]
-    pub fn completes_at_once(&self, step: &str) -> bool {
-        let rows = self.auto_complete.iter();
-        rows.into_iter()
-            .any(|row| row.step.eq_ignore_ascii_case(step))
+    pub fn completes_at_once(&self, step: &str, on: impl Fn(Switch) -> bool) -> bool {
+        let mut rows = self.auto_complete.iter();
+        rows.any(|row| {
+            row.step.eq_ignore_ascii_case(step)
+                && match row.waits {
+                    Waits::Switch(switch) => !on(switch),
+                    Waits::Blocked | Waits::Unreached => true,
+                }
+        })
     }
 
     /// Whether an account older than the guide is given `thread` whole.
@@ -453,11 +505,11 @@ impl Adventurer {
         set.unwrap_or_else(|| data.hides(book, id))
     }
 
-    /// The held steps `data` completes as soon as held, not yet completed.
+    /// The held steps `data` completes as soon as held, `on` the switches on, not yet completed.
     #[must_use]
-    pub fn due_at_once(&self, data: &ThreadData) -> Vec<String> {
+    pub fn due_at_once(&self, data: &ThreadData, on: impl Fn(Switch) -> bool) -> Vec<String> {
         let held = self.held.iter().filter(|held| !held.done);
-        let due = held.filter(|held| data.completes_at_once(&held.id));
+        let due = held.filter(|held| data.completes_at_once(&held.id, &on));
         due.map(|held| held.id.clone()).collect()
     }
 }
@@ -692,14 +744,19 @@ mod tests {
         assert_eq!(held.map(|held| held.id), Some(DUNGEON.to_owned()));
         assert!(me.reached(HIGHLANDS) && !me.reached(DUNGEON) && !me.reached(TALK));
         assert_eq!(me.tracked, DUNGEON);
-        assert!(data.completes_at_once("expertise_gems_13"));
+        let (all, none) = (|_| true, |_| false);
+        assert!(data.completes_at_once("expertise_gems_13", all));
         for served in [
             "golden_thread_21_interact",
             "golden_thread_22_quest",
             "welcome_back_delve",
         ] {
-            assert!(!data.completes_at_once(served), "{served}");
+            assert!(!data.completes_at_once(served, none), "{served}");
         }
+        // The Everdark's steps wait for its world: at once only while `world.everdark` is off.
+        let everdark = |switch| switch == Switch::Everdark;
+        assert!(!data.completes_at_once("expertise_gems_42", everdark));
+        assert!(data.completes_at_once("expertise_gems_42", none));
         assert_eq!(data.experience_of(QUBESLY), 204);
         assert!(!data.hub_npcs.is_empty());
     }
@@ -994,12 +1051,12 @@ mod tests {
         assert_eq!(me.tracked, "golden_thread_21_interact");
 
         // The queue sign's interaction completes step 21; nothing was due before it.
-        assert!(me.due_at_once(data).is_empty());
+        assert!(me.due_at_once(data, |_| true).is_empty());
         let sign = interacted("placeable/matchmaker_delve_public_interactive");
         assert_eq!(act(&mut me, sign), ["golden_thread_21_interact"]);
         // Step 22 is no longer due at once: a quest elsewhere leaves it, a delve's completes it
         // (data/adventures.yaml: `Delve Objective` names the zone `delve`).
-        assert!(me.due_at_once(data).is_empty());
+        assert!(me.due_at_once(data, |_| true).is_empty());
         let quest = |name| Event::Quest { name, zone: 12 };
         assert!(act(&mut me, quest(None)).is_empty());
         me.progress(&book, &quest(Some("delve_boss_prophet")), &["delve"]);

@@ -171,8 +171,6 @@ pub struct Blocked {
     pub metrics: BTreeMap<String, String>,
     /// `requestWorld` worlds, `<world>` for any place of it or `<world> <place>`.
     pub worlds: BTreeMap<String, String>,
-    /// The quests a `quest` step names that nothing credits.
-    pub quests: BTreeMap<String, String>,
 }
 
 /// A row of `login_crystal`.

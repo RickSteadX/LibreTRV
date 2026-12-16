@@ -403,7 +403,7 @@ impl WorldHost {
             return Vec::new();
         };
         let mut due = record.due(book, |at| self.metric_value(session, at));
-        for id in record.due_at_once(ThreadData::builtin()) {
+        for id in record.due_at_once(ThreadData::builtin(), |of| self.switches.contains(&of)) {
             if !due.iter().any(|of| of.eq_ignore_ascii_case(&id)) {
                 due.push(id);
             }

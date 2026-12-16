@@ -87,6 +87,7 @@ use libretrv_world::combat::MeleeReach;
 use libretrv_world::dungeons::{Kits, PieceSource};
 use libretrv_world::fishing::{self, FishInput};
 use libretrv_world::geode::explorer::Stripped;
+use libretrv_world::golden_thread::Switch;
 use libretrv_world::ground_pool::GroundPool;
 use libretrv_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
 use libretrv_world::locks::{EARNED, Souls};
@@ -697,6 +698,8 @@ pub(crate) struct HostRecipe {
     pub(crate) snap_back: bool,
     /// `world.email_opt_in` (`adventures`).
     pub(crate) email_opt_in: bool,
+    /// The config switches on (`crate::reach::on`), which `auto_complete` rows wait for.
+    pub(crate) switches: BTreeSet<Switch>,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
@@ -761,6 +764,7 @@ impl HostRecipe {
         host.set_chaos_forge_event(self.chaos_forge_event);
         host.snap_back = self.snap_back;
         host.email_opt_in = self.email_opt_in;
+        host.switches.clone_from(&self.switches);
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
         host.set_contests(store, self.contests.clone());
@@ -1462,6 +1466,10 @@ pub(crate) struct WorldHost {
     /// Whether every player counts as opted in to the e-mails (`world.email_opt_in`), which its
     /// `emailoptinstatus` objectives read (`adventures`).
     pub(crate) email_opt_in: bool,
+    /// The config switches on (`crate::reach::on`): a data/golden_thread.yaml `auto_complete`
+    /// step that waits for one's world completes at once only while it is off (`quest_ledger`).
+    /// None in a host of the tests unless set.
+    pub(crate) switches: BTreeSet<Switch>,
     /// The quest records of players who left that a leave could not write, by account
     /// (`quest_ledger`): written at each flush, handed over with the account's seat (`unsaved`).
     quests_due: BTreeMap<AccountId, libretrv_world::adventures::Adventurer>,
@@ -2075,6 +2083,7 @@ impl WorldHost {
             shed_on_rest: false,
             snap_back: false,
             email_opt_in: false,
+            switches: BTreeSet::new(),
             quests_due: BTreeMap::new(),
             rankings: HashMap::new(),
             prunes_boards: false,
