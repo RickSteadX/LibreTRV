@@ -96,10 +96,10 @@ pub(super) fn produced_quests() -> BTreeSet<String> {
         .chain(delves.iter().map(|(boss, ..)| plan::lair_entry(boss)))
         .chain(tower.floor_types.iter().map(|kind| kind.quest.clone()))
         .chain(tower.floors.iter().map(|floor| floor.set.clone()))
-        .chain([libretrv_world::worlds::Everdark::builtin()
-            .colosseum
-            .quest
-            .clone()])
+        .chain(
+            (libretrv_world::worlds::adventure2::colosseum().into_iter())
+                .map(|colosseum| colosseum.quest.clone()),
+        )
         .map(|name| name.to_ascii_lowercase())
         .collect()
 }

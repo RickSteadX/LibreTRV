@@ -318,15 +318,16 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 /// entity id libretrv-world gave it when it first showed it ([`ObjectView::entity`]), a key mold's,
 /// an open portal's with their own, and a creature NPC's with its brain's running
 /// ([`placed_npc_behaviour`]), a giver's `offer` in its 0x336 (`None` empty,
-/// [`WorldHost::giver_offer`]) and a store's catalogs at `now` (Unix ms) in its 0x218
-/// ([`super::merchants::placed_store_component`], `hub` the hub entries' stores); `None` for one
+/// [`WorldHost::giver_offer`]) and a store's catalogs at `now` (Unix ms) in its 0x218, `fresh`
+/// before its reset to the player ([`super::merchants::placed_store_component`], `hub` the hub
+/// entries' stores); `None` for one
 /// without an id, and for a store trvd has no catalog for, whose window would end the client's game
 /// ([`super::merchants::shows_placed`]).
 fn object_spawn(
     object: &ObjectView,
     (content, hub): (&WorldContent, &super::merchants::HubStores),
     (portal, offer): (Option<&Portal>, Option<Option<String>>),
-    now: i64,
+    (now, fresh): (i64, bool),
 ) -> Option<RawMessage> {
     let entity = object.entity?;
     if !super::merchants::shows_placed(&content.npc_stores, hub, &object.path) {
@@ -360,7 +361,7 @@ fn object_spawn(
         let offer = offer.as_deref().unwrap_or_default();
         more.extend(protocol::objectives::offer_component(offer));
     }
-    let store = super::merchants::placed_store_component(path, cell, hub, now);
+    let store = super::merchants::placed_store_component(path, cell, hub, (now, fresh));
     more.extend(store.unwrap_or_default());
     Some(protocol::placed_object_spawn_with(
         entity.0, path, cell, turns, &more,
@@ -686,16 +687,17 @@ impl WorldHost {
                             let source = content.activities.source(&object.path)?;
                             Some(self.giver_offer(&object.path, source, entity, now))
                         });
-                        let spawn = object_spawn(object, (content, hub), (portal, offer), now);
-                        // A trading post in use carries its state after its spawn (`trade`), a
-                        // store its reset (`merchants`).
+                        // A store's catalogs are pre-reset until its reset is told (`merchants`,
+                        // whose `store_shown` adds what follows a store's spawn).
+                        let fresh = !self.store_reset_told(to, object.entity);
+                        let at = (now, fresh);
+                        let spawn = object_spawn(object, (content, hub), (portal, offer), at);
+                        // A trading post in use carries its state after its spawn (`trade`).
                         let state = object.entity.and_then(|post| self.post_state_of(to, post));
                         // A Delve Gateway carries its 0x3b4 (`delves::gateway`).
                         let state = state.or_else(|| self.gateway_state_of(object.entity));
-                        let reset =
-                            super::merchants::placed_store_reset(&object.path, hub, object.entity);
                         spawn.map_or_else(Vec::new, |spawn| {
-                            let frame = std::iter::once(spawn).chain(state).chain(reset);
+                            let frame = std::iter::once(spawn).chain(state);
                             vec![(frame.collect(), world)]
                         })
                     }

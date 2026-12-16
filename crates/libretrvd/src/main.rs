@@ -151,7 +151,10 @@ fn run(cli: &Cli) -> ExitCode {
             builder = builder.delve_rooms(rooms);
         }
         builder = builder.geode_caves(config.world.geode_caves);
-        builder = builder.everdark(config.world.everdark);
+        builder = builder
+            .everdark(config.world.everdark)
+            .drowned(config.world.drowned)
+            .skylands(config.world.skylands);
         if let Some(kits) = prepared.cave_kits {
             builder = builder.cave_kits(kits);
         }

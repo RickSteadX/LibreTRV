@@ -1,9 +1,11 @@
-//! A player's Star Bar: the stars its quest chests give it each game
+//! A player's Star Bar: the stars its quests give it each game
 //! day, from 11:00 UTC by the registry's wall clock, kept in its profile's `extra`
-//! ([`STAR_BAR_KEY`]) and cached on its member from the join. A chest gives everyone it credits
-//! ([`libretrv_world::Registry::chest_credited`]) data/rewards.yaml's stars for its role, up to its
-//! group's daily cap and past it the cap's `after` (OBSERVED: +6 to 42, then +2), none once the
-//! day's fills are done; each 50 stars fill it, paying its tier, the day's last data/rewards.yaml's
+//! ([`STAR_BAR_KEY`]) and cached on its member from the join. A quest's end gives each player it
+//! credits (`libretrv_world::WorldEvent::QuestCompleted`) data/rewards.yaml's stars for the role
+//! of the chest it left, in its `QuestRewardsGranted` frame, not at the chest's break (OBSERVED:
+//! a lair +6, a room +2, a large dungeon's boss +10, 36 of 36 ends, water/gap-2-9 §2), up to a
+//! group's daily cap where its row has one, none once the day's fills are done; a delve tier's
+//! end gives its own. Each 50 stars fill it, paying its tier, the day's last data/rewards.yaml's
 //! `star_bar` credits instead (the owner's 50, a Patron's `patron_times` that, twice in a Double
 //! Star Bar week), in the commit that keeps the bar, with no receipt: the Claims window lists only
 //! install claims and items, and no install claim gives 50 credits (FACT, 103-475's 22 claim
@@ -213,27 +215,32 @@ impl WorldHost {
         }
     }
 
-    /// The rewards of the quest chests broken, each `(breaker, role, where it stood, biome)`,
-    /// given to everyone each credits (module docs): its stars and their
-    /// fills, its tome charge, then the hidden claims that now fit.
-    pub(super) fn chest_rewards(&mut self, store: &mut Store, chests: &[BrokenChest]) {
+    /// The quest chests broken, each `(breaker, role, where it stood, biome)`, counted for
+    /// everyone each credits; their quests paid their stars at their end
+    /// ([`WorldHost::quest_reward`]).
+    pub(super) fn chest_rewards(&mut self, chests: &[BrokenChest]) {
         for &(by, role, at, _) in chests {
             for session in self.registry.chest_credited(by, at) {
-                self.chest_reward(store, session, role);
+                self.count_chest(session, role);
             }
         }
     }
 
-    /// The rewards of a quest chest of `role` that credits `session`'s player, or of a delve
-    /// tier's end (`ChestRole::DelveTier`, `super::delves::records`): counted, then its stars and
-    /// their fills, its tome charge and the hidden claims that now fit.
+    /// The rewards of a delve tier's end (`ChestRole::DelveTier`, `super::delves::records`):
+    /// counted, then paid as a quest's end ([`WorldHost::quest_reward`]).
     pub(super) fn chest_reward(&mut self, store: &mut Store, session: SessionId, role: ChestRole) {
+        self.count_chest(session, role);
+        self.quest_reward(store, session, role);
+    }
+
+    /// The rewards of a quest that ended for `session`'s player leaving a chest of `role` (module
+    /// docs): its stars and their fills, its tome charge and the hidden claims that now fit.
+    pub(super) fn quest_reward(&mut self, store: &mut Store, session: SessionId, role: ChestRole) {
         let Some(ends) = self.star_day() else {
             return;
         };
         let week = self.tome_week();
         let data = RewardsData::builtin();
-        self.count_chest(session, role);
         let bars = [self.tome_on_bar(session), self.auto_use_worn(session)];
         let Some(member) = self.members.get(&session) else {
             return;

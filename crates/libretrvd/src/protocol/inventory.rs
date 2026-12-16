@@ -232,6 +232,9 @@ pub(crate) fn whole_item(
         (None, None) => (&def.name_key[..], "", ""),
     };
     let rarity = data.rarity().unwrap_or(def.rarity);
+    // Its rarity before Magic Find, else its own (OBSERVED DW, f17 below f9 on the 3 raised
+    // pieces, equal on the 21 others; water/gap-2-9 §7).
+    let drawn = data.base_rarity().unwrap_or(rarity);
     let locked =
         locked.unwrap_or_else(|| libretrv_world::deconstruct::lock_default(Some(def), data));
     let text = |text: &str| Val::Str(text.to_owned());
@@ -245,7 +248,7 @@ pub(crate) fn whole_item(
         (8, Val::Bool(def.stackable)),
         (9, Val::Int(rarity)),
         (10, Val::Int(def.item_type)),
-        (17, Val::Int(rarity)),
+        (17, Val::Int(drawn)),
         (DECONSTRUCT_LOCK, Val::Int(i64::from(locked))),
         (TRADABLE, Val::Bool(libretrv_world::trade::trade_flag(def))),
     ];
@@ -414,6 +417,8 @@ fn gear_overrides(
     tag: Option<&str>,
 ) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     identity.set(9, Val::Int(gear.rarity))?;
+    // Its rarity before Magic Find, as a whole item's (`whole_item`).
+    identity.set(17, Val::Int(gear.base_rarity.unwrap_or(gear.rarity)))?;
     let mut rolls = Delta::new(0x100)?;
     if let Some(offset) = gear.level_requirement {
         rolls.set(1, Val::Int(offset))?;
@@ -1481,6 +1486,7 @@ mod tests {
             level_requirement: Some(-1),
             effects: Some("particles/zq_aura.pkfx".into()),
             aura: Some("collections/aura/aura_zq".into()),
+            base_rarity: None,
         });
         let gem = ItemData::Gem(GemData {
             tier: 110,
@@ -1535,6 +1541,53 @@ mod tests {
                 assert!(view.notes().is_empty(), "{wire:#x}: {:?}", view.notes());
             }
         }
+    }
+
+    /// A piece Magic Find raised sends its rarity before the raise as 0x62 f17 and its own as f9,
+    /// after a save and a reload, over its prefab or whole; one stored before the raise was kept
+    /// sends f17 = f9 (D3a 4; OBSERVED DW, f17 below f9 on the 3 raised pieces, water/gap-2-9 §7).
+    #[test]
+    fn a_magic_find_raise_keeps_the_rarity_before_it_after_a_reload() {
+        use libretrv_content::tables::{Equip, item_rarity, slot_type};
+
+        let def = ItemDef {
+            category: "Equipment".into(),
+            rarity: item_rarity::SHADOW1,
+            equip: Some(Equip {
+                slot_type: slot_type::HAT,
+                modifiers: Vec::new(),
+                power_rank_key: 0,
+                class: -1,
+            }),
+            ..ItemDef::new("equipment/zq_hat")
+        };
+        let raised = serde_json::json!({"gear": {
+            "rarity": 4, "level": 3, "rolls": [], "stats": [], "look": null, "base_rarity": 3,
+        }});
+        let mut old = raised.clone();
+        old["gear"].as_object_mut().unwrap().remove("base_rarity");
+        // The two rarities each form sends, read back from its stored JSON.
+        let sent = |stored: &serde_json::Value| {
+            let data: ItemData = serde_json::from_value(stored.clone()).unwrap();
+            let again = serde_json::to_value(&data).unwrap();
+            assert_eq!(serde_json::from_value::<ItemData>(again).unwrap(), data);
+            let over = item_overrides(&data, None, Some(&def)).unwrap();
+            let (wire, body) = over.iter().find(|(wire, _)| *wire == 0x62).unwrap();
+            let view = ComponentView::parse_delta(*wire, body).unwrap();
+            let over = [9, 17].map(|num| view.get(0, num));
+            let whole = whole_item(9, &data, None, &def, (None, None)).unwrap();
+            let (_, body) = whole
+                .components
+                .iter()
+                .find(|(wire, _)| *wire == 0x62)
+                .unwrap();
+            let whole = ComponentView::parse(0x62, body).unwrap();
+            let whole = [9, 17].map(|num| whole.get(0, num));
+            assert_eq!(over, whole);
+            over
+        };
+        assert_eq!(sent(&raised), [Some(Val::Int(4)), Some(Val::Int(3))]);
+        assert_eq!(sent(&old), [Some(Val::Int(4)), Some(Val::Int(4))]);
     }
 
     #[test]

@@ -64,7 +64,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 fn every_biome_grows_the_installs_blocks() {
     // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
     // material value of the surface, the soil and the stone.
-    let expected: [(Biome, [(u16, u32); 3]); 21] = [
+    let expected: [(Biome, [(u16, u32); 3]); 28] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
         (Biome::Highlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::Peaceful, [(2, 2), (1, 2), (3, 2)]),
@@ -91,6 +91,15 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::Shadow, [(104, 0), (1, 4), (3, 0)]),
         (Biome::ShadowSea, [(104, 0), (1, 7), (3, 0)]),
         (Biome::ShadowLava, [(3, 0), (3, 0), (3, 0)]),
+        // The Drowned World's placeholders: each land its family's (OBSERVED grass values), the
+        // seas sand over stone (ours).
+        (Biome::FloodOcean, [(20, 1), (20, 1), (3, 0)]),
+        (Biome::FloodHighlands, [(2, 0), (1, 0), (3, 0)]),
+        (Biome::FloodUndead, [(2, 1), (1, 1), (3, 1)]),
+        (Biome::FloodFae, [(2, 4), (1, 3), (3, 3)]),
+        (Biome::FloodIsles, [(2, 10), (1, 9), (3, 0)]),
+        (Biome::FloodDragonlair, [(20, 1), (20, 1), (3, 0)]),
+        (Biome::FloodRegret, [(20, 1), (20, 1), (3, 0)]),
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
@@ -100,16 +109,19 @@ fn every_biome_grows_the_installs_blocks() {
             (cell.kind, cell.data)
         });
         assert_eq!(got, cells, "{biome}");
-        // The Sky Realm's ground takes its cells alone (adventure::sky), the Everdark's heights
-        // its shapes (data/everdark.yaml).
-        if biome.is_sky() || biome.is_everdark() {
+        // The Sky Realm's ground takes its cells alone (adventure::sky), an adventure2 world's
+        // heights its file's shapes (data/adventure2).
+        if biome.is_sky() || biome.is_adventure2() {
             continue;
         }
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
     }
     // Land lies above the sea, the sea's floor and the Lost Isles' below it, on sand.
-    for biome in Biome::ALL.into_iter().filter(|biome| !biome.is_everdark()) {
+    for biome in Biome::ALL
+        .into_iter()
+        .filter(|biome| !biome.is_adventure2())
+    {
         let ground = &biome.row().ground;
         let sea = [Biome::Sea, Biome::Isles].contains(&biome);
         assert_eq!(ground.base < f64::from(SEA_LEVEL), sea, "{biome}");
@@ -1044,7 +1056,7 @@ fn caves_and_ore_lie_where_they_belong() {
                                 assert!(g.caves_allowed(x, z, height, water), "({x}, {y}, {z})");
                                 assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
                                 assert!(
-                                    height > underground::CAVE_MIN_HEIGHT,
+                                    height > g.sea_level() + underground::CAVE_ABOVE_SEA,
                                     "{biome} ({x}, {y}, {z}) under {height}"
                                 );
                                 assert!(height - y < CAVE_DEPTH, "({x}, {y}, {z})");
@@ -2257,40 +2269,52 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
     assert!(near_plug(&found) > 0);
 }
 
-#[test]
-fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_water() {
+/// `g` with a made-up large dungeon in every hex of `biome`'s zones, and those within the map's
+/// rings that stand on the sea (`AdventureGround::on_the_sea`).
+fn ships_on_the_sea(
+    g: AdventureGround,
+    biome: Biome,
+) -> (AdventureGround, Vec<Arc<crate::dungeons::PlacedDungeon>>) {
     use crate::data::{DungeonRow, SkullShares};
     use crate::dungeons::Kits;
     use dungeons::MAP_RINGS;
     use libretrv_content::dungeon::{Kit, KitKind};
-    // made_up_kits' room as a large dungeon of the Lost Isles: its floor at its plug's level, x and
-    // z 0 to 8 from it, a carve under its middle.
+    // made_up_kits' room as a large dungeon: its floor at its plug's level, x and z 0 to 8 from
+    // it, a carve under its middle.
     let rooms = made_up_kits();
     let mut ship = Kit::clone(&rooms.list()[0]);
     (ship.name, ship.kind) = ("ship".into(), KitKind::Dungeon);
-    let kits = Kits::with_biomes(vec![(ship, vec![Biome::Isles])], Arc::clone(rooms.source()));
+    let kits = Kits::with_biomes(vec![(ship, vec![biome])], Arc::clone(rooms.source()));
+    let g = g.with_dungeons(kits).with_placing(|rows, _| {
+        let row = DungeonRow {
+            lairs: vec![1.0],
+            recipe: None,
+            large: 1.0,
+            density: 1.0,
+            from_tier: ZoneLevel::new(0).unwrap(),
+            air: None,
+            mobs: true,
+            skulls: SkullShares::NONE,
+            outposts: Vec::new(),
+        };
+        rows.insert(biome, row);
+    });
+    let rings = (1..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
+    let ships: Vec<_> = rings
+        .filter(|&hex| (g.zone_of(hex)).is_some_and(|zone| g.recipe().zones[zone].biome == biome))
+        .flat_map(|hex| g.dungeons_of(hex).to_vec())
+        .filter(|ship| g.on_the_sea(ship))
+        .collect();
+    (g, ships)
+}
+
+#[test]
+fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_water() {
+    // made_up_kits' room as a large dungeon of the Lost Isles.
     let mut afloat = 0;
     for seed in [77, 78] {
-        let g = ground(3, seed).with_dungeons(kits.clone());
-        let g = g.with_placing(|rows, _| {
-            let row = DungeonRow {
-                lairs: vec![1.0],
-                recipe: None,
-                large: 1.0,
-                density: 1.0,
-                from_tier: ZoneLevel::new(0).unwrap(),
-                air: None,
-                mobs: true,
-                skulls: SkullShares::NONE,
-                outposts: Vec::new(),
-            };
-            rows.insert(Biome::Isles, row);
-        });
-        let rings = (1..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
-        let ships = rings
-            .filter(|&hex| g.recipe().zones[g.zone_of(hex).unwrap()].biome == Biome::Isles)
-            .flat_map(|hex| g.dungeons_of(hex).to_vec());
-        for ship in ships.filter(|ship| g.on_the_sea(ship)) {
+        let (g, ships) = ships_on_the_sea(ground(3, seed), Biome::Isles);
+        for ship in ships {
             // On the sea: its plug one cell over the sea's top, the sea and its floor under its
             // floor's cells as they were, no ground raised to it.
             assert!(ship.afloat());
@@ -2319,6 +2343,115 @@ fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_wate
         }
     }
     assert!(afloat >= 5, "{afloat}");
+}
+
+/// Each ground reads its own sea level (notes/water/plan.md D4a): the legacy worlds the default
+/// 60; the Everdark its file's 90, its sea's large dungeons afloat with their plug at 91; a ground
+/// whose sea stands at 100 its plateau level with it and its plugs at 101.
+#[test]
+fn a_ground_reads_its_own_sea_level() {
+    assert_eq!(ground(3, 77).sea_level(), SEA_LEVEL);
+    // The captured world's seed (crate::worlds::adventure2's tests).
+    let level = ZoneLevel::new(12).unwrap();
+    let world = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
+    let everdark = AdventureGround::new(world, template()).unwrap();
+    let forced = ground(3, 77).with_sea_level(100);
+    // Its spawn zone's base, 92, lifted to the sea's top.
+    assert_eq!((ground(3, 77).plateau(), forced.plateau()), (92, 100));
+    for (g, biome, sea) in [
+        (everdark, Biome::ShadowSea, 90),
+        (forced, Biome::Isles, 100),
+    ] {
+        assert_eq!(g.sea_level(), sea);
+        let (g, ships) = ships_on_the_sea(g, biome);
+        assert!(!ships.is_empty(), "{biome}");
+        for ship in ships {
+            let [x, y, z] = ship.origin;
+            assert!(ship.afloat());
+            assert_eq!(y, sea + 1);
+            assert_eq!(g.water_top(x, z), sea);
+        }
+    }
+}
+
+/// The Everdark at the captured world's seed, and the map columns at 64 of its hexes' sites:
+/// 32 odd-odd hexes of its f21 2 zone (shadow_01, an alternate's hex where a file has
+/// `sub_biomes`), then 32 of the other hexes, each in ring order.
+fn everdark_sampled() -> (AdventureGround, Vec<[i32; 2]>) {
+    let level = ZoneLevel::new(12).unwrap();
+    let world = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
+    let g = AdventureGround::new(world, template()).unwrap();
+    let odd = |hex: Hex| hex.q.rem_euclid(2) == 1 && hex.r.rem_euclid(2) == 1;
+    let f21 = |zone: usize| g.recipe().zones[zone].official.map_or(0, |zone| zone.f21);
+    let (mut gated, mut other) = (Vec::new(), Vec::new());
+    for hex in (1..=12).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
+        let Some(zone) = g.layout().zone_of(hex) else {
+            continue;
+        };
+        let [x, z] = g.layout().site(hex).map(|v| v.floor() as i32);
+        let into = if odd(hex) && f21(zone) == 2 {
+            &mut gated
+        } else {
+            &mut other
+        };
+        into.push(column_origin(x, z));
+    }
+    assert!(gated.len() >= 32, "{}", gated.len());
+    let origins = gated.into_iter().take(32).chain(other.into_iter().take(32));
+    (g, origins.collect())
+}
+
+/// The Everdark keeps one ground per zone (notes/water/plan.md D4c test 1): its file has no
+/// `sub_biomes`, so its 64 sampled map columns encode as on main before the ground index.
+#[test]
+fn the_everdark_keeps_one_ground_per_zone() {
+    let (g, origins) = everdark_sampled();
+    let mut digest = FNV_START;
+    for origin in origins {
+        fold(&mut digest, &column_digest(&g, origin).to_le_bytes());
+    }
+    assert_eq!(digest, 0xf422_7dbb_b93b_46f8, "{digest:#018x}");
+}
+
+/// A Drowned World zone grounds its odd-odd hexes on its shallow row (notes/water/plan.md D4c test
+/// 2): a column of a zone-1 odd-odd hex takes `flood_highlands_shallow_01`'s ground and one of an
+/// even hex `flood_highlands_01`'s, as the recipe's slot says, both of zone 1 for what the zone
+/// lists, and both make their map column. The placeholder rows build alike, so each ground is
+/// told apart by the row key its shape was seeded with.
+#[test]
+fn a_drowned_world_odd_odd_hex_takes_its_shallow_ground() {
+    let key = crate::worlds::WorldKey::of("drowned").unwrap();
+    let world = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), 2_058_216_969);
+    let g = AdventureGround::new(world, template()).unwrap();
+    let odd = |hex: Hex| hex.q.rem_euclid(2) == 1 && hex.r.rem_euclid(2) == 1;
+    let keyed =
+        |ground: usize, row: &str| g.shapes[ground].seeds.key == mix(g.seed ^ shapes::salt(row));
+    let mut seen = [false; 2];
+    for hex in (1..=12).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
+        let [x, z] = g.layout().site(hex).map(|v| v.floor() as i32);
+        if g.layout().zone_of(hex) != Some(1) || g.layout().column_hex(x, z) != hex {
+            continue;
+        }
+        let ground = g.ground_at(x, z).unwrap();
+        let alt = g.recipe().zone_of_hex(g.layout(), hex).unwrap().alt;
+        assert_eq!(
+            (ground >= g.recipe().zones.len(), alt),
+            (odd(hex), odd(hex)),
+            "{hex:?}"
+        );
+        assert_eq!(g.zone_at(x, z), Some(1), "{hex:?}");
+        let row = if odd(hex) {
+            "flood_highlands_shallow_01"
+        } else {
+            "flood_highlands_01"
+        };
+        assert!(keyed(ground, row), "{hex:?}: {row}");
+        if !seen[usize::from(odd(hex))] {
+            g.column(column_origin(x, z)).unwrap();
+            seen[usize::from(odd(hex))] = true;
+        }
+    }
+    assert_eq!(seen, [true, true]);
 }
 
 /// A made-up lair as `trvcap lairs` packs one: its plug over a room sunk under the ground, the

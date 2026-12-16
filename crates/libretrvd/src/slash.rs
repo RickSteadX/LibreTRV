@@ -405,9 +405,11 @@ fn destination(shared: &Shared, id: i64) -> Result<Destination, i32> {
     match world.kind {
         WorldKind::Hub => Ok(Destination::Hub),
         WorldKind::Adventure => match libretrv_world::worlds::TierWorld::of_row(world) {
-            Some(made) if made.realm == libretrv_world::worlds::Realm::Everdark => {
-                Ok(Destination::Everdark(made.tier))
-            }
+            Some(libretrv_world::worlds::TierWorld {
+                realm: libretrv_world::worlds::Realm::Adventure2(key),
+                tier,
+                ..
+            }) => Ok(Destination::Adventure2(key, tier)),
             _ => (world.tier.and_then(ZoneLevel::new))
                 .map(Destination::Tier)
                 .ok_or(protocol::WORLD_ACCESS_DENIED),

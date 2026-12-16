@@ -1,0 +1,86 @@
+# A made-up adventure2 world for the loader's tests (libretrv_world::worlds::adventure2; libretrvd's world): the corner
+# zone test, alternates on, two fixed starts, a scattered zone of two hexes with its own loot, world f28 and the other
+# shared keys, no Colosseum. The Everdark's biomes and looks; every value ours.
+key: synthetic
+levels:
+  12: {src: ours}
+atlas_node: z0
+sub_biomes: true
+scenario:
+  name: Synthetic World
+  display: $SyntheticWorld
+  portal_key: adventure2portal_synthetic
+  mode: 12
+  hex_size: [170, 170]
+  noise_scale: [300, 300]
+  jitter: 0.85
+  ring_random: true
+  f13: false
+  loot: [LootTable_GlobalDrops, LootTable_Cubits]
+  services: [[respawn_controller, respawn_releasable], [worldnpctags, worldnpctags_boss_random]]
+  npc_tags: {share: 0.025, tags: [affixes, elite]}
+  crystal_gear: false
+  info_f6: level
+  spawn_field: {square: 128, y: -1}
+  f28: {f0: 1501.0, f1: [], f2: -1, f3: bigmap_clear, f4: 0.5, f5: -1, f6: -1, f7: 77, f8: -1, f9: -1, f10: 0}
+layout: {zone_test: corner}
+world: {f13: true, f19: -1, f24: [0, 0, 0], f27: {f0: 0}}
+clock: {day_s: 480.0, rate: 1.0}
+starts: {pick: {slot_s: 210}}
+arrival: {square: 128, at: [64.5, 64.5], y: {above: beam, plus: 1.0}, respawn_plus: 0.1, s1_y: -1}
+entry: {}
+zones:
+  - key: synthetic/start_east
+    path: biome/adventure2/shadow/shadow_01_groundclutter
+    biome: shadow_01_groundclutter
+    role: start
+    place: [fixed, 4, 0]
+    look: {objective: $Objective_ForbiddenShadows, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, clouds: prefabs/zoneclouds/adventure2_highlands}
+    f22: 1
+    f26: 1.0
+    src: ours
+  - key: synthetic/start_west
+    path: biome/adventure2/shadow/shadow_01_groundclutter
+    biome: shadow_01_groundclutter
+    role: start
+    place: [fixed, -4, 0]
+    look: {objective: $Objective_ForbiddenShadows, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, clouds: prefabs/zoneclouds/adventure2_highlands}
+    f22: 1
+    f26: 1.0
+    src: ours
+  - key: synthetic/land
+    path: biome/adventure2/shadow/shadow_01
+    biome: shadow_01
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_ForbiddenShadows, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, clouds: prefabs/zoneclouds/adventure2_highlands}
+    tags: [shadow]
+    sub_biomes: [biome/adventure2/shadow/shadow_01_groundclutter]
+    f21: 2
+    f22: 2
+    src: ours
+  - key: synthetic/scattered
+    path: biome/adventure2/flood/flood_ocean_02
+    biome: flood_ocean_02
+    role: biome
+    place: [scattered, 2, 3]
+    count: 2
+    look: {objective: $Objective_ShadowEmpty, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x40146cff, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    loot: [LootTable_Biome_Highlands]
+    f22: 2
+    src: ours
+  - key: synthetic/edge
+    path: biome/adventure2/flood/flood_ocean_lava_01
+    biome: flood_ocean_lava_01
+    role: edge
+    place: [ring, 16, 16]
+    look: {objective: $Objective_StygianSea, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x904d19ff, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    on_map: false
+    f22: 2
+    src: ours
+ground: {}
+ore: {}
+plants: {}
+decor: {}
+layers: {}
+void: {}

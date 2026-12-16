@@ -111,8 +111,8 @@ fn saltwater_sam_sells_a_lure_for_flux() {
         panic!("{} frames", frames.len());
     };
     assert_eq!(
-        frame.last(),
-        Some(&protocol::purchase_completed(41, 0, true))
+        frame.first(),
+        Some(&protocol::purchase_completed_official(41, 0))
     );
     let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
     let held = (
@@ -1342,7 +1342,7 @@ fn a_good_karma_crystal_sells_once_its_objective_is_done() {
     let mut buy = |f: &mut Fixture, at| {
         f.host.purchase(&mut f.store, alice_s, 0, at);
         let frames = drain_frames(&mut to_alice);
-        frames.last().and_then(|frame| frame.last().cloned())
+        frames.last().and_then(|frame| frame.first().cloned())
     };
     let answer = |at, ok| Some(protocol::purchase_completed(41, at, ok));
 
@@ -1358,4 +1358,102 @@ fn a_good_karma_crystal_sells_once_its_objective_is_done() {
     assert_eq!(buy(&mut f, 0), answer(0, false));
     let bag = f.host.registry().inventory(alice_s).unwrap();
     assert_eq!(bag.count_of(CRYSTAL), 1);
+}
+
+/// The Jump Starter Pack (data/store.yaml), a money product only an admin grants (the owner's
+/// default): its player cannot buy it in credits, it being in no book, and a Steam purchase of it
+/// is refused in S1's form; an admin's grant gives its contents' items and its two mounts, told
+/// the player, and holds its buy-once key, so that a second grant is refused.
+#[test]
+fn an_admin_grant_of_the_starter_pack_gives_its_items() {
+    use crate::world::content::{COLLECTION_KINDS, Equippable};
+    use crate::world::net_event::Param;
+    use crate::world::shop;
+    use libretrv_store::Currency;
+
+    const PACK: &str = "TROVE_STARTER_3_PACK";
+    const GRANT_MOUNT: i64 = 3;
+    const MOUNTS: [&str; 2] = [
+        "collections/mount/rocket_trove",
+        "collections/mount/dragon_friend_03",
+    ];
+    // Its contents entitlement's (OBSERVED, the Deals book of 2026-12-16).
+    let items = [
+        ("item/lootbox/chaoschest_notrade", 10),
+        ("item/lootbox/dragon/generic_greater_notrade", 10),
+        ("item/unlocker/inventory_notrade", 4),
+        ("item/unlocker/style_omni", 10),
+    ];
+    // A builder of the pack's mounts and content of its items, so that its row loads.
+    let collections = COLLECTION_KINDS.iter().map(|kind| {
+        let mount = |path: &str| Equippable {
+            path: path.to_owned(),
+            slot_type: Some(kind.slot_type),
+        };
+        let mounts = (kind.kind == 2).then(|| MOUNTS.map(mount));
+        mounts.into_iter().flatten().collect()
+    });
+    let players = PlayerBuilder::synthetic().with_collections(collections.collect());
+    let defs = items.map(|(path, _)| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    });
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let content = Arc::new(content.with_items(ItemCatalog::from_items(defs.to_vec())));
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    let catalog = Arc::new(catalog);
+    f.host.set_catalog(Arc::clone(&catalog));
+    let alice = f.account("Alice");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let given = f
+        .store
+        .wallets()
+        .grant(admin, alice, Currency::Credits, 10_000);
+    given.unwrap();
+    let session = SessionId(1);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+
+    let bought = (f.host).buy(
+        &mut f.store,
+        session,
+        (PACK.as_bytes(), b"TWC"),
+        Instant::now(),
+    );
+    assert_eq!(bought.err(), Some(PurchaseRefusal::ProductNotFound));
+    let steam = [
+        Param::text(PACK),
+        Param::text("USD"),
+        Param::Int64(0),
+        Param::Uint(0),
+    ];
+    let steam = shop::request(shop::REQUEST_STEAM_PURCHASE, &steam).unwrap();
+    let refused = PurchaseRefusal::ProductNotPurchasable;
+    let refused = shop::refusal(41, PACK.as_bytes(), b"USD", refused);
+    assert_eq!(shop::answer(&steam, &catalog, 41, alice, 0), [refused]);
+
+    let pack = catalog.product(PACK).unwrap().clone();
+    let granted = (f.host).grant_product(&mut f.store, alice, &pack, Cost::Admin(admin));
+    assert!(granted.is_ok(), "{:?}", granted.err());
+    let drained = drain(&mut to_alice);
+    for (item, count) in items {
+        assert_eq!(held(&f, session, item), count, "{item}");
+        assert!(told(&drained, 0x196, item), "{item} told");
+    }
+    for mount in MOUNTS {
+        assert!(
+            earned(&mut f, &players, alice, GRANT_MOUNT, mount),
+            "{mount}"
+        );
+        assert!(told(&drained, 0x1bc, mount), "{mount} told");
+    }
+    let held_keys = f.store.wallets().entitlements(alice).unwrap();
+    assert!(held_keys.contains(PACK));
+    let again = (f.host).grant_product(&mut f.store, alice, &pack, Cost::Admin(admin));
+    assert_eq!(again.err(), Some(PurchaseRefusal::AlreadyOwn));
+    assert_eq!(f.store.wallets().get(alice).unwrap().credits, 10_000);
 }

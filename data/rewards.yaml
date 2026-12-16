@@ -1,15 +1,18 @@
 # Rewards of play, built into trvd.
 # src per row: FACT | OBSERVED | INFERRED | ours.
-chests:  # the stars and tome charge a quest chest gives, by the props row that placed it (biomes.yaml)
-  lair:         {stars: 6,  charge: 1228, group: small, src: OBSERVED 6 of 6 small chests at every world tier}
-  large:        {stars: 10, charge: 2047, src: OBSERVED one large chest}
-  quest_chest:  {stars: 6,  charge: 1228, group: small, src: "ours: a Cursed Skulls chest, as a lair's"}
-  recipe:       {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
-  shadow_chest: {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
+chests:  # the stars and tome charge a quest's end gives each player it credits, by the role of the chest it left (biomes.yaml's props row), in its QuestRewardsGranted frame
+  lair:         {stars: 6,  charge: 1228, src: "OBSERVED 23 of 23 lair ends (gap-2-9 §2)"}
+  room:         {stars: 2,  charge: 410, src: "OBSERVED gap-2-9 §2: 10 of 10 rooms"}
+  large:        {stars: 10, charge: 2047, src: "OBSERVED 3 of 3 boss ends (gap-2-9 §2)"}
+  quest_chest:  {stars: 6,  charge: 1228, src: "ours: a Cursed Skulls chest, as a lair's"}
+  recipe:       {stars: 6,  charge: 1228, src: "ours: as a lair's"}
+  shadow_chest: {stars: 6,  charge: 1228, src: "ours: as a lair's"}
   vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
   delve_tier:   {stars: 10, charge: 2047, src: "OBSERVED +10 a delve tier, 10 of 10, a timed-out tier's too, no cap seen (plan D6c); the charge ours, a large chest's"}
-caps:    # what a group's chests give each player, in a game day from 11:00 UTC; past `stars` each chest gives `after`
-  small: {stars: 42, after: 2, charge: 4094, src: "OBSERVED (na): 10 small chests gave +6 seven times, then +2 three times, ending at 48 of 50; 4 of 4 post-cap chests across goldens gave +2. The charge INFERRED, one day: the 4th small chest gave 410"}
+# What a group's chests give each player in a game day from 11:00 UTC, a chest row naming it in `group`; past `stars`
+# each gives `after`. None: the old small cap (42, then +2) was rooms' +2 read as a cap (gap-2-9 §2); a daily cap is
+# UNKNOWN, no capture shows lair gains above 42.
+caps: {}
 star_bar:  # the day's last Star Bar fill pays credits in place of the install's last tier claim (quest_star_bar_5)
   last_fill_credits: 50  # the base; 0 pays the install's claim
   patron_times: 2        # a Patron's last fill pays the base this many times; a Double Star Bar week doubles it again

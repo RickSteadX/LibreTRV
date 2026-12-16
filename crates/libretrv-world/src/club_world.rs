@@ -35,7 +35,7 @@ use crate::objects::ObjectSpec;
 use crate::worlds::{
     Biome, HEX_SIZE, NOISE_SCALE, Realm, Recipe, TierWorld, ZoneLevel, ZoneRecipe, ZoneRole,
 };
-use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule};
+use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule, ZoneTest};
 use libretrv_content::kiwi::Cell;
 
 /// The template a club world whose row holds `stored` is served with: its own. Decision 2 (ours
@@ -388,6 +388,7 @@ impl ClubTemplate {
                 ring_random: false,
                 cell_seeds: CellSeeds::Integer,
                 zones: vec![self.zone()],
+                zone_test: ZoneTest::Centre,
             };
         }
         ScenarioSpec {
@@ -397,6 +398,7 @@ impl ClubTemplate {
             ring_random: false,
             cell_seeds: CellSeeds::Float,
             zones: self.zones().map(|zone| zone.rule).collect(),
+            zone_test: ZoneTest::Centre,
         }
     }
 
@@ -503,6 +505,7 @@ impl ClubTemplate {
                     official: None,
                     layers: Vec::new(),
                     key_suffix: "",
+                    dungeon_list: "",
                 }
             })
             .collect();

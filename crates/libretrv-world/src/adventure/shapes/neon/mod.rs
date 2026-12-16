@@ -34,7 +34,7 @@ use self::city::{Blocks, City, Plots};
 use super::data::{Soil, Wedge};
 use super::toolbox::{soil, wedge};
 use super::{Build, ComposeAt, Layers, LiquidKind, SettleAt, Settled, Shape, ShapeRow};
-use crate::adventure::{PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
+use crate::adventure::{PLATEAU_RADIUS, PLATEAU_RAMP};
 use crate::columns::column_origin;
 
 /// Its version in the profile id: a change of this module's code bumps it.
@@ -153,7 +153,7 @@ impl Shape for Neon {
         {
             settled.height = top;
         }
-        let wet = at.plateau >= 1.0 && settled.height > SEA_LEVEL;
+        let wet = at.plateau >= 1.0 && settled.height > at.ctx.sea_level();
         if wet && self.channels.wet(at.x, at.z) {
             settled.liquid = Some((settled.height, LiquidKind::Plasma));
         }

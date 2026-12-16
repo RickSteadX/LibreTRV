@@ -36,7 +36,7 @@ use libretrv_content::kiwi::Cell;
 use super::dungeons::CLEAR_MARGIN;
 use super::shapes::GroundCtx;
 use super::underground::unit;
-use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL, solid};
+use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, solid};
 use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::cornerstone::PlotSpec;
 use crate::data::Data;
@@ -261,9 +261,9 @@ impl AdventureGround {
         }
         // Off what its zone's shape keeps clear (a ramp's disc).
         let middle = COLUMN_EDGE / 2;
-        let zone = self.zone_at(x + middle, z + middle);
-        let ctx = GroundCtx::new(self, zone);
-        if (self.shape_of(zone)).reserved(&ctx, [x, z], [x + last, z + last]) {
+        let ground = self.ground_at(x + middle, z + middle);
+        let ctx = GroundCtx::new(self, ground);
+        if (self.shape_of(ground)).reserved(&ctx, [x, z], [x + last, z + last]) {
             return None;
         }
         let median = |mut heights: Vec<i32>| {
@@ -308,8 +308,9 @@ impl AdventureGround {
         if median(outside.concat()) - floor > SUNK {
             return None;
         }
-        let liquid = (self.liquid_top(x + middle, z + middle)).map_or(SEA_LEVEL, |(top, _)| top);
-        if floor <= SEA_LEVEL.max(liquid) + 2 {
+        let sea = self.sea_level();
+        let liquid = (self.liquid_top(x + middle, z + middle)).map_or(sea, |(top, _)| top);
+        if floor <= sea.max(liquid) + 2 {
             return None;
         }
         Some(Lot {

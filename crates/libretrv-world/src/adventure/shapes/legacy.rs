@@ -7,7 +7,7 @@ use libretrv_content::kiwi::Cell;
 
 use super::{ComposeAt, Layers, Seeds, Shape};
 use crate::adventure::{
-    BiomeGround, SEA_LEVEL, SHORE_BLEND, SOIL_DEPTH, SOIL_SPREAD, SOIL_WAVELENGTH, fractal,
+    BiomeGround, SHORE_BLEND, SOIL_DEPTH, SOIL_SPREAD, SOIL_WAVELENGTH, fractal,
 };
 use crate::worldgen::mix;
 use crate::worlds::{Biome, BiomeGen};
@@ -60,21 +60,21 @@ impl Shape for Legacy {
     /// the sea.
     fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let ground = self.ground();
-        let (height, water) = (at.height, at.water);
+        let (height, water, sea) = (at.height, at.water, at.sea_level());
         let (mut surface, mut soil) = (ground.surface, ground.soil);
         let soil_noise = fractal(mix(self.seeds.world ^ 0x501), at.x, at.z, SOIL_WAVELENGTH);
         // A few blocks either way: the conversion is exact.
         let mut stone_at = SOIL_DEPTH + (SOIL_SPREAD * soil_noise).round() as i32;
         let mut shore = false;
         if let Some(sand) = ground.shore
-            && height <= SEA_LEVEL + 1
-            && (height >= SEA_LEVEL || height < water)
+            && height <= sea + 1
+            && (height >= sea || height < water)
         {
             (surface, soil, stone_at, shore) = (sand, sand, crate::adventure::SAND_DEPTH, true);
         } else if height < water {
             // A bed under the water shows the soil.
             surface = soil;
-        } else if height < SEA_LEVEL {
+        } else if height < sea {
             // Dry ground below the sea's level shows its stone (OBSERVED, docs/worldgen.md section
             // 6).
             (surface, soil) = (ground.stone, ground.stone);

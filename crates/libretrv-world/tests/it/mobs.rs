@@ -5218,7 +5218,8 @@ fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() 
                 seed: 0x5eed,
                 spawn: [64.0, 100.0, -64.0],
                 level: 4,
-                adventure_services: true,
+                npc_tags: true,
+                invasion: true,
                 data,
                 search: &|_| Some(14.0),
             };

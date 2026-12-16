@@ -18,8 +18,9 @@
 //! ids included (OBSERVED, the same 52 in every golden), with trvd's requirements; their joins
 //! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`), but the Sky
 //! Realm's ([`SKY_ITEM_ID`]), which trvd serves, the geode hub's, which it serves with
-//! `world.geode_hub`, and the Shores of the Everdark's, which it serves with `world.everdark`
-//! ([`everdark_item_level`]; listed either way, for the window's sake).
+//! `world.geode_hub`, and the adventure2 worlds' whose file names the node (data/adventure2
+//! `atlas_node`), which it serves with each world's switch (`world.everdark`, `world.drowned`,
+//! `world.skylands`; [`adventure2_item`]; listed either way, for the window's sake).
 //!
 //! | Part | trvd's item | Basis |
 //! |---|---|---|
@@ -40,7 +41,7 @@
 use std::ops::RangeInclusive;
 
 use libretrv_entity::{Body, ObjectBuilder, POLYMORPHIC, Val};
-use libretrv_world::worlds::ZoneLevel;
+use libretrv_world::worlds::{WorldKey, ZoneLevel};
 
 /// The atlas's component, `AtlasPortalService` (FACT, the client's registration index 1011).
 pub const ATLAS_SERVICE: u64 = 0x7e6;
@@ -123,18 +124,22 @@ pub fn atlas_item_ids() -> impl Iterator<Item = i64> {
         .chain([GEODE_HUB_ITEM_ID])
 }
 
-/// The atlas window's node of the Shores of the Everdark (OBSERVED, the official atlas).
-const EVERDARK_NODE: &str = "e11";
-
-/// The Everdark's level whose item has the id `id` (OBSERVED: -43 level 11, -44 level 12), which
-/// trvd serves with `world.everdark` (`crate::travel`); `None` for any other id.
+/// The adventure2 world and level whose item has the id `id`: the `OTHER_WORLDS` row that holds
+/// the id (OBSERVED, ids -19 - (L - 6) for the Drowned World, -43/-44 the Everdark's), its level,
+/// and the built-in file whose `atlas_node` is the row's node and which serves that level, which
+/// trvd serves with that world's switch (`crate::travel`); `None` for any other id.
 #[must_use]
-pub fn everdark_item_level(id: i64) -> Option<ZoneLevel> {
+pub fn adventure2_item(id: i64) -> Option<(WorldKey, ZoneLevel)> {
     let world = OTHER_WORLDS
         .iter()
-        .find(|world| world.node == EVERDARK_NODE)?;
+        .find(|world| world.ids().any(|own| own == id))?;
     let level = world.levels.clone().find(|&level| world.id(level) == id)?;
-    ZoneLevel::new(level)
+    let level = ZoneLevel::new(level)?;
+    let key = WorldKey::all().find(|key| {
+        let file = key.file();
+        file.atlas_node.as_deref() == Some(world.node) && file.serves(level)
+    })?;
+    Some((key, level))
 }
 
 /// The id of `tier`'s item: what `SD_ATLAS_JOIN` field 0 carries back when the atlas joins it.

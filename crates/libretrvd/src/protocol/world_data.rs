@@ -33,10 +33,11 @@
 //! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
 //! | zone | f27, f28 | an official zone's invaders (`InvaderData`) and `playereffects` objects, its template's; left out elsewhere | OBSERVED (the Uplands') |
-//! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list, layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
+//! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list (an adventure2 world's by the events of its making), layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
 //! | scenario | f0, f1, f6 | the Sky Realm's, the tutorial's, a coin game's and a club world's: its name, the global loot tables and its services; left out elsewhere | OBSERVED |
 //! | scenario | f18 | a coin game's combat mode, 2 Minigame; left out elsewhere | FACT, OBSERVED |
 //! | world | f26 | a coin game's map; left out elsewhere | OBSERVED |
+//! | world | f19, f24, f27, f28 | an adventure2 world's, as its file sets them, f28 byte for byte the official one's; left out elsewhere | OBSERVED (notes/sky/gap-1-8.md section 1; the Drowned World's) |
 //!
 //! An adventure world of a tier gets its definition from its recipe
 //! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
@@ -88,12 +89,15 @@
 //! of its biome on hexes of 128 with no jitter and the integer cell seeds.
 
 use libretrv_codec::{Message, RawMessage};
+use libretrv_content::binfab::{self, Element, Field, Object, Value};
+use libretrv_content::varint::zigzag;
 use libretrv_entity::{Obj, ObjectBuilder, POLYMORPHIC, Val};
 use libretrv_store::WorldKind;
 use libretrv_world::club_world::{ClubTemplate, ClubZone, Ground};
 use libretrv_world::tower::PinnacleZone;
+use libretrv_world::worlds::adventure2::{WorldF28, WorldFields};
 use libretrv_world::worlds::{Realm, Recipe, TierWorld, ZoneLevel};
-use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
+use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule, ZoneTest};
 
 use super::wire;
 
@@ -107,6 +111,9 @@ pub const SCENARIO_CLASS: &str = "Scenario";
 
 /// A zone's class (FACT, the exe's name).
 pub const ZONE_CLASS: &str = "ScenarioObjective";
+
+/// World definition f27's class, a `timepoint` (FACT, the schema).
+const TIMEPOINT_CLASS: &str = "timepoint";
 
 /// The class of a zone's invaders, f27's elements (FACT, the schema).
 pub const INVADER_CLASS: &str = "InvaderData";
@@ -306,6 +313,8 @@ pub struct WorldDefinition {
     pub club: i64,
     /// f26: a coin game's map, empty for none (and left out).
     pub map: String,
+    /// f19, f24, f27 and f28: an adventure2 world's, as its file sets them, each left out unset.
+    pub fields: WorldFields,
     /// f8: the scenario.
     pub scenario: Scenario,
 }
@@ -445,17 +454,15 @@ impl Zone {
 /// The portal key of a generated world of `realm` at zone level `tier`: its world definition's
 /// f10, its world change's key, and the place its `requestWorld` objectives name
 /// (`crate::world::host`'s world identity). An adventure world's names its level (OBSERVED), the
-/// Sky Realm's, the tutorial's and the Everdark's are their own (OBSERVED each).
+/// Sky Realm's, the tutorial's and an adventure2 world's are their own (OBSERVED each; an
+/// adventure2 world's its file's).
 #[must_use]
 pub fn portal_key(realm: Realm, tier: ZoneLevel) -> String {
     match realm {
         Realm::Adventure => format!("adventureportal_zonelevel_{}", tier.get()),
         Realm::Sky => SKY_SCENARIO.to_owned(),
         Realm::Tutorial => TUTORIAL_SCENARIO.to_owned(),
-        Realm::Everdark => (libretrv_world::worlds::Everdark::builtin()
-            .scenario
-            .portal_key)
-            .clone(),
+        Realm::Adventure2(key) => key.file().scenario.portal_key.clone(),
     }
 }
 
@@ -486,7 +493,7 @@ impl WorldDefinition {
                     tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
                     key: zone.key(),
                     two_levels: zone.two_levels(),
-                    dungeon_list: official.map_or("", |o| &o.dungeon_list).to_owned(),
+                    dungeon_list: zone.dungeon_list.to_owned(),
                     layers: zone.layers.iter().map(|&layer| layer.to_owned()).collect(),
                     loot: official.map_or(Vec::new(), |o| o.loot.clone()),
                     clouds: look.clouds.clone().unwrap_or_default(),
@@ -503,7 +510,10 @@ impl WorldDefinition {
                 }
             })
             .collect();
-        let everdark = &libretrv_world::worlds::Everdark::builtin().scenario;
+        let file = match recipe.realm {
+            Realm::Adventure2(key) => Some(key.file()),
+            _ => None,
+        };
         let scenario_name = portal_key(recipe.realm, world.tier);
         let (name, display) = match recipe.realm {
             Realm::Adventure => (
@@ -512,11 +522,14 @@ impl WorldDefinition {
             ),
             Realm::Sky => (SKY_DISPLAY.to_owned(), SKY_DISPLAY),
             Realm::Tutorial => (TUTORIAL_DISPLAY.to_owned(), ADVENTURE_DISPLAY),
-            Realm::Everdark => (everdark.display.clone(), everdark.display.as_str()),
+            Realm::Adventure2(key) => {
+                let display = &key.file().scenario.display;
+                (display.clone(), display.as_str())
+            }
         };
         // The Sky Realm's scenario names itself, lists the global loot tables and its respawn
-        // service; the tutorial world's alike, without the holiday's table (OBSERVED both); the
-        // Everdark's its own (data/everdark.yaml, OBSERVED).
+        // service; the tutorial world's alike, without the holiday's table (OBSERVED both); an
+        // adventure2 world's its own (data/adventure2, the Everdark's OBSERVED).
         let strings = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
         let pair = |(name, kind): (&str, &str)| vec![(name.to_owned(), kind.to_owned())];
         let (own_name, tables, services) = match recipe.realm {
@@ -531,22 +544,19 @@ impl WorldDefinition {
                 strings(&GLOBAL_LOOT_TABLES[..4]),
                 pair(SKY_RESPAWN),
             ),
-            Realm::Everdark => (
-                everdark.name.clone(),
-                everdark.loot.clone(),
-                everdark.services.clone(),
-            ),
+            Realm::Adventure2(key) => {
+                let scenario = &key.file().scenario;
+                let loot = scenario.loot.clone();
+                (scenario.name.clone(), loot, scenario.services.clone())
+            }
         };
         let mode = match recipe.realm {
             Realm::Tutorial => TUTORIAL_MODE,
-            Realm::Everdark => everdark.mode,
+            Realm::Adventure2(key) => key.file().scenario.mode,
             Realm::Adventure | Realm::Sky => ADVENTURE_MODE,
         };
-        // The Everdark's spawn field is the data's (OBSERVED, its own column's elsewhere).
-        let spawn = match recipe.realm {
-            Realm::Everdark => everdark.spawn_field,
-            _ => [spawn[0], -1, spawn[1]],
-        };
+        // An adventure2 world's spawn field is its file's (OBSERVED, its own column's elsewhere).
+        let spawn = (recipe.spawn_field(world.seed)).unwrap_or([spawn[0], -1, spawn[1]]);
         Self {
             id,
             name,
@@ -558,6 +568,7 @@ impl WorldDefinition {
             requirement_level: level,
             club: 0,
             map: String::new(),
+            fields: file.map(|file| file.world.clone()).unwrap_or_default(),
             scenario: Scenario {
                 name: own_name,
                 loot_tables: tables,
@@ -570,7 +581,7 @@ impl WorldDefinition {
                 ring_random: recipe.ring_random,
                 zones,
                 combat: 0,
-                f13: (recipe.realm == Realm::Everdark).then_some(everdark.f13),
+                f13: file.map(|file| file.scenario.f13),
             },
         }
     }
@@ -649,6 +660,7 @@ impl WorldDefinition {
             requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
             club: 0,
             map: String::new(),
+            fields: WorldFields::default(),
             scenario: Scenario {
                 name: String::new(),
                 loot_tables: Vec::new(),
@@ -710,6 +722,7 @@ impl WorldDefinition {
             requirement_level: NO_ZONE_LEVEL,
             club,
             map: String::new(),
+            fields: WorldFields::default(),
             scenario: Scenario {
                 name: scenario.name.to_owned(),
                 loot_tables: GLOBAL_LOOT_TABLES.iter().map(|&t| t.to_owned()).collect(),
@@ -760,6 +773,7 @@ impl WorldDefinition {
             requirement_level: NO_ZONE_LEVEL,
             club: 0,
             map: map.to_owned(),
+            fields: WorldFields::default(),
             scenario: Scenario {
                 name: MINIGAME_SCENARIO_NAME.to_owned(),
                 loot_tables: GLOBAL_LOOT_TABLES.iter().map(|&t| t.to_owned()).collect(),
@@ -811,6 +825,7 @@ impl WorldDefinition {
             ring_random: scenario.ring_random,
             cell_seeds: self.cell_seeds,
             zones: scenario.zones.iter().map(|zone| zone.rule).collect(),
+            zone_test: ZoneTest::Centre,
         }
     }
 
@@ -849,8 +864,78 @@ impl WorldDefinition {
         if !self.map.is_empty() {
             world.set(26, Val::Str(self.map.clone())).expect(IN_SCHEMA);
         }
-        world.encode()
+        self.fields_into(&mut world);
+        let bytes = world.encode();
+        match &self.fields.f28 {
+            Some(f28) => with_f28(&bytes, f28),
+            None => bytes,
+        }
     }
+
+    /// Writes [`WorldDefinition::fields`] into `world`, each one set, but f28 ([`with_f28`]; module
+    /// docs).
+    fn fields_into(&self, world: &mut ObjectBuilder) {
+        let fields = &self.fields;
+        if let Some(f19) = fields.f19 {
+            world.set(19, Val::Int(i64::from(f19))).expect(IN_SCHEMA);
+        }
+        if let Some(f24) = fields.f24 {
+            let f24 = Val::Ints(f24.map(i64::from).to_vec());
+            world.set(24, f24).expect(IN_SCHEMA);
+        }
+        if let Some(f27) = fields.f27 {
+            let mut timepoint = ObjectBuilder::new(TIMEPOINT_CLASS).expect(IN_SCHEMA);
+            timepoint
+                .set(0, Val::I64(f27.f0.cast_signed()))
+                .expect(IN_SCHEMA);
+            world.set(27, timepoint.into_val()).expect(IN_SCHEMA);
+        }
+    }
+}
+
+/// `definition`, a world definition's bytes, with `f28` as its last field, world f28, written as
+/// the official server writes it (OBSERVED, the Drowned World's WORLD_DATA): every field, f1 an
+/// empty object array and f3 an empty bigmap in the op-byte form, cleared (`ee 03 2e 00 00 04
+/// 00`), which the entity writer does not make.
+fn with_f28(definition: &[u8], f28: &WorldF28) -> Vec<u8> {
+    let field = |number, value| Field { number, value };
+    let int = |number, v: i32| field(number, Value::Varint(zigzag(i64::from(v))));
+    let int64 = |number, v: i64| field(number, Value::Fixed64(v.cast_unsigned()));
+    let object = Object {
+        fields: vec![
+            field(0, Value::Fixed32(f28.f0.to_bits())),
+            field(
+                1,
+                Value::Vector {
+                    items: Vec::new(),
+                    element: Element::Composite(2),
+                    header_extra: 0,
+                },
+            ),
+            int(2, f28.f2),
+            field(
+                3,
+                Value::IntMap {
+                    entries: Vec::new(),
+                    element: Element::Composite(2),
+                    header_extra: [0, 0],
+                },
+            ),
+            field(4, Value::Fixed32(f28.f4.to_bits())),
+            int64(5, f28.f5),
+            int64(6, f28.f6),
+            int64(7, f28.f7),
+            int64(8, f28.f8),
+            int64(9, f28.f9),
+            int(10, f28.f10),
+        ],
+    };
+    let mut doc = binfab::parse_sections(definition);
+    if let Some(world) = doc.sections.first_mut() {
+        // f28 is the world definition's last field (FACT, the schema).
+        world.fields.push(field(28, Value::Object(object)));
+    }
+    binfab::encode_document(&doc)
 }
 
 impl Scenario {
@@ -1019,4 +1104,221 @@ pub fn world_data(definition: &WorldDefinition) -> RawMessage {
         ..Default::default()
     }
     .to_raw()
+}
+
+#[cfg(test)]
+mod tests {
+    use libretrv_entity::{Obj, ObjectView, Val};
+    use libretrv_world::worlds::adventure2::DROWNED;
+    use libretrv_world::worlds::{TierWorld, WorldKey, ZoneLevel};
+
+    use super::{WORLD_DEFINITION_CLASS, WorldDefinition};
+
+    /// The level-12 visit's seed (OBSERVED, world f4 `42 c4 d9 db c6 0a`).
+    const SEED: u32 = 2_832_657_604;
+
+    /// World f28 to the definition's end as the official server wrote it, both visits alike
+    /// (OBSERVED, the 2026-12-16 capture's WORLD_DATA).
+    const F28: &str = "ae1c0400a0bb44be012e00082001ee032e00000400440000003f56ffffffffffffffff66ffffffffffffffff\
+                       764d000000000000008601ffffffffffffffff9601ffffffffffffffffa001001e1e";
+
+    /// A zone's fields as the official WORLD_DATA holds them (notes/water/travel-entry.md
+    /// section 7): f0, f1 (`…/` for `biome/adventure2/flood/`), f3, f4, f5's number, f6's name,
+    /// f8 (`gen/` for `biome/gen/`), f10's name, f11, f13, f14, f15, f17, f18's name, f19, f20's
+    /// last part, f21, f22, f26 and f24; and how many layers f9 holds.
+    #[rustfmt::skip]
+    type Row = (
+        &'static str, &'static str, [i64; 2], i64, &'static str, &'static str, &'static str, &'static str, u32,
+        i64, bool, &'static str, &'static [&'static str], &'static str, i64, &'static str, i64, i64, f32,
+        &'static str, usize,
+    );
+
+    #[rustfmt::skip]
+    const ZONES: [Row; 9] = [
+        ("TheHighSeas", "…/flood_ocean_01", [-4, 0], 1, "05", "forest",
+            "gen/adventure2/flood/flood_target_ocean_start", "Adventure2_Highlands", 0x45b7_bf00, 0, true, "",
+            &["startingzone"], "adventure2_highlands", 1, "", 0, 1, 1.0, "adventure2/flood/flood_start", 1),
+        ("LeafyArchipelago", "…/flood_highlands_01", [8, 0], 2, "01", "forest",
+            "gen/adventure2/dungeonlist_highlands", "Adventure2_Highlands", 0x43b4_9600, 18, true, "",
+            &["highlands", "highlands_flood"], "adventure2_highlands", 1, "flood_highlands_shallow_01", 2, 2, 0.0,
+            "adventure2/flood/flood_highlands", 11),
+        ("HauntedIsles", "…/flood_undead_01", [8, 0], 2, "05", "undead",
+            "gen/adventure2/dungeonlist_undead", "Adventure2_Highlands", 0x6b95_b400, 27, true, "",
+            &["undead", "undead_flood"], "adventure2_highlands", 1, "flood_undead_shallow_01", 2, 2, 0.0,
+            "adventure2/flood/flood_undead", 11),
+        ("MagicalAtoll", "…/flood_fae_01", [8, 0], 2, "04", "fae",
+            "gen/adventure2/dungeonlist_fae", "Adventure2_Highlands", 0x349a_a500, 20, true, "",
+            &["fae_flood", "fae"], "adventure2_highlands", 1, "flood_fae_shallow_01", 2, 2, 0.0,
+            "adventure2/flood/flood_fae", 11),
+        ("TreasureIsles", "…/flood_isletreasure", [8, 0], 2, "00", "isletreasure",
+            "gen/dungeonlist_isletreasure_snowfest_master_2022", "IsleTreasure", 0x45b7_bf00, 22, true, "",
+            &["Treasure Isles", "treasure_isles_flood"], "", 1, "", 0, 2, 0.0, "adventure2/flood/flood_isletreasure", 10),
+        ("OpenSeas", "…/flood_ocean_01", [8, 0], 2, "05", "forest",
+            "", "Adventure2_Highlands", 0x45b7_bf00, 0, true, "",
+            &[], "adventure2_highlands", 1, "", 0, 1, 0.0, "adventure2/flood/flood_openocean", 2),
+        ("SeaofRegret", "biome/endoftheworld", [16, 16], 0, "05", "forest",
+            "", "Highlands", 0x3b89_a200, 4, false, "prefabs/zonefx/rain",
+            &[], "", 1, "", 0, 2, 0.0, "adventure/seaofregret", 1),
+        ("TreasureIsles", "…/flood_dragonlair", [0, 15], 3, "00", "isletreasure",
+            "gen/adventure2/dungeonlist_dragonlair_flakbeard", "IsleTreasure", 0x45b7_bf00, 22, true, "",
+            &[], "", 2, "", 0, 1, 0.0, "adventure2/flood/flood_isletreasure_flakbeard", 8),
+        ("OpenSeas", "…/flood_dragonlair", [0, 15], 3, "05", "forest",
+            "gen/adventure2/dungeonlist_dragonlair", "Adventure2_Highlands", 0x3f56_bfff, 29, true, "",
+            &[], "adventure2_highlands", 2, "", 0, 1, 0.0, "adventure2/flood/flood_dragonlair", 0),
+    ];
+
+    /// The Drowned World's WORLD_DATA (notes/water/plan.md D1b test 2) for the level-12 visit's
+    /// seed, made in Snowfest as it was: the world's, the scenario's and the nine zones' fields
+    /// as the official server sent them, f28 byte for byte; zone 4's list outside Snowfest.
+    #[test]
+    fn the_drowned_world_writes_the_official_world_data() {
+        let level = ZoneLevel::new(12).unwrap();
+        let world = TierWorld::adventure2(WorldKey::of(DROWNED).unwrap(), level, SEED);
+        let recipe = world.recipe().unwrap();
+        let encode = |live: &[String]| {
+            let recipe = recipe.clone().made_during(live).with_events(&[]);
+            WorldDefinition::adventure(-60_381, &world, &recipe, [-1216, -64]).encode()
+        };
+        let bytes = encode(&["snowfest".to_owned()]);
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(hex.ends_with(F28), "{hex}");
+        assert!(hex.contains("42c4d9dbc60a"), "f4, the seed, plain");
+        let read = |bytes: &[u8]| {
+            (ObjectView::parse(WORLD_DEFINITION_CLASS, bytes).unwrap())
+                .to_obj()
+                .unwrap()
+        };
+        let object = |val: Option<&Val>| match val {
+            Some(Val::Obj(object)) => object.clone(),
+            other => panic!("{other:?}"),
+        };
+        let text = |text: &str| Some(Val::Str(text.to_owned()));
+        let ints = |ints: &[i64]| Some(Val::Ints(ints.to_vec()));
+        let strings = |all: &[&str]| {
+            Some(Val::List(
+                all.iter().map(|s| Val::Str((*s).to_owned())).collect(),
+            ))
+        };
+        let definition = read(&bytes);
+        let fields = |obj: &Obj, numbers: &[u64]| -> Vec<Option<Val>> {
+            numbers.iter().map(|&n| obj.get(0, n).cloned()).collect()
+        };
+        assert_eq!(
+            fields(&definition, &[7, 10, 13, 14, 15, 19, 24, 25]),
+            [
+                text("$DrownedWorld"),
+                text("adventure2portal_flood"),
+                Some(Val::Bool(true)),
+                Some(Val::Int(12)),
+                ints(&[-64, -1, 64]),
+                Some(Val::Int(-1)),
+                ints(&[0, 0, 0]),
+                Some(Val::Int(12)),
+            ]
+        );
+        assert_eq!(object(definition.get(0, 27)).get(0, 0), Some(&Val::I64(0)));
+        let scenario = object(definition.get(0, 8));
+        let loot = [
+            "GlobalDrops",
+            "World_Drowned",
+            "Cubits",
+            "NPCType",
+            "GlobalHarvesting",
+            "GlobalHoliday",
+        ]
+        .map(|name| format!("LootTable_{name}"));
+        assert_eq!(
+            fields(&scenario, &[0, 1, 3, 5, 7, 10, 12, 13, 19]),
+            [
+                text("Drowned World"),
+                strings(&loot.each_ref().map(String::as_str)),
+                Some(Val::Bool(true)),
+                Some(Val::Floats(vec![170.0, 170.0])),
+                Some(Val::Floats(vec![300.0, 300.0])),
+                Some(Val::Int(12)),
+                Some(Val::F32(0.85)),
+                Some(Val::Bool(false)),
+                text("$DrownedWorld"),
+            ]
+        );
+        let Some(Val::List(services)) = scenario.get(0, 6) else {
+            panic!("no services");
+        };
+        let services: Vec<Vec<Option<Val>>> = (services.iter())
+            .map(|service| fields(&object(Some(service)), &[0, 1]))
+            .collect();
+        assert_eq!(
+            services,
+            [
+                [text("respawn_controller"), text("respawn_releasable")],
+                [text("worldnpctags"), text("worldnpctags_boss_random")],
+            ]
+        );
+        let Some(Val::List(zones)) = scenario.get(0, 2) else {
+            panic!("no zones");
+        };
+        assert_eq!(zones.len(), 9);
+        let path = |path: &str| path.replace('…', "biome/adventure2/flood");
+        let or_none = |value: &str, whole: String| (!value.is_empty()).then_some(Val::Str(whole));
+        for (n, (zone, row)) in zones.iter().zip(ZONES).enumerate() {
+            let zone = object(Some(zone));
+            let (name, biome, place, mode, music, lighting, list, table, colour, sprite) = (
+                row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9,
+            );
+            let (on_map, fx, tags, clouds, count, sub_biome, f21, f22, f26, key, layers) = (
+                row.10, row.11, row.12, row.13, row.14, row.15, row.16, row.17, row.18, row.19,
+                row.20,
+            );
+            let expected = [
+                text(&format!("$Objective_{name}")),
+                text(&path(biome)),
+                Some(Val::Int(12)),
+                ints(&place),
+                Some(Val::Int(mode)),
+                text(&format!("Set_State_mus_biome_{music}")),
+                text(&format!("prefabs/zonelighting/{lighting}")),
+                or_none(list, format!("biome/{list}")),
+                strings(&[&format!("LootTable_Biome_{table}")]),
+                Some(Val::Color(colour)),
+                Some(Val::Int(sprite)),
+                Some(Val::Bool(on_map)),
+                text(fx),
+                strings(tags),
+                or_none(clouds, format!("prefabs/zoneclouds/{clouds}")),
+                Some(Val::Int(count)),
+                (!sub_biome.is_empty()).then(|| {
+                    Val::List(vec![Val::Str(format!(
+                        "biome/adventure2/flood/{sub_biome}"
+                    ))])
+                }),
+                (f21 != 0).then_some(Val::Int(f21)),
+                Some(Val::Int(f22)),
+                Some(Val::F32(f26)),
+                text(key),
+            ];
+            let numbers = [
+                0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22, 26, 24,
+            ];
+            assert_eq!(fields(&zone, &numbers), expected, "zone {n}");
+            let held = match zone.get(0, 9) {
+                Some(Val::List(layers)) => layers.len(),
+                _ => 0,
+            };
+            assert_eq!(held, layers, "zone {n}");
+        }
+        // Zone 4's list outside Snowfest (c1101a's), the rest alike.
+        let plain = read(&encode(&[]));
+        let Some(Val::List(plain)) = object(plain.get(0, 8)).get(0, 2).cloned() else {
+            panic!("no zones");
+        };
+        let lists = |zones: &[Val]| -> Vec<Option<Val>> {
+            zones
+                .iter()
+                .map(|zone| object(Some(zone)).get(0, 8).cloned())
+                .collect()
+        };
+        let (snowfest, outside) = (lists(zones), lists(&plain));
+        assert_eq!(outside[4], text("biome/gen/dungeonlist_isletreasure"));
+        assert!((0..9).all(|n| n == 4 || snowfest[n] == outside[n]));
+    }
 }

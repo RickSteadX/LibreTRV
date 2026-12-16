@@ -13,8 +13,9 @@
 //! world's invasion begins, the point at the player's height (its birth sets it on the ground),
 //! the tag's name, no `invasion_explosion` spawn.
 //!
-//! The Shores of the Everdark's Shadow Colosseum runs an invasion as its quest (data/everdark.yaml
-//! `colosseum`; OBSERVED c1101b conn 8, one run): its one Cursed Skull ([`crate::skulls`]) stands
+//! The Shores of the Everdark's Shadow Colosseum runs an invasion as its quest
+//! (data/adventure2/everdark.yaml `colosseum`; OBSERVED c1101b conn 8, one run): its one Cursed
+//! Skull ([`crate::skulls`]) stands
 //! at its kit's quest spot, which is its boss spot, on the cell the official holds under it
 //! (`SKULL_CELL` and its record, `skull_record`; shown before the skull, gone with it), and a
 //! player's interaction starts it. Its quest is the official invasion form, not the Cursed
@@ -47,7 +48,7 @@ use crate::instance::Instance;
 use crate::mobs::MobRole;
 use crate::registry::Registry;
 use crate::skulls::Running;
-use crate::worlds::everdark::Colosseum;
+use crate::worlds::adventure2::Colosseum;
 use libretrv_content::kiwi::Cell;
 use libretrv_store::WorldId;
 
@@ -214,8 +215,7 @@ impl Instance {
 
 /// The Shadow Colosseum's data when `dungeon` is it (module docs).
 pub(crate) fn colosseum_of(dungeon: &PlacedDungeon) -> Option<&'static Colosseum> {
-    let colosseum = &crate::worlds::Everdark::builtin().colosseum;
-    (dungeon.kit.name == colosseum.kit).then_some(colosseum)
+    crate::worlds::adventure2::colosseum().filter(|colosseum| dungeon.kit.name == colosseum.kit)
 }
 
 /// The Shadow Colosseum's invasion quest's own wire items (module docs).
@@ -742,7 +742,10 @@ impl Instance {
     /// The Colosseum woken at `origin` leaves its tiny quest offer beside its vault at `vault`
     /// (module docs), shown to every player present.
     pub(crate) fn stand_offer(&mut self, origin: [i32; 3], vault: [f32; 3]) -> Vec<Outgoing> {
-        let off = crate::worlds::Everdark::builtin().colosseum.offer_at;
+        let Some(colosseum) = crate::worlds::adventure2::colosseum() else {
+            return Vec::new();
+        };
+        let off = colosseum.offer_at;
         let at = [vault[0] + off[0], vault[1] + off[1], vault[2] + off[2]];
         let id = self.sim.ids.next();
         let entry = RunProp {

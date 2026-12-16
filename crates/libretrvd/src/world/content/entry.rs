@@ -1742,12 +1742,12 @@ impl HubEntry {
     }
 
     /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab, a transform
-    /// over it and, for a row with `like`, its captured sibling's state, [`Self::sibling_state`])
+    /// over it and, for a row with `like`, its captured sibling's state, `Self::sibling_state`)
     /// of each of `npcs` whose prefab its spawn burst lacks, standing where `stand` puts its row's
     /// place and on the block it gives (the served floor, `crate::world::columns::npc_stand`;
-    /// [`as_placed`] without one), each under a fresh
+    /// `as_placed` without one), each under a fresh
     /// entity id above every id the file names and sent after the burst's last spawn, followed
-    /// by its sibling's activation made its own ([`Self::sibling_activation`]); how many it
+    /// by its sibling's activation made its own (`Self::sibling_activation`); how many it
     /// added. The golden thread's hub NPCs (`libretrv_world::golden_thread::HubNpc`), which the
     /// client shows while their requirements pass: a hub capture holds those in view at its entry
     /// (OBSERVED, the October hub lacks Qubesly 04). An entry that holds none of them is no
@@ -2319,6 +2319,33 @@ impl HubEntry {
         self
     }
 
+    /// The entry with its services in the entry frame in `order`, by name (`None` the unnamed
+    /// ones), any other after them in the order they had; the other slots stay where they were.
+    #[must_use]
+    pub fn with_service_order(mut self, order: &[Option<String>]) -> Self {
+        let loaded = &mut self.script[PLAYER_LOADED];
+        let at: Vec<usize> = (loaded.iter().enumerate())
+            .filter(|(_, slot)| matches!(slot, Slot::Service(_)))
+            .map(|(at, _)| at)
+            .collect();
+        let mut slots: Vec<Slot> = at.iter().map(|&at| loaded[at]).collect();
+        let services = &self.services;
+        let rank = |slot: &Slot| {
+            let Slot::Service(service) = *slot else {
+                return order.len();
+            };
+            let name = services.get(service).map(|s| s.part.name.as_deref());
+            (order.iter())
+                .position(|own| Some(own.as_deref()) == name)
+                .unwrap_or(order.len())
+        };
+        slots.sort_by_key(rank);
+        for (at, slot) in at.into_iter().zip(slots) {
+            loaded[at] = slot;
+        }
+        self
+    }
+
     /// Whether `message` is a net event of [`OWN_EVENTS`] about the captured player's own entity.
     fn is_own_event(&self, message: &RawMessage) -> bool {
         message.type_id == wire::WorldNetEvent::TYPE_ID
@@ -2661,9 +2688,8 @@ impl HubEntry {
             .iter()
             .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
         // None in a tutorial world, so that the Welcome screen first opens in the hub (OBSERVED:
-        // 0 of 1 tutorial entries, 7 of the 9 others).
-        let welcome = entry.world_kind != libretrv_store::WorldKind::Tutorial;
-        if let (Some(_), Some(at), true) = (entry.weekday, loaded, welcome) {
+        // 0 of 1 tutorial entries, 7 of the 9 others), nor in the Drowned World (OBSERVED 0 of 2).
+        if let (Some(_), Some(at), true) = (entry.weekday, loaded, entry.welcome) {
             let bonus = crate::protocol::login_bonus(entry.entity_id);
             messages.insert(at + 1, bonus);
         }
@@ -2671,6 +2697,14 @@ impl HubEntry {
         if let Some(at) = loaded {
             let gate = crate::protocol::respawn_gate_open(entry.entity_id);
             messages.insert(at + 1, gate);
+        }
+        // The notices last, after the gate (OBSERVED, the Drowned World's entry from the hub).
+        if entry.notices_last {
+            let notice =
+                |message: &RawMessage| message.type_id == wire::WorldLocalizedNotice::TYPE_ID;
+            let (notices, rest): (Vec<_>, Vec<_>) = messages.into_iter().partition(notice);
+            messages = rest;
+            messages.extend(notices);
         }
         if profile.privilege != 0 {
             for message in &mut messages {
@@ -3786,6 +3820,110 @@ mod tests {
         assert_eq!(u64::try_from(entity.id()), Ok(player));
         // The hub entry is as it was.
         assert_eq!(hub.world_data_messages(&at).len(), 6);
+    }
+
+    /// The Drowned World's entry (notes/water/plan.md D1b test 3; OBSERVED conn 4 and conn 6,
+    /// notes/water/travel-entry.md sections 6 and 10) from a hub of the 28 services in another order
+    /// and two made-up ones: the 27 in its file's order, worldnpctags with its 0x3FE among them, the
+    /// hub's own two left out and the made-up ones after; portalservice's 0xAC empty; no `OnLoginBonus`; the
+    /// notices after the own line from the hub, before the permission state on a level switch.
+    #[test]
+    fn the_drowned_worlds_entry_sends_its_services_in_its_order_and_its_notices_by_source() {
+        use crate::protocol::delves::station;
+        let drowned = libretrv_world::worlds::WorldKey::of("drowned")
+            .unwrap()
+            .file();
+        let entity = r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"}"#;
+        let service = |id: u64, name: &str| {
+            let mut built = libretrv_entity::EntityBuilder::new(0x36, id.cast_signed());
+            built.push_raw(0, Vec::new());
+            if name == "portalservice" {
+                built.push_raw(0xAC, station::portals_entry(&[(5, [1.0, 2.0, 3.0])]));
+            }
+            let fields = vec![
+                RawField::uint(0, id),
+                RawField::bytes(1, built.assemble()),
+                RawField::text(2, name),
+            ];
+            line(
+                "player_loaded",
+                &message(wire::WorldServiceState::TYPE_ID, fields),
+                entity,
+            )
+        };
+        let mut hub_order: Vec<&str> = (drowned.entry.services.iter())
+            .filter_map(Option::as_deref)
+            .filter(|name| *name != "worldnpctags")
+            .rev()
+            .collect();
+        hub_order.insert(3, "invasion");
+        hub_order.insert(9, "progression");
+        let extra: Vec<String> = (hub_order.iter().enumerate())
+            .map(|(at, name)| service(10 + at as u64, name))
+            .collect();
+        let mut lines = rich_lines(&extra);
+        let messages = lines.len() - 2;
+        *lines.last_mut().unwrap() = format!(r#"{{"type":"end","messages":{messages},"bytes":0}}"#);
+        let hub = hub(&lines);
+        assert_eq!(hub.summary().services, 28 + 2);
+        let descriptor = wire::WorldData {
+            world_id: Some(protocol::wire_world_id(3)),
+            world: b"\x04zq".to_vec().into(),
+            ..Default::default()
+        };
+        let world = crate::world::adventure2_entry(hub.adventure(descriptor, &[[0, 0]]), drowned);
+        let mut at = entry(OWN + 1);
+        at.weekday = Some(2);
+        at.welcome = drowned.entry.welcome;
+        at.notices_last = true;
+        let loaded = world.player_loaded_messages(&at);
+        let services: Vec<wire::WorldServiceState> = (loaded.iter())
+            .filter_map(|message| wire::WorldServiceState::from_raw(message).ok())
+            .collect();
+        let names: Vec<Option<String>> = services.iter().map(|s| s.service_name.clone()).collect();
+        let mut expected = drowned.entry.services.clone();
+        assert_eq!(expected.len(), 27);
+        expected.extend(["exampleservice", "respawnzq"].map(|name| Some(name.to_owned())));
+        assert_eq!(names, expected);
+        let component = |name: &str, wire: u64| {
+            let service = services
+                .iter()
+                .find(|s| s.service_name.as_deref() == Some(name));
+            let view = EntityView::parse(&service.unwrap().entity).unwrap();
+            view.component(wire)
+                .map(|component| component.body().to_vec())
+        };
+        assert_eq!(
+            component("portalservice", 0xAC),
+            Some(station::portals_entry(&[]))
+        );
+        let tags = component("worldnpctags", 0x3FE).expect("the tags' 0x3FE");
+        let needle = b"constellation_dragon_fragment";
+        assert!(tags.windows(needle.len()).any(|window| window == needle));
+        // No Welcome screen, and the notices after the own line.
+        let names: Vec<String> = (loaded.iter())
+            .filter_map(|message| wire::WorldNetEvent::from_raw(message).ok())
+            .map(|event| event.event_name)
+            .collect();
+        assert!(
+            !names.iter().any(|name| name == "OnLoginBonus"),
+            "{names:?}"
+        );
+        let at_type = |messages: &[RawMessage], type_id| {
+            (messages.iter())
+                .position(|message| message.type_id == type_id)
+                .unwrap()
+        };
+        let own = at_type(&loaded, wire::WorldLocalPlayerLoaded::TYPE_ID);
+        assert!(at_type(&loaded, wire::WorldLocalizedNotice::TYPE_ID) > own);
+        // On a level switch, the notices first, as the hub's entry sends them.
+        at.notices_last = false;
+        let switched = world.player_loaded_messages(&at);
+        assert_eq!(switched[0].type_id, wire::WorldLocalizedNotice::TYPE_ID);
+        assert!(
+            at_type(&switched, wire::WorldPermissionState::TYPE_ID)
+                < at_type(&switched, wire::WorldLocalPlayerLoaded::TYPE_ID)
+        );
     }
 
     /// Two players enter a world 100 s apart, 5 s and 105 s after it began: each entry tells the

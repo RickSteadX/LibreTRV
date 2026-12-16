@@ -228,13 +228,17 @@ impl Sim {
 
     /// Where the player `player` at `at` comes back after a knockout or a death: in a PvP match
     /// the spawn of its side farthest from `at` ([`crate::minigame::farthest`]), in a run's world
-    /// the arrival of the room it is in ([`crate::pads::RoomRun::arrival`]), else the world's
-    /// spawn.
+    /// the arrival of the room it is in ([`crate::pads::RoomRun::arrival`]), in an adventure2
+    /// world its own arrival (`Player::arrival`), else the world's spawn.
     pub(crate) fn comeback(&self, player: EntityId, at: Position) -> Position {
         let side = self.sides.get(&player);
         let spawns = side.map_or(&[][..], |side| &side.spawns[..]);
         if let Some([x, y, z]) = crate::minigame::farthest(spawns, at.to_array()) {
             return Position::new(x, y, z);
+        }
+        let session = self.ents.session.get(&player);
+        if let Some(own) = session.and_then(|session| self.players.get(session)?.arrival) {
+            return own;
         }
         let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
         room.map_or(self.spawn, |room| {

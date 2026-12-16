@@ -5094,7 +5094,7 @@ fn a_dropped_piece_is_its_look_on_the_ground_in_the_line_in_the_bag_and_in_the_c
         looked,
         "the bag"
     );
-    let noticed = later + Data::builtin().tuning().loot.notice_after + Duration::from_millis(10);
+    let noticed = later + Data::builtin().tuning().loot.notice_every + Duration::from_millis(10);
     f.host.think(&mut f.store, noticed);
     let line = protocol::queued_text(41, &[(look.name_key.clone(), 1, false)]);
     assert!(
@@ -7394,6 +7394,7 @@ fn a_hub_portal_leads_to_the_hub_and_its_cell_lets_its_owner_take_it() {
         kind: HUB_PORTAL,
         level: 0,
         hub: -1,
+        key: None,
     };
     content.portals = PortalBook::from_portals([(SPAWN.to_owned(), hub)]);
     let def = ItemDef {
@@ -9206,13 +9207,13 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
             .world_interaction(&mut f.store, session, subject, counter);
     };
     let answer = |own, ok| protocol::purchase_completed(own, 0, ok);
-    // The one frame of a purchase: its answer last, and 0xA6 f15 before it.
+    // The one frame of a purchase: its answer first, and 0xA6 f15 last.
     let bought = |reader: &mut OutboxReader| {
         let frames = drain_frames(reader);
         let [frame] = &frames[..] else {
             panic!("{} frames", frames.len());
         };
-        assert_eq!(frame.last(), Some(&answer(41, true)));
+        assert_eq!(frame.first(), Some(&answer(41, true)));
         let bodies = deltas(frame, 41, protocol::STORE_COMPONENT);
         let view = libretrv_entity::ComponentView::parse_delta(0xa6, &bodies[0]).unwrap();
         view.get(0, protocol::NPC_PURCHASES_FIELD)
@@ -9251,7 +9252,7 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
     interact(&mut f, bob_s, celestial, 4);
     buy(&mut f, bob_s);
     let frames = drain_frames(&mut to_bob);
-    assert_eq!(frames[0].last(), Some(&answer(42, true)));
+    assert_eq!(frames[0].first(), Some(&answer(42, true)));
     assert_eq!(held(&f, bob_s), (0, 1));
     buy(&mut f, bob_s);
     assert_eq!(drain(&mut to_bob), [answer(42, false)]);
@@ -9366,7 +9367,7 @@ fn a_daily_offer_sells_again_after_the_reset_and_an_event_offer_waits_for_its_ev
     let mut buy = |f: &mut Fixture, at| {
         f.host.purchase(&mut f.store, alice_s, 0, at);
         let frames = drain_frames(&mut to_alice);
-        frames.last().and_then(|frame| frame.last().cloned())
+        frames.last().and_then(|frame| frame.first().cloned())
     };
     let answer = |at, ok| Some(protocol::purchase_completed(41, at, ok));
 
@@ -9516,7 +9517,7 @@ fn a_limited_offer_sells_to_its_limit_until_the_reset_and_a_cubit_offer_takes_cu
     let buy = |f: &mut Fixture, to_alice: &mut OutboxReader| {
         f.host.purchase(&mut f.store, alice_s, 0, 0);
         let frames = drain_frames(to_alice);
-        frames.last().and_then(|frame| frame.last().cloned())
+        frames.last().and_then(|frame| frame.first().cloned())
     };
     let answer = |ok| Some(protocol::purchase_completed(41, 0, ok));
 
@@ -9534,13 +9535,13 @@ fn a_limited_offer_sells_to_its_limit_until_the_reset_and_a_cubit_offer_takes_cu
     assert_eq!(buy_key(&mut f), Some(PurchaseRefusal::NotAllowed));
     assert_eq!((cubits(&mut f), held(&f, KEY)), (4_000, 1));
 
-    // Loaded, the store's offers carry this period's keys, then its reset.
+    // Loaded, the store is told its reset, then its offers carry this period's keys.
     drain(&mut to_alice);
     f.host.client_loaded(&mut f.store, alice_s);
     let told = drain(&mut to_alice);
     let reset = protocol::npc_store_event(merchant, "OnDailyReset", "");
     let at = told.iter().position(|message| *message == reset).unwrap();
-    let bodies = deltas(&told[..at], merchant, 0x218);
+    let bodies = deltas(&told[at..], merchant, 0x218);
     let view = ComponentView::parse_delta(0x218, &bodies[0]).unwrap();
     let Some(Val::List(catalogs)) = view.get(1, 0) else {
         panic!("no catalogs");
@@ -10130,9 +10131,10 @@ fn a_lair_clear_tells_those_in_it_the_quest_is_complete_before_its_experience() 
 
 /// A lair's boss quest is spawned with its dungeon, its region round its boss's cell holding the
 /// player beside it, so the HUD lists it there (FACT `FUN_1403c7490`), its objective naming its
-/// boss; its boss's death ends it in one frame, after the chest at its rewards point:
-/// `QuestRewardsGranted` there and the controller's end (OBSERVED, the na capture's lair ends; the
-/// owner's item 6: no quest showed in a dungeon).
+/// boss and its adds; its boss's death ends it in the official order (D3a 2; OBSERVED DW,
+/// water/gap-1-2 §9.3): its quest portals, `$Quest_Complete`, the clear's experience, the chest
+/// at its rewards point, `QuestRewardsGranted` there and the controller's end, with no
+/// `OnCompletedObjective` (the owner's item 6: no quest showed in a dungeon).
 #[test]
 fn a_lairs_boss_quest_shows_round_its_boss_and_ends_with_its_death() {
     use libretrv_entity::{ComponentView, EntityView, Val};
@@ -10192,8 +10194,20 @@ fn a_lairs_boss_quest_shows_round_its_boss_and_ends_with_its_death() {
     );
     assert!(matches!(kill.field(1), Some(Val::Str(name)) if name.starts_with('$')));
     assert_eq!(kill.field(3), Some(Val::Bool(true)));
-    // Struck down: the chest at the rewards point, then `QuestRewardsGranted` there and the
-    // controller's end.
+    // The adds its row names (data/world_quests.yaml), born.
+    let prefab = |field| match kill.field(field) {
+        Some(Val::Str(path)) => path,
+        other => panic!("{other:?}"),
+    };
+    let quests = libretrv_world::world_quests::WorldQuests::builtin();
+    let adds = quests
+        .kill(false, &prefab(0))
+        .map(|row| row.adds())
+        .unwrap_or_default();
+    let adds = Val::List(adds.into_iter().map(Val::Str).collect());
+    assert_eq!(kill.field(2), Some(adds));
+    // Struck down: its portals, `$Quest_Complete`, the clear's experience, the chest at the
+    // rewards point, then `QuestRewardsGranted` there and the controller's end.
     let mut told = Vec::new();
     for _ in 0..5_000 {
         now += Duration::from_millis(10);
@@ -10216,16 +10230,35 @@ fn a_lairs_boss_quest_shows_round_its_boss_and_ends_with_its_death() {
             && params == [Param::Vec3f(rewards)]
     });
     let granted = granted.expect("the rewards granted");
-    let chest = told.iter().position(|m| {
-        let Ok(spawn) = wire::WorldSpawnEntity::from_raw(m) else {
-            return false;
-        };
-        spawn.asset_path.as_deref() == Some("gameplay/chest_quest_standard_small")
+    let spawned = |asset: &'static str| {
+        move |m: &RawMessage| {
+            let spawn = wire::WorldSpawnEntity::from_raw(m);
+            spawn.is_ok_and(|spawn| spawn.asset_path.as_deref() == Some(asset))
+        }
+    };
+    let chest = told
+        .iter()
+        .position(spawned("gameplay/chest_quest_standard_small"));
+    let chest = chest.expect("the chest");
+    let portal = told.iter().position(spawned("portal_questcompleted"));
+    let line = protocol::world_line(protocol::QUEST_COMPLETE_LINE);
+    let chat = told.iter().position(|m| *m == line).unwrap();
+    let experience = told[chat..].iter().position(|m| {
+        wire::WorldNetEvent::from_raw(m).is_ok_and(|event| event.event_name == "GrantExperience")
     });
+    let experience = chat + experience.expect("the clear's experience");
     assert!(
-        chest.is_some_and(|chest| chest < granted),
-        "the chest first"
+        portal.is_some_and(|portal| portal < chat)
+            && chat < experience
+            && experience < chest
+            && chest < granted,
+        "{portal:?} {chat} {experience} {chest} {granted}"
     );
+    let objective = told.iter().any(|m| {
+        wire::WorldNetEvent::from_raw(m)
+            .is_ok_and(|event| event.event_name == net_event::ON_COMPLETED_OBJECTIVE)
+    });
+    assert!(!objective, "no OnCompletedObjective");
     let ended = deltas(&told[granted..], *quest, 0xc0).iter().any(|body| {
         let delta = ComponentView::parse_delta(0xc0, body).unwrap();
         delta.get(0, 12) == Some(Val::Bool(true))
@@ -20594,11 +20627,11 @@ fn a_rewards_claim_that_does_not_fit_waits_in_the_window() {
     assert!(held.iter().all(|row| row.prefab != PINATA));
 }
 
-/// Quest chests fill the Star Bars of everyone in the dungeon: a small chest +6 up to the day's
-/// cap of 42, then +2 (OBSERVED, the new-account capture's 10 chests ending at 48), the 11th
+/// Quest ends fill the Star Bars of the players they credit by their shape, with no daily cap: a
+/// lair's +6, a room's +2 (OBSERVED, 23 of 23 and 10 of 10, water/gap-2-9 §2), the ninth end
 /// filling the bar and paying its tier.
 #[test]
-fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_past_the_daily_cap() {
+fn quest_ends_fill_the_star_bars_of_those_they_credit_by_their_shape() {
     use libretrv_content::tables::{Claim, Claims, StarBarTiers};
     use libretrv_entity::{ComponentView, ObjectBuilder, Val};
     use libretrv_world::dungeon_runs::{ChestRole, stand};
@@ -20644,19 +20677,19 @@ fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_past_the_daily_cap
         .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
         .unwrap();
     let inside = stand(dungeon.spots()[0].1);
-    let names = ["Alice", "Bob", "Carol"];
+    let names = ["Alice", "Bob"];
     let mut readers = Vec::new();
     for (n, name) in (1..).zip(names) {
         let account = f.account(name);
         readers.push(f.join(n, account, 40 + n).0);
-        let x = if n == 3 { inside[0] + 60.0 } else { inside[0] };
-        f.moved(n, [x, inside[1], inside[2]]);
+        f.moved(n, inside);
     }
     let alice = f.host.members[&SessionId(1)].account;
     // Each 0x148 update a reader was sent, its fields.
     let bars = |reader: &mut OutboxReader| -> Vec<Vec<(u64, Val)>> {
         let updates = drain(reader)
             .into_iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
             .flat_map(|m| update_components(&m));
         let bars = updates.filter(|(wire, _)| *wire == protocol::STAR_BAR_COMPONENT);
         bars.map(|(wire, body)| {
@@ -20671,29 +20704,19 @@ fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_past_the_daily_cap
     for reader in &mut readers {
         drain(reader);
     }
-    let chest = |f: &mut Fixture, role| {
-        let broken = WorldEvent::ChestBroken {
-            role,
-            at: inside,
-            biome: None,
-        };
-        let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-        f.host.route_with_progress(&mut f.store, vec![broken]);
-    };
     let stars = |n: i64| vec![(0, Val::Int(n))];
-    for _ in 0..10 {
-        chest(&mut f, ChestRole::Lair);
+    for _ in 0..8 {
+        quest_ended(&mut f, ChestRole::Lair);
     }
-    let gains = [6, 12, 18, 24, 30, 36, 42, 44, 46, 48];
-    for reader in &mut readers[..2] {
+    let gains = [6, 12, 18, 24, 30, 36, 42, 48];
+    for reader in &mut readers {
         assert_eq!(bars(reader), gains.map(stars));
     }
-    assert_eq!(bars(&mut readers[2]), Vec::<Vec<_>>::new());
-    // The 11th reaches 50: the bar fills and shows the second tier next.
-    chest(&mut f, ChestRole::Lair);
+    // A room's reaches 50: the bar fills and shows the second tier next.
+    quest_ended(&mut f, ChestRole::Room);
     let next = Val::Str("zq_bar_2".into());
     let filled = vec![(0, Val::Int(0)), (5, next.clone()), (6, Val::Int(1))];
-    for reader in &mut readers[..2] {
+    for reader in &mut readers {
         assert_eq!(bars(reader), std::slice::from_ref(&filled));
     }
 
@@ -20823,13 +20846,7 @@ fn a_full_star_bar_pays_its_tier_in_one_frame() {
         .collect();
     assert_eq!(shown, [Val::Str("zq_bar_patron_1".into())]);
     readers.iter_mut().for_each(|reader| drop(drain(reader)));
-    let broken = WorldEvent::ChestBroken {
-        role: ChestRole::Large,
-        at: inside,
-        biome: None,
-    };
-    let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-    f.host.route_with_progress(&mut f.store, vec![broken]);
+    quest_ended(&mut f, ChestRole::Large);
 
     fn parse(message: &RawMessage) -> UpdateView<'_> {
         UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
@@ -20957,13 +20974,7 @@ fn the_last_star_bar_fill_pays_its_credits() {
             credits(f, account)
         });
         readers.iter_mut().for_each(|reader| drop(drain(reader)));
-        let broken = WorldEvent::ChestBroken {
-            role: ChestRole::Large,
-            at: inside,
-            biome: None,
-        };
-        let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-        f.host.route_with_progress(&mut f.store, vec![broken]);
+        quest_ended(f, ChestRole::Large);
         [credits(f, alice) - before[0], credits(f, bob) - before[1]]
     };
     assert_eq!(RewardsData::builtin().star_bar.last_fill_credits, 50);
@@ -21007,13 +21018,17 @@ fn the_last_star_bar_fill_pays_its_credits() {
     assert_eq!(last(&mut f, &mut readers), [100, 200]);
 }
 
-/// A quest chest charges the tome on the bar beside the Star Bar.
+/// A quest's end pays the Star Bar and charges the tome on the bar beside it by its shape, after
+/// its `QuestRewardsGranted` (D3a 1; OBSERVED DW, water/gap-2-9 §1-2): a room's +2 and +410,
+/// counted a quest but no rank 1 clear; a large dungeon's boss's +10 and +2047, a rank 3 clear.
 #[test]
-fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
+fn a_quests_end_pays_stars_and_tome_charge_by_its_shape_after_its_rewards() {
     use crate::world::content::SYNTHETIC_MARK;
-    use libretrv_content::tables::{Claim, Claims, ItemCatalog, ItemDef, TomeDef};
+    use libretrv_content::tables::{Claim, Claims, ItemCatalog, ItemDef, TomeDef, player_metric};
     use libretrv_entity::{ComponentView, Val};
-    use libretrv_world::dungeon_runs::{ChestRole, stand};
+    use libretrv_world::dungeon_runs::{ChestRole, Prop, stand};
+    use libretrv_world::dungeons::KitClass;
+    use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
 
     let tome = |n: u32, reward: &str| ItemDef {
         tome: Some(TomeDef {
@@ -21083,35 +21098,100 @@ fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
     for reader in &mut readers {
         drain(reader);
     }
-    let broken = WorldEvent::ChestBroken {
-        role: ChestRole::Large,
-        at: inside,
-        biome: None,
-    };
-    let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-    f.host.route_with_progress(&mut f.store, vec![broken]);
-    // Each entity update a reader was sent, the 0x148 and 0x66 fields in it.
-    let bars = |reader: &mut OutboxReader| -> Vec<Vec<(u64, u64, Val)>> {
-        let updates = drain(reader).into_iter();
-        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
-        let bars = updates.map(|m| {
-            let wanted = [protocol::STAR_BAR_COMPONENT, protocol::TOMES_COMPONENT];
-            let parts = update_components(&m).into_iter();
-            let parts = parts.filter(|(wire, _)| wanted.contains(wire));
-            let fields = parts.flat_map(|(wire, body)| {
-                let delta = ComponentView::parse_delta(wire, &body).unwrap();
-                let nums = delta.fields(0).into_iter();
-                nums.map(|num| (wire, num, delta.get(0, num).unwrap()))
-                    .collect::<Vec<_>>()
-            });
-            fields.collect::<Vec<_>>()
+    // A kill quest of `role` ends leaving a chest of `chest`, as the world tells it to each player
+    // in its dungeon: its `$Quest_Complete`, then its end.
+    let end = |f: &mut Fixture, id: u64, role: QuestRole, chest: ChestRole| {
+        let quest = KillQuest {
+            quest: libretrv_world::EntityId(id),
+            role,
+            name: None,
+            at: [0; 3],
+            region: ([0; 3], [1; 3]),
+            objective: Objective::Kill {
+                boss: "npc/zq_boss".into(),
+                name: "$zq_boss".into(),
+                adds: Vec::new(),
+                born: None,
+            },
+            chest: Prop::Chest(libretrv_world::worlds::Biome::Sea, KitClass::Lair),
+            record: [0; 3],
+            portals: Vec::new(),
+            traps: Vec::new(),
+            ended: true,
+        };
+        let members: Vec<_> = (f.host.members.iter())
+            .map(|(&session, member)| (session, member.entity))
+            .collect();
+        let events = members.into_iter().flat_map(|(session, player)| {
+            let done = WorldEvent::QuestCompleted {
+                player,
+                name: None,
+                chest: Some(chest),
+            };
+            let ended = WorldEvent::KillQuestEnded {
+                quest: quest.clone(),
+                granted: [0.5, 0.0, -0.5],
+            };
+            [Outgoing::new(session, done), Outgoing::new(session, ended)]
         });
-        bars.filter(|fields| !fields.is_empty()).collect()
+        let events = events.collect();
+        f.host.route_with_progress(&mut f.store, events);
     };
-    let stars = (protocol::STAR_BAR_COMPONENT, 0, Val::Int(10));
-    let charge = (protocol::TOMES_COMPONENT, 0, Val::Int(2_147));
-    assert_eq!(bars(&mut readers[0]), [vec![stars.clone(), charge]]);
-    assert_eq!(bars(&mut readers[1]), [vec![stars]]);
+    // The 0x148 and 0x66 fields of each entity update a reader was sent after the quest's
+    // `QuestRewardsGranted`, none before it.
+    let bars = |reader: &mut OutboxReader| -> Vec<Vec<(u64, u64, Val)>> {
+        let told = drain(reader);
+        let granted = told.iter().position(|m| {
+            wire::WorldNetEvent::from_raw(m)
+                .is_ok_and(|event| event.event_name == net_event::QUEST_REWARDS_GRANTED)
+        });
+        let granted = granted.expect("QuestRewardsGranted");
+        let bars = |told: &[RawMessage]| -> Vec<Vec<(u64, u64, Val)>> {
+            let updates = told.iter();
+            let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+            let bars = updates.map(|m| {
+                let wanted = [protocol::STAR_BAR_COMPONENT, protocol::TOMES_COMPONENT];
+                let parts = update_components(m).into_iter();
+                let parts = parts.filter(|(wire, _)| wanted.contains(wire));
+                let fields = parts.flat_map(|(wire, body)| {
+                    let delta = ComponentView::parse_delta(wire, &body).unwrap();
+                    let nums = delta.fields(0).into_iter();
+                    nums.map(|num| (wire, num, delta.get(0, num).unwrap()))
+                        .collect::<Vec<_>>()
+                });
+                fields.collect::<Vec<_>>()
+            });
+            bars.filter(|fields| !fields.is_empty()).collect()
+        };
+        assert!(
+            bars(&told[..granted]).is_empty(),
+            "nothing before the rewards"
+        );
+        bars(&told[granted..])
+    };
+    let counts = |f: &Fixture| {
+        let tally = f.host.members[&SessionId(1)].tally.as_ref().unwrap();
+        let at = |name| player_metric(name).unwrap() as usize;
+        let names = [
+            "QuestsCompleted",
+            "DungeonsRank1Completed",
+            "DungeonsRank3Completed",
+        ];
+        names.map(|name| tally.values()[at(name)])
+    };
+    let stars = |n| (protocol::STAR_BAR_COMPONENT, 0, Val::Int(n));
+    let charge = |n| (protocol::TOMES_COMPONENT, 0, Val::Int(n));
+    // A room's: +2, +410; a quest, no rank 1 clear.
+    let before = counts(&f);
+    end(&mut f, 900, QuestRole::Lesser, ChestRole::Room);
+    assert_eq!(bars(&mut readers[0]), [vec![stars(2), charge(510)]]);
+    assert_eq!(bars(&mut readers[1]), [vec![stars(2)]]);
+    assert_eq!(counts(&f), [before[0] + 1, before[1], before[2]]);
+    // A large dungeon's boss's: +10, +2047; a rank 3 clear.
+    end(&mut f, 901, QuestRole::Boss, ChestRole::Large);
+    assert_eq!(bars(&mut readers[0]), [vec![stars(12), charge(2_557)]]);
+    assert_eq!(bars(&mut readers[1]), [vec![stars(12)]]);
+    assert_eq!(counts(&f), [before[0] + 2, before[1], before[2] + 1]);
 }
 
 /// A full tome pays its claim, and a legendary one sleeps until the week turns.
@@ -21187,13 +21267,7 @@ fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() 
     f.host.set_tome(&mut f.store, admin, alice, set).unwrap();
     drain(&mut reader);
     let chest = |f: &mut Fixture| {
-        let broken = WorldEvent::ChestBroken {
-            role: ChestRole::Large,
-            at: inside,
-            biome: None,
-        };
-        let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-        f.host.route_with_progress(&mut f.store, vec![broken]);
+        quest_ended(f, ChestRole::Large);
     };
     fn parse(message: &RawMessage) -> UpdateView<'_> {
         UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
@@ -21371,13 +21445,7 @@ fn a_full_leaflet_is_used_up_for_a_claim_that_waits_a_day() {
     drain(&mut reader);
     // Alice's own frame after a large chest.
     let chest = |f: &mut Fixture, reader: &mut OutboxReader| {
-        let broken = WorldEvent::ChestBroken {
-            role: ChestRole::Large,
-            at: inside,
-            biome: None,
-        };
-        let broken = libretrv_world::Outgoing::new(SessionId(1), broken);
-        f.host.route_with_progress(&mut f.store, vec![broken]);
+        quest_ended(f, ChestRole::Large);
         let is_own = |m: &RawMessage| m.field(0).and_then(|f| f.value.as_int()) == Some(41);
         let mut mine = drain_frames(reader).into_iter();
         let frame = mine.find(|frame| frame.iter().any(is_own)).unwrap();
@@ -24142,6 +24210,22 @@ fn the_alert_ack_sets_f6_once() {
     assert!(challenge_frames(&mut to_alice).is_empty());
 }
 
+/// A quest that ended leaving a chest of `role`, credited to every player present, routed as the
+/// tick routes it (`libretrv_world::WorldEvent::QuestCompleted`; its stars come at its end).
+fn quest_ended(f: &mut Fixture, role: libretrv_world::dungeon_runs::ChestRole) {
+    let members = f.host.members.iter();
+    let ended = members.map(|(&session, member)| {
+        let done = WorldEvent::QuestCompleted {
+            player: member.entity,
+            name: None,
+            chest: Some(role),
+        };
+        libretrv_world::Outgoing::new(session, done)
+    });
+    let ended = ended.collect();
+    f.host.route_with_progress(&mut f.store, ended);
+}
+
 /// A lair chest of `biome` that `session`'s player broke, routed as the tick routes it.
 fn challenge_chest(f: &mut Fixture, session: u64, biome: libretrv_world::worlds::Biome) {
     let broken = WorldEvent::ChestBroken {
@@ -25810,6 +25894,7 @@ mod riding;
 mod signals;
 mod store;
 mod titles;
+mod traders;
 mod trial;
 mod two_players;
 mod unsaved;

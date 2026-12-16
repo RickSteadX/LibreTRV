@@ -49,9 +49,9 @@ pub(crate) const CAVE_REGION_EDGE: f64 = 0.08;
 /// bigger ones.
 pub(crate) const CAVE_SIZE: f64 = 1.9;
 
-/// The lowest surface caves run under, and over how many blocks above it they grow to their
-/// width (ours): none under the plains by the sea.
-pub(crate) const CAVE_MIN_HEIGHT: i32 = super::SEA_LEVEL + 12;
+/// How far above its ground's sea level the lowest surface caves run under lies (ours): none
+/// under the plains by the sea. Over 8 blocks above that they grow to their width.
+pub(crate) const CAVE_ABOVE_SEA: i32 = 12;
 
 /// The caves' roof under flat ground, in blocks (ours): no cave runs less deep there, so that a
 /// tunnel that only nears a flat surface carves nothing.

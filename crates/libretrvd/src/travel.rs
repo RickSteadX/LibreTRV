@@ -75,7 +75,7 @@ use libretrv_content::tables::{
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::clubs::ClubId;
 use libretrv_world::pads::Pads;
-use libretrv_world::worlds::{TierRefusal, ZoneLevel};
+use libretrv_world::worlds::{TierRefusal, WorldKey, ZoneLevel};
 use libretrv_world::{Overflow, WorldError};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{info, warn};
@@ -108,8 +108,9 @@ pub(crate) enum Destination {
     Club(ClubId),
     /// The Sky Realm, the Radiant Ruins, made on its first visit ([`serve_sky`]).
     SkyRealm,
-    /// The Shores of the Everdark of a level, made on its first visit ([`serve_everdark`]).
-    Everdark(ZoneLevel),
+    /// An adventure2 world of a level, made on its first visit ([`serve_adventure2`]): only the
+    /// Shores of the Everdark yet.
+    Adventure2(WorldKey, ZoneLevel),
     /// The geode hub, made on its first visit and kept ([`serve_geode`]).
     GeodeHub,
     /// The coin game of the hub's run ([`serve_minigame`]).
@@ -170,17 +171,21 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
 
 /// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
 /// whose item of trvd's atlas it names, the lobby, the Sky Realm (its official item, OBSERVED
-/// the join's f0 -46) or, with `everdark` (`world.everdark`), the Shores of the Everdark of its
-/// item's level, or `None` for an id trvd's atlas does not hold or serves no world of.
-pub(crate) fn atlas_destination(fields: &[RawField], everdark: bool) -> Option<Destination> {
+/// the join's f0 -46) or the adventure2 world of its item's node and level when that world is
+/// among `served` (`world.everdark`, `world.drowned`, `world.skylands`;
+/// [`crate::world::content::adventure2_item`]), or `None` for an id trvd's atlas does not hold
+/// or serves no world of.
+pub(crate) fn atlas_destination(fields: &[RawField], served: &[WorldKey]) -> Option<Destination> {
     let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
     match id {
         crate::world::content::LOBBY_ITEM_ID => Some(Destination::Lobby),
         crate::world::content::SKY_ITEM_ID => Some(Destination::SkyRealm),
-        _ if everdark && crate::world::content::everdark_item_level(id).is_some() => {
-            crate::world::content::everdark_item_level(id).map(Destination::Everdark)
-        }
-        _ => crate::world::content::item_tier(id).map(Destination::Tier),
+        _ => match crate::world::content::adventure2_item(id) {
+            Some((key, level)) => served
+                .contains(&key)
+                .then_some(Destination::Adventure2(key, level)),
+            None => crate::world::content::item_tier(id).map(Destination::Tier),
+        },
     }
 }
 
@@ -232,20 +237,35 @@ impl Served {
 /// Where a portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub portal to
 /// the hub, the geode hub's to the geode hub when trvd serves it (`geode_hub`; as the atlas's join
 /// of it, [`join_destination`]); an adventure portal to trvd's world of its zone level (a bottle
-/// world's too, ours: its 0x134's biome names no world trvd keeps apart), the Radiant Ruins' to
-/// the Sky Realm, the tutorial's (the Potion of Learning's) to a tutorial world, which
+/// world's too, ours: its 0x134's biome names no world trvd keeps apart); a type-14 portal by its
+/// key (0x134 f3, OBSERVED `adventure2portal_flood` on the Drowned World's rank portals): the
+/// adventure2 world whose file's portal key it is, at the portal's level, when that world is
+/// among `served` and its file serves the level, else none; any other, the Radiant Ruins', to the
+/// Sky Realm; the tutorial's (the Potion of Learning's) to a tutorial world, which
 /// [`serve_tutorial`] refuses where trvd serves none. `None` for the others (return, featured,
 /// club and specific-world portals), whose worlds trvd keeps no record of.
-pub(crate) fn portal_destination(portal: &PlacedPortal, geode_hub: bool) -> Option<Destination> {
+pub(crate) fn portal_destination(
+    portal: &PlacedPortal,
+    geode_hub: bool,
+    served: &[WorldKey],
+) -> Option<Destination> {
+    let level = || ZoneLevel::new(u8::try_from(portal.level).ok()?);
     match portal.kind {
         HUB_PORTAL if portal.hub == GEODE_HUB => geode_hub.then_some(Destination::GeodeHub),
         HUB_PORTAL => Some(Destination::Hub),
         TUTORIAL_PORTAL => Some(Destination::Tutorial),
-        ADVENTURE_PORTAL => {
-            let level = u8::try_from(portal.level).ok()?;
-            ZoneLevel::new(level).map(Destination::Tier)
+        ADVENTURE_PORTAL => level().map(Destination::Tier),
+        SKY_PORTAL => {
+            let named = portal.key.as_deref();
+            let file = WorldKey::all().find(|key| Some(&*key.file().scenario.portal_key) == named);
+            let Some(key) = file else {
+                return Some(Destination::SkyRealm);
+            };
+            let level = level().filter(|&level| key.file().serves(level))?;
+            served
+                .contains(&key)
+                .then_some(Destination::Adventure2(key, level))
         }
-        SKY_PORTAL => Some(Destination::SkyRealm),
         _ => None,
     }
 }
@@ -367,7 +387,7 @@ async fn specific_destination(
         WorldKind::Hub => return Ok(Destination::Hub),
         WorldKind::GeodeHub => return Ok(Destination::GeodeHub),
         WorldKind::TowerLobby => return Ok(Destination::Lobby),
-        // A world of a tier, or the Everdark of its level.
+        // A world of a tier, or an adventure2 world of its level.
         WorldKind::Adventure => libretrv_world::worlds::TierWorld::of_row(world).map(|t| t.tier),
         WorldKind::SkyRealm => Some(libretrv_world::worlds::SKY_LEVEL),
         _ => None,
@@ -549,12 +569,12 @@ async fn serve_sky(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     Ok(instance)
 }
 
-/// The newest served Everdark of `level`, unless it has expired.
-fn served_everdark(shared: &Shared, level: ZoneLevel) -> Option<Arc<Instance>> {
+/// The newest served adventure2 world `key` of `level`, unless it has expired.
+fn served_adventure2(shared: &Shared, key: WorldKey, level: ZoneLevel) -> Option<Arc<Instance>> {
     let of_level = |instance: &Arc<Instance>| {
         let made = libretrv_world::worlds::TierWorld::of_row(&instance.world);
         made.is_some_and(|made| {
-            made.realm == libretrv_world::worlds::Realm::Everdark && made.tier == level
+            made.realm == libretrv_world::worlds::Realm::Adventure2(key) && made.tier == level
         })
     };
     (shared.worlds.all().into_iter())
@@ -565,20 +585,25 @@ fn served_everdark(shared: &Shared, level: ZoneLevel) -> Option<Arc<Instance>> {
         })
 }
 
-/// The Everdark of `level`, served: the live one trvd serves, else the store's, made now with a
-/// fresh seed when there is none or it expired ([`libretrv_world::Registry::everdark_world`]), on
-/// the next free world port. `Err` holds the refusal's code.
-async fn serve_everdark(shared: &Arc<Shared>, level: ZoneLevel) -> Result<Arc<Instance>, i32> {
+/// The adventure2 world `key` of `level`, served: the live one trvd serves, else the store's,
+/// made now with a fresh seed when there is none or it expired
+/// ([`libretrv_world::Registry::adventure2_world`]), on the next free world port. `Err` holds the
+/// refusal's code.
+async fn serve_adventure2(
+    shared: &Arc<Shared>,
+    key: WorldKey,
+    level: ZoneLevel,
+) -> Result<Arc<Instance>, i32> {
     let _creating = shared.worlds.creation_lock().lock().await;
-    if let Some(instance) = served_everdark(shared, level) {
+    if let Some(instance) = served_adventure2(shared, key, level) {
         return Ok(instance);
     }
     let (now, seed) = (unix_now(), fresh_seed());
-    let instance = serve_made(shared, "the Everdark", move |store, host| {
-        host.serve_everdark_world(store, level, now, seed)
+    let instance = serve_made(shared, "an adventure2 world", move |store, host| {
+        host.serve_adventure2_world(store, key, level, now, seed)
     })
     .await?;
-    info!(world = %instance.world.id, port = instance.port, %level, "the Everdark is served from a visit");
+    info!(world = %instance.world.id, port = instance.port, %key, %level, "an adventure2 world is served from a visit");
     Ok(instance)
 }
 
@@ -1612,11 +1637,11 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         }
         // The atlas item's `ZoneRankPowerRank` of its level (FACT), as a tier of its level; no
         // world beside a full one (ours).
-        Destination::Everdark(level) => {
+        Destination::Adventure2(key, level) => {
             admit(shared, session, level).await?;
-            let world = match served_everdark(shared, level) {
+            let world = match served_adventure2(shared, key, level) {
                 Some(instance) => instance,
-                None => serve_everdark(shared, level).await?,
+                None => serve_adventure2(shared, key, level).await?,
             };
             if !has_room(shared, &world) {
                 return Err(protocol::WORLD_FULL);
@@ -1659,10 +1684,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             .issue("crash_risk", &format!("unserved_world/{what}"));
         protocol::WORLD_NOT_FOUND
     })?;
-    let from_kind = served(shared, session.assignment().world)
-        .map_or(libretrv_store::WorldKind::Hub, |instance| {
-            instance.world.kind
-        });
+    let from = served(shared, session.assignment().world);
+    let from_kind = (from.as_ref()).map_or(libretrv_store::WorldKind::Hub, |instance| {
+        instance.world.kind
+    });
+    let from_key = from
+        .map(|instance| instance.portal_key.clone())
+        .unwrap_or_default();
     if from_kind == WorldKind::Delve {
         tokio::time::sleep(delve_exit_after()).await;
     }
@@ -1691,11 +1719,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
                 _ => protocol::WORLD_ACCESS_DENIED,
             }
         })?;
+    session.set_left(from_key);
     let info = protocol::WorldInfo {
         host: shared.worlds.public_address().to_owned(),
         port: target.port,
         world_id: target.wire_world_id(),
         kind: target.world.kind,
+        level: target.info_level(),
     };
     let muted = crate::moderation::muted_world_channels(session);
     let mut frames = protocol::world_change_notices(
@@ -1764,8 +1794,13 @@ mod tests {
 
     #[test]
     fn placed_portals_lead_where_their_data_says() {
-        let portal = |kind, level, hub| PlacedPortal { kind, level, hub };
-        let to = |kind, level, hub| portal_destination(&portal(kind, level, hub), false);
+        let portal = |kind, level, hub| PlacedPortal {
+            kind,
+            level,
+            hub,
+            key: None,
+        };
+        let to = |kind, level, hub| portal_destination(&portal(kind, level, hub), false, &[]);
         // The install's Hub Portal (hub −1) and Trove Hub Portal (0) to the hub; the geode's not
         // while trvd serves no geode hub, else to it.
         assert_eq!(to(HUB_PORTAL, 0, -1), Some(Destination::Hub));
@@ -1773,7 +1808,7 @@ mod tests {
         assert_eq!(to(HUB_PORTAL, 0, GEODE_HUB), None);
         let geode = portal(HUB_PORTAL, 0, GEODE_HUB);
         assert_eq!(
-            portal_destination(&geode, true),
+            portal_destination(&geode, true, &[]),
             Some(Destination::GeodeHub)
         );
         let novice = ZoneLevel::new(0).unwrap();
@@ -1786,6 +1821,34 @@ mod tests {
         assert_eq!(to(ADVENTURE_PORTAL, 4, -1), Some(Destination::Tier(rank5)));
         // A return portal (type 3): no world trvd keeps a record of.
         assert_eq!(to(3, 0, -1), None);
+        // Type 14 by its key (notes/water/plan.md D1c): a Drowned World rank-9 portal to the
+        // Drowned World of level 9 while it is served, the Everdark's to the Everdark, and the
+        // Radiant Ruins' to the Sky Realm whatever is served.
+        let keyed = |key: &str, level| PlacedPortal {
+            key: Some(key.to_owned()),
+            ..portal(SKY_PORTAL, level, -1)
+        };
+        let drowned = WorldKey::of(libretrv_world::worlds::adventure2::DROWNED).unwrap();
+        let both = [drowned, WorldKey::everdark()];
+        let rank9 = keyed("adventure2portal_flood", 9);
+        assert_eq!(
+            portal_destination(&rank9, false, &both),
+            Some(Destination::Adventure2(drowned, ZoneLevel::new(9).unwrap()))
+        );
+        assert_eq!(portal_destination(&rank9, false, &[]), None);
+        let shadow = keyed("adventure2portal_shadow", 12);
+        assert_eq!(
+            portal_destination(&shadow, false, &both),
+            Some(Destination::Adventure2(
+                WorldKey::everdark(),
+                ZoneLevel::new(12).unwrap()
+            ))
+        );
+        let sky = keyed("skyrealm", 4);
+        assert_eq!(
+            portal_destination(&sky, false, &both),
+            Some(Destination::SkyRealm)
+        );
     }
 
     #[test]
@@ -1802,46 +1865,67 @@ mod tests {
             RawField::uint(10, 1),
         ];
         assert_eq!(
-            atlas_destination(&[&[int(0, novice)][..], &observed].concat(), false),
+            atlas_destination(&[&[int(0, novice)][..], &observed].concat(), &[]),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
         let uber = ZoneLevel::new(4).unwrap();
         assert_eq!(
-            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)], false),
+            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)], &[]),
             Some(Destination::Tier(uber))
         );
         // The id names the tier, whatever the level says.
         assert_eq!(
-            atlas_destination(&[int(0, novice), int(3, 6)], false),
+            atlas_destination(&[int(0, novice), int(3, 6)], &[]),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
         // An id trvd's atlas does not hold (the official atlas's, its hub item's), or none.
-        assert_eq!(atlas_destination(&[int(0, -3)], false), None);
+        assert_eq!(atlas_destination(&[int(0, -3)], &[]), None);
         assert_eq!(
-            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)], false),
+            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)], &[]),
             None
         );
         assert_eq!(
-            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)], false),
+            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)], &[]),
             None
         );
-        assert_eq!(atlas_destination(&[int(3, 4)], false), None);
+        assert_eq!(atlas_destination(&[int(3, 4)], &[]), None);
         // The official sky item, which trvd serves.
         assert_eq!(
-            atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)], false),
+            atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)], &[]),
             Some(Destination::SkyRealm)
         );
         // The Everdark's items (OBSERVED -43 level 11, -44 level 12), served with world.everdark.
         let shadow = ZoneLevel::new(12).unwrap();
-        assert_eq!(atlas_destination(&[int(0, -44)], false), None);
+        assert_eq!(atlas_destination(&[int(0, -44)], &[]), None);
         assert_eq!(
-            atlas_destination(&[int(0, -44), int(3, 12), int(17, 1)], true),
-            Some(Destination::Everdark(shadow))
+            atlas_destination(
+                &[int(0, -44), int(3, 12), int(17, 1)],
+                &[WorldKey::everdark()]
+            ),
+            Some(Destination::Adventure2(WorldKey::everdark(), shadow))
         );
         assert_eq!(
-            atlas_destination(&[int(0, -43)], true),
-            Some(Destination::Everdark(ZoneLevel::new(11).unwrap()))
+            atlas_destination(&[int(0, -43)], &[WorldKey::everdark()]),
+            Some(Destination::Adventure2(
+                WorldKey::everdark(),
+                ZoneLevel::new(11).unwrap()
+            ))
         );
+        // The Drowned World's f6 items, ids -19 - (L - 6) (OBSERVED -19 level 6, -25 level 12),
+        // served with world.drowned alone; the Cursed Skylands' (-29) by no built-in file yet.
+        let drowned = WorldKey::of(libretrv_world::worlds::adventure2::DROWNED).unwrap();
+        let level = |level| ZoneLevel::new(level).unwrap();
+        assert_eq!(
+            atlas_destination(&[int(0, -25)], &[WorldKey::everdark()]),
+            None
+        );
+        for (id, at) in [(-19, 6), (-25, 12), (-28, 15)] {
+            assert_eq!(
+                atlas_destination(&[int(0, id)], &[drowned]),
+                Some(Destination::Adventure2(drowned, level(at)))
+            );
+        }
+        assert_eq!(atlas_destination(&[int(0, -29)], &[drowned]), None);
     }
 
     /// The built-in tower data's tower whose floors, Pinnacles and lobby are all `kits`' first

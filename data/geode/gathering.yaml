@@ -30,7 +30,3 @@ yields:
     b: [{chance: 57, items: {item/crafting/warpseed: [1, 1]}}]
     c: [{chance: 57, items: {item/crafting/warpseed: [1, 1]}}]
   src: "FACT the kinds; OBSERVED plants, ores and grass (gap-1-7 §2: warpseed in 4 of 7 grass cells); ours the rate"
-
-toast:
-  flush_ms: 2020         # OBSERVED: OnQueuedText about every 2.02 s in a cave, entries in prefab path order
-  src: "OBSERVED plan §2 G5 (2.02-2.028 s, per player from the entry INFERRED); ours from the first gain"

@@ -41,6 +41,7 @@ mod candy;
 mod dino;
 mod dragon;
 mod fae;
+mod flood;
 mod frontier;
 mod giantlands;
 mod highlands;
@@ -60,10 +61,10 @@ pub(crate) use legacy::Legacy;
 pub(crate) const DEFAULT_REACH: f64 = 24.0;
 
 /// How near a border a column's reach mixes with its neighbours' rows', in blocks (ours): past
-/// it the column takes its own row's ([`blend_weights`]).
+/// it the column takes its own row's ([`Blend::weights`]).
 pub(crate) const MIXED_REACH: f64 = 4.0;
 
-/// How many times a neighbour's weight falls by `e` over the column's reach ([`blend_weights`]):
+/// How many times a neighbour's weight falls by `e` over the column's reach ([`Blend::weights`]):
 /// its scale is a fifth of the reach (ours; the official coasts' logistic has a scale of about 5).
 const FALL: f64 = 5.0;
 
@@ -86,12 +87,14 @@ pub(crate) enum Family {
     Isles,
     Spires,
     Neon,
-    /// The Shores of the Everdark's, whose rows are data/everdark.yaml's `ground`.
+    /// The Shores of the Everdark's, whose rows are data/adventure2/everdark.yaml's `ground`.
     Shadow,
+    /// The Drowned World's, whose rows are data/adventure2/drowned.yaml's `ground`.
+    Flood,
 }
 
 impl Family {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Giantlands,
         Self::Highlands,
         Self::Peaceful,
@@ -106,6 +109,7 @@ impl Family {
         Self::Spires,
         Self::Neon,
         Self::Shadow,
+        Self::Flood,
     ];
 
     /// Its data file's and module's name.
@@ -125,6 +129,7 @@ impl Family {
             Self::Spires => "spires",
             Self::Neon => "neon",
             Self::Shadow => "shadow",
+            Self::Flood => "flood",
         }
     }
 
@@ -148,6 +153,13 @@ impl Family {
             Biome::ShadowStart | Biome::Shadow | Biome::ShadowSea | Biome::ShadowLava => {
                 Self::Shadow
             }
+            Biome::FloodOcean
+            | Biome::FloodHighlands
+            | Biome::FloodUndead
+            | Biome::FloodFae
+            | Biome::FloodIsles
+            | Biome::FloodDragonlair
+            | Biome::FloodRegret => Self::Flood,
             Biome::Sea | Biome::Radiant | Biome::RadiantIslands | Biome::RadiantBigIsland => {
                 return None;
             }
@@ -171,6 +183,7 @@ impl Family {
             Self::Spires => spires::build(build),
             Self::Neon => neon::build(build),
             Self::Shadow => shadow::build(build),
+            Self::Flood => flood::build(build),
         }
     }
 }
@@ -839,14 +852,20 @@ impl<'a> GroundCtx<'a> {
         self.zone
     }
 
-    /// The zone of the block column `(x, z)` (warped borders, as the client's).
+    /// The ground of the block column `(x, z)` (warped borders, as the client's): its zone's, or
+    /// the zone's alternate on a sub-biome hex, as [`Self::zone`] is.
     pub(crate) fn zone_at(&self, x: i32, z: i32) -> Option<usize> {
-        self.ground.zone_at(x, z)
+        self.ground.ground_at(x, z)
     }
 
     /// The spawn, `x` and `z` in blocks.
     pub(crate) fn spawn(&self) -> [f64; 2] {
         self.ground.spawn
+    }
+
+    /// The ground's sea level ([`AdventureGround::sea_level`]).
+    pub(crate) fn sea_level(&self) -> i32 {
+        self.ground.sea_level()
     }
 
     /// The block column `(x, z)`'s distances to its borders ([`toolbox::borders`]).
@@ -960,6 +979,11 @@ impl ComposeAt<'_, '_> {
     /// The padded Base height of the block column `(x, z)`, a neighbour's as the reading has it.
     pub(crate) fn height_at(&mut self, x: i32, z: i32) -> i32 {
         self.heights.get(x, z)
+    }
+
+    /// The ground's sea level ([`AdventureGround::sea_level`]).
+    pub(crate) fn sea_level(&self) -> i32 {
+        self.heights.ground.sea_level()
     }
 }
 
@@ -1093,9 +1117,12 @@ pub(crate) struct ZoneShape {
     pub(crate) floods: bool,
     pub(crate) reach: f64,
     pub(crate) tunnels: f64,
+    /// How its neighbours weigh in its columns' blend: its family file's ([`Blend`]).
+    pub(crate) blend: Blend,
 }
 
 impl ZoneShape {
+    /// `shape` with `seeds`, its blend the exponential law.
     pub(crate) fn new(shape: Arc<dyn Shape>, seeds: Seeds) -> Self {
         Self {
             legacy: shape.legacy().copied(),
@@ -1103,6 +1130,7 @@ impl ZoneShape {
             floods: shape.floods(),
             reach: shape.reach(),
             tunnels: shape.tunnels(),
+            blend: Blend::default(),
             shape,
         }
     }
@@ -1144,7 +1172,22 @@ pub(crate) fn shape_of(zone: &ZoneRecipe, row: &'static BiomeGen, seeds: Seeds) 
     };
     let shape = (family.build(&build))
         .unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
-    ZoneShape::new(shape, build.seeds)
+    ZoneShape {
+        blend: file.blend,
+        ..ZoneShape::new(shape, build.seeds)
+    }
+}
+
+/// The sea level `family`'s file sets, its `shared:` block's `sea_level` (the Everdark's 90, the
+/// Drowned World's 100), none where it sets none: a ground of its zones then has
+/// [`crate::adventure::SEA_LEVEL`].
+pub(crate) fn sea_level(family: Family) -> Option<i32> {
+    let level = data::file(family)
+        .shared
+        .as_ref()?
+        .get("sea_level")?
+        .as_i64()?;
+    i32::try_from(level).ok()
 }
 
 /// FNV-1a of `name`, as the ground salts its rows.
@@ -1164,19 +1207,80 @@ pub(crate) fn digest(shapes: &[ZoneShape]) -> u64 {
     digest
 }
 
-/// The weights of the zones beside a column in its blend (design wg2 3.12, as the owner took wave
-/// 2's proposal), its own zone weighing 1: `others` each one's distance from the column along
-/// the warped outline ([`toolbox::borders::beside`]) and its row's reach, `own` its own row's.
-/// Neighbours reach into a zone as far as its own row says, its reach mixing with theirs only
-/// within [`MIXED_REACH`] of a border, so a zone that comes back to its own level soon keeps a
-/// tall neighbour out whatever that one's reach. A weight falls from 1 on the outline as
-/// `exp(-FALL d / reach)`, ending at the reach: a border's profile is then a logistic about the
-/// outline, steepest on it, as the official ones (OBSERVED, the aw capture: the Lost Isles' side
-/// of a coast 62, 59, 55, 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks, a logistic of scale 4.7; steps
-/// of 3 or more between neighbouring columns most common on the outline and fewer every block
-/// in). Every weight is a continuous function of the position: the distances are, and on an
-/// outline both sides mix their reaches alike.
-pub(crate) fn blend_weights(
+/// How the zones beside a column weigh in its blend: its family file's `shared.blend`, the
+/// exponential law where it sets none (notes/water/plan.md D4b). The kind is per family file, and
+/// a world's zones are of one family or of none (the Everdark's all Shadow, the Drowned World's
+/// all Flood), so no border mixes kinds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Blend {
+    /// A weight falls from 1 on the outline as `exp(-fall d / reach)`, ending at the reach
+    /// ([`Blend::weights`]); `end` is `exp(-fall)`. Every family's but the Drowned World's.
+    Exponential { fall: f64, end: f64 },
+    /// A neighbour's share of a two-zone border falls in a straight line from half on the outline
+    /// to none `half` blocks in: `(half - d) / 2 half`, a weight `(half - d) / (half + d)` beside
+    /// the column's own 1. OBSERVED, the Drowned World (notes/water/gap-1-5.md section 3): the
+    /// share of the step between two grounds' far levels reached at d 1 to 5 is 0.44-0.48 down
+    /// to 0.25-0.27, band and plain columns alike; `half` 11 gives 0.4545 to 0.2727.
+    Linear { half: f64 },
+}
+
+impl Default for Blend {
+    /// The exponential law with [`FALL`].
+    fn default() -> Self {
+        Self::Exponential {
+            fall: FALL,
+            end: FALL_END,
+        }
+    }
+}
+
+impl Blend {
+    /// The exponential law falling `fall` times by `e` over the reach.
+    pub(crate) fn exponential(fall: f64) -> Self {
+        Self::Exponential {
+            fall,
+            end: toolbox::detmath::exp(-fall),
+        }
+    }
+
+    /// The weights of the zones beside a column, its own weighing 1: `others` each one's distance
+    /// from the column along the warped outline ([`toolbox::borders::beside`]) and its row's
+    /// reach, `own` the column's own row's. The linear law reads no reach.
+    pub(crate) fn weights(
+        self,
+        own: f64,
+        others: impl Iterator<Item = (f64, f64)> + Clone,
+    ) -> [f64; crate::zones::NEIGHBOURHOOD] {
+        match self {
+            Self::Exponential { fall, end } => exponential_weights(fall, end, own, others),
+            Self::Linear { half } => {
+                let mut weights = [0.0; crate::zones::NEIGHBOURHOOD];
+                for ((distance, _), weight) in others.zip(&mut weights) {
+                    if distance < half {
+                        *weight = (half - distance) / (half + distance);
+                    }
+                }
+                weights
+            }
+        }
+    }
+}
+
+/// The exponential law's weights (design wg2 3.12, as the owner took wave 2's proposal), its own
+/// zone weighing 1: `others` each one's distance from the column along the warped outline
+/// ([`toolbox::borders::beside`]) and its row's reach, `own` its own row's. Neighbours reach into a
+/// zone as far as its own row says, its reach mixing with theirs only within [`MIXED_REACH`] of a
+/// border, so a zone that comes back to its own level soon keeps a tall neighbour out whatever that
+/// one's reach. A weight falls from 1 on the outline as `exp(-fall d / reach)`, ending at the reach
+/// (`end` is `exp(-fall)`): a border's profile is then a logistic about the outline, steepest on
+/// it, as the official ones (OBSERVED, the aw capture: the Lost Isles' side of a coast 62, 59, 55,
+/// 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks, a logistic of scale 4.7; steps of 3 or more between
+/// neighbouring columns most common on the outline and fewer every block in). Every weight is a
+/// continuous function of the position: the distances are, and on an outline both sides mix their
+/// reaches alike.
+fn exponential_weights(
+    fall: f64,
+    end: f64,
     own: f64,
     others: impl Iterator<Item = (f64, f64)> + Clone,
 ) -> [f64; crate::zones::NEIGHBOURHOOD] {
@@ -1192,8 +1296,8 @@ pub(crate) fn blend_weights(
     let mut weights = [0.0; crate::zones::NEIGHBOURHOOD];
     for ((distance, _), weight) in others.zip(&mut weights) {
         if distance < reach {
-            let fall = toolbox::detmath::exp(-FALL * distance / reach);
-            *weight = ((fall - FALL_END) / (1.0 - FALL_END)).max(0.0);
+            let falling = toolbox::detmath::exp(-fall * distance / reach);
+            *weight = ((falling - end) / (1.0 - end)).max(0.0);
         }
     }
     weights

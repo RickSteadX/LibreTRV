@@ -5,7 +5,7 @@
 //! | kind | world (FACT, the exe's world types, `libretrv_world::world_type`) | zone level | place (world definition f10, the world change's key) |
 //! |---|---|---|---|
 //! | adventure world of a tier | `Adventure` | its tier | `adventureportal_zonelevel_<tier>` (OBSERVED) |
-//! | the Everdark (an adventure world of no tier) | `Adventure` | 11 or 12, its level (data/everdark.yaml) | `adventure2portal_shadow` (FACT, `expertise_gems_42`; data/everdark.yaml) |
+//! | an adventure2 world (an adventure world of no tier: the Everdark, the Drowned World) | `Adventure` | its level (its data/adventure2 file's `levels`) | its file's portal key, `adventure2portal_shadow` and `adventure2portal_flood` (FACT, `expertise_gems_42` and `_13`; OBSERVED the Drowned World's transfer) |
 //! | the Sky Realm | `Adventure` | `SKY_LEVEL` | `skyrealm` (OBSERVED) |
 //! | the tutorial world | `Tutorial` | 0 | `adventureportal_tutorial` (OBSERVED) |
 //! | the Shadow Tower's lobby | `Adventure` | none | `shadowtower_lobby` (FACT, `expertise_gems_18`) |

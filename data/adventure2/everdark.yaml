@@ -1,10 +1,12 @@
-# Shores of the Everdark (libretrv_world::worlds::everdark; notes/geodes plan G11b): the adventure world of the atlas's
+# Shores of the Everdark (libretrv_world::worlds::adventure2; notes/geodes plan G11b): the adventure world of the atlas's
 # `e11` node, levels 11 and 12, behind the config switch world.everdark. Its scenario and zones are the official
 # WORLD_DATA's (OBSERVED, c1101b conn 8, level 12, one world); level 11 is INFERRED as the same with its own level.
 # Its ground follows each biome's own study (notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9's 2,810
 # WORLD_MAP_DATA): the shapes of `ground` (libretrv_world::adventure::shapes::shadow), the cells, plants and rocks of
 # data/biomes.yaml's rows of the four biomes, its mobs data/spawn_layers.yaml's, its bombplants data/harvest.yaml's.
 # Every value carries its source in `src`: OBSERVED, FACT, INFERRED or ours.
+
+atlas_node: e11
 
 # The levels served, each the atlas item's ZoneRankPowerRank (FACT) and its WORLD_DATA f14, f25 and each zone's f2.
 levels:
@@ -26,6 +28,10 @@ scenario:
   services: [[respawn_controller, respawn_releasable], [invasion, invasion_shadow]]
   spawn_field: [64, -1, -64]                    # world f15, as every adventure world of the capture holds it
   src: "OBSERVED c1101b conn 8, the WORLD_DATA of 2,475 B decoded whole"
+
+# Where a block column's zone is tested: at its corner, as the client tests it (FACT, the layout port). The adventure2 files
+# take it now, the prime worlds and the Sky Realm later (notes/gems GQ10, its default while unanswered).
+layout: {zone_test: corner}
 
 # Where players arrive: the start hex's site's 128-block square, this far into it (OBSERVED: the spawn at
 # (-1215.5, 128, 64.5) with the start hex's site at (-1229.3, 11.4), its square's corner (-1280, 0); the type-6 map

@@ -851,10 +851,11 @@ fn a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube() {
     // The bag is full: Primal Blue finds no room and is lost, with no cube.
     assert_eq!(take(&mut t, at(7)), (0, vec![]));
     assert_eq!(held(&t, Primal::Blue.item()), 0);
-    // One notice, the blocks flagged for the build bag, the ore not.
+    // One notice at the hub's cadence, in name key order, the blocks flagged for the build bag,
+    // the ore not.
     let noticed: Vec<_> = t
         .registry
-        .tick(now + tuning().loot.notice_after)
+        .tick(now + tuning().loot.notice_every)
         .into_iter()
         .filter_map(|out| match out.event {
             WorldEvent::LootNoticed { items } if out.to == SessionId(1) => Some(items),
@@ -865,10 +866,10 @@ fn a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube() {
     assert_eq!(
         noticed,
         [vec![
-            entry(green, 14, true),
-            entry(BLUE_ITEM, 1, true),
-            entry(Primal::Red.item(), 1, true),
             entry(ORE_ITEM, 1, false),
+            entry(BLUE_ITEM, 1, true),
+            entry(green, 14, true),
+            entry(Primal::Red.item(), 1, true),
         ]]
     );
 }

@@ -1,8 +1,8 @@
 //! The placed NPC creatures that walk about: a placed object whose prefab is a creature of the
-//! `wanderer` brain (the tutorial village's chickens, a Good Karma monkey, an outpost merchant)
-//! walks about where it was placed as the official server walked them; one of the `immobile`
-//! brain, or any other, stands (OBSERVED, na: the six `chicken_wanderer_01` got 643 `SetVelocity`s,
-//! the rooster and the idle Sebastians none).
+//! `wanderer` brain (the tutorial village's chickens, a Good Karma monkey) walks about where it
+//! was placed as the official server walked them; one of the `immobile` brain, or any other,
+//! stands (OBSERVED, na: the six `chicken_wanderer_01` got 643 `SetVelocity`s, the rooster and the
+//! idle Sebastians none).
 //!
 //! A walker thinks every AI `wander_think` (data/tuning.yaml), as a mob's `idlewander` does: with
 //! chance [`WANDER_WALKS`] it walks to a point drawn within [`WANDER_RADIUS`] of its home, else
@@ -13,6 +13,14 @@
 //! (its facing, its velocity and its locomotion), the stop as `WorldEvent::MobMoved` with where it
 //! stands, a turn as `WorldEvent::MobTurned`, to the players that hold its column; one that comes
 //! later is told where it stands after the object's spawn (`Walkers::shown`).
+//!
+//! A store of the `wanderer` brain (a prefab with a 0x218: an outpost merchant, a trader ship's
+//! merchant) never walks: it turns to a drawn yaw every [`MERCHANT_TURN`] plus up to
+//! [`MERCHANT_TURN_SPREAD`], told as a minion's turn (`WorldEvent::MinionTurned`: `SetRotationLocal`
+//! and 0x2E f6), and not while a player has its store open ([`Registry::hold_merchant`])
+//! (OBSERVED wg: the outpost and ship merchants got no `SetVelocity`, and a `SetRotationLocal`
+//! every 3.00-3.04 s but while their store was open; the official 0x2E came about 1 s after each,
+//! ours in its frame).
 //!
 //! What it holds is in memory with its instance; its home is its object's cell, which a walk does
 //! not change.
@@ -37,6 +45,7 @@ use std::time::{Duration, Instant};
 use libretrv_store::ObjectId;
 use tracing::debug;
 
+use crate::Registry;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
@@ -55,6 +64,13 @@ pub const WALK_SPEED: f32 = 2.72;
 /// penguins' walks at 2.04; the official server then slowed each to about 0.2 before it stopped,
 /// which trvd leaves out, ours).
 pub const HUB_WALK_SPEED: f32 = 2.04;
+
+/// How often a wandering store turns, in seconds, at least (module docs; OBSERVED wg).
+pub const MERCHANT_TURN: f32 = 3.0;
+
+/// How much later than [`MERCHANT_TURN`] a wandering store's turn may come, in seconds, drawn
+/// (OBSERVED wg: 3.00 to 3.04 s).
+pub const MERCHANT_TURN_SPREAD: f32 = 0.04;
 
 /// A walk shorter than this, in blocks, is not made (ours).
 const SHORTEST_WALK: f32 = 0.5;
@@ -77,6 +93,8 @@ struct Walker {
     draws: Draws,
     /// Its walk's speed, in blocks a second.
     speed: f32,
+    /// A store: it turns and never walks (module docs).
+    turns: bool,
 }
 
 /// A walker's or a placing's draws: splitmix64 from a seed (ours).
@@ -101,6 +119,8 @@ pub(crate) struct Walkers {
     entry_due: Vec<(EntityId, [f32; 3])>,
     /// The entry's creatures, by entity.
     by_entry: BTreeMap<EntityId, Walker>,
+    /// The stores held still, each by the players who have it open ([`Registry::hold_merchant`]).
+    held: BTreeMap<EntityId, BTreeSet<SessionId>>,
 }
 
 /// The cell of the point `at`.
@@ -182,15 +202,17 @@ impl Instance {
                 continue;
             }
             let home = floor_centre(object.cell);
+            let turns = self.content().npc_stores.catalogs(&object.path).is_some();
             let walker = Walker {
                 entity,
                 home,
                 at: home,
                 yaw: 0.0,
                 walk: None,
-                next_think: now + think,
+                next_think: now + if turns { merchant_turn(0.0) } else { think },
                 draws: Draws(object.id.0.cast_unsigned() ^ entity.0.rotate_left(32)),
                 speed: WALK_SPEED,
+                turns,
             };
             debug!(mob = %entity, path = %object.path, "a placed creature walks about");
             walkers.by_object.insert(object.id, walker);
@@ -205,12 +227,24 @@ impl Instance {
                 next_think: now + think,
                 draws: Draws(entity.0.rotate_left(32) ^ 0x5741_4E44),
                 speed: HUB_WALK_SPEED,
+                turns: false,
             };
             walkers.by_entry.insert(entity, walker);
         }
+        // A store is held while a player present has it open.
+        walkers.held.retain(|_, open| {
+            open.retain(|session| self.player(*session).is_some());
+            !open.is_empty()
+        });
         let mut events = Vec::new();
         for walker in walkers.by_object.values_mut() {
-            let (told, home) = (self.step(walker, now, think), cell_of(walker.home));
+            let told = if walker.turns {
+                let held = walkers.held.contains_key(&walker.entity);
+                Self::turn(walker, now, held)
+            } else {
+                self.step(walker, now, think)
+            };
+            let home = cell_of(walker.home);
             events.extend(told.iter().flat_map(|told| self.to_holders(home, told)));
         }
         for walker in walkers.by_entry.values_mut() {
@@ -276,6 +310,37 @@ impl Instance {
         }
     }
 
+    /// A wandering store's tick at `now`, `held` while its store is open: its turn when due and not
+    /// held (module docs).
+    fn turn(walker: &mut Walker, now: Instant, held: bool) -> Option<WorldEvent> {
+        if now < walker.next_think {
+            return None;
+        }
+        walker.next_think = now + merchant_turn(walker.draws.unit());
+        if held {
+            return None;
+        }
+        walker.yaw = walker.draws.unit() * std::f32::consts::TAU - std::f32::consts::PI;
+        Some(WorldEvent::MinionTurned {
+            minion: walker.entity,
+            yaw: walker.yaw,
+        })
+    }
+
+    /// Holds the store `merchant` still while the player of `session` has it open, or lets it
+    /// turn again once `open` is false and no other player has it open (module docs).
+    pub(crate) fn hold_merchant(&mut self, session: SessionId, merchant: EntityId, open: bool) {
+        let held = &mut self.walkers.held;
+        if open {
+            held.entry(merchant).or_default().insert(session);
+        } else if let Some(players) = held.get_mut(&merchant) {
+            players.remove(&session);
+            if players.is_empty() {
+                held.remove(&merchant);
+            }
+        }
+    }
+
     /// How far toward `goal` a creature standing at `from` walks on its level (module docs).
     fn walkable_to(&self, from: [f32; 3], goal: [f32; 3]) -> [f32; 3] {
         let [dx, dz] = [goal[0] - from[0], goal[2] - from[2]];
@@ -294,6 +359,23 @@ impl Instance {
             reached = at;
         }
         reached
+    }
+}
+
+/// The time to a wandering store's next turn, `draw` in `[0, 1)` (module docs).
+fn merchant_turn(draw: f32) -> Duration {
+    Duration::from_secs_f32(MERCHANT_TURN + draw * MERCHANT_TURN_SPREAD)
+}
+
+impl Registry {
+    /// Holds the store `merchant` of `session`'s player's world still while that player has its
+    /// store open, or lets it turn again when `open` is false (module docs); nothing out of a
+    /// world.
+    pub fn hold_merchant(&mut self, session: SessionId, merchant: EntityId, open: bool) {
+        let world = self.world_of(session);
+        if let Some(instance) = world.and_then(|world| self.instance_mut(world)) {
+            instance.hold_merchant(session, merchant, open);
+        }
     }
 }
 

@@ -8,7 +8,7 @@
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestSteamPurchase(string product, string currency, int64, uint)` | refused: trvd sells nothing for money; `HandlePurchaseUpdate` in S1's refusal form, `ProductNotPurchasable` (ours: the client's purchase wait ends on it, INFERRED) |
+//! | `RequestSteamPurchase(string product, string currency, int64, uint)` | refused in the same frame: trvd sells nothing for money, not even a money product an admin grants (data/store.yaml's `TROVE_STARTER_3_PACK`, the owner's default); `HandlePurchaseUpdate` in S1's refusal form, `{product, {"", 0, false}, 1, 11, ""}`, `ProductNotPurchasable`, whose text the client shows (FACT); the client asks for its book again on it as on a purchase that went through (OBSERVED, the store capture of 2026-12-16) |
 //! | `RequestSteamPurchaseCancel`, `RequestSteamPurchaseFinalize` (int64, int64, uint), `RequestStoreURL(string)`, `RequestExternalPurchaseURL(string)`, `RequestEntitlementRefresh(int64, string)` | refused, none (ours: no Steam transaction is ever open, no store page is given, and 0xA6 f8 is whole already); each counted ([`RealMoneyRefusal`]) |
 //! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet, its buy-once key pending in 0xA6 f12, and in the next frame the own update that moves the key to f8 and empties f12 (OBSERVED, na's free class coin deal); anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
 //!
@@ -402,11 +402,38 @@ mod tests {
         assert_eq!(params, [Param::text([0x3e, 0x2e, 0x00, 0x08, 0x1e])]);
         assert!(ask(&Request::Balance).is_empty());
         assert!(ask(&Request::Featured).is_empty());
-        // Real money: a Steam purchase refused as a purchase is, the rest answered by nothing.
-        let steam = [text(b"TROVE_CREDITPACK10"), text(b"USD")];
+        // Real money: a Steam purchase, here of the starter pack an admin may grant, refused in
+        // one message in S1's refusal form, reason 11; the rest answered by nothing.
+        let steam = [
+            text(b"TROVE_STARTER_3_PACK"),
+            text(b"USD"),
+            Param::Int64(0),
+            Param::Uint(0),
+        ];
         let steam = request(REQUEST_STEAM_PURCHASE, &steam).unwrap();
-        let (name, ..) = event_of(&ask(&steam)[0]);
-        assert_eq!(name, HANDLE_PURCHASE_UPDATE);
+        let [refused] = ask(&steam).try_into().unwrap();
+        let (name, params, field4) = event_of(&refused);
+        assert_eq!((name.as_str(), field4), (HANDLE_PURCHASE_UPDATE, Some(83)));
+        let [Param::Text(blob)] = params.as_slice() else {
+            panic!("{params:?}");
+        };
+        let doc = libretrv_content::binfab::parse_sections(blob.expose());
+        let root = doc.root().unwrap();
+        let fields: Vec<u64> = root.fields.iter().map(|field| field.number).collect();
+        assert_eq!(fields, [0, 1, 2, 3, 5]);
+        let int = |object: &libretrv_content::binfab::Object<'_>, field| {
+            object
+                .get(field)
+                .and_then(libretrv_content::binfab::Value::as_zigzag)
+        };
+        let price = root.get(1).unwrap().as_object().unwrap();
+        assert_eq!(root.str(0), Some("TROVE_STARTER_3_PACK"));
+        assert_eq!(
+            (price.str(0), int(price, 1), int(price, 2)),
+            (Some(""), Some(0), Some(0))
+        );
+        assert_eq!((int(root, 2), int(root, 3)), (Some(1), Some(11)));
+        assert_eq!(root.str(5), Some(""));
         for (name, refusal) in REAL_MONEY {
             let asked = request(name, &[text(b"x")]).unwrap();
             assert_eq!(

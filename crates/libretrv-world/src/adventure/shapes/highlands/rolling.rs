@@ -175,7 +175,7 @@ impl Shape for Rolling {
     /// the ground.
     fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let (x, z, height) = (at.x, at.z, at.height);
-        let mut layers = self.ground.layers(x, z, height, at.water);
+        let mut layers = self.ground.layers(at);
         if at.cleared {
             return layers;
         }

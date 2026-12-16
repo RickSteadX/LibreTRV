@@ -225,9 +225,15 @@ impl Desk {
         }
     }
 
-    /// `account` entered the delve of `wire`, its id on the wire: its rolling list with it last,
-    /// at most `len` long.
-    fn entered(&self, account: AccountId, wire: i64, len: usize) -> Vec<i64> {
+    /// `account`'s rolling list as it stands, the newest last ([`DelveDesk::entered`]).
+    pub(crate) fn recent(&self, account: AccountId) -> Vec<i64> {
+        let entered = self.entered.lock().unwrap_or_else(PoisonError::into_inner);
+        (entered.get(&account)).map_or_else(Vec::new, |list| list.iter().copied().collect())
+    }
+
+    /// `account` entered the world of `wire`, its id on the wire, made for it (a delve, an
+    /// adventure2 world): its rolling list with it last, at most `len` long.
+    pub(crate) fn entered(&self, account: AccountId, wire: i64, len: usize) -> Vec<i64> {
         let mut entered = self.entered.lock().unwrap_or_else(PoisonError::into_inner);
         let list = entered.entry(account).or_default();
         list.push_back(wire);

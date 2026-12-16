@@ -182,7 +182,9 @@ impl Drop for Tap {
 struct TapShared {
     keys: libretrv_frame::FramingKeys,
     upstream_as: SocketAddr,
-    upstream_world: SocketAddr,
+    /// Where the world and map-data connections go on: the hub, then the world the last
+    /// assignment named.
+    upstream_world: Mutex<SocketAddr>,
     world_port: u16,
     rewrite: Rewrite,
     record: Arc<Mutex<Vec<Frame>>>,
@@ -200,7 +202,7 @@ impl Tap {
         let shared = Arc::new(TapShared {
             keys: keys(),
             upstream_as: harness.as_addr(),
-            upstream_world: harness.hub_addr(),
+            upstream_world: Mutex::new(harness.hub_addr()),
             world_port: world_listener.local_addr().unwrap().port(),
             rewrite,
             record: Arc::clone(&record),
@@ -290,7 +292,7 @@ async fn relay(shared: Arc<TapShared>, client: TcpStream, leg: Leg) {
     };
     let target = match leg {
         Leg::As => shared.upstream_as,
-        _ => shared.upstream_world,
+        _ => *shared.upstream_world.lock().unwrap(),
     };
     let Ok(server) = TcpStream::connect(target).await else {
         return;
@@ -397,9 +399,13 @@ fn pass(
     for message in messages {
         let message = if leg == Leg::As
             && dir == Dir::ToClient
-            && let Some(redirected) = redirect_world_info(&message, shared.world_port)
+            && let Some((redirected, upstream)) = redirect_world_info(&message, shared.world_port)
         {
-            // The world and map-data connections come through the tap as well.
+            // The world and map-data connections come through the tap as well, to the world
+            // assigned.
+            if let Some(upstream) = upstream {
+                *shared.upstream_world.lock().unwrap() = upstream;
+            }
             redirected
         } else {
             message
@@ -411,14 +417,18 @@ fn pass(
 }
 
 /// A `NET_NM` carrying `NM_WORLD_INFO` with its address pointed at the tap's world port, the
-/// other fields kept; `None` for any other message.
-fn redirect_world_info(message: &RawMessage, port: u16) -> Option<RawMessage> {
+/// other fields kept, and the address it named; `None` for any other message.
+fn redirect_world_info(
+    message: &RawMessage,
+    port: u16,
+) -> Option<(RawMessage, Option<SocketAddr>)> {
     let nm = wire::NetNm::from_raw(message).ok()?;
     let wire::NetNmInner::NmWorldInfo(mut info) = nm.inner().ok()? else {
         return None;
     };
+    let named = info.address.parse().ok();
     info.address = protocol::world_address("127.0.0.1", port);
-    Some(protocol::net_nm(nm.unknown_0.unwrap_or(0), info))
+    Some((protocol::net_nm(nm.unknown_0.unwrap_or(0), info), named))
 }
 
 /// Waits until `check` holds for the tap's record, or panics after [`TIMEOUT`].

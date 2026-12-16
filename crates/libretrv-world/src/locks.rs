@@ -175,9 +175,9 @@ pub(crate) fn keys(content: &WorldContent) -> Vec<String> {
     let own = vault
         .into_iter()
         .flat_map(|vault| vault.keys.iter().cloned());
-    let everdark = crate::worlds::Everdark::builtin().colosseum.lock.iter();
+    let everdark = crate::worlds::adventure2::colosseum().into_iter();
     own.chain(TowerData::builtin().keys.iter().cloned())
-        .chain(everdark.map(|key| key.key.clone()))
+        .chain(everdark.flat_map(|colosseum| colosseum.lock.iter().map(|key| key.key.clone())))
         .collect()
 }
 
@@ -318,7 +318,9 @@ impl Instance {
     /// opens it to its own loot item, its sign its prefab's, its reach and answer the tower vault's
     /// (the same lock, OBSERVED on this vault).
     pub(crate) fn lock_invasion_vault(&mut self, vault: EntityId, origin: [i32; 3]) {
-        let colosseum = &crate::worlds::Everdark::builtin().colosseum;
+        let Some(colosseum) = crate::worlds::adventure2::colosseum() else {
+            return;
+        };
         let prefab = self.content().prefabs.get(&colosseum.chest);
         let sign = prefab.and_then(|prefab| prefab.sign.as_deref());
         let first = |keys: &Vec<String>| keys.first().cloned().unwrap_or_default();

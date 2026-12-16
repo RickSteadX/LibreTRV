@@ -446,6 +446,9 @@ pub(crate) struct AdventureGrounds {
     pub(crate) cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     /// `world.geode_caves`: the geode hub's cave portals lead in (`geode::travel`).
     pub(crate) geode_caves: bool,
+    /// The adventure2 worlds whose placed portals lead in (`world.everdark`, `world.drowned`,
+    /// `world.skylands`; [`crate::travel::portal_destination`]).
+    pub(crate) adventure2: Vec<libretrv_world::worlds::WorldKey>,
     /// The event calendar, whose live events at a world's making are in force in its zones
     /// ([`AdventureGround::with_events`]) and its dungeons' draw.
     pub(crate) calendar: Arc<Calendar>,
@@ -491,6 +494,7 @@ impl AdventureGrounds {
             delve_rooms: None,
             cave_kits: None,
             geode_caves: false,
+            adventure2: Vec::new(),
             calendar: Arc::new(Calendar::off()),
             stream: StreamSettings::default(),
             ore_scale: None,
@@ -1381,6 +1385,8 @@ pub(crate) struct WorldHost {
     /// The caves' doors (`geode::travel`): `world.geode_caves`, and whether the caves' kits were
     /// read.
     caves: geode::travel::Doors,
+    /// The adventure2 worlds whose placed portals lead in ([`AdventureGrounds::adventure2`]).
+    adventure2: Vec<libretrv_world::worlds::WorldKey>,
     /// The hub stations' upgrades under way (`upgrades`, G9a).
     upgrades: upgrades::Upgrades,
     /// Each player's Egg Incubator and Reliquary Revealer (`timed_loot`, G9b).
@@ -1648,7 +1654,7 @@ fn spawn_portal(
     book: &PortalBook,
 ) -> Option<PlacedPortal> {
     match spawn.asset_path.as_deref() {
-        Some(path) => book.get(path.trim_start_matches('!')).copied(),
+        Some(path) => book.get(path.trim_start_matches('!')).cloned(),
         None => {
             let entity = libretrv_content::binfab::parse_entity(&spawn.entity).ok()?;
             PlacedPortal::of(&entity)
@@ -1728,6 +1734,20 @@ fn riding_births(events: &[Outgoing]) -> HashSet<(SessionId, EntityId)> {
         }
     }
     riding
+}
+
+/// Where the grants of the first quest's end in `events` stop: after the last experience gained
+/// between its `QuestCompleted` and the next prop's spawn, its chest; `None` for no quest's end
+/// with experience.
+fn quest_grants_end(events: &[Outgoing]) -> Option<usize> {
+    let ended = |out: &Outgoing| matches!(out.event, WorldEvent::QuestCompleted { .. });
+    let first = events.iter().position(ended)?;
+    let chest = |out: &Outgoing| matches!(out.event, WorldEvent::PropSpawned { .. });
+    let until = events[first..].iter().position(chest);
+    let until = until.map_or(events.len(), |at| first + at);
+    let gained = |out: &Outgoing| matches!(out.event, WorldEvent::ExperienceGained { .. });
+    let last = events[first..until].iter().rposition(gained)?;
+    Some(first + last + 1)
 }
 
 /// The player entity an event is about, if it is about one.
@@ -1905,6 +1925,7 @@ impl WorldHost {
             on: adventure.geode_caves,
             archive: adventure.cave_kits.is_some(),
         };
+        let adventure2 = adventure.adventure2.clone();
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
             if let Some(geode) = adventure
                 .geode
@@ -1967,7 +1988,7 @@ impl WorldHost {
             let ground = (terrain.set()).and_then(ColumnSet::adventure_ground);
             let mut config = tiered.adventure.config.clone();
             let (min, max) = match world.realm {
-                Realm::Adventure | Realm::Tutorial | Realm::Everdark => {
+                Realm::Adventure | Realm::Tutorial | Realm::Adventure2(_) => {
                     columns::ADVENTURE_STREAM_BOUNDS
                 }
                 Realm::Sky => columns::SKY_STREAM_BOUNDS,
@@ -2042,6 +2063,7 @@ impl WorldHost {
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
             geode,
             caves,
+            adventure2,
             upgrades: upgrades::Upgrades::default(),
             timed_loot: timed_loot::TimedLootHost::default(),
             no_block_entities: BlockEntities::default(),
@@ -3485,7 +3507,8 @@ impl WorldHost {
     ) -> Option<crate::travel::Destination> {
         // A bottle world's portal, which an item's impact opened (libretrv_world::town_portal).
         if let Some(portal) = self.registry.opened_portal(session, subject) {
-            return crate::travel::portal_destination(&portal, self.serves_geode());
+            let served = &self.adventure2;
+            return crate::travel::portal_destination(&portal, self.serves_geode(), served);
         }
         let subject = EntityId(u64::try_from(subject).ok()?);
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
@@ -3494,13 +3517,13 @@ impl WorldHost {
             .objects()
             .find(|object| object.entity == Some(subject));
         let portal = match object {
-            Some(object) => *book.get(&object.path)?,
+            Some(object) => book.get(&object.path)?.clone(),
             None => {
                 let spawn = self.entry_spawn(session, subject.0)?;
                 spawn_portal(spawn, book).filter(|portal| portal.kind == HUB_PORTAL)?
             }
         };
-        crate::travel::portal_destination(&portal, self.serves_geode())
+        crate::travel::portal_destination(&portal, self.serves_geode(), &self.adventure2)
     }
 
     /// Asks for `session`'s player's world change to `to` ([`crate::travel::serve_trips`]);
@@ -4115,6 +4138,42 @@ impl WorldHost {
         let mut gone: Vec<RawMessage> = frame.into_iter().filter_map(Direct::build).collect();
         gone.extend(burst);
         gone
+    }
+
+    /// What goes before a world change's `WORLD_TRANSFER` to the kind `to` (its f4) in its frame,
+    /// out of an adventure2 world (OBSERVED, notes/water/travel-entry.md sections 3 and 4): to
+    /// another adventure world the own `Confirm` of the world's `time`, to the hub
+    /// `SetLightingEnabled (on)` on each plot the player holds there; nothing elsewhere.
+    pub(crate) fn depart_lead(
+        &self,
+        session: SessionId,
+        to: Option<u32>,
+        time: f64,
+    ) -> Vec<RawMessage> {
+        let world = self.registry.world_of(session);
+        let Some(instance) = world.and_then(|world| self.registry.instance(world)) else {
+            return Vec::new();
+        };
+        let adventure2 = (instance.adventure_ground()).is_some_and(|ground| {
+            matches!(
+                ground.recipe().realm,
+                libretrv_world::worlds::Realm::Adventure2(_)
+            )
+        });
+        let Some(player) = instance.player(session).filter(|_| adventure2) else {
+            return Vec::new();
+        };
+        let kind = protocol::world_kind_number;
+        if to.is_some() && to == kind(WorldKind::Adventure) {
+            return vec![protocol::confirm_event(player.entity.0, time)];
+        }
+        if to.is_none() || to != kind(WorldKind::Hub) {
+            return Vec::new();
+        }
+        (instance.plots())
+            .filter(|plot| plot.owner == Some(player.account))
+            .map(|plot| protocol::lighting_enabled(plot.id.0, true))
+            .collect()
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as libretrv-world does
@@ -6127,8 +6186,8 @@ impl WorldHost {
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
     /// or passed a profession tier are kept first (`crafting`), then the floors cleared
     /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
-    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), the world
-    /// quests that ended ([`WorldHost::world_quests_done`]), then the chests' hourly challenge's
+    /// dungeon chests broken are counted last ([`WorldHost::chest_rewards`]), the world quests
+    /// that ended paid ([`WorldHost::world_quests_done`]), then the chests' hourly challenge's
     /// points ([`WorldHost::challenge_chests`]), the delves' records
     /// ([`WorldHost::keep_delve_records`]) and their bosses' quests
     /// ([`WorldHost::delve_quests_done`]), then their lairs' QuestRewardsGranted.
@@ -6153,7 +6212,7 @@ impl WorldHost {
             events.into_iter().partition(adventures::is_lair_rewards);
         self.route_gains(store, events);
         self.chaos_factor_rewards(store, &done);
-        self.chest_rewards(store, &broke);
+        self.chest_rewards(&broke);
         self.world_quests_done(store, &ended);
         self.challenge_chests(store, &broke);
         self.keep_delve_records(store, records);
@@ -6163,8 +6222,19 @@ impl WorldHost {
         }
     }
 
-    /// [`WorldHost::route_with_progress`] but the chests' rewards.
-    fn route_gains(&mut self, store: &mut Store, events: Vec<Outgoing>) {
+    /// [`WorldHost::route_with_progress`] but the chests' rewards. A quest's end tells its
+    /// experience before its chest (OBSERVED DW: `$Quest_Complete`, GrantExperience, the chest,
+    /// `QuestRewardsGranted`; water/gap-1-2 §9.3): the events up to its last grant go first,
+    /// with their progress.
+    fn route_gains(&mut self, store: &mut Store, mut events: Vec<Outgoing>) {
+        if let Some(cut) = quest_grants_end(&events)
+            && cut < events.len()
+        {
+            let rest = events.split_off(cut);
+            self.route_gains(store, events);
+            self.route_gains(store, rest);
+            return;
+        }
         let tiers = self.keep_crafts(store, &events);
         self.keep_clears(store, &events);
         let mut gains: BTreeMap<SessionId, Vec<Gain>> = BTreeMap::new();
@@ -8232,15 +8302,18 @@ impl WorldHost {
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
             }
-            // A gated object's spawn carries its client's own entry (`visibility`).
+            // A gated object's spawn carries its client's own entry (`visibility`), a store's
+            // its activation and reset (`merchants`).
             match &event {
                 WorldEvent::ObjectPlaced(object) if !frames.is_empty() => {
                     let flag = self.gate_placed(to, object);
+                    let store = self.store_shown(to, object);
                     let spawn = frames
                         .iter_mut()
                         .find(|(_, via)| matches!(via, Via::World(_)));
-                    if let (Some(flag), Some((frame, _))) = (flag, spawn) {
-                        frame.push(flag);
+                    if let Some((frame, _)) = spawn {
+                        frame.extend(store);
+                        frame.extend(flag);
                     }
                 }
                 WorldEvent::ObjectRemoved {

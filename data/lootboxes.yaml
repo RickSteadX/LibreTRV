@@ -84,16 +84,17 @@ rings:
 # throw of one of the tag's items bears it where the item's own world types allow (FACT, 0x1DE WorldType: Home, Storage,
 # Hub; trvd serves the hub and the cornerstone worlds, as Home); it breaks after 20 hits of 1 (FACT, 0x0E MaxHealth 20
 # and 0x02 f24 1; OBSERVED 29 of 29) and drops for "the person who throws it and 7 other random people nearby" (FACT,
-# the items' text). Each rolls the anyone rows, the thrower its thrower rows too, "extra rolls for the thrower" (FACT,
-# the odds string; OBSERVED on Starglint and Clubit piñatas, S1: the thrower's commons came x10 and x100, 21 each in 21
-# throws, the others' x10; INFERRED for these). Each row, one of the string's groups, is its own roll (INFERRED, "will
-# not add up to 100%"): p its percent chance, then its item, piece or one row of its table; n the amount of what it
-# draws, else one. Items: the install's whose throw bears the creature (FACT), but item/ringbox, a ring box
-# (left out). Rows: the odds string's (FACT); its "2 Mount: X" read as the mount item named "Mount: X", its "2"
-# UNKNOWN; the Crystal styles, unnamed, left out.
+# the items' text) within its creature's 0x4E f19 (INFERRED, pinatas §5.2: loot at 20 to 30 blocks, none at 48). Each
+# rolls the anyone rows, the thrower its thrower rows too, "extra rolls for the thrower" (FACT, the odds string;
+# OBSERVED on Starglint and Clubit piñatas, S1: the thrower's commons came x10 and x100, 21 each in 21 throws, the
+# others' x10; INFERRED for these). Each row, one of the string's groups, is its own roll (INFERRED, "will not add up to
+# 100%"): p its percent chance, then its item, piece or one row of its table; n the amount of what it draws, else one;
+# apart, that amount as cubes of one. Items: the install's whose throw bears the creature (FACT), but item/ringbox, a
+# ring box (left out). Rows: the odds string's (FACT); its "2 Mount: X" read as the mount item named "Mount: X", its
+# "2" UNKNOWN but on Primal Paragon's (its "1 Mount" for anyone, "2 Mount" for the thrower: the amount, OBSERVED); the
+# Crystal styles, unnamed, left out.
 pinatas:
   src: FACT
-  nearby: 30   # ours: blocks from the piñata
   others: 7    # FACT, the items' text
   tags:
     springpinata:   # Spring Pinatas
@@ -265,27 +266,31 @@ pinatas:
         - {p: 15, table: gardening_popper_recipes}
         - {p: 50, table: gardening_popper_seeds}
     # Primal Paragon Piñatas, one from each prime Paragon level (rolls below). Its Golden Signatory Ring Box for the
-    # Thrower, 0.02 %, is a ring box: left out.
+    # Thrower, 0.02 %, is a ring box: left out. 118 thrown in the hub (OBSERVED, pinatas §5-6): the egg, then the
+    # common, roll first (the order of the cubes); the egg at the other piñatas' rates (INFERRED; it fell for 1 of 826
+    # others); the thrower's "2 Mount" as two cubes of 1 (OBSERVED 1 of 1).
     prestigepinata:
       src: FACT
       items: [item/pinata_prestige, item/consumable/mastery/pinata_partybomb_prestige]
       anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade, src: INFERRED}   # Pinata Dragon Egg
+        - {p: 100, table: pinata_prestige_anyone}
         - {p: 0.025, item: item/crafting/prestige_collection}   # Paragon's Mark
         - {p: 0.03, item: item/mount/pinata_prestige}
         - {p: 0.125, item: item/unlocker/style_prestige}
         - {p: 1.25, item: item/lootbox/prestige_prime}          # Primal Paragon Cube
         - {p: 10, item: item/currency/prestige/basic}           # Trovian Loop
-        - {p: 100, table: pinata_prestige_common, n: [10, 10]}
       thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade, src: INFERRED}
+        - {p: 100, table: pinata_prestige_thrower}
         - {p: 0.005, item: item/wings/prestige_02}              # Primal Paragon Wings
         - {p: 0.02, item: item/aura/aura_stellar_prestige_01}   # Paragon Aura: Helm
         - {p: 0.1, item: item/aura/prestige_01}                 # Paragon Aura: Weapon
         - {p: 0.2, item: item/crafting/prestige_collection}
         - {p: 0.5, item: item/unlocker/style_prestige}
-        - {p: 1, item: item/mount/pinata_prestige}
+        - {p: 1, item: item/mount/pinata_prestige, n: [2, 2], apart: true}
         - {p: 5, item: item/lootbox/prestige_prime}
         - {p: 33, item: item/currency/prestige/basic}
-        - {p: 100, table: pinata_prestige_common, n: [100, 100]}
     # A tag's items take its Compressed (party bomb) item too, whose throw bears five of its creature (FACT, each
     # bomb's 0x226 and text), and the Pinata Party Popper, whose throw bears ten kinds (FACT). The five piñatas below
     # have no odds in their text (FACT): their items WIKI where named (fandom NPC pages), laid out as the Party
@@ -1361,14 +1366,24 @@ tables:
       - {p: 33.33, item: item/crafting/flux}
       - {p: 33.33, item: item/crafting/warpseed}
       - {p: 33.33, item: item/crafting/ore_common}
-  pinata_prestige_common:   # Primal Paragon Piñatas' Common, the thrower's and anyone's alike
+  # Primal Paragon Piñatas' Common, anyone's and the thrower's: the odds string's split (FACT) and amounts, which never
+  # varied (OBSERVED 944 of 944 and 118 of 118, pinatas §6).
+  pinata_prestige_anyone:
     src: FACT
     rows:
-      - {p: 50, item: item/crafting/veridium}           # Veridium Ore
-      - {p: 12.5, item: item/crafting/ore_cinnabar}
-      - {p: 12.5, item: item/crafting/nitro_glitterine}
-      - {p: 12.5, item: item/crafting/warpseed}         # Glim
-      - {p: 12.5, item: item/crafting/flux}
+      - {p: 50, item: item/crafting/veridium, n: [20, 20]}           # Veridium Ore
+      - {p: 12.5, item: item/crafting/ore_cinnabar, n: [20, 20]}
+      - {p: 12.5, item: item/crafting/nitro_glitterine, n: [20, 20]}
+      - {p: 12.5, item: item/crafting/warpseed, n: [200, 200]}       # Glim
+      - {p: 12.5, item: item/crafting/flux, n: [200, 200]}
+  pinata_prestige_thrower:
+    src: FACT
+    rows:
+      - {p: 50, item: item/crafting/veridium, n: [140, 140]}
+      - {p: 12.5, item: item/crafting/ore_cinnabar, n: [140, 140]}
+      - {p: 12.5, item: item/crafting/nitro_glitterine, n: [140, 140]}
+      - {p: 12.5, item: item/crafting/warpseed, n: [1400, 1400]}
+      - {p: 12.5, item: item/crafting/flux, n: [1400, 1400]}
   # The Primal Paragon Cube's one tier: "Contains 1 Primal Loop for the currently active class when opened." (FACT, the
   # odds string)
   lockbox_prestige_prime_common:
@@ -2178,6 +2193,25 @@ tables:
       - {p: 1, item: item/recipe/equipmentappearance_banner_biome_underwater}
       - {p: 1, item: item/food/delve/tier_03, n: [75, 125]}
       - {p: 0.1, item: item/food/delve/tier_03, n: [9999, 9999]}
+  # Trove of Wonders (item/lootbox/wonder, the wonder ships' merchant's; FACT its tags and rules, Normal Unlock over
+  # every tier and Karma Unlock the rare): the 20 opens of one capture (OBSERVED wg, 15 common, 5 uncommon), each
+  # row's p its opens. No rare open was seen: its tier draws the uncommon's rows (ours).
+  lockbox_wonder_common:
+    src: OBSERVED
+    rows:
+      - {p: 2, item: item/wondershard, n: [4, 4]}
+      - {p: 2, item: item/wondershard, n: [5, 5]}
+      - {p: 4, item: item/wondershard, n: [6, 6]}
+      - {p: 3, item: item/wondershard, n: [7, 7]}
+      - {p: 2, item: item/wondershard, n: [8, 8]}
+      - {p: 1, item: item/wondershard, n: [9, 9]}
+      - {p: 1, item: item/wondershard, n: [10, 10]}
+  lockbox_wonder_uncommon:
+    src: OBSERVED
+    rows:
+      - {p: 3, item: item/wondershard, n: [50, 50]}
+      - {p: 2, item: item/lootbox/wonder, n: [5, 5]}
+  lockbox_wonder_rare: {src: ours, rows: [{p: 1, table: lockbox_wonder_uncommon}]}
   # The Shadow, Mastery and Celebratory Pinatas' commons (WIKI items and counts; the Mastery's others' a tenth, ours).
   pinata_shadow_common:   # Flux, Glim, Shapestone, Formicite, Infinium (WIKI), even (ours)
     src: WIKI

@@ -703,13 +703,17 @@ impl WorldHost {
     }
 
     /// The world quests that ended for players (each its player, name and chest's role,
-    /// [`quests_ended`]): each counted by its chest, then as a delve's: its name moves its player's
-    /// objectives at its world's zone level and each it meets completes at once (OBSERVED: in the
-    /// end's QuestRewardsGranted frame, `quest` steps g1023 c53 and na c6 x44, the 24-hour dungeons
-    /// adventure's completions chl1031 c4 fr1752 and c1101b c4 fr1587).
+    /// [`quests_ended`]): each counted by its chest and paid its stars and tome charge (the
+    /// `star_bar` module), then as a delve's: its name moves its player's objectives at its
+    /// world's zone level and each it meets completes at once (OBSERVED: in the end's
+    /// QuestRewardsGranted frame, `quest` steps g1023 c53 and na c6 x44, the 24-hour dungeons
+    /// adventure's completions chl1031 c4 fr1752 and c1101b c4 fr1587; the stars DW c6, gap-2-9).
     pub(super) fn world_quests_done(&mut self, store: &mut Store, ended: &[QuestEnded]) {
         for (session, name, chest) in ended {
             self.count_quest(*session, *chest);
+            if let Some(role) = chest {
+                self.quest_reward(store, *session, *role);
+            }
             // At its world's zone level (`identity`).
             let zone = self.identity_of(*session).map_or(0, |of| of.zone_level());
             self.quest_done(store, *session, name.as_deref(), zone);

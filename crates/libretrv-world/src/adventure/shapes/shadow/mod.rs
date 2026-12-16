@@ -1,5 +1,6 @@
-//! The Shores of the Everdark's shapes (data/everdark.yaml `ground`; notes/geodes/everdark-ground.md):
-//! one per biome, each fitted to its own study, none a model of another.
+//! The Shores of the Everdark's shapes (data/adventure2/everdark.yaml `ground`;
+//! notes/geodes/everdark-ground.md): one per biome, each fitted to its own study, none a model of
+//! another.
 //!
 //! - **`plateau`**, the start (`shadow_01_groundclutter`): a raised plateau of short features
 //!   whose heights are the capture's quantiles, never under 105 nor over 125; grass its whole soil.
@@ -14,8 +15,7 @@
 //! to its neighbours over its last 18 blocks, the sea shelves from the shore.
 //!
 //! Shared by all four (the file's `shared`): one sea level for the world, water filling every
-//! natural column under it (OBSERVED: the land's ponds hold the sea's water at its level), and in
-//! the two land biomes the spike trenches, one field across their border ([`Trenches`]).
+//! natural column under it ([`Sea`]), and in the two land biomes the spike trenches, one field across their border ([`Trenches`]).
 
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
 use super::toolbox::noise::{Sampler, simplex_sampler};
+use super::toolbox::quantiles::Quantiles;
+use super::toolbox::sea::Sea;
 use super::toolbox::soil;
 use super::{Add, Build, ComposeAt, Layers, LiquidKind, SettleAt, Settled, Shape, ShapeRow};
 use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, fnv};
@@ -41,11 +43,8 @@ const DEEP: u64 = 0x5AD0_0003;
 const IN_TRENCH: u32 = 1;
 const DEEPER: u32 = 2;
 
-/// The samples a noise's distribution is read from: a grid of this many a side ([`Quantiles`]).
+/// The samples a trench noise's distance distribution is read from: a grid of this many a side.
 const SAMPLES: i32 = 96;
-
-/// Their spacing, in blocks (ours: wider than any wave, so the samples are near independent).
-const SAMPLE_STEP: f32 = 211.0;
 
 /// The file's `shared` block.
 #[derive(Debug, Clone, Deserialize)]
@@ -95,12 +94,12 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
 }
 
 /// The version of a shadow shape: the module's and the data's, so that a change to
-/// data/everdark.yaml makes the Everdark's ground anew and no other world's.
+/// data/adventure2/everdark.yaml makes the Everdark's ground anew and no other world's.
 fn version() -> u32 {
     let mut digest = FNV_START;
     fnv(
         &mut digest,
-        crate::worlds::everdark::EVERDARK_YAML.as_bytes(),
+        crate::worlds::adventure2::EVERDARK_YAML.as_bytes(),
     );
     // The digest's low bits, mixed with the code's version.
     VERSION ^ (digest as u32)
@@ -112,78 +111,6 @@ fn offset(seed: u64, salt: u64) -> [f32; 2] {
     // 16 bits each: the conversions are exact.
     let along = |bits: u64| (bits & 0xFFFF) as f32 - 32_768.0;
     [along(word), along(word >> 16)]
-}
-
-/// The distribution of a noise, read from [`SAMPLES`]² samples, and the heights its quantiles map
-/// to: `height(v)` puts a column whose noise is the `q` quantile at the data's `q` height.
-#[derive(Debug, Clone)]
-struct Quantiles {
-    sorted: Vec<f32>,
-    heights: Vec<(f64, f64)>,
-}
-
-impl Quantiles {
-    fn new(noise: &Sampler, heights: Vec<(f64, f64)>) -> Result<Self, String> {
-        let ordered = heights
-            .windows(2)
-            .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1);
-        let ends =
-            heights.first().map(|h| h.0) == Some(0.0) && heights.last().map(|h| h.0) == Some(1.0);
-        if !ordered || !ends {
-            return Err("heights: quantiles 0 to 1, rising, their heights not falling".to_owned());
-        }
-        let mut sorted = Vec::new();
-        for i in 0..SAMPLES {
-            for j in 0..SAMPLES {
-                // Within an f32's whole numbers: the conversions are exact.
-                sorted.push(noise.eval2(i as f32 * SAMPLE_STEP, j as f32 * SAMPLE_STEP));
-            }
-        }
-        sorted.sort_by(f32::total_cmp);
-        Ok(Self { sorted, heights })
-    }
-
-    /// The share of the samples under `v`, between neighbouring samples linearly.
-    fn rank(&self, v: f32) -> f64 {
-        let at = self.sorted.partition_point(|&s| s < v);
-        let n = self.sorted.len();
-        if at == 0 {
-            return 0.0;
-        }
-        if at >= n {
-            return 1.0;
-        }
-        let (low, high) = (self.sorted[at - 1], self.sorted[at]);
-        let within = if high > low {
-            f64::from((v - low) / (high - low))
-        } else {
-            0.0
-        };
-        // Fewer than 2^32 samples: the conversions are exact.
-        ((at - 1) as f64 + within) / (n - 1) as f64
-    }
-
-    /// The noise value at the quantile `q` of the samples.
-    fn value_at(&self, q: f64) -> f32 {
-        let n = self.sorted.len();
-        // 0 to n - 1: the conversion is exact after the clamp.
-        let at = (q.clamp(0.0, 1.0) * (n - 1) as f64).round() as usize;
-        self.sorted[at.min(n - 1)]
-    }
-
-    /// The height of a column whose noise is `v`.
-    fn height(&self, v: f32) -> f64 {
-        let q = self.rank(v);
-        let at = self.heights.partition_point(|&(p, _)| p < q).max(1);
-        let ((q0, h0), (q1, h1)) = (
-            self.heights[at - 1],
-            self.heights[at.min(self.heights.len() - 1)],
-        );
-        if q1 <= q0 {
-            return h1;
-        }
-        h0 + (h1 - h0) * ((q - q0) / (q1 - q0)).clamp(0.0, 1.0)
-    }
 }
 
 /// The spike trenches: the band about the middle of one noise, of the family's seed so that it
@@ -262,7 +189,7 @@ struct Shadow {
     flats: Vec<f64>,
     hold: f64,
     trenches: Option<Trenches>,
-    sea_level: i32,
+    sea: Sea,
     surface: Cell,
     soil: Cell,
     stone: Cell,
@@ -296,7 +223,13 @@ impl Shadow {
             flats: params.flats,
             hold: params.hold.clamp(0.0, 0.95),
             trenches,
-            sea_level: shared.sea_level,
+            sea: Sea {
+                level: shared.sea_level,
+                kind: match kind {
+                    Kind::Lava => LiquidKind::Lava,
+                    _ => LiquidKind::Water,
+                },
+            },
             surface: ground.surface,
             soil: ground.soil,
             stone: ground.stone,
@@ -315,16 +248,6 @@ impl Shadow {
         let edge = self.hold / 2.0;
         let ramp = ((t - edge) / (1.0 - self.hold)).clamp(0.0, 1.0);
         low + (high - low) * crate::worldgen::smoothstep(ramp)
-    }
-
-    /// The liquid over the ground at `height`: the sea's, to its level, where the ground lies
-    /// under it.
-    fn liquid(&self, height: i32) -> Option<(i32, LiquidKind)> {
-        let kind = match self.kind {
-            Kind::Lava => LiquidKind::Lava,
-            _ => LiquidKind::Water,
-        };
-        (height < self.sea_level).then_some((self.sea_level, kind))
     }
 
     /// The quantile height of the block column `(x, z)`'s noise.
@@ -359,7 +282,7 @@ impl Shape for Shadow {
                 settled.extra = bits;
             }
         }
-        settled.liquid = self.liquid(settled.height);
+        settled.liquid = self.sea.over(settled.height);
         settled
     }
 
@@ -409,7 +332,7 @@ impl Shape for Shadow {
         version()
     }
 
-    /// The sea level's water is the shape's own ([`Shadow::liquid`]), not the adventure seas'.
+    /// The sea level's water is the shape's own ([`Sea`]), not the adventure seas'.
     fn floods(&self) -> bool {
         false
     }

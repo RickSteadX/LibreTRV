@@ -189,7 +189,7 @@ biomes:
     dungeon_mobs: {radiant_giant: 1}                 # ours
     lots: 0.099                                      # OBSERVED: 164 lots on 9.9 % of the big island's columns (`cornerstones08`, its zone's only)
     dungeons: {lairs: [1], large: 0}   # OBSERVED: 69 of the 70 lair records in the islands' zones, 1 off the map
-  # The Shores of the Everdark (data/everdark.yaml). Its open-ground mobs are its zones' spawn layers'
+  # The Shores of the Everdark (data/adventure2/everdark.yaml). Its open-ground mobs are its zones' spawn layers'
   # (data/spawn_layers.yaml); its lairs, the obelisks (lair/shadow/lair_everdark_obelisk), stand in shadow_01 alone and
   # its Shadow Colosseum (lair/shadow/shadowcollosseum, the large class) in nearly every shadow_01 hex.
   shadow_01_groundclutter:
@@ -218,6 +218,20 @@ biomes:
     dungeon_mobs: {shadow_knight: 1}                # ours
     lots: 0.0
     dungeons: {lairs: [1], large: 0}                 # ours
+  # The Drowned World's seven biomes (data/adventure2/drowned.yaml): placeholders, nothing standing, until their studies
+  # fill them (notes/water/plan.md D7 to D10). Their mobs ours, a draw needing one.
+  flood_ocean: &flood_placeholder
+    open_ground: []
+    bosses: {pirate_captain_boss: 1}                 # ours: no dungeon stands yet
+    dungeon_mobs: {pirate_melee: 1}                  # ours
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0}                 # ours: none until D10
+  flood_highlands: *flood_placeholder
+  flood_undead: *flood_placeholder
+  flood_fae: *flood_placeholder
+  flood_isletreasure: *flood_placeholder
+  flood_dragonlair: *flood_placeholder
+  flood_regret: *flood_placeholder
 props:
   chests:                                            # a dungeon boss's chest by its kit's class
     lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
@@ -648,9 +662,9 @@ worldgen:
         floor: 26                                    # OBSERVED: the lowest ground at y 26
         lot_sink: 1                                  # OBSERVED: a lot's base tops out a median 2 under the ground around it, a block deeper than the land worlds' (docs/worldgen.md section 10)
         lot_reach: 2048                              # ours: lots within this of the spawn along x and z, some 600 plots (OBSERVED 167 lots on 2.4 million columns streamed)
-  # The Shores of the Everdark's four biomes (data/everdark.yaml; notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9
-  # unless marked). Each zone shows its WORLD_DATA look (data/everdark.yaml), these looks the same. Their heights are the
-  # shapes of data/everdark.yaml's `ground`; `ground` here gives their cells: 104:0 everdarkgrass, 1:4 and 1:7 dirt, 3:0
+  # The Shores of the Everdark's four biomes (data/adventure2/everdark.yaml; notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9
+  # unless marked). Each zone shows its WORLD_DATA look (data/adventure2/everdark.yaml), these looks the same. Their heights are the
+  # shapes of data/adventure2/everdark.yaml's `ground`; `ground` here gives their cells: 104:0 everdarkgrass, 1:4 and 1:7 dirt, 3:0
   # stone (FACT, the install's blocks). No ore under any (OBSERVED: 409k block columns, no ore kind), no caves (OBSERVED:
   # stone down to the floor under every natural column).
   shadow_01_groundclutter:
@@ -698,6 +712,70 @@ worldgen:
     # Never in view (UNKNOWN): stone under lava (INFERRED, the homeworld's lava sea).
     ground: {base: 76, relief: 0, wavelength: 128, surface: [3, 0], soil: [3, 0], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  # The Drowned World's seven biomes (data/adventure2/drowned.yaml). Each zone shows its WORLD_DATA look (the file's),
+  # these the look of its first zone (OBSERVED). Their heights are the placeholder shape of the file's `ground`; `ground`
+  # here gives their cells: each land biome its family's grass, dirt and stone (OBSERVED grass values 0, 1, 4 and 10,
+  # notes/water/gap-1-6.md section 2.2 c), the seas sand over stone (ours). Plants, growth and ore none until their
+  # studies (notes/water/plan.md D5 to D9).
+  flood_ocean:
+    look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x45b7bf00, sprite: 0, music: Set_State_mus_biome_05,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    ground: &flood_sea {base: 67, relief: 0, wavelength: 128, surface: [20, 1], soil: [20, 1], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_highlands:
+    look: {objective: $Objective_LeafyArchipelago, lighting: prefabs/zonelighting/forest, colour: 0x43b49600, sprite: 18, music: Set_State_mus_biome_01,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 0], soil: [1, 0], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_undead:
+    look: {objective: $Objective_HauntedIsles, lighting: prefabs/zonelighting/undead, colour: 0x6b95b400, sprite: 27, music: Set_State_mus_biome_05,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 1], soil: [1, 1], stone: [3, 1],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_fae:
+    look: {objective: $Objective_MagicalAtoll, lighting: prefabs/zonelighting/fae, colour: 0x349aa500, sprite: 20, music: Set_State_mus_biome_04,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 4], soil: [1, 3], stone: [3, 3],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_isletreasure:
+    look: {objective: $Objective_TreasureIsles, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22, music: Set_State_mus_biome_00}
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 10], soil: [1, 9], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_dragonlair:
+    look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x3f56bfff, sprite: 29, music: Set_State_mus_biome_05,
+      clouds: prefabs/zoneclouds/adventure2_highlands}
+    ground: *flood_sea
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  flood_regret:
+    look: {objective: $Objective_SeaofRegret, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4, music: Set_State_mus_biome_05}
+    ground: *flood_sea
     plants: []
     growth: {density: 0, kinds: []}
     caves: 0

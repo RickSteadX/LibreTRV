@@ -39,7 +39,7 @@ use libretrv_store::{WorldKind, mask_glyph_id};
 
 pub use self::atlas::{
     ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, LOBBY_ITEM_ID, LOBBY_LEVEL, SKY_ITEM_ID,
-    TIER_ITEM, atlas_body, atlas_item_ids, everdark_item_level, item_tier, node_key, tier_item_id,
+    TIER_ITEM, adventure2_item, atlas_body, atlas_item_ids, item_tier, node_key, tier_item_id,
 };
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
@@ -180,6 +180,12 @@ pub struct EntryContext {
     /// A club's world's like count, `WORLD_DATA`'s definition f11 (`crate::protocol::with_world_likes`);
     /// `None`, the descriptor as built.
     pub world_likes: Option<u32>,
+    /// Whether the localized notices go after the own line rather than before the permission
+    /// state (an adventure2 world's `entry.notices`, libretrv_world::worlds::adventure2::Notices).
+    pub notices_last: bool,
+    /// Whether `OnLoginBonus` opens the Welcome screen after the own line (an adventure2 world's
+    /// `entry.welcome`; never in a tutorial world).
+    pub welcome: bool,
 }
 
 impl EntryContext {
@@ -213,6 +219,8 @@ impl EntryContext {
             service_bodies: Vec::new(),
             world_time: None,
             world_likes: None,
+            notices_last: false,
+            welcome: world_kind != WorldKind::Tutorial,
         }
     }
 
@@ -257,6 +265,8 @@ impl fmt::Debug for EntryContext {
             .field("live_events", &self.live_events.as_ref().map(Vec::len))
             .field("world_time", &self.world_time)
             .field("world_likes", &self.world_likes)
+            .field("notices_last", &self.notices_last)
+            .field("welcome", &self.welcome)
             .finish()
     }
 }

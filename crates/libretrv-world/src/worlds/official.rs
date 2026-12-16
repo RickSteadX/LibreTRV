@@ -133,19 +133,31 @@ impl OfficialZone {
     }
 }
 
-/// Whether the dungeon list `list` (a zone's f8) is empty or has its row in data/kits.yaml
-/// `spawn_shrines.lists`, which says what stands for it.
+/// Whether the dungeon list `list` (a zone's f8) is empty, or has its row in `own`, an adventure2
+/// file's `lists` (by its path under `biome/gen/`), or in data/kits.yaml `spawn_shrines.lists`,
+/// which say what stands for it.
 ///
 /// # Errors
 ///
 /// Why not, for a list the data lacks: a recipe naming it does not load.
-pub(crate) fn listed(list: &str) -> Result<(), String> {
-    let known = list.is_empty() || KitData::builtin().spawn_shrines.list(list).is_some();
+pub(crate) fn listed(
+    own: Option<&BTreeMap<String, serde_norway::Value>>,
+    list: &str,
+) -> Result<(), String> {
+    let under = list.strip_prefix(GEN).unwrap_or(list);
+    let known = list.is_empty()
+        || own.is_some_and(|own| own.contains_key(under))
+        || KitData::builtin().spawn_shrines.list(list).is_some();
+    let file = if own.is_some() {
+        "its file's lists nor "
+    } else {
+        ""
+    };
     if known {
         Ok(())
     } else {
         Err(format!(
-            "the dungeon list {list} is not in data/kits.yaml spawn_shrines.lists"
+            "the dungeon list {list} is not in {file}data/kits.yaml spawn_shrines.lists"
         ))
     }
 }
@@ -317,7 +329,8 @@ impl AdventureWorlds {
                     refuse(format!("templates.{name}: {} is no biome", template.path))
                 })?;
             let dungeon_list = whole(&template.dungeons);
-            listed(&dungeon_list).map_err(|why| refuse(format!("templates.{name}: {why}")))?;
+            listed(None, &dungeon_list)
+                .map_err(|why| refuse(format!("templates.{name}: {why}")))?;
             index.insert(name.clone(), templates.len());
             templates.push(OfficialZone {
                 key: zone_key(&name),
@@ -493,7 +506,9 @@ mod tests {
         };
         assert!(highlands.filter(|uses| **uses == outposts).count() == 4);
         // The Sky Realm's zones, built in code, name listed lists too.
-        assert!((super::super::SKY_ZONES.iter()).all(|zone| listed(&zone.dungeon_list).is_ok()));
+        assert!(
+            (super::super::SKY_ZONES.iter()).all(|zone| listed(None, &zone.dungeon_list).is_ok())
+        );
         let typo = ADVENTURE_WORLDS_YAML.replacen(
             "dungeons: lair_highlands_outpost_plugsocket",
             "dungeons: lair_highlands_outpost_zq",

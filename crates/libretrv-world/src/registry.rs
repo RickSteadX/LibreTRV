@@ -64,7 +64,7 @@ use crate::tower::Portal;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
 use crate::worldgen::MATERIAL_BITS;
-use crate::worlds::{RECIPE_VERSION, Realm, Recipe, TierRefusal, TierWorld, ZoneLevel};
+use crate::worlds::{RECIPE_VERSION, Realm, Recipe, TierRefusal, TierWorld, WorldKey, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
 #[derive(Clone, Copy, Debug)]
@@ -1988,13 +1988,14 @@ impl Registry {
         Ok(world)
     }
 
-    /// The Everdark of `level`, loaded: the newest the store holds unless it expired at the Unix
-    /// second `now`, else one made now from the newest Everdark recipe and `seed`
-    /// ([`TierWorld::everdark`]), named `everdark-<level>` (with a number while another keeps the
+    /// The adventure2 world `key` of `level`, loaded: the newest the store holds unless it expired
+    /// at the Unix second `now`, else one made now from the newest adventure2 recipe and `seed`
+    /// ([`TierWorld::adventure2`]), named `<key>-<level>` (with a number while another keeps the
     /// name), keeping an expired one's switches and areas, as [`Registry::sky_world`] does.
-    pub fn everdark_world(
+    pub fn adventure2_world(
         &mut self,
         store: &mut Store,
+        key: WorldKey,
         level: ZoneLevel,
         now: i64,
         seed: u32,
@@ -2002,7 +2003,8 @@ impl Registry {
         let of_level = |world: &World| {
             let made = TierWorld::of_row(world);
             !world.overflow
-                && made.is_some_and(|made| made.realm == Realm::Everdark && made.tier == level)
+                && made
+                    .is_some_and(|made| made.realm == Realm::Adventure2(key) && made.tier == level)
         };
         let newest = (store.worlds().list()?.into_iter())
             .filter(of_level)
@@ -2010,8 +2012,8 @@ impl Registry {
         let world = match newest {
             Some(world) if !self.expired(&world, now) => world.id,
             previous => {
-                let name = free_name(store, &crate::worlds::everdark::world_name(level))?;
-                let spec = WorldSpec::tier(&name, TierWorld::everdark(level, seed));
+                let name = free_name(store, &crate::worlds::adventure2::world_name(key, level))?;
+                let spec = WorldSpec::tier(&name, TierWorld::adventure2(key, level, seed));
                 let world = self.renew(store, &spec, previous.as_ref())?.id;
                 self.drop_stopped(store, previous.as_ref());
                 world
@@ -2401,6 +2403,10 @@ impl Registry {
         // A world stopped idle comes back as it was (Registry::stop_idle).
         if let Some(kept) = self.served.kept().remove(&world) {
             instance.come_back(kept);
+        }
+        // The hub's and a cave's loot notices go on the fixed cadence (crate::loot).
+        if instance.kind() == WorldKind::Hub || instance.geode.is_some() {
+            instance.loot_clock().on_cadence();
         }
         // Its community chests' storage, which their spawns show (crate::chests).
         let chests: Vec<ObjectId> = instance
@@ -4722,9 +4728,12 @@ impl Registry {
     }
 
     /// The loot of the piñatas broken in `world` since the last call ([`crate::lootbox`]): one
-    /// roll of the registry's dice each, falling where the piñata fell, for its thrower while it is
-    /// in the world and for those of the other players near it
-    /// ([`crate::instance::Sim::players_near`]) that the rule takes, drawn alike.
+    /// roll of the registry's dice each, its cubes at the centre of the block it broke in (OBSERVED
+    /// pinatas §5.1, 106 of 106), for the other players in play within its reach, then for its
+    /// thrower while it is in the world (OBSERVED 118 of 118: the others first, the thrower last).
+    /// The others come in the world's player order (INFERRED, its join order), a random `others`
+    /// of them in a random order when more stand near (INFERRED §5.2, 20 of 118 with a ninth
+    /// player near).
     pub(crate) fn drop_broken_pinatas(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -4734,33 +4743,40 @@ impl Registry {
         self.acts
             .extend(thrown.into_iter().map(|by| (by, Act::PinataThrown)));
         let content = Arc::clone(&self.content);
-        let (others, nearby) = content.lootboxes.pinata_reach();
+        let others = content.lootboxes.pinata_others();
+        let near_reach = content.data.loot().near.reach;
         let broken: Vec<_> = (broken.into_iter())
             .map(|(pinata, at)| {
+                let reach = pinata.reach.unwrap_or(near_reach);
                 let near = instance
                     .sim
-                    .players_near(Position::new(at[0], at[1], at[2]), nearby);
+                    .players_near(Position::new(at[0], at[1], at[2]), reach);
+                let mut near: Vec<SessionId> = (near.into_iter())
+                    .filter(|session| *session != pinata.thrower)
+                    .collect();
+                near.sort_unstable();
                 let thrower = instance.sim.players.contains_key(&pinata.thrower);
                 (pinata, at, near, thrower)
             })
             .collect();
         let mut events = Vec::new();
-        for (pinata, at, near, thrower) in broken {
+        for (pinata, at, mut near, thrower) in broken {
             let seed = self.dice.roll();
-            let mut dice = crate::gear::Dice(seed);
-            let near = near
-                .into_iter()
-                .filter(|session| *session != pinata.thrower);
-            let mut near: Vec<SessionId> = near.collect();
-            // The first `others` of them shuffled.
-            for i in 0..near.len().min(others) {
-                let left = i64::try_from(near.len() - i).unwrap_or(1);
-                near.swap(i, i + usize::try_from(dice.below(left)).unwrap_or(0));
+            if near.len() > others {
+                let mut dice = crate::gear::Dice(seed);
+                for i in 0..others {
+                    let left = i64::try_from(near.len() - i).unwrap_or(1);
+                    near.swap(i, i + usize::try_from(dice.below(left)).unwrap_or(0));
+                }
+                near.truncate(others);
             }
-            near.truncate(others);
             let thrower = thrower.then_some((pinata.thrower, true));
-            let near = near.into_iter().map(|session| (session, false));
-            let rolling = thrower.into_iter().chain(near);
+            let rolling = near
+                .into_iter()
+                .map(|session| (session, false))
+                .chain(thrower);
+            // `drop_drawn` lifts it half a block.
+            let at = [at[0].floor() + 0.5, at[1].floor(), at[2].floor() + 0.5];
             for (turn, (session, own)) in (1..).zip(rolling) {
                 self.acts.push((session, Act::PinataLooted));
                 let book = &content.lootboxes;

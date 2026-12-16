@@ -105,12 +105,10 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
     match world.kind {
         WorldKind::Hub | WorldKind::Minigame => "$Hub".to_owned(),
         WorldKind::Adventure => match TierWorld::of_row(world) {
-            Some(made) if made.realm == Realm::Everdark => {
-                libretrv_world::worlds::Everdark::builtin()
-                    .scenario
-                    .display
-                    .clone()
-            }
+            Some(TierWorld {
+                realm: Realm::Adventure2(key),
+                ..
+            }) => key.file().scenario.display.clone(),
             _ => (world.tier.and_then(ZoneLevel::new))
                 .map_or(protocol::ADVENTURE_DISPLAY, ZoneLevel::name_key)
                 .to_owned(),

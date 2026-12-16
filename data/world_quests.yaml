@@ -14,7 +14,7 @@ assaults:
     - {quest: quest_assault_bees, waves: [{bee: 2, bee_firefly: 1}, {bee: 3, bee_firefly: 1}]}   # OBSERVED goldens
     - {quest: quest_assault_gloomwings, waves: [{bat_gloomwing: 2, bat_shearwing: 1}, {bat_gloomwing: 2, bat_shearwing: 2}]}   # OBSERVED aw
     - {quest: quest_assault_mushrooms, waves: [{biped_mushroom: 2, biped_mushroom_cave: 1}, {biped_mushroom: 3, biped_mushroom_cave: 1}]}   # OBSERVED goldens
-    - {quest: quest_assault_beetles, waves: [{beetle_cave: 1, beetle_golden: 1, beetle_scarab: 1}, {beetle_cave: 1, beetle_golden: 1, beetle_scarab: 2}]}   # WIKI Cursed Skulls
+    - {quest: quest_assault_beetles, waves: [{beetle_cave: 1, beetle_golden: 1, beetle_scarab: 1}, {beetle_cave: 2, beetle_golden: 1, beetle_scarab: 1}]}   # OBSERVED DW (wave 2, c6 467107; wave 1 the map data's sum less it)
   tundra:
     - {quest: quest_assault_wights, waves: [{biped_wight: 2, biped_wight_king: 1}, {biped_wight: 2, biped_wight_caster: 1, biped_wight_king: 1}]}   # OBSERVED aw
     - {quest: quest_assault_icebeetles, waves: [{beetle_icebeetle: 2, spider_crystal: 1}, {beetle_icebeetle: 2, spider_crystal: 2}]}   # OBSERVED aw
@@ -70,29 +70,63 @@ assaults:
     - {quest: quest_assault_punchbot_amperium, waves: [{punchbot_amperium: 3}, {punchbot_amperium: 4}]}   # OBSERVED aw
     - {quest: ~, waves: [{biped_shadow_armored_01: 4}, {shadow_knight: 2}]}   # OBSERVED aw; the name UNKNOWN (27 characters, none of the objectives')
 same_as: {peaceful: highlands, sea: pirate}   # ours: the Peaceful Hills' dungeons are the highlands', the sea's the isles'
-# A dungeon boss's kill quest's name by its boss's prefab (OBSERVED goldens: 0xC0 f21 beside 0xC2 f0, 20 quests; not a
-# rule of the prefab's name). A boss with no row sends no name.
+# A dungeon boss's kill quest by its role and its boss (libretrv_world::kill_quests): `small` a lair's boss or a large
+# dungeon's room boss (`chest_quest_standard_small`, `offer_standard`), `large` a large dungeon's boss
+# (`chest_quest_standard_large`, `offer_3star`), `any` either; its name, 0xC0 f21, and the adds its boss is born with,
+# 0xC2 s0 f2, their prefabs under npc/ and how many of each; `chest` a chest of its own, 0xC0 f14. The same boss runs
+# another quest, with other adds, in another role (OBSERVED DW: every kind-78 kill controller of map conns 5 and 7,
+# water/gap-2-4 §3.10; the adds also gap-1-2 §5, gap-2-1 §5). A boss with no row of its role, nor an `any` one, sends no
+# name and is born alone.
 kills:
-  npc/beetle_golden: quest_kill_beetle_golden
-  npc/beetle_jade_boss: quest_kill_beetles_jade
-  npc/bee_waspider: quest_kill_bee_waspider_noadds
-  npc/biped_cactusking: quest_kill_biped_cactusking
-  npc/biped_mushroom_boss: quest_kill_biped_mushroom_dungeon
-  npc/biped_mushroom_cave_boss: quest_kill_biped_mushroom_cave
-  npc/biped_pirate_captain: quest_kill_pirate_captain
-  npc/biped_robot_boss: quest_kill_biped_robot_dungeon
-  npc/biped_steambot_overseer: quest_kill_biped_steambot_overseer
-  npc/giantlands/golem_radiant: quest_gl_kill_irradiant_golem
-  npc/pitchplant_candy: quest_kill_pitchplant_candy
-  npc/punchbot_boss: quest_kill_punchbot
-  npc/punchbot_saloonbot_boss: quest_kill_punchbot_saloonbot
-  npc/robot_cannon_biped: quest_kill_robot_cannon_biped
-  npc/robot_cannon_flying: quest_kill_robot_cannon_flying
-  npc/shadow_knight: quest_kill_biped_knight_shadow
+  - {role: small, boss: biped_mushroom_boss, quest: quest_kill_biped_mushroom, adds: {biped_mushroom: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_mushroom_cave_boss, quest: quest_kill_biped_mushroom_cave, adds: {spider_brown: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_death_knight_boss, quest: quest_kill_death_knight, adds: {biped_skeleton_bare: 2}}   # OBSERVED DW
+  - {role: small, boss: bee_waspider, quest: quest_kill_bee_waspider, adds: {bee: 2}}   # OBSERVED DW (the goldens' _noadds is not the DW's)
+  - {role: small, boss: beetle_golden, quest: quest_kill_beetle_golden, adds: {bee_firefly: 2}}   # OBSERVED DW
+  - {role: small, boss: beetle_cave, quest: quest_kill_beetle_cave, adds: {bat_shearwing: 2}}   # OBSERVED DW
+  - {role: small, boss: bat_gloomwing, quest: quest_kill_bat_gloomwing, adds: {beetle_scarab: 2}}   # OBSERVED DW
+  - {role: small, boss: caterpillar_large, quest: quest_kill_caterpillar, adds: {spider_fae: 2}}   # OBSERVED DW
+  - {role: small, boss: fae_darkfae_king_boss, quest: quest_kill_darkfae_king, adds: {fae_darkfae_mcaster: 1, fae_darkfae_mwarrior: 1}}   # OBSERVED DW
+  - {role: small, boss: fae_darkfae_queen_boss, quest: quest_kill_darkfae_queen, adds: {fae_darkfae_frogue: 1, fae_darkfae_fwarrior: 1}}   # OBSERVED DW
+  - {role: small, boss: biped_pirate_captain, quest: quest_kill_pirate_captain, adds: {biped_pirate_melee: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_pirate_undead_captain, quest: quest_kill_pirate_captain_undead, adds: {biped_skeleton_bare: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_pirate_undead_cannoneer, quest: quest_kill_pirate_cannoneer_undead, adds: {biped_skeleton_bare: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_tail_shark_basic, quest: quest_kill_shark_basic, adds: {crab_coralshell: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_tail_shark_caster, quest: quest_kill_shark_caster, adds: {crab_blue: 2}}   # OBSERVED DW
+  - {role: small, boss: biped_skeleton_viking_king, quest: quest_kill_biped_skeleton_viking, adds: {biped_skeleton_viking: 2}}   # OBSERVED DW
+  - {role: small, boss: wraith_boneblade_boss, quest: quest_kill_wraith_boneblade, adds: {bat_shearwing: 2}}   # OBSERVED DW
+  - {role: small, boss: wraith_rimetalon_boss, quest: quest_kill_wraith_rimetalon, adds: {wraith: 2}}   # OBSERVED DW
+  - {role: large, boss: biped_mushroom_boss, quest: quest_kill_biped_mushroom_dungeon, adds: {spider_brown: 2}}   # OBSERVED DW
+  - {role: large, boss: biped_death_knight_boss, quest: quest_kill_death_knight_dungeon, adds: {wraith_boneblade: 2}}   # OBSERVED DW
+  - {role: large, boss: biped_pirate_captain_boss, quest: quest_kill_pirate_captain_dungeon, adds: {biped_pirate_cannoneer: 2}}   # OBSERVED DW
+  - {role: large, boss: fae_wildfae_king_boss, quest: quest_kill_wildfae_king_dungeon, adds: {fae_wildfae_fwarrior: 2}}   # OBSERVED DW
+  - {role: large, boss: fae_wildfae_queen_boss, quest: quest_kill_wildfae_queen_dungeon, adds: {fae_wildfae_mrogue: 1, fae_wildfae_mwarrior: 1}}   # OBSERVED DW
+  - {role: large, boss: dragonboss_eggkeeper_water, quest: quest_kill_egg_keeper_dungeon_water, chest: gameplay/chest_quest_dragonegg_water}   # OBSERVED DW: no adds
+  # The goldens' names (0xC0 f21 beside 0xC2 f0, 20 quests), their roles and adds not told.
+  - {role: any, boss: beetle_jade_boss, quest: quest_kill_beetles_jade}   # OBSERVED goldens
+  - {role: any, boss: biped_cactusking, quest: quest_kill_biped_cactusking}   # OBSERVED goldens
+  - {role: any, boss: biped_robot_boss, quest: quest_kill_biped_robot_dungeon}   # OBSERVED goldens
+  - {role: any, boss: biped_steambot_overseer, quest: quest_kill_biped_steambot_overseer}   # OBSERVED goldens
+  - {role: any, boss: giantlands/golem_radiant, quest: quest_gl_kill_irradiant_golem}   # OBSERVED goldens
+  - {role: any, boss: pitchplant_candy, quest: quest_kill_pitchplant_candy}   # OBSERVED goldens
+  - {role: any, boss: punchbot_boss, quest: quest_kill_punchbot}   # OBSERVED goldens
+  - {role: any, boss: punchbot_saloonbot_boss, quest: quest_kill_punchbot_saloonbot}   # OBSERVED goldens
+  - {role: any, boss: robot_cannon_biped, quest: quest_kill_robot_cannon_biped}   # OBSERVED goldens
+  - {role: any, boss: robot_cannon_flying, quest: quest_kill_robot_cannon_flying}   # OBSERVED goldens
+  - {role: any, boss: shadow_knight, quest: quest_kill_biped_knight_shadow}   # OBSERVED goldens
+# An event's quests, run while its event is (events.yaml): its kill quests as `kills`, its assaults as `assaults`' rows.
+events:
+  snowfest:
+    kills:
+      - {role: large, boss: snowfest_yeti_boss, quest: quest_snowfest_kill_yeti_dungeon, adds: {snowfest_yeti: 2}, chest: gameplay/chest_quest_snowfest}   # OBSERVED DW
+      - {role: small, boss: snowfest_yeti_boss, quest: quest_snowfest_kill_yeti, adds: {snowfest_yeti: 2}, chest: gameplay/chest_quest_snowfest}   # OBSERVED DW
+      - {role: small, boss: snowfest_dragon_ice_boss, quest: quest_snowfest_kill_dragon, adds: {golem_ice: 2}, chest: gameplay/chest_quest_snowfest}   # OBSERVED DW
+    assaults:
+      - {quest: quest_snowfest_assault_yeti, waves: [{snowfest_yeti: 3}, {snowfest_yeti: 4}]}   # OBSERVED DW the 7 yetis; INFERRED the split, the common 3 then 4
 # The quest names the install's objectives filter on that trvd does not produce, by what each waits for. Every other
 # such name is produced: the assaults above, the delves' bosses (delves/plan.yaml `bosses`, delve_boss_<row>), the
 # Shadow Tower's room assaults and Titans (shadow_tower.yaml `floor_types` `quest`, `floors` `set`) and the Everdark's
-# Colosseum (everdark.yaml `colosseum`); the install's test (libretrvd's world_quests) holds the two lists to the install.
+# Colosseum (adventure2/everdark.yaml `colosseum`); the install's test (libretrvd's world_quests) holds the two lists to the install.
 blocked:
   - waits: "a capture of a swarm's fight: 18 swarm spawns (0x2AC) in aw and c1101b, none fought, no update of one in any capture, and its s1 f13 read 12 on a swarm of 10, so its kill count is unknown. OBSERVED forms: quest_swarm_bats bat_brown 10 (4 at once), quest_swarm_lavaskeletons biped_skeleton_drak 30 (10), quest_swarm_sharkmen biped_tail_shark_basic 30 (10), quest_gl_swarm_foxspirit_irradiant giantlands/foxspirit_radiantfish 30 (10), quest_gl_swarm_caterpillar_ashen giantlands/caterpillar_ashen_large 30 (10)"
     names: [quest_swarm_bats, quest_swarm_crabwarrior, quest_swarm_cyberdrones, quest_swarm_icespiders, quest_swarm_ladybugs,

@@ -2,12 +2,13 @@
 //! path's last part (`faewilds03`) or its family's biome name (`fae`, trvd's own recipes' zones);
 //! it names its shape and the overrides the foundation reads, and its `params` block is its family
 //! module's alone. A family's fields that all its paths share (one surface across its borders) sit
-//! in the file's `shared:` block.
+//! in the file's `shared:` block; its `blend`, the law of the blend at its zones' borders, is the
+//! foundation's ([`super::Blend`]), not its module's.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use super::Family;
+use super::{Blend, Family};
 use crate::adventure::Plant;
 use crate::columns::{FNV_START, fnv};
 
@@ -20,6 +21,56 @@ pub(crate) struct FamilyFile {
     pub(crate) shared: Option<serde_norway::Value>,
     #[serde(default)]
     pub(crate) rows: BTreeMap<String, ShapeRow>,
+    /// Its `shared.blend`, taken out of the block; the exponential law where it sets none.
+    #[serde(skip)]
+    pub(crate) blend: Blend,
+}
+
+/// A family file's `shared.blend`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlendRow {
+    kind: BlendLaw,
+    /// The exponential law's falls by `e` over the reach.
+    #[serde(default)]
+    fall: Option<f64>,
+    /// The linear law's reach, in blocks.
+    #[serde(default)]
+    half: Option<f64>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BlendLaw {
+    Exponential,
+    Linear,
+}
+
+impl FamilyFile {
+    /// The file with its `shared.blend` read and taken out of `shared`.
+    fn with_blend(mut self) -> Result<Self, String> {
+        let row = (self.shared.as_mut())
+            .and_then(serde_norway::Value::as_mapping_mut)
+            .and_then(|shared| shared.remove("blend"));
+        let Some(row) = row else {
+            return Ok(self);
+        };
+        let row: BlendRow =
+            serde_norway::from_value(row).map_err(|error| format!("shared.blend: {error}"))?;
+        let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
+        self.blend = match (row.kind, positive(row.fall), positive(row.half)) {
+            (BlendLaw::Exponential, Some(fall), None) => Blend::exponential(fall),
+            (BlendLaw::Linear, None, Some(half)) => Blend::Linear { half },
+            _ => {
+                return Err(
+                    "shared.blend: exponential with a fall, or linear with a half".to_owned(),
+                );
+            }
+        };
+        Ok(self)
+    }
 }
 
 /// A shape row.
@@ -111,17 +162,19 @@ pub(crate) struct LevelPlants {
 ///
 /// # Errors
 ///
-/// Why it does not read: its YAML or a row's keys.
+/// Why it does not read: its YAML, a row's keys or its blend.
 pub(crate) fn parse(family: Family, text: &str) -> Result<FamilyFile, String> {
-    serde_norway::from_str(text)
-        .map_err(|error| format!("data/shapes/{}.yaml: {error}", family.name()))
+    let refuse =
+        |error: &dyn std::fmt::Display| format!("data/shapes/{}.yaml: {error}", family.name());
+    let file: FamilyFile = serde_norway::from_str(text).map_err(|error| refuse(&error))?;
+    file.with_blend().map_err(|error| refuse(&error))
 }
 
 /// The file of `family`, as the crate embeds it.
 ///
 /// # Panics
 ///
-/// When one of the 13 does not read: the shapes' tests read every one.
+/// When one does not read: the shapes' tests read every one.
 pub(crate) fn file(family: Family) -> &'static FamilyFile {
     static FILES: LazyLock<Vec<FamilyFile>> = LazyLock::new(|| {
         Family::ALL
@@ -136,23 +189,43 @@ pub(crate) fn file(family: Family) -> &'static FamilyFile {
     &FILES[at]
 }
 
-/// The file of `family`: its own text's, the Everdark's the `ground` block of data/everdark.yaml.
-fn read(family: Family) -> Result<FamilyFile, String> {
-    if family == Family::Shadow {
-        // Through its text: a value's map does not read as a tagged enum (the soil's form).
-        let ground = &crate::worlds::Everdark::builtin().ground;
-        let text = serde_norway::to_string(ground)
-            .map_err(|error| format!("data/everdark.yaml: ground: {error}"))?;
-        return serde_norway::from_str(&text)
-            .map_err(|error| format!("data/everdark.yaml: ground: {error}"));
+/// The adventure2 file whose `ground` block is `family`'s file, its key and text, if one is: the
+/// Everdark's and the Drowned World's.
+fn adventure2(family: Family) -> Option<(&'static str, &'static str)> {
+    use crate::worlds::adventure2::{DROWNED, DROWNED_YAML, EVERDARK, EVERDARK_YAML};
+    match family {
+        Family::Shadow => Some((EVERDARK, EVERDARK_YAML)),
+        Family::Flood => Some((DROWNED, DROWNED_YAML)),
+        _ => None,
     }
-    parse(family, text(family))
 }
 
-/// The embedded text of `family`'s file (data/everdark.yaml for the Everdark's).
+/// The file of `family`: its own text's, an adventure2 family's the `ground` block of its world's
+/// file, whose `family`, where it names one, is this one's.
+fn read(family: Family) -> Result<FamilyFile, String> {
+    let Some((key, _)) = adventure2(family) else {
+        return parse(family, text(family));
+    };
+    let refuse = |error: &dyn std::fmt::Display| format!("adventure2/{key}.yaml: ground: {error}");
+    let file = crate::worlds::WorldKey::of(key).ok_or_else(|| refuse(&"not built in"))?;
+    let mut ground = file.file().ground.clone();
+    if let Some(map) = ground.as_mapping_mut()
+        && let Some(named) = map.remove("family")
+        && named.as_str() != Some(family.name())
+    {
+        return Err(refuse(&"another family"));
+    }
+    // Through its text: a value's map does not read as a tagged enum (the soil's form).
+    let text = serde_norway::to_string(&ground).map_err(|error| refuse(&error))?;
+    let file: FamilyFile = serde_norway::from_str(&text).map_err(|error| refuse(&error))?;
+    file.with_blend().map_err(|error| refuse(&error))
+}
+
+/// The embedded text of `family`'s file (its adventure2 world's file for the Everdark's and the
+/// Drowned World's).
 pub(crate) fn text(family: Family) -> &'static str {
-    if family == Family::Shadow {
-        return crate::worlds::everdark::EVERDARK_YAML;
+    if let Some((_, text)) = adventure2(family) {
+        return text;
     }
     let at = Family::ALL
         .iter()
@@ -161,11 +234,11 @@ pub(crate) fn text(family: Family) -> &'static str {
     crate::data::SHAPES_YAML[at].1
 }
 
-/// FNV-1a of the 13 files' texts in [`Family::ALL`]'s order: the Everdark's aside, which its
-/// shapes' version holds, so that no other world's profile follows it.
+/// FNV-1a of the 13 files' texts in [`Family::ALL`]'s order: the adventure2 families' aside,
+/// which their shapes' versions hold, so that no other world's profile follows them.
 pub(crate) fn digest() -> u64 {
     let mut digest = FNV_START;
-    for family in Family::ALL.into_iter().filter(|&f| f != Family::Shadow) {
+    for family in Family::ALL.into_iter().filter(|&f| adventure2(f).is_none()) {
         fnv(&mut digest, text(family).as_bytes());
     }
     digest

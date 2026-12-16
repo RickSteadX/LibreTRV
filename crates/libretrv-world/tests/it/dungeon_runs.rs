@@ -397,8 +397,9 @@ fn a_large_dungeons_boss_in_an_uber_9_world_is_born_at_its_roles_share_of_the_le
     assert_eq!(told, wanted.into());
 }
 
-/// A dungeon's boss falls leaving its chest and its quest portals, each leading to the other; its
-/// teleporters lead to each other; asleep, it keeps its portals, and wakes without its boss.
+/// A dungeon's boss, born with its quest's adds beside it (data/world_quests.yaml), falls leaving
+/// its quest portals and its chest, the portals each leading to the other; its teleporters lead to
+/// each other; asleep, it keeps its portals, and wakes without its boss.
 #[test]
 fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
     let (removal, sleep_after) = (
@@ -428,7 +429,8 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
         event,
         WorldEvent::MobSpawned(view) if view.home == *boss_at
     )));
-    // Beside the boss's spot: the boss and two mobs, activated a moment later.
+    // Beside the boss's spot: the boss with its quest's adds and two mobs, activated a moment
+    // later.
     let here = stand(*boss_at);
     step(&mut t, [here[0] + 1.5, here[1], here[2]]);
     let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
@@ -444,14 +446,26 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
             _ => None,
         })
         .collect();
-    assert_eq!(born.len(), 3, "{woke:?}");
     let boss = born
         .iter()
         .find(|view| view.home == *boss_at)
         .unwrap()
         .clone();
-    // Its biome's (biomes.yaml): a lair boss, and its mobs' and mini bosses'.
     let data = libretrv_world::data::Data::builtin();
+    let quests = libretrv_world::world_quests::WorldQuests::builtin();
+    let prefab = &data.named(&boss.kind).unwrap().prefab;
+    let row = quests.kill(false, prefab).expect("the boss's kill quest");
+    // Born after it, at its spot.
+    let adds = born
+        .iter()
+        .filter(|view| view.home == *boss_at && view.entity != boss.entity);
+    let mut kinds: Vec<String> = adds
+        .map(|view| data.named(&view.kind).unwrap().prefab.clone())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, row.adds(), "{}", row.quest);
+    assert_eq!(born.len(), 3 + kinds.len(), "{woke:?}");
+    // Its biome's (biomes.yaml): a lair boss, and its mobs' and mini bosses'.
     let mobs = data.biome(biome);
     let names = |draw: &libretrv_world::data::MobDraw| -> Vec<String> {
         draw.mobs().map(|id| data.mob(id).name.clone()).collect()
@@ -477,7 +491,7 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
             matches!(event, WorldEvent::MobActivated { mob, .. } if born.iter().any(|view| view.entity == *mob))
         })
         .count();
-    assert_eq!(activated, 3);
+    assert_eq!(activated, born.len());
     // Struck down.
     let mut now = start + Duration::from_millis(1_200);
     let mut fell = false;
@@ -538,11 +552,11 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
             .unwrap()
             .dungeon_cleared(dungeon.origin)
     );
-    assert!(matches!(props[0].0, Prop::Chest(_, KitClass::Lair)));
+    assert!(matches!(props[2].0, Prop::Chest(_, KitClass::Lair)));
     let spot = |wanted| stand(spots.iter().find(|(s, _)| *s == wanted).unwrap().1);
     let (completion, outside) = (spot(Spot::Completion), spot(Spot::Exit));
     assert_eq!(
-        props[1..],
+        props[..2],
         [(Prop::Completion, completion), (Prop::Outside, outside)]
     );
     // A player who comes now is shown them, and the dungeon's teleporters, which stood since she
@@ -569,7 +583,7 @@ fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
     }
     // The chest stands with its health; each quest portal takes a player near it to the other,
     // and does nothing for one away from it.
-    let chest_at = props[0].1;
+    let chest_at = props[2].1;
     assert!(cleared.iter().any(|event| matches!(
         event,
         // The stand-in prefab's MaxHealth.
@@ -697,8 +711,8 @@ fn an_admins_kill_fells_a_woken_dungeons_boss_alone_and_it_clears() {
             _ => None,
         })
         .collect();
-    assert!(matches!(props[0], Prop::Chest(..)), "{props:?}");
-    assert_eq!(props[1..], [Prop::Completion, Prop::Outside]);
+    assert!(matches!(props[2], Prop::Chest(..)), "{props:?}");
+    assert_eq!(props[..2], [Prop::Completion, Prop::Outside]);
     assert!(
         t.registry
             .instance(world)
@@ -783,6 +797,123 @@ fn a_large_dungeons_lesser_boss_leaves_a_lair_chest_at_its_quests_end() {
         matches!(event, WorldEvent::KillQuestEnded { quest, .. } if quest.role == QuestRole::Boss)
     });
     assert!(!boss_quest);
+}
+
+/// A large dungeon's quest ends go in the official order and credit by their shape (D3a 1, 2;
+/// OBSERVED DW, water/gap-1-2 §9.3, gap-2-9 §2): a room's, its lesser boss's, `$Quest_Complete`
+/// with a room's credit and a lair's clear's experience, then its chest, then its
+/// `QuestRewardsGranted`; its boss's, its quest portals first, then `$Quest_Complete` with a large
+/// dungeon's credit and its experience, its chest, its `QuestRewardsGranted`.
+#[test]
+fn a_large_dungeons_room_and_boss_ends_go_portals_chat_experience_chest_rewards() {
+    use libretrv_world::dungeon_runs::ChestRole;
+    use libretrv_world::kill_quests::QuestRole;
+    let mut t = harness_of(
+        Store::open_in_memory().unwrap(),
+        content_with_chest(),
+        large_kits_with_lesser,
+    );
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), large_kits_with_lesser());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let (_, lesser_at) = *dungeon
+        .spots()
+        .iter()
+        .find(|(s, _)| *s == Spot::Quest)
+        .unwrap();
+    let here = stand(lesser_at);
+    step(&mut t, [here[0] - 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start + Duration::from_secs(1));
+    // The index in `told` of the first event `wanted` takes.
+    let at = |told: &[WorldEvent], wanted: &dyn Fn(&WorldEvent) -> bool| {
+        told.iter()
+            .position(wanted)
+            .unwrap_or_else(|| panic!("{told:?}"))
+    };
+    let ended = |t: &mut Harness, start: Instant| {
+        let ticks = (1..=25).map(|step| t.registry.tick(start + Duration::from_millis(40 * step)));
+        ticks.flat_map(|events| to(&events, 1)).collect::<Vec<_>>()
+    };
+    // Its room's end.
+    let now = start + Duration::from_millis(1_200);
+    t.registry.kill_mobs(SessionId(1), 2.0, false, now).unwrap();
+    let told = ended(&mut t, now);
+    let chat = at(&told, &|event| {
+        matches!(
+            event,
+            WorldEvent::QuestCompleted {
+                chest: Some(ChestRole::Room),
+                ..
+            }
+        )
+    });
+    // Its experience next (the kills' own come before).
+    let gained = |event: &WorldEvent| matches!(event, WorldEvent::ExperienceGained { .. });
+    let paid = chat + at(&told[chat..], &gained);
+    let chest = at(&told, &|event| {
+        matches!(
+            event,
+            WorldEvent::PropSpawned {
+                prop: Prop::Chest(_, KitClass::Lair),
+                ..
+            }
+        )
+    });
+    let granted = at(
+        &told,
+        &|event| matches!(event, WorldEvent::KillQuestEnded { quest, .. } if quest.role == QuestRole::Lesser),
+    );
+    assert!(chat < paid && paid < chest && chest < granted, "{told:?}");
+    // Its boss's end.
+    let later = now + Duration::from_secs(2);
+    t.registry
+        .kill_mobs(SessionId(1), 64.0, true, later)
+        .unwrap();
+    let told = ended(&mut t, later);
+    let portal = |event: &WorldEvent| {
+        matches!(
+            event,
+            WorldEvent::PropSpawned {
+                prop: Prop::Completion | Prop::Outside,
+                ..
+            }
+        )
+    };
+    let portals = told.iter().rposition(portal).expect("its quest portals");
+    let chat = at(&told, &|event| {
+        matches!(
+            event,
+            WorldEvent::QuestCompleted {
+                chest: Some(ChestRole::Large),
+                ..
+            }
+        )
+    });
+    let paid = chat + at(&told[chat..], &gained);
+    let chest = at(&told, &|event| {
+        matches!(
+            event,
+            WorldEvent::PropSpawned {
+                prop: Prop::Chest(_, KitClass::Large),
+                ..
+            }
+        )
+    });
+    let granted = at(
+        &told,
+        &|event| matches!(event, WorldEvent::KillQuestEnded { quest, .. } if quest.role == QuestRole::Boss),
+    );
+    assert!(
+        portals < chat && chat < paid && paid < chest && chest < granted,
+        "{told:?}"
+    );
 }
 
 /// A lair whose boss spot drew Cursed Skulls stands their totem in place of its boss, naming its
@@ -918,12 +1049,12 @@ const ARENA_MIDDLE: i32 = 23;
 /// The radius of [`colosseum_kits`]' arena: its wall's inside.
 const ARENA_RADIUS: f64 = 20.0;
 
-/// The Shadow Colosseum's kit (data/everdark.yaml `colosseum`) as a large dungeon of one round
-/// arena, as the archive's is (a floor walled about, a dais a step up in its middle; its radius
+/// The Shadow Colosseum's kit (data/adventure2/everdark.yaml `colosseum`) as a large dungeon of
+/// one round arena, as the archive's is (a floor walled about, a dais a step up in its middle; its radius
 /// [`ARENA_RADIUS`], the archive's about 46), its one quest spot (tag 3) on the dais in its middle,
 /// as the archive's (FACT, its base's one tag), and neither portal tag.
 fn colosseum_kits() -> Kits {
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let colosseum = libretrv_world::worlds::adventure2::colosseum().unwrap();
     let path = PathBuf::from("base.blueprint");
     let c = ARENA_MIDDLE;
     let from_middle = |x: i32, z: i32| f64::from((x - c).pow(2) + (z - c).pow(2)).sqrt();
@@ -987,8 +1118,8 @@ fn colosseum_kits() -> Kits {
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
 
-/// The Shadow Colosseum's run (data/everdark.yaml `colosseum`): one Cursed Skull stands in place of
-/// its boss, on the cell the official holds under it (kind 5, protected, its record naming the
+/// The Shadow Colosseum's run (data/adventure2/everdark.yaml `colosseum`): one Cursed Skull
+/// stands in place of its boss, on the cell the official holds under it (kind 5, protected, its record naming the
 /// skull), shown before the skull, and names `quest_invasion_shadow` in the official invasion
 /// quest's form: its invaders, its golem, three of them to kill and 60 s to survive. The Loot key
 /// starts it, the client hiding the skull at its start: a point warned of about every 6.7 s on the
@@ -1002,7 +1133,7 @@ fn colosseum_kits() -> Kits {
 fn the_colosseums_invasion_calls_its_invaders_and_three_warbots_and_a_minute_open_the_vault() {
     use libretrv_world::invasions::{InvasionChange, InvasionEvent, InvasionQuest};
     use libretrv_world::kill_quests::{Objective, QuestRole};
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let colosseum = libretrv_world::worlds::adventure2::colosseum().unwrap();
     let mut t = harness_of(
         Store::open_in_memory().unwrap(),
         content_with_chest(),
@@ -1316,7 +1447,7 @@ fn archive_colosseum_kits() -> Kits {
     use libretrv_content::dungeon::{KitLimits, load_archive};
     use libretrv_world::data::KitData;
     use libretrv_world::dungeons::FilePieces;
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let colosseum = libretrv_world::worlds::adventure2::colosseum().unwrap();
     let source = Arc::new(FilePieces::new(KitLimits::DEFAULT));
     let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
         return Kits::with_biomes(Vec::new(), source);
@@ -1342,7 +1473,7 @@ fn the_archives_colosseum_calls_its_invaders_on_its_arenas_circle() {
         eprintln!("TRV_DUNGEON_ARCHIVE is not set: skipped");
         return;
     }
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let colosseum = libretrv_world::worlds::adventure2::colosseum().unwrap();
     let store = Store::open_in_memory().unwrap();
     let mut t = harness_of(store, content_with_chest(), archive_colosseum_kits);
     let adept = ZoneLevel::new(1).unwrap();
@@ -1430,7 +1561,7 @@ fn the_everdark_vaults_keys_are_keys_to_the_world_host() {
     };
     let install = libretrv_content::Install::open(root).expect("the install opens");
     let content = libretrv_world::WorldContent::from_install(&install, "en").unwrap();
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum;
+    let colosseum = libretrv_world::worlds::adventure2::colosseum().unwrap();
     let tower = libretrv_world::tower::TowerData::builtin();
     let keys = colosseum.lock.iter().map(|key| &key.key).chain(&tower.keys);
     for key in keys {

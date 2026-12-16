@@ -390,7 +390,10 @@ fn each_slot_type_bound_by_its_own_path_raises_equipped() {
 /// adventure world of a tier, the Everdark at both its levels, the Sky Realm, the tutorial world,
 /// the Shadow Tower's lobby and a run, a delve at level 2, a cave, the others of their kinds.
 pub(super) fn served_worlds() -> Vec<(World, Option<ZoneLevel>)> {
-    let everdark = |n| libretrv_world::worlds::everdark::world_name(ZoneLevel::new(n).unwrap());
+    let everdark = |n| {
+        let key = libretrv_world::worlds::WorldKey::everdark();
+        libretrv_world::worlds::adventure2::world_name(key, ZoneLevel::new(n).unwrap())
+    };
     let rows = [
         world_row(WorldKind::Hub, "hub", None),
         world_row(WorldKind::GeodeHub, "geode_hub", None),
@@ -437,8 +440,8 @@ fn world_row(kind: WorldKind, name: &str, tier: Option<u8>) -> World {
 
 /// F10: every served world kind's identity is the official server's: its world type's name, its
 /// zone level and its portal key (the Everdark `Adventure` at adventure2portal_shadow, 11 or 12,
-/// FACT expertise_gems_42 and data/everdark.yaml); entered, it moves the `requestWorld` steps that
-/// name it.
+/// FACT expertise_gems_42 and data/adventure2/everdark.yaml); entered, it moves the
+/// `requestWorld` steps that name it.
 #[test]
 fn each_served_world_kind_is_entered_as_the_official_server_named_it() {
     let expected = [

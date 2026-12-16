@@ -118,6 +118,12 @@ fn every_family_file_reads_and_builds_its_rows() {
             "data.rs lists the files in Family::ALL's order"
         );
         data::parse(family, text).unwrap_or_else(|error| panic!("{error}"));
+    }
+    // The adventure2 families' files are their worlds' `ground` blocks, their biomes theirs alone.
+    assert_eq!(Family::of(Biome::FloodUndead), Some(Family::Flood));
+    assert_eq!(Family::of(Biome::FloodRegret), Some(Family::Flood));
+    for family in Family::ALL {
+        let name = family.name();
         let biome = (Biome::ALL.into_iter())
             .find(|&biome| Family::of(biome) == Some(family))
             .unwrap();
@@ -174,7 +180,8 @@ fn zone_weights_run_on_and_are_even_on_the_warped_outline() {
         let sites = g.sites(crate::columns::column_origin(x, z));
         let own = g.zone_at(x, z);
         let beside = toolbox::borders::beside(&g, &sites, x, z, own, 48.0);
-        let weights = blend_weights(reach(own), beside.iter().map(|(zone, d)| (d, reach(zone))));
+        let weights =
+            Blend::default().weights(reach(own), beside.iter().map(|(zone, d)| (d, reach(zone))));
         let mut shares = vec![(own, 1.0)];
         shares.extend(beside.iter().map(|(zone, _)| zone).zip(weights));
         let total: f64 = shares.iter().map(|&(_, weight)| weight).sum();
@@ -705,4 +712,61 @@ fn mobs_and_dungeons_keep_off_generated_lava() {
     assert!(!g.wet(dry[0], dry[1]));
     assert_eq!(stands(dry, ground), Some(g.height(dry[0], dry[1]) + 1));
     assert!(dungeon(dry).is_some());
+}
+
+#[test]
+fn flood_borders_blend_in_a_straight_line_and_every_other_family_as_before() {
+    // notes/water/plan.md D4b test 1: two flat flood grounds 20 blocks apart, at 80 and 100; a
+    // column d blocks inside the lower one from the warped border takes (11 - d) / 22 of the step.
+    let flood = data::file(Family::Flood).blend;
+    assert_eq!(flood, Blend::Linear { half: 11.0 });
+    let weight = |d: f64| flood.weights(DEFAULT_REACH, std::iter::once((d, DEFAULT_REACH)))[0];
+    let fractions: Vec<f64> = (1..=5)
+        .map(|d| {
+            let w = weight(f64::from(d));
+            ((80.0 + w * 100.0) / (1.0 + w) - 80.0) / 20.0
+        })
+        .collect();
+    let law = [0.4545, 0.4091, 0.3636, 0.3182, 0.2727];
+    assert!(
+        (fractions.iter().zip(law)).all(|(got, want)| (got - want).abs() < 5e-5),
+        "{fractions:?}"
+    );
+    // On the outline a neighbour weighs as the column's own; from 11 in, nothing.
+    assert_eq!((weight(0.0), weight(11.0), weight(30.0)), (1.0, 0.0, 0.0));
+    // Every other family keeps the exponential law bit for bit.
+    assert_eq!(Blend::exponential(FALL), Blend::default());
+    for family in Family::ALL.into_iter().filter(|&f| f != Family::Flood) {
+        assert_eq!(
+            data::file(family).blend,
+            Blend::default(),
+            "{}",
+            family.name()
+        );
+    }
+}
+
+#[test]
+fn the_everdark_ground_stays_as_it_was() {
+    // notes/water/plan.md D4b test 3: 64 map columns about the Everdark's spawn (its start, its
+    // land and its sea, OBSERVED seed 1543350857 at level 12), every cell as before the toolbox.
+    use crate::columns::{ShellTemplate, column_origin};
+    use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
+    let level = ZoneLevel::new(12).unwrap();
+    let world = TierWorld::adventure2(WorldKey::everdark(), level, 1_543_350_857);
+    let ground = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
+    let mut digest = FNV_START;
+    for (i, j) in (-4..4).flat_map(|i| (-4..4).map(move |j| (i, j))) {
+        let column = ground
+            .column(column_origin(-1216 + i * 48, 64 + j * 48))
+            .unwrap();
+        for (lx, lz, y) in
+            (0..16).flat_map(|x| (0..16).flat_map(move |z| (0..256).map(move |y| (x, z, y))))
+        {
+            let cell = column.cell(lx, y, lz).unwrap_or(crate::AIR_CELL);
+            fnv(&mut digest, &cell.kind.to_le_bytes());
+            fnv(&mut digest, &cell.data.to_le_bytes());
+        }
+    }
+    assert_eq!(format!("{digest:016x}"), "b4aa1f57882dd35c");
 }

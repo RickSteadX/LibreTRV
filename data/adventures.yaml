@@ -63,7 +63,7 @@ progress:
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
   blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
-  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve), a Geode cave's entry (`caves`) (Event::Entered); trvd has no Drowned and Shadow portals' worlds", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
+  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve), a Geode cave's entry (`caves`) (Event::Entered); the Drowned World and the Everdark with their switches", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
   adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
   objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
   objectivesetall: {hook: "its parts, all of them done completes it", src: INFERRED}
@@ -108,7 +108,6 @@ blocked:
     PVPBattleRoyaleDamage: "Bomber Royale is not served"
     PVPBattleRoyaleGamesWon: "Bomber Royale is not served"
   worlds:
-    Adventure adventure2portal_flood: "the Drowned world is not served"
     Adventure geode_vug: "the Geode Topside's vug is not served"
 
 # The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its

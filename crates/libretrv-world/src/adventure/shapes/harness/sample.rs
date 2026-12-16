@@ -5,6 +5,11 @@
 //! quota; their cells read as trvd streams them (`AdventureGround::column`). No dungeons, lots or
 //! events; no decorations but where the caller reads them from an install, as `wg2probe trvd`
 //! (else as `wg2probe trvd --no-decor`).
+//!
+//! An adventure2 ground's sample ([`take_adventure2`], notes/water/plan.md D4b) reads the worlds
+//! its file makes, each of a key, a level and a seed, and picks by ground: zone and slot, so a
+//! shallow ground (`flood_highlands_shallow_01`) takes only its zone's odd-odd hexes
+//! ([`crate::zones::ground_slot`]).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
@@ -12,16 +17,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libretrv_content::kiwi::Cell;
 
+use crate::adventure::shapes::GroundCtx;
 use crate::adventure::{AdventureGround, Decorations};
 use crate::columns::{COLUMN_EDGE, ShellTemplate};
-use crate::worlds::{Recipe, TierWorld, ZoneLevel};
-use crate::zones::Hex;
+use crate::worlds::{Recipe, TierWorld, WorldKey, ZoneLevel};
+use crate::zones::{Hex, Slot, ZoneLayout, ground_slot};
 
 /// The share of a map column's block columns its path holds for it to count (the toolkit's).
 const PURE_SHARE: f64 = 0.9;
 
 /// The block columns of a map column.
 pub(crate) const BLOCK_COLUMNS: usize = (COLUMN_EDGE * COLUMN_EDGE) as usize;
+
+/// How far from its hex's warped outline a block column can be a flood border band's, in blocks:
+/// none at 10 or more (OBSERVED, notes/water/gap-1-5.md section 3: 4 % at 9, 0 % from 10).
+const BAND_REACH: f64 = 10.0;
 
 /// How much of a path a sample takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +244,24 @@ pub(crate) fn take(
             if let Some(decorations) = decorations {
                 ground = ground.with_decorations(std::sync::Arc::clone(decorations));
             }
-            let columns = world_columns(&ground, name, seed, quota, excluded);
+            let zone_paths: Vec<String> = (ground.recipe().zones.iter())
+                .map(|z| z.biome_path())
+                .collect();
+            let columns = match zone_paths.iter().find(|p| last_part(p) == name) {
+                Some(path) => {
+                    let layout = ground.layout();
+                    let hex =
+                        |hex: Hex| layout.zone_of(hex).is_some_and(|z| zone_paths[z] == *path);
+                    let column = |x, z| zone_paths[ground.zone_at(x, z).unwrap_or(0)] == *path;
+                    let ours = Ours {
+                        path,
+                        hex: &hex,
+                        column: &column,
+                    };
+                    world_columns(&ground, &ours, seed, quota, excluded)
+                }
+                None => Vec::new(),
+            };
             World {
                 tier,
                 seed,
@@ -249,23 +276,118 @@ pub(crate) fn take(
     }
 }
 
-/// The map columns `ground` gives the path `name`: wg2probe's pick, then the cells.
+/// An adventure2 world a sample reads: the one its file makes of `key`, `level` and `seed`
+/// ([`TierWorld::adventure2`]), not a tier's newest recipe's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Adventure2World {
+    pub(crate) key: WorldKey,
+    pub(crate) level: ZoneLevel,
+    pub(crate) seed: u32,
+}
+
+/// The sample of the ground whose path's last part is `name` in each of `worlds`, from `official`
+/// pure official map columns, in `mode` (its quota a world); `excluded` and `decorations` as
+/// [`take`]'s. A map column is the ground's where 90 % of its block columns are: their hexes'
+/// zone, and their slot in it ([`ground_path`]).
+pub(crate) fn take_adventure2(
+    name: &str,
+    worlds: &[Adventure2World],
+    official: usize,
+    mode: Mode,
+    excluded: &(dyn Fn(&AdventureGround, i32, i32) -> bool + Sync),
+    decorations: Option<&std::sync::Arc<Decorations>>,
+) -> Sample {
+    let quota = mode.quota(official);
+    let worlds = (worlds.iter())
+        .map(|world| {
+            let made = TierWorld::adventure2(world.key, world.level, world.seed);
+            let mut ground = AdventureGround::new(made, ShellTemplate::blank())
+                .expect("the ground of an adventure2 world");
+            if let Some(decorations) = decorations {
+                ground = ground.with_decorations(std::sync::Arc::clone(decorations));
+            }
+            let (recipe, layout) = (ground.recipe(), ground.layout());
+            let named = |hex: Hex| ground_path(recipe, layout, hex);
+            let path = (recipe.zones.iter())
+                .filter_map(|zone| zone.official)
+                .flat_map(|official| std::iter::once(&official.path).chain(&official.sub_biomes))
+                .map(String::as_str)
+                .find(|path| last_part(path) == name);
+            let columns = path.map_or_else(Vec::new, |path| {
+                let hex_ours = |hex: Hex| named(hex) == Some(path);
+                let column_ours = |x: i32, z: i32| hex_ours(layout.column_hex(x, z));
+                let ours = Ours {
+                    path,
+                    hex: &hex_ours,
+                    column: &column_ours,
+                };
+                world_columns(&ground, &ours, world.seed, quota, excluded)
+            });
+            World {
+                tier: world.level.get(),
+                seed: world.seed,
+                ground,
+                columns,
+            }
+        })
+        .collect();
+    Sample {
+        path: name.to_owned(),
+        worlds,
+    }
+}
+
+/// The ground path `hex` takes in an adventure2 world: its zone's official path, or on an
+/// alternate's hex ([`crate::worlds::Recipe::zone_of_hex`]) the zone's f20 entry its slot draws.
+fn ground_path<'a>(recipe: &'a Recipe, layout: &ZoneLayout, hex: Hex) -> Option<&'a str> {
+    let of = recipe.zone_of_hex(layout, hex)?;
+    let official = recipe.zones.get(of.host)?.official?;
+    if !of.alt {
+        return Some(&official.path);
+    }
+    match ground_slot(hex, official.f21, official.sub_biomes.len()) {
+        Slot::Alternate(at) => official.sub_biomes.get(at).map(String::as_str),
+        Slot::Main => Some(&official.path),
+    }
+}
+
+/// Whether the block column `(x, z)` of a flood ground may stand in a border band (the `band`
+/// exclusion; OBSERVED, notes/water/gap-1-5.md section 3): its warped hex is not the plain hex at
+/// its map column's centre, and it lies within [`BAND_REACH`] of its hex's warped outline. Wider
+/// than the band itself, which a side holds only about one time in three between like grounds.
+pub(crate) fn in_band(ground: &AdventureGround, x: i32, z: i32) -> bool {
+    let layout = ground.layout();
+    let origin = crate::columns::column_origin(x, z);
+    let half = COLUMN_EDGE / 2;
+    // Within a world's coordinates: the conversions are exact.
+    let centre = [(origin[0] + half) as f32, (origin[1] + half) as f32];
+    let plain = Hex::at(centre[0], centre[1], layout.hex_size());
+    layout.column_hex(x, z) != plain
+        && GroundCtx::new(ground, None).borders(x, z).warped_hex < BAND_REACH
+}
+
+/// A path's last part.
+fn last_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What a sample takes for a path: its full path, and whether a hex and a block column are its.
+struct Ours<'a> {
+    path: &'a str,
+    hex: &'a dyn Fn(Hex) -> bool,
+    column: &'a dyn Fn(i32, i32) -> bool,
+}
+
+/// The map columns `ground` gives the path `ours`: wg2probe's pick, then the cells.
 fn world_columns(
     ground: &AdventureGround,
-    name: &str,
+    ours: &Ours<'_>,
     seed: u32,
     quota: usize,
     excluded: &(dyn Fn(&AdventureGround, i32, i32) -> bool + Sync),
 ) -> Vec<MapColumn> {
-    let zone_paths: Vec<String> = (ground.recipe().zones.iter())
-        .map(|z| z.biome_path())
-        .collect();
-    let Some(path) = (zone_paths.iter()).find(|p| p.rsplit('/').next() == Some(name)) else {
-        return Vec::new();
-    };
     let layout = ground.layout();
     let size = layout.hex_size();
-    let ours = |hex: Hex| layout.zone_of(hex).is_some_and(|z| zone_paths[z] == *path);
     let hexes: Vec<Hex> = (0..=40u32)
         .flat_map(|ring| {
             if ring == 0 {
@@ -274,11 +396,11 @@ fn world_columns(
                 Hex::ORIGIN.ring(ring)
             }
         })
-        .filter(|&hex| ours(hex))
+        .filter(|&hex| (ours.hex)(hex))
         .collect();
     // Contiguous patches, as a player's exploration gives them: breadth first over the path's
     // hexes from a random start, a new random start when a patch runs out.
-    let mut rng = Lcg(u64::from(seed) ^ 0x9E37_79B9_7F4A_7C15 ^ (path.len() as u64) << 40);
+    let mut rng = Lcg(u64::from(seed) ^ 0x9E37_79B9_7F4A_7C15 ^ (ours.path.len() as u64) << 40);
     let set: HashSet<(i32, i32)> = hexes.iter().map(|h| (h.q, h.r)).collect();
     let steps = Hex::ORIGIN.ring(1);
     let mut seen: HashSet<(i32, i32)> = HashSet::new();
@@ -319,8 +441,7 @@ fn world_columns(
                 }
                 let theirs: [bool; BLOCK_COLUMNS] = std::array::from_fn(|i| {
                     let (lx, lz) = ((i / 16) as i32, (i % 16) as i32);
-                    let zone = ground.zone_at(ox + lx, oz + lz).unwrap_or(0);
-                    zone_paths[zone] == *path
+                    (ours.column)(ox + lx, oz + lz)
                 });
                 let share = theirs.iter().filter(|&&t| t).count() as f64 / 256.0;
                 if share >= PURE_SHARE {

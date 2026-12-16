@@ -47,7 +47,7 @@ use libretrv_content::kiwi::Cell;
 
 use super::shapes::{Level, Levels, Pad};
 use super::sky::land;
-use super::{AdventureGround, Natural, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
+use super::{AdventureGround, LiquidKind, Natural, PLATEAU_RADIUS, PLATEAU_RAMP};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
 use crate::dungeon_runs::PortalPlan;
@@ -975,7 +975,7 @@ impl AdventureGround {
     /// square's bounds ([`AdventureGround::in_square`]).
     fn grounded(&self, placed: PlacedDungeon) -> Option<PlacedDungeon> {
         let placed = if self.on_the_sea(&placed) {
-            placed.on_sea(SEA_LEVEL)
+            placed.on_sea(self.sea_level())
         } else {
             let [x, _, z] = placed.origin;
             let (placed, _) = self.on_ground(placed)?;
@@ -991,8 +991,8 @@ impl AdventureGround {
     /// Whether `placed` stands on the sea: half or more of the points around its footprints
     /// ([`FLOOR_RING`]) lie under it, so that the median of their tops, the sea's where it covers
     /// the ground, is the sea's. OBSERVED, the aw capture: the 8 matched roots of the Lost Isles'
-    /// large dungeons, of five kits, all have their plug at [`SEA_LEVEL`] + 1; the sea covers 60 to
-    /// 100 % of the ring around the six whose root's box their other pieces leave clear.
+    /// large dungeons, of five kits, all have their plug at the sea's level (60) + 1; the sea covers
+    /// 60 to 100 % of the ring around the six whose root's box their other pieces leave clear.
     pub(super) fn on_the_sea(&self, placed: &PlacedDungeon) -> bool {
         let points = self.ring_of(placed);
         let wet = points
@@ -1003,12 +1003,18 @@ impl AdventureGround {
     }
 
     /// Whether the block column `(x, z)`'s natural ground lies under the sea: the water a flooding
-    /// zone holds up to [`SEA_LEVEL`] (`AdventureGround::water_of`), no lake's or shape's liquid.
+    /// zone holds up to the ground's sea level ([`AdventureGround::sea_level`],
+    /// `AdventureGround::water_of`), no lake's or shape's liquid; on a ground whose shape family
+    /// sets its own sea level, its shapes' water to that level (the Everdark's sea is its shapes'
+    /// own).
     fn under_sea(&self, x: i32, z: i32) -> bool {
         let natural = self.natural_at(x, z);
-        natural.wet.liquid.is_none()
-            && natural.height < SEA_LEVEL
-            && self.water_of(natural.zone, natural.wet) == SEA_LEVEL
+        let level = self.sea_level();
+        natural.height < level
+            && match natural.wet.liquid {
+                None => self.water_of(natural.zone, natural.wet) == level,
+                Some(liquid) => self.sea.is_some() && liquid == (level, LiquidKind::Water),
+            }
     }
 
     /// `placed` on the ground ([`AdventureGround::placed_on`]): on the upper level in a two-level
@@ -1045,7 +1051,7 @@ impl AdventureGround {
         // (the Uplands' floor lies under it on a third of its columns, OBSERVED dry).
         let legacy = self.legacy_of(self.natural_at(x, z).zone).is_some();
         let liquid = self.liquid_top(x, z).map(|(top, _)| top);
-        let least = liquid.max(legacy.then_some(SEA_LEVEL));
+        let least = liquid.max(legacy.then_some(self.sea_level()));
         if least.is_some_and(|least| floor <= least + 1) {
             return None;
         }

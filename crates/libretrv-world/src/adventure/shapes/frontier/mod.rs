@@ -28,7 +28,7 @@ use super::data::{Soil, Wedge};
 use super::toolbox::fbm::{self, Fractal};
 use super::toolbox::{soil, wedge};
 use super::{Build, ComposeAt, GroundCtx, Layers, Shape};
-use crate::adventure::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL, Sites, solid};
+use crate::adventure::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, Sites, solid};
 
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
@@ -123,7 +123,7 @@ impl Ground {
         let depth = self.depth(at.x, at.z);
         let mut layers = if at.height < at.water {
             Layers::plain(self.dirt, self.dirt, depth, self.stone)
-        } else if at.height < SEA_LEVEL {
+        } else if at.height < at.sea_level() {
             Layers::plain(self.stone, self.stone, depth, self.stone)
         } else {
             Layers::plain(self.grass, self.dirt, depth, self.stone)

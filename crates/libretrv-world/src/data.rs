@@ -1012,6 +1012,8 @@ pub struct Loot {
     #[serde(rename = "notice_after_ms", deserialize_with = "millis")]
     pub notice_after: Duration,
     pub notice_items: usize,
+    #[serde(rename = "notice_every_ms", deserialize_with = "millis")]
+    pub notice_every: Duration,
     #[serde(rename = "lifetime_ms", deserialize_with = "millis")]
     pub lifetime: Duration,
     pub chest_reach: f32,
@@ -2578,8 +2580,12 @@ impl Data {
             Prop::DarkHeart => &self.props.dark_heart,
             Prop::Prism => &self.props.prism,
             Prop::Vault => &self.props.vault,
-            Prop::InvasionVault => &crate::worlds::Everdark::builtin().colosseum.chest,
-            Prop::Offer => &crate::worlds::Everdark::builtin().colosseum.offer,
+            Prop::InvasionVault => {
+                (crate::worlds::adventure2::colosseum()).map_or("", |colosseum| &colosseum.chest)
+            }
+            Prop::Offer => {
+                (crate::worlds::adventure2::colosseum()).map_or("", |colosseum| &colosseum.offer)
+            }
             // A delve device's prefab is its device record's
             // (`crate::delves::devices::DelveDevice::prefab`), never biomes.yaml's.
             Prop::Delve(_) => "",

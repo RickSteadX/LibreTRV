@@ -235,7 +235,8 @@ mod tests {
             };
             let mut registry = registry(content, factory);
             let level = ZoneLevel::new(12).unwrap();
-            let world = registry.everdark_world(&mut store, level, 0, SEED).unwrap();
+            let everdark = crate::worlds::WorldKey::everdark();
+            let world = (registry.adventure2_world(&mut store, everdark, level, 0, SEED)).unwrap();
             let mut seed = PlayerSeed::new(account(&mut store, ALICE.0));
             seed.max_health = Some(1e6);
             registry.join(&mut store, world, ALICE, seed).unwrap();

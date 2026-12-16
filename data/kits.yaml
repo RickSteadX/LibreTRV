@@ -129,16 +129,16 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     neoncity: shrine/neoncity/spawn_pad_01
     spires: shrine/spires/spawn_pad_01
     adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
-    everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
+    everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/adventure2/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
   targets:                           # a biome zone's points of interest by their word in `lists`: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
     peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
       - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
       - {pad: tutorial/mining_pit/mining_pit, count: 3, src: "OBSERVED: 9 mining carts in those hexes (its layer peaceful_tutorial_pois)"}
       - {pad: tutorial/mining_pit/mining_pit_rock, count: 3, src: "INFERRED: 26 mining signs, the carts' 9 and 17 on the rocks, split between the two rocks"}
       - {pad: tutorial/mining_pit/mining_pit_smallrock, count: 3, src: "INFERRED: as the rock"}
-  # What stands for each dungeon list (zone f8) of the world recipes (data/adventure_worlds.yaml, data/everdark.yaml, the
-  # Sky Realm's), by its path under biome/gen/; a recipe naming a list this lacks does not load. One of: `spawn` the
-  # starting zone's spawn pad (a word of `pads`); `targets` points of interest (a word of `targets`); `outposts` a
+  # What stands for each dungeon list (zone f8) of the world recipes (data/adventure_worlds.yaml, data/adventure2/*.yaml after a
+  # file's own `lists`, the Sky Realm's), by its path under biome/gen/; a recipe naming a list this lacks does not load. One
+  # of: `spawn` the starting zone's spawn pad (a word of `pads`); `targets` points of interest (a word of `targets`); `outposts` a
   # word of `pads` stood `count` times in the world, each in its own hex of the zones naming the list, the nearest
   # the spawn first; `lairs` the zone's biome's dungeons and outposts (data/biomes.yaml `dungeons`) and nothing more;
   # `none` nothing, and why.
@@ -173,7 +173,9 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     dungeonlist_neoncity_luminopolis: {lairs: "its biome's and the Luminopolis kami outposts (data/biomes.yaml)", src: OBSERVED}
     dungeonlist_spires01: {lairs: "its biome's", src: OBSERVED}
     dungeonlist_spires02: {lairs: "its biome's", src: OBSERVED}
-    adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/everdark.yaml)", src: OBSERVED}
+    adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/adventure2/everdark.yaml)", src: OBSERVED}
+    adventure2/dungeonlist_highlands: {lairs: "its biome's (the Drowned World's none yet; the adventure2 Larges come with the A2 kit rules)", src: "OBSERVED: the Drowned World's zone 1 and the Skylands' (data/adventure2/drowned.yaml)"}
+    adventure2/dungeonlist_undead: {lairs: "its biome's (as adventure2/dungeonlist_highlands)", src: "OBSERVED: the Drowned World's zone 2 and the Skylands'"}
     target_adventure_radiant: {none: "the Sky Realm's arrival island stands there (libretrv_world::adventure::sky)", src: OBSERVED}
   left_out:                          # a pad's objects not placed, by pattern
     - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab

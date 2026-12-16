@@ -111,7 +111,7 @@ experience:
 # `quest` naming the `delve_boss_<boss>` quests, FACT) are no rows either: a delve boss's death
 # credits its quest to every player of its world (data/adventures.yaml `progress` quest).
 auto_complete:
-  - {step: expertise_gems_13, waits: blocked, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
+  - {step: expertise_gems_13, waits: world.drowned, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
   # The Shadow Tower's lobby (world.dungeons' kit shadowtower_lobby) and its Shadowy Market.
   - {step: expertise_gems_18, waits: world.dungeons, src: "ours: the lobby (requestWorld shadowtower_lobby)"}
   - {step: expertise_gems_19, waits: world.dungeons, src: "ours: the lobby's Shadowy Market (FACT, its kit's entity records)"}

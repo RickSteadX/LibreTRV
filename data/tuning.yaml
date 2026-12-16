@@ -142,6 +142,7 @@ allies:
 loot:
   notice_after_ms: 1000       # the "+n" notice goes this after the first item; OBSERVED 0.2 to 2 s; ours
   notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
+  notice_every_ms: 2025       # the hub's and a cave's notices, a fixed per-player cadence; OBSERVED 22 gaps of 2.021-2.029 s
   lifetime_ms: 300000         # a cube waits this long for its owner; ours: the official one is UNKNOWN
   chest_reach: 12.0           # a player this near a chest uses it; ours (FACT the chest's CanInteract tests no range: see dungeons' interact_reach)
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN

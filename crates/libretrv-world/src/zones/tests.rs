@@ -13,6 +13,7 @@ fn spec(zones: Vec<ZoneRule>) -> ScenarioSpec {
         ring_random: true,
         cell_seeds: CellSeeds::Integer,
         zones,
+        zone_test: ZoneTest::Centre,
     }
 }
 

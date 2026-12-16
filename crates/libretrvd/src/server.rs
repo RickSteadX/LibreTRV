@@ -364,7 +364,7 @@ pub struct ServerBuilder {
     delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
     cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     geode_caves: bool,
-    everdark: bool,
+    adventure2: Vec<libretrv_world::worlds::WorldKey>,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     backups: crate::moderation::BackupPlan,
@@ -486,7 +486,7 @@ impl ServerBuilder {
             delve_rooms: None,
             cave_kits: None,
             geode_caves: false,
-            everdark: false,
+            adventure2: Vec::new(),
             tower: None,
             adventure_stream: MapStreamSettings::default(),
             backups: crate::moderation::BackupPlan::default(),
@@ -929,8 +929,40 @@ impl ServerBuilder {
     /// `world.everdark`: the atlas's Shores of the Everdark items lead into the Everdark
     /// (`crate::travel`); off by default, their joins refused as before.
     #[must_use]
-    pub fn everdark(mut self, on: bool) -> Self {
-        self.everdark = on;
+    pub fn everdark(self, on: bool) -> Self {
+        self.adventure2_served(libretrv_world::worlds::adventure2::EVERDARK, on)
+    }
+
+    /// `world.drowned`: the atlas's Drowned World items and its placed portals lead into the
+    /// Drowned World (`crate::travel`); off by default.
+    #[must_use]
+    pub fn drowned(self, on: bool) -> Self {
+        self.adventure2_served(libretrv_world::worlds::adventure2::DROWNED, on)
+    }
+
+    /// `world.skylands`: the atlas's Cursed Skylands items and its placed portals lead into the
+    /// Cursed Skylands (`crate::travel`), once its file is built in; off by default.
+    #[must_use]
+    pub fn skylands(self, on: bool) -> Self {
+        self.adventure2_served(libretrv_world::worlds::adventure2::SKYLANDS, on)
+    }
+
+    /// The adventure2 world of the built-in file `key` served (`on`) or not; nothing for a file not
+    /// built in.
+    fn adventure2_served(mut self, key: &str, on: bool) -> Self {
+        let Some(key) = libretrv_world::worlds::WorldKey::of(key) else {
+            if on {
+                warn!(
+                    key,
+                    "no adventure2 file of that key is built in; its switch does nothing"
+                );
+            }
+            return self;
+        };
+        self.adventure2.retain(|served| *served != key);
+        if on {
+            self.adventure2.push(key);
+        }
         self
     }
 
@@ -1530,6 +1562,7 @@ impl ServerBuilder {
             delve_rooms: self.delve_rooms.clone(),
             cave_kits: self.cave_kits.clone(),
             geode_caves: self.geode_caves,
+            adventure2: self.adventure2.clone(),
             calendar: Arc::clone(&self.calendar),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
@@ -1835,7 +1868,7 @@ impl ServerBuilder {
             hub_columns: column_world.is_some(),
             map_deflate: self.map_deflate,
             world_lifetime,
-            everdark: self.everdark,
+            adventure2: self.adventure2.clone(),
             world_idle_stop,
             calendar: Arc::clone(&self.calendar),
             minigames,
@@ -2198,8 +2231,9 @@ pub(crate) struct Shared {
     pub(crate) map_deflate: bool,
     /// How long a hub or an adventure world lives (`world.lifetime`; [`crate::travel`]).
     pub(crate) world_lifetime: Option<Duration>,
-    /// `world.everdark`: whether the atlas's Everdark items lead in ([`crate::travel`]).
-    pub(crate) everdark: bool,
+    /// The adventure2 worlds whose atlas items and placed portals lead in (`world.everdark`,
+    /// `world.drowned`, `world.skylands`; [`crate::travel`]).
+    pub(crate) adventure2: Vec<libretrv_world::worlds::WorldKey>,
     /// How long an adventure world, the Sky Realm or the lobby may stay empty before it stops
     /// (`world.idle_stop`; [`crate::travel::end_idle_worlds`]).
     pub(crate) world_idle_stop: Option<Duration>,

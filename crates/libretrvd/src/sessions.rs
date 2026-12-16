@@ -90,6 +90,8 @@ pub(crate) struct Session {
     travel: AsQueue<Vec<RawMessage>>,
     /// Where an admin's `world.tp` puts the player once it enters its next world.
     arrival: Mutex<Option<[f32; 3]>>,
+    /// The portal key of the world its last world change left ([`Session::set_left`]).
+    left: Mutex<String>,
     /// Whether its client has loaded its world ([`Session::set_loaded`]).
     loaded: AtomicBool,
     /// Whether its client logged out (`AUTH_LOGOUT`), a clean end: its next login goes where any
@@ -282,6 +284,17 @@ impl Session {
     /// Whether its client logged out (`AUTH_LOGOUT`), a clean end.
     pub(crate) fn logged_out(&self) -> bool {
         self.logged_out.load(Ordering::Relaxed)
+    }
+
+    /// Notes the portal key of the world a world change left, which an adventure2 world's entry
+    /// reads (a level switch's order, `crate::world::Instance::entry`).
+    pub(crate) fn set_left(&self, key: String) {
+        *lock(&self.left) = key;
+    }
+
+    /// The portal key of the world its last world change left; empty before one.
+    pub(crate) fn left(&self) -> String {
+        lock(&self.left).clone()
     }
 
     /// Takes the position [`Session::set_arrival`] left, once.
@@ -778,6 +791,7 @@ impl Registry {
             lines: AsQueue::new(LINES_WAITING),
             travel: AsQueue::new(TRAVEL_WAITING),
             arrival: Mutex::new(None),
+            left: Mutex::new(String::new()),
             loaded: AtomicBool::new(false),
             logged_out: AtomicBool::new(false),
             channels: Mutex::new(Vec::new()),

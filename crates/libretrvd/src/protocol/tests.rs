@@ -579,6 +579,7 @@ fn info(host: &str, kind: WorldKind) -> WorldInfo {
         port: 37001,
         world_id: wire_world_id(1),
         kind,
+        level: None,
     }
 }
 
@@ -630,6 +631,7 @@ fn the_world_info_body_matches_the_official_layout() {
         port: 37000,
         world_id: -81_498,
         kind: WorldKind::Hub,
+        level: None,
     })
     .to_raw();
     let encoded = body.encode().unwrap();
@@ -1870,6 +1872,7 @@ fn made_up_world() -> WorldDefinition {
         requirement_level: 2,
         club: 0,
         map: String::new(),
+        fields: libretrv_world::worlds::adventure2::WorldFields::default(),
         scenario: Scenario {
             name: "ZqWorld".to_owned(),
             loot_tables: vec!["LootTable_Zq".to_owned()],
@@ -2252,6 +2255,7 @@ fn club_world_entry_has_the_official_form() {
             port: 37001,
             world_id: id,
             kind,
+            level: None,
         });
         (definition, transfer, info)
     };
@@ -2503,6 +2507,7 @@ fn a_world_change_takes_the_official_forms() {
         port: 21_001,
         world_id: wire_world_id(3),
         kind: WorldKind::Adventure,
+        level: None,
     };
     let frames = world_change_notices(7, wire_world_id(1), &new, [false; 2]);
     let inner = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().inner().unwrap();
@@ -2959,6 +2964,7 @@ fn the_colosseums_quest_is_the_official_invasion_form() {
         chest: Prop::InvasionVault,
         record: [-1216, 128, 576],
         portals: Vec::new(),
+        traps: Vec::new(),
         ended: false,
     };
     let blob_of = |spawn: &RawMessage| spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();

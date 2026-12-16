@@ -166,14 +166,13 @@ type Noticed = (String, u32, bool);
 pub(crate) struct LootClock {
     /// Each cube in flight: when it goes, and where it is.
     flying: Vec<(Instant, EntityId, Position)>,
-    /// Per player: when its first unnoticed item came, and the items, in the order they came,
-    /// each with its prefab path.
-    unnoticed: BTreeMap<SessionId, (Instant, Vec<(String, Noticed)>)>,
+    /// Per player: when its first unnoticed item came, and the items, in the order they came.
+    unnoticed: BTreeMap<SessionId, (Instant, Vec<Noticed>)>,
     /// The cubes waiting for their owners, oldest first.
     waiting: Vec<Waiting>,
-    /// A cave's toast ([`LootClock::toast_every`]): a notice this long after its first item,
-    /// its items in prefab path order; tuning.yaml's `notice_after_ms` and their order when `None`.
-    toast: Option<Duration>,
+    /// On the fixed cadence ([`LootClock::on_cadence`]): each present player's start, when this
+    /// world's clock first saw it; `None` off it.
+    cadence: Option<BTreeMap<SessionId, Instant>>,
 }
 
 impl LootClock {
@@ -195,27 +194,52 @@ impl LootClock {
         flying.chain(waiting)
     }
 
-    /// `count` of the item of `prefab` whose notice entry is `entry` ([`notice_entry`]) reached
-    /// `session`'s player at `now`, for its notice.
+    /// `count` of the item whose notice entry is `entry` ([`notice_entry`]) reached `session`'s
+    /// player at `now`, for its notice.
     pub(crate) fn notice(
         &mut self,
         session: SessionId,
         (name_key, block): (String, bool),
-        (prefab, count): (&str, u32),
+        count: u32,
         now: Instant,
     ) {
+        if let Some(starts) = &mut self.cadence {
+            starts.entry(session).or_insert(now);
+        }
         let (_, items) = self.unnoticed.entry(session).or_insert((now, Vec::new()));
-        match items.iter_mut().find(|(_, (key, ..))| *key == name_key) {
-            Some((_, (_, held, _))) => *held = held.saturating_add(count),
-            None => items.push((prefab.to_owned(), (name_key, count, block))),
+        match items.iter_mut().find(|(key, ..)| *key == name_key) {
+            Some((_, held, _)) => *held = held.saturating_add(count),
+            None => items.push((name_key, count, block)),
         }
     }
 
-    /// Its notices from now on a cave's toast (G5, `crate::geode::gather`): each `period` after
-    /// its first item, its items in prefab path order (OBSERVED gap-1-10 §5: `OnQueuedText`
-    /// about every 2.02 s, its entries sorted by path).
-    pub(crate) fn toast_every(&mut self, period: Duration) {
-        self.toast = Some(period);
+    /// Its notices from now on on the fixed cadence of tuning.yaml's `loot.notice_every`: each
+    /// player's at the ticks of its own clock from its start, when items wait, every one of them
+    /// in one notice in name key order (OBSERVED pinatas §5.1, the hub: `OnQueuedText` 22 gaps of
+    /// 2.021-2.029 s, 1 to 6 entries; gap-1-10 §5 in a cave, about 2.02 s). The hub's and a cave's
+    /// (`Registry::open`).
+    pub(crate) fn on_cadence(&mut self) {
+        self.cadence.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// When the notice of `session`'s items, the first of them come at `since`, is due: on the
+    /// cadence, the first tick of its clock after its start at or after `since`; else `loot`'s
+    /// `notice_after` after `since`.
+    fn noticed_at(&self, session: SessionId, since: Instant, loot: &Loot) -> Instant {
+        let start = self
+            .cadence
+            .as_ref()
+            .and_then(|starts| starts.get(&session));
+        let Some(&start) = start else {
+            return since + loot.notice_after;
+        };
+        let every = loot.notice_every.as_nanos().max(1);
+        let ticks = since
+            .saturating_duration_since(start)
+            .as_nanos()
+            .div_ceil(every);
+        let ticks = u32::try_from(ticks.max(1)).unwrap_or(u32::MAX);
+        start + loot.notice_every.saturating_mul(ticks)
     }
 
     /// `waiting` waits for its owner; the oldest waiting cube goes beyond [`MAX_WAITING`],
@@ -257,9 +281,9 @@ impl LootClock {
     /// What is due by `now` for the players `present`: each cube whose flight is over goes, to
     /// every player present ([`WorldEvent::LootGone`]), and so does each waiting cube whose
     /// lifetime ran out or whose owner is not present; each player's notice once `notice_after`
-    /// has passed since its first item, `notice_items` items a notice
-    /// ([`WorldEvent::LootNoticed`], each of `loot`). A player no longer present loses its
-    /// notice.
+    /// has passed since its first item, `notice_items` items a notice, or at its cadence's tick
+    /// ([`LootClock::on_cadence`]) ([`WorldEvent::LootNoticed`], each of `loot`). A player no
+    /// longer present loses its notice.
     pub(crate) fn due(
         &mut self,
         now: Instant,
@@ -288,25 +312,31 @@ impl LootClock {
         }
         self.unnoticed
             .retain(|session, _| present.contains(session));
-        let after = self.toast.unwrap_or(loot.notice_after);
-        let ready: Vec<SessionId> = self
-            .unnoticed
-            .iter()
-            .filter(|(_, (since, _))| now.saturating_duration_since(*since) >= after)
+        if let Some(starts) = &mut self.cadence {
+            starts.retain(|session, _| present.contains(session));
+            for &session in present {
+                starts.entry(session).or_insert(now);
+            }
+        }
+        let ready: Vec<SessionId> = (self.unnoticed.iter())
+            .filter(|&(&session, &(since, _))| self.noticed_at(session, since, loot) <= now)
             .map(|(session, _)| *session)
             .collect();
         for session in ready {
-            if let Some((_, mut items)) = self.unnoticed.remove(&session) {
-                if self.toast.is_some() {
-                    items.sort_by(|(a, _), (b, _)| a.cmp(b));
-                }
-                let items: Vec<Noticed> = items.into_iter().map(|(_, item)| item).collect();
-                for chunk in items.chunks(loot.notice_items) {
-                    let event = WorldEvent::LootNoticed {
-                        items: chunk.to_vec(),
-                    };
-                    events.push(Outgoing::new(session, event));
-                }
+            let Some((_, mut items)) = self.unnoticed.remove(&session) else {
+                continue;
+            };
+            let most = if self.cadence.is_some() {
+                items.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+                items.len()
+            } else {
+                loot.notice_items
+            };
+            for chunk in items.chunks(most.max(1)) {
+                let event = WorldEvent::LootNoticed {
+                    items: chunk.to_vec(),
+                };
+                events.push(Outgoing::new(session, event));
             }
         }
         events
@@ -618,8 +648,9 @@ impl Registry {
             if at.is_none() {
                 for stack in &outcome.given {
                     let entry = notice_entry(&content.items, &stack.prefab, &stack.data);
-                    let counted = (stack.prefab.as_str(), stack.count);
-                    instance.loot_clock().notice(session, entry, counted, now);
+                    instance
+                        .loot_clock()
+                        .notice(session, entry, stack.count, now);
                 }
             }
             for cube in &outcome.cubes {
@@ -628,7 +659,7 @@ impl Registry {
                 instance.loot_clock().notice(
                     session,
                     notice_entry(&content.items, &cube.prefab, &cube.data),
-                    (&cube.prefab, cube.count),
+                    cube.count,
                     now,
                 );
                 let told = instance.to_all(&WorldEvent::LootCollected(cube.clone()));
@@ -745,7 +776,7 @@ impl Registry {
                 instance.loot_clock().notice(
                     session,
                     notice_entry(&content.items, &cube.prefab, &cube.data),
-                    (&cube.prefab, cube.count),
+                    cube.count,
                     now,
                 );
                 let told = instance.to_all(&WorldEvent::LootPickedUp {

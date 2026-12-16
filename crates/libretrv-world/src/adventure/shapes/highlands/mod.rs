@@ -21,8 +21,7 @@ use libretrv_content::kiwi::Cell;
 
 use super::data::Soil;
 use super::toolbox::soil;
-use super::{Build, Layers, Shape};
-use crate::adventure::SEA_LEVEL;
+use super::{Build, ComposeAt, Layers, Shape};
 use crate::worlds::BiomeGen;
 
 /// Its version in the profile id: a change of this module's code bumps it.
@@ -67,14 +66,14 @@ impl Ground {
         soil::depth(self.soil, x, z).unwrap_or(1)
     }
 
-    /// The column's cells under a top at `height` with its liquid's top at `water`: grass, the
-    /// tree's dirt, stone; a bed under the water shows its dirt, dry ground under the sea's level
-    /// its stone, as the legacy ground's (OBSERVED, docs/worldgen.md section 6).
-    fn layers(&self, x: i32, z: i32, height: i32, water: i32) -> Layers {
-        let depth = self.depth(x, z);
-        if height < water {
+    /// The column `at`'s cells under its top: grass, the tree's dirt, stone; a bed under its
+    /// liquid shows its dirt, dry ground under the sea's level its stone, as the legacy ground's
+    /// (OBSERVED, docs/worldgen.md section 6).
+    fn layers(&self, at: &ComposeAt<'_, '_>) -> Layers {
+        let (height, depth) = (at.height, self.depth(at.x, at.z));
+        if height < at.water {
             Layers::plain(self.dirt, self.dirt, depth, self.stone)
-        } else if height < SEA_LEVEL {
+        } else if height < at.sea_level() {
             Layers::plain(self.stone, self.stone, depth, self.stone)
         } else {
             Layers::plain(self.grass, self.dirt, depth, self.stone)

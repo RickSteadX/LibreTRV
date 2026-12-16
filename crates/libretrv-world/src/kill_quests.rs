@@ -25,11 +25,19 @@
 //! - It stands, with its id, until the world goes, and goes to a player with its map column, as
 //!   a dungeon's portals do (OBSERVED: 64 of the 363 quests spawned again in their connection with
 //!   their id, 103 times, each ended).
-//! - At its boss's death, in one frame: its chest at its rewards point, the cell + (0.5, 0, −0.5)
-//!   ([`REWARDS`]), `QuestRewardsGranted` there and the controller's end. A lair's and a large
-//!   dungeon's boss's end is the dungeon's clear (`Instance::clear_if_won`); a lesser boss's
-//!   leaves `chest_quest_standard_small`, the lair chest (OBSERVED: all 55 lesser kill quests name
-//!   it in 0xC0 f14, and the one end seen stood it), whose loot its prefab's tags give (FACT).
+//! - At its boss's death, in one frame (OBSERVED, the DW's four ends, water/gap-1-2 §9.3): its
+//!   quest portals, where its kit has them; `$Quest_Complete` and the quest's experience to each
+//!   player it credits ([`WorldEvent::QuestCompleted`]); its chest at its rewards point, its
+//!   cell plus (0.5, 0, −0.5) ([`REWARDS`]); `QuestRewardsGranted` there and the controller's
+//!   end; no `OnCompletedObjective`. A lair's and a large dungeon's boss's end is the dungeon's
+//!   clear (`Instance::clear_if_won`); a lesser boss's, a room's, leaves
+//!   `chest_quest_standard_small`, the lair chest (OBSERVED: all 55 lesser kill quests name it in
+//!   0xC0 f14, and the one end seen stood it), whose loot its prefab's tags give (FACT), and
+//!   credits a room's stars ([`ChestRole::Room`]), not a lair's (OBSERVED, 10 of 10 room ends +2,
+//!   gap-2-9 §2).
+//! - Its boss is born with its quest's adds (world_quests.yaml `kills`, by its role and boss;
+//!   OBSERVED the 0xC2 s0 f2 pairs), which its quest names. Ours: born with it, where the official
+//!   ones came at its engage (OBSERVED, gap-1-2 §5).
 //!
 //! A spot may hold Cursed Skulls in place of its boss ([`crate::skulls`]): its quest is the same
 //! but for its objective, an assault in place of the kill ([`Objective::Skulls`]; OBSERVED, all 122
@@ -48,7 +56,7 @@ use std::time::Instant;
 use tracing::debug;
 
 use crate::data::MobId;
-use crate::dungeon_runs::{Prop, RunProp};
+use crate::dungeon_runs::{ChestRole, Prop, RunProp};
 use crate::dungeons::{KitClass, PlacedDungeon, Spot};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Instance;
@@ -91,6 +99,9 @@ pub struct KillQuest {
     /// The dungeon's completion and exit spots, where its end stands the quest portals: a lair's
     /// and a large dungeon's boss's quest's alone.
     pub portals: Vec<(Spot, [i32; 3])>,
+    /// A lair's switched traps' cells, which its end switches off (0x1A8 f0; OBSERVED, every
+    /// lair's, the archive's kits matched; none for a large dungeon's quests, gap-1-2 §4).
+    pub traps: Vec<[i32; 3]>,
     /// Whether it ended.
     pub ended: bool,
 }
@@ -104,8 +115,10 @@ pub enum Objective {
         boss: String,
         /// Its boss's name key, which its description names.
         name: String,
-        /// Whether its boss was born.
-        born: bool,
+        /// Its boss's adds' prefabs (world_quests.yaml).
+        adds: Vec<String>,
+        /// Its boss and adds as born; `None` for a boss not born.
+        born: Option<Born>,
     },
     /// Its Cursed Skulls' waves fought off: their mobs' prefabs.
     Skulls(Vec<Vec<String>>),
@@ -114,12 +127,39 @@ pub enum Objective {
     Invasion(crate::invasions::InvasionQuest),
 }
 
+/// A kill quest's boss and its adds as born (0xC2 s1 f0 and f1, OBSERVED; read by no client path,
+/// FACT).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Born {
+    /// The boss.
+    pub boss: EntityId,
+    /// Its adds.
+    pub adds: Vec<EntityId>,
+}
+
 impl KillQuest {
     /// Where its rewards are granted and its chest stands ([`REWARDS`]).
     #[must_use]
     pub fn rewards(&self) -> [f32; 3] {
         let [x, y, z] = self.at.map(|v| v as f32);
         [x + REWARDS[0], y + REWARDS[1], z + REWARDS[2]]
+    }
+
+    /// Its 0xC0 f9 f5, a uuid string the same at each of its sends (OBSERVED, a lair's; ours its
+    /// value, from its id and cell).
+    #[must_use]
+    pub fn uuid(&self) -> String {
+        let [x, y, z] = self.at.map(|v| u64::from(v.cast_unsigned()));
+        let seed = self.quest.0 ^ x.rotate_left(21) ^ y.rotate_left(42) ^ z;
+        let (high, low) = (crate::worldgen::mix(seed), crate::worldgen::mix(!seed));
+        format!(
+            "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+            high >> 32,
+            (high >> 16) & 0xffff,
+            high & 0xfff,
+            0x8000 | (low >> 48) & 0x3fff,
+            low & 0xffff_ffff_ffff
+        )
     }
 }
 
@@ -143,8 +183,8 @@ pub(crate) struct Quarry {
 
 /// A quest spot's foe.
 pub(crate) enum Foe {
-    /// A boss of its kind, and the mob born there.
-    Boss(MobId, Option<EntityId>),
+    /// A boss of its kind, and the mob born there with its adds.
+    Boss(MobId, Option<Born>),
     /// Cursed Skulls ([`crate::skulls`]): the assault's name and its waves' mobs' prefabs.
     Skulls(Option<String>, Vec<Vec<String>>),
 }
@@ -152,23 +192,33 @@ pub(crate) enum Foe {
 impl Quarry {
     /// The boss born at its spot.
     fn born(&self) -> Option<EntityId> {
-        match self.foe {
-            Foe::Boss(_, born) => born,
+        match &self.foe {
+            Foe::Boss(_, born) => born.as_ref().map(|born| born.boss),
             Foe::Skulls(..) => None,
         }
     }
 }
 
+/// The adds of the boss of `prefab` in a large dungeon's boss's role (`large`) or a small one's,
+/// as its kill quest names them ([`crate::world_quests::WorldQuests::kill`]).
+pub(crate) fn adds_of(prefab: &str, large: bool) -> Vec<String> {
+    let quests = crate::world_quests::WorldQuests::builtin();
+    quests
+        .kill(large, prefab)
+        .map(|kill| kill.adds())
+        .unwrap_or_default()
+}
+
 impl Instance {
-    /// The quests of `dungeon` at its waking with its clear's chest `chest` (module docs): its
-    /// boss's, `boss`, and a large dungeon's lesser bosses', `lesser`, of those born or whose quest
-    /// ended. At its first waking they stand, a cleared dungeon's boss quest and a lesser spot's
-    /// whose quest ended ended, shown to the players who hold their columns; at a later one the
-    /// standing ones take the bosses born.
+    /// The quests of `dungeon` at its waking with its clear's chest `chest` and its switched
+    /// traps' cells `traps` (module docs): its boss's, `boss`, and a large dungeon's lesser
+    /// bosses', `lesser`, of those born or whose quest ended. At its first waking they stand, a
+    /// cleared dungeon's boss quest and a lesser spot's whose quest ended ended, shown to the
+    /// players who hold their columns; at a later one the standing ones take the bosses born.
     pub(crate) fn stand_kills(
         &mut self,
         dungeon: &PlacedDungeon,
-        chest: Prop,
+        (chest, traps): (Prop, Vec<[i32; 3]>),
         boss: Option<Quarry>,
         lesser: Vec<Quarry>,
     ) -> Vec<Outgoing> {
@@ -178,6 +228,16 @@ impl Instance {
             for kill in kills.iter_mut().filter(|kill| !kill.quest.ended) {
                 let quarry = quarries.iter().find(|quarry| quarry.at == kill.quest.at);
                 kill.target = quarry.and_then(Quarry::born);
+                if let (
+                    Some(Quarry {
+                        foe: Foe::Boss(_, now),
+                        ..
+                    }),
+                    Objective::Kill { born, .. },
+                ) = (quarry, &mut kill.quest.objective)
+                {
+                    born.clone_from(now);
+                }
             }
             return Vec::new();
         }
@@ -193,7 +253,11 @@ impl Instance {
             } else {
                 QuestRole::Lair
             };
-            kills.push(self.kill(dungeon, role, boss, chest, portals, cleared));
+            let mut kill = self.kill(dungeon, role, boss, chest, portals, cleared);
+            if !large {
+                kill.quest.traps = traps;
+            }
+            kills.push(kill);
         }
         // A lesser boss's chest is a lair's, of the dungeon's biome.
         if let Some(biome) = chest.chest_biome().filter(|_| large) {
@@ -229,13 +293,21 @@ impl Instance {
         };
         let target = quarry.born();
         let quests = crate::world_quests::WorldQuests::builtin();
+        let large = role == QuestRole::Boss;
         let (objective, quest_name) = match quarry.foe {
             Foe::Boss(kind, born) => {
                 let boss = self.content().data.mob(kind).prefab.clone();
-                let name = self.content().mob_name(kind, role == QuestRole::Boss);
-                let quest = quests.kill_name(&boss).map(str::to_owned);
-                let born = born.is_some();
-                (Objective::Kill { boss, name, born }, quest)
+                let name = self.content().mob_name(kind, large);
+                let row = quests.kill(large, &boss);
+                let quest = row.map(|row| row.quest.clone());
+                let adds = row.map(crate::world_quests::Kill::adds).unwrap_or_default();
+                let kill = Objective::Kill {
+                    boss,
+                    name,
+                    adds,
+                    born,
+                };
+                (kill, quest)
             }
             Foe::Skulls(name, waves) => match crate::invasions::colosseum_of(dungeon) {
                 Some(colosseum) => {
@@ -255,6 +327,7 @@ impl Instance {
             chest,
             record: dungeon.record_spot(),
             portals,
+            traps: Vec::new(),
             ended,
         };
         Kill { quest, target }
@@ -312,10 +385,10 @@ impl Instance {
     }
 
     /// The lesser bosses of the dungeon woken at `origin` that fell since its last look, and its
-    /// lesser spots whose Cursed Skulls ended, end their quests (module docs): each its chest at
-    /// its rewards point to every player present, then its end to its column's holders, and its
-    /// quest complete for each player in the dungeon (OBSERVED: a 15-character chat line,
-    /// `$Quest_Complete`'s length, in the frame of the lesser ends seen, as of the 3 lairs').
+    /// lesser spots whose Cursed Skulls ended, end their quests, rooms' (module docs): each its
+    /// quest complete for each player in the dungeon with a lair's clear's experience (OBSERVED
+    /// DW: `$Quest_Complete`, then 2,520 at level 12, a lair's), its chest at its rewards point to
+    /// every player present, then its end to its column's holders.
     pub(crate) fn end_lesser_quests(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(kills) = self.runs.quests.get(&origin) else {
             return Vec::new();
@@ -346,6 +419,14 @@ impl Instance {
             kill.target = None;
             let quest = kill.quest.clone();
             self.runs.ended.insert(quest.at);
+            let done = self.quest_completed(origin, quest.name.as_deref(), Some(ChestRole::Room));
+            let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
+            for out in done {
+                let session = out.to;
+                events.push(out);
+                let class = crate::dungeons::KitClass::Lair;
+                events.extend(self.sim.clear_experience(session, zone, class));
+            }
             let granted = quest.rewards();
             let chest = self.sim.ids.next();
             let entry = RunProp {
@@ -362,8 +443,6 @@ impl Instance {
                 granted,
             };
             events.extend(self.kill_told(&quest, &ended));
-            let chest = quest.chest.chest_role();
-            events.extend(self.quest_completed(origin, quest.name.as_deref(), chest));
         }
         events
     }

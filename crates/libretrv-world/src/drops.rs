@@ -204,8 +204,13 @@ pub(crate) fn of_chest(
             drawn,
             biome: at.biome,
         };
-        let piece = piece(content, def, (rarity, stars), from, seed.rotate_left(17))?;
-        Some((piece, rarity > drawn))
+        let mut piece = piece(content, def, (rarity, stars), from, seed.rotate_left(17))?;
+        let raised = rarity > drawn;
+        // A raised piece keeps its drawn rarity for its 0x62 f17 (OBSERVED, gap-2-9 §7).
+        if let (true, ItemData::Gear(gear)) = (raised, &mut piece.data) {
+            gear.base_rarity = Some(drawn);
+        }
+        Some((piece, raised))
     });
     made.collect()
 }

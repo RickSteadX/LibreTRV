@@ -255,8 +255,8 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
         );
         assert!(matches!(events[2], WorldEvent::InventoryChanged { .. }));
     }
-    // The cubes go to both players when their flight is over; Alice's notice a second after the
-    // first item, the two stacks of one item as one entry.
+    // The cubes go to both players when their flight is over; Alice's notice at her cadence's
+    // next tick (the hub's), the two stacks of one item as one entry.
     assert!(t.registry.tick(now).iter().all(|out| !matches!(
         out.event,
         WorldEvent::LootGone { .. } | WorldEvent::LootNoticed { .. }
@@ -277,7 +277,7 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
     assert_eq!(gone, 4);
     let noticed: Vec<(SessionId, Vec<_>)> = t
         .registry
-        .tick(now + Duration::from_secs(1))
+        .tick(now + crate::common::tuning().loot.notice_every)
         .into_iter()
         .filter_map(|out| match out.event {
             WorldEvent::LootNoticed { items } => Some((out.to, items)),
@@ -498,7 +498,7 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
     );
     let noticed: Vec<Vec<(String, u32, bool)>> = t
         .registry
-        .tick(now + Duration::from_secs(2))
+        .tick(now + crate::common::tuning().loot.notice_every)
         .into_iter()
         .filter_map(|out| match out.event {
             WorldEvent::LootNoticed { items } => Some(items),

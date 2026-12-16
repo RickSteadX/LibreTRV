@@ -167,19 +167,17 @@ impl TaggedTable {
     }
 }
 
-/// The piñatas' loot: a broken piñata's thrower and up to `others` of the other
-/// players within `nearby` blocks of it each roll the `anyone` rows of its creature's first tag the
-/// rule names, the thrower its `thrower` rows too, a throw of an item the tag does not list being
-/// cancelled. Each row is its own roll: its `p` a percent chance, then its item, piece or one row
-/// of its table by weight, of the drawn row's `n`, else the roll's, else one.
+/// The piñatas' loot: up to `others` of the other players within its creature's 0x4E f19
+/// (loot.yaml's `near.reach` for one with none) and a broken piñata's thrower each roll the
+/// `anyone` rows of its creature's first tag the rule names, the thrower its `thrower` rows too, a
+/// throw of an item the tag does not list being cancelled. Each row is its own roll: its `p` a percent chance, then its item,
+/// piece or one row of its table by weight, of the drawn row's `n`, else the roll's, else one.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinataRule {
     /// The rule's source.
     pub src: Source,
-    /// How near the other players stand, in blocks.
-    pub nearby: f32,
-    /// How many of them roll.
+    /// How many of the other players roll.
     pub others: usize,
     /// Each tag's rolls.
     pub tags: BTreeMap<String, PinataRolls>,
@@ -204,13 +202,17 @@ pub struct PinataRolls {
     pub hatted: Vec<Row>,
 }
 
-/// A piñata born of a throw: its thrower, its creature's tag ([`LootboxBook::pinata_tag`]) and
-/// whether the creature also carries the tag's `_hat` ([`PinataRolls::hatted`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A piñata born of a throw: its thrower, its creature's tag ([`LootboxBook::pinata_tag`]),
+/// whether the creature also carries the tag's `_hat` ([`PinataRolls::hatted`]) and how near the
+/// other players stand to roll, its creature's 0x4E f19 (FACT 45 on `npc/pinata_prestige`;
+/// INFERRED pinatas §5.2, loot at 20 to 30 blocks, none at 48), loot.yaml's `near.reach` for one
+/// with no 0x4E.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pinata {
     pub(crate) thrower: SessionId,
     pub(crate) tag: String,
     pub(crate) hatted: bool,
+    pub(crate) reach: Option<f32>,
 }
 
 /// The ring boxes' rings: a box whose use spawns an entity of the tag
@@ -428,6 +430,10 @@ pub struct Row {
     /// Its source, when not its table's.
     #[serde(default)]
     pub src: Option<Source>,
+    /// A roll's row only ([`PinataRule`], [`LootboxData::rolls`]): what it gives falls as stacks
+    /// of one (OBSERVED pinatas §6.3: the Primal Paragon thrower's "2 Mount" as two cubes of 1).
+    #[serde(default)]
+    pub apart: bool,
 }
 
 impl Row {
@@ -880,13 +886,16 @@ impl LootboxBook {
         rolls.is_some_and(|rolls| rolls.items.iter().any(|i| i.eq_ignore_ascii_case(item)))
     }
 
-    /// The players near a piñata that roll, besides its thrower, and how near ([`PinataRule`]).
-    pub(crate) fn pinata_reach(&self) -> (usize, f32) {
-        (self.data.pinatas.others, self.data.pinatas.nearby)
+    /// How many players near a piñata roll besides its thrower ([`PinataRule`]).
+    pub(crate) fn pinata_others(&self) -> usize {
+        self.data.pinatas.others
     }
 
     /// What one player of `pinata` rolls with `seed` ([`PinataRule`]): its tag's anyone rows,
-    /// its hatted rows for a hatted one, and its `thrower`'s rows for its thrower.
+    /// its hatted rows for a hatted one, and its `thrower`'s rows for its thrower. A list's rows
+    /// through its last sure one (`p` 100) roll first, the anyone list's then the thrower's, then
+    /// the rest alike (OBSERVED pinatas §5.2, 118 of 118: an egg, the anyone common, the thrower
+    /// common, then the others).
     pub(crate) fn roll_pinata(
         &self,
         content: &WorldContent,
@@ -897,9 +906,17 @@ impl LootboxBook {
         let Some(rolls) = self.data.pinatas.tags.get(&pinata.tag) else {
             return Drawn::default();
         };
-        let own = rolls.thrower.iter().filter(|_| thrower);
-        let hatted = rolls.hatted.iter().filter(|_| pinata.hatted);
-        let rows = rolls.anyone.iter().chain(hatted).chain(own);
+        let own: &[Row] = if thrower { &rolls.thrower } else { &[] };
+        let hatted: &[Row] = if pinata.hatted { &rolls.hatted } else { &[] };
+        let lead =
+            |rows: &[Row]| (rows.iter().rposition(|row| row.p >= 100.0)).map_or(0, |at| at + 1);
+        let (anyone, own) = (
+            rolls.anyone.split_at(lead(&rolls.anyone)),
+            own.split_at(lead(own)),
+        );
+        let rows = (anyone.0.iter().chain(own.0))
+            .chain(anyone.1.iter().chain(hatted))
+            .chain(own.1);
         Drawn {
             items: self.rolled(content, rows, None, seed),
             ..Drawn::default()
@@ -953,7 +970,13 @@ impl LootboxBook {
             }
             let amount = |_: &ItemDef| roll.n.unwrap_or([1, 1]);
             let values = seed.rotate_left(17).wrapping_add(turn);
-            items.extend(self.given(content, row, &amount, opener, &mut dice, values));
+            match self.given(content, row, &amount, opener, &mut dice, values) {
+                Some(stack) if roll.apart => {
+                    let one = ItemStack { count: 1, ..stack };
+                    items.extend(std::iter::repeat_n(one, stack.count as usize));
+                }
+                given => items.extend(given),
+            }
         }
         items
     }

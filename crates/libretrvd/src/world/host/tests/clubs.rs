@@ -2424,15 +2424,15 @@ fn a_t2_markets_merchants_sell_their_offers_to_a_member() {
     f.host.purchase(&mut f.store, SessionId(MEMBER), 0, 1);
     let bought = drain(&mut to_member);
     assert_eq!(
-        bought.last(),
-        Some(&protocol::purchase_completed(own, 1, true))
+        bought.first(),
+        Some(&protocol::purchase_completed_official(own, 1))
     );
     (f.host).world_interaction(&mut f.store, SessionId(MEMBER), subject(flasks), 8);
     f.host.purchase(&mut f.store, SessionId(MEMBER), 0, 0);
     let bought = drain(&mut to_member);
     assert_eq!(
-        bought.last(),
-        Some(&protocol::purchase_completed(own, 0, true))
+        bought.first(),
+        Some(&protocol::purchase_completed_official(own, 0))
     );
     let inventory = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
     let held = [ADVENTURINE, GEM_BOX, FLUX, HUB_OFFER].map(|path| inventory.count_of(path));

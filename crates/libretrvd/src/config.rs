@@ -554,9 +554,18 @@ pub struct WorldConfig {
     #[serde(default = "default_on")]
     pub geode_caves: bool,
     /// Whether the atlas's Shores of the Everdark items (levels 11 and 12) lead into the Everdark
-    /// (data/everdark.yaml): on, the default; off, their joins are refused.
+    /// (data/adventure2/everdark.yaml): on, the default; off, their joins are refused.
     #[serde(default = "default_on")]
     pub everdark: bool,
+    /// Whether the atlas's Drowned World items (levels 6 to 15) and its placed portals lead into
+    /// the Drowned World (data/adventure2/drowned.yaml): off, the default, until its ground is
+    /// built; off, their joins are refused.
+    #[serde(default)]
+    pub drowned: bool,
+    /// Whether the atlas's Cursed Skylands items (levels 8 to 15) and its placed portals lead into
+    /// the Cursed Skylands (data/adventure2/skylands.yaml, once built in): off, the default.
+    #[serde(default)]
+    pub skylands: bool,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]

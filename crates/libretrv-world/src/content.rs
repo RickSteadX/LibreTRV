@@ -1055,7 +1055,7 @@ fn world_prefabs(
         Prop::Offer,
     ]);
     let floors = crate::tower::TowerData::builtin().floors.iter();
-    let colosseum = &crate::worlds::Everdark::builtin().colosseum;
+    let colosseum = crate::worlds::adventure2::colosseum().into_iter();
     // The piñatas the auto-use items' picks birth (`crate::adventures::Bonus::spawns`).
     let picks = &crate::adventures::AdventuresData::builtin().bonus;
     data.roster()
@@ -1063,8 +1063,10 @@ fn world_prefabs(
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
         .chain(floors.flat_map(|floor| floor.loot.clone()))
-        .chain(colosseum.lock.iter().map(|key| key.loot.clone()))
-        .chain([colosseum.explosion.clone()])
+        .chain(colosseum.flat_map(|colosseum| {
+            let loot = colosseum.lock.iter().map(|key| key.loot.clone());
+            loot.chain([colosseum.explosion.clone()])
+        }))
         .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
         .chain(crate::chests::CLUB_CHESTS.map(str::to_owned))
         .chain(

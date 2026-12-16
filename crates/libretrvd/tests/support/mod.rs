@@ -170,6 +170,8 @@ pub struct Options {
     pub geode_caves: bool,
     /// The Everdark's switch (`world.everdark`); off by default.
     pub everdark: bool,
+    /// The Drowned World's switch (`world.drowned`); off by default.
+    pub drowned: bool,
     /// The caves' kits, as the dungeon archive gives them; none by default.
     pub cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     /// Who may log in and how; Glyph tickets when `None`.
@@ -208,6 +210,7 @@ impl Default for Options {
             geode_hub: None,
             geode_caves: false,
             everdark: false,
+            drowned: false,
             cave_kits: None,
             auth: None,
             minigame_archive: None,
@@ -239,6 +242,7 @@ struct Settings {
     geode_hub: Option<libretrvd::GeodeHub>,
     geode_caves: bool,
     everdark: bool,
+    drowned: bool,
     cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
     auth: Option<libretrvd::AuthSettings>,
     minigame_archive: Option<PathBuf>,
@@ -324,6 +328,7 @@ impl Harness {
                 geode_hub: options.geode_hub,
                 geode_caves: options.geode_caves,
                 everdark: options.everdark,
+                drowned: options.drowned,
                 cave_kits: options.cave_kits,
                 auth: options.auth,
                 minigame_archive: options.minigame_archive,
@@ -399,7 +404,9 @@ impl Harness {
             builder = builder.geode_hub(geode.clone());
         }
         builder = builder.geode_caves(settings.geode_caves);
-        builder = builder.everdark(settings.everdark);
+        builder = builder
+            .everdark(settings.everdark)
+            .drowned(settings.drowned);
         if let Some(kits) = &settings.cave_kits {
             builder = builder.cave_kits(Arc::clone(kits));
         }

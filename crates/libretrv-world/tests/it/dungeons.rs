@@ -773,7 +773,7 @@ fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
     use libretrv_world::dungeon_reach::DungeonReach;
     use libretrv_world::dungeon_runs::PortalPlan;
     use libretrv_world::dungeons::PlacedDungeon;
-    let colosseum = &libretrv_world::worlds::Everdark::builtin().colosseum.kit;
+    let colosseum = &libretrv_world::worlds::adventure2::colosseum().unwrap().kit;
     let files = Arc::new(FilePieces::new(KitLimits::DEFAULT));
     let data = KitData::builtin();
     let live: Vec<String> = data.events.keys().cloned().collect();

@@ -141,8 +141,8 @@ pub use cornerstones::{
     SIGN_COMPONENT, claim_effects, plot_spawn, ready_lights,
 };
 pub(crate) use cornerstones::{
-    HeldCornerstones, SlotAnswer, chunk_lit, cornerstones_body, owner_damage, owner_update,
-    plot_damage, plot_update, slot_answer,
+    HeldCornerstones, SlotAnswer, chunk_lit, cornerstones_body, lighting_enabled, owner_damage,
+    owner_update, plot_damage, plot_update, slot_answer,
 };
 pub use crafting::CRAFTING_COMPONENT;
 pub(crate) use crafting::{
@@ -238,8 +238,9 @@ pub use market::{
 };
 pub use merchants::npc_purchase_counts;
 pub(crate) use merchants::{
-    NPC_PURCHASES_FIELD, npc_purchases_update, npc_store_catalogs_update, npc_store_event,
-    purchase_completed,
+    NPC_PURCHASES_FIELD, STORE_IDLE, STORE_OPEN, npc_purchases_update, npc_store_catalogs_update,
+    npc_store_event, purchase_completed, purchase_completed_official, store_activation,
+    store_state,
 };
 pub use metrics::{METRICS_COMPONENT, SOULS_COMPONENT};
 pub(crate) use metrics::{metrics_body, metrics_delta, souls_body, souls_delta};

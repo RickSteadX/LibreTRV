@@ -22,6 +22,20 @@ pub const REGION: i32 = 1024;
 /// distances, module docs).
 pub const EXPLORE_REACH: f32 = 144.0;
 
+/// [`EXPLORE_REACH`] in an adventure2 world (notes/gems/build.md C24; ours, from the Drowned World's
+/// later zone states).
+pub const ADVENTURE2_REACH: f32 = 160.0;
+
+/// An adventure2 world's first reveal: the cells whose offset from the player's cell has
+/// dx² + dz² at most this (OBSERVED, [`Explored::reveal_disc`]).
+pub const ENTRY_DISC: i32 = 5;
+
+/// The cell of the point `at`, in cells.
+fn cell_of(at: [f32; 3]) -> (i32, i32) {
+    let (px, pz) = (at[0].floor() as i32, at[2].floor() as i32);
+    (px.div_euclid(CELL), pz.div_euclid(CELL))
+}
+
 /// One region's cells: its corner's x and z, and the 256 bits of its cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -51,25 +65,45 @@ impl Explored {
     /// Marks the cells within [`EXPLORE_REACH`] of `at` as seen; returns each region that changed,
     /// whole.
     pub fn reveal(&mut self, at: [f32; 3]) -> Vec<Region> {
-        let (px, pz) = (at[0].floor() as i32, at[2].floor() as i32);
-        let cells = (EXPLORE_REACH as i32) / CELL + 1;
-        let (cx, cz) = (px.div_euclid(CELL), pz.div_euclid(CELL));
+        self.reveal_within(at, EXPLORE_REACH)
+    }
+
+    /// [`Explored::reveal`] with the reach `reach` ([`ADVENTURE2_REACH`] in an adventure2 world).
+    pub fn reveal_within(&mut self, at: [f32; 3], reach: f32) -> Vec<Region> {
+        let (cx, cz) = cell_of(at);
+        let cells = (reach as i32) / CELL + 1;
+        let near = (cx - cells..=cx + cells)
+            .flat_map(|gx| (cz - cells..=cz + cells).map(move |gz| [gx, gz]))
+            .filter(|&[gx, gz]| {
+                let centre = |g: i32| (g * CELL) as f32 + 32.0;
+                (centre(gx) - at[0]).hypot(centre(gz) - at[2]) <= reach
+            });
+        self.mark(near.collect())
+    }
+
+    /// An adventure2 world's first reveal at `at`: the cells within [`ENTRY_DISC`] of `at`'s cell,
+    /// counted in cells (OBSERVED, notes/water/travel-entry.md section 9: 21 cells, 2 of 2 entries).
+    pub fn reveal_disc(&mut self, at: [f32; 3]) -> Vec<Region> {
+        let (cx, cz) = cell_of(at);
+        let k = ENTRY_DISC.isqrt();
+        let disc = (-k..=k)
+            .flat_map(|dx| (-k..=k).map(move |dz| [dx, dz]))
+            .filter(|&[dx, dz]| dx * dx + dz * dz <= ENTRY_DISC)
+            .map(|[dx, dz]| [cx + dx, cz + dz]);
+        self.mark(disc.collect())
+    }
+
+    /// Marks `cells` (cell coordinates) as seen; returns each region that changed, whole.
+    fn mark(&mut self, cells: Vec<[i32; 2]>) -> Vec<Region> {
         let mut changed: Vec<[i32; 2]> = Vec::new();
-        for gx in cx - cells..=cx + cells {
-            for gz in cz - cells..=cz + cells {
-                let (x, z) = (gx * CELL, gz * CELL);
-                let (mx, mz) = (x as f32 + 32.0, z as f32 + 32.0);
-                if (mx - at[0]).hypot(mz - at[2]) > EXPLORE_REACH {
-                    continue;
-                }
-                let (origin, index) = bit_of(x, z);
-                let mask = self.regions.entry(origin).or_insert([0; 32]);
-                let bit = 1u8 << (index & 7);
-                if mask[index >> 3] & bit == 0 {
-                    mask[index >> 3] |= bit;
-                    if !changed.contains(&origin) {
-                        changed.push(origin);
-                    }
+        for [gx, gz] in cells {
+            let (origin, index) = bit_of(gx * CELL, gz * CELL);
+            let mask = self.regions.entry(origin).or_insert([0; 32]);
+            let bit = 1u8 << (index & 7);
+            if mask[index >> 3] & bit == 0 {
+                mask[index >> 3] |= bit;
+                if !changed.contains(&origin) {
+                    changed.push(origin);
                 }
             }
         }
@@ -143,5 +177,19 @@ mod tests {
             .sum();
         // Two discs of about π × (144 / 64)² cells each.
         assert!((25..=40).contains(&total), "{total}");
+    }
+
+    /// The Drowned World's first reveals (OBSERVED, notes/water/travel-entry.md section 9): 21
+    /// cells each, in four regions at conn 4's arrival and two at conn 6's.
+    #[test]
+    fn an_adventure2_entry_reveals_the_disc_around_the_arrival_cell() {
+        for (x, regions) in [(-1087.5, 4), (-1215.5, 2)] {
+            let mut seen = Explored::default();
+            let first = seen.reveal_disc([x, 128.5, -63.5]);
+            let count: u32 = (first.iter().flat_map(|region| region.mask))
+                .map(u8::count_ones)
+                .sum();
+            assert_eq!((count, first.len()), (21, regions), "{x}");
+        }
     }
 }

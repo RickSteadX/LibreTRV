@@ -129,6 +129,11 @@ pub struct GearData {
     /// Its own 0x100 field 10, its aura's collectable; `None` for its prefab's.
     #[serde(default)]
     pub aura: Option<String>,
+    /// The rarity it was drawn at before Magic Find raised it, 0x62 field 17 (OBSERVED DW: 3 of
+    /// 24 pieces, f17 below f9, water/gap-2-9 §7); `None` for a piece Magic Find did not raise,
+    /// and one stored before it was kept, which send `rarity` there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_rarity: Option<i64>,
 }
 
 /// The value a level added to a roll of gear stored before the official form: a tenth of its
@@ -144,6 +149,16 @@ impl ItemData {
             Self::Gear(gear) => Some(gear.rarity),
             Self::Gem(gem) => gem.rarity,
             Self::Plain | Self::Fish(_) | Self::Reliquary(_) | Self::Upgraded(_) => None,
+        }
+    }
+
+    /// Its rarity before Magic Find, 0x62 field 17: a raised piece's drawn rarity
+    /// ([`GearData::base_rarity`]); `None` for one its own rarity is.
+    #[must_use]
+    pub fn base_rarity(&self) -> Option<i64> {
+        match self {
+            Self::Gear(gear) => gear.base_rarity,
+            _ => None,
         }
     }
 

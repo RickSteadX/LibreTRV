@@ -13,7 +13,10 @@
 //!
 //! The client's borders are not the straight Voronoi edges but wavy lines: it warps every cell's
 //! outline ([`warp`]). [`ZoneLayout::warped_cell_at`] gives the cell whose warped outline holds a
-//! position, which is what the client shows there; [`ZoneLayout::cell_at`] the straight one.
+//! position, which is what the client shows there; [`ZoneLayout::cell_at`] the straight one. The
+//! client tests a block column at its corner; trvd tests the prime worlds' and the Sky Realm's
+//! at its centre, the adventure2 files' as they say ([`ZoneTest`], [`ZoneLayout::column_hex`]).
+//! Within its zone a hex takes the main ground or an alternate ([`ground_slot`], [`ZoneOf`]).
 
 mod hex;
 mod rng;
@@ -133,6 +136,59 @@ pub enum CellSeeds {
     Float,
 }
 
+/// Where a block column's zone is tested ([`ZoneLayout::column_hex`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZoneTest {
+    /// At its centre (x + 0.5, z + 0.5): trvd's test of the prime worlds and the Sky Realm (ours,
+    /// their goldens' until a re-baseline).
+    #[default]
+    Centre,
+    /// At its corner (x, z), as the client tests it (FACT, the layout port: the block corner;
+    /// OBSERVED, the corner labels agree with the ground's family on 99.55 % of the border columns
+    /// against 91.38 % at the centre, notes/sky/gap-1-4.md section 1).
+    Corner,
+}
+
+/// Which of its zone's grounds a hex takes ([`ground_slot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// The zone's own biome.
+    Main,
+    /// The zone's f20 entry of this index.
+    Alternate(usize),
+}
+
+/// The ground slot of `hex` in a zone of `f21` with `alternates` f20 entries (FACT
+/// `FUN_140946b00`): with f21 2, a hex whose q and r are both odd takes an f20 entry, drawn by
+/// xorshift128 from 12345 r + 1103515245 q (the draw INFERRED as the ring draw's range; with one
+/// entry no draw counts); every other hex the main ground.
+#[must_use]
+pub fn ground_slot(hex: Hex, f21: i32, alternates: usize) -> Slot {
+    let odd = |v: i32| v.rem_euclid(2) == 1;
+    if f21 != 2 || alternates == 0 || !odd(hex.q) || !odd(hex.r) {
+        return Slot::Main;
+    }
+    let w = (hex.r as u32)
+        .wrapping_mul(RING_SEED[0])
+        .wrapping_add((hex.q as u32).wrapping_mul(RING_SEED[1]));
+    // Fewer than 2^31 alternates: the conversions are exact.
+    Slot::Alternate(XorShift128::new(w).range(0, alternates as i32) as usize)
+}
+
+/// A hex's zone and its ground there (`crate::worlds::Recipe::zone_of_hex`): its zone (`host`),
+/// the ground it takes, and whether that is the zone's alternate ([`ground_slot`]). At a border
+/// an alternate is its own zone: the margin's identity is (`host`, `alt`) (notes/sky/plan.md U1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneOf {
+    /// The zone's index.
+    pub host: usize,
+    /// The ground: the alternate's biome, else the zone's.
+    pub ground: crate::worlds::Biome,
+    /// Whether the hex takes an alternate.
+    pub alt: bool,
+}
+
 /// What the layout reads of a world: the scenario's numbers and zones and the world definition's
 /// cell-seed mode. The seed comes separately ([`ZoneLayout::new`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -150,6 +206,8 @@ pub struct ScenarioSpec {
     pub cell_seeds: CellSeeds,
     /// The zones, in the scenario's order (scenario f2).
     pub zones: Vec<ZoneRule>,
+    /// Where a block column's zone is tested (trvd's, not the wire's).
+    pub zone_test: ZoneTest,
 }
 
 /// The hex grid: the seed, the size and the jitter (`FUN_140951580` and its setters).
@@ -230,6 +288,7 @@ pub struct ZoneLayout {
     zones: Vec<ZoneRule>,
     ring_random: bool,
     noise_scale: [f32; 2],
+    zone_test: ZoneTest,
     /// The outermost ring: the largest `b` of the ring zones (`FUN_140947f30`).
     outer_ring: i32,
     /// The hexes the scattered zones drew, to the index of their zone.
@@ -253,6 +312,7 @@ impl ZoneLayout {
             zones: spec.zones.clone(),
             ring_random: spec.ring_random,
             noise_scale: spec.noise_scale,
+            zone_test: spec.zone_test,
             outer_ring: outer_ring(&spec.zones),
             scattered: scatter(&spec.zones, seed),
             outlines: Arc::default(),
@@ -336,6 +396,24 @@ impl ZoneLayout {
         (around.hexes.into_iter())
             .find(|&hex| self.outline(hex).holds(x, z))
             .unwrap_or(straight)
+    }
+
+    /// The point the zone of the block column (x, z) is tested at: its corner or its centre, as
+    /// the layout's [`ZoneTest`] says.
+    #[must_use]
+    pub fn column_point(&self, x: i32, z: i32) -> [f32; 2] {
+        match self.zone_test {
+            ZoneTest::Centre => [x as f32 + 0.5, z as f32 + 0.5],
+            ZoneTest::Corner => [x as f32, z as f32],
+        }
+    }
+
+    /// The hex of the block column (x, z), its borders warped: [`ZoneLayout::warped_cell_at`] of
+    /// its [`ZoneLayout::column_point`].
+    #[must_use]
+    pub fn column_hex(&self, x: i32, z: i32) -> Hex {
+        let [px, pz] = self.column_point(x, z);
+        self.warped_cell_at(px, pz)
     }
 
     /// The index of the zone at the position (x, z) as the client shows it: the zone of

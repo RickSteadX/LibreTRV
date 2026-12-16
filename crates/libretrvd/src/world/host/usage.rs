@@ -44,6 +44,7 @@ impl WorldHost {
         }
         let role = match role {
             ChestRole::Lair => "lair",
+            ChestRole::Room => "room",
             ChestRole::Large => "large",
             ChestRole::Recipe => "recipe",
             ChestRole::QuestChest => "quest_chest",

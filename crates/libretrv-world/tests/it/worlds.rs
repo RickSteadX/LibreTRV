@@ -476,3 +476,85 @@ pub(crate) fn template() -> libretrv_world::ShellTemplate {
     let data = libretrv_world::ColumnData::from_kiwi([0, 0], &column, &[], None, false).unwrap();
     libretrv_world::ShellTemplate::from_shells(&[data.shell()])
 }
+
+/// U4 (notes/sky/plan.md): in a synthetic two-start adventure2 world a player joining in the first
+/// slot arrives at the spawn, one joining in the next slot at the second start's arrival column,
+/// and each comes back after a death at its own arrival raised by the file's `respawn_plus`.
+#[test]
+fn an_adventure2_world_picks_each_players_start_by_its_age_and_respawns_it_there() {
+    use libretrv_world::worlds::adventure2::{Adventure2, WorldKey};
+    use libretrv_world::{AdventureGround, ColumnSet, ColumnTerrain, Position, WorldEvent};
+    use std::time::{Duration, Instant};
+    let text = include_str!("../fixtures/adventure2.yaml");
+    let file = Adventure2::parse("synthetic", text, &Biome::EVERDARK).unwrap();
+    let key = WorldKey::of_file(Box::leak(Box::new(file)));
+    let made = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), 7);
+    let content = content();
+    let flat = flat_worlds(&content.blocks);
+    let blocks = content.blocks.clone();
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        if spec.tier.is_some() {
+            let ground = AdventureGround::new(made, template())?;
+            let spawn = ground.spawn_column();
+            let origin = libretrv_world::column_origin(spawn[0], spawn[1]);
+            let set = ColumnSet::adventure(ground, [origin])?;
+            setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+        }
+        Ok(setup)
+    });
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let world = (t.registry)
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .unwrap();
+    let t0 = Instant::now();
+    let join = |t: &mut Harness, session: u64, at: Instant| {
+        t.registry.tick(at);
+        let seed = PlayerSeed::new(t.account(&format!("p{session}")));
+        (t.registry
+            .join(&mut t.store, world, SessionId(session), seed))
+        .unwrap();
+        t.instance(world)
+            .player(SessionId(session))
+            .unwrap()
+            .position
+    };
+    let first = join(&mut t, 1, t0);
+    let second = join(&mut t, 2, t0 + Duration::from_secs(211));
+    let instance = t.instance(world);
+    assert_eq!(first, instance.spawn());
+    let recipe = made.recipe().unwrap();
+    let [x, z] = recipe.arrival_of(made.seed, 1).map(|v| v.floor() as i32);
+    assert_eq!([second.x, second.z], [x as f32 + 0.5, z as f32 + 0.5]);
+    assert_ne!(first, second);
+    let raised = |at: Position| Position::new(at.x, at.y + 0.1, at.z);
+    for (session, own) in [(1, first), (2, second)] {
+        assert_eq!(instance.arrival_of(SessionId(session)), Some(raised(own)));
+    }
+    // Both die and come back; each at its own start.
+    let mut now = t0 + Duration::from_secs(300);
+    let mut back = std::collections::BTreeMap::new();
+    for session in [1, 2] {
+        t.registry.kill_player(SessionId(session), now).unwrap();
+    }
+    for _ in 0..60 {
+        now += Duration::from_millis(500);
+        let mut events = t.registry.tick(now);
+        for session in [1, 2] {
+            events.extend(
+                t.registry
+                    .respawn(SessionId(session), now)
+                    .unwrap_or_default(),
+            );
+        }
+        for outgoing in events {
+            if let WorldEvent::PlayerRespawned { entity, spawn, .. } = outgoing.event {
+                back.insert(entity, spawn);
+            }
+        }
+    }
+    let instance = t.instance(world);
+    let entity = |session| instance.player(SessionId(session)).unwrap().entity;
+    assert_eq!(back.get(&entity(1)), Some(&raised(first)));
+    assert_eq!(back.get(&entity(2)), Some(&raised(second)));
+}

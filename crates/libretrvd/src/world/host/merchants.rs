@@ -71,11 +71,14 @@
 //! (FACT `FUN_1406fe400`), and the past periods' keys are dropped from the counts at the next
 //! purchase. Then the price goes and the item comes in one
 //! change of the bag, its count (+1 a purchase, FACT `FUN_1407bee10`) kept per account
-//! ([`NPC_PURCHASES_KEY`]) in the same step; one frame tells the containers, 0xA6 f15 and
-//! `OnPurchaseCompleted (offer, true)` (the order ours). An offer with no key (f6 and f11 empty,
-//! OBSERVED on the Radiant Sovereign merchant's 8 plain ones) has no limit and is not counted
-//! (ours), so its frame carries no f15. A refusal gets `OnPurchaseCompleted
-//! (offer, false)` alone, so the window never stays pending.
+//! ([`NPC_PURCHASES_KEY`]) in the same step; one frame tells `OnPurchaseCompleted (offer, true)`,
+//! then the containers, then 0xA6 f15 (OBSERVED wg: the answer, then one own update of the bag
+//! and the materials alone, for unkeyed offers; f15 last ours). An offer with no key (f6 and f11
+//! empty, OBSERVED on the Radiant Sovereign merchant's 8 plain ones and the trader ships') has no
+//! limit and is not counted (ours), so its frame carries no f15, and its true is written 2 as the
+//! official server's ([`protocol::purchase_completed_official`]); a keyed one's stays 1, as no
+//! capture holds the answer to one (the hub goldens hold no purchase). A refusal gets
+//! `OnPurchaseCompleted (offer, false)` alone, so the window never stays pending.
 //!
 //! A currency offer sells through the store ([`WorldHost::npc_sale`]): a product of an
 //! NPC_STORE_* book (data/store.yaml) sells only while a merchant trvd serves is open with an
@@ -83,10 +86,16 @@
 //! 0xA6 f15; its `Purchase`, if one follows, is answered `true` with nothing more (ours).
 //!
 //! The hub entry's spawns hold the capture's keys. Once a player's client has loaded, and at each
-//! daily reset, its hub's served stores get their catalogs with this period's keys and
-//! `OnDailyReset` ([`store_reset_frame`]); a placed store gets `OnDailyReset` after its spawn;
-//! and when an event an offer names starts or ends, its store gets `OnEventStarted` or
-//! `OnEventEnded` ([`WorldHost::follow_store_clock`]).
+//! daily reset, its hub's served stores get `OnDailyReset` and their catalogs with this period's
+//! keys ([`store_reset_frame`]); a placed store its reset once a player, with its spawn or at the
+//! entry ([`WorldHost::store_shown`]); and when an event an offer names starts or ends, its store
+//! gets `OnEventStarted` or `OnEventEnded` ([`WorldHost::follow_store_clock`]).
+//!
+//! A placed store NPC's spawn is followed in its frame by its activation
+//! ([`protocol::store_activation`]). A begin on a wandering one (the `wanderer` brain) holds it
+//! still (`libretrv_world::npcs`) and its 0x21A goes to `idleimmobile` on the next tick;
+//! `NotifyFinished` or another begin sets `idlewander` again, and the leave lets it turn
+//! (OBSERVED wg; only the opener is told, the others UNKNOWN).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -94,7 +103,8 @@ use std::sync::LazyLock;
 use libretrv_content::tables::{Material, Param, RecipeItem, Requirement};
 use libretrv_entity::{Delta, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
 use libretrv_store::Store;
-use libretrv_world::{EntityId, ItemStack, SessionId};
+use libretrv_world::npcs::WANDERER;
+use libretrv_world::{EntityId, ItemStack, ObjectView, SessionId};
 use serde::Deserialize;
 use tracing::{debug, info, trace, warn};
 
@@ -310,14 +320,18 @@ fn drop_past_periods(counts: &mut BTreeMap<String, i64>, now: i64) {
 }
 
 /// The catalogs of `placed` at `now` as its spawn's 0x218 s1 f0 holds them, field for field as
-/// the official spawn's (data/merchants.yaml).
-fn placed_catalogs(placed: &Placed, now: i64) -> Vec<Obj> {
+/// the official spawn's (data/merchants.yaml): after its reset, each keyed offer's f11 its key and
+/// the limits under the reset keys too; `fresh`, before it, every f11 empty and the limits under
+/// the offers' own keys alone (OBSERVED wg, the Pinzo store's spawn; the hub-world golden's
+/// pentapod).
+fn placed_catalogs(placed: &Placed, now: i64, fresh: bool) -> Vec<Obj> {
     let text = |text: &str| Val::Str(text.to_owned());
     let catalog = |catalog: &PlacedCatalog| {
         let mut limits = BTreeMap::new();
         let mut offers = Vec::new();
         for offer in &catalog.offers {
             let reset_key = offer.reset.map(|reset| reset_key(&offer.key, reset, now));
+            let reset_key = reset_key.filter(|_| !fresh);
             if let Some(limit) = offer.limit {
                 let entry = Val::Obj(Obj::new().with(0, Val::Int(limit)));
                 limits.insert(offer.key.clone(), entry.clone());
@@ -327,6 +341,7 @@ fn placed_catalogs(placed: &Placed, now: i64) -> Vec<Obj> {
             }
             let reset = offer.reset.map_or(0, |reset| reset as i64);
             let counted = reset_key.unwrap_or_else(|| offer.key.clone());
+            let counted = if fresh { String::new() } else { counted };
             let empty = Val::Str(String::new());
             let fields = Obj::new()
                 .with(0, text(&offer.item))
@@ -381,17 +396,17 @@ fn requirement(requires: Option<&StatRequirement>) -> Val {
 }
 
 /// The catalogs of the placed store `prefab` standing in `cell` at `now` (Unix ms) as its spawn's
-/// 0x218 s1 f0 holds them: its data/merchants.yaml row's ([`placed_catalogs`]), one of them by
-/// the cell for a row marked `one` (ours: an FNV digest of the cell), else its hub spawn's in
-/// `hub` with this period's keys ([`renew_keys`]); `None` for neither.
+/// 0x218 s1 f0 holds them: its data/merchants.yaml row's ([`placed_catalogs`], `fresh` before its
+/// reset), one of them by the cell for a row marked `one` (ours: an FNV digest of the cell), else
+/// its hub spawn's in `hub` with this period's keys ([`renew_keys`]); `None` for neither.
 fn placed_store_catalogs(
     prefab: &str,
     cell: [i32; 3],
     hub: &HubStores,
-    now: i64,
+    (now, fresh): (i64, bool),
 ) -> Option<Vec<Val>> {
     if let Some(row) = placed(prefab) {
-        let mut catalogs = placed_catalogs(row, now);
+        let mut catalogs = placed_catalogs(row, now, fresh);
         if row.one && !catalogs.is_empty() {
             let bytes = cell.into_iter().flat_map(i32::to_le_bytes);
             let digest = bytes.fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
@@ -407,15 +422,16 @@ fn placed_store_catalogs(
 }
 
 /// The 0x218 of the placed store `prefab` standing in `cell` over its prefab's, its catalogs at
-/// `now` (Unix ms) in s1 f0 ([`placed_store_catalogs`], `hub` the hub entries'), framed as an
-/// update's component for its form-A spawn; `None` for a prefab trvd has no catalogs for.
+/// `now` (Unix ms) in s1 f0 ([`placed_store_catalogs`], `hub` the hub entries', `fresh` before its
+/// reset to the player), framed as an update's component for its form-A spawn; `None` for a
+/// prefab trvd has no catalogs for.
 pub(super) fn placed_store_component(
     prefab: &str,
     cell: [i32; 3],
     hub: &HubStores,
-    now: i64,
+    (now, fresh): (i64, bool),
 ) -> Option<Vec<u8>> {
-    let catalogs = Val::List(placed_store_catalogs(prefab, cell, hub, now)?);
+    let catalogs = Val::List(placed_store_catalogs(prefab, cell, hub, (now, fresh))?);
     let mut store = Delta::new(NPC_STORE_COMPONENT).ok()?;
     if let Err(error) = store.set_in(1, 0, catalogs) {
         warn!(prefab, %error, "a placed store's catalogs do not fit its component");
@@ -745,14 +761,14 @@ impl WorldHost {
                 return None;
             }
             let cell = object.cell.to_array();
-            let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), now)?;
+            let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), (now, false))?;
             return Some(parsed(&catalogs));
         }
         // A delve's armor forge, as a placed one (`delves`).
         let device = i64::try_from(merchant).ok();
         if let Some((prefab, cell)) = device.and_then(|id| self.hosted_device(session, id)) {
             placed(&prefab)?;
-            let catalogs = placed_store_catalogs(&prefab, cell, self.hub_stores(), now)?;
+            let catalogs = placed_store_catalogs(&prefab, cell, self.hub_stores(), (now, false))?;
             return Some(parsed(&catalogs));
         }
         let spawn = self.entry_spawn(session, merchant)?;
@@ -781,7 +797,7 @@ impl WorldHost {
     ) -> Option<RawMessage> {
         placed(prefab)?;
         let now = self.registry.wall_ms(std::time::Instant::now());
-        let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), now)?;
+        let catalogs = placed_store_catalogs(prefab, cell, self.hub_stores(), (now, false))?;
         protocol::npc_store_catalogs_update(entity, catalogs)
             .inspect_err(|error| warn!(%error, entity, "a store's catalogs update did not build"))
             .ok()
@@ -847,18 +863,53 @@ impl WorldHost {
         Some(subject)
     }
 
-    /// Remembers `merchant` as the store `session`'s player has open (module docs).
+    /// Remembers `merchant` as the store `session`'s player has open, closing the one it had
+    /// open before; a wandering store stands still for it (module docs).
     pub(super) fn open_merchant(&mut self, session: SessionId, merchant: u64) {
-        if let Some(member) = self.members.get_mut(&session) {
-            member.merchant = Some(EntityId(merchant));
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let before = member.merchant.replace(EntityId(merchant));
+        if let Some(before) = before.filter(|before| before.0 != merchant) {
+            self.merchant_closed(session, before);
+        }
+        self.merchant_state(session, EntityId(merchant), true);
+    }
+
+    /// `session`'s player's `NotifyFinished ()`: its store closes, a wandering one wanders again.
+    pub(crate) fn close_merchant(&mut self, session: SessionId) {
+        let member = self.members.get_mut(&session);
+        if let Some(merchant) = member.and_then(|member| member.merchant.take()) {
+            self.merchant_closed(session, merchant);
         }
     }
 
-    /// `session`'s player's `NotifyFinished ()`: its store closes.
-    pub(crate) fn close_merchant(&mut self, session: SessionId) {
-        if let Some(member) = self.members.get_mut(&session) {
-            member.merchant = None;
+    fn merchant_closed(&mut self, session: SessionId, merchant: EntityId) {
+        self.merchant_state(session, merchant, false);
+    }
+
+    /// A wandering store `merchant` of `session`'s player's world opened (`open`) or closed: held
+    /// still or let turn (`libretrv_world::npcs`), and its state told the player on the next tick
+    /// ([`WorldHost::follow_store_clock`]); nothing for another store.
+    fn merchant_state(&mut self, session: SessionId, merchant: EntityId, open: bool) {
+        let world = self.registry.world_of(session);
+        let instance = world.and_then(|world| self.registry.instance(world));
+        let walks = instance.is_some_and(|instance| {
+            let mut objects = instance.objects();
+            let object = objects.find(|object| object.entity == Some(merchant));
+            let brains = &self.registry.content().npc_brains;
+            object.and_then(|object| brains.brain(&object.path)) == Some(WANDERER)
+        });
+        if !walks {
+            return;
         }
+        self.registry.hold_merchant(session, merchant, open);
+        let state = if open {
+            protocol::STORE_OPEN
+        } else {
+            protocol::STORE_IDLE
+        };
+        self.store_clock.due.push((session, merchant.0, state));
     }
 
     /// `session`'s player's `Purchase (catalog, offer)` (module docs).
@@ -889,11 +940,15 @@ impl WorldHost {
         // A currency offer was paid and counted at the store's purchase of its product
         // (`WorldHost::npc_sale`); its `Purchase`, which the authority answers without charging
         // (FACT `FUN_140700140`, f15 non-zero), changes nothing more (ours).
+        let keyed = !offer.key.is_empty();
+        let done = if keyed {
+            protocol::purchase_completed(own, at, true)
+        } else {
+            protocol::purchase_completed_official(own, at)
+        };
         if offer.product.is_some() {
-            let done = protocol::purchase_completed(own, at, true);
             return self.deliver_frame(session, vec![done], Delivery::Reliable);
         }
-        let keyed = !offer.key.is_empty();
         let mut counts = member.npc_purchases.clone();
         drop_past_periods(
             &mut counts,
@@ -938,18 +993,16 @@ impl WorldHost {
         }
         let (item, paid) = (&offer.item, &offer.price);
         info!(account = %account, item, price = paid.prefab, cost = paid.count, key = offer.key, "an NPC store purchase");
-        // One frame: the containers, 0xA6 f15 (for a keyed offer), the answer.
+        // One frame: the answer, the containers, then 0xA6 f15 for a keyed offer.
         self.end_pass();
         self.pass = Some(BTreeMap::new());
+        self.deliver_frame(session, vec![done], Delivery::Reliable);
         self.route(held.events, None);
-        let mut frame = Vec::new();
         match keyed.then(|| protocol::npc_purchases_update(own, &counts)) {
-            Some(Ok(update)) => frame.push(update),
+            Some(Ok(update)) => self.deliver_frame(session, vec![update], Delivery::Reliable),
             Some(Err(error)) => warn!(%error, "the purchase counts' update could not be built"),
             None => {}
         }
-        frame.push(protocol::purchase_completed(own, at, true));
-        self.deliver_frame(session, frame, Delivery::Reliable);
         self.end_pass();
     }
 
@@ -1124,18 +1177,69 @@ impl WorldHost {
         entry.spawn_burst().filter(served).collect()
     }
 
-    /// Tells `session`'s player's served merchants' stores their reset once it is in play: each
-    /// one's catalogs with this period's keys where its spawn holds others, then `OnDailyReset`
-    /// ([`store_reset_frame`]).
+    /// Tells `session`'s player's served merchants' stores their reset once it is in play:
+    /// `OnDailyReset`, then each one's catalogs with this period's keys where its spawn holds
+    /// others ([`store_reset_frame`]); and the placed stores' held for its entry
+    /// ([`WorldHost::store_shown`]).
     pub(super) fn tell_stores(&mut self, session: SessionId) {
         let now = self.registry.wall_ms(std::time::Instant::now());
         let shown = self.shown_merchants(session).into_iter();
-        let frame: Vec<RawMessage> = shown
+        let mut frame: Vec<RawMessage> = shown
             .flat_map(|spawn| store_reset_frame(spawn, now))
             .collect();
+        self.store_clock.entered.insert(session);
+        let held = self.store_clock.held.remove(&session).unwrap_or_default();
+        for (entity, prefab, cell) in held {
+            frame.extend(placed_reset_frame(entity, &prefab, cell, now));
+        }
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
         }
+    }
+
+    /// Whether `to` was told the reset of the placed store `entity` ([`WorldHost::store_shown`]):
+    /// its spawn then carries this period's keys, before it the pre-reset form.
+    pub(super) fn store_reset_told(&self, to: SessionId, entity: Option<EntityId>) -> bool {
+        let told = self.store_clock.told.get(&to);
+        entity.is_some_and(|entity| told.is_some_and(|told| told.contains(&entity.0)))
+    }
+
+    /// What follows the spawn of the placed object `object` to `to` in its frame where it is a
+    /// store: a store NPC's activation ([`protocol::store_activation`]), then, the first time `to`
+    /// is shown it, `OnDailyReset` and the update of the keys its reset renews
+    /// ([`placed_reset_frame`]). A placeable store shown before `to`'s entry (its client's load)
+    /// is told its reset with the entry instead ([`WorldHost::tell_stores`]); a re-sent spawn gets
+    /// none (OBSERVED wg: one reset a store and player, 0 to 1.18 s after the spawn, the Pinzo's
+    /// event before its update; the start pad's forge with the entry, its merchant before it).
+    pub(super) fn store_shown(&mut self, to: SessionId, object: &ObjectView) -> Vec<RawMessage> {
+        let (Some(entity), prefab) = (object.entity, object.path.as_str()) else {
+            return Vec::new();
+        };
+        if placed(prefab).is_none() && self.hub_stores().get(prefab).is_none() {
+            return Vec::new();
+        }
+        let content = std::sync::Arc::clone(self.registry.content());
+        let brain = content.npc_brains.brain(prefab);
+        let slow = content.data.tuning().ai.walk_slow;
+        let activation = match brain {
+            Some(WANDERER) => Some(protocol::store_activation(entity.0, true, slow)),
+            Some("immobile") => Some(protocol::store_activation(entity.0, false, slow)),
+            _ => None,
+        };
+        let mut after: Vec<RawMessage> = activation.into_iter().collect();
+        let clock = &mut self.store_clock;
+        if !clock.told.entry(to).or_default().insert(entity.0) {
+            return after;
+        }
+        let cell = object.cell.to_array();
+        if clock.entered.contains(&to) || brain.is_some() {
+            let now = self.registry.wall_ms(std::time::Instant::now());
+            after.extend(placed_reset_frame(entity.0, prefab, cell, now));
+        } else {
+            let held = clock.held.entry(to).or_default();
+            held.push((entity.0, prefab.to_owned(), cell));
+        }
+        after
     }
 
     /// Follows the stores' clock at `now`, every [`STORE_LOOK`] at most: at each daily reset
@@ -1145,12 +1249,24 @@ impl WorldHost {
     /// names starts or ends, `OnEventStarted (name)` or `OnEventEnded (name)` on that store (FACT,
     /// `FUN_1406fded0`: once a store, for the first offer naming it). The first look only reads.
     pub(super) fn follow_store_clock(&mut self, now: std::time::Instant) {
+        // The wandering stores' states, a tick after their begins and ends (`merchant_state`).
+        for (session, store, state) in std::mem::take(&mut self.store_clock.due) {
+            if self.members.contains_key(&session) {
+                let told = protocol::store_state(store, state);
+                self.deliver_frame(session, vec![told], Delivery::Reliable);
+            }
+        }
         let wall = self.registry.wall_ms(now);
+        let members = &self.members;
         let clock = &mut self.store_clock;
         if clock.next_look.is_some_and(|next| wall < next) {
             return;
         }
         clock.next_look = Some(wall + STORE_LOOK);
+        let here = |session: &SessionId| members.contains_key(session);
+        clock.told.retain(|session, _| here(session));
+        clock.held.retain(|session, _| here(session));
+        clock.entered.retain(here);
         let next = libretrv_world::crafting::next_reset(Reset::Daily as i64, wall);
         let reset = clock.next_reset.is_some_and(|due| wall >= due);
         if reset || clock.next_reset.is_none() {
@@ -1217,7 +1333,8 @@ impl WorldHost {
 /// How often the stores' clock is looked at, in ms ([`WorldHost::follow_store_clock`]; ours).
 const STORE_LOOK: i64 = 10_000;
 
-/// What the stores' clock last saw ([`WorldHost::follow_store_clock`]).
+/// What the stores' clock last saw ([`WorldHost::follow_store_clock`]), and what each player was
+/// told of the placed stores ([`WorldHost::store_shown`]).
 #[derive(Debug, Default)]
 pub(crate) struct StoreClock {
     /// When it is looked at next (Unix ms); `None` before the first look.
@@ -1226,6 +1343,14 @@ pub(crate) struct StoreClock {
     next_reset: Option<i64>,
     /// The events the stores' offers name that were live; `None` before the first look.
     live: Option<BTreeSet<String>>,
+    /// The placed stores each player was told the reset of, or will be at its entry, by entity.
+    told: BTreeMap<SessionId, BTreeSet<u64>>,
+    /// The resets held for each player's entry: each store's entity, prefab and cell.
+    held: BTreeMap<SessionId, Vec<(u64, String, [i32; 3])>>,
+    /// The players whose client has loaded its world.
+    entered: BTreeSet<SessionId>,
+    /// The wandering stores' states the next tick tells: the player, the store and its state.
+    due: Vec<(SessionId, u64, i64)>,
 }
 
 /// The events the offers of `spawn`'s inline 0x218 name (f5).
@@ -1240,11 +1365,10 @@ fn offer_events_of(spawn: &wire::WorldSpawnEntity) -> BTreeSet<String> {
         .collect()
 }
 
-/// What tells the store of `spawn` its reset at `now`: an update of its 0x218 s1 f0, its catalogs
-/// with each keyed offer's f11 this period's key and the first catalog's limits holding it
-/// ([`refreshed_catalogs`]), when its spawn holds another; then `OnDailyReset ()` (OBSERVED tf:
-/// on every hub store 0 to 1.4 s after its spawn; ours the update before it, so the window counts
-/// by the keys the counts hold).
+/// What tells the store of `spawn` its reset at `now`: `OnDailyReset ()`, then an update of its
+/// 0x218 s1 f0, its catalogs with each keyed offer's f11 this period's key and the first catalog's
+/// limits holding it ([`refreshed_catalogs`]), when its spawn holds another (OBSERVED tf: on every
+/// hub store 0 to 1.4 s after its spawn; wg: the event before the update).
 fn store_reset_frame(spawn: &wire::WorldSpawnEntity, now: i64) -> Vec<RawMessage> {
     let Some(entity) = spawn.entity_id else {
         return Vec::new();
@@ -1255,7 +1379,7 @@ fn store_reset_frame(spawn: &wire::WorldSpawnEntity, now: i64) -> Vec<RawMessage
             .ok()
     });
     let reset = protocol::npc_store_event(entity, ON_DAILY_RESET, "");
-    update.into_iter().chain(std::iter::once(reset)).collect()
+    std::iter::once(reset).chain(update).collect()
 }
 
 /// The 0x218 s1 f0 of `spawn` with its keys renewed at `now` ([`renew_keys`]); `None` when no key
@@ -1322,18 +1446,22 @@ fn renew_keys(mut catalogs: Vec<Val>, now: i64) -> (Vec<Val>, bool) {
     (catalogs, changed)
 }
 
-/// The `OnDailyReset` of the placed store `prefab` of entity `entity` that goes after its spawn
-/// (OBSERVED na and aw: on the placed stores 0 to 1.4 s after their spawns), `hub` the hub
-/// entries' stores; `None` for another object.
-pub(super) fn placed_store_reset(
-    prefab: &str,
-    hub: &HubStores,
-    entity: Option<EntityId>,
-) -> Option<RawMessage> {
-    if placed(prefab).is_none() && hub.get(prefab).is_none() {
-        return None;
-    }
-    Some(protocol::npc_store_event(entity?.0, ON_DAILY_RESET, ""))
+/// What tells the placed store `prefab` of `entity` standing in `cell` its reset at `now`:
+/// `OnDailyReset ()`, then the update of its 0x218 s1 f0 after the reset where its keys differ
+/// from its spawn's pre-reset ones ([`placed_catalogs`]; OBSERVED wg: the Pinzo store's f11 and
+/// monthly limits; none for the merchants and the forge, whose keys were current).
+fn placed_reset_frame(entity: u64, prefab: &str, cell: [i32; 3], now: i64) -> Vec<RawMessage> {
+    let reset = protocol::npc_store_event(entity, ON_DAILY_RESET, "");
+    let hub = HubStores::default();
+    let fresh = placed_store_catalogs(prefab, cell, &hub, (now, true));
+    let renewed = placed_store_catalogs(prefab, cell, &hub, (now, false));
+    let update = renewed.filter(|renewed| Some(renewed) != fresh.as_ref());
+    let update = update.and_then(|catalogs| {
+        protocol::npc_store_catalogs_update(entity, catalogs)
+            .inspect_err(|error| warn!(%error, entity, "a store's catalogs update did not build"))
+            .ok()
+    });
+    std::iter::once(reset).chain(update).collect()
 }
 
 #[cfg(test)]
@@ -1399,7 +1527,7 @@ mod tests {
         let hub = HubStores::default();
         let prefab = "npc/giantlands/merchant_lower_buffs";
         let first_item = |cell: [i32; 3]| {
-            let catalogs = placed_store_catalogs(prefab, cell, &hub, 0).unwrap();
+            let catalogs = placed_store_catalogs(prefab, cell, &hub, (0, false)).unwrap();
             assert_eq!(catalogs.len(), 1);
             let catalog = parsed(&catalogs).remove(0);
             catalog.offers[0].item.clone()

@@ -1,0 +1,256 @@
+# The Drowned World (libretrv_world::worlds::adventure2; notes/water/plan.md D1b): the adventure world of the atlas's
+# `f6` node, levels 6 to 15. Its scenario, zones and world fields are the official WORLD_DATA's (OBSERVED, the
+# 2026-12-16 capture's conn 4 at level 6 and conn 6 at level 12, 6,201 B decoded whole, notes/water/travel-entry.md
+# section 7); the other levels INFERRED as the same with their own level. Every zone stands on the Flood family's
+# placeholder ground (libretrv_world::adventure::shapes::flood) until each biome's study fills its row. Every value
+# carries its source in `src`: OBSERVED, FACT, INFERRED or ours.
+
+atlas_node: f6
+
+# The levels served: world f14 = f25 = every zone's f2 = the level.
+levels:
+  6: {src: "OBSERVED conn 4"}
+  7: {src: "INFERRED: as 6 and 12 with its own level"}
+  8: {src: INFERRED}
+  9: {src: INFERRED}
+  10: {src: INFERRED}
+  11: {src: INFERRED}
+  12: {src: "OBSERVED conn 6"}
+  13: {src: "OBSERVED c1101a conn 4 (f14 = f25 = 13)"}
+  14: {src: INFERRED}
+  15: {src: INFERRED}
+
+# An odd-odd hex of a zone with f21 2 takes its f20 ground (D4c; the official ground OBSERVED, gap-1-6 section 2.2 c).
+sub_biomes: true
+
+scenario:
+  name: Drowned World                           # scenario f0
+  display: $DrownedWorld                        # world f7 and scenario f19
+  portal_key: adventure2portal_flood            # world f10, the atlas item's key
+  mode: 12                                      # scenario f10
+  hex_size: [170, 170]                          # scenario f5
+  noise_scale: [300, 300]                       # scenario f7
+  jitter: 0.85                                  # scenario f12
+  ring_random: true                             # scenario f3
+  f13: false                                    # scenario f13, meaning UNKNOWN
+  loot: [LootTable_GlobalDrops, LootTable_World_Drowned, LootTable_Cubits, LootTable_NPCType, LootTable_GlobalHarvesting,
+    LootTable_GlobalHoliday]                    # scenario f1, this order
+  services: [[respawn_controller, respawn_releasable], [worldnpctags, worldnpctags_boss_random]]   # scenario f6
+  npc_tags: {share: 0.025, tags: [affixes, elite, worldboss, raredrop, smallchest, lairchest, bindingdarkness,
+    constellation_dragon_fragment]}             # the worldnpctags service's 0x3FE body
+  crystal_gear: false
+  info_f6: level
+  # World f15, meaning UNKNOWN: the centre of the 128-square holding hex (0, 0)'s site, y -1 (notes/gems C5, the
+  # Skylands' rule; OBSERVED c4 [-64, -1, -64], c6 [-64, -1, 64], c1101a [64, -1, -64], each that centre).
+  spawn_field: {square: 128, y: -1}
+  src: "OBSERVED conn 4 and conn 6, the same but the level"
+
+# Where a block column's zone is tested: at its corner, as the client tests it (notes/gems GQ10).
+layout: {zone_test: corner}
+
+# The world definition's own fields (OBSERVED, conn 4 and conn 6 alike).
+world:
+  f13: true
+  f19: -1
+  f24: [0, 0, 0]
+  f27: {f0: 0}
+  # f3 an empty bigmap, written in the op-byte form (`ee 03 2e 00 00 04 00`, OBSERVED).
+  f28: {f0: 1501.0, f1: [], f2: -1, f3: bigmap_clear, f4: 0.5, f5: -1, f6: -1, f7: 77, f8: -1, f9: -1, f10: 0}
+
+# The day clock, world f9 (OBSERVED: f1 480, f4 1.0 on both visits).
+clock: {day_s: 480.0, rate: 1.0}
+
+# Where players arrive: the start hex's site's 128-square, this far into it (OBSERVED 3 of 3 seeds, gap-2-10 section 2:
+# the start pad's plug at its centre).
+arrival: {square: 128, at: [64.5, 64.5], src: "OBSERVED: the pad's plug at the square's centre on 3 seeds"}
+
+# The entry (OBSERVED conn 4 and conn 6, notes/water/travel-entry.md sections 6, 9 and 10): its 27 services in this
+# order, the hub's less invasion and progression with worldnpctags; the notices after the own line from the hub and
+# before the permission state on a level switch (INFERRED, one visit each); no OnLoginBonus; the own 0x36 and 0x2F0 the
+# frame after the own line, the recent worlds with this one last (OBSERVED, both worlds made for the join).
+entry:
+  services: [towerleaderboard, gmworldinventory, CommunityLeaderboardService, scheduledeventservice, auctionservice,
+    TitleService, ~, LinkedPortalService, PersonalObjectiveService, worldhealthservice, MTXMetadataService, BadgeService,
+    worldpermissions, leaderboardcontest, respawn_controller, worldmapdungeon, portalservice, FishingService,
+    autobuildservice, worldnpctags, worldquestservice, gardeningservice, DailyLootBonusService, ItemRestrictionService,
+    challengeservice, customheadservice, AtlasPortalService]
+  notices: by_source
+  welcome: false
+  touch: true
+
+# The dungeon lists (zone f8) and lair layers (f9) only the Drowned World names, by their path under biome/gen/; what
+# stands for each comes with the kits (D10), `none` until then. The lists it shares with the Skylands are data/kits.yaml's.
+lists:
+  adventure2/flood/flood_target_ocean_start: none
+  adventure2/dungeonlist_fae: none
+  dungeonlist_isletreasure: none                # zone 4 outside Snowfest; the Lost Isles' row of data/kits.yaml stays
+  dungeonlist_isletreasure_snowfest_master_2022: none
+  adventure2/dungeonlist_dragonlair_flakbeard: none
+  adventure2/dungeonlist_dragonlair: none
+  adventure2/lair_fae: none
+  adventure2/lair_isletreasure: none
+  lair_isletreasure_vendor: none
+  adventure2/flood/lair_flood_outpost: none
+
+# The f9 layers trvd builds no feature for.
+layers:
+  biome/gen/adventure2/flood/flood_highlands: {noop: true, src: "contents UNKNOWN (a server-only file); the OBSERVED ground, decorations and coastal lots come from the ground rows"}
+  biome/gen/adventure2/flood/flood_undead: {noop: true, src: "as flood_highlands"}
+  biome/gen/adventure2/flood/flood_fae: {noop: true, src: "as flood_highlands"}
+  biome/homeworld/gen/unmodifiable: {guard: true, src: "INFERRED: the Sea of Regret's unmodifiable blocks"}
+
+# The zones in the client's order (OBSERVED, both visits), each as WORLD_DATA holds it: `place` f4 and f3, `count` f19,
+# `look` f0, f5, f6, f11, f13, f15 and f18, `dungeons` f8 (`events` its list in a world made during that event),
+# `layers` f9, `loot` f10, `tags` f17, `sub_biomes` f20 and `f21`, `f22`, `f26`, `on_map` f14, `key` f24. Every zone:
+# f19 1 but the scattered two, f12 0, f23 [], f25 false, f27 [], f28 [], f29 0, f30 "", f31 -1, f32 0, f33 [].
+zones:
+  - key: adventure2/flood/flood_start
+    path: biome/adventure2/flood/flood_ocean_01
+    biome: flood_ocean
+    role: start
+    place: [fixed, -4, 0]
+    look: {objective: $Objective_TheHighSeas, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/forest, colour: 0x45b7bf00, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/flood/flood_target_ocean_start
+    layers: [biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    tags: [startingzone]
+    f22: 1
+    f26: 1.0
+    src: OBSERVED
+  - key: adventure2/flood/flood_highlands
+    path: biome/adventure2/flood/flood_highlands_01
+    biome: flood_highlands
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_LeafyArchipelago, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x43b49600, sprite: 18, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/dungeonlist_highlands
+    layers: [biome/gen/ore_standard, biome/gen/adventure2/lair_highlands, biome/gen/cornerstones01_landonly, biome/gen/highlands_ugc_props,
+      biome/gen/adventure2/flood/lair_flood_outpost, biome/gen/adventure2/flood/flood_cornerstones, biome/gen/highlands01_harvesting,
+      biome/gen/adventure2/flood/flood_highlands_spawns, biome/gen/adventure2/flood/flood_highlands, biome/gen/caves01_harvesting,
+      biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    tags: [highlands, highlands_flood]
+    sub_biomes: [biome/adventure2/flood/flood_highlands_shallow_01]
+    f21: 2
+    f22: 2
+    src: OBSERVED
+  - key: adventure2/flood/flood_undead
+    path: biome/adventure2/flood/flood_undead_01
+    biome: flood_undead
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_HauntedIsles, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/undead, colour: 0x6b95b400, sprite: 27, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/dungeonlist_undead
+    layers: [biome/gen/ore_dark, biome/gen/adventure2/lair_undead, biome/gen/adventure2/flood/lair_flood_outpost, biome/gen/cornerstones01_landonly,
+      biome/gen/adventure2/flood/flood_cornerstones, biome/gen/highlands_undead_harvesting, biome/gen/adventure2/flood/flood_undead_spawns,
+      biome/gen/highlands_undead_ugc_props, biome/gen/adventure2/flood/flood_undead, biome/gen/caves01_harvesting,
+      biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    tags: [undead, undead_flood]
+    sub_biomes: [biome/adventure2/flood/flood_undead_shallow_01]
+    f21: 2
+    f22: 2
+    src: OBSERVED
+  - key: adventure2/flood/flood_fae
+    path: biome/adventure2/flood/flood_fae_01
+    biome: flood_fae
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_MagicalAtoll, music: Set_State_mus_biome_04, lighting: prefabs/zonelighting/fae, colour: 0x349aa500, sprite: 20, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/dungeonlist_fae
+    layers: [biome/gen/ore_standard, biome/gen/adventure2/lair_fae, biome/gen/adventure2/flood/lair_flood_outpost, biome/gen/fae_ugc_props,
+      biome/gen/cornerstones01_landonly, biome/gen/adventure2/flood/flood_cornerstones, biome/gen/harvesting_fae,
+      biome/gen/adventure2/flood/flood_fae_spawns, biome/gen/adventure2/flood/flood_fae, biome/gen/caves01_harvesting,
+      biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    tags: [fae_flood, fae]
+    sub_biomes: [biome/adventure2/flood/flood_fae_shallow_01]
+    f21: 2
+    f22: 2
+    src: OBSERVED
+  - key: adventure2/flood/flood_isletreasure
+    path: biome/adventure2/flood/flood_isletreasure
+    biome: flood_isletreasure
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_TreasureIsles, music: Set_State_mus_biome_00, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22}
+    dungeons: biome/gen/dungeonlist_isletreasure
+    events:
+      snowfest: {dungeons: biome/gen/dungeonlist_isletreasure_snowfest_master_2022, src: "OBSERVED c4 and c6 (2026-12-16, in Snowfest); outside it c1101a's (2026-11-01)"}
+    layers: [biome/gen/adventure2/lair_isletreasure, biome/gen/lair_isletreasure_vendor, biome/gen/adventure2/flood/lair_flood_outpost,
+      biome/gen/cornerstones01_landonly, biome/gen/isletreasure_spawns, biome/gen/isletreasure_underwaterspawns,
+      biome/gen/isletreasure_oceanspawns, biome/gen/isles_ugc_props, biome/gen/pirate_props, biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_IsleTreasure]
+    tags: [Treasure Isles, treasure_isles_flood]
+    f22: 2
+    src: "OBSERVED; the list outside Snowfest c1101a's (notes/water/gap-2-10.md section 1)"
+  - key: adventure2/flood/flood_openocean
+    path: biome/adventure2/flood/flood_ocean_01
+    biome: flood_ocean
+    role: biome
+    place: [weighted, 8, 0]
+    look: {objective: $Objective_OpenSeas, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/forest, colour: 0x45b7bf00, sprite: 0, clouds: prefabs/zoneclouds/adventure2_highlands}
+    layers: [biome/gen/openocean_underwaterspawns, biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    f22: 1
+    src: OBSERVED
+  - key: adventure/seaofregret
+    path: biome/endoftheworld
+    biome: flood_regret
+    role: edge
+    place: [ring, 16, 16]
+    look: {objective: $Objective_SeaofRegret, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4}
+    layers: [biome/homeworld/gen/unmodifiable]
+    loot: [LootTable_Biome_Highlands]
+    on_map: false
+    f22: 2
+    src: OBSERVED
+  # Flakbeard's lair: its ground the sea dragon's zone's (`flood_dragonlair`), not the isles'.
+  - key: adventure2/flood/flood_isletreasure_flakbeard
+    path: biome/adventure2/flood/flood_dragonlair
+    biome: flood_dragonlair
+    role: biome
+    place: [scattered, 0, 15]
+    count: 2
+    look: {objective: $Objective_TreasureIsles, music: Set_State_mus_biome_00, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22}
+    dungeons: biome/gen/adventure2/dungeonlist_dragonlair_flakbeard
+    layers: [biome/gen/adventure2/lair_isletreasure, biome/gen/lair_isletreasure_vendor, biome/gen/cornerstones01_landonly,
+      biome/gen/isletreasure_spawns, biome/gen/isletreasure_underwaterspawns, biome/gen/isletreasure_oceanspawns, biome/gen/pirate_props,
+      biome/gen/fishingpools_water_open_levelbanded]
+    loot: [LootTable_Biome_IsleTreasure]
+    f22: 1
+    src: OBSERVED
+  - key: adventure2/flood/flood_dragonlair
+    path: biome/adventure2/flood/flood_dragonlair
+    biome: flood_dragonlair
+    role: biome
+    place: [scattered, 0, 15]
+    count: 2
+    look: {objective: $Objective_OpenSeas, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/forest, colour: 0x3f56bfff, sprite: 29, clouds: prefabs/zoneclouds/adventure2_highlands}
+    dungeons: biome/gen/adventure2/dungeonlist_dragonlair
+    loot: [LootTable_Biome_Adventure2_Highlands]
+    f22: 1
+    src: OBSERVED
+
+# The ground of each path (libretrv_world::adventure::shapes::flood), keyed as data/shapes/*.yaml: a biome path's last
+# part, the shallow grounds the rows of their zone's biome. Each the placeholder for now: a sea floor at `floor` under
+# the water to the sea level. The biomes' studies fill their rows (notes/water/plan.md D4b to D9b).
+ground:
+  family: flood
+  shared:
+    sea_level: 100                    # OBSERVED: the water's top at y 100 (notes/water/gen-flood-ocean.md)
+    # At d blocks inside a ground from its warped border, a neighbour's share of the blend (11 - d) / 22: OBSERVED
+    # 0.44-0.48 of the step at d 1 down to 0.25-0.27 at d 5, on every flood border alike.
+    blend: {kind: linear, half: 11, src: "OBSERVED gap-1-5 section 3"}
+    src: "OBSERVED the sea level; the floor ours (D1b's placeholder)"
+  rows:
+    flood_ocean_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_highlands_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_highlands_shallow_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_undead_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_undead_shallow_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_fae_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_fae_shallow_01: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_isletreasure: {shape: placeholder, params: {floor: 67, src: ours}}
+    flood_dragonlair: {shape: placeholder, params: {floor: 67, src: ours}}
+    endoftheworld: {shape: placeholder, params: {floor: 67, src: ours}}   # the Sea of Regret's (biome flood_regret)

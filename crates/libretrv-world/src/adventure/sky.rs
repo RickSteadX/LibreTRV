@@ -35,6 +35,7 @@
 //!   world (OBSERVED: 5,881 of the 5,881 runs over a source so, 5,161 of them to `y` 255; every
 //!   cell of a run with a block entity, the empty object).
 
+pub mod fields;
 pub mod land;
 pub mod water;
 

@@ -35,6 +35,8 @@ pub(crate) fn on(switch: Switch, config: &Config) -> bool {
         Switch::GeodeHub => config.world.geode_hub.is_some(),
         Switch::Dungeons => config.world.dungeons.is_some(),
         Switch::Everdark => config.world.everdark,
+        Switch::Drowned => config.world.drowned,
+        Switch::Skylands => config.world.skylands,
     }
 }
 

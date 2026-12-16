@@ -25,7 +25,7 @@ use libretrv_content::tables::{MasteryReward, MasteryTable, PowerRankTable, rewa
 use libretrv_world::worlds::ZoneLevel;
 
 use support::columns::{ground_blob, write_shared_entry_spawns};
-use support::e2e::{drain_until, login};
+use support::e2e::{Dir, Leg, Tap, client_config, drain_until, login, login_with, untouched};
 use support::*;
 
 /// How long a world change may take here: the first visit makes the tier's world in a debug
@@ -962,4 +962,151 @@ async fn follow_geode(player: &mut Session) {
     player.wait_for_event(CHANGE, changed).await.unwrap();
     player.login().await.unwrap();
     loaded(player).await;
+}
+
+/// The Drowned World by the atlas (notes/water/plan.md D1b tests 1 and 3, as far as the synthetic
+/// hub entry shows them), with `world.drowned` on: from the hub its level-12 item (OBSERVED id
+/// −25) gives `WORLD_TRANSFER` 10 → 12 with the flood key and `NM_WORLD_INFO` {f4 12, f6 12, f7 32};
+/// the entry opens no Welcome screen and the frame after the own line holds the own 0x36 and
+/// 0x2F0, this world last among the recent ones. Its level-6 item from inside sends the own
+/// `Confirm` and the transfer 12 → 12 in one frame; its level-13 item is refused without Light;
+/// the game menu brings the player home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_home() {
+    let harness = Harness::start_with(Options {
+        world_content: Some(rank_content(ZoneLevel::new(13).unwrap())),
+        adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
+        drowned: true,
+        ..Options::default()
+    })
+    .await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let glyph = 900_000_000_000_807;
+    harness.allow_and_skip(glyph, "Seafarer").await;
+    let mut player = login_with(tap.as_addr(), client_config(glyph)).await;
+    let flood = "adventure2portal_flood";
+
+    player.join_atlas(-25, 12, true).await.unwrap();
+    let transfer =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldTransfer { .. }));
+    let expected = Event::WorldTransfer {
+        from_kind: Some(10),
+        to_kind: Some(12),
+        hub: None,
+        portal_key: flood.to_owned(),
+    };
+    assert_eq!(transfer.await.unwrap(), expected);
+    let changed =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldChanged { .. }));
+    let Event::WorldChanged {
+        world_kind,
+        zone_level,
+        ..
+    } = changed.await.unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!((world_kind, zone_level), (Some(12), Some(12)));
+    let info = (tap.messages(Leg::As, Dir::ToClient).iter()).find_map(|message| {
+        let nm = wire::NetNm::from_raw(message).ok()?;
+        match nm.inner().ok()? {
+            wire::NetNmInner::NmWorldInfo(info) if info.unknown_6 == Some(12) => Some(info),
+            _ => None,
+        }
+    });
+    let info = info.expect("the Drowned World's assignment");
+    assert_eq!((info.world_kind, info.unknown_7), (Some(12), Some(32)));
+    player.login().await.unwrap();
+    loaded(&mut player).await;
+    let world = player.world_id().unwrap();
+    let made: Vec<_> = (harness.server().worlds().into_iter())
+        .filter(|world| world.name.starts_with("drowned-12"))
+        .collect();
+    assert_eq!(made.len(), 1);
+    // Its entry: no OnLoginBonus; after the own line the own 0x36 {f1 true} and 0x2F0 with this
+    // world last.
+    let own = player.own_entity_id().unwrap();
+    let entry = entry_messages(&tap, wire::WorldLocalPlayerLoaded::TYPE_ID);
+    let names: Vec<String> = support::store::events_of(&entry)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        !names.iter().any(|name| name == "OnLoginBonus"),
+        "{names:?}"
+    );
+    let touch = entry.iter().find_map(|message| {
+        let update = wire::WorldEntityUpdate::from_raw(message).ok()?;
+        let run = message.field(1)?.value.as_bytes()?;
+        let view = libretrv_entity::UpdateView::parse(run).ok()?;
+        (update.entity_or_container_id == own.cast_signed()).then_some(())?;
+        let gate = view.component(0x36)?.field(1);
+        let recent = view.component(0x2f0)?.field(0);
+        Some((gate, recent))
+    });
+    let (gate, recent) = touch.expect("the own 0x36 and 0x2F0 after the own line");
+    assert_eq!(gate, Some(libretrv_entity::Val::Bool(true)));
+    let Some(libretrv_entity::Val::List(recent)) = recent else {
+        panic!("{recent:?}")
+    };
+    assert_eq!(recent.last(), Some(&libretrv_entity::Val::I64(world)));
+
+    // Another level from inside: the own Confirm, then the transfer 12 → 12, in one frame.
+    player.join_atlas(-19, 6, true).await.unwrap();
+    follow_change(&mut player, 12, 12, flood).await;
+    let frame = (tap.frames().into_iter())
+        .filter(|frame| frame.leg == Leg::World && frame.dir == Dir::ToClient)
+        .find(|frame| {
+            (frame.messages.iter()).any(|message| {
+                wire::WorldTransfer::from_raw(message)
+                    .is_ok_and(|transfer| transfer.from_world_kind == Some(12))
+            })
+        });
+    let frame = frame.expect("the level switch's transfer");
+    let types: Vec<u32> = frame
+        .messages
+        .iter()
+        .map(|message| message.type_id)
+        .collect();
+    assert_eq!(
+        types,
+        [wire::WorldNetEvent::TYPE_ID, wire::WorldTransfer::TYPE_ID]
+    );
+    let confirm = wire::WorldNetEvent::from_raw(&frame.messages[0]).unwrap();
+    assert_eq!(confirm.event_name, "Confirm");
+    assert_ne!(player.world_id(), Some(world));
+
+    // Level 13 asks for Light, which a player without gear lacks.
+    player.join_atlas(-26, 13, true).await.unwrap();
+    let refused = player.wait_for_event(CHANGE, |event| {
+        matches!(
+            event,
+            Event::WorldChangeRefused { .. } | Event::WorldTransfer { .. }
+        )
+    });
+    let code = libretrvd::protocol::WORLD_REQUIREMENTS_NOT_MET;
+    assert_eq!(refused.await.unwrap(), Event::WorldChangeRefused { code });
+
+    // Home.
+    player.request_hub().await.unwrap();
+    follow_change(&mut player, 12, 10, "").await;
+    player.close().await;
+}
+
+/// The messages to the client on the world connection whose entry held the first message of
+/// `type_id`, from that message on.
+fn entry_messages(tap: &Tap, type_id: u32) -> Vec<libretrv_codec::RawMessage> {
+    let frames: Vec<_> = (tap.frames().into_iter())
+        .filter(|frame| frame.leg == Leg::World && frame.dir == Dir::ToClient)
+        .collect();
+    let conns: Vec<u32> = frames.iter().map(|frame| frame.conn).collect();
+    let last = *conns.last().unwrap();
+    let messages: Vec<_> = (frames.into_iter())
+        .filter(|frame| frame.conn == last)
+        .flat_map(|frame| frame.messages)
+        .collect();
+    let at = messages
+        .iter()
+        .position(|message| message.type_id == type_id);
+    messages[at.expect("the entry")..].to_vec()
 }

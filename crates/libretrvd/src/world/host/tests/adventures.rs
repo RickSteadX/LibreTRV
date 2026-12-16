@@ -566,6 +566,17 @@ fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
 /// adventure giver and Adventurine merchant on the floor, as the archive's pads hold them, with a
 /// store trvd has no catalog for.
 fn shrine_pads() -> libretrv_world::adventure::shrines::ShrinePads {
+    shrine_pads_of(&[
+        ([3, 8, 2], OUTPOST),
+        ([-3, 8, 0], OUTPOST_MERCHANT),
+        ([0, 8, -3], UNSERVED_STORE),
+    ])
+}
+
+/// [`shrine_pads`] standing `objects`, each a prefab at a pad cell.
+pub(super) fn shrine_pads_of(
+    objects: &[([i32; 3], &str)],
+) -> libretrv_world::adventure::shrines::ShrinePads {
     use libretrv_content::blueprint::{BlueprintEntity, Colour, Voxel};
     use libretrv_content::dungeon::{Kit, KitKind, KitPiece, PLUG, piece_cells, piece_shape};
     use libretrv_world::data::KitData;
@@ -580,12 +591,7 @@ fn shrine_pads() -> libretrv_world::adventure::shrines::ShrinePads {
     let mut voxels: Vec<Voxel> = floor.map(|(x, y, z)| voxel([x, y, z], 21)).collect();
     voxels.push(voxel([0, 5, 0], PLUG));
     let mut entities = Vec::new();
-    let objects = [
-        ([3, 8, 2], OUTPOST),
-        ([-3, 8, 0], OUTPOST_MERCHANT),
-        ([0, 8, -3], UNSERVED_STORE),
-    ];
-    for (pos, prefab) in objects {
+    for &(pos, prefab) in objects {
         voxels.push(voxel(pos, 5));
         let mut data = vec![0x08, u8::try_from(prefab.len()).unwrap()];
         data.extend_from_slice(prefab.as_bytes());
@@ -867,8 +873,8 @@ fn a_spawn_shrines_merchant_sells_its_catalog_for_adventurine() {
         panic!("{} frames", frames.len());
     };
     assert_eq!(
-        bought.last(),
-        Some(&protocol::purchase_completed(41, 0, true))
+        bought.first(),
+        Some(&protocol::purchase_completed_official(41, 0))
     );
     assert_eq!(held(&f), (100, 1));
     f.host.purchase(&mut f.store, session, 0, 0);

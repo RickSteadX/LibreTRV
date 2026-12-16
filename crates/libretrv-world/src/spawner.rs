@@ -516,10 +516,13 @@ pub struct Laying<'a> {
     pub spawn: [f32; 3],
     /// The world's zone level.
     pub level: u8,
-    /// Whether the world lists the adventure worlds' `worldnpctags` and `invasion_standard`
-    /// services (OBSERVED from Elite): its layers' births promoted and the shadow invasion laid.
-    /// The Shores of the Everdark lists neither (OBSERVED, c1101b).
-    pub adventure_services: bool,
+    /// Whether the world lists the adventure worlds' `worldnpctags` service (OBSERVED from
+    /// Elite): its layers' births promoted ([`crate::worlds::Recipe::lists_npc_tags`]).
+    pub npc_tags: bool,
+    /// Whether the world lists their `invasion_standard` service: the shadow invasion laid
+    /// ([`crate::worlds::Recipe::lists_invasion`]). The Shores of the Everdark lists neither
+    /// (OBSERVED, c1101b).
+    pub invasion: bool,
     /// The data: the layers' table, the biomes' rules and the roster.
     pub data: &'a Data,
     /// How far a mob of a kind the world knows looks for a target (its 0x56 f6, else
@@ -588,7 +591,7 @@ impl Column<'_> {
                     continue;
                 };
                 let unit = self.draws.unit();
-                let rank = if laying.adventure_services {
+                let rank = if laying.npc_tags {
                     table.promote(laying.level, unit)
                 } else {
                     Rank::Plain
@@ -606,7 +609,7 @@ impl Column<'_> {
         let laying = self.laying;
         let table = laying.data.spawn_layers();
         let invasion = &table.invasion;
-        if laying.level < invasion.from || !laying.adventure_services {
+        if laying.level < invasion.from || !laying.invasion {
             return;
         }
         let holds = |spawns: Spawns<'_>| match spawns {
@@ -1028,7 +1031,8 @@ mod tests {
             seed,
             spawn,
             level,
-            adventure_services: true,
+            npc_tags: true,
+            invasion: true,
             data: Data::builtin(),
             search: &SEARCH,
         }

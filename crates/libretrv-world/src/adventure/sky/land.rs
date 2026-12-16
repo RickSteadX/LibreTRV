@@ -296,10 +296,11 @@ impl Land {
         zone
     }
 
-    /// The zone of the block column `(x, z)`, its borders warped as the client's.
+    /// The zone of the block column `(x, z)`, its borders warped as the client's
+    /// ([`ZoneLayout::column_hex`]).
     #[must_use]
     pub fn zone_at(&self, x: i32, z: i32) -> Option<usize> {
-        self.zone_of(self.layout.warped_cell_at(x as f32 + 0.5, z as f32 + 0.5))
+        self.zone_of(self.layout.column_hex(x, z))
     }
 
     /// The biome of the zone of the block column `(x, z)`, if it holds natural ground.
@@ -452,11 +453,12 @@ impl Land {
         }
     }
 
-    /// How far inside its zone the block column `(x, z)` lies, in blocks: its centre moved back
-    /// by the borders' warp there, then its distance to the nearest straight bisector between its
-    /// cell's site and the site of a cell of another zone. 0 where the two disagree.
+    /// How far inside its zone the block column `(x, z)` lies, in blocks: its test point
+    /// ([`ZoneLayout::column_point`]) moved back by the borders' warp there, then its distance to
+    /// the nearest straight bisector between its cell's site and the site of a cell of another
+    /// zone. 0 where the two disagree.
     fn inside(&self, zone: usize, x: i32, z: i32) -> f64 {
-        let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+        let [cx, cz] = self.layout.column_point(x, z);
         let [wx, wz] = crate::zones::warp(cx, cz);
         let (qx, qz) = (cx - (wx - cx), cz - (wz - cz));
         let hex = self.layout.cell_at(qx, qz);

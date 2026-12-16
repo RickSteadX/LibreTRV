@@ -128,7 +128,7 @@ fn plot_event(plot: u64, name: &str, params: &[Param]) -> RawMessage {
 }
 
 /// `SetLightingEnabled (on)` on the plot `plot`.
-fn lighting_enabled(plot: u64, on: bool) -> RawMessage {
+pub(crate) fn lighting_enabled(plot: u64, on: bool) -> RawMessage {
     plot_event(plot, net_event::SET_LIGHTING_ENABLED, &[flag(on)])
 }
 

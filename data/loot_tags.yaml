@@ -29,12 +29,12 @@ chaoschestdrop: []
 # FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4). OBSERVED
 # 2 of 37 chests, one cube each, of 20 and 35: 1 of 13 at zones 0 to 2 (the new-account capture's 10, aw's 3) and 1 of
 # 24 at zones 4 to 13 (aw); one rate for every zone, the amounts between the two seen. Its found: OBSERVED the text (aw
-# 1, na 1, an ApplyEffects at the cube like the Chaos Chest's), INFERRED the sound (the masked one's length); the
-# particles' name was masked, so the Chaos Chest's (ours).
+# 1, na 1, an ApplyEffects at the cube like the Chaos Chest's), the particles and the sound (DW c6, the large chest and
+# the egg, water/gap-2-9 §1 row 10).
 astralechoesdrop:
   - chance: 5
     items: {item/currency/progression/progression_essence: [20, 35]}
-    found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
+    found: {particles: Particles/character_mount_star_jump_01.pkfx, sound: Play_ui_magic_find,
             text: $AstralEchoesDrop}
 # A lair's and a dungeon's chest: each prefab carries raredrop,
 # chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); ours: no Radiant Cache

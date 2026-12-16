@@ -663,6 +663,7 @@ async fn place(
         port: hub.port,
         world_id: hub.wire_world_id(),
         kind: hub.world.kind,
+        level: hub.info_level(),
     };
     Ok(Accepted {
         session,
@@ -1379,7 +1380,7 @@ async fn session_data(
             // fields are not looked at.
             let fields = travel::request_fields(envelope, conn.parse_limits()).unwrap_or_default();
             let to = if inner == wire::SdAtlasJoin::TYPE_ID {
-                travel::atlas_destination(&fields, shared.everdark)
+                travel::atlas_destination(&fields, &shared.adventure2)
             } else {
                 travel::join_destination(&fields, travel::Served::of(shared), |world| {
                     travel::club_of_wire_world(shared, world)

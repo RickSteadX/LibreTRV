@@ -170,7 +170,7 @@ impl crate::Registry {
         // One whose seconds are up goes at the next tick.
         let open = instance.sim.prefab_of(entity)?.portal.as_deref()?;
         let event = (open.worlds.iter()).any(|world| world.starts_with(EVENT_WORLD));
-        (!event).then_some(open.portal)
+        (!event).then(|| open.portal.clone())
     }
 
     /// Where the open portal `subject` that `session`'s player began an interaction with leads
@@ -299,12 +299,13 @@ mod tests {
             kind: ADVENTURE_PORTAL,
             level: 4,
             hub: -1,
+            key: None,
         };
         let spawn = Prefab {
             path: prefab_key(BOTTLE),
             components: vec![0x2E, 0x68, PLACED_OBJECT_COMPONENT],
             portal: Some(Box::new(libretrv_content::tables::OpenPortal {
-                portal: fae,
+                portal: fae.clone(),
                 seconds: Some(600.0),
                 worlds: vec!["adventureportal_fae".into()],
             })),
@@ -337,7 +338,10 @@ mod tests {
         let subject = i64::try_from(portal.0).unwrap();
 
         registry.tick(t0 + Duration::from_secs(1));
-        assert_eq!(registry.opened_portal(SessionId(2), subject), Some(fae));
+        assert_eq!(
+            registry.opened_portal(SessionId(2), subject),
+            Some(fae.clone())
+        );
         assert_eq!(registry.opened_portal(SessionId(2), subject + 1), None);
         registry.tick(t0 + Duration::from_secs(599));
         assert_eq!(registry.opened_portal(SessionId(1), subject), Some(fae));

@@ -30,6 +30,8 @@
 #   elsewhere (f4: the item goes elsewhere than the bag, true on the club fixture merchants' offers, whose fixtures go
 #   to the club's `clubfixtures` and are paid from its vault: libretrv_world::club_fixtures).
 # A catalog: shown (its f3, UNKNOWN; default false), offers. f2 is `$NPCStore_WinTitle` and f4 -1 on all of them.
+# A store's first spawn to a player is pre-reset (every f11 empty, the limits under the own keys alone); its reset,
+# OnDailyReset then the 0x218 update of f11 and the reset keys, follows (OBSERVED wg, the Pinzo store).
 # WIKI (trove.fandom.com, Outpost Merchant) agrees with the Outpost Merchant's three trades.
 served:
   - prefab: npc/chloromancer_progression_hub
@@ -336,3 +338,76 @@ placed:
           - {item: item/pet/llama_radish_notrade, price: item/currency/adventurine_01, cost: 4000}
           - {item: item/aura/aura_stellar_atomic_01_notrade, price: item/currency/adventurine_01, cost: 600}
           - {item: item/aura/aura_stellar_onibi_01_notrade, price: item/currency/adventurine_01, cost: 600}
+  # The Drowned World's trader ships' merchants and the Pinzo dragon lairs' store: their spawns' catalogs, OBSERVED wg
+  # (2026-12-16; ships-traders section 5, gap-2-8 section 6), each the same at every spawn and in both worlds but the Glim
+  # merchant's, which carried one of two. Its prefab names 17 pools; the other 15 were not seen (answers GQ2: backlog).
+  - prefab: npc/merchant_shippirate_glim
+    reason: The trader ships' Glim merchant, sails for Warpseed, one pool a spawn
+    one: true
+    catalogs:
+      - offers:
+          - {item: item/sail/faewing, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/goldsword, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/neonlines, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/candyswirl, price: item/crafting/warpseed, cost: 3000}
+      - offers:
+          - {item: item/sail/bee, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/ladybug, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/serpentnest, price: item/crafting/warpseed, cost: 3000}
+          - {item: item/sail/compassrose, price: item/crafting/warpseed, cost: 5000}
+  - prefab: npc/merchant_shippirate_flux
+    reason: The trader ships' Flux merchant, the Jelly Knight mount for Flux
+    catalogs:
+      - offers:
+          - {item: item/mount/ball_slimeknight, price: item/crafting/flux, cost: 7000}
+  - prefab: npc/merchant_wondertrove
+    reason: The wonder ships' Trove of Wonders merchant, one box or ten for Flux
+    catalogs:
+      - offers:
+          - {item: item/lootbox/wonder, price: item/crafting/flux, cost: 9999}
+          - {item: item/lootbox/wonder, count: 10, price: item/crafting/flux, cost: 99990}
+  - prefab: npc/merchant_wonderfragment
+    reason: The wonder ships' Wonder Shard merchant, flask vials and emblems, wings and an egg for Wonder Shards, and
+      emblems for Dragon Coins
+    catalogs:
+      - offers:
+          - {item: item/flask/vial_critrecharge, price: item/wondershard, cost: 75}
+          - {item: item/flask/vial_deathrecharge, price: item/wondershard, cost: 75}
+          - {item: item/flask/vial_questcompleterefill, price: item/wondershard, cost: 75}
+          - {item: item/flask/vial_magicfindrefill, price: item/wondershard, cost: 75}
+          - {item: item/flask/vial_autorefill, price: item/wondershard, cost: 275}
+          - {item: item/flask/vial_dodgetrigger, price: item/wondershard, cost: 275}
+          - {item: item/flask/vial_chaos, price: item/wondershard, cost: 300}
+          - {item: item/flask/vial_battlestart, price: item/wondershard, cost: 335}
+          - {item: item/flask/vial_multiminion, price: item/wondershard, cost: 620}
+          - {item: item/flask/vial_ultimate, price: item/wondershard, cost: 695}
+          - {item: item/flask/effect_noconsume, price: item/wondershard, cost: 75}
+          - {item: item/flask/effect_lasermancy, price: item/wondershard, cost: 75}
+          - {item: item/flask/effect_minionspawn_rangedmagic, price: item/wondershard, cost: 225}
+          - {item: item/flask/effect_minionspawn_rangedphysical, price: item/wondershard, cost: 225}
+          - {item: item/flask/effect_damagereflect, price: item/wondershard, cost: 250}
+          - {item: item/flask/effect_crit, price: item/wondershard, cost: 275}
+          - {item: item/flask/effect_decoy, price: item/wondershard, cost: 585}
+          - {item: item/wings/crystal_green, price: item/wondershard, cost: 4000}
+          - {item: item/dragon/egg/goldblue, price: item/wondershard, cost: 5000}
+          - {item: item/flask/effect_aoeknockback, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_aoeenergy, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_aoeheal, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_healthregen, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_energyregen, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_energy, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_sheild, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_minionspawn, price: item/crafting/dragoncoin, cost: 65}
+          - {item: item/flask/effect_minionspawn_magic, price: item/crafting/dragoncoin, cost: 65}
+  - prefab: npc/goodkarma/giant_chuckp_mma_store
+    reason: "Chuck Pinzo's Good Karma store in the Pinzo dragon lairs, for Flux: the four Pinzo scams (1 a month
+      each), the Pinzo printer and the July 2022 Pinzo decoration"
+    catalogs:
+      - shown: true
+        offers:
+          - {item: item/crafting/pinzo_scams/pinzo_coin, price: item/crafting/flux, cost: 9999, key: pinzo_scam_coin, reset: monthly, limit: 1}
+          - {item: item/crafting/pinzo_scams/pinzo_cred, price: item/crafting/flux, cost: 9999, key: pinzo_scam_cred, reset: monthly, limit: 1}
+          - {item: item/crafting/pinzo_scams/pinzo_tank, price: item/crafting/flux, cost: 9999, key: pinzo_scam_tank, reset: monthly, limit: 1}
+          - {item: item/crafting/pinzo_scams/pinzo_shoe, price: item/crafting/flux, cost: 9999, key: pinzo_scam_shoe, reset: monthly, limit: 1}
+          - {item: placeable/crafting/martialarts/pinzo_printer_mma, price: item/crafting/flux, cost: 999999}
+          - {item: item/unlocker/events/july2022_deco_pinzo, price: item/crafting/flux, cost: 99999}

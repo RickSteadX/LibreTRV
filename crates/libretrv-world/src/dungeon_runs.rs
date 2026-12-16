@@ -175,6 +175,9 @@ impl Prop {
 pub enum ChestRole {
     /// `props.chests.lair`, a crowd lair's, an outpost's and a shrine's too.
     Lair,
+    /// A large dungeon's room's (its lesser boss's) quest's end, whose chest is a lair's
+    /// (`crate::kill_quests`): no prop's row, its quest credits it.
+    Room,
     /// `props.chests.large`.
     Large,
     /// `props.chests.recipe`.

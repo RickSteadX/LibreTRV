@@ -2386,7 +2386,8 @@ impl Sim {
     }
 
     /// The piñata the creature `prefab` cast by `caster` is: its first tag the rule names, its
-    /// thrower the player at its chain's root; `None` for any other prefab, or a mob's chain's.
+    /// thrower the player at its chain's root, its reach its 0x4E f19; `None` for any other
+    /// prefab, or a mob's chain's.
     fn pinata_of(&self, prefab: &str, caster: EntityId) -> Option<Pinata> {
         let own = self.content.prefabs.get(prefab);
         let own = own.filter(|own| own.kind == CREATURE_KIND)?;
@@ -2397,6 +2398,7 @@ impl Sim {
             thrower,
             tag,
             hatted,
+            reach: own.loot.map(|loot| loot.reach),
         })
     }
 

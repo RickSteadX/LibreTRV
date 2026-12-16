@@ -1941,9 +1941,9 @@ mod tests {
                 _ => {}
             }
         }
-        // The 461-475 real-money packs, the welcome-back Patron pass and the five currency
-        // expanders among them, all sold.
-        assert_eq!(hidden, 40);
+        // The 461-475 real-money packs, the Jump Starter Pack, the welcome-back Patron pass and
+        // the five currency expanders among them, all sold.
+        assert_eq!(hidden, 41);
         // Every deal is sold, the Geodian deal's Silver Egg and the Boosted deal's Prestige Boxes
         // too, though trvd runs no use of them yet.
         assert!(unsold.is_empty(), "{unsold:?}");

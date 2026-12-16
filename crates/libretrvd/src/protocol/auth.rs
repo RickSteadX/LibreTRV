@@ -138,6 +138,9 @@ pub struct WorldInfo {
     pub world_id: i64,
     /// What the world is for.
     pub kind: WorldKind,
+    /// An adventure2 world's level, field 6 where its file says so (OBSERVED the Drowned World's
+    /// 6 and 12 and the Cursed Skylands' 8; data/adventure2 `info_f6`); `None` elsewhere.
+    pub level: Option<i32>,
 }
 
 /// `NM_WORLD_INFO` field 4 for a world kind: 10 for the hub, 12 for an adventure world
@@ -185,8 +188,8 @@ pub fn world_address(host: &str, port: u16) -> String {
     }
 }
 
-/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (the hubs) or 4
-/// (the Sky Realm), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
+/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (the hubs), 4
+/// (the Sky Realm) or an adventure2 world's level ([`WorldInfo::level`]), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
 /// section 3.1), the Radiant Ruins capture's and the geode hub's (the 2026-11 sweep); f7 is 10 in
 /// a coin game's world and 60 in a club's (OBSERVED, its f6 left out as for the two new clubs'
 /// worlds, 3 of the 4 club assignments); a delve's `{4: 17, 5: 3, 7: 8}`, no f6 (OBSERVED 4 of 4,
@@ -208,7 +211,7 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         unknown_6: match info.kind {
             WorldKind::Hub | WorldKind::GeodeHub => Some(WORLD_INFO_HUB_FIELD_6),
             WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
-            _ => None,
+            _ => info.level,
         },
         unknown_7: Some(match info.kind {
             WorldKind::Minigame => WORLD_INFO_MINIGAME_FIELD_7,

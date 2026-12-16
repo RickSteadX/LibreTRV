@@ -150,11 +150,23 @@ pub enum Switch {
     /// `world.everdark`: the Shores of the Everdark, its Colosseum and its vault.
     #[serde(rename = "world.everdark")]
     Everdark,
+    /// `world.drowned`: the Drowned World, its spawn pad and its outposts.
+    #[serde(rename = "world.drowned")]
+    Drowned,
+    /// `world.skylands`: the Cursed Skylands and its spawn pads.
+    #[serde(rename = "world.skylands")]
+    Skylands,
 }
 
 impl Switch {
     /// Every switch.
-    pub const ALL: [Self; 3] = [Self::GeodeHub, Self::Dungeons, Self::Everdark];
+    pub const ALL: [Self; 5] = [
+        Self::GeodeHub,
+        Self::Dungeons,
+        Self::Everdark,
+        Self::Drowned,
+        Self::Skylands,
+    ];
 
     /// Its config key.
     #[must_use]
@@ -163,6 +175,8 @@ impl Switch {
             Self::GeodeHub => "world.geode_hub",
             Self::Dungeons => "world.dungeons",
             Self::Everdark => "world.everdark",
+            Self::Drowned => "world.drowned",
+            Self::Skylands => "world.skylands",
         }
     }
 }
@@ -786,7 +800,7 @@ mod tests {
         assert!(me.reached(HIGHLANDS) && !me.reached(DUNGEON) && !me.reached(TALK));
         assert_eq!(me.tracked, DUNGEON);
         let (all, none) = (|_| true, |_| false);
-        assert!(data.completes_at_once("expertise_gems_13", all));
+        assert!(data.completes_at_once("expertise_fluxion_03", all));
         for served in [
             "golden_thread_21_interact",
             "golden_thread_22_quest",
@@ -798,6 +812,10 @@ mod tests {
         let everdark = |switch| switch == Switch::Everdark;
         assert!(!data.completes_at_once("expertise_gems_42", everdark));
         assert!(data.completes_at_once("expertise_gems_42", none));
+        // The Drowned World's step waits for `world.drowned` (notes/gems/build.md C6).
+        let drowned = |switch| switch == Switch::Drowned;
+        assert!(!data.completes_at_once("expertise_gems_13", drowned));
+        assert!(data.completes_at_once("expertise_gems_13", everdark));
         assert_eq!(data.experience_of(QUBESLY), 204);
         assert!(!data.hub_npcs.is_empty());
     }

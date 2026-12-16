@@ -376,7 +376,7 @@ impl Shape for Fjord {
                 self.ground.carved(x, z, a, height, self.rivers.deep)
             }
             COVERED => {
-                let mut layers = self.ground.layers(x, z, height, at.water);
+                let mut layers = self.ground.layers(at);
                 // The shallow bed's dirt, as an open river's.
                 if let (Ok(low), Ok(high)) = (u8::try_from(self.rivers.deep + 1), u8::try_from(bed))
                     && high >= low
@@ -401,7 +401,7 @@ impl Shape for Fjord {
                 layers
             }
             _ => {
-                let mut layers = self.ground.layers(x, z, height, at.water);
+                let mut layers = self.ground.layers(at);
                 // The ceiling cut the grass off (OBSERVED, survey 2.1).
                 if natural.extra & CUT != 0 && height == natural.height {
                     layers.surface = self.ground.dirt;

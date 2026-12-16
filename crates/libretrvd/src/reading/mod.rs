@@ -240,6 +240,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         requirement_level: world.int(25)?,
         club: world.int64(17)?,
         map: world.text(26).unwrap_or_default(),
+        fields: libretrv_world::worlds::adventure2::WorldFields::default(),
         scenario: Scenario {
             name: scenario.text(0).unwrap_or_default(),
             loot_tables: scenario.texts(1),

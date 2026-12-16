@@ -15,6 +15,11 @@
 //!     layers_major: {official: [33.9, 63.6, 2.5], tol: [5, 5, "<= 5"]}
 //! ```
 //!
+//! An adventure2 ground's rows name its world's file and the seeds of the visits their numbers
+//! came from, one a level of `tiers` in order (notes/water/plan.md D4b):
+//! `adventure2: {key: drowned, seeds: [2058216969, 2832657604]}` beside `tiers: [6, 12]`; its path
+//! is a ground's (`flood_highlands_shallow_01`), sampled by zone and slot.
+//!
 //! A row bounds its metric by `min`, `max`, `range` (each on every value of a list) or `tol`
 //! around `official` (one for all, or one per value: a number, or `"<= x"` / `">= x"` for a bound
 //! of its own); an `official` list shorter than the metric's covers its first values. `pending`
@@ -56,6 +61,17 @@ pub(crate) struct PathRows {
     pub(crate) quick: BTreeMap<String, Row>,
     #[serde(default)]
     pub(crate) full: BTreeMap<String, Row>,
+    /// An adventure2 ground's world and visits ([`super::sample::take_adventure2`]).
+    #[serde(default)]
+    pub(crate) adventure2: Option<Adventure2Rows>,
+}
+
+/// An adventure2 ground's world: its file's key and its visits' seeds, one a level of `tiers`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Adventure2Rows {
+    pub(crate) key: String,
+    pub(crate) seeds: Vec<u32>,
 }
 
 /// One number or a list of them.

@@ -337,6 +337,67 @@ async fn a_lockbox_opens_its_window_and_each_open_is_refused_with_nothing_change
     harness.stop().await;
 }
 
+/// The Trove of Wonders (FACT, the install's 0x1E2: Normal Unlock, Free over every tier, and Karma
+/// Unlock the rare) opens to a row of data/lootboxes.yaml's tables of its tags, the 20 opens of
+/// the Drowned World capture: 4 to 10 Wonder Shards common, 50 Wonder Shards or 5 more boxes
+/// uncommon, the rare the uncommon's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_trove_of_wonders_opens_to_a_row_of_its_tables() {
+    const WONDER: &str = "item/lootbox/wonder";
+    const SHARD: &str = "item/wondershard";
+    let rule = |kind, tiers, step| UnlockRule {
+        kind,
+        tiers,
+        costs: Vec::new(),
+        step,
+        patron: 0,
+    };
+    let tags = ["common", "uncommon", "rare"].map(|tier| format!("lockbox_wonder_{tier}"));
+    let lockbox = Lockbox {
+        rules: vec![
+            rule(lockbox_rule::FREE, (0, 2), 0),
+            rule(lockbox_rule::KARMA, (2, 2), 1),
+        ],
+        tiers: tags,
+    };
+    let wonder = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        lockbox: Some(lockbox),
+        components: vec![0x00, 0x62, 0x68, 0x1E2, 0x4A],
+        ..ItemDef::new(WONDER)
+    };
+    let rows = vec![row(ContainerKind::Adventure, 0, WONDER, 1)];
+    let items = vec![wonder, crafting(SHARD, true)];
+    let (mut harness, tap, mut session, own) =
+        start(items, LootboxData::builtin(), rows, json!({})).await;
+    let chest = first_in_bag(&tap);
+
+    let before = tap.messages(Leg::World, Dir::ToClient).len();
+    session.send_net_event(&open(chest)).await.unwrap();
+    wait_for_record(&tap, "the open", |_| told(&tap, own, before).len() == 2).await;
+    let told = told(&tap, own, before);
+    let rows = |tier: i64| match tier {
+        0 => (4..=10).map(|n| (SHARD, n)).collect::<Vec<_>>(),
+        _ => vec![(SHARD, 50), (WONDER, 5)],
+    };
+    let answers = (0..3).flat_map(|tier| {
+        rows(tier).into_iter().map(move |(prefab, count)| {
+            let rest = [count, tier, 0, 0].map(NetParam::Int);
+            let values = [&[NetParam::Uint(2), NetParam::text(prefab)][..], &rest].concat();
+            finished(own, chest, &values)
+        })
+    });
+    let answers: Vec<Told> = answers.collect();
+    assert!(
+        answers.contains(&told[0]),
+        "not a row of the tables: {told:?}"
+    );
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
 /// A chest gives a row of its drawn tier and is refused without room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {

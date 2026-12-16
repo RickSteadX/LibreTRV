@@ -374,15 +374,20 @@ async fn in_game(
                     tally.transfer_begun();
                 }
                 let leaver = player.session;
-                let gone = match (&transfer, entry.joined) {
-                    (Some(_), true) => {
-                        let frame = instance.host.call_world(move |_, host| host.depart(leaver));
+                let (lead, gone) = match (&transfer, entry.joined) {
+                    (Some(transfer), true) => {
+                        let to = wire::WorldTransfer::from_raw(transfer).ok();
+                        let to = to.and_then(|transfer| transfer.to_world_kind);
+                        let time = instance.clock.time_at(std::time::Instant::now()).age;
+                        let frame = instance.host.call_world(move |_, host| {
+                            (host.depart_lead(leaver, to, time), host.depart(leaver))
+                        });
                         frame.await.unwrap_or_default()
                     }
-                    _ => Vec::new(),
+                    _ => Default::default(),
                 };
                 match transfer {
-                    Some(transfer) => match send_transfer(&mut conn, &transfer, &gone).await {
+                    Some(transfer) => match send_transfer(&mut conn, (&lead, &transfer), &gone).await {
                         Ok(()) => {
                             info!("world change: the transfer went out");
                             let (waited, closed) = after_transfer(&mut conn, &grant.game).await;
@@ -530,18 +535,19 @@ const ACK_POLL: Duration = Duration::from_millis(10);
 /// The round trip [`after_transfer`] stretches the world wait by at most, eight times over.
 const MAX_STRETCH_RTT: Duration = Duration::from_millis(1500);
 
-/// Sends `transfer` in its frame and, in the same write, the frame `gone` when it holds anything:
-/// the frame after the transfer despawns everything the client held, within 2 ms (OBSERVED, every
-/// transfer of the delve capture; gap-2-9 rule 8).
+/// Sends `transfer` in its frame after `lead` (`WorldHost::depart_lead`) and, in the same write,
+/// the frame `gone` when it holds anything: the frame after the transfer despawns everything the
+/// client held, within 2 ms (OBSERVED, every transfer of the delve capture; gap-2-9 rule 8).
 async fn send_transfer(
     conn: &mut Conn,
-    transfer: &RawMessage,
+    (lead, transfer): (&[RawMessage], &RawMessage),
     gone: &[RawMessage],
 ) -> Result<(), ConnError> {
-    let transfer = std::slice::from_ref(transfer);
+    let mut first = lead.to_vec();
+    first.push(transfer.clone());
     match gone {
-        [] => conn.send_frames(&[transfer]).await,
-        gone => conn.send_frames(&[transfer, gone]).await,
+        [] => conn.send_frames(&[first.as_slice()]).await,
+        gone => conn.send_frames(&[first.as_slice(), gone]).await,
     }
 }
 
@@ -869,6 +875,11 @@ async fn enter(
         player.entity.0,
         throttle,
     );
+    if let Some(touch) = touch {
+        conn.send(&touch).await?;
+    }
+    // An adventure2 world's own 0x36 and 0x2F0, the frame after it (OBSERVED, the Drowned World).
+    let touch = (player.instance).adventure2_touch(shared, player.account, player.entity.0);
     if let Some(touch) = touch {
         conn.send(&touch).await?;
     }

@@ -23,7 +23,7 @@
 //! 0xD4 value tag (`charge.points`, FACT the tags), summed in one own update with the bag's deltas
 //! ([`GatherEvent::Claimed`]): the equipped reliquary (0x3AA, slot type 48) gains the points up to its 0x386 f0,
 //! and the tome on the bar ten times them (trvd's tome bars, `world/host/tomes.rs`). Notices go
-//! out as a cave's toast (`crate::loot::LootClock::toast_every`).
+//! out on the loot clock's fixed cadence (`crate::loot::LootClock::on_cadence`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -54,7 +54,6 @@ pub struct GatheringData {
     pub omni: OmniData,
     pub charge: ChargeData,
     pub yields: YieldData,
-    pub toast: ToastData,
 }
 
 /// gathering.yaml `omni`.
@@ -93,15 +92,6 @@ pub struct YieldData {
     pub plant_items: String,
     pub grass_kinds: Vec<u16>,
     pub grass: BTreeMap<char, Vec<Roll>>,
-    pub src: String,
-}
-
-/// gathering.yaml `toast`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
-pub struct ToastData {
-    pub flush_ms: u64,
     pub src: String,
 }
 
@@ -425,8 +415,6 @@ pub(crate) fn due(registry: &mut Registry, world: WorldId, now: Instant) -> Vec<
     if instance.geode.is_none() {
         return Vec::new();
     }
-    let period = Duration::from_millis(data().toast.flush_ms);
-    instance.loot_clock().toast_every(period);
     let mut events = Vec::new();
     loop {
         let step = registry

@@ -243,6 +243,10 @@ pub(crate) struct Player {
     pub(crate) trial: bool,
     pub(crate) position: Position,
     pub(crate) rotation: Rotation,
+    /// Where it comes back after a death or a knockout in an adventure2 world: its own start's
+    /// arrival, picked at its join (`Instance::arrival_now`; OBSERVED, a respawn at another slot's
+    /// age went to the player's own start, notes/sky/plan.md U4); `None` elsewhere.
+    pub(crate) arrival: Option<Position>,
     /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
     /// matches its speed ([`crate::allies`]), and a push carries it on (`Sim::player_hurt`).
     pub(crate) velocity: [f32; 3],
@@ -700,6 +704,9 @@ pub struct Instance {
     spawner: crate::spawner::Spawner,
     /// When it last ticked: the time its leave's removals take; no wall clock on an event path.
     last_tick: Option<Instant>,
+    /// When it was loaded: its age's start, which an adventure2 world's start pick reads
+    /// (`Instance::arrival_now`).
+    opened: Instant,
     /// How many times it ticked, and those ticks' time on the clock ([`Instance::tick_time`]).
     ticks: (u64, Duration),
     /// The world health bar's list as last told ([`WorldEvent::WorldHealthMobs`]).
@@ -786,6 +793,9 @@ fn pair(a: SessionId, b: SessionId) -> (SessionId, SessionId) {
 const BOSS_DRAW: u64 = 0xb055;
 const MINI_BOSS_DRAW: u64 = 0x313b;
 const ENEMY_DRAW: u64 = 0xe4e3;
+
+/// How far beside its boss a kill quest's add is born, in blocks (ours).
+const ADD_STEP: f32 = 1.5;
 
 /// A draw from 0 to below 1 for the dungeon spot `at` with `salt` ([`crate::data::MobDraw`]):
 /// the same for the same spot, so a dungeon woken again holds the same mobs.
@@ -963,6 +973,7 @@ impl Instance {
             explored: BTreeMap::new(),
             spawner,
             last_tick: None,
+            opened: Instant::now(),
             ticks: (0, Duration::ZERO),
             world_health: Vec::new(),
             invading: None,
@@ -1114,6 +1125,49 @@ impl Instance {
     /// Where players appear.
     pub fn spawn(&self) -> Position {
         self.generator.spawn()
+    }
+
+    /// The world's age at `now`, in seconds since it was loaded: what its clock reads, which an
+    /// adventure2 world's start pick takes (`Instance::arrival_now`).
+    #[must_use]
+    pub fn age_at(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.opened).as_secs_f64()
+    }
+
+    /// Where `session`'s player comes back after a death or a knockout in an adventure2 world: its
+    /// own start's arrival raised by its file's `respawn_plus`; `None` elsewhere.
+    #[must_use]
+    pub fn arrival_of(&self, session: SessionId) -> Option<Position> {
+        self.sim.players.get(&session)?.arrival
+    }
+
+    /// Where a player joining now arrives, and where it comes back after a death: in an
+    /// adventure2 world the start its file's `starts.pick` gives at the world's age (index
+    /// floor(age / slot) mod the starts, INFERRED, notes/sky/gap-1-8.md section 4; the first
+    /// without a pick), on that start's arrival column ([`crate::worlds::Recipe::arrival_of`]),
+    /// standing on the column's top (U4's fallback until the starts' pads stand; the first start's
+    /// the world's spawn itself), and that raised by the file's `respawn_plus` (OBSERVED 0.1 in
+    /// the Cursed Skylands); `None` in any other world. The age is the last tick's (no wall clock
+    /// on an event path).
+    fn arrival_now(&self) -> Option<(Position, Position)> {
+        let ground = ground_of(&*self.generator)?;
+        let recipe = ground.recipe();
+        let crate::worlds::Realm::Adventure2(key) = recipe.realm else {
+            return None;
+        };
+        let file = key.file();
+        let now = self.last_tick.unwrap_or(self.opened);
+        let index = file.starts.index(self.age_at(now), recipe.starts().len());
+        let at = if index == 0 {
+            self.generator.spawn()
+        } else {
+            // Arrival columns lie well within an i32's blocks.
+            let [x, z] = (recipe.arrival_of(ground.world().seed, index)).map(|v| v.floor() as i32);
+            let floor = self.generator.columns()?.top_solid_y(x, z).unwrap_or(-1);
+            Position::standing_on(BlockPos::new(x, floor, z))
+        };
+        let plus = file.arrival.respawn_plus.unwrap_or(0.0);
+        Some((at, Position::new(at.x, at.y + plus, at.z)))
     }
 
     /// The block visible at `pos` (see the module notes).
@@ -1697,13 +1751,15 @@ impl Instance {
         let arriving = Vitals::arriving(&arrival.health);
         let (stats, vitals) = crate::effects::without_effects(arrival.stats, arriving);
         let energy = Energy::full(EnergyStats::of(&stats));
+        let own = self.arrival_now();
         let player = Player {
             entity,
             account: arrival.account,
             name: arrival.name,
             class: arrival.class,
             trial: arrival.trial,
-            position: self.generator.spawn(),
+            position: own.map_or_else(|| self.generator.spawn(), |(at, _)| at),
+            arrival: own.map(|(_, back)| back),
             rotation: Rotation::default(),
             velocity: [0.0; 3],
             chosen_block: None,
@@ -1961,9 +2017,15 @@ impl Instance {
         at: [f32; 3],
         entry: bool,
     ) -> Option<Outgoing> {
-        self.adventure_ground()?;
+        let ground = self.adventure_ground()?;
+        let adventure2 = matches!(ground.recipe().realm, crate::worlds::Realm::Adventure2(_));
         let seen = self.explored.entry(account).or_default();
-        let changed = seen.reveal(at);
+        // An adventure2 world's own reach and first reveal (notes/gems/build.md C24).
+        let changed = match (adventure2, entry) {
+            (true, true) => seen.reveal_disc(at),
+            (true, false) => seen.reveal_within(at, crate::explored::ADVENTURE2_REACH),
+            (false, _) => seen.reveal(at),
+        };
         let regions = if entry { seen.regions() } else { changed };
         (!regions.is_empty()).then(|| Outgoing::new(session, WorldEvent::Explored { regions }))
     }
@@ -3805,6 +3867,21 @@ impl Instance {
             spot.map(|(_, skulls)| (skulls.name(false).map(str::to_owned), skulls.mobs(false)))
         };
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
+        // Each boss's quest's adds, born after it beside it (crate::kill_quests): their places in
+        // `wanted`, each with its boss's spot.
+        let mut adds: Vec<(usize, [i32; 3])> = Vec::new();
+        let mut add =
+            |wanted: &mut Vec<(MobSeed, [i32; 3], Spot)>, kind: crate::data::MobId, at, large| {
+                let prefab = &content.data.mob(kind).prefab;
+                for add in crate::kill_quests::adds_of(prefab, large) {
+                    let Some(kind) = content.data.by_prefab(&add) else {
+                        continue;
+                    };
+                    adds.push((wanted.len(), at));
+                    let seed = content.mob_seed(kind, level, MobRole::Wave);
+                    wanted.push((seed, at, Spot::Enemy));
+                }
+            };
         // The boss and the lesser bosses each spot draws, which their quests name
         // (crate::kill_quests): a cleared dungeon's boss and, in a large one, a lesser boss whose
         // quest ended are not born again.
@@ -3826,6 +3903,7 @@ impl Instance {
                 layers.boss_affixed(seed, level)
             };
             wanted.push((seed, at, Spot::Boss));
+            add(&mut wanted, kind, at, large);
         }
         let mut lesser = Vec::new();
         for &at in roster.elites.iter().filter(|&&at| skulls_at(at).is_none()) {
@@ -3838,6 +3916,7 @@ impl Instance {
             }
             let seed = self.content.mob_seed(kind, level, MobRole::MiniBoss);
             wanted.push((layers.boss_affixed(seed, level), at, Spot::Quest));
+            add(&mut wanted, kind, at, false);
         }
         for (index, &at) in roster.enemies.iter().enumerate() {
             let kind = match &run_mobs {
@@ -3859,12 +3938,30 @@ impl Instance {
         let (mut boss, mut elites) = (None, Vec::new());
         let mut mobs = Vec::new();
         let mut born = Vec::new();
-        for (seed, at, spot) in wanted {
-            let view = self.born(&seed, stand(at), at, 0.0, now);
+        let mut minions: HashMap<[i32; 3], Vec<EntityId>> = HashMap::new();
+        for (index, (seed, at, spot)) in wanted.into_iter().enumerate() {
+            let of = adds
+                .iter()
+                .find(|&&(add, _)| add == index)
+                .map(|&(_, of)| of);
+            // An add a step beside its boss, on either side in turn (ours).
+            let mut position = stand(at);
+            if let Some(of) = of {
+                let side = minions.get(&of).map_or(0, Vec::len);
+                position[0] += if side.is_multiple_of(2) {
+                    ADD_STEP
+                } else {
+                    -ADD_STEP
+                };
+            }
+            let view = self.born(&seed, position, at, 0.0, now);
             match spot {
                 Spot::Boss => boss = Some(view.entity),
                 Spot::Quest => elites.push((at, view.entity)),
                 _ => {}
+            }
+            if let Some(of) = of {
+                minions.entry(of).or_default().push(view.entity);
             }
             mobs.push(view.entity);
             born.push(view);
@@ -3897,7 +3994,11 @@ impl Instance {
         // An adventure dungeon's quests, those of a lesser boss not born left out but for an
         // ended one (crate::kill_quests); then its skulls' totems, each naming its spot's quest.
         let quests = if room.is_none() && ground.is_some() {
-            use crate::kill_quests::{Foe, Quarry};
+            use crate::kill_quests::{Born, Foe, Quarry};
+            let with_adds = |at: [i32; 3], boss: Option<EntityId>| {
+                let adds = minions.get(&at).cloned().unwrap_or_default();
+                boss.map(|boss| Born { boss, adds })
+            };
             let born = |at: [i32; 3]| elites.iter().find(|(spot, _)| *spot == at).map(|e| e.1);
             let skulls = |at: [i32; 3]| {
                 let (name, waves) = skulls_at(at)?;
@@ -3911,17 +4012,27 @@ impl Instance {
                 .and_then(skulls)
                 .or(boss_kind.map(|(kind, at)| Quarry {
                     at,
-                    foe: Foe::Boss(kind, boss),
+                    foe: Foe::Boss(kind, with_adds(at, boss)),
                 }));
             let killed = lesser.into_iter().map(|(kind, at)| Quarry {
                 at,
-                foe: Foe::Boss(kind, born(at)),
+                foe: Foe::Boss(kind, with_adds(at, born(at))),
             });
             let ended = |quarry: &Quarry| self.runs.ended.contains(&quarry.at);
             let killed = killed.filter(|quarry| born(quarry.at).is_some() || ended(quarry));
             let skulled = roster.elites.iter().filter_map(|&at| skulls(at));
             let lesser = killed.chain(skulled).collect();
-            let quests = self.stand_kills(&dungeon, chest, boss, lesser);
+            // A lair's switched traps, which its quest lists (crate::kill_quests).
+            let switched = cells
+                .traps()
+                .iter()
+                .map(|&(at, _)| at)
+                .filter(|&[x, y, z]| {
+                    let cell = cells.at(x, y, z).flatten();
+                    cell.is_some_and(|cell| crate::block_kinds::SWITCHED_TRAPS.contains(&cell.kind))
+                });
+            let switched = switched.collect();
+            let quests = self.stand_kills(&dungeon, (chest, switched), boss, lesser);
             let boss_spot = dungeon.boss_spot();
             totems.extend(self.raise_spot_skulls(origin, skull_spots, boss_spot, level));
             quests
@@ -4331,7 +4442,8 @@ impl Instance {
             seed: u64::from(ground.world().seed),
             spawn: self.generator.spawn().to_array(),
             level: ground.world().tier.get(),
-            adventure_services: ground.recipe().realm != crate::worlds::Realm::Everdark,
+            npc_tags: ground.recipe().lists_npc_tags(),
+            invasion: ground.recipe().lists_invasion(),
             data: &self.content.data,
             search: &search,
         };
@@ -4512,8 +4624,10 @@ impl Instance {
     /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
     /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
     /// that quest's rewards, its quest portals, a dungeon's clear experience for those in it
-    /// (`Sim::clear_experience`), its traps off ([`Instance::clear_traps`]), and the room's next
-    /// portal to open.
+    /// (`Sim::clear_experience`), its traps off ([`Instance::clear_traps`]) but a large
+    /// dungeon's switched ones, and the room's next portal to open. An adventure dungeon's end
+    /// goes in the official order ([`crate::kill_quests`]): its portals, its quest's end and
+    /// experience to those in it, its chest, then its quest's `QuestRewardsGranted`.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
@@ -4548,6 +4662,7 @@ impl Instance {
         };
         let fell = quest_end.as_ref().map_or(fell, |(_, granted, _)| *granted);
         let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
+        let run_chest = run.chest;
         let kit = run.dungeon.kit.name.clone();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
         // The quest its clear ends, which credits its players (crate::world_quests): an adventure
@@ -4563,16 +4678,44 @@ impl Instance {
             let portals = room_run.portals.quest.iter();
             props.extend(portals.map(|portal| (portal.prop, portal.at, Some(portal.to))));
         } else if room.is_none() {
-            // Its quest portals, each to its next (crate::dungeon_runs::PortalPlan).
+            // Its quest portals, each to its next (crate::dungeon_runs::PortalPlan), before its
+            // chest.
             let plan = self.portal_plan(&run.dungeon);
             let quest = plan.quest.iter();
-            props.extend(quest.map(|portal| (portal.prop, portal.at, Some(portal.to))));
+            let portals = quest.map(|portal| (portal.prop, portal.at, Some(portal.to)));
+            props.splice(0..0, portals);
         }
         self.runs.cleared.insert(origin);
         self.runs.opened.extend(next);
+        // Those its clear credits, an adventure dungeon's players in it (a run's room pays its
+        // kills' alone).
+        let credited: Vec<(SessionId, EntityId)> = if room.is_none() {
+            let players = self.players_in_dungeons(&[origin]).into_iter();
+            let players = players.filter_map(|session| {
+                let player = self.sim.players.get(&session)?.entity;
+                Some((session, player))
+            });
+            players.collect()
+        } else {
+            Vec::new()
+        };
+        let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
         let mut events = Vec::new();
         let mut offer = None;
         for (prop, at, partner) in props {
+            // Its quest's end and its clear's experience for each player standing in it, which
+            // its player-event listeners hear (crate::effects' `listener`), before its chest.
+            if prop == run_chest && room.is_none() {
+                for &(session, player) in &credited {
+                    let done = WorldEvent::QuestCompleted {
+                        player,
+                        name: quest.clone(),
+                        chest,
+                    };
+                    events.push(Outgoing::new(session, done));
+                    events.extend(self.sim.clear_experience(session, zone, class));
+                }
+            }
             let id = self.sim.ids.next();
             let entry = RunProp {
                 prop,
@@ -4605,30 +4748,24 @@ impl Instance {
         if self.dungeon_clears.len() < CLEARS_KEPT {
             self.dungeon_clears.push((kit, class));
         }
-        // Its quest's end and its clear's experience for each player standing in it, which its
-        // player-event listeners hear (crate::effects' `listener`); a run's room pays its kills'
-        // alone.
-        if room.is_none() {
-            let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
-            for session in self.players_in_dungeons(&[origin]) {
-                let Some(player) = self.sim.players.get(&session).map(|player| player.entity)
-                else {
-                    continue;
-                };
-                let done = WorldEvent::QuestCompleted {
-                    player,
-                    name: quest.clone(),
-                    chest,
-                };
-                events.push(Outgoing::new(session, done));
-                events.extend(self.sim.clear_experience(session, zone, class));
-                let done = WorldEvent::DungeonCompleted { player };
-                events.push(Outgoing::new(session, done));
-                let heard = self.sim.hear_dungeon_done(player, now);
-                events.extend(heard.events);
-                events.extend(self.run_spawns(heard.spawns, now));
-            }
+        for (session, player) in credited {
+            let done = WorldEvent::DungeonCompleted { player };
+            events.push(Outgoing::new(session, done));
+            let heard = self.sim.hear_dungeon_done(player, now);
+            events.extend(heard.events);
+            events.extend(self.run_spawns(heard.spawns, now));
         }
+        // A large dungeon's switched traps stay on (OBSERVED DW: its quest lists none, its end
+        // switched none, water/gap-1-2 §4); its gates go.
+        let switched = |pos: &BlockPos| {
+            let cell = self.cell_at(*pos, false);
+            cell.is_some_and(|cell| crate::block_kinds::SWITCHED_TRAPS.contains(&cell.kind))
+        };
+        let traps: Vec<BlockPos> = if class == crate::dungeons::KitClass::Large {
+            traps.into_iter().filter(|pos| !switched(pos)).collect()
+        } else {
+            traps
+        };
         events.extend(self.clear_traps(&traps));
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.boss = None;

@@ -9,7 +9,9 @@
 //! format's are. Field 1 is the portal's zone level, which the atlas's join copies from an
 //! item's portal data (docs/research/w1-world-change-and-atlas.md section 3.1), and field 28 the
 //! hub the portal names, the atlas's `SD_JOIN_WORLD` field 5: 0 the hub, 1 the geode hub
-//! (OBSERVED, a captured atlas).
+//! (OBSERVED, a captured atlas). Field 3 lists the world keys the portal names, its first the
+//! key a type-14 portal leads by (OBSERVED `adventure2portal_flood` on the Drowned World's rank
+//! portals, f0 14, f1 = f21 the rank; the atlas item's f3 the same key, FACT).
 //!
 //! OBSERVED, the 103-457 install: `placeable/portal/hub_interactive` and its tutorial twin hold
 //! type 4 and hub −1, `hub_trove_interactive` type 4 and hub 0, `hub_geode_interactive` type 4
@@ -97,7 +99,7 @@ pub fn linked_colour<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<i64> {
 }
 
 /// A placed portal's data: 0x134's second section (module docs).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PlacedPortal {
     /// Field 0: its type.
     pub kind: i64,
@@ -105,6 +107,8 @@ pub struct PlacedPortal {
     pub level: i64,
     /// Field 28: the hub it names, −1 for none.
     pub hub: i64,
+    /// Field 3's first key, lower-cased: the world it leads to by key; `None` for none.
+    pub key: Option<String>,
 }
 
 impl PlacedPortal {
@@ -114,10 +118,13 @@ impl PlacedPortal {
         let body = entity.component(PLACED_OBJECT_COMPONENT)?;
         let doc = binfab::parse_sections(body);
         let data = doc.sections.get(1)?;
+        let keys = data.items(3).unwrap_or_default();
+        let key = (keys.iter()).find_map(|key| Some(key.as_str()?.to_ascii_lowercase()));
         Some(Self {
             kind: int(data, 0).unwrap_or_default(),
             level: int(data, 1).unwrap_or_default(),
             hub: int(data, 28).unwrap_or(-1),
+            key,
         })
     }
 }
@@ -221,6 +228,14 @@ mod tests {
         assert_eq!((geode.kind, geode.hub), (HUB_PORTAL, GEODE_HUB));
         let sky = book.get("placeable/portal/sky_interactive").unwrap();
         assert_eq!((sky.kind, sky.level), (SKY_PORTAL, 4));
+        // The Drowned World's rank 9 portal leads by its key (FACT, notes/water/plan.md D1b).
+        let flood = book
+            .get("placeable/portal/adventure2_flood_rank9_interactive")
+            .unwrap();
+        assert_eq!(
+            (flood.kind, flood.level, flood.key.as_deref()),
+            (SKY_PORTAL, 9, Some("adventure2portal_flood"))
+        );
         let novice = book
             .get("placeable/portal/adventure_rank0_interactive")
             .unwrap();

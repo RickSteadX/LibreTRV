@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use self::fixture::{PathRows, Status};
 use self::metrics::Metrics;
-use self::sample::{Mode, Sample};
+use self::sample::{Adventure2World, Mode, Sample};
 use crate::adventure::{AdventureGround, Decorations};
+use crate::worlds::{WorldKey, ZoneLevel};
 
 /// What a family adds to the harness: the block columns its fixture's `exclude` names leave out
 /// and its own metrics (rasters the generic metrics do not build, its rule checks).
@@ -40,7 +41,8 @@ pub(crate) trait Extra: Sync {
 impl Extra for () {}
 
 /// Whether the exclusion `name` leaves the block column `(x, z)` out: the harness's own
-/// (`spawn_plateau`, the spawn's plateau and its ramp), else the family's.
+/// (`spawn_plateau`, the spawn's plateau and its ramp; `band`, a flood ground's border band,
+/// [`sample::in_band`]), else the family's.
 ///
 /// # Panics
 ///
@@ -48,12 +50,18 @@ impl Extra for () {}
 fn excluded(extra: &dyn Extra, name: &str, ground: &AdventureGround, x: i32, z: i32) -> bool {
     match name {
         "spawn_plateau" => ground.plateau_weight(x, z) < 1.0,
+        "band" => sample::in_band(ground, x, z),
         _ => (extra.excludes(name, ground, x, z))
             .unwrap_or_else(|| panic!("no exclusion is called {name:?}")),
     }
 }
 
-/// The sample of `path` its rows ask for, in `mode`, with `decorations` standing if given.
+/// The sample of `path` its rows ask for, in `mode`, with `decorations` standing if given: of
+/// its tiers' newest recipes, or of its adventure2 world's visits.
+///
+/// # Panics
+///
+/// When an adventure2 path's rows name no built-in file, or not a seed a level.
 pub(crate) fn sample_of(
     path: &str,
     rows: &PathRows,
@@ -65,7 +73,24 @@ pub(crate) fn sample_of(
         (rows.exclude.iter()).any(|name| excluded(extra, name, ground, x, z))
     };
     let official = rows.official_pure;
-    sample::take(path, &rows.tiers, official, mode, &leaves_out, decorations)
+    let Some(adventure2) = &rows.adventure2 else {
+        return sample::take(path, &rows.tiers, official, mode, &leaves_out, decorations);
+    };
+    let key = WorldKey::of(&adventure2.key)
+        .unwrap_or_else(|| panic!("{path}: no adventure2 file {}", adventure2.key));
+    assert_eq!(
+        rows.tiers.len(),
+        adventure2.seeds.len(),
+        "{path}: a seed a level"
+    );
+    let worlds: Vec<Adventure2World> = (rows.tiers.iter().zip(&adventure2.seeds))
+        .map(|(&level, &seed)| Adventure2World {
+            key,
+            level: ZoneLevel::new(level).unwrap_or_else(|| panic!("{path}: level {level}")),
+            seed,
+        })
+        .collect();
+    sample::take_adventure2(path, &worlds, official, mode, &leaves_out, decorations)
 }
 
 /// The decorations of the install `TRV_INSTALL` names, read once; `None` without one.
@@ -162,6 +187,7 @@ mod tests {
             exclude: vec!["spawn_plateau".to_owned()],
             quick: BTreeMap::new(),
             full: BTreeMap::new(),
+            adventure2: None,
         };
         let sample = sample_of("giantlands_01", &rows, Mode::Quick, &(), None);
         assert_eq!(
@@ -189,6 +215,46 @@ mod tests {
             (sample.worlds.iter().zip(&again.worlds)).all(|(a, b)| a.columns == b.columns),
             "the same columns and cells"
         );
+    }
+
+    #[test]
+    fn an_adventure2_sample_picks_its_ground_by_zone_and_slot() {
+        // notes/water/plan.md D4b test 2: the Drowned World at level 12 of the 2026-12-16
+        // capture's seed (OBSERVED), as a fixture names it. Its shallow ground is zone 1's odd-odd
+        // hexes, the band left out; the zone's main ground none of them.
+        let world = "tiers: [12], official_pure: 1, exclude: [band], \
+                     adventure2: {key: drowned, seeds: [2832657604]}";
+        let fixture = parse(&format!(
+            "flood_highlands_shallow_01: {{status: active, {world}}}\n\
+             flood_highlands_01: {{status: active, {world}}}"
+        ))
+        .expect("the rows read");
+        let odd = |v: i32| v.rem_euclid(2) == 1;
+        for (path, rows) in &fixture.paths {
+            let shallow = path.contains("shallow");
+            let sample = sample_of(path, rows, Mode::Quick, &(), None);
+            let [visit] = &sample.worlds[..] else {
+                panic!("{path}: one visit");
+            };
+            assert_eq!((visit.tier, visit.seed), (12, 2_832_657_604));
+            assert_eq!(visit.columns.len(), 4, "{path}: a quick quota");
+            let layout = visit.ground.layout();
+            for column in &visit.columns {
+                let mut theirs = 0;
+                for i in 0..BLOCK_COLUMNS {
+                    let [x, z] = column.at(i);
+                    let hex = layout.column_hex(x, z);
+                    let its =
+                        layout.zone_of(hex) == Some(1) && (odd(hex.q) && odd(hex.r)) == shallow;
+                    theirs += usize::from(its);
+                    if column.own[i] {
+                        assert!(its, "{path}: ({x}, {z}) in {hex:?}");
+                        assert!(!sample::in_band(&visit.ground, x, z), "{path}: ({x}, {z})");
+                    }
+                }
+                assert!(theirs >= 231, "{path} {:?}: {theirs} of 256", column.origin);
+            }
+        }
     }
 
     /// A made-up map column: block column `i` is `stack(i)`'s cells from y 0 up.
@@ -342,6 +408,7 @@ mod tests {
                 exclude: Vec::new(),
                 quick: BTreeMap::new(),
                 full: BTreeMap::new(),
+                adventure2: None,
             };
             let sample = sample_of(path, &rows, Mode::Full, &(), install_decorations());
             let measured = metrics::ground(&sample.columns());

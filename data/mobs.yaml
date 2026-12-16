@@ -243,7 +243,7 @@ roster:
   # The standard invader of data/events.yaml `invasions`: FACT prefab (meleeBasic, its 0x56 f6 14); WIKI the Uber
   # worlds' invader outside the event invasions.
   - {name: shadow_giant, prefab: npc/giant_shadow}
-  # The Shadow Colosseum's invaders (data/everdark.yaml `colosseum`): OBSERVED c1101b conn 8, FACT prefabs.
+  # The Shadow Colosseum's invaders (data/adventure2/everdark.yaml `colosseum`): OBSERVED c1101b conn 8, FACT prefabs.
   - {name: colosseum_golem, prefab: npc/golem_shadow_noloot}
   - {name: colosseum_boot, prefab: npc/boot_shadow_noloot}
   - {name: colosseum_boot_noaffix, prefab: npc/boot_shadow_noloot_noaffix}

@@ -101,7 +101,7 @@ pub struct Skulls {
     /// The tag 4's quest's name.
     pub boss_name: Option<String>,
     /// The Shadow Colosseum's: its one wave is an invasion ([`crate::invasions`]).
-    pub invasion: Option<Arc<crate::worlds::everdark::Colosseum>>,
+    pub invasion: Option<Arc<crate::worlds::adventure2::Colosseum>>,
 }
 
 impl Skulls {
@@ -177,7 +177,7 @@ impl Skulls {
 
     /// The Shadow Colosseum's skull ([`crate::invasions`]): its quest, one wave of its invaders.
     #[must_use]
-    pub fn invaded(colosseum: &crate::worlds::everdark::Colosseum, reach: i32) -> Self {
+    pub fn invaded(colosseum: &crate::worlds::adventure2::Colosseum, reach: i32) -> Self {
         let wave = Wave {
             mobs: colosseum.invaders(),
             role: MobRole::Wave,

@@ -737,17 +737,20 @@ impl WorldHost {
         self.serve_made(store, id)
     }
 
-    /// A world change's visit to the Everdark of `level` when trvd serves no live one: the newest
-    /// the store holds unless it has expired at `now`, else one made from the Everdark's recipe and
-    /// `seed` ([`libretrv_world::Registry::everdark_world`]).
-    pub(crate) fn serve_everdark_world(
+    /// A world change's visit to the adventure2 world `key` of `level` when trvd serves no live
+    /// one: the newest the store holds unless it has expired at `now`, else one made from its
+    /// recipe and `seed` ([`libretrv_world::Registry::adventure2_world`]).
+    pub(crate) fn serve_adventure2_world(
         &mut self,
         store: &mut Store,
+        key: libretrv_world::worlds::WorldKey,
         level: libretrv_world::worlds::ZoneLevel,
         now: i64,
         seed: u32,
     ) -> Result<HostedWorld, WorldError> {
-        let id = self.registry.everdark_world(store, level, now, seed)?;
+        let id = self
+            .registry
+            .adventure2_world(store, key, level, now, seed)?;
         self.serve_made(store, id)
     }
 

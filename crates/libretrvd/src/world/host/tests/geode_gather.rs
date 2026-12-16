@@ -411,7 +411,8 @@ fn walking_over_coins_takes_them_and_a_hidden_one_waits_for_its_reveal() {
 
 /// A claim past the tome's cap pays its fill (`ApplyLootEffects (false)` before the update, the
 /// charge past the cap kept); a legendary tome then sleeps and a claim nags without 0x66; gains
-/// within the toast's 2.02 s go out as one `OnQueuedText`, in path order.
+/// waiting at the loot clock's tick (tuning.yaml `loot.notice_every`) go out as one
+/// `OnQueuedText`, in name key order.
 #[test]
 fn a_cave_claim_fills_the_tome_and_the_toast_sorts_its_gains() {
     let (mut f, cave, mut to_alice) = gather_fixture(true);
@@ -481,5 +482,5 @@ fn a_cave_claim_fills_the_tome_and_the_toast_sorts_its_gains() {
     let at = |key: &[u8]| bytes.windows(key.len()).position(|w| w == key);
     let (crystal, gleam) = (at(b"$zq_crystal"), at(b"$zq_gleamstone"));
     assert!(crystal.is_some() && gleam.is_some());
-    assert!(crystal < gleam, "sorted by path");
+    assert!(crystal < gleam, "sorted by name key");
 }
