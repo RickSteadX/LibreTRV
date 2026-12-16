@@ -168,6 +168,7 @@ pub mod tower;
 pub mod town_portal;
 pub mod trade;
 pub mod traps;
+pub mod used_on_grant;
 pub mod void_rescue;
 pub mod voxels;
 pub mod walks;

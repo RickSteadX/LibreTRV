@@ -26,8 +26,8 @@
 //!
 //! While a yearly event runs its gates, the personal objectives its daily givers' visibility asks
 //! for, count among the completions ([`Adventurer::set_gates`]), and a game day's first entry holds
-//! that weekday's 24-hour adventure ([`Adventurer::login_crystal`]; data/adventures.yaml `events`,
-//! `login_crystal`).
+//! that weekday's 24-hour adventure from its crystal, used on grant ([`Adventurer::crystal_due`],
+//! [`Adventurer::hold_granted`]; data/adventures.yaml `events`, `login_crystal`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -415,7 +415,7 @@ pub struct Adventurer {
     /// The event gates trvd put among its completions ([`Adventurer::set_gates`]).
     pub gates: BTreeSet<String>,
     /// When the game day whose login crystal it was given ends, Unix ms
-    /// ([`Adventurer::login_crystal`]).
+    /// ([`Adventurer::crystal_due`]).
     pub crystal_day: i64,
     /// The cyclic objectives it was held, each with the cycle it was held in (f13;
     /// [`Adventurer::hold_cycle`]).
@@ -1433,22 +1433,29 @@ impl Adventurer {
         (held, before.is_some())
     }
 
-    /// Holds the day's login adventure `activity` from `now`, the player at `standing` then, when
-    /// its game day held none yet (OBSERVED: the day's first entry, the adventure for its 24
-    /// hours, its completion gone): its state and whether it was completed. `None` when the day
-    /// held one.
-    pub fn login_crystal(
+    /// Whether the day's login crystal is due at `now`, which it marks given: the game day's first
+    /// entry (OBSERVED, its claim with the 24-hour adventure, `crate::used_on_grant`). False when
+    /// the day had one.
+    pub fn crystal_due(&mut self, now: i64) -> bool {
+        self.roll_day(now);
+        if self.crystal_day == self.day_ends {
+            return false;
+        }
+        self.crystal_day = self.day_ends;
+        true
+    }
+
+    /// Holds `activity` from `now` from no giver, the player at `standing` then: an adventure
+    /// crystal used on grant (`crate::used_on_grant`; OBSERVED the login crystal's, the adventure
+    /// for its 24 hours, its completion gone). Its state and whether it was completed.
+    pub fn hold_granted(
         &mut self,
         activity: &Activity,
         now: i64,
         standing: Standing<'_>,
-    ) -> Option<(Held, bool)> {
+    ) -> (Held, bool) {
         self.roll_day(now);
-        if self.crystal_day == self.day_ends {
-            return None;
-        }
-        self.crystal_day = self.day_ends;
-        Some(self.hold(activity, (0, true), now, standing))
+        self.hold(activity, (0, true), now, standing)
     }
 
     /// Its completions hold the event gates `wanted` from `now` (module docs): each it lacks put
@@ -1926,13 +1933,14 @@ mod tests {
         let mut crystal = activity(&row.adventure, 8, "metric", 1, &[]);
         (crystal.duration, crystal.objective.metric) = (86_400.0, Some(30));
         me.completed.insert(crystal.id.clone(), NOON - DAY_MS);
-        let (held, was_done) = me.login_crystal(&crystal, NOON, &|_| 7).unwrap();
+        assert!(me.crystal_due(NOON));
+        let (held, was_done) = me.hold_granted(&crystal, NOON, &|_| 7);
         assert_eq!(
             (held.ends, held.baseline, was_done),
             (Some(NOON + DAY_MS), 7, true)
         );
-        assert!(me.login_crystal(&crystal, NOON + 1, &|_| 7).is_none());
-        assert!(me.login_crystal(&crystal, NOON + DAY_MS, &|_| 7).is_some());
+        assert!(!me.crystal_due(NOON + 1));
+        assert!(me.crystal_due(NOON + DAY_MS));
         assert_eq!(
             data.login_crystal_of(me.day_ends - DAY_MS).unwrap().day,
             "thursday"

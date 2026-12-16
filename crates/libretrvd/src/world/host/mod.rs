@@ -2964,8 +2964,18 @@ impl WorldHost {
         // (`golden_thread`).
         let prefab = self.subject_prefab(session, subject);
         if let Some(prefab) = &prefab {
+            // A stand-in's talk is its step's own NPC's too (data/golden_thread.yaml `stand_ins`).
+            let thread = libretrv_world::golden_thread::ThreadData::builtin();
+            let member = self.members.get(&session);
+            let holds =
+                |step: &str| member.is_some_and(|member| golden_thread::holds(member, step));
+            let of = thread.stand_in(prefab, holds).map(|row| row.of.clone());
             let event = libretrv_world::adventures::Event::Interacted { prefab };
             self.adventure_event(session, &event);
+            if let Some(prefab) = &of {
+                let event = libretrv_world::adventures::Event::Interacted { prefab };
+                self.adventure_event(session, &event);
+            }
         }
         // A delve device's begin is the delve's (`delves`).
         if self.delve_interaction(session, subject, counter) {
@@ -5425,7 +5435,7 @@ impl WorldHost {
         self.collect_companions(store);
         // What reached or left the bags in the tick (a drop credited, a craft's results) moves
         // the objectives before they are followed (`bag`).
-        self.bag_moved(BagCause::Play);
+        self.bag_moved(store, BagCause::Play);
         self.follow_adventures(store);
         self.follow_givers();
         self.heroes_leave(store, now);

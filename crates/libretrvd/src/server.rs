@@ -1270,16 +1270,6 @@ impl ServerBuilder {
             }
             _ => entry,
         };
-        // The golden thread's hub NPCs the entry lacks (data/golden_thread.yaml `hub_npcs`).
-        let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
-        let (with, added) = entry.with_npcs(npcs);
-        if added > 0 {
-            info!(
-                added,
-                "the golden thread's hub NPCs the entry lacks spawn in the hub"
-            );
-        }
-        let entry = Arc::new(with);
         let plots = entry.plots().to_vec();
         let mut hub_protection = None;
         let mut plaza_stamp: Option<libretrv_world::hub_plaza::PlazaStamp> = None;
@@ -1408,6 +1398,36 @@ impl ServerBuilder {
                 }
             }
         };
+        // The golden thread's hub NPCs the entry lacks (data/golden_thread.yaml `hub_npcs`), on
+        // the floor the hub serves, before the ids are counted.
+        let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
+        let stand = map.as_ref().map(|map| columns::npc_stand(&map.terrain));
+        let (with, added) = entry.with_npcs(npcs, |at| {
+            stand
+                .as_ref()
+                .map_or_else(|| crate::world::content::as_placed(at), |stand| stand(at))
+        });
+        if added > 0 {
+            info!(
+                added,
+                "the golden thread's hub NPCs the entry lacks spawn in the hub"
+            );
+        }
+        drop(stand);
+        // A stand-in's spawns without the requirements the client tests on its own
+        // (data/golden_thread.yaml `stand_ins`).
+        let mut with = with;
+        for row in &libretrv_world::golden_thread::ThreadData::builtin().stand_ins {
+            let (open, opened) = with.with_requirements_open(&row.npc);
+            if opened == 0 {
+                warn!(
+                    npc = row.npc,
+                    "the hub holds no spawn of a stand-in it can open; the client may hide it"
+                );
+            }
+            with = open;
+        }
+        let entry = Arc::new(with);
         let geode = match self.geode_hub.clone() {
             Some(geode) => Some(geode_ground(geode, Arc::clone(&content), self.map_stream).await?),
             None => None,
@@ -1450,11 +1470,21 @@ impl ServerBuilder {
             _ => entry,
         };
         // Generated ground behind the plaza replaces the captured ground there, so the entry's
-        // entities standing on it are left out (docs/worldgen.md section 1).
-        let entry = match map.as_ref().and_then(|map| plaza_origins(&map.terrain)) {
-            Some(plaza) => {
-                let (kept, left_out) =
-                    entry.without_spawns_outside(|origin| plaza.contains(&origin));
+        // entities standing on it are left out (docs/worldgen.md section 1), but for the golden
+        // thread's hub NPCs, which stand on the generated floor.
+        let entry = match map
+            .as_ref()
+            .and_then(|map| Some((map, plaza_origins(&map.terrain)?)))
+        {
+            Some((map, plaza)) => {
+                let stand = columns::npc_stand(&map.terrain);
+                let spared =
+                    |path: &str| npcs.iter().any(|npc| npc.prefab.eq_ignore_ascii_case(path));
+                let (kept, left_out) = entry.without_spawns_outside(
+                    |origin| plaza.contains(&origin),
+                    spared,
+                    |at| stand(at).0,
+                );
                 if left_out > 0 {
                     info!(
                         left_out,

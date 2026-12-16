@@ -75,7 +75,7 @@ pub use self::entry::{
     ServiceEntity,
 };
 pub(crate) use self::entry::{
-    FISHING_SERVICE, captured_plot, spawn_components, spawn_position, spawn_prefab,
+    FISHING_SERVICE, as_placed, captured_plot, spawn_components, spawn_position, spawn_prefab,
 };
 pub use self::lines::FileError;
 #[cfg(test)]

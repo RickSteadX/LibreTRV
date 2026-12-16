@@ -34,8 +34,8 @@
 //! day is told (f11), an adventure whose time ended goes (f6 op 3), and each one met is completed:
 //! `OnCompletedObjective`, the claim's goods, then one update of 0x23A and the claim's receipt
 //! (OBSERVED order, the hub-world golden), the record its give's mark. Its Adventurine is raised
-//! by the player's AdventurineGainBoost (data/adventures.yaml, INFERRED base) and its auto-use
-//! item is rolled apart (`bonus`). Past the category's daily cap nothing is paid (INFERRED).
+//! by the player's AdventurineGainBoost (data/adventures.yaml, INFERRED base); its donation is
+//! used on grant (`bag`). Past the category's daily cap nothing is paid (INFERRED).
 //!
 //! An adventure crystal (an item holding 0x336 and 0x62 f23) is a giver in the player's bag; its bag
 //! body shows the offer (`protocol::inventory`). Its use gets no answer: the source's begin takes
@@ -61,9 +61,10 @@
 //! after; every player's completions hold its gates, which the givers' visibility asks for, told at
 //! once ([`WorldHost::follow_event_adventures`]). With the
 //! calendar on (`world.calendar`, whose weekly bonuses the crystals follow), a game day's first
-//! entry holds that weekday's 24-hour adventure and pays its crystal's claim, both in the entry
-//! (ours: OBSERVED as one update after it), and the day's start while the player plays does so in
-//! one frame ([`WorldHost::login_crystal`]).
+//! entry pays that weekday's crystal's claim, and so does the day's start while the player plays
+//! ([`WorldHost::login_crystal`]). The crystal is used on grant (`bag`): no bag holds it, and its
+//! use holds its 24-hour adventure ([`WorldHost::hold_granted`]), in the entry or in the claim's
+//! frame (ours: OBSERVED as one update after the entry, the receipt and the hold, no bag add).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -879,11 +880,12 @@ impl WorldHost {
         }
     }
 
-    /// Holds `session`'s player's 24-hour adventure of the day at `now` and pays its crystal's
-    /// claim (module docs), as one change of its record, when `told` in one frame: 0x23A f6 op 1
-    /// (f8 op 3 for one done before), then the claim's goods and receipt; else its entry, still
-    /// to come, shows them. A day whose adventure or claim the install lacks holds none, as none
-    /// does with the calendar off.
+    /// Pays `session`'s player's crystal of the day at `now`, the day's first (module docs): its
+    /// claim, whose crystal is used on grant at once and holds its 24-hour adventure (`bag`,
+    /// [`WorldHost::hold_granted`]), as one change of its record; when `told` in one frame, 0x23A
+    /// f6 op 1 (f8 op 3 for one done before), then the claim's goods and receipt, else its entry,
+    /// still to come, shows them. A day whose adventure or claim the install lacks pays none, as
+    /// none does with the calendar off.
     pub(super) fn login_crystal(
         &mut self,
         store: &mut Store,
@@ -898,8 +900,8 @@ impl WorldHost {
         let row = AdventuresData::builtin().login_crystal_of(day_ends - DAY_MS);
         let row = row.filter(|row| content.claims.get(&row.claim).is_some());
         let row = row.filter(|_| self.calendar.is_on());
-        let activity = row.and_then(|row| content.activities.get(&row.adventure));
-        let (Some(row), Some(activity)) = (row, activity) else {
+        let row = row.filter(|row| content.activities.get(&row.adventure).is_some());
+        let Some(row) = row else {
             self.with_record(session, |record| record.crystal_day = record.day_ends);
             return;
         };
@@ -907,30 +909,55 @@ impl WorldHost {
         else {
             return;
         };
-        let standing = self.standing(session);
         self.quest_change(store, session, told, |host, store| {
-            let hold = |record: &mut Adventurer| {
-                let standing =
-                    |objective: &libretrv_content::tables::Objective| standing.of(objective);
-                record.login_crystal(activity, now, &standing)
-            };
-            let Some((held, _)) = host.with_record(session, hold).flatten() else {
+            if host.with_record(session, |record| record.crystal_due(now)) != Some(true) {
                 return;
-            };
-            // The hold, then the claim's goods and receipt, in one frame (module docs).
-            let mut frame = host.quests_told(session);
+            }
             let keys = std::slice::from_ref(&row.claim);
             match host.give_claim(store, account, keys, Claiming::Items, &[]) {
                 Ok(gave) => {
+                    // Its crystal is used at once, its adventure held: the hold, then the claim's
+                    // goods and receipt, in one frame (module docs).
+                    host.bag_moved(store, super::BagCause::Play);
+                    let mut frame = host.quests_told(session);
                     frame.extend(gave.update);
                     frame.extend(gave.added.map(|delta| delta_update(own, &delta)));
+                    if told && !frame.is_empty() {
+                        host.deliver_frame(session, frame, Delivery::Reliable);
+                    }
+                    info!(account = %account, claim = row.claim, "the day's crystal given");
                 }
                 Err(error) => warn!(?error, "the day's crystal was not given"),
             }
-            if told && !frame.is_empty() {
-                host.deliver_frame(session, frame, Delivery::Reliable);
+        });
+    }
+
+    /// Holds for `session`'s player the adventure of `source`, an adventure crystal used on grant
+    /// (`bag`): drawn as a giver's offer, from no giver, at once (OBSERVED: the login crystal's
+    /// 0x23A f6 op 1 beside its claim's receipt, no bag add). One the install lacks holds nothing.
+    pub(super) fn hold_granted(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        source: &libretrv_content::tables::AdventureSource,
+    ) {
+        let content = Arc::clone(self.registry.content());
+        let drawn = source.drawn(crate::admin::roll_seed());
+        let Some(activity) = drawn.and_then(|id| content.activities.get(id)) else {
+            debug!(session = %session, ?drawn, "a crystal's adventure the install lacks");
+            return;
+        };
+        let now = self.registry.wall_ms(Instant::now());
+        let standing = self.standing(session);
+        self.quest_change(store, session, true, |host, _| {
+            let hold = |record: &mut Adventurer| {
+                let standing =
+                    |objective: &libretrv_content::tables::Objective| standing.of(objective);
+                record.hold_granted(activity, now, &standing)
+            };
+            if let Some((held, _)) = host.with_record(session, hold) {
+                info!(session = %session, adventure = held.id, "a crystal's adventure held");
             }
-            info!(account = %account, adventure = held.id, "the day's 24-hour adventure held");
         });
     }
 

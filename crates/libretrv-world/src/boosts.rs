@@ -129,7 +129,7 @@ const LIST_DEPTH: u8 = 8;
 /// `tables` serve, or a list of those; not a spawn, a drop or a kind it does not read, among
 /// others. A bare effect that never ends or ends at once is left out: only the official server's
 /// code reading its tags gave it a meaning (ours; the September donations' 0x1D2s, FACT).
-fn runs_alone(prefabs: &Prefabs, tables: &LootTags, path: &str, depth: u8) -> bool {
+pub(crate) fn runs_alone(prefabs: &Prefabs, tables: &LootTags, path: &str, depth: u8) -> bool {
     let prefab = prefabs.get(path);
     // A metric increment of a counter the client knows, told to the host (`Registry::use_effects`).
     if prefab.and_then(metric_of).is_some() {

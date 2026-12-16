@@ -603,7 +603,12 @@ impl Registry {
             return Ok((change, committed));
         }
         let mut inventory = self.stored_inventory(store, account, Inventory::new(), starter)?;
-        let update = change(&mut inventory)?;
+        let mut update = change(&mut inventory)?;
+        // An item used on grant waits in the stored bag: its player's next join uses it
+        // (`Inventory::divert_held`).
+        let (content, ids) = (Arc::clone(self.content()), self.entity_ids().clone());
+        let now = self.wall_ms(Instant::now());
+        update.merge(inventory.keep_diverted(&content.items, &ids, now)?);
         let committed = self.commit_change(store, account, &update, saved, commit)?;
         let quick_slots = (!update.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
         self.note_saved(account, &update, quick_slots, saved);

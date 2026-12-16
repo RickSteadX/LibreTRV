@@ -790,6 +790,9 @@ pub struct ItemDef {
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
+    /// Used the moment it reaches a player, never held: no field of the install says so, the
+    /// world's data does (libretrv-world's `used_on_grant`). False as read.
+    pub used_on_grant: bool,
 }
 
 impl ItemDef {
@@ -857,6 +860,7 @@ impl ItemDef {
             broadcast: None,
             adventure: None,
             whole: false,
+            used_on_grant: false,
         }
     }
 
@@ -1212,6 +1216,16 @@ impl ItemCatalog {
             .binary_search_by(|item| folded_cmp(&item.path, path))
             .ok()
             .and_then(|at| self.items.get(at))
+    }
+
+    /// The item at `path` (ASCII case ignored), to change it in place (a world's data over the
+    /// install's).
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut ItemDef> {
+        let at = (self
+            .items
+            .binary_search_by(|item| folded_cmp(&item.path, path)))
+        .ok()?;
+        self.items.get_mut(at)
     }
 
     /// The items whose path starts with `prefix` (ASCII case ignored), in path order.

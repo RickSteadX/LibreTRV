@@ -113,8 +113,8 @@ blocked:
 
 # The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its
 # Adventurine (FACT the claims) and those a recipe makes (the Clubit mint's, FACT the recipes), whose abilities roll 0x226
-# weighted picks (FACT, prefabs/abilities/item/donation/*). trvd takes a claim's item out of the payout, consumes a
-# recipe's, and rolls its pick here instead: `one_in` the pick's odds against the dummy, `gives` the prefab of the pick and
+# weighted picks (FACT, prefabs/abilities/item/donation/*). Each is used on grant (data/used_on_grant.yaml), and its use
+# rolls its pick here: `one_in` the pick's odds against the dummy, `gives` the prefab of the pick and
 # `count` how many (one when unset), `spawns` the piñata born at the player with it, and `never_in` the world types where
 # the pick gives nothing (its effects' 0x1DE WorldType never). A row without them is dropped with nothing given: the
 # Geodian picks (reliquary loot, topside cache loot) roll loot tables trvd does not hold (ours).
@@ -139,11 +139,6 @@ bonus:
     {one_in: 4, gives: item/reliquary/adventure_rare, src: "FACT: dummy 3 : 1 reliquary_loot; ours the pick, the Rogue
       Reliquary (FACT its language: a chance to appear as a bonus when completing Geodian Cave adventures)"}
   item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "FACT: dummy 2 : 1 topside_cache_loot; not rolled"}
-  # The community donation station's two results (data/events.yaml's drive): their use puts on nothing (FACT, 0x10E with
-  # no effect), so a donation is used up as it is made; the drive's own count and its contest claims are the official
-  # server's (ours: not counted).
-  item/consumable/community_donation/item_crafting_events_nov2021_turkey_coin_autoconsume: {src: "FACT: autoconsume"}
-  item/consumable/community_donation/item_crafting_events_december2024_pristine_snow: {src: "INFERRED: as the turkey coin's, the same components"}
 
 # The yearly events' daily adventures, by data/events.yaml key. While an event runs its givers stand in the hub as the
 # server's objects, each offering the one adventure of its prefab's pool (FACT, their 0x336), and every player's 0x23A

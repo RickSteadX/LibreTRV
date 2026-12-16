@@ -115,8 +115,17 @@ impl WorldHost {
         let tests: libretrv_world::crafting::RequirementTests<'_> = (&lacks, &completed, &tagged);
         let level = member.mastery.level;
         let decided = (self.registry).decides(session, &held, tests, (level, &host));
-        (decided.into_iter().zip(&gates))
-            .map(|(sees, gate)| sees.filter(|_| gate.is_some()))
+        // A stand-in is shown to a player holding its step, whatever its own gate says
+        // (data/golden_thread.yaml `stand_ins`).
+        let thread = libretrv_world::golden_thread::ThreadData::builtin();
+        let holds = |step: &str| super::golden_thread::holds(member, step);
+        (decided.into_iter().zip(&gates).zip(asked))
+            .map(
+                |((sees, gate), (path, _))| match thread.stand_in(path, holds) {
+                    Some(_) => Some(true),
+                    None => sees.filter(|_| gate.is_some()),
+                },
+            )
             .collect()
     }
 

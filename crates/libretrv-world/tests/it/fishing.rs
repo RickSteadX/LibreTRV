@@ -233,24 +233,24 @@ fn a_net_thrown_with_a_lure_on_lands_5_fish_and_without_one_is_refused() {
     assert_eq!(caught.count(), 5, "five catches");
     assert_eq!(uses(&t, now), before - 5, "a use of the bait each");
 
-    // A weekly net box of the Depths' recipes gives a bound net.
+    // A weekly net box of the Depths' recipes, used on grant (data/used_on_grant.yaml), is never
+    // held: its bag's next report has it to use, and its use gives a bound net.
     const WEEKLY: &str = "item/lootbox/fishing/fishing_net_omni_weekly_autoconsume";
     const BOUND: &str = "item/fishing/nets/all_liquids_all_pools/net_notrade";
     let stacks = [ItemStack::new(WEEKLY, 1)];
+    t.registry.take_bag_reports();
     t.registry
         .grant_items(&mut t.store, alice, &stacks, &[])
         .unwrap();
-    let weekly = held(&t, WEEKLY).expect("the weekly box") as i64;
+    assert!(held(&t, WEEKLY).is_none(), "never held");
+    let reports = t.registry.take_bag_reports();
+    let used: Vec<&str> = (reports.iter())
+        .flat_map(|(_, report)| report.used.iter().map(|stack| stack.prefab.as_str()))
+        .collect();
+    assert_eq!(used, [WEEKLY]);
     let def = content.items.get(WEEKLY).expect("its item");
-    assert!(
-        libretrv_world::lootbox::donated(&content.prefabs, def),
-        "its use is served"
-    );
-    t.registry
-        .use_ring_box(SessionId(1), weekly, 7, now)
-        .unwrap();
-    assert!(
-        held(&t, WEEKLY).is_none() && held(&t, BOUND).is_some(),
-        "a bound net"
-    );
+    let served = libretrv_world::used_on_grant::use_of(&content, def);
+    assert!(served.served(), "{served:?}");
+    t.registry.use_on_grant(SessionId(1), WEEKLY, now);
+    assert!(held(&t, BOUND).is_some(), "a bound net");
 }

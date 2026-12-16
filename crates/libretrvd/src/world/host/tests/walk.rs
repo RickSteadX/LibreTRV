@@ -31,7 +31,7 @@ use super::*;
 use crate::protocol::objectives::OBJECTIVES_COMPONENT;
 use crate::protocol::objectives::reader::Model;
 use crate::world::content::{
-    CapturedEntryContent, Catalog, PlayerBuilder, StoreData, spawn_prefab,
+    CapturedEntryContent, Catalog, PlayerBuilder, StoreData, spawn_components, spawn_prefab,
 };
 
 const S: SessionId = SessionId(1);
@@ -68,7 +68,19 @@ fn real() -> Option<(
     let players = PlayerBuilder::load(&install, stats).expect("the players load");
     let players = players.with_world(&content);
     let hub = HubEntry::new(&file, Arc::new(players), Some(0)).expect("the entry builds");
-    let (hub, _) = hub.with_npcs(&ThreadData::builtin().hub_npcs);
+    let (hub, _) = hub.with_npcs(
+        &ThreadData::builtin().hub_npcs,
+        crate::world::content::as_placed,
+    );
+    let fourth = "npc/hub/qubesly_scriptable_04";
+    let fourth = hub
+        .spawn_burst()
+        .find(|spawn| spawn_prefab(spawn).as_deref() == Some(fourth));
+    let carried = fourth.map(|spawn| spawn_components(spawn).len());
+    assert!(
+        carried > Some(2),
+        "Qubesly 04 spawns without Qubesly 03's state: {carried:?}"
+    );
     Some((content, grounds, Arc::new(hub)))
 }
 
@@ -238,6 +250,10 @@ impl Walk {
     /// the host cancelled the begin.
     fn interact(&mut self, path: &str) -> bool {
         let subject = self.entity_of(path);
+        // The client hides a gated NPC or object whose gate its player fails, and refuses its
+        // interaction (FACT 0x1DE, 0x316): what the step asks for must be shown.
+        let sees = self.f.host.decide_gates(S, &[(path, None)]);
+        assert_ne!(sees[0], Some(false), "{path} is hidden from the player");
         let frames = drain(&mut self.to);
         self.client.told(&frames);
         self.f

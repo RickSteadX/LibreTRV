@@ -1,0 +1,343 @@
+# The items the server uses the moment they reach a player and never holds (libretrv_world::used_on_grant):
+# a claim's, a quest's pay, a craft's result, loot, an admin's grant. Each takes no bag slot; the objectives
+# are told it came, then its use runs (an adventure crystal's adventure held, a pick or a drop paid, its
+# effects put on), and an item whose use the install leaves empty is simply gone. One held from before is
+# used at the player's next join.
+#
+# The install marks none of them (FACT: no 0x62 field or other component sets them apart, and the exe holds
+# no such string); the names are the server's mark: auto_*, *autoconsume*, *_auto (FACT the names). Each
+# group gives its source: FACT | OBSERVED | INFERRED | ours; a group whose use trvd does not serve says why in
+# unserved, and its items are still taken. target/agents/notes/autouse/research.md has the census.
+
+groups:
+  - src: OBSERVED
+    # 8 login frames in 4 runs: the claim receipt (0x2E8) and the adventure held (0x23A f6 op 1), no bag add.
+    items:
+      - item/consumable/adventurecrystal/auto_24h_adventure_01
+      - item/consumable/adventurecrystal/auto_24h_challenge_01
+      - item/consumable/adventurecrystal/auto_24h_dungeons_01
+      - item/consumable/adventurecrystal/auto_24h_gemupgrades_01
+      - item/consumable/adventurecrystal/auto_24h_keyfrag_01
+      - item/consumable/adventurecrystal/auto_24h_magicfind_01
+      - item/consumable/adventurecrystal/auto_24h_ore_01
+  - src: OBSERVED
+    # 4 adventure completions in 3 runs: in the receipt only, no bag add; the Clubit converter's use shows as player effects (2 runs).
+    items:
+      - item/consumable/donation/auto_adventure_complete_club
+      - item/consumable/donation/auto_adventure_complete_geodian_hub
+      - item/consumable/donation/auto_adventure_complete_geodian_topside
+      - item/consumable/donation/auto_adventure_complete_trovian
+      - item/consumable/donation/auto_clubit_create_01
+      - item/consumable/donation/auto_clubit_create_02
+  - src: INFERRED
+    # Named auto like the observed ones (FACT the names); the use is what the item holds.
+    items:
+      - item/consumable/community_donation/item_crafting_events_nov2021_turkey_coin_autoconsume
+      - item/consumable/events/july2025_light_effect_autoconsume
+      - item/consumable/events/school_fish_donation_autoconsume_01
+      - item/consumable/events/school_fish_donation_autoconsume_02
+      - item/consumable/events/school_fish_donation_autoconsume_03
+      - item/consumable/events/school_fish_donation_autoconsume_04
+      - item/consumable/events/xmas_club_elfsly_reward_autoconsume
+      - item/consumable/events/xmas_club_gnome_reward_autoconsume
+      - item/crafting/events/january_renewus_butterfly_donate_autoconsume
+      - item/crafting/events/january_renewus_cocoon_husk_donate_autoconsume
+      - item/crafting/events/july_slowburn_fluid_autoconsume
+      - item/lootbox/fishing/fishing_net_omni_weekly_autoconsume
+      - item/lootbox/fishing/fishing_net_omni_weekly_autoconsume_2
+      - item/lootbox/fishing/fishing_net_omni_weekly_autoconsume_3
+      - item/lootbox/tinyquest/3star_bronze_autoconsume
+      - item/lootbox/tinyquest/standard_bronze_autoconsume
+      - item/luxion_lands/access_token_autoconsume_05
+      - item/luxion_lands/access_token_autoconsume_06
+      - item/luxion_lands/access_token_autoconsume_07
+      - item/luxion_lands/access_token_autoconsume_08
+      - item/luxion_lands/access_token_autoconsume_09
+      - item/luxion_lands/access_token_autoconsume_10
+      - item/luxion_lands/access_token_autoconsume_11
+      - item/luxion_lands/access_token_autoconsume_12
+      - item/luxion_lands/access_token_autoconsume_13
+      - item/luxion_lands/access_token_autoconsume_14
+      - item/luxion_lands/access_token_autoconsume_15
+      - item/luxion_lands/complete_token_autoconsume
+      - item/luxion_lands/progress_token_autoconsume
+      - item/luxion_lands/progress_token_autoconsume_15
+      - item/quest/auto_sunfest_bonfire
+      - item/unlocker/patron_1_auto_notrade
+      - item/unlocker/patron_3_auto_notrade
+      - item/unlocker/welcome_back_cranny_mount_autoconsume
+      - item/unlocker/welcome_back_cranny_pet_autoconsume
+  - src: INFERRED
+    # Named auto: a class ring box (FACT 0xD4 item_lootbox_newrings_*, LootTable_Ring), whose base box trvd does not open either.
+    unserved: "the class rings' tables were the server's (UNKNOWN): taken, nothing given"
+    items:
+      - item/lootbox/newrings/crystal/crystal_2_adventurer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_bard_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_candybarbarian_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_chloromancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_crimefighter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_dinotamer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_dracolyte_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_faetrickster_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_gunslinger_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_icemage_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_knight_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_lunarlancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_neonninja_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_piratelord_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_shadowhunter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_solarion_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_spirittank_autoconsume
+      - item/lootbox/newrings/crystal/crystal_2_tombraiser_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_adventurer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_bard_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_candybarbarian_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_chloromancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_crimefighter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_dinotamer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_dracolyte_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_faetrickster_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_gunslinger_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_icemage_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_knight_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_lunarlancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_neonninja_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_piratelord_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_shadowhunter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_solarion_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_spirittank_autoconsume
+      - item/lootbox/newrings/crystal/crystal_3_tombraiser_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_adventurer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_bard_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_candybarbarian_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_chloromancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_crimefighter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_dinotamer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_dracolyte_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_faetrickster_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_gunslinger_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_icemage_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_knight_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_lunarlancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_neonninja_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_piratelord_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_shadowhunter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_solarion_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_spirittank_autoconsume
+      - item/lootbox/newrings/crystal/crystal_4_tombraiser_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_adventurer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_bard_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_candybarbarian_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_chloromancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_crimefighter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_dinotamer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_dracolyte_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_faetrickster_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_gunslinger_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_icemage_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_knight_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_lunarlancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_neonninja_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_piratelord_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_shadowhunter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_solarion_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_spirittank_autoconsume
+      - item/lootbox/newrings/crystal/crystal_5_tombraiser_autoconsume
+      - item/lootbox/newrings/crystal/crystal_adventurer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_bard_autoconsume
+      - item/lootbox/newrings/crystal/crystal_candybarbarian_autoconsume
+      - item/lootbox/newrings/crystal/crystal_chloromancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_crimefighter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_dinotamer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_dracolyte_autoconsume
+      - item/lootbox/newrings/crystal/crystal_faetrickster_autoconsume
+      - item/lootbox/newrings/crystal/crystal_gunslinger_autoconsume
+      - item/lootbox/newrings/crystal/crystal_icemage_autoconsume
+      - item/lootbox/newrings/crystal/crystal_knight_autoconsume
+      - item/lootbox/newrings/crystal/crystal_lunarlancer_autoconsume
+      - item/lootbox/newrings/crystal/crystal_neonninja_autoconsume
+      - item/lootbox/newrings/crystal/crystal_piratelord_autoconsume
+      - item/lootbox/newrings/crystal/crystal_shadowhunter_autoconsume
+      - item/lootbox/newrings/crystal/crystal_solarion_autoconsume
+      - item/lootbox/newrings/crystal/crystal_spirittank_autoconsume
+      - item/lootbox/newrings/crystal/crystal_tombraiser_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_adventurer_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_bard_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_candybarbarian_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_chloromancer_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_crimefighter_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_dinotamer_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_dracolyte_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_faetrickster_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_gunslinger_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_icemage_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_knight_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_lunarlancer_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_neonninja_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_piratelord_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_shadowhunter_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_solarion_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_spirittank_autoconsume
+      - item/lootbox/newrings/mystic/mystic_1_tombraiser_autoconsume
+  - src: INFERRED
+    # Named auto: a daily or weekly box, an event's donation, a vault or a tome, each a drop (0x1D4) whose 0xD4 table data/loot_tags.yaml lacks.
+    unserved: "its drop's table was the server's (UNKNOWN): taken, nothing given"
+    items:
+      - item/consumable/donation/auto_april2021_donate
+      - item/consumable/donation/auto_delve_donate
+      - item/consumable/donation/auto_geodian_donate
+      - item/consumable/donation/auto_snowfest2020_donate
+      - item/consumable/donation/auto_snowfest2021_donate
+      - item/consumable/donation/auto_snowfest2021_donate_coin
+      - item/consumable/donation/auto_snowfest_donate
+      - item/consumable/donation/auto_trovian_donate
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_ancientgears
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_ashen_fern
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_bardium
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_bones
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_builderite
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_charged_circuit
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_coin
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_daydrop
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_gl_lower
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_gl_upper
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_gleamstone
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_irradiant_powercell
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_logic_loop
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_memory_matrix
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_mushroomparts
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_pearl
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_plasmium
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_recipes
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_seashell
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_snowflake
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_stellar
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_veridium
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_wallflowers
+      - item/consumable/donation/snowfest2022/auto_snowfest2022_donate_warpseed
+      - item/consumable/events/xmas_club_sock_reward_autoconsume
+      - item/consumable/gearcrafting/vault/rare_autoconsume
+      - item/consumable/tome_catastrophe_autoconsume
+      - item/lootbox/battleroyale/bound_brilliance_weekly_autoconsume
+      - item/lootbox/battleroyale/chaos_core_weekly_autoconsume
+      - item/lootbox/battleroyale/crystalline_core_weekly_autoconsume
+      - item/lootbox/battleroyale/dragoncoin_weekly_autoconsume
+      - item/lootbox/battleroyale/free_range_weekly_autoconsume
+      - item/lootbox/battleroyale/gem_booster_augment3_weekly_autoconsume
+      - item/lootbox/battleroyale/prestige_basic_weekly_autoconsume
+      - item/lootbox/event/bound_brilliance_daily_autoconsume
+      - item/lootbox/event/crystalline_core_daily_autoconsume
+      - item/lootbox/event/dragoncoin_daily_autoconsume
+      - item/lootbox/event/dragondiamond_daily_autoconsume
+      - item/lootbox/event/gem_booster_augment3_daily_autoconsume
+      - item/lootbox/event/october2022_weekly_autoconsume
+      - item/lootbox/event/october2023_weekly_autoconsume
+      - item/lootbox/event/prestige_basic_daily_autoconsume
+      - item/lootbox/event/xp_potion_weekly_autoconsume
+      - item/lootbox/fishing/fishing_rare_fish_paste_weekly_autoconsume
+      - item/lootbox/fishing/fishing_rarity_lure_03_daily_autoconsume
+      - item/lootbox/fishing/fishing_speed_lure_03_daily_autoconsume
+      - item/lootbox/fishing/fishing_trophy_lure_03_daily_autoconsume
+      - item/lootbox/prestige_prime_daily_autoconsume
+      - item/lootbox/prestige_prime_weekly_autoconsume
+      - item/quest/auto_shadowseve_purple_essence
+  - src: INFERRED
+    # Named auto: a beacon, a Sunfest chance or spawn, a summon, a warm-up, whose effects (0x11A, 0x226, 0x16A) trvd does not run alone.
+    unserved: "its spawn or effect is one trvd does not run alone: taken, nothing given"
+    items:
+      - item/consumable/beacon_01_auto
+      - item/consumable/beacon_02_auto
+      - item/consumable/beacon_03_auto
+      - item/consumable/events/july2025_fireworks_effect_autoconsume
+      - item/consumable/events/renewus2024_effort_autoconsume
+      - item/consumable/events/xmas_club_deer_carrot_reward_autoconsume
+      - item/holiday/sunfest_auto_all_chance
+      - item/holiday/sunfest_auto_goldenvale_chance
+      - item/holiday/sunfest_auto_goldenvale_spawn
+      - item/holiday/sunfest_auto_pinata_chance
+      - item/holiday/sunfest_auto_pinata_spawn
+      - item/holiday/sunfest_auto_trove_chance
+      - item/holiday/sunfest_auto_trove_spawn
+  - src: INFERRED
+    # "Donate Pristine Snow to the Community!": a recipe's single item with no use, no recipe input and no objective target, like the turkey coin above.
+    items:
+      - item/consumable/community_donation/item_crafting_events_december2024_pristine_snow
+  - src: INFERRED
+    # "Donate X to Luxion's Hoard for a small chance at ...": as pristine snow; the chance was the server's roll, which no file holds.
+    items:
+      - item/luxion_lands/donation/geodeharvest_acrobatbark
+      - item/luxion_lands/donation/geodeharvest_buildersblossom
+      - item/luxion_lands/donation/geodeharvest_cavebirds_red
+      - item/luxion_lands/donation/geodeharvest_cavekelp_green
+      - item/luxion_lands/donation/geodeharvest_cogwine
+      - item/luxion_lands/donation/geodeharvest_daydrop
+      - item/luxion_lands/donation/geodeharvest_dreamdew
+      - item/luxion_lands/donation/geodeharvest_fireheartflower
+      - item/luxion_lands/donation/geodeharvest_moonlitmoss
+      - item/luxion_lands/donation/geodeharvest_queentrumpets
+      - item/luxion_lands/donation/geodeharvest_sunsap
+      - item/luxion_lands/donation/geodeharvest_wallflowers
+      - item/luxion_lands/donation/geodeore_ancientgears
+      - item/luxion_lands/donation/geodeore_bardium
+      - item/luxion_lands/donation/geodeore_blazine
+      - item/luxion_lands/donation/geodeore_builderite
+      - item/luxion_lands/donation/geodeore_chronozine
+      - item/luxion_lands/donation/geodeore_everlight
+      - item/luxion_lands/donation/geodeore_geminite
+      - item/luxion_lands/donation/geodeore_gleamstone
+      - item/luxion_lands/donation/geodeore_lunarium
+      - item/luxion_lands/donation/geodeore_mightstone
+      - item/luxion_lands/donation/geodeore_moonstone
+      - item/luxion_lands/donation/geodeore_quirkstone
+      - item/luxion_lands/donation/geodeore_sparkzite
+      - item/luxion_lands/donation/loot_bones
+      - item/luxion_lands/donation/loot_bottle
+      - item/luxion_lands/donation/loot_buggoo
+      - item/luxion_lands/donation/loot_bulb_sun
+      - item/luxion_lands/donation/loot_cupcake
+      - item/luxion_lands/donation/loot_enchwood
+      - item/luxion_lands/donation/loot_eye
+      - item/luxion_lands/donation/loot_faeriedust
+      - item/luxion_lands/donation/loot_gl_ashen_device
+      - item/luxion_lands/donation/loot_gl_ashen_fern
+      - item/luxion_lands/donation/loot_gl_irradiant_powercell
+      - item/luxion_lands/donation/loot_meteor_fragment
+      - item/luxion_lands/donation/loot_mushroomparts
+      - item/luxion_lands/donation/loot_robotparts
+      - item/luxion_lands/donation/loot_seashell
+      - item/luxion_lands/donation/loot_tentacle
+      - item/luxion_lands/donation/misc_blankscroll
+      - item/luxion_lands/donation/misc_charged_circuit
+      - item/luxion_lands/donation/misc_diamond
+      - item/luxion_lands/donation/misc_dragoncoin
+      - item/luxion_lands/donation/misc_forge_stellar_01
+      - item/luxion_lands/donation/misc_gemdust_blue
+      - item/luxion_lands/donation/misc_gemdust_opal
+      - item/luxion_lands/donation/misc_gemdust_red
+      - item/luxion_lands/donation/misc_gemdust_yellow
+      - item/luxion_lands/donation/misc_logic_loop
+      - item/luxion_lands/donation/misc_memory_matrix
+      - item/luxion_lands/donation/misc_pearl
+      - item/luxion_lands/donation/misc_plasmium
+      - item/luxion_lands/donation/ore_cinnabar
+      - item/luxion_lands/donation/ore_common
+      - item/luxion_lands/donation/ore_darksoul
+      - item/luxion_lands/donation/ore_deep
+      - item/luxion_lands/donation/ore_fire
+      - item/luxion_lands/donation/ore_gl_lower
+      - item/luxion_lands/donation/ore_gl_upper
+      - item/luxion_lands/donation/ore_goldensoul
+      - item/luxion_lands/donation/ore_ice
+      - item/luxion_lands/donation/ore_lichen
+      - item/luxion_lands/donation/ore_nitro_glitterine
+      - item/luxion_lands/donation/ore_rare
+      - item/luxion_lands/donation/ore_rune
+      - item/luxion_lands/donation/ore_sky
+      - item/luxion_lands/donation/ore_uncommon
+      - item/luxion_lands/donation/ore_veridium
+      - item/luxion_lands/donation/venturine
+  - src: OBSERVED
+    # The tutorial's trough refill craft: no bag add, the craftingComplete step done in the craft's frame (1 run); the horseshoes INFERRED alike.
+    items:
+      - item/consumable/tutorial_startingzone_horseshoes
+      - item/consumable/tutorial_startingzone_refill_trough

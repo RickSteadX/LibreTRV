@@ -95,7 +95,7 @@ fn told(
     let (before, was) = (bag(f, session), counted(f));
     request(f);
     // The store thread's report after the job (`crate::store_actor`).
-    f.host.bag_moved(BagCause::Play);
+    f.host.bag_moved(&mut f.store, BagCause::Play);
     let (after, now) = (bag(f, session), counted(f));
     let prefabs: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     let (mut left, mut came) = (0, 0);
@@ -578,4 +578,116 @@ fn a_wild_plants_begin_moves_the_interacted_steps_of_its_interactive() {
 /// Zone level 1, Adept.
 fn level_one() -> ZoneLevel {
     ZoneLevel::new(1).unwrap()
+}
+
+/// Items used on grant (data/used_on_grant.yaml) are never held, whatever gives them, and the
+/// client hears of none in a bag (OBSERVED, no bag add): a donation an admin grants is used at the
+/// job's end, its drop's give come; a tutorial goal item a craft makes counts as come, then is
+/// gone, its use empty; a donation granted offline is kept in the stored bag, taken out at the
+/// join and used at its first report.
+#[test]
+fn items_used_on_grant_are_counted_used_and_never_held() {
+    use libretrv_content::tables::{
+        Effect, EffectBase, EffectDetail, ItemCatalog, ItemDef, PickupDrop, Prefab, Prefabs,
+        Recipe, RecipeItem, recipe_item_type,
+    };
+    const GOAL: &str = "item/tutorial/zq_goal";
+    const DONATION: &str = "item/consumable/donation/zq_donation";
+    const DROP: &str = "effects/zq_donation_drop";
+    let row = |prefab: &str| RecipeItem {
+        prefab: prefab.into(),
+        count: 1,
+        kind: recipe_item_type::PREFAB,
+        ..RecipeItem::default()
+    };
+    let goal = Recipe {
+        id: "recipe_zq_goal".into(),
+        inputs: vec![row(ZQ_ORE)],
+        results: vec![row(GOAL)],
+        needs_station: true,
+        batch_max: 1,
+        ..Recipe::default()
+    };
+    let mut content = crafting_content(bench(&["recipe_zq_goal"]), vec![goal]);
+    let used = |path: &str, use_effects: Vec<String>| ItemDef {
+        category: "Items".into(),
+        used_on_grant: true,
+        use_effects,
+        ..ItemDef::new(path)
+    };
+    let more = [used(GOAL, Vec::new()), used(DONATION, vec![DROP.into()])];
+    let items: Vec<ItemDef> = content.items.under("").cloned().chain(more).collect();
+    content = content.with_items(ItemCatalog::from_items(items));
+    let base = EffectBase {
+        world_check: true,
+        duration: 0.0,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let drop = PickupDrop {
+        count: 2,
+        item: ZQ_RING.into(),
+        ..PickupDrop::default()
+    };
+    let effect = Prefab {
+        path: DROP.into(),
+        components: vec![0x1D4],
+        effect: Some(Effect {
+            component: 0x1D4,
+            base,
+            detail: EffectDetail::Drop(drop),
+        }),
+        ..Prefab::default()
+    };
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([effect]));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let carol = f.account("Carol");
+    let donation = [libretrv_world::ItemStack::new(DONATION, 1)];
+    let store = &mut f.store;
+    let kept = f
+        .host
+        .grant_items(store, Actor::server(), "test", carol, &donation, "test");
+    kept.unwrap();
+    let (station, mut to_alice, _) = at_station(&mut f, 3);
+    let session = SessionId(1);
+    let alice = f.host.members[&session].account;
+    watch(&mut f, session);
+    // Whether any entity update `frames` hold names `path`.
+    let named = |frames: &[RawMessage], path: &str| {
+        (frames.iter())
+            .filter(|message| wire::WorldEntityUpdate::from_raw(message).is_ok())
+            .flat_map(update_components)
+            .any(|(_, body)| body.windows(path.len()).any(|w| w == path.as_bytes()))
+    };
+
+    let granted = told(&mut f, session, |f| {
+        let store = &mut f.store;
+        let given = f
+            .host
+            .grant_items(store, Actor::server(), "test", alice, &donation, "test");
+        given.unwrap();
+    });
+    let frames = drain(&mut to_alice);
+    assert_eq!(granted, ([0, 2], [0, 2, 0]), "its give comes, it does not");
+    assert!(!named(&frames, DONATION) && named(&frames, ZQ_RING));
+
+    let crafted = told(&mut f, session, |f| {
+        let (station, at) = (station as i64, Instant::now());
+        f.host
+            .begin_craft(&mut f.store, session, "recipe_zq_goal", 1, station, at);
+        f.host.think(&mut f.store, at);
+    });
+    let frames = drain(&mut to_alice);
+    assert_eq!(crafted, ([1, 0], [1, 1, 0]), "the ore used, the goal come");
+    assert!(!named(&frames, GOAL));
+
+    let (mut to_carol, _) = f.join(3, carol, 43);
+    assert!(!named(&drain(&mut to_carol), DONATION));
+    f.host.bag_moved(&mut f.store, BagCause::Play);
+    let carols = bag(&f, SessionId(3));
+    assert_eq!(carols.get(DONATION), None);
+    assert_eq!(carols.get(ZQ_RING), Some(&2), "{carols:?}");
 }

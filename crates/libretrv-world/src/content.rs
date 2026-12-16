@@ -629,6 +629,8 @@ impl WorldContent {
             ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
         // LibreTRV's own items over their prefabs (data/custom_items.yaml).
         let catalog = crate::custom_items::CustomItems::builtin().apply(catalog);
+        // The items used the moment they reach a player (data/used_on_grant.yaml).
+        let catalog = crate::used_on_grant::UsedOnGrant::builtin().apply(catalog);
         let pools = AppearancePools::load(install)?;
         let (styles, style_groups) = styles_by_item_type(&pools);
         let looks = pools
@@ -1030,8 +1032,8 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 /// crafter and on the station ([`crate::crafting`]), the Gearcrafter's Vault's splitters, the piñatas the
 /// auto-use items' picks birth ([`crate::adventures::Bonus::spawns`]), the club fixtures' worn
 /// effects ([`crate::club_fixtures::FixtureDef::effects`]), the effects the
-/// progression systems' upgrades put on ([`crate::progression`]), the donations' and weekly net
-/// boxes' use effects ([`crate::lootbox::donated`]) and each fishing pole's cast: its projectile,
+/// progression systems' upgrades put on ([`crate::progression`]), every item's use effects
+/// ([`crate::lootbox::donated`], [`crate::used_on_grant`]) and each fishing pole's cast: its projectile,
 /// explosion and bobber, which the world spawns itself ([`crate::fishing`]).
 fn world_prefabs(
     data: &crate::data::Data,
@@ -1056,8 +1058,6 @@ fn world_prefabs(
     let colosseum = &crate::worlds::Everdark::builtin().colosseum;
     // The piñatas the auto-use items' picks birth (`crate::adventures::Bonus::spawns`).
     let picks = &crate::adventures::AdventuresData::builtin().bonus;
-    let donated = (catalog.items.iter())
-        .filter(|item| crate::lootbox::donates(&libretrv_content::tables::prefab_key(&item.path)));
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
@@ -1106,7 +1106,9 @@ fn world_prefabs(
                 .map(str::to_owned),
         )
         .chain(progression.effect_paths().into_iter().map(str::to_owned))
-        .chain(donated.flat_map(|item| item.use_effects.clone()))
+        // Every item's use effects: a drop's gives what it names (`crate::lootbox::donation`), an
+        // item used on grant puts on the rest (`crate::used_on_grant`).
+        .chain((catalog.items.iter()).flat_map(|item| item.use_effects.clone()))
         .chain(fishing.poles.values().flat_map(|pole| {
             [&pole.projectile, &pole.explosion, &pole.bobber]
                 .into_iter()

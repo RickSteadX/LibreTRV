@@ -455,20 +455,24 @@ impl FromIterator<(ContainerKind, Container)> for Held {
 
 /// What an inventory held at its last report: each prefab's count and the access it was read
 /// at (`None` before the first report, which only reads), and what it was told of the items that
-/// came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]).
+/// came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]); the items used on grant
+/// that it took in no slot since, to use ([`Inventory::add`], [`Inventory::divert_held`]), and how
+/// many of each of those came.
 #[derive(Clone, Debug, Default)]
 struct Reported {
     at: Option<u64>,
     counts: BTreeMap<String, u64>,
     looted: BTreeMap<String, u64>,
     unplayed: BTreeMap<String, u64>,
+    used: Vec<ItemStack>,
+    came: BTreeMap<String, u64>,
 }
 
 /// What reached or left a player's bag since its last report ([`Inventory::take_report`]), the
 /// one account of its items that the quest framework's objectives read (C3): each prefab whose
 /// count changed in every container but the ability bar, and by how much, and the loot among
 /// what came.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BagReport {
     /// Each prefab whose count changed, and by how much, in prefab order.
     pub moved: Vec<(String, i64)>,
@@ -478,13 +482,17 @@ pub struct BagReport {
     /// How many of each prefab that came were no play ([`Inventory::mark_unplayed`]), never
     /// more than came.
     pub unplayed: BTreeMap<String, u64>,
+    /// The items used on grant that reached it and took no slot, or that it held from before,
+    /// in their order: each to use now (`ItemDef::used_on_grant`, [`Inventory::add`]). Those that
+    /// reached it are in `moved` too, as came.
+    pub used: Vec<ItemStack>,
 }
 
 impl BagReport {
-    /// Whether nothing moved.
+    /// Whether nothing moved and nothing waits to be used.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.moved.is_empty()
+        self.moved.is_empty() && self.used.is_empty()
     }
 }
 
@@ -627,16 +635,25 @@ impl Inventory {
     /// What reached or left it since its last report ([`BagReport`]); the first report only reads
     /// what it holds (a join takes it, so that what a player brings is never news). Cheap when
     /// nothing changed: a container's change needs a mutable access, which the report counts.
+    ///
+    /// The items used on grant it took since are reported apart, to use, and those that reached it
+    /// count as came; the first report leaves them to the next, which a join's held ones wait for
+    /// ([`Inventory::divert_held`]).
     pub fn take_report(&mut self) -> BagReport {
         let touched = self.containers.touched;
-        let looted = std::mem::take(&mut self.reported.looted);
-        let unplayed = std::mem::take(&mut self.reported.unplayed);
         let Some(at) = self.reported.at else {
+            self.reported.looted.clear();
+            self.reported.unplayed.clear();
+            self.reported.came.clear();
             self.reported.counts = self.bag_counts();
             self.reported.at = Some(touched);
             return BagReport::default();
         };
-        if at == touched {
+        let looted = std::mem::take(&mut self.reported.looted);
+        let unplayed = std::mem::take(&mut self.reported.unplayed);
+        let used = std::mem::take(&mut self.reported.used);
+        let came = std::mem::take(&mut self.reported.came);
+        if at == touched && used.is_empty() {
             return BagReport::default();
         }
         let counts = self.bag_counts();
@@ -655,6 +672,13 @@ impl Inventory {
                 .filter(|(prefab, _)| !now.contains_key(*prefab))
                 .map(|(prefab, &n)| (prefab.clone(), -to_i64(n))),
         );
+        for (prefab, n) in came {
+            match moved.iter_mut().find(|(of, _)| *of == prefab) {
+                Some((_, by)) => *by = by.saturating_add(to_i64(n)),
+                None => moved.push((prefab, to_i64(n))),
+            }
+        }
+        moved.retain(|(_, by)| *by != 0);
         moved.sort_unstable();
         let came = |marks: BTreeMap<String, u64>| -> BTreeMap<String, u64> {
             (marks.into_iter())
@@ -670,7 +694,67 @@ impl Inventory {
             moved,
             looted,
             unplayed,
+            used,
         }
+    }
+
+    /// Takes every item used on grant it holds out of its slots, to use at the next report
+    /// ([`Inventory::take_report`]): those a join brings from before the rule, or that an offline
+    /// grant kept ([`Inventory::keep_diverted`]). The slots it emptied.
+    pub fn divert_held(&mut self, items: &ItemCatalog) -> InventoryUpdate {
+        let held: Vec<(ContainerKind, usize, ItemStack)> = self
+            .items()
+            .filter(|(kind, _, _)| *kind != ContainerKind::Bar)
+            .filter(|(_, _, slot)| {
+                items
+                    .get(&slot.item.prefab)
+                    .is_some_and(|def| def.used_on_grant)
+            })
+            .map(|(kind, at, slot)| {
+                let stack = ItemStack::new(slot.item.prefab.clone(), slot.count)
+                    .with_data(slot.item.data.clone());
+                (kind, at, stack)
+            })
+            .collect();
+        let mut update = InventoryUpdate::default();
+        for (kind, at, stack) in held {
+            if let Ok(taken) = self.take(kind, at, stack.count) {
+                update.merge(taken);
+                self.reported.used.push(stack);
+            }
+        }
+        update
+    }
+
+    /// Hands `used`, items used on grant a report had, to its next report, unused yet: they came
+    /// already.
+    pub fn keep_used(&mut self, used: Vec<ItemStack>) {
+        self.reported.used.splice(0..0, used);
+    }
+
+    /// Puts the items used on grant it took in no slot since its last report into their
+    /// containers after all, as [`Inventory::add`] would put any item: an inventory no world
+    /// holds keeps them for its player's next join ([`Inventory::divert_held`]), whose report uses
+    /// them. All of them or nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::add`]: no room among them.
+    pub fn keep_diverted(
+        &mut self,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+        now: i64,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let used = std::mem::take(&mut self.reported.used);
+        self.reported.came.clear();
+        let mut tried = self.clone();
+        let mut update = InventoryUpdate::default();
+        for stack in &used {
+            update.merge(tried.put_anywhere(stack, items, ids, now)?);
+        }
+        *self = tried;
+        Ok(update)
     }
 
     /// Each prefab's count in every container but the ability bar, whose abilities and chosen
@@ -991,7 +1075,10 @@ impl Inventory {
 
     /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
     /// goes there (`Container::add_anywhere`, FACT, `FUN_140744150`), all of it or nothing (FACT,
-    /// `FUN_140744710`); `now` in Unix milliseconds.
+    /// `FUN_140744710`); `now` in Unix milliseconds. An item used on grant
+    /// (`ItemDef::used_on_grant`) takes no slot and always fits: the next report has it to use
+    /// ([`Inventory::take_report`]), and the update is empty, as the official server sends no bag
+    /// add of one (OBSERVED, data/used_on_grant.yaml).
     ///
     /// # Errors
     ///
@@ -1007,7 +1094,36 @@ impl Inventory {
         now: i64,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
         let def = self.fitting(stack, items)?;
+        if def.used_on_grant {
+            // Used the moment it comes, never held: no slot, its use the next report's.
+            let came = self.reported.came.entry(def.path.clone()).or_default();
+            *came = came.saturating_add(u64::from(stack.count));
+            let mut used = stack.clone();
+            used.prefab.clone_from(&def.path);
+            self.reported.used.push(used);
+            return Ok(InventoryUpdate::default());
+        }
+        self.put_anywhere(stack, items, ids, now)
+    }
+
+    /// [`Inventory::add`]'s put, the item used on grant or not.
+    fn put_anywhere(
+        &mut self,
+        stack: &ItemStack,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+        now: i64,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let def = items
+            .get(&stack.prefab)
+            .ok_or(InventoryRefusal::UnknownItem)?;
+        if stack.count < 1 {
+            return Err(InventoryRefusal::BadCount);
+        }
         let kind = ContainerKind::for_category(&def.category);
+        (self.containers.get(&kind))
+            .ok_or(InventoryRefusal::NoContainer)?
+            .fits(&def.path, &stack.data, def.stackable, stack.count)?;
         let kept = (!stack.decay.is_empty()).then(|| stack.decay.clone());
         let item = Item {
             id: ids.next(),
@@ -1046,6 +1162,9 @@ impl Inventory {
             .ok_or(InventoryRefusal::UnknownItem)?;
         if stack.count < 1 {
             return Err(InventoryRefusal::BadCount);
+        }
+        if def.used_on_grant {
+            return Ok(def);
         }
         self.containers
             .get(&ContainerKind::for_category(&def.category))

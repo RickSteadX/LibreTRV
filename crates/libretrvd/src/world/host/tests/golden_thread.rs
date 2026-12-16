@@ -531,7 +531,7 @@ fn gemsly_stands_in_the_hub_and_shows_from_the_delve_step_until_his_talk() {
     let entry = HubEntry::synthetic(None)
         .unwrap()
         .with_spawn(qubesly_spawn());
-    let (entry, _) = entry.with_npcs(npcs);
+    let (entry, _) = entry.with_npcs(npcs, crate::world::content::as_placed);
     let gemsly = (entry.spawn_burst())
         .find(|spawn| crate::world::content::spawn_prefab(spawn).as_deref() == Some(GEMSLY))
         .and_then(|spawn| spawn.entity_id)
@@ -711,4 +711,86 @@ fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
     assert!(holds(&f, CYCLIC));
     let adventurer = f.host.members[&session].quests.as_ref().unwrap().record();
     assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2027));
+}
+
+/// A stand-in (data/golden_thread.yaml `stand_ins`): Qubesly 01, hidden by his own gate once the
+/// thread is past him, is shown to a player holding step 17, and his talk completes it, the talk
+/// with Qubesly 04 it asks; once it is done he is hidden again.
+#[test]
+fn qubesly_01_stands_in_for_qubesly_04_at_step_17() {
+    use crate::world::host::GoldenThreadChange;
+    use libretrv_content::tables::{
+        Param, Requirement, VISIBILITY_FLAG_COMPONENT, VisibilityGates,
+    };
+    const STEP: &str = "golden_thread_17_interact";
+    let mut content = content();
+    let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
+    let talk = Objective {
+        targets: vec!["npc/hub/qubesly_scriptable_04".into()],
+        ..Objective::default()
+    };
+    let objective = Objective {
+        kind: "interacted".into(),
+        count: 1,
+        ..talk
+    };
+    let seventeen = Activity {
+        id: STEP.into(),
+        category: 1,
+        objective,
+        ..Activity::default()
+    };
+    book.by_id.insert(STEP.into(), seventeen);
+    book.threads
+        .get_mut("golden_thread")
+        .unwrap()
+        .push(STEP.into());
+    content.activities = Arc::new(book);
+    // His own gate: shown until the first step is done, which a new account's is.
+    let done = |id: &str| Requirement {
+        kind: "personalobjective".into(),
+        fields: vec![(0, Param::Text(id.into())), (2, Param::Int(0))],
+        children: Vec::new(),
+    };
+    let gate = Requirement {
+        kind: "setnone".into(),
+        fields: Vec::new(),
+        children: vec![done("golden_thread_adventureworld_apply_style")],
+    };
+    content.visibility = Arc::new(VisibilityGates::from_gates([(QUBESLY, vec![gate])]));
+    // Qubesly 01 sent with the world data, as a hub entry's spawns are.
+    let spawn = libretrv_codec::typed::Message::to_raw(&qubesly_spawn());
+    let entry = HubEntry::synthetic(None).unwrap().with_first_spawn(&spawn);
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
+    let alice = f.account("Alice");
+    let marker = serde_json::json!("103-473");
+    let extras = [(libretrv_world::new_start::START_KEY, &marker)];
+    f.store.profile().set_extras(alice, &extras).unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let set = GoldenThreadChange::Past(HIGHLANDS_STEP);
+    f.host
+        .change_golden_thread(&mut f.store, admin, alice, set)
+        .unwrap();
+    drain(&mut to_alice);
+    // Her own entry, patched in place: false 0, true 2.
+    let told = |sent: &[RawMessage], sees: u8| {
+        let entry = [2, 0x52, 0x00, sees, 0x1e];
+        let flags = deltas(sent, QUBESLY_ID, VISIBILITY_FLAG_COMPONENT);
+        flags
+            .iter()
+            .any(|body| body.windows(5).any(|at| at == entry))
+    };
+    let now = Instant::now();
+    f.host.think(&mut f.store, now + Duration::from_secs(2));
+    assert!(told(&drain(&mut to_alice), 2), "shown at step 17");
+    let id = i64::try_from(QUBESLY_ID).unwrap();
+    f.host.world_interaction(&mut f.store, SessionId(1), id, 1);
+    f.host.follow_adventures(&mut f.store);
+    let member = f.host.members.get(&SessionId(1)).unwrap();
+    assert!(member.quests.as_ref().unwrap().record().reached(STEP));
+    f.host.think(&mut f.store, now + Duration::from_secs(4));
+    assert!(told(&drain(&mut to_alice), 0), "hidden once it is done");
 }

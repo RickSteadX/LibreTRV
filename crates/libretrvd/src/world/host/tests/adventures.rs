@@ -39,7 +39,10 @@ pub(super) fn content() -> libretrv_world::WorldContent {
     };
     let items = vec![
         item(ADVENTURINE, "Crafting"),
-        item(AUTO, "Items"),
+        ItemDef {
+            used_on_grant: true,
+            ..item(AUTO, "Items")
+        },
         item(STRONGBOX_KEY, "Items"),
     ];
     let mut content =
@@ -1347,10 +1350,11 @@ fn a_givers_offer_turns_with_its_rotation_and_one_off_its_event_offers_nothing()
     assert!(body.windows(second.len()).any(|w| w == second.as_bytes()));
 }
 
-/// With the calendar on, a game day's first entry holds the weekday's 24-hour adventure (a
-/// Wednesday's, the gem upgrades) and pays its crystal's claim, both in the entry; a second entry
-/// that day holds nothing more, and the next Wednesday's start, the player still in, tells them in
-/// one frame.
+/// With the calendar on, a game day's first entry pays the weekday's crystal's claim (a
+/// Wednesday's, the gem upgrades), whose crystal is used on grant: its 24-hour adventure held and
+/// no bag holding it, both in the entry; a second entry that day holds nothing more, and the next
+/// Wednesday's start, the player still in, tells them in one frame, the crystal in the claim's
+/// receipt (0x2E8) and in no bag add (OBSERVED).
 #[test]
 fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
     use crate::world::content::calendar_testing::at;
@@ -1365,6 +1369,7 @@ fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
             pool: vec![(ADVENTURE.into(), 1.0)],
             ..AdventureSource::default()
         }),
+        used_on_grant: true,
         ..ItemDef::new(CRYSTAL)
     };
     let mut items = content.items.items.clone();
@@ -1419,7 +1424,7 @@ fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
     let (mut to_alice, _) = f.join(1, alice, 41);
     drain(&mut to_alice);
     let crystals = |f: &Fixture| (f.host.registry().inventory(session).unwrap()).count_of(CRYSTAL);
-    assert_eq!(crystals(&f), 1);
+    assert_eq!(crystals(&f), 0);
     let member = &f.host.members[&session];
     let ends = member
         .quests
@@ -1444,7 +1449,7 @@ fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
     drain(&mut to_alice);
     f.host.follow_adventures(&mut f.store);
     assert!(drain(&mut to_alice).is_empty());
-    assert_eq!(crystals(&f), 1);
+    assert_eq!(crystals(&f), 0);
 
     // The next Wednesday's start, Alice still in: told in one frame, the last.
     let week = noon + 7 * 86_400_000;
@@ -1461,7 +1466,25 @@ fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
             .windows(ADVENTURE.len())
             .any(|w| w == ADVENTURE.as_bytes())
     );
-    assert_eq!(crystals(&f), 2);
+    assert_eq!(crystals(&f), 0);
+    assert_eq!(
+        told_of(&frames, CRYSTAL),
+        (true, false),
+        "a receipt, no bag add"
+    );
+}
+
+/// Whether `frames` hold a claim receipt (0x2E8), and whether any entity update in them names
+/// `item` (a bag add would): the made-up claims' receipts name no item.
+fn told_of(frames: &[Vec<RawMessage>], item: &str) -> (bool, bool) {
+    let components: Vec<(u64, Vec<u8>)> = (frames.iter().flatten())
+        .filter(|message| wire::WorldEntityUpdate::from_raw(message).is_ok())
+        .flat_map(update_components)
+        .collect();
+    let receipt = (components.iter()).any(|(kind, _)| *kind == protocol::CLAIMS_COMPONENT);
+    let named =
+        (components.iter()).any(|(_, body)| body.windows(item.len()).any(|w| w == item.as_bytes()));
+    (receipt, named)
 }
 
 /// With the install `TRV_INSTALL` names: every event giver of data/adventures.yaml offers one
@@ -2011,10 +2034,13 @@ fn a_craft_at_a_named_station_moves_its_step() {
 /// A completion's claim counts toward the step its thread holds after it, whose op 1 in the
 /// completion's own update carries the progress (OBSERVED g1021 c18: expertise_fluxion_04 held at
 /// 3 of 10 dragon coins as expertise_fluxion_03 completed, its claim 3 dragon coins); fluxion 03,
-/// whose counter nothing feeds, completes as soon as held (data/golden_thread.yaml).
+/// whose counter nothing feeds, completes as soon as held (data/golden_thread.yaml). An adventure's
+/// donation in the claim is used on grant: counted too, in the receipt (0x2E8) and in no bag,
+/// before and after its use (OBSERVED, data/used_on_grant.yaml).
 #[test]
 fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
     const COIN: &str = "item/crafting/dragoncoin";
+    const DONATION: &str = "item/consumable/donation/auto_adventure_complete_geodian_topside";
     const VOTE: &str = "expertise_fluxion_03";
     const COINS: &str = "expertise_fluxion_04";
     const PAYS: &str = "fluxion_expertise_thread_dragoncoin";
@@ -2025,12 +2051,17 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
         stackable: true,
         ..ItemDef::new(COIN)
     });
+    items.push(ItemDef {
+        category: "Items".into(),
+        used_on_grant: true,
+        ..ItemDef::new(DONATION)
+    });
     let mut content = content.with_items(ItemCatalog::from_items(items));
     let mut object = ObjectBuilder::new("claimprefab").unwrap();
     object.set_in(0, 11, Val::Bool(true)).unwrap();
     let pays = Claim {
         kind: "ClaimPrefab".into(),
-        items: vec![(COIN.into(), 3)],
+        items: vec![(COIN.into(), 3), (DONATION.into(), 1)],
         object: object.encode(),
         auto: true,
         ..Claim::default()
@@ -2056,7 +2087,7 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
     let coins = Objective {
         kind: "itemacquired".into(),
         count: 10,
-        targets: vec![COIN.into()],
+        targets: vec![COIN.into(), DONATION.into()],
         own: vec![Vec::new()],
         ..Objective::default()
     };
@@ -2085,14 +2116,23 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
         .expect("the completion's frame");
     let entries = objective_entries(done);
     assert!(
-        entries.contains(&(COINS.to_owned(), 1, vec![(2, 3)])),
+        entries.contains(&(COINS.to_owned(), 1, vec![(2, 4)])),
         "{entries:?}"
     );
+    assert_eq!(
+        told_of(&frames, DONATION),
+        (true, false),
+        "a receipt, no bag add"
+    );
+    // The store thread's report after the tick uses it.
+    f.host
+        .bag_moved(&mut f.store, crate::world::host::BagCause::Play);
     let inventory = f.host.registry().inventory(session).unwrap();
     assert_eq!(inventory.crafting_count(COIN), 3);
+    assert_eq!(inventory.count_of(DONATION), 0);
     let record = f.host.members[&session].quests.as_ref().unwrap().record();
     assert!(record.reached(VOTE));
-    assert_eq!(record.get(COINS).unwrap().progress, 3);
+    assert_eq!(record.get(COINS).unwrap().progress, 4);
 }
 
 /// With the install `TRV_INSTALL` names: every non-event objective of the install (each step of a

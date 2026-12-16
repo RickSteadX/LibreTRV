@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use libretrv_content::tables::{
     AbilityUses, Appearance, ClassGear, EffectDetail, GemTiers, ItemCatalog, ItemDef, Lockbox,
-    Prefab, Prefabs, UnlockRule, UseKind, lockbox_rule, prefab_key, rarity_tag,
+    Prefab, Prefabs, UnlockRule, UseKind, lockbox_rule, rarity_tag,
 };
 use serde::Deserialize;
 use tracing::{debug, info, warn};
@@ -36,20 +36,10 @@ use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::{WorldContent, ability_entities};
 
-/// The donations' folder (FACT, the install's items).
-const DONATIONS: &str = "item/consumable/donation/";
-
-/// The weekly net boxes of the Depths' recipes, `_2` and `_3` too (FACT, the install's items),
-/// used as a donation is ([`donation`]).
-const WEEKLY_NETS: &str = "item/lootbox/fishing/fishing_net_omni_weekly_autoconsume";
-
-/// Whether `prefab` is a donation or a weekly net box ([`donation`]).
-pub(crate) fn donates(prefab: &str) -> bool {
-    prefab.starts_with(DONATIONS) || prefab.starts_with(WEEKLY_NETS)
-}
-
-/// Whether a use of `def` gives what its drop names (`donation`), its begin then served:
-/// a donation or a weekly net box whose use puts on a drop.
+/// Whether a use of `def` gives what its drop names (`donation`), its begin then served: its
+/// use (0x10E) puts on a drop (0x1D4 with its 0x4E). FACT the install: the donations, the weekly
+/// and daily boxes, the beacons and 15 other items (`item/consumable/donation/*`, the Depths'
+/// weekly net boxes among them).
 #[must_use]
 pub fn donated(prefabs: &Prefabs, def: &ItemDef) -> bool {
     let effects = def
@@ -57,20 +47,16 @@ pub fn donated(prefabs: &Prefabs, def: &ItemDef) -> bool {
         .iter()
         .filter_map(|effect| prefabs.get(effect));
     let mut drops = effects.filter_map(|prefab| prefab.effect.as_ref());
-    donates(&prefab_key(&def.path))
-        && drops.any(|effect| matches!(effect.detail, EffectDetail::Drop(_)))
+    drops.any(|effect| matches!(effect.detail, EffectDetail::Drop(_)))
 }
 
-/// What a use of the donation `prefab` gives, drawn from `seed`: an item whose use (0x10E) puts on
-/// a drop (0x1D4 with its 0x4E), f0 of the drop's f5 item, else the first stack data/loot_tags.yaml
-/// gives its 0xD4 tag (FACT the install's `item/consumable/donation/*`: the Nautical Assembler's
-/// donations, `item_consumable_donation_auto_fishing_progression_coin` and its siblings; the weekly
-/// net boxes, `item_lootbox_weekly_fishing_net`); `None` for any other item or a tag the file
-/// lacks, whose use is refused and keeps the item.
+/// What a use of the item `prefab` gives, drawn from `seed`, when its use (0x10E) puts on a drop
+/// (0x1D4 with its 0x4E): f0 of the drop's f5 item, else the first stack data/loot_tags.yaml gives
+/// its 0xD4 tag (FACT the install: the Nautical Assembler's donations,
+/// `item_consumable_donation_auto_fishing_progression_coin` and its siblings; the weekly net
+/// boxes, `item_lootbox_weekly_fishing_net`); `None` for any other item or a tag the file lacks,
+/// whose use is refused and keeps the item.
 pub(crate) fn donation(content: &WorldContent, prefab: &str, seed: u64) -> Option<ItemStack> {
-    if !donates(prefab) {
-        return None;
-    }
     let def = content.items.get(prefab)?;
     def.use_effects.iter().find_map(|effect| {
         let prefab = content.prefabs.get(effect)?;
@@ -996,7 +982,12 @@ impl LootboxBook {
 
     /// The ring a use of `def` gives ([`RingRule`]), drawn and rolled from `seed`; `None` when it
     /// is no ring box ([`LootboxBook::ring_box`]).
-    fn ring(&self, content: &WorldContent, def: &ItemDef, seed: u64) -> Option<ItemStack> {
+    pub(crate) fn ring(
+        &self,
+        content: &WorldContent,
+        def: &ItemDef,
+        seed: u64,
+    ) -> Option<ItemStack> {
         let rule = &self.data.rings;
         let (word, stat, item_type) = self.ring_named(&content.prefabs, def)?;
         let rarity = word.rarity.unwrap_or_else(|| def.effective_rarity());

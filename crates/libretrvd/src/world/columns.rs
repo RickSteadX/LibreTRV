@@ -73,8 +73,8 @@ use tracing::{trace, warn};
 
 use crate::protocol;
 use crate::world::content::{
-    CapturedPlot, FileError, HubEntry, JsonLines, PlazaPlacement, captured_plot, decode_base64,
-    open, parse_line,
+    CapturedPlot, FileError, HubEntry, JsonLines, PlazaPlacement, as_placed, captured_plot,
+    decode_base64, open, parse_line,
 };
 
 /// How far around a player map streaming sends columns: libretrv-world's, which decides what streams
@@ -1304,6 +1304,36 @@ pub(crate) fn stand_on_plaza(
     let stands = |[x, y, z]: [i32; 3]| air(x, y, z) && air(x, y + 1, z) && floor(x, y - 1, z);
     let known = |path: &str| known.contains(&path.to_ascii_lowercase());
     entry.on_plaza(stamp.objects(), covers, stands, stamp.ground(), known)
+}
+
+/// Where a hub NPC put at a place stands on `terrain`, and the block it stands on: on the floor
+/// nearest the place's block in its column (up out of the ground, else down to the first floor,
+/// 32 blocks at most each way), 0.001 over the block above it. OBSERVED, the Qubeslys: so in the
+/// October and November hubs' spawns, and where the official server stood them in December's,
+/// whose spawns put each in its floor's block and whose transform a second later stood it on
+/// the block above (Qubesly 04 at y 81 over the floor block 81, then 82; 01, 02 and 05 alike;
+/// session 20261205T162956Z conn 2). Where no floor is in reach, the place as it is
+/// ([`as_placed`]).
+pub(crate) fn npc_stand(terrain: &ColumnTerrain) -> impl Fn([f32; 3]) -> ([f32; 3], [i32; 3]) + '_ {
+    const REACH: i32 = 32;
+    const RISE: f32 = 0.001;
+    let floor = move |x: i32, y: i32, z: i32| {
+        let at = libretrv_world::BlockPos::new(x, y, z);
+        (terrain.cell_at(at)).is_some_and(|cell| cell.kind != 0 && cell.kind != WATER_KIND)
+    };
+    move |at: [f32; 3]| {
+        let [x, z] = [at[0].floor() as i32, at[2].floor() as i32];
+        let start = at[1].round() as i32;
+        let feet = if floor(x, start, z) {
+            (start + 1..=start + REACH).find(|&y| !floor(x, y, z))
+        } else {
+            (start - REACH..=start).rev().find(|&y| floor(x, y - 1, z))
+        };
+        match feet {
+            Some(feet) => ([at[0], feet as f32 + RISE, at[2]], [x, feet - 1, z]),
+            None => as_placed(at),
+        }
+    }
 }
 
 /// Encodes every column of `terrain` in both variants, the flat column included, without edits,
@@ -2682,6 +2712,34 @@ pub(crate) mod tests {
         )
         .unwrap();
         (entry, model)
+    }
+
+    /// A hub NPC stands on the floor nearest its place, from over it or from in the ground: 0.001
+    /// over the block above it, whose floor block it is told.
+    #[test]
+    fn a_hub_npc_stands_on_the_served_floor() {
+        let (_, model) = generated_model();
+        let blocks = crate::world::tables::placeholder();
+        let terrain = model.terrain(&blocks.blocks).unwrap();
+        let (x, z) = (50, 70);
+        let kind = |y| {
+            terrain
+                .cell_at(libretrv_world::BlockPos::new(x, y, z))
+                .map(|cell| cell.kind)
+        };
+        let solid = |y| kind(y).is_some_and(|kind| kind != 0 && kind != WATER_KIND);
+        let top = (0..libretrv_world::COLUMN_HEIGHT)
+            .rev()
+            .find(|&y| solid(y))
+            .unwrap() as f32;
+        let at = |y: f32| [x as f32 + 0.5, y, z as f32 + 0.5];
+        let near =
+            |a: [f32; 3], y: f32| (a[1] - y).abs() < 1e-3 && a[0] == at(y)[0] && a[2] == at(y)[2];
+        let stand = npc_stand(&terrain);
+        assert!(near(stand(at(top + 9.0)).0, top + 1.001));
+        assert!(near(stand(at(top - 2.0)).0, top + 1.001));
+        assert!(near(stand(at(top)).0, top + 1.001));
+        assert_eq!(stand(at(top + 9.0)).1, [x, top as i32, z]);
     }
 
     #[test]

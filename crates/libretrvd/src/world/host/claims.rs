@@ -123,7 +123,7 @@ pub(crate) struct Reward<'a> {
     pub(crate) claiming: Claiming,
     pub(crate) text: Option<&'a [String]>,
     /// The count of each item when paid at once, from the template's, 0 to leave it out
-    /// (`adventures`: the Adventurine a stat raises, the auto-use items rolled apart); a claim left
+    /// (`adventures`: the Adventurine a stat raises); a claim left
     /// waiting pays its template's.
     pub(crate) adjust: Option<&'a Adjust<'a>>,
     /// Items given beside the claims' when paid at once, in the same give.

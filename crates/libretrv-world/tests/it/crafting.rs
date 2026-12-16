@@ -355,9 +355,9 @@ fn a_completion_effect_goes_on_at_each_item_and_the_craft_counts_in_the_all_time
 }
 
 /// A grand Clubit mint, its auto-use item `auto_clubit_create_02` beside the Clubit (FACT, the
-/// recipe), rolls that item's pick for each item made (data/adventures.yaml: 1 in 20, 9 Clubit
-/// piñatas): 100 made at once give piñatas in nines, some items and not most, the auto-use item
-/// never in the bag.
+/// recipe), used on grant (data/used_on_grant.yaml): never in the bag, its bag's report has each
+/// to use, and each use rolls its pick (data/adventures.yaml: 1 in 20, 9 Clubit piñatas), so 100
+/// made at once give piñatas in nines, some items and not most.
 #[test]
 fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
     const AUTO: &str = "item/consumable/donation/auto_clubit_create_02";
@@ -369,6 +369,15 @@ fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
         ..Recipe::default()
     };
     let mut t = harness_with(vec![mint]);
+    let mut content = libretrv_world::WorldContent::clone(t.registry.content());
+    let mut items: Vec<ItemDef> = content.items.under("").cloned().collect();
+    items.push(ItemDef {
+        category: "Items".into(),
+        used_on_grant: true,
+        ..ItemDef::new(AUTO)
+    });
+    content = content.with_items(ItemCatalog::from_items(items));
+    t.registry.set_content(Arc::new(content));
     let alice = t.account("Alice");
     t.join(1, alice);
     let ore = [ItemStack::new(ORE, 100)];
@@ -390,7 +399,17 @@ fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
     };
     let now = Instant::now();
     assert_eq!(t.registry.begin_craft(SessionId(1), &craft, now), Ok(100));
+    t.registry.take_bag_reports();
     t.registry.tick(now + ms(40));
+    let reports = t.registry.take_bag_reports();
+    let used: u32 = (reports.iter().flat_map(|(_, report)| &report.used))
+        .filter(|stack| stack.prefab == AUTO)
+        .map(|stack| stack.count)
+        .sum();
+    assert_eq!(used, 100);
+    for _ in 0..used {
+        t.registry.use_on_grant(SessionId(1), AUTO, now);
+    }
     let inventory = t.registry.inventory(SessionId(1)).unwrap();
     let pinatas = inventory.count_of(CLUBIT_PINATA);
     assert_eq!(
@@ -401,6 +420,68 @@ fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
         pinatas > 0 && pinatas.is_multiple_of(9) && pinatas < 9 * 50,
         "{pinatas} piñatas"
     );
+}
+
+/// A recipe whose result is used on grant with a use trvd does not serve (here an effect the
+/// install lacks) is refused, its materials kept; one whose use is nothing crafts.
+#[test]
+fn a_recipe_whose_used_on_grant_result_is_unserved_is_refused() {
+    const UNSERVED: &str = "item/consumable/donation/auto_zq_unserved";
+    const GONE: &str = "item/consumable/donation/auto_zq_gone";
+    let recipe = |id: &str, made: &str| Recipe {
+        id: id.into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(made, 1)],
+        ..Recipe::default()
+    };
+    let recipes = vec![
+        recipe("recipe_zq_unserved", UNSERVED),
+        recipe("recipe_zq_gone", GONE),
+    ];
+    let mut t = harness_with(recipes);
+    let mut content = libretrv_world::WorldContent::clone(t.registry.content());
+    let mut items: Vec<ItemDef> = content.items.under("").cloned().collect();
+    items.push(ItemDef {
+        category: "Items".into(),
+        used_on_grant: true,
+        use_effects: vec!["effects/zq_not_in_the_install".into()],
+        ..ItemDef::new(UNSERVED)
+    });
+    items.push(ItemDef {
+        category: "Items".into(),
+        used_on_grant: true,
+        ..ItemDef::new(GONE)
+    });
+    content = content.with_items(ItemCatalog::from_items(items));
+    t.registry.set_content(Arc::new(content));
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(ORE, 2)], &[])
+        .unwrap();
+    let unlocked = BTreeSet::new();
+    let craft = |recipe| CraftRequest {
+        recipe,
+        count: 1,
+        station: None,
+        unlocked: &unlocked,
+        mastery: 0,
+        lacks: &|_| None,
+        completed: &|_| false,
+        tagged: &|_| false,
+        scheduled: &|_, _| false,
+        host: &|_| None,
+    };
+    let now = Instant::now();
+    let refused = t
+        .registry
+        .begin_craft(SessionId(1), &craft("recipe_zq_unserved"), now);
+    assert_eq!(refused, Err(CraftRefusal::CannotCollect));
+    assert_eq!(t.registry.inventory(SessionId(1)).unwrap().count_of(ORE), 2);
+    let made = t
+        .registry
+        .begin_craft(SessionId(1), &craft("recipe_zq_gone"), now);
+    assert_eq!(made, Ok(1));
 }
 
 /// A requirement node of `kind` with its own `fields` over `children`.

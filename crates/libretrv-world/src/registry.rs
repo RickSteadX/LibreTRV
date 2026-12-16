@@ -1591,6 +1591,14 @@ impl Registry {
         reports
     }
 
+    /// Hands `used`, the items used on grant a report of `session`'s player's bag had, back to its
+    /// next report, unused yet (`crate::used_on_grant`); nothing for a player in no world.
+    pub fn keep_used(&mut self, session: SessionId, used: Vec<crate::loot::ItemStack>) {
+        if let Some(player) = self.player_mut(session) {
+            player.inventory.keep_used(used);
+        }
+    }
+
     /// Puts each account the registry loads holding nothing on `start`
     /// ([`crate::new_start`], [`Registry::on_new_start`]); `None`, the default, keeps every
     /// account on the older start (the seed's layout and starter items).
@@ -3319,6 +3327,11 @@ impl Registry {
         let at = self.last_tick.or(self.wall.map(|(at, _)| at));
         let wall = at.map_or(0, |at| self.wall_ms(at));
         crafting.renew(self.content.recipes.resets(), wall);
+        // The items used on grant it holds from before are used at its first report
+        // (`crate::used_on_grant`); their emptied slots are written at the next flush.
+        let diverted = inventory.divert_held(&self.content.items);
+        let quick = (!diverted.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
+        self.note_inventory(seed.account, &diverted, quick);
         // What it brings is no news: its bag's reports start from here (`take_bag_reports`).
         inventory.take_report();
         self.load(store, world)?;

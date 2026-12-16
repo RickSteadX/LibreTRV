@@ -393,6 +393,31 @@ impl WorldHost {
         true
     }
 
+    /// Gives `session`'s player one of `pool`'s collectables it lacks, drawn evenly: a
+    /// welcome-back crate used on grant (`bag`, `super::welcome_back`), kept as an unlocker's are;
+    /// nothing when it owns the whole pool.
+    pub(super) fn open_granted_crate(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        pool: &[(i64, String)],
+    ) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let given = pool.iter().map(|(kind, key)| (*kind, key.as_str()));
+        let lacked = unearned(self.entry.players(), &member.collected, given);
+        let Some(picked) = draw_evenly(&lacked, crate::admin::roll_seed()).cloned() else {
+            return;
+        };
+        debug!(session = %session, collectable = %picked.1, "a crate used on grant");
+        let granted = Granted {
+            collectables: vec![picked],
+            ..Granted::default()
+        };
+        self.unlock(store, session, &granted);
+    }
+
     /// `session`'s player uses up one `item`, held in `kind` at `at`, for the recipes and
     /// collectables of `granted` it lacks, answered `answer`: they are stored in the item's take's
     /// commit, so that a crash keeps both or neither, then shown as [`WorldHost::unlock`] shows

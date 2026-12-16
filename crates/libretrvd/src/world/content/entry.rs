@@ -50,7 +50,8 @@ use bytes::Bytes;
 use libretrv_codec::typed::Message;
 use libretrv_codec::{Blob, RawMessage};
 use libretrv_content::tables::ItemCatalog;
-use libretrv_entity::{ComponentView, EntityView, UpdateView, Val};
+use libretrv_content::tables::{INTERACTION_REQUIREMENT_COMPONENT, VISIBILITY_FLAG_COMPONENT};
+use libretrv_entity::{Body, ComponentView, Delta, EntityView, UpdateView, Val, wires};
 use libretrv_world::inventory::ContainerKind;
 use libretrv_world::item_limits::ItemLimits;
 use libretrv_world::new_start::NewStart;
@@ -610,6 +611,120 @@ pub(crate) fn spawn_components(spawn: &wire::WorldSpawnEntity) -> Vec<ComponentV
     }
 }
 
+/// The mob behaviour state machine, whose dialogue keys name the NPC (OBSERVED
+/// `tutorial_npc_..._qubesly_scriptable_03_text_01` in Qubesly 03's).
+const BRAIN_STATES: u64 = 0x302;
+/// The quest marker, its NPC's quest step (OBSERVED Qubesly 04's `golden_thread_17_interact`).
+const QUEST_MARKER: u64 = 0x7EE;
+
+/// The sibling's brain (0x56) `view` with the NPC's home cell (f15) and facing (f26), its
+/// fields the server keeps to itself left out as the official server's form A left them (OBSERVED:
+/// its Qubeslys' 76-byte brains in session 20261205T162956Z, their form B's 111): `None`, the
+/// prefab's brain, when a form-A sibling's fields, none of them the server's own, do not encode
+/// back to its body.
+fn brain_home(
+    view: &ComponentView<'_>,
+    form_a: bool,
+    (cell, yaw): ([i32; 3], f32),
+) -> Option<Vec<u8>> {
+    if view.sections().len() > 1 {
+        return None;
+    }
+    let fields: Vec<(u64, Val)> = (view.fields(0).into_iter())
+        .map(|num| Some((num, view.get(0, num)?)))
+        .collect::<Option<_>>()?;
+    // A field the delta refuses as never sent is one the server keeps to itself; any other
+    // refusal is a body trvd does not read right.
+    let encode = |fields: &[(u64, Val)]| -> Option<(Vec<u8>, bool)> {
+        let mut delta = Delta::new(view.wire()).ok()?;
+        let mut kept_all = true;
+        for (num, value) in fields {
+            match delta.set(*num, value.clone()) {
+                Ok(_) => {}
+                Err(libretrv_entity::BuildError::NeverSent { .. }) => kept_all = false,
+                Err(_) => return None,
+            }
+        }
+        Some((delta.encode(), kept_all))
+    };
+    let (again, kept_all) = encode(&fields)?;
+    if form_a && kept_all && again != view.body() {
+        return None;
+    }
+    let mut own: Vec<(u64, Val)> = fields
+        .into_iter()
+        .filter(|(num, _)| ![BRAIN_HOME, BRAIN_FACING].contains(num))
+        .collect();
+    own.push((
+        BRAIN_HOME,
+        Val::Ints(cell.iter().map(|&v| i64::from(v)).collect()),
+    ));
+    own.push((BRAIN_FACING, Val::F32(yaw)));
+    own.sort_by_key(|(num, _)| *num);
+    encode(&own).map(|(body, _)| body)
+}
+
+/// The brain's home cell field (OBSERVED: each official hub Qubesly's the block it stands on,
+/// `[64, 84, 89]` under the October hub's Qubesly 01 at y 85.001, `[64, 81, 89]` under the
+/// December hub's, spawned at 81 and stood at 82).
+const BRAIN_HOME: u64 = 15;
+/// The brain's home facing field (OBSERVED: π for a Qubesly turned π, 0 for one unturned).
+const BRAIN_FACING: u64 = 26;
+
+/// `body` with each `from` made `to`, which must be as long so that no length before them
+/// changes; `None` when they are not.
+fn renamed(body: &[u8], from: &[u8], to: &[u8]) -> Option<Vec<u8>> {
+    if from.len() != to.len() || from.is_empty() {
+        return None;
+    }
+    let mut out = body.to_vec();
+    let mut at = 0;
+    while let Some(found) = out[at..]
+        .windows(from.len())
+        .position(|window| window == from)
+    {
+        let start = at + found;
+        out[start..start + to.len()].copy_from_slice(to);
+        at = start + to.len();
+    }
+    Some(out)
+}
+
+/// `core`, a spawn's 0x0 body, with its prefab path `from` (f0, its first field: tag 0x08 and a
+/// one-byte length) made `to`; `None` when it does not begin with `from`.
+fn with_path(core: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+    let (&tag, &len) = (core.first()?, core.get(1)?);
+    let len = usize::from(len);
+    let to_len = u8::try_from(to.len()).ok().filter(|&len| len < 0x80)?;
+    if tag != 0x08 || len != from.len() || len >= 0x80 {
+        return None;
+    }
+    let path = core.get(2..2 + len)?;
+    if !path.eq_ignore_ascii_case(from.as_bytes()) {
+        return None;
+    }
+    let mut out = vec![0x08, to_len];
+    out.extend_from_slice(to.as_bytes());
+    out.extend_from_slice(&core[2 + len..]);
+    Some(out)
+}
+
+/// A hub NPC's place where trvd holds no floor for it ([`HubEntry::with_npcs`]): its row's, on the
+/// block under it, its feet 0.001 over that block's top as every hub NPC's of the October and
+/// November hubs.
+#[must_use]
+pub fn as_placed(at: [f32; 3]) -> ([f32; 3], [i32; 3]) {
+    let [x, y, z] = at;
+    (
+        at,
+        [
+            x.floor() as i32,
+            (y - 0.001).round() as i32 - 1,
+            z.floor() as i32,
+        ],
+    )
+}
+
 /// The prefab `spawn` brings: its asset path in form A, its own 0x0 f0 in form B.
 pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
     if let Some(path) = &spawn.asset_path {
@@ -629,7 +744,7 @@ pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
 /// none. `None` when it holds none, it does not frame back to its captured bytes, its flags do not
 /// read, or a substitution sits at an offset of its field 1 (the bytes after the map move).
 fn without_flags(part: &Part<wire::WorldSpawnEntity>) -> Option<Part<wire::WorldSpawnEntity>> {
-    use libretrv_entity::{Body, Delta, EntityBuilder, UpdateBuilder};
+    use libretrv_entity::{EntityBuilder, UpdateBuilder};
     let wire = libretrv_content::tables::VISIBILITY_FLAG_COMPONENT;
     let at_offset =
         |subst: &Subst| matches!(subst, Subst::EntityFixed64(..) | Subst::WorldFixed64(..));
@@ -1305,6 +1420,16 @@ impl HubEntry {
         self
     }
 
+    /// The entry with `message` kept as captured, sent with the world data (for tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_sent(mut self, message: RawMessage) -> Self {
+        let subst = Vec::new();
+        self.captured.push(Captured { message, subst });
+        self.script[WORLD_DATA].push(Slot::Captured(self.captured.len() - 1));
+        self
+    }
+
     /// The entry with `spawn` in its spawn burst, sent nowhere (for tests of what the world host
     /// looks up among its spawns: a merchant's).
     #[cfg(test)]
@@ -1426,10 +1551,34 @@ impl HubEntry {
     /// `git show b002672c:crates/troved/src/world/columns.rs`). An entity's column is that
     /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
     /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
-    /// 3.1). Every other message stays where it is; so do the plots in kept columns.
+    /// 3.1). A spawn of a prefab `spared` names (the golden thread's hub NPCs, whom the quest line
+    /// needs) stays there, standing where `stand` puts it. Every other message stays where it is;
+    /// so do the plots in kept columns.
     #[must_use]
-    pub fn without_spawns_outside(&self, keep: impl Fn([i32; 2]) -> bool) -> (Self, usize) {
-        let (mut entry, left_out) = self.without_spawns_where(|spawn| !keep(spawn_column(spawn)));
+    pub fn without_spawns_outside(
+        &self,
+        keep: impl Fn([i32; 2]) -> bool,
+        spared: impl Fn(&str) -> bool,
+        stand: impl Fn([f32; 3]) -> [f32; 3],
+    ) -> (Self, usize) {
+        let spares =
+            |spawn: &wire::WorldSpawnEntity| spawn_prefab(spawn).is_some_and(|path| spared(&path));
+        let (mut entry, left_out) =
+            self.without_spawns_where(|spawn| !keep(spawn_column(spawn)) && !spares(spawn));
+        for part in &mut entry.spawn_burst {
+            if keep(spawn_column(&part.part)) || !spares(&part.part) {
+                continue;
+            }
+            let Some(at) = spawn_position(&part.part) else {
+                continue;
+            };
+            let stood = stand(at);
+            if (stood[1] - at[1]).abs() > 0.01
+                && let Some(moved) = spawn_moved(&part.part, stood, None)
+            {
+                part.part = moved;
+            }
+        }
         entry.plots.retain(|plot| keep(plot.spec.origin));
         (entry, left_out)
     }
@@ -1592,15 +1741,23 @@ impl HubEntry {
         (entry, placement)
     }
 
-    /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab and a
-    /// transform over it) of each of `npcs` whose prefab its spawn burst lacks, each under a fresh
-    /// entity id above every id the file names and sent after the burst's last spawn; how many it
+    /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab, a transform
+    /// over it and, for a row with `like`, its captured sibling's state, [`Self::sibling_state`])
+    /// of each of `npcs` whose prefab its spawn burst lacks, standing where `stand` puts its row's
+    /// place and on the block it gives (the served floor, `crate::world::columns::npc_stand`;
+    /// [`as_placed`] without one), each under a fresh
+    /// entity id above every id the file names and sent after the burst's last spawn, followed
+    /// by its sibling's activation made its own ([`Self::sibling_activation`]); how many it
     /// added. The golden thread's hub NPCs (`libretrv_world::golden_thread::HubNpc`), which the
     /// client shows while their requirements pass: a hub capture holds those in view at its entry
     /// (OBSERVED, the October hub lacks Qubesly 04). An entry that holds none of them is no
     /// official hub's (a synthetic one, a custom one) and is left as it is.
     #[must_use]
-    pub fn with_npcs(&self, npcs: &[libretrv_world::golden_thread::HubNpc]) -> (Self, usize) {
+    pub fn with_npcs(
+        &self,
+        npcs: &[libretrv_world::golden_thread::HubNpc],
+        stand: impl Fn([f32; 3]) -> ([f32; 3], [i32; 3]),
+    ) -> (Self, usize) {
         let held: HashSet<String> = (self.spawn_burst.iter())
             .filter_map(|part| spawn_prefab(&part.part))
             .map(|prefab| prefab.to_ascii_lowercase())
@@ -1627,8 +1784,25 @@ impl HubEntry {
         let mut added = 0;
         for npc in npcs.iter().filter(|npc| lacks(npc)) {
             let id = entry.highest_entity_id + 1;
-            let overrides = crate::protocol::transform_component(npc.at, None, Some(npc.yaw));
-            let message = crate::protocol::object_spawn(id, &npc.prefab, overrides, npc.at);
+            let (stood, floor) = stand(npc.at);
+            let place = crate::protocol::transform_component(stood, None, Some(npc.yaw));
+            let like = (npc.like.iter()).find(|like| held.contains(&like.to_ascii_lowercase()));
+            let state = like.and_then(|like| {
+                let state = self.sibling_state(like, &npc.prefab, &place, (floor, npc.yaw));
+                if state.is_none() {
+                    warn!(
+                        prefab = npc.prefab,
+                        like, "a hub NPC's sibling does not read; its prefab alone"
+                    );
+                }
+                state
+            });
+            let activation = state
+                .as_ref()
+                .and(like)
+                .and_then(|like| self.sibling_activation(like, &npc.prefab, id));
+            let overrides = state.unwrap_or(place);
+            let message = crate::protocol::object_spawn(id, &npc.prefab, overrides, stood);
             let Ok(spawn) = wire::WorldSpawnEntity::from_raw(&message) else {
                 error!(
                     prefab = npc.prefab,
@@ -1644,10 +1818,177 @@ impl HubEntry {
             });
             entry.script[phase].insert(at, Slot::Spawn(entry.spawn_burst.len() - 1));
             at += 1;
+            if let Some(message) = activation {
+                let subst = Vec::new();
+                entry.captured.push(Captured { message, subst });
+                entry.script[phase].insert(at, Slot::Captured(entry.captured.len() - 1));
+                at += 1;
+            }
             added += 1;
         }
         entry.summary.spawns = entry.spawn_burst.len();
         (entry, added)
+    }
+
+    /// The override list of a hub NPC of `prefab` spawned as its captured sibling `like` (form A):
+    /// every component of the sibling's spawn in its order, the rest byte for byte but what is the
+    /// NPC's own: its core (0x0) with `prefab` for its path, its transform from `place` (an
+    /// override list holding it), its brain's home cell (0x56 f15, the block it stands on) and
+    /// facing (f26) from `home`,
+    /// its state machine (0x302) with its own name in its dialogue keys, and its interaction
+    /// requirements (0x1DE) and quest marker (0x7EE), left to its prefab. OBSERVED, the official
+    /// server's Qubesly 04 against its Qubesly 03 in the hub (session 20261205T162956Z conn 2,
+    /// both 34 components in form B): these differ and no other does, the bounds size (0x2A) aside
+    /// by 1e-6. Its per-player flags (0x316) are the sibling's, which the entry holds cleared of
+    /// the capture's players ([`HubEntry::without_stale_flags`]) and the world host writes for its
+    /// own. `None` when the entry holds no spawn of `like`, it holds a substitution inside its
+    /// components, or its core does not begin with its path.
+    fn sibling_state(
+        &self,
+        like: &str,
+        prefab: &str,
+        place: &[u8],
+        home: ([i32; 3], f32),
+    ) -> Option<Vec<u8>> {
+        let part = (self.spawn_burst.iter()).find(|part| {
+            spawn_prefab(&part.part).is_some_and(|path| path.eq_ignore_ascii_case(like))
+        })?;
+        let inside =
+            |subst: &Subst| matches!(subst, Subst::EntityFixed64(..) | Subst::WorldFixed64(..));
+        if part.subst.iter().any(inside) {
+            return None;
+        }
+        let form_a = part.part.asset_path.is_some();
+        let leaf = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+        let (from, to) = (leaf(like), leaf(prefab));
+        let components = spawn_components(&part.part);
+        let place = UpdateView::parse_lenient(place).ok()?;
+        let place = place.components().first()?;
+        let placed = components.iter().any(|view| view.wire() == place.wire());
+        let mut run = libretrv_entity::UpdateBuilder::new();
+        for view in &components {
+            if view.wire() == 0 {
+                run.push_raw(0, with_path(view.body(), like, prefab)?);
+                if !placed {
+                    run.push_raw(place.wire(), place.body().to_vec());
+                }
+                continue;
+            }
+            let body = match view.wire() {
+                wire if wire == place.wire() => Some(place.body().to_vec()),
+                INTERACTION_REQUIREMENT_COMPONENT | QUEST_MARKER => None,
+                wires::AI => brain_home(view, form_a, home),
+                BRAIN_STATES => renamed(view.body(), from.as_bytes(), to.as_bytes()),
+                _ => Some(view.body().to_vec()),
+            };
+            if let Some(body) = body {
+                run.push_raw(view.wire(), body);
+            }
+        }
+        Some(run.bytes())
+    }
+
+    /// The update that made `like`'s spawn active, made the NPC `prefab`'s as entity `id`: the
+    /// first update of `like` the entry sends holding its locomotion (0x58), as captured, but for
+    /// a transform and per-player flags (0x316), which it leaves out (the NPC's spawn holds its own
+    /// place, the world host writes the flags), and with the NPC's own name in its state machine's
+    /// keys (0x302). OBSERVED: the official server sent each hub NPC one in its spawn's frame
+    /// (0x58, 0x26 and 0x302; Qubesly 04 and 03 in session 20261205T162956Z conn 2, and 01, 02
+    /// and 05). `None` when the entry sends none, or one with a substitution but its entity id.
+    fn sibling_activation(&self, like: &str, prefab: &str, id: u64) -> Option<RawMessage> {
+        let sibling = (self.spawn_burst.iter())
+            .find(|part| {
+                spawn_prefab(&part.part).is_some_and(|path| path.eq_ignore_ascii_case(like))
+            })?
+            .part
+            .entity_id?;
+        let update = (self.script.iter().flatten()).find_map(|slot| {
+            let Slot::Captured(at) = *slot else {
+                return None;
+            };
+            let captured = self.captured.get(at)?;
+            let message = &captured.message;
+            // Its entity id (f0) aside, which the copy writes as the NPC's.
+            let fixed = (captured.subst.iter()).all(|subst| matches!(subst, Subst::Entity(0)));
+            let ours = message.type_id == wire::WorldEntityUpdate::TYPE_ID
+                && fixed
+                && message.field(0)?.value.as_int()? == i128::from(sibling);
+            let run = message.field(1)?.value.as_bytes().filter(|_| ours)?;
+            let view = UpdateView::parse_lenient(run).ok()?;
+            let active = view
+                .components()
+                .iter()
+                .any(|c| c.wire() == wires::LOCOMOTION);
+            active.then_some(view)
+        })?;
+        let leaf = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+        let (from, to) = (leaf(like), leaf(prefab));
+        let mut run = libretrv_entity::UpdateBuilder::new();
+        for view in update.components() {
+            let body = match view.wire() {
+                wires::TRANSFORM | VISIBILITY_FLAG_COMPONENT => continue,
+                BRAIN_STATES => renamed(view.body(), from.as_bytes(), to.as_bytes())?,
+                _ => view.body().to_vec(),
+            };
+            run.push_raw(view.wire(), body);
+        }
+        Some(crate::protocol::entity_update(id, &[run.bytes()]))
+    }
+
+    /// This entry with each form-A spawn of `prefab` holding no interaction requirement (0x1DE
+    /// with no conditions, over its prefab's), which the client tests on its own before it shows
+    /// the NPC, so that the world host's per-player flags (0x316) alone say who sees it: a
+    /// stand-in's (data/golden_thread.yaml `stand_ins`); and how many it opened. A spawn in form
+    /// B, or with a substitution inside its components, is left as it is.
+    #[must_use]
+    pub fn with_requirements_open(&self, prefab: &str) -> (Self, usize) {
+        let mut open = libretrv_entity::Body::new(INTERACTION_REQUIREMENT_COMPONENT)
+            .expect("0x1DE is in the schema");
+        (open.set(0, Val::List(Vec::new())))
+            .and_then(|open| open.set(1, Val::List(Vec::new())))
+            .expect("0x1DE's conditions are object arrays");
+        let open = open.encode();
+        let mut entry = self.clone();
+        let mut opened = 0;
+        let inside =
+            |subst: &Subst| matches!(subst, Subst::EntityFixed64(..) | Subst::WorldFixed64(..));
+        for part in &mut entry.spawn_burst {
+            let ours =
+                spawn_prefab(&part.part).is_some_and(|path| path.eq_ignore_ascii_case(prefab));
+            if !ours || part.part.asset_path.is_none() || part.subst.iter().any(inside) {
+                continue;
+            }
+            // A form-A spawn's entity is its components' run, no header (`spawn_components`).
+            let Ok(view) = UpdateView::parse(&part.part.entity) else {
+                continue;
+            };
+            let rebuilt = |open: Option<&[u8]>| {
+                let mut builder = libretrv_entity::UpdateBuilder::new();
+                let mut held = false;
+                for component in view.components() {
+                    let wire = component.wire();
+                    let body = match open {
+                        Some(open) if wire == INTERACTION_REQUIREMENT_COMPONENT => {
+                            held = true;
+                            open.to_vec()
+                        }
+                        _ => component.body().to_vec(),
+                    };
+                    builder.push_raw(wire, body);
+                }
+                if let Some(open) = open.filter(|_| !held) {
+                    builder.push_raw(INTERACTION_REQUIREMENT_COMPONENT, open.to_vec());
+                }
+                builder.bytes()
+            };
+            // An entity whose framing trvd would not write back as it came is left as it is.
+            if rebuilt(None) != part.part.entity.as_ref() {
+                continue;
+            }
+            part.part.entity = rebuilt(Some(&open)).into();
+            opened += 1;
+        }
+        (entry, opened)
     }
 
     /// This entry with `spawn` sent after every part before `WORLD_READY` (a cave's Pell,
@@ -3748,10 +4089,11 @@ mod tests {
         assert_eq!(all.len(), 3);
         // The NPC stands in the column at (48, 0), the pet names no cell (0, 0), the third in the
         // negative cell's column (-32, -16).
-        let (kept, left_out) = hub.without_spawns_outside(|origin| origin != [-32, -16]);
+        let (kept, left_out) =
+            hub.without_spawns_outside(|origin| origin != [-32, -16], |_| false, |at| at);
         assert_eq!(left_out, 1);
         assert_eq!(spawns(&kept), all[..2]);
-        let (none, left_out) = hub.without_spawns_outside(|_| false);
+        let (none, left_out) = hub.without_spawns_outside(|_| false, |_| false, |at| at);
         assert_eq!(left_out, 3);
         assert!(spawns(&none).is_empty());
         // Nothing else changes, and the entry it came from keeps them all.
@@ -3781,14 +4123,21 @@ mod tests {
         assert!(text.contains("services: 3"), "{text}");
     }
 
-    /// The golden thread's hub NPCs: an entry holding Qubesly 01 gets a form-A spawn of each other
-    /// listed prefab, Qubesly 04 among them, under ids above the file's, sent with the world data;
-    /// its own Qubesly 01 is left alone, so the burst holds each listed place once. An entry with
-    /// none of them gets none.
+    /// The golden thread's hub NPCs: an entry holding Qubesly 01 and 03 gets a form-A spawn of each
+    /// other listed prefab, Qubesly 04 among them, under ids above the file's, sent with the world
+    /// data; its own Qubesly 01 and 03 are left alone, so the burst holds each listed place once.
+    /// Qubesly 04 brings 03's components but his requirements and quest marker, with his own path,
+    /// place, brain home and dialogue keys. An entry with none of them gets none.
     #[test]
     fn the_hub_spawns_each_golden_thread_npc_it_lacks_once() {
         let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
-        assert_eq!(HubEntry::synthetic(None).unwrap().with_npcs(npcs).1, 0);
+        assert_eq!(
+            HubEntry::synthetic(None)
+                .unwrap()
+                .with_npcs(npcs, as_placed)
+                .1,
+            0
+        );
         let first = "npc/hub/qubesly_scriptable_01";
         let mut own = libretrv_entity::Body::new(0x00).unwrap();
         own.set_in(0, 0, Val::Str(first.into())).unwrap();
@@ -3799,10 +4148,74 @@ mod tests {
             entity: held.assemble().into(),
             ..wire::WorldSpawnEntity::default()
         };
-        let hub = HubEntry::synthetic(None).unwrap().with_spawn(spawn);
+        let third = "npc/hub/qubesly_scriptable_03";
+        let core = |path: &str| {
+            let rest = [
+                0x16, 0, 0, 0, 0xE0, 0xFF, 0xFF, 0xEF, 0x47, 0x20, 0x04, 0x1E, 0x10, 0, 0x1E,
+            ];
+            [&[0x08, path.len() as u8][..], path.as_bytes(), &rest].concat()
+        };
+        let state = |wire: u64| libretrv_entity::Body::new(wire).unwrap().encode();
+        let mut brain = libretrv_entity::Body::new(wires::AI).unwrap();
+        (brain.set(3, Val::F32(4.0)).unwrap())
+            .set(15, Val::Ints(vec![60, 86, 72]))
+            .unwrap()
+            .set(26, Val::F32(std::f32::consts::PI))
+            .unwrap();
+        let dialogue = |path: &str| {
+            [
+                &[0x08, 0x2A][..],
+                b"tutorial_npc_",
+                path.as_bytes(),
+                b"_text_01",
+                &[0x1E],
+            ]
+            .concat()
+        };
+        let mut sibling = libretrv_entity::EntityBuilder::new(0x58, 46);
+        (sibling.push_raw(0, core(third)))
+            .push_raw(
+                0x2E,
+                crate::protocol::transform_component([60.5, 86.001, 72.5], None, None),
+            )
+            .push_raw(0x16, state(0x16))
+            .push_raw(wires::AI, brain.encode())
+            .push_raw(BRAIN_STATES, dialogue("qubesly_scriptable_03"))
+            .push_raw(
+                INTERACTION_REQUIREMENT_COMPONENT,
+                state(INTERACTION_REQUIREMENT_COMPONENT),
+            )
+            .push_raw(QUEST_MARKER, state(QUEST_MARKER))
+            .push_raw(0x30C, state(0x30C));
+        let sibling = wire::WorldSpawnEntity {
+            entity_id: Some(46),
+            entity: sibling.assemble().into(),
+            ..wire::WorldSpawnEntity::default()
+        };
+        let activation = |path: &str| {
+            let mut run = libretrv_entity::UpdateBuilder::new();
+            (run.push_raw(wires::LOCOMOTION, state(wires::LOCOMOTION)))
+                .push_raw(0x26, state(0x26))
+                .push_raw(BRAIN_STATES, dialogue(path));
+            run.bytes()
+        };
+        let mut sibling_active = libretrv_entity::UpdateBuilder::new();
+        (sibling_active.push_raw(wires::LOCOMOTION, state(wires::LOCOMOTION)))
+            .push_raw(0x26, state(0x26))
+            .push_raw(BRAIN_STATES, dialogue("qubesly_scriptable_03"))
+            .push_raw(
+                wires::TRANSFORM,
+                crate::protocol::transform_component([60.5, 87.0, 72.5], None, None),
+            );
+        let moved = crate::protocol::entity_update(46, &[sibling_active.bytes()]);
+        let hub = HubEntry::synthetic(None)
+            .unwrap()
+            .with_spawn(spawn)
+            .with_spawn(sibling)
+            .with_sent(moved);
         let highest = hub.highest_entity_id();
-        let (with, added) = hub.with_npcs(npcs);
-        assert_eq!(added, npcs.len() - 1);
+        let (with, added) = hub.with_npcs(npcs, as_placed);
+        assert_eq!(added, npcs.len() - 2);
         let prefabs: Vec<String> = with.spawn_burst().filter_map(spawn_prefab).collect();
         for npc in npcs {
             let listed = npcs.iter().filter(|of| of.prefab == npc.prefab).count();
@@ -3812,12 +4225,30 @@ mod tests {
         assert_eq!(with.highest_entity_id(), highest + added as u64);
         let fourth = "npc/hub/qubesly_scriptable_04";
         let sent = with.world_data_messages(&entry(77));
-        let spawned = sent.iter().find_map(|message| {
-            let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
-            (spawn.asset_path.as_deref() == Some(fourth)).then_some(spawn)
+        let at = sent.iter().position(|message| {
+            let spawn = wire::WorldSpawnEntity::from_raw(message);
+            spawn.is_ok_and(|spawn| spawn.asset_path.as_deref() == Some(fourth))
         });
-        let spawned = spawned.expect("Qubesly 04 sent with the world data");
-        assert!(spawned.entity_id.is_some_and(|id| id > highest));
+        let at = at.expect("Qubesly 04 sent with the world data");
+        let spawned = wire::WorldSpawnEntity::from_raw(&sent[at]).unwrap();
+        let id = spawned.entity_id.unwrap();
+        assert!(id > highest);
+        // Its sibling's activation follows, its own, without the sibling's place.
+        let active = crate::protocol::entity_update(id, &[activation("qubesly_scriptable_04")]);
+        assert_eq!(sent.get(at + 1), Some(&active));
+        let row = npcs.iter().find(|npc| npc.prefab == fourth).unwrap();
+        assert_eq!(spawn_position(&spawned), Some(row.at));
+        let overrides = spawn_components(&spawned);
+        let held: Vec<u64> = overrides.iter().map(ComponentView::wire).collect();
+        assert_eq!(held, [0, 0x2E, 0x16, wires::AI, BRAIN_STATES, 0x30C]);
+        assert_eq!(overrides[0].body(), core(fourth));
+        assert_eq!(overrides[2].body(), state(0x16));
+        let home = &overrides[3];
+        assert_eq!(home.get(0, 3), Some(Val::F32(4.0)));
+        let [x, y, z] = row.at.map(|v| v.floor() as i64);
+        assert_eq!(home.get(0, 15), Some(Val::Ints(vec![x, y - 1, z])));
+        assert_eq!(home.get(0, 26), Some(Val::F32(row.yaw)));
+        assert_eq!(overrides[4].body(), dialogue("qubesly_scriptable_04"));
     }
 
     /// On the plaza a featured-biome prop keeps its place by the Title Registrar, which the
@@ -3859,5 +4290,44 @@ mod tests {
             (yaw - turned).abs() < 1e-4 && (yaw - quarter).abs() < 1e-4,
             "{yaw}"
         );
+    }
+
+    /// A stand-in's form-A spawn is sent with its interaction requirement (0x1DE) holding no
+    /// condition, its other components as they came; another prefab's is left as it is.
+    #[test]
+    fn a_stand_ins_spawn_holds_no_interaction_requirement() {
+        const STAND_IN: &str = "npc/hub/qubesly_scriptable_01";
+        const OTHER: &str = "npc/hub/qubesly_scriptable_02";
+        let mut gate = Body::new(INTERACTION_REQUIREMENT_COMPONENT).unwrap();
+        gate.set(2, Val::Bool(true)).unwrap();
+        let core = vec![0x1e];
+        let mut run = libretrv_entity::UpdateBuilder::new();
+        run.push_raw(0, core.clone())
+            .push_raw(INTERACTION_REQUIREMENT_COMPONENT, gate.encode());
+        let spawned = |id, prefab| crate::protocol::object_spawn(id, prefab, run.bytes(), [1.0; 3]);
+        let entry = HubEntry::synthetic(None).unwrap();
+        let entry =
+            (entry.with_first_spawn(&spawned(40, STAND_IN))).with_first_spawn(&spawned(41, OTHER));
+        let (open, opened) = entry.with_requirements_open(STAND_IN);
+        assert_eq!(opened, 1);
+        let bodies = |entry: &HubEntry, prefab: &str| -> Vec<(u64, Vec<u8>)> {
+            let spawn = (entry.spawn_burst())
+                .find(|spawn| spawn_prefab(spawn).as_deref() == Some(prefab))
+                .unwrap();
+            let views = spawn_components(spawn);
+            views
+                .iter()
+                .map(|view| (view.wire(), view.body().to_vec()))
+                .collect()
+        };
+        let mut none = Body::new(INTERACTION_REQUIREMENT_COMPONENT).unwrap();
+        none.set(0, Val::List(Vec::new())).unwrap();
+        none.set(1, Val::List(Vec::new())).unwrap();
+        let held = [
+            (0, core),
+            (INTERACTION_REQUIREMENT_COMPONENT, none.encode()),
+        ];
+        assert_eq!(bodies(&open, STAND_IN), held);
+        assert_eq!(bodies(&open, OTHER), bodies(&entry, OTHER));
     }
 }

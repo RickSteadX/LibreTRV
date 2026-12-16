@@ -242,7 +242,10 @@ mod tests {
 
     fn standing(archive: &Path, entry: &HubEntry) -> Standing {
         let mut always = BTreeSet::new();
-        let (hub, _) = entry.with_npcs(&ThreadData::builtin().hub_npcs);
+        let (hub, _) = entry.with_npcs(
+            &ThreadData::builtin().hub_npcs,
+            crate::world::content::as_placed,
+        );
         always.extend(
             hub.spawn_burst()
                 .filter_map(spawn_prefab)

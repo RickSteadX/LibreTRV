@@ -530,6 +530,33 @@ impl WorldHost {
         })
     }
 
+    /// Gives `session`'s player the store product `id` of an unlocker used on grant (`bag`), free,
+    /// as its use from the bag gives it ([`WorldHost::grant_from_item`]); nothing without a
+    /// catalog or for a product it does not hold.
+    pub(super) fn give_granted_product(&mut self, store: &mut Store, session: SessionId, id: &str) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let Some(product) = catalog.unlock(id, None) else {
+            debug!(
+                product = id,
+                "an unlocker used on grant names no product the store holds"
+            );
+            return;
+        };
+        if let Err(reason) = self.grant_product(store, account, &product, Cost::Claimed(session)) {
+            debug!(
+                ?reason,
+                product = id,
+                "an unlocker used on grant gave nothing"
+            );
+            self.count_refused(&reason);
+        }
+    }
+
     /// `session`'s player's purchase of the class product `id` of the class page in the currency
     /// `code`: its price there taken and the class given as an item gives it
     /// ([`WorldHost::grant_product`]: in one store transaction, the starter weapon in its empty

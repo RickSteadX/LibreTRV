@@ -197,17 +197,38 @@ unanswered:
 # 19_equipped; the arrows from 00 to 01; Gemsly from golden_thread_22_quest done until
 # expertise_gems_01b done, his purple "!" (0x3DC) while 01b is not done). Places OBSERVED in the
 # October hub trvd serves, which holds all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the
-# November hub (conn 8), its height the October hub's floor at its column plus the 0.001 every hub NPC
-# stands above it (ours). The December hub holds all but Qubesly 04 too. The building thread's two benches
+# November hub (conn 8). An added NPC stands on the floor the hub serves at its x and z
+# (libretrvd's `npc_stand`: 0.001 over the block above the floor, the October hub's 85.001, the
+# December hub's 82.001; the official server spawned him there at 81, in the floor's block, and stood him
+# at 82 a second later). A row's `like` lists the captured NPCs whose spawn it is spawned as, the first the entry
+# holds: every Qubesly's spawn is another's but for its own path, place, brain home, dialogue keys,
+# requirements and quest marker (OBSERVED, Qubesly 04 against 03, session 20261205T162956Z conn 2). Sent
+# with its transform alone, Qubesly 04 showed on a player's compass and nowhere else (2026-12-16), and so
+# did he as Qubesly 03's spawn in the December hub's floor block (2026-12-16). He is sent the update that
+# made his sibling active after his spawn, as the official server sent his. The
+# November hub lacks Qubesly 01, the December hub Qubesly 04. The building thread's two benches
 # (expertise_building_04 opens the Builder's Crafting Bench, expertise_building_12 the Fun Factory Bench, FACT
 # `interacted`) stand in the October and November hubs only, not in the December one: they stand at their November
 # places (OBSERVED, na conn 8; the October hub's are elsewhere), INFERRED to fit the December hub too.
+# NPCs that take another's part in a step: while a player holds `step`, it is shown `npc` and its talk with `npc`
+# counts as one with `of`. The hub's spawns of `npc` leave out their interaction requirements (0x1DE), which the
+# client tests on its own, so that trvd's per-player flags (0x316) alone say who sees it.
+stand_ins:
+  - {step: golden_thread_17_interact, npc: npc/hub/qubesly_scriptable_01, of: npc/hub/qubesly_scriptable_04,
+     src: "ours: owner 2026-12-16, Qubesly 04 did not show in the hub"}
+
 hub_npcs:
-  - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/qubesly_scriptable_03, at: [60.5, 86.001, 72.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/qubesly_scriptable_04, at: [15.5, 85.001, 11.5], yaw: 0.0815, src: "OBSERVED x, z, yaw; ours y"}
-  - {prefab: npc/hub/qubesly_scriptable_05, at: [65.5, 100.001, 17.5], yaw: 0.0, src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 3.1416,
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 3.1416,
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_03, at: [60.5, 86.001, 72.5], yaw: 3.1416,
+     like: [npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+  - {prefab: npc/hub/qubesly_scriptable_04, at: [15.5, 85.001, 11.5], yaw: 0.0815,
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05],
+     src: "OBSERVED x, z, yaw; y on the served floor"}
+  - {prefab: npc/hub/qubesly_scriptable_05, at: [65.5, 100.001, 17.5], yaw: -1.5708,
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_04], src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [53.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
   - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}

@@ -427,8 +427,11 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         // What the job or the tick moved in the bags is play unless it told its own cause
         // (`WorldHost::bag_moved`).
         if !matches!(item, Item::Nothing)
-            && let Some(world) = core.world.as_mut()
-            && catch_unwind(AssertUnwindSafe(|| world.bag_moved(BagCause::Play))).is_err()
+            && let Core {
+                store,
+                world: Some(world),
+            } = &mut core
+            && catch_unwind(AssertUnwindSafe(|| world.bag_moved(store, BagCause::Play))).is_err()
         {
             error!("a bag report panicked");
             world.tally_panic("bag");

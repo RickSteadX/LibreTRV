@@ -64,6 +64,9 @@ pub struct ThreadData {
     pub auto_complete: Vec<AutoStep>,
     /// The hub's quest NPCs.
     pub hub_npcs: Vec<HubNpc>,
+    /// NPCs that take another's part in a step.
+    #[serde(default)]
+    pub stand_ins: Vec<StandIn>,
     /// The prefabs whose interaction stands unanswered.
     pub unanswered: Vec<String>,
     /// Threads the install gives no order, run from this file's order while on.
@@ -164,6 +167,28 @@ impl Switch {
     }
 }
 
+/// A row of `stand_ins`: while a player holds `step`, `npc` is shown to it and its talk with `npc`
+/// counts as one with `of`, the step's own NPC.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandIn {
+    /// The step.
+    pub step: String,
+    /// The NPC that takes the part, its prefab.
+    pub npc: String,
+    /// The step's own NPC, its prefab.
+    pub of: String,
+    /// Its source mark.
+    pub src: String,
+}
+
+impl ThreadData {
+    /// The stand-in row of `npc` whose step `holds` says the player holds.
+    pub fn stand_in(&self, npc: &str, holds: impl Fn(&str) -> bool) -> Option<&StandIn> {
+        (self.stand_ins.iter()).find(|row| row.npc.eq_ignore_ascii_case(npc) && holds(&row.step))
+    }
+}
+
 /// A row of `hub_npcs`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,6 +199,11 @@ pub struct HubNpc {
     pub at: [f32; 3],
     /// Its yaw, radians.
     pub yaw: f32,
+    /// The captured NPCs of its family, the first of which the hub entry holds it is spawned as,
+    /// as the official server spawned it (libretrvd's `HubEntry::with_npcs`); its prefab alone
+    /// without one.
+    #[serde(default)]
+    pub like: Vec<String>,
     /// Its source mark.
     pub src: String,
 }
@@ -406,7 +436,10 @@ impl Adventurer {
     /// thread it was given, either its last step is completed or exactly one step the book defines
     /// is held, the first open one after the last it completed ([`Adventurer::advance`]'s), at
     /// `standing`; a held id the book lacks goes, as does a step of a thread it was given that trvd
-    /// runs no more; a second held step of a thread goes. Whether it changed anything.
+    /// runs no more; a second held step of a thread goes, and so does the completion of a step after
+    /// the one held, which no play reaches before it (a record an older trvd left; the NPCs' gates
+    /// read it, FACT 0x1DE: Qubesly 04 hid while `golden_thread_19_equipped` stood done before 17).
+    /// Whether it changed anything.
     pub fn repair_threads(
         &mut self,
         book: &Activities,
@@ -441,7 +474,15 @@ impl Adventurer {
                 self.abandon(id);
                 changed = true;
             }
-            if !held.is_empty() {
+            if let Some(first) = held.first() {
+                let at = steps
+                    .iter()
+                    .position(|step| step.eq_ignore_ascii_case(first));
+                let after = at.map_or(&[][..], |at| &steps[at + 1..]);
+                let later = |id: &String| after.iter().any(|step| step.eq_ignore_ascii_case(id));
+                let before = self.completed.len();
+                self.completed.retain(|id, _| !later(id));
+                changed |= self.completed.len() != before;
                 continue;
             }
             let last = steps.iter().rposition(|step| self.reached(step));
@@ -998,6 +1039,28 @@ mod tests {
         }
         book.threads.insert("golden_thread".into(), order);
         book
+    }
+
+    /// A completion of a step after the one held, left by an older trvd, goes at the repair: the
+    /// held step stays, and the gate of its NPC (Qubesly 04: 16 done, 19 not) passes again.
+    #[test]
+    fn the_repair_drops_a_completion_after_the_held_step() {
+        let book = crafters_corner();
+        let mut me = Adventurer::new(NOON);
+        let at = ("golden_thread", ThreadData::builtin().tracked.as_str());
+        let start = ThreadStart::At("golden_thread_18_professionRank");
+        me.give_thread(&book, at, start, NOON, &|_| 0).unwrap();
+        me.completed
+            .insert("golden_thread_19_equipped".into(), NOON);
+        me.completed
+            .insert("golden_thread_20_interact".into(), NOON);
+        let data = ThreadData::builtin();
+        assert!(me.repair_threads(&book, data, NOON, &|_| 0));
+        assert!(!me.reached("golden_thread_19_equipped"));
+        assert!(!me.reached("golden_thread_20_interact"));
+        let held = me.get("golden_thread_18_professionRank").unwrap();
+        assert!(!held.done);
+        assert!(!me.repair_threads(&book, data, NOON, &|_| 0));
     }
 
     /// Steps 18 to 23 from play: a ring rank already held completes the rank step at its hold,

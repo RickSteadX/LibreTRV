@@ -29,11 +29,8 @@
 //! - Each item counts in the player's all-time history ([`Crafting::crafted`], 0x7A field 11):
 //!   a recipe first crafted goes at its end (OBSERVED, the goldens' 71 to 78 entries, one more at
 //!   each recipe first crafted; the client never reads it, FACT).
-//! - What trvd delivers: prefab results; auto-donation items (`auto_*`),
-//!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant), each
-//!   item rolling the pick data/adventures.yaml's `bonus` holds for it from its step's seed (the
-//!   Clubit mint's piñatas, FACT its 0x226; [`crate::adventures::Bonus`]), into the bag as a
-//!   result is, outside the world types it names; and what
+//! - What trvd delivers: prefab results, into the bag (an item used on grant takes no slot and is
+//!   used as it comes, [`crate::used_on_grant`]: a donation, a ring box, a tutorial goal); and what
 //!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
 //!   says the player lacks ([`CraftRequest::lacks`]), one it has giving nothing. A recipe with a
 //!   result the host does not give is refused.
@@ -93,7 +90,8 @@ pub enum CraftRefusal {
     /// A profession recipe whose tier needs more skill than the player has.
     #[error("InsufficientSkill")]
     InsufficientSkill,
-    /// A result the player cannot collect: none it lacks, or one trvd does not deliver.
+    /// A result the player cannot collect: none it lacks, or one trvd does not deliver (an item
+    /// used on grant whose use it does not serve among them).
     #[error("CannotCollect")]
     CannotCollect,
     /// No room for one of a prefab result.
@@ -402,8 +400,6 @@ struct Gearcraft {
 enum Delivery {
     /// A prefab, into the container its category names.
     Bag,
-    /// An auto-donation item, consumed as it is given.
-    Consumed,
     /// What the host gives and the player has: nothing to give.
     Owned,
     /// What the host gives and the player lacks ([`CraftRequest::lacks`]).
@@ -414,23 +410,12 @@ enum Delivery {
 /// is no item, which is the host's ([`CraftRequest::lacks`]).
 fn delivery(result: &RecipeItem, items: &ItemCatalog) -> Option<Delivery> {
     match result.kind {
-        recipe_item_type::PREFAB if is_auto(&result.prefab) => Some(Delivery::Consumed),
         recipe_item_type::PREFAB => items
             .get(&result.prefab)
             .filter(|def| ContainerKind::for_category(&def.category) != ContainerKind::Bar)
             .map(|_| Delivery::Bag),
         _ => None,
     }
-}
-
-/// Whether `prefab` is an auto-donation item, a file named `auto_*` (OBSERVED, the 47 recipe
-/// results under `item/consumable/donation` and `item/quest`); a row of data/adventures.yaml
-/// `bonus` is one too (the community donations).
-fn is_auto(prefab: &str) -> bool {
-    let name = prefab.rsplit('/').next().unwrap_or(prefab);
-    let named = name.get(..5);
-    named.is_some_and(|start| start.eq_ignore_ascii_case("auto_"))
-        || (crate::adventures::AdventuresData::builtin().picks(prefab)).is_some()
 }
 
 /// Whether `recipe` makes the item at `prefab`: one of its results names it (ASCII case ignored).
@@ -734,41 +719,12 @@ impl Registry {
         })
     }
 
-    /// The seed of the picks of `session`'s player's running craft's auto-use items with an item
-    /// due at `now`, from its world's dice, and its world's type: `None` for a recipe of no
-    /// auto-use item with a pick, which draws no die.
-    fn craft_picks(
-        &mut self,
-        session: SessionId,
-        content: &WorldContent,
-        now: Instant,
-    ) -> Option<(u64, i64)> {
-        let batch = self.player(session)?.crafting.batch.as_ref()?;
-        if batch.due(now) <= batch.done {
-            return None;
-        }
-        let recipe = content.recipes.get(&batch.recipe)?;
-        let data = crate::adventures::AdventuresData::builtin();
-        let rolled = |result: &RecipeItem| {
-            delivery(result, &content.items) == Some(Delivery::Consumed)
-                && data
-                    .picks(&result.prefab)
-                    .is_some_and(|pick| pick.one_in.is_some())
-        };
-        if !recipe.results.iter().any(rolled) {
-            return None;
-        }
-        let instance = self.located_mut(session).ok()?;
-        Some((instance.sim.dice.roll(), instance.sim.world_type))
-    }
-
     /// Makes `session`'s player's items due at `now`, and ends its craft after its last, at one
     /// it cannot make, or with `stop`.
     fn craft_step(&mut self, session: SessionId, now: Instant, stop: bool) -> Vec<Outgoing> {
         let (content, wall) = (Arc::clone(self.content()), self.wall_ms(now));
         let ids = self.entity_ids().clone();
         let gearcraft = self.gearcraft(session, &content, now);
-        let picks = self.craft_picks(session, &content, now);
         let Ok((_, instance)) = self.located(session) else {
             return Vec::new();
         };
@@ -806,7 +762,6 @@ impl Registry {
                 let maker = Maker {
                     content: &content,
                     gearcraft: gearcraft.as_ref(),
-                    picks,
                     given,
                 };
                 make(&mut player.inventory, recipe, steps, &maker)
@@ -1005,10 +960,21 @@ fn check(
             }
         })
     };
+    // An item used on grant whose use trvd does not serve is not delivered: the recipe is
+    // refused and its materials kept (data/used_on_grant.yaml `unserved`).
+    let served = |result: &RecipeItem| {
+        let def = content.items.get(&result.prefab);
+        def.is_none_or(|def| {
+            !def.used_on_grant || crate::used_on_grant::use_of(content, def).served()
+        })
+    };
     let deliveries = recipe
         .results
         .iter()
         .map(|result| {
+            if !served(result) {
+                return None;
+            }
             let how = delivery(result, &content.items).or_else(|| lacks(result));
             how.map(|how| (result, how))
         })
@@ -1083,13 +1049,11 @@ pub(crate) fn reaches(at: Position, stands: Position, content: &WorldContent) ->
     distance <= 2.0 * reach
 }
 
-/// What the items of a step are made with: the content, a gearcraft's roll, the seed of its
-/// auto-use items' picks and the world's type ([`Registry::craft_picks`]), and the ids and the
+/// What the items of a step are made with: the content, a gearcraft's roll, and the ids and the
 /// time, Unix milliseconds, of what they give.
 struct Maker<'a> {
     content: &'a WorldContent,
     gearcraft: Option<&'a Gearcraft>,
-    picks: Option<(u64, i64)>,
     given: (&'a EntityIds, i64),
 }
 
@@ -1149,18 +1113,7 @@ fn make_one(
     let results = results.filter(|result| delivery(result, items) == Some(Delivery::Bag));
     let results = results.filter(|result| row_count(result) > 0);
     let results = results.map(|result| ItemStack::new(result.prefab.clone(), row_count(result)));
-    // An auto-use item's pick, from the step's own seed.
-    let picks = maker.picks.into_iter().flat_map(|(seed, world)| {
-        let roll = crate::worldgen::mix(seed ^ u64::from(steps));
-        let consumed = recipe.results.iter();
-        let consumed =
-            consumed.filter(|result| delivery(result, items) == Some(Delivery::Consumed));
-        let data = crate::adventures::AdventuresData::builtin();
-        let picked = consumed.filter_map(move |result| data.bonus_of(&result.prefab, roll)?);
-        let picked = picked.filter(move |pick| pick.gives_in(world));
-        picked.filter_map(|pick| Some(ItemStack::new(pick.gives.clone()?, pick.count())))
-    });
-    for stack in pieces.into_iter().chain(results).chain(picks) {
+    for stack in pieces.into_iter().chain(results) {
         update.merge(inventory.add(&stack, items, ids, now)?);
     }
     // A full bag loses what the tags rolled, as it loses a block's item (ours).

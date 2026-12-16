@@ -56,7 +56,7 @@ use super::golden_thread::done_count;
 use super::{Delivery, WorldHost};
 use crate::protocol::objectives::{self, OBJECTIVES_COMPONENT};
 use crate::protocol::{self, delta_update, entity_update};
-use crate::world::content::{Claiming, splitmix64};
+use crate::world::content::Claiming;
 
 /// How long play's steps wait in memory before their record is written (ours): a crash loses at
 /// most this much of a step's progress.
@@ -501,7 +501,7 @@ impl WorldHost {
         });
         // What moved in the bags before is play, told now (`bag`); what the claim puts in the bag
         // is told after it, to move the record held here.
-        self.bag_moved(super::BagCause::Play);
+        self.bag_moved(store, super::BagCause::Play);
         let gave = self.pay(store, session, &done, now);
         info!(account = %account, adventure = done.id, paid = done.paid, "an adventure completed");
         self.club_adventure_done(session, &done);
@@ -540,9 +540,9 @@ impl WorldHost {
     }
 
     /// Pays `done`'s claim to `session`'s player at `now`, with its record's mark in the same
-    /// commit (module docs): its Adventurine raised by AdventurineGainBoost, its auto-use items
-    /// rolled apart, a pick's piñata born; a claim the store or the catalog refuses waits in the
-    /// Claims window ([`WorldHost::claim_waits`]). What it gave, for the completion's frame.
+    /// commit (module docs): its Adventurine raised by AdventurineGainBoost (its donations are
+    /// used on grant, `bag`); a claim the store or the catalog refuses waits in the Claims window
+    /// ([`WorldHost::claim_waits`]). What it gave, for the completion's frame.
     fn pay(
         &mut self,
         store: &mut Store,
@@ -551,7 +551,7 @@ impl WorldHost {
         now: i64,
     ) -> Option<Gave> {
         let content = Arc::clone(self.registry.content());
-        let claim = content.claims.get(&done.claim).filter(|_| done.paid)?;
+        content.claims.get(&done.claim).filter(|_| done.paid)?;
         let account = self.members.get(&session)?.account;
         let boost = self.registry.stats(session).map_or(0.0, |sheet| {
             let at = libretrv_world::stats::NAMES
@@ -560,32 +560,11 @@ impl WorldHost {
             at.map_or(0.0, |at| sheet.value(at))
         });
         let data = AdventuresData::builtin();
-        let roll = splitmix64(account.0.unsigned_abs() ^ now.unsigned_abs());
-        // A pick gives nothing in the world types its effects never run in (the club piñata's).
-        let world = self.registry.world_type_of(session).unwrap_or_default();
-        let (mut extra, mut pinatas) = (Vec::new(), Vec::new());
-        for (item, _) in &claim.items {
-            let Some(Some(pick)) = data.bonus_of(item, roll) else {
-                continue;
-            };
-            if !pick.gives_in(world) {
-                continue;
-            }
-            // A pick of an item the content lacks gives nothing, so the claim still pays.
-            let known = |gives: &&String| content.items.get(gives).is_some();
-            if let Some(gives) = pick.gives.as_ref().filter(known) {
-                extra.push((gives.clone(), pick.count()));
-            }
-            pinatas.extend(pick.spawns.clone());
-        }
         let adjust = |item: &str, count: u32| {
             if item.eq_ignore_ascii_case(&data.adventurine) {
                 return data.boosted(count, boost);
             }
-            match data.bonus_of(item, roll) {
-                Some(_) => 0,
-                None => count,
-            }
+            count
         };
         let keys = [done.claim.clone()];
         let reward = super::claims::Reward {
@@ -593,7 +572,7 @@ impl WorldHost {
             claiming: Claiming::Items,
             text: None,
             adjust: Some(&adjust),
-            extra: &extra,
+            extra: &[],
             adhoc: &[],
         };
         let record = serde_json::to_value(self.quest_record(session)?).unwrap_or_default();
@@ -602,11 +581,6 @@ impl WorldHost {
             Ok(gave) => {
                 if let Some(ledger) = self.ledger(session) {
                     ledger.dirty = None;
-                }
-                // A pick's piñata, born at the player once the claim is given (the club's).
-                for pinata in pinatas {
-                    let born = self.registry.give_pinata(session, &pinata, Instant::now());
-                    self.route(born, None);
                 }
                 Some(gave)
             }

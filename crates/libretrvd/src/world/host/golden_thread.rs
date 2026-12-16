@@ -103,6 +103,17 @@ pub(crate) fn begins_in_tutorial(store: &mut Store, account: AccountId) -> bool 
         || libretrv_world::new_start::is_fresh(store, account).unwrap_or(false)
 }
 
+/// Whether the player of `member` holds the objective `id`, not done.
+pub(super) fn holds(member: &super::Member, id: &str) -> bool {
+    let record = member
+        .quests
+        .as_ref()
+        .map(super::quest_ledger::QuestLedger::record);
+    record
+        .and_then(|record| record.get(id))
+        .is_some_and(|held| !held.done)
+}
+
 /// Whether the player of `member` completed the objective `id` (its adventures' record, the
 /// golden thread's steps among them), which a `personalobjective` requirement tests.
 pub(super) fn completed(member: &super::Member, id: &str) -> bool {
