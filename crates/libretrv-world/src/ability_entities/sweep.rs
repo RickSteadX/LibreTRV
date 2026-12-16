@@ -139,10 +139,16 @@ impl Aabb {
         }
     }
 
+    /// Its centre on `feet`.
+    #[must_use]
+    pub(crate) fn centre(&self, feet: [f32; 3]) -> [f32; 3] {
+        [feet[0], feet[1] + self.half[1], feet[2]]
+    }
+
     /// How far `point` lies off its faces on `feet` along each axis, below 0 within them, and
     /// on which side of its centre.
     fn off(&self, feet: [f32; 3], point: [f32; 3]) -> ([f32; 3], [bool; 3]) {
-        let centre = [feet[0], feet[1] + self.half[1], feet[2]];
+        let centre = self.centre(feet);
         let way = [0, 1, 2].map(|axis| point[axis] - centre[axis]);
         let off = [0, 1, 2].map(|axis| way[axis].abs() - self.half[axis]);
         (off, way.map(|axis| axis < 0.0))

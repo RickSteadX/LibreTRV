@@ -2967,6 +2967,71 @@ fn an_armed_minion_carries_its_owners_shown_weapon_at_ap_weapon_in_its_rig_alone
 }
 
 #[test]
+fn a_chest_hit_shows_its_number_to_its_attacker_alone_and_breaks_towards_it() {
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    let encode = |event: &WorldEvent, to| {
+        let frames = f
+            .host
+            .encode(event, SessionId(to), &Default::default(), None);
+        let [(frame, _)] = &frames[..] else {
+            panic!("{frames:?}");
+        };
+        frame.clone()
+    };
+    let params = |message: &RawMessage| {
+        let event = wire::WorldNetEvent::from_raw(message).unwrap();
+        net_event::parse_params(&event.params.bytes).unwrap()
+    };
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    // Alice's critical swing takes the chest 700 to 2 (the official frame, OBSERVED).
+    let mut hit = WorldEvent::PropHit {
+        entity: EntityId(700),
+        attacker: EntityId(41),
+        kind: libretrv_world::HitKind::Swing,
+        health_after: 2,
+        critical: true,
+        text: 1,
+        yaw: 0.5,
+    };
+    let own = encode(&hit, 1);
+    assert_eq!(
+        names(&own),
+        [
+            "SetHealthLocal",
+            "DamageReceived",
+            "QueueCombatText",
+            "OnDamageDealt",
+            update.as_str()
+        ]
+    );
+    let number = [41, 700, 1].map(Param::Int64);
+    assert_eq!(params(&own[2]), [&number[..], &[Param::Int(3)]].concat());
+    assert_eq!(
+        names(&encode(&hit, 2)),
+        ["SetHealthLocal", "DamageReceived", update.as_str()]
+    );
+    // Her breaking hit flies it off towards her.
+    if let WorldEvent::PropHit { health_after, .. } = &mut hit {
+        *health_after = 0;
+    }
+    let broke = encode(&hit, 1);
+    let shown = [
+        "SetHealthLocal",
+        "DamageReceived",
+        "PlayDyingEffects",
+        "QueueCombatText",
+    ];
+    assert_eq!(names(&broke), [&shown[..], &["OnDamageDealt"]].concat());
+    assert_eq!(
+        params(&broke[2])[1],
+        Param::Vec3f([0.5f32.sin(), 0.0, 0.5f32.cos()])
+    );
+}
+
+#[test]
 fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows_kind_4_to_its_owner()
  {
     let mut f = Fixture::new();

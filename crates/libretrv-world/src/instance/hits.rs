@@ -723,9 +723,13 @@ impl Sim {
         if !vitals.alive() {
             return Some(landing);
         }
-        // A chest's tail comes before the formula, so that its hit rolls no dice.
+        // A chest's tail comes before the formula: it takes its one loss whatever the hit deals,
+        // and the formula's rolls give only the critical its number shows (OBSERVED: the
+        // official chest numbers all read 1, 44 of 52 of them critical; the roll INFERRED).
         if let Some(loss) = vitals.per_hit {
-            landing.events = self.prop_hit(target, dealer, loss, now);
+            let roll = &mut || rolls.unit(&mut self.dice);
+            let critical = damage_dealt(Some(&dealer.stats), damage, 0, roll).critical;
+            landing.events = self.prop_hit(target, dealer, (loss, critical, damage.text), now);
             return Some(landing);
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
@@ -1048,13 +1052,14 @@ impl Sim {
 
     /// The hit of `dealer` on the dungeon chest `target` at `now` (module docs): it takes `loss`,
     /// whatever the hit deals, and at 0 the chest breaks, its loot queued on [`Sim::broken`] for
-    /// the player whose chain broke it. Every player present is told ([`WorldEvent::PropHit`]). A
-    /// hit no player's chain dealt takes nothing.
+    /// the player whose chain broke it. Every player present is told ([`WorldEvent::PropHit`]),
+    /// its number `critical` or not of the kind `text`. A hit no player's chain dealt takes
+    /// nothing.
     fn prop_hit(
         &mut self,
         target: EntityId,
         dealer: &Dealer,
-        loss: f64,
+        (loss, critical, text): (f64, bool, i64),
         now: Instant,
     ) -> Vec<Outgoing> {
         let Some((by, _)) = self.player_of(dealer.root) else {
@@ -1079,12 +1084,19 @@ impl Sim {
             });
         }
         let health_after = vitals.hits_left();
+        let towards = dealer
+            .at
+            .map(|at| [at[0] - place.at[0], at[2] - place.at[2]]);
+        let yaw = towards.map_or(0.0, |[dx, dz]| dx.atan2(dz));
         debug!(chest = %target, left = health_after, "a dungeon's chest was hit");
         self.to_all(&WorldEvent::PropHit {
             entity: target,
             attacker: dealer.entity,
             kind: dealer.kind,
             health_after,
+            critical,
+            text,
+            yaw,
         })
     }
 

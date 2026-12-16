@@ -202,22 +202,30 @@ fn mob_hit_frame(
     frame
 }
 
-/// The frame of a player's hit on a dungeon's chest ([`WorldEvent::PropHit`]): to every player
-/// `SetHealthLocal` and `DamageReceived` on the chest, then its health bar, or at 0
-/// `PlayDyingEffects` (OBSERVED, S1's chest; no combat text).
+/// The frame of a player's hit on a dungeon's chest ([`WorldEvent::PropHit`]), the official's
+/// (OBSERVED, 52 of 52 chest hits in the wg and dv captures): to every player `SetHealthLocal`
+/// and `DamageReceived` on the chest, at 0 `PlayDyingEffects` towards the attacker; to the
+/// attacker's own client, with `text`, its number 1 and `OnDamageDealt`, which are how it learns
+/// its hit counted (FACT: its own melee shows its tick by itself, `FUN_14076e410`). Then the
+/// chest's health bar while it stands (ours: the official sends it at its next sync instead).
 fn prop_hit_frame(
     chest: u64,
     attacker: u64,
-    kind: libretrv_world::HitKind,
-    health_after: u8,
+    (kind, health_after, yaw): (libretrv_world::HitKind, u8, f32),
+    text: Option<protocol::CombatText>,
 ) -> Vec<RawMessage> {
     let mut frame = vec![
         protocol::set_health_local(chest, i64::from(health_after)),
         protocol::damage_received(chest, attacker, wire_kind(kind)),
     ];
     if health_after == 0 {
-        frame.push(protocol::play_dying_effects(chest, 0.0));
-    } else {
+        frame.push(protocol::play_dying_effects(chest, yaw));
+    }
+    if let Some(text) = text {
+        frame.push(protocol::queue_combat_text(attacker, chest, 1, text));
+        frame.push(protocol::on_damage_dealt(attacker, chest, 1));
+    }
+    if health_after > 0 {
         frame.push(protocol::health_update(chest, f64::from(health_after)));
     }
     frame
@@ -1146,10 +1154,14 @@ impl WorldHost {
                 attacker,
                 kind,
                 health_after,
-            } => vec![(
-                prop_hit_frame(entity.0, attacker.0, *kind, *health_after),
-                world,
-            )],
+                critical,
+                text,
+                yaw,
+            } => {
+                let text = own(*attacker).then(|| protocol::CombatText::hit(*text, *critical));
+                let hit = (*kind, *health_after, *yaw);
+                vec![(prop_hit_frame(entity.0, attacker.0, hit, text), world)]
+            }
             WorldEvent::DungeonsCleared => self
                 .dungeon_marks(to)
                 .map(|message| one(message, world))

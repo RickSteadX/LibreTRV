@@ -3,8 +3,9 @@
 //! from the install), placed as the client's melee component places it.
 //!
 //! - A shape on the attacker stands at its feet turned by its facing (FACT, `FUN_14076ebe0`) and
-//!   hits a body it meets ([`MeleeReach::reaches_capsule`]; a player's place on its feet INFERRED);
-//!   no block stands between (FACT, the client's melee tests no ray).
+//!   hits a body it meets ([`MeleeReach::reaches_capsule`], a box's [`MeleeReach::reaches_box`];
+//!   a player's place on its feet INFERRED); no block stands between (FACT, the client's melee
+//!   tests no ray).
 //! - A shape on a bone with a read animation ([`Sweep`]) sweeps the bone's place at every moment of
 //!   the hit windows (FACT, docs/research/w13c-granny-swings.md section 4), one window a sweep
 //!   ([`Sweep::of_window`], [`Sweep::of_hit`]).
@@ -345,15 +346,216 @@ impl MeleeReach {
                 sweep.anchors.iter().any(meets)
             }
             (Some(yaw), None) if !self.on_bone => {
-                let feet = Anchor {
-                    at: [0.0; 3],
-                    turn: [0.0, 0.0, 0.0, 1.0],
-                };
                 let (a, b) = (frame(yaw, core.0), frame(yaw, core.1));
-                meets(&self.shape, &feet, a, b, radius)
+                meets(&self.shape, &FEET, a, b, radius)
             }
             _ => self.reaches(at, yaw, nearest(core.0, core.1, at), radius, 0.0),
         }
+    }
+
+    /// Whether a melee hit from feet at `at`, facing `yaw`, meets an upright box centred at
+    /// `centre` with half sizes `half` (a chest's body, `crate::ability_entities::sweep::Aabb`):
+    /// the shape placed as for a column, overlapping the box (FACT, the client's melee is a
+    /// Bullet overlap of the shape with the bodies, `FUN_14076f060`, and a box body is a
+    /// `btBoxShape` of half its size, `FUN_14090fe00`). Without a facing, or for a shape on a
+    /// bone with no read swing, the column rule applies at the box's point nearest `at`.
+    #[must_use]
+    pub(crate) fn reaches_box(
+        &self,
+        at: [f32; 3],
+        yaw: Option<f32>,
+        centre: [f32; 3],
+        half: [f32; 3],
+    ) -> bool {
+        // The box in the attacker frame (module docs): its axes turn with the facing.
+        let placed = |yaw: f32| {
+            let (sin, cos) = yaw.sin_cos();
+            let [dx, dy, dz] = sub(centre, at);
+            Solid {
+                centre: [dx * cos - dz * sin, dy, dx * sin + dz * cos],
+                axes: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                half,
+            }
+        };
+        match (yaw, self.sweep.as_deref()) {
+            (Some(yaw), Some(sweep)) => {
+                let body = placed(yaw);
+                (sweep.anchors.iter()).any(|anchor| overlaps(&self.shape, anchor, &body))
+            }
+            (Some(yaw), None) if !self.on_bone => overlaps(&self.shape, &FEET, &placed(yaw)),
+            _ => {
+                let near = |axis: usize| {
+                    at[axis].clamp(centre[axis] - half[axis], centre[axis] + half[axis])
+                };
+                let feet = [near(0), centre[1] - half[1], near(2)];
+                self.reaches(at, yaw, feet, 0.0, 2.0 * half[1])
+            }
+        }
+    }
+}
+
+/// A shape's anchor at the attacker's feet, unturned: a shape not on a bone stands there.
+const FEET: Anchor = Anchor {
+    at: [0.0; 3],
+    turn: [0.0, 0.0, 0.0, 1.0],
+};
+
+/// A box turned any way: its centre, its unit axes, and half its size along each.
+#[derive(Clone, Copy, Debug)]
+struct Solid {
+    centre: [f32; 3],
+    axes: [[f32; 3]; 3],
+    half: [f32; 3],
+}
+
+impl Solid {
+    /// How far `point` lies outside it, 0 within.
+    fn distance(&self, point: [f32; 3]) -> f32 {
+        let way = sub(point, self.centre);
+        let off = [0, 1, 2].map(|k| (dot(way, self.axes[k]).abs() - self.half[k]).max(0.0));
+        dot(off, off).sqrt()
+    }
+
+    /// How far the segment from `a` to `b` comes to it: the least of [`Solid::distance`] along
+    /// it, which is convex, by golden-section search.
+    fn segment_distance(&self, a: [f32; 3], b: [f32; 3]) -> f32 {
+        let at = |t: f32| self.distance([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t));
+        let golden = 0.5 * (5.0f32.sqrt() - 1.0);
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..32 {
+            let (x, y) = (high - golden * (high - low), low + golden * (high - low));
+            if at(x) <= at(y) {
+                high = y;
+            } else {
+                low = x;
+            }
+        }
+        at(0.5 * (low + high)).min(at(0.0)).min(at(1.0))
+    }
+
+    /// Its corners, faces and edges for [`Hull::meets`].
+    fn hull(&self) -> Hull {
+        let corner = |k: usize| {
+            let sign = |bit: usize| if k >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            [0, 1, 2].map(|i| {
+                self.centre[i]
+                    + (0..3)
+                        .map(|j| sign(j) * self.half[j] * self.axes[j][i])
+                        .sum::<f32>()
+            })
+        };
+        Hull {
+            corners: std::array::from_fn(corner),
+            faces: [self.axes[0], self.axes[1], self.axes[2], [0.0; 3], [0.0; 3]],
+            edges: [self.axes[0], self.axes[1], self.axes[2], [0.0; 3]],
+        }
+    }
+
+    /// The same box seen from `anchor`'s frame: less its place, turned back by its turn.
+    fn seen_from(&self, anchor: &Anchor) -> Self {
+        let q = anchor.turn;
+        let back = [-q[0], -q[1], -q[2], q[3]];
+        Self {
+            centre: rotate(back, sub(self.centre, anchor.at)),
+            axes: self.axes.map(|axis| rotate(back, axis)),
+            half: self.half,
+        }
+    }
+}
+
+/// A convex solid for the separating-axis test: its eight corners, the ways its faces face and
+/// its edges run (zero where it has fewer).
+struct Hull {
+    corners: [[f32; 3]; 8],
+    faces: [[f32; 3]; 5],
+    edges: [[f32; 3]; 4],
+}
+
+impl Hull {
+    /// A box shape's of whole size `size`, centred on its anchor.
+    fn of_box(size: [f32; 3]) -> Self {
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        Solid {
+            centre: [0.0; 3],
+            axes,
+            half: size.map(|side| side.abs() * 0.5),
+        }
+        .hull()
+    }
+
+    /// A wedge's ([`MeleeShape::Wedge`]): `near` either side at its anchor, `far` at `length`
+    /// ahead, from its anchor's height to `height` above.
+    fn of_wedge(near: f32, far: f32, length: f32, height: f32) -> Self {
+        let corner = |k: usize| {
+            let (wide, ahead) = if k & 4 == 0 {
+                (near, 0.0)
+            } else {
+                (far, length)
+            };
+            let side = if k & 1 == 0 { -wide } else { wide };
+            [side, if k & 2 == 0 { 0.0 } else { height }, ahead]
+        };
+        // The edges of its two slanted sides, on +x and on −x.
+        let (plus, minus) = ([far - near, 0.0, length], [near - far, 0.0, length]);
+        let up = [0.0, 1.0, 0.0];
+        Self {
+            corners: std::array::from_fn(corner),
+            faces: [
+                up,
+                [0.0, 0.0, 1.0],
+                cross(up, plus),
+                cross(up, minus),
+                [1.0, 0.0, 0.0],
+            ],
+            edges: [[1.0, 0.0, 0.0], up, plus, minus],
+        }
+    }
+
+    /// Whether it and `other` overlap: no axis among their faces' ways and their edges' crossed
+    /// parts the two apart (the separating-axis theorem; an extra axis never errs).
+    fn meets(&self, other: &Self) -> bool {
+        let crossed =
+            (self.edges.iter()).flat_map(|e| other.edges.iter().map(move |f| cross(*e, *f)));
+        let mut axes = self
+            .faces
+            .iter()
+            .chain(&other.faces)
+            .copied()
+            .chain(crossed);
+        !axes.any(|axis| {
+            if dot(axis, axis) < 1e-12 {
+                return false;
+            }
+            let span = |hull: &Self| {
+                (hull.corners.iter().map(|&corner| dot(corner, axis)))
+                    .fold((f32::MAX, f32::MIN), |(low, high), v| {
+                        (low.min(v), high.max(v))
+                    })
+            };
+            let ((a0, a1), (b0, b1)) = (span(self), span(other));
+            a1 < b0 || b1 < a0
+        })
+    }
+}
+
+/// Whether `shape` placed at `anchor` overlaps `body`, a box in the attacker frame.
+fn overlaps(shape: &MeleeShape, anchor: &Anchor, body: &Solid) -> bool {
+    let body = body.seen_from(anchor);
+    match *shape {
+        MeleeShape::Sphere { radius } => body.distance([0.0; 3]) <= radius,
+        MeleeShape::Upright { radius, length } => {
+            body.segment_distance([0.0; 3], [0.0, length.max(0.0), 0.0]) <= radius
+        }
+        MeleeShape::Lengthwise { radius, length } => {
+            body.segment_distance([0.0; 3], [0.0, 0.0, length.max(0.0)]) <= radius
+        }
+        MeleeShape::Box { size } => Hull::of_box(size).meets(&body.hull()),
+        MeleeShape::Wedge {
+            near,
+            far,
+            length,
+            height,
+        } => Hull::of_wedge(near, far, length, height).meets(&body.hull()),
     }
 }
 
@@ -517,6 +719,56 @@ mod tests {
 
     const EAST: f32 = std::f32::consts::FRAC_PI_2;
     const AT: [f32; 3] = [0.0, 85.0, 0.0];
+
+    #[test]
+    fn a_chests_box_is_met_at_its_corners_and_missed_over_its_top_where_a_column_errs() {
+        let (east, half, upright) = (Some(EAST), [0.5; 3], [0.0, 0.0, 0.0, 1.0]);
+        let centre = |feet: [f32; 3]| [feet[0], feet[1] + 0.5, feet[2]];
+        let column = |reach: &MeleeReach, feet| {
+            reach.reaches(AT, east, feet, TARGET_RADIUS, super::super::MOB_HEIGHT)
+        };
+        // A ball of 0.8 about the feet meets a chest's corner 0.71 off, not a column 0.91 off.
+        let ball = MeleeReach {
+            shape: MeleeShape::Sphere { radius: 0.8 },
+            on_bone: false,
+            sweep: None,
+        };
+        let aside = [AT[0] + 1.0, AT[1], AT[2] + 1.0];
+        assert!(ball.reaches_box(AT, east, centre(aside), half) && !column(&ball, aside));
+        // A blade swung at 1.6 passes over a chest 1.5 ahead, which a column 2.5 tall takes; at
+        // 0.9 it meets it.
+        let blade = |height: f32| MeleeReach {
+            shape: MeleeShape::Lengthwise {
+                radius: 0.2,
+                length: 2.45,
+            },
+            on_bone: true,
+            sweep: Sweep::new([Anchor {
+                at: [0.0, height, 0.0],
+                turn: upright,
+            }])
+            .map(Arc::new),
+        };
+        let ahead = [AT[0] + 1.5, AT[1], AT[2]];
+        assert!(
+            column(&blade(1.6), ahead) && !blade(1.6).reaches_box(AT, east, centre(ahead), half)
+        );
+        assert!(blade(0.9).reaches_box(AT, east, centre(ahead), half));
+        // The bard's wedge, 1.4 wide at 2 ahead, meets a chest 2.2 ahead 1.85 aside, not 2.0.
+        let wedge = MeleeReach {
+            shape: MeleeShape::Wedge {
+                near: 0.5,
+                far: 1.4,
+                length: 2.0,
+                height: 1.9,
+            },
+            on_bone: false,
+            sweep: None,
+        };
+        let at = |aside: f32| centre([AT[0] + 2.2, AT[1], AT[2] - aside]);
+        assert!(wedge.reaches_box(AT, east, at(1.85), half));
+        assert!(!wedge.reaches_box(AT, east, at(2.0), half));
+    }
 
     fn mob(at: &MeleeReach, target: [f32; 3]) -> bool {
         at.reaches(

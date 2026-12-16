@@ -484,6 +484,14 @@ pub enum WorldEvent {
         kind: crate::combat::HitKind,
         /// Its hits left.
         health_after: u8,
+        /// Whether the hit rolled critical, which its number shows (OBSERVED 44 of 52 official
+        /// chest hits showed 3, the rest 1).
+        critical: bool,
+        /// The kind its number shows, as [`WorldEvent::MobHit`]'s.
+        text: i64,
+        /// The way from the chest to its attacker as a yaw, which its breaking flies along
+        /// (OBSERVED, 14 official breaks: `PlayDyingEffects` points at the breaker, within 15°).
+        yaw: f32,
     },
     /// A dungeon boss's quest is there for the recipient ([`crate::kill_quests`]): at its
     /// dungeon's waking, or as it stands for a player who comes later.

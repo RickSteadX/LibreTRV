@@ -760,9 +760,13 @@ impl Target {
     }
 
     /// Whether `reach` from feet at `at` facing `yaw` meets it: each capsule of its body (a
-    /// player's is `Body::PLAYER`, its place on the feet INFERRED), else, for no body or a box,
-    /// the column of [`TARGET_RADIUS`] and [`MOB_HEIGHT`] on its feet (`crate::combat`).
+    /// player's is `Body::PLAYER`, its place on the feet INFERRED), its box (a chest's;
+    /// [`MeleeReach::reaches_box`]), else, without a body, the column of [`TARGET_RADIUS`] and
+    /// [`MOB_HEIGHT`] on its feet (`crate::combat`).
     pub(crate) fn reached(&self, reach: &MeleeReach, at: [f32; 3], yaw: Option<f32>) -> bool {
+        if let Some(aabb) = self.body.as_ref().and_then(Body::aabb) {
+            return reach.reaches_box(at, yaw, aabb.centre(self.feet), aabb.half);
+        }
         let mut cores = self.cores().peekable();
         if cores.peek().is_none() {
             return reach.reaches(at, yaw, self.feet, TARGET_RADIUS, MOB_HEIGHT);
